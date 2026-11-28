@@ -18,8 +18,10 @@ SERVICE = bborbe/attention-controller
 # the server started. Sentry is error reporting for a deployed stage, and the
 # local rung does not need it — this repo has no deployed stage yet, so nothing
 # here depends on the flag.
-run:
-	@go run -mod=mod main.go \
+# Depends on frontend so `go run .` embeds a real build rather than whatever
+# frontend/dist last held (or the empty placeholder, which serves a 503).
+run: frontend
+	@go run -mod=mod . \
 	-listen="localhost:${ATTENTION_CONTROLLER_PORT}" \
 	-datadir="data" \
 	-v=2
@@ -35,9 +37,40 @@ run:
 # temp DATADIR and a temp session registry, so it never touches the launchd
 # service on :18080.
 .PHONY: e2e
-e2e:
+e2e: frontend
 	go run $(PLAYWRIGHT_GO_MODULE)/cmd/playwright@$(PLAYWRIGHT_GO_VERSION) install chromium
-	go test -mod=mod -tags e2e -count=1 -timeout 15m ./e2e/
+	@# Both suites always run: a Go failure must not hide the frontend result.
+	@# The target still exits non-zero if either suite failed.
+	@go_rc=0; fe_rc=0; \
+		go test -mod=mod -tags e2e -count=1 -timeout 25m ./e2e/ || go_rc=$$?; \
+		(cd $(FRONTEND_DIR) && npx playwright install chromium && npm run e2e) || fe_rc=$$?; \
+		echo "e2e: go suite rc=$$go_rc, frontend suite rc=$$fe_rc"; \
+		[ $$go_rc -eq 0 ] && [ $$fe_rc -eq 0 ]
+
+# The React frontend (frontend/), built into frontend/dist and embedded with
+# go:embed. types first: tsc imports ./types, which tygo generates from pkg.
+FRONTEND_DIR ?= frontend
+
+.PHONY: frontend
+frontend:
+	cd $(FRONTEND_DIR) && npm ci && npm run build
+
+.PHONY: types
+types:
+	go run github.com/gzuidhof/tygo@$(TYGO_VERSION) generate
+
+# Fails when frontend/src/types.ts is stale against the Go types tygo reads.
+.PHONY: check-types
+check-types: types
+	git diff --exit-code $(FRONTEND_DIR)/src/types.ts
+
+.PHONY: test-frontend
+test-frontend:
+	cd $(FRONTEND_DIR) && npm ci && npm test
+
+.PHONY: check-frontend
+check-frontend:
+	cd $(FRONTEND_DIR) && npm ci && npm audit --audit-level=high
 
 # Builds the launchd binary and signs it with a stable local identity, then
 # restarts the service.
@@ -155,7 +188,7 @@ launchd-reload:
 # left alone (the collision the per-shell staging path exists to prevent); a
 # killed install's corpse is removed so it cannot be mistaken for a live one.
 .PHONY: install-bin
-install-bin:
+install-bin: frontend
 	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
 		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
