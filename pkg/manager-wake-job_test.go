@@ -613,6 +613,30 @@ var _ = Describe("manager wake job", func() {
 	)
 
 	It(
+		"TestBusyComposerPersistsTheWakeToTheStore — a deferral is written to the store keyed by the manager, so it survives the process",
+		func() {
+			// The in-memory batch is the carrier only within this process: a restart
+			// forgets it, and a manager continuously busy past every pass never frees
+			// at one. The store record is what a turn-boundary drain can find.
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+			job := newJob()
+			carrier.setVerdict(pkg.DeliveryRetry)
+
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			// The first pass only opens the batch; the window must elapse before a
+			// pass attempts delivery and meets the busy composer.
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+
+			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
+			_, managerSession, itemID := store.PutPendingWakeArgsForCall(0)
+			Expect(managerSession).To(Equal("mgr-1"))
+			Expect(itemID).To(Equal(pkg.ItemID("item-1")))
+		},
+	)
+
+	It(
 		"TestNoGoalTaskGoesToTheFleetManagerOnly — a card whose task declares no goal wakes only the Fleet Manager",
 		func() {
 			// The task EXISTS but declares no `goals:`, so Foreign answers
