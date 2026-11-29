@@ -28,16 +28,14 @@ import (
 // expose the family under a name nothing greps for.
 const stageDeltaFamily = "attention_stage_delta_seconds"
 
-// stageDeltaRecomputesFamily counts the population reads this collector has
-// completed.
-//
-// ⚠️ It is a monotonic Counter, never a Gauge or a timestamp: the regression
-// check reads whether it ADVANCED inside a sampling window, and a counter's
-// increase is the one signal a reset cannot fake. It is incremented inside
-// compute() only, so a scrape served from the 300 s cache cannot satisfy it —
-// which is exactly what makes it evidence that a window straddled a recompute
-// rather than merely missed one.
-const stageDeltaRecomputesFamily = "attention_stage_delta_recomputes_total"
+// ⚠️ The recompute counter is a monotonic Counter, never a Gauge or a
+// timestamp: the regression check reads whether it ADVANCED inside a sampling
+// window, and a counter's increase is the one signal a reset cannot fake. It is
+// incremented inside compute() only, so a scrape served from the 300 s cache
+// cannot satisfy it — which is exactly what makes it evidence that a window
+// straddled a recompute rather than merely missed one. Its name is spelled
+// literally, as every other counter in this package is, so the frozen exposed
+// name is greppable at the definition.
 
 // stageDeltaRefreshInterval bounds how often the population is read.
 //
@@ -226,7 +224,7 @@ func NewStageDeltaCollector(
 	now libtime.CurrentDateTimeGetter,
 ) prometheus.Collector {
 	recomputes := prometheus.NewCounter(prometheus.CounterOpts{
-		Name: stageDeltaRecomputesFamily,
+		Name: "attention_stage_delta_recomputes_total",
 		Help: "Total number of times the stage-delta population has been recomputed. " +
 			"Incremented only by an actual recompute, never by a cache hit.",
 	})
@@ -357,6 +355,10 @@ func (c *stageDeltaCollector) compute() ([]stageDeltaHistogram, error) {
 		counts[i] = make([]uint64, len(stageDeltaBuckets))
 	}
 
+	// ⚠️ No ctx check in this callback: the walk that drives it checks
+	// ctx.Done() before every row (walkHistoryPage), so a cancelled process
+	// stops at the next item without a second check per item here. The loops
+	// inside the callback are bounded by len(stageDeltaPairs).
 	err = c.source.HistoryEach(c.ctx, func(item pkg.Item) error {
 		delivery, hasDelivery := deliveries[item.ItemID]
 		for i, pair := range stageDeltaPairs {
