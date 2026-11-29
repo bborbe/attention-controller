@@ -92,6 +92,11 @@ type fakeTranscriptReader struct {
 	holdCalls  []string
 	pathBySess map[string]string
 
+	// pathCalls and pathsCalls count the two path-resolution surfaces, so a
+	// spec can prove the gate resolves ONE Paths() snapshot and no Path() call.
+	pathCalls  int
+	pathsCalls int
+
 	// lastAssistantText and pendingToolCall script the two reads the manager
 	// gate computation needs. A session absent from either map answers
 	// ("", false), which is the fail-closed direction the real reader takes.
@@ -99,9 +104,13 @@ type fakeTranscriptReader struct {
 	pendingToolCall   map[string]string
 }
 
-func (f *fakeTranscriptReader) Path(sessionID string) string { return f.pathBySess[sessionID] }
+func (f *fakeTranscriptReader) Path(sessionID string) string {
+	f.pathCalls++
+	return f.pathBySess[sessionID]
+}
 
 func (f *fakeTranscriptReader) Paths() map[string]string {
+	f.pathsCalls++
 	out := make(map[string]string, len(f.pathBySess))
 	for sessionID, path := range f.pathBySess {
 		out[sessionID] = path

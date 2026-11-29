@@ -526,6 +526,93 @@ var _ = Describe("manager wake job", func() {
 	})
 
 	It(
+		"TestGoalOwnerWakesForForeignSpawnedWorker — the goal's manager is woken for a worker another manager spawned",
+		func() {
+			live["mgr-goal"] = true
+			live["mgr-spawn"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-goal", "manager", ""),
+				ledgerRow("mgr-spawn", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-spawn"),
+			}, nil)
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+
+			// mgr-spawn spawned w-1 but the card's goal belongs to mgr-goal, so
+			// mgr-spawn sees it as foreign. Before the fix the spawner dropped it
+			// (foreign) and the goal's own manager dropped it on the spawn-edge
+			// liveness branch — kept by nobody. After the fix the goal's manager keeps
+			// it, the spawner does not, and no fleet double-keep (ownedOnSpawnEdge).
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
+				perManager: map[string]stubGoalVerdict{
+					"mgr-goal":  {foreign: false, ok: true},
+					"mgr-spawn": {goal: "Other Goal", foreign: true, ok: true},
+				},
+			})))
+			Expect(carrier.recorded()).To(HaveLen(1))
+			Expect(carrier.recorded()[0].session).To(Equal("mgr-goal"))
+		},
+	)
+
+	It(
+		"TestDeadGoalOwnerFallsBackToFleetManager — a card whose goal manager is dead reaches the Fleet Manager",
+		func() {
+			live["mgr-spawn"] = true
+			live["fleet-1"] = true
+			// mgr-dead is NOT live.
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-spawn", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-spawn"),
+			}, nil)
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+
+			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
+				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
+			}}
+			// The card's goal belongs to mgr-dead (not live) and mgr-spawn sees it as
+			// foreign, so the spawner drops it and no goal manager keeps it. Before the
+			// fix ownedOnSpawnEdge blocked the Fleet (the spawner is a live manager) and
+			// the card reached nobody; after the fix the Fleet keeps it.
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(&stubGoalScope{
+					perManager: map[string]stubGoalVerdict{
+						"mgr-spawn": {goal: "Dead Goal", foreign: true, ok: true},
+					},
+					goalOwner: map[string]string{"w-1": "mgr-dead"},
+				}),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.recorded()).To(HaveLen(1))
+			Expect(carrier.recorded()[0].session).To(Equal("fleet-1"))
+		},
+	)
+
+	It(
+		"TestBusyComposerRetainsTheWakeUntilFree — a busy-composer deferral is not lost and delivers once the composer frees",
+		func() {
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+			job := newJob()
+			carrier.setVerdict(pkg.DeliveryRetry)
+
+			// The composer is busy: the wake is deferred (retained), never delivered — no
+			// emission is recorded, so the busy attempt did not land.
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			Expect(sink.records).To(BeEmpty())
+
+			// The composer frees; the retained wake is delivered on a later pass — the
+			// deferral was not a drop. (The wake_queued / wake_drained lines make this
+			// retention observable in production.)
+			carrier.setVerdict(pkg.DeliveryOK)
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			Expect(sink.records).To(HaveLen(1))
+			Expect(sink.records[0].ItemIDs).To(ConsistOf(pkg.ItemID("item-1")))
+		},
+	)
+
+	It(
 		"TestNoGoalTaskGoesToTheFleetManagerOnly — a card whose task declares no goal wakes only the Fleet Manager",
 		func() {
 			// The task EXISTS but declares no `goals:`, so Foreign answers
@@ -628,6 +715,78 @@ var _ = Describe("manager wake job", func() {
 				pkg.WithManagerWakeFleetRegistry(fleet),
 			))
 			Expect(carrier.recorded()).To(BeEmpty())
+		},
+	)
+
+	It(
+		"TestFleetManagerWithoutLedgerRowIsStillWoken — the unowned class reaches a tab-started Fleet Manager",
+		func() {
+			// ⚠️ The regression this change exists for. `keeps()` routes the
+			// unowned and task-with-no-goal classes to the Fleet Manager ALONE,
+			// reading the REGISTRY — but `liveManagers()` enumerated the ledger,
+			// and a Fleet Manager started in a plain tab writes no ledger row.
+			// Measured 2026-11-26: `9564fdf5`, `7f512f18`, `52b0bf3e` and
+			// `1b75167a` are all absent from `GET /api/1.0/session-ledger`, and
+			// 62 of the 118 operator-answered manager-tier gates were in that
+			// class with no wake typed for any of them.
+			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
+				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
+			}}
+			live["mgr-1"] = true
+			live["fleet-1"] = true
+			// The ledger carries the goal manager ONLY: fleet-1 has no row.
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-1", "manager", ""),
+			}, nil)
+			store.ReadReturns(pkg.Items{wakeItem("item-cron", "exit-observer-keeper")}, nil)
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(&stubGoalScope{noTask: true}),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.sessions()).To(Equal([]string{"fleet-1"}))
+
+			// Negative control: the same registration, not live, is still typed
+			// nowhere — adding it must never route an unowned card to a dead
+			// session.
+			carrier = newWakeRecordingCarrier()
+			live["fleet-1"] = false
+			store.ReadReturns(pkg.Items{wakeItem("item-cron", "exit-observer-keeper")}, nil)
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(&stubGoalScope{noTask: true}),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.recorded()).To(BeEmpty())
+		},
+	)
+
+	It(
+		"TestCrossVaultSpawnerStillReachesTheFleetManager — a manager in another vault does not suppress the Fleet Manager",
+		func() {
+			// ⚠️ The bot's round-2 finding. The own-worker branch confers ownership
+			// only when the spawner is live AND both sessions sit in one vault; a
+			// cross-vault manager deliberately falls through to the unowned
+			// routing. A guard that omitted the vault check would answer "owned
+			// elsewhere" for a card the own-worker branch declined, and the card
+			// would be woken to NOBODY — the class this change exists to remove.
+			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
+				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
+			}}
+			live["mgr-1"] = true
+			live["fleet-1"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRowInVault(
+					"mgr-1", "manager", "", "/Users/x/Documents/Obsidian/private-personal",
+				),
+				ledgerRowInVault(
+					"w-cross", "agent", "mgr-1", "/Users/x/Documents/Obsidian/seibert-brogrammers",
+				),
+			}, nil)
+			store.ReadReturns(pkg.Items{wakeItem("item-cross", "w-cross")}, nil)
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(&stubGoalScope{noTask: true}),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.sessions()).To(Equal([]string{"fleet-1"}))
 		},
 	)
 
@@ -964,10 +1123,33 @@ type stubGoalScope struct {
 	foreign bool
 	ok      bool
 	noTask  bool
+	// perManager overrides the fixed answer for a named manager, so one pass can
+	// model a goal's own manager (foreign=false) and a different spawner
+	// (foreign=true) at once.
+	perManager map[string]stubGoalVerdict
+	// goalOwner scripts GoalOwner per session id.
+	goalOwner map[string]string
 }
 
-func (s *stubGoalScope) Foreign(_, _ string) (string, bool, bool) {
+// stubGoalVerdict is one manager's scripted Foreign answer.
+type stubGoalVerdict struct {
+	goal    string
+	foreign bool
+	ok      bool
+}
+
+func (s *stubGoalScope) Foreign(managerSession, _ string) (string, bool, bool) {
+	if v, ok := s.perManager[managerSession]; ok {
+		return v.goal, v.foreign, v.ok
+	}
 	return s.goal, s.foreign, s.ok
+}
+
+func (s *stubGoalScope) GoalOwner(session string) (string, bool) {
+	if owner, ok := s.goalOwner[session]; ok {
+		return owner, true
+	}
+	return "", false
 }
 
 // SessionResolved separates the cron class (no task row) from a real task that
@@ -985,3 +1167,179 @@ type stubFleetRegistry struct {
 func (s *stubFleetRegistry) Registrations(_ context.Context) []pkg.FleetManagerRegistration {
 	return s.registrations
 }
+
+// recordingTranscriptSource records the open-item set the pass hands it.
+type recordingTranscriptSource struct {
+	seen map[string]struct{}
+}
+
+func (r *recordingTranscriptSource) GateStates(
+	_ context.Context,
+	sessionIDs []string,
+	openItems map[string]struct{},
+) (pkg.ManagerGateStates, error) {
+	r.seen = openItems
+	states := make(pkg.ManagerGateStates, 0, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		states = append(states, pkg.ManagerGateState{SessionID: sessionID, Label: sessionID})
+	}
+	return states, nil
+}
+
+// stubGateTracker accepts every pass and emits nothing.
+type stubGateTracker struct{}
+
+func (s *stubGateTracker) Observe(
+	_ context.Context,
+	_ pkg.ManagerGateObserveInput,
+) (pkg.ManagerGateOutcome, error) {
+	return pkg.ManagerGateOutcome{}, nil
+}
+
+var _ = Describe("manager wake transcript source wiring", func() {
+	It("OpenItemSetReachesTheTranscriptSource", func() {
+		store := &mocks.AttentionStore{}
+		ledger := &mocks.SessionLedgerStore{}
+		provenance := &mocks.ProvenanceResolver{}
+		provenance.ResolveReturns(pkg.Provenances{})
+		notifier := &mocks.AttentionChangeNotifier{}
+		notifier.SubscribeReturns(make(chan struct{}), func() {})
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC))
+		})
+		store.IsSessionLiveReturns(true)
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			ledgerRow("mgr-1", "manager", ""),
+			ledgerRow("w-1", "agent", "mgr-1"),
+		}, nil)
+		store.ReadReturns(pkg.Items{
+			{ItemID: "i1", ProducerID: "w-1", LivenessRef: "session:w-1", State: pkg.OpenState},
+			{ItemID: "i2", State: pkg.OpenState},
+		}, nil)
+
+		source := &recordingTranscriptSource{}
+		job := pkg.NewManagerWakeJob(
+			store, ledger, provenance, newWakeRecordingCarrier(), notifier, clock,
+			&recordingEmissionSink{},
+			pkg.WithManagerWakeTranscriptSource(source, &stubGateTracker{}),
+		)
+		Expect(job.WakeOnce(context.Background())).To(Succeed())
+		Expect(source.seen).To(HaveKey("w-1"))
+		Expect(source.seen).NotTo(HaveKey(""))
+	})
+})
+
+// openItemStateSource computes a tracked session's gate decision FROM the open
+// set the pass hands it: gated when the session holds an open item, cleared
+// otherwise. It is the seam the two arms exercise — the store item reaching the
+// source as `openItems` is what must change the typed line.
+type openItemStateSource struct {
+	seen map[string]struct{}
+}
+
+func (s *openItemStateSource) GateStates(
+	_ context.Context,
+	sessionIDs []string,
+	openItems map[string]struct{},
+) (pkg.ManagerGateStates, error) {
+	s.seen = openItems
+	states := make(pkg.ManagerGateStates, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		state := pkg.ManagerGateState{SessionID: id, Label: id, Decision: pkg.ManagerGateCleared}
+		if _, open := openItems[id]; open {
+			state.Decision = pkg.ManagerGateGated
+			state.Reason = "store:open-item"
+		}
+		states = append(states, state)
+	}
+	return states, nil
+}
+
+// clearedOnlyTracker is the real tracker's CLEARED-only-on-Cleared rule reduced
+// to the emit seam these arms exercise: it emits a CLEARED record for a cleared
+// state and nothing for a gated one. The real tracker's multi-pass stability and
+// persistence are covered by its own specs.
+type clearedOnlyTracker struct{}
+
+func (t *clearedOnlyTracker) Observe(
+	_ context.Context,
+	in pkg.ManagerGateObserveInput,
+) (pkg.ManagerGateOutcome, error) {
+	records := make([]pkg.ManagerGateRecord, 0, len(in.States))
+	for _, state := range in.States {
+		if state.Decision != pkg.ManagerGateCleared {
+			continue
+		}
+		records = append(records, pkg.ManagerGateRecord{
+			Kind:    pkg.ManagerGateRecordCleared,
+			Session: state.SessionID,
+			Label:   state.Label,
+			Detail:  "left the gated set",
+		})
+	}
+	return pkg.ManagerGateOutcome{Records: records}, nil
+}
+
+// hasClearedLine reports whether any recorded call typed the cleared line for
+// the given manager.
+func hasClearedLine(calls []wakeCall, manager string) bool {
+	const prefix = "attention cleared: "
+	for _, call := range calls {
+		if call.session == manager && len(call.text) >= len(prefix) &&
+			call.text[:len(prefix)] == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+var _ = Describe("GateArmsOpenItemSuppressesClear", func() {
+	var (
+		store      *mocks.AttentionStore
+		ledger     *mocks.SessionLedgerStore
+		provenance *mocks.ProvenanceResolver
+		notifier   *mocks.AttentionChangeNotifier
+		carrier    *wakeRecordingCarrier
+		source     *openItemStateSource
+		job        pkg.ManagerWakeJob
+	)
+
+	BeforeEach(func() {
+		store = &mocks.AttentionStore{}
+		ledger = &mocks.SessionLedgerStore{}
+		provenance = &mocks.ProvenanceResolver{}
+		provenance.ResolveReturns(pkg.Provenances{})
+		notifier = &mocks.AttentionChangeNotifier{}
+		notifier.SubscribeReturns(make(chan struct{}), func() {})
+		carrier = newWakeRecordingCarrier()
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC))
+		})
+		store.IsSessionLiveReturns(true)
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			ledgerRow("mgr-1", "manager", ""),
+			ledgerRow("w-1", "agent", "mgr-1"),
+		}, nil)
+		source = &openItemStateSource{}
+		job = pkg.NewManagerWakeJob(
+			store, ledger, provenance, carrier, notifier, clock,
+			&recordingEmissionSink{},
+			pkg.WithManagerWakeTranscriptSource(source, &clearedOnlyTracker{}),
+		)
+	})
+
+	It("types the cleared line for a parked session holding no open item", func() {
+		store.ReadReturns(pkg.Items{}, nil)
+		Expect(job.WakeOnce(context.Background())).To(Succeed())
+		Expect(hasClearedLine(carrier.recorded(), "mgr-1")).To(BeTrue())
+	})
+
+	It("types no cleared line for a parked session holding an open item", func() {
+		store.ReadReturns(pkg.Items{
+			{ItemID: "i1", ProducerID: "w-1", LivenessRef: "session:w-1", State: pkg.OpenState},
+		}, nil)
+		Expect(job.WakeOnce(context.Background())).To(Succeed())
+		Expect(source.seen).To(HaveKey("w-1"))
+		Expect(hasClearedLine(carrier.recorded(), "mgr-1")).To(BeFalse())
+	})
+})
