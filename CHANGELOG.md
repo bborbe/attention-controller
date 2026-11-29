@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: the stage-delta collector folds the attention store instead of materialising it. `GET /metrics` stalled for 20–28 s once per 300 s refresh window because `compute()` read the whole history into a slice and every delivery attempt into a map before folding them; over the ~40,000 rows the store carries, that live set turned one scrape into a GC storm (profile 2026-11-28: `compute` 5.93 s of application CPU, the rest scanning the heap). It now walks both populations and folds as it goes, retaining only the settlement time of delivered attempts. The histogram's population, order, buckets and label set are unchanged. Adds `attention_stage_delta_recomputes_total`, a counter incremented only by an actual recompute — never by a cache hit — so a sampling window can prove it straddled one.
+
 ## v0.113.1
 
 - fix: the React board coalesces its re-reads. Each stream event refetches `GET /api/1.0/attention/board` through one loader: one read in flight plus one trailing read, and stale responses are dropped. A burst of upserts no longer fans out into parallel reads that can land out of order. Each card is keyed on its item id, so an echo no longer steals focus from a field being typed in, and a missing `/assets/` file answers 404 instead of the index document (#366). These lines were folded into the `v0.113.0` entry by #366's merge, but that tag does not contain #366; they are moved here and the `v0.113.0` entry is restored to its released text.

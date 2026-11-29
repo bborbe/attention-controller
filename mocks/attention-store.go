@@ -99,6 +99,18 @@ type AttentionStore struct {
 		result1 map[pkg.ItemID]pkg.DeliveryAttempt
 		result2 error
 	}
+	DeliveryAttemptsEachStub        func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error
+	deliveryAttemptsEachMutex       sync.RWMutex
+	deliveryAttemptsEachArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+	}
+	deliveryAttemptsEachReturns struct {
+		result1 error
+	}
+	deliveryAttemptsEachReturnsOnCall map[int]struct {
+		result1 error
+	}
 	DeliveryParksStub        func(context.Context) (map[pkg.ItemID]pkg.DeliveryPark, error)
 	deliveryParksMutex       sync.RWMutex
 	deliveryParksArgsForCall []struct {
@@ -199,6 +211,18 @@ type AttentionStore struct {
 	historyCreatedSinceReturnsOnCall map[int]struct {
 		result1 pkg.Items
 		result2 error
+	}
+	HistoryEachStub        func(context.Context, func(pkg.Item) error) error
+	historyEachMutex       sync.RWMutex
+	historyEachArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pkg.Item) error
+	}
+	historyEachReturns struct {
+		result1 error
+	}
+	historyEachReturnsOnCall map[int]struct {
+		result1 error
 	}
 	HistoryJSONStub        func(context.Context, int, int, ...pkg.HistoryFilter) ([]byte, error)
 	historyJSONMutex       sync.RWMutex
@@ -794,6 +818,68 @@ func (fake *AttentionStore) DeliveryAttemptsReturnsOnCall(i int, result1 map[pkg
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) DeliveryAttemptsEach(arg1 context.Context, arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error) error {
+	fake.deliveryAttemptsEachMutex.Lock()
+	ret, specificReturn := fake.deliveryAttemptsEachReturnsOnCall[len(fake.deliveryAttemptsEachArgsForCall)]
+	fake.deliveryAttemptsEachArgsForCall = append(fake.deliveryAttemptsEachArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+	}{arg1, arg2})
+	stub := fake.DeliveryAttemptsEachStub
+	fakeReturns := fake.deliveryAttemptsEachReturns
+	fake.recordInvocation("DeliveryAttemptsEach", []interface{}{arg1, arg2})
+	fake.deliveryAttemptsEachMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachCallCount() int {
+	fake.deliveryAttemptsEachMutex.RLock()
+	defer fake.deliveryAttemptsEachMutex.RUnlock()
+	return len(fake.deliveryAttemptsEachArgsForCall)
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachCalls(stub func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = stub
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachArgsForCall(i int) (context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) {
+	fake.deliveryAttemptsEachMutex.RLock()
+	defer fake.deliveryAttemptsEachMutex.RUnlock()
+	argsForCall := fake.deliveryAttemptsEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachReturns(result1 error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = nil
+	fake.deliveryAttemptsEachReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachReturnsOnCall(i int, result1 error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = nil
+	if fake.deliveryAttemptsEachReturnsOnCall == nil {
+		fake.deliveryAttemptsEachReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.deliveryAttemptsEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *AttentionStore) DeliveryParks(arg1 context.Context) (map[pkg.ItemID]pkg.DeliveryPark, error) {
 	fake.deliveryParksMutex.Lock()
 	ret, specificReturn := fake.deliveryParksReturnsOnCall[len(fake.deliveryParksArgsForCall)]
@@ -1250,6 +1336,68 @@ func (fake *AttentionStore) HistoryCreatedSinceReturnsOnCall(i int, result1 pkg.
 		result1 pkg.Items
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *AttentionStore) HistoryEach(arg1 context.Context, arg2 func(pkg.Item) error) error {
+	fake.historyEachMutex.Lock()
+	ret, specificReturn := fake.historyEachReturnsOnCall[len(fake.historyEachArgsForCall)]
+	fake.historyEachArgsForCall = append(fake.historyEachArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pkg.Item) error
+	}{arg1, arg2})
+	stub := fake.HistoryEachStub
+	fakeReturns := fake.historyEachReturns
+	fake.recordInvocation("HistoryEach", []interface{}{arg1, arg2})
+	fake.historyEachMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) HistoryEachCallCount() int {
+	fake.historyEachMutex.RLock()
+	defer fake.historyEachMutex.RUnlock()
+	return len(fake.historyEachArgsForCall)
+}
+
+func (fake *AttentionStore) HistoryEachCalls(stub func(context.Context, func(pkg.Item) error) error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = stub
+}
+
+func (fake *AttentionStore) HistoryEachArgsForCall(i int) (context.Context, func(pkg.Item) error) {
+	fake.historyEachMutex.RLock()
+	defer fake.historyEachMutex.RUnlock()
+	argsForCall := fake.historyEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) HistoryEachReturns(result1 error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = nil
+	fake.historyEachReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) HistoryEachReturnsOnCall(i int, result1 error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = nil
+	if fake.historyEachReturnsOnCall == nil {
+		fake.historyEachReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.historyEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *AttentionStore) HistoryJSON(arg1 context.Context, arg2 int, arg3 int, arg4 ...pkg.HistoryFilter) ([]byte, error) {

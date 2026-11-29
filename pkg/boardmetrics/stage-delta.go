@@ -28,6 +28,17 @@ import (
 // expose the family under a name nothing greps for.
 const stageDeltaFamily = "attention_stage_delta_seconds"
 
+// stageDeltaRecomputesFamily counts the population reads this collector has
+// completed.
+//
+// ⚠️ It is a monotonic Counter, never a Gauge or a timestamp: the regression
+// check reads whether it ADVANCED inside a sampling window, and a counter's
+// increase is the one signal a reset cannot fake. It is incremented inside
+// compute() only, so a scrape served from the 300 s cache cannot satisfy it —
+// which is exactly what makes it evidence that a window straddled a recompute
+// rather than merely missed one.
+const stageDeltaRecomputesFamily = "attention_stage_delta_recomputes_total"
+
 // stageDeltaRefreshInterval bounds how often the population is read.
 //
 // It is 300s because the local metrics pusher
@@ -56,20 +67,28 @@ var stageDeltaBuckets = []float64{
 // It is deliberately not pkg.AttentionStore: the collector only reads, and
 // taking the whole interface would let a future edit reach a write method
 // without anything objecting. pkg.AttentionStore satisfies it.
+//
+// ⚠️ It is the FOLDING form of both reads, not History/DeliveryAttempts. This
+// collector aggregates the population and retains nothing per item, so it must
+// not materialise either the item slice or the attempt map: over the ~40,000
+// rows this store carries, those two live sets are what turned one scrape into a
+// 20 s GC storm (profile 2026-11-28: compute 5.93 s of application CPU, the rest
+// scanning the heap). The folding reads walk the same population, in the same
+// order, with the same exclusions, so the histogram they produce is the
+// histogram the materialising reads produced.
 type StageDeltaSource interface {
-	// History returns the store's items, newest first. limit <= 0 is the
-	// unbounded form, which is the population this collector measures. It is
-	// used rather than Read/ReadBoard because those remove dead items as a side
-	// effect, and a metrics scrape must not mutate what it measures.
-	History(
-		ctx context.Context,
-		limit int,
-		offset int,
-		filters ...pkg.HistoryFilter,
-	) (pkg.Items, error)
+	// HistoryEach walks the population History(0, 0) returns, newest first, and
+	// hands each item to visit as it is decoded. It is used rather than
+	// Read/ReadBoard because those remove dead items as a side effect, and a
+	// metrics scrape must not mutate what it measures.
+	HistoryEach(ctx context.Context, visit func(pkg.Item) error) error
 
-	// DeliveryAttempts returns every recorded delivery attempt in one read.
-	DeliveryAttempts(ctx context.Context) (map[pkg.ItemID]pkg.DeliveryAttempt, error)
+	// DeliveryAttemptsEach walks every recorded delivery attempt in one read
+	// transaction and hands each to visit.
+	DeliveryAttemptsEach(
+		ctx context.Context,
+		visit func(pkg.ItemID, pkg.DeliveryAttempt) error,
+	) error
 }
 
 // stageDeltaPair is one legal delta: the two stage names it spans, and how to
@@ -86,52 +105,71 @@ type stageDeltaPair struct {
 	// carries both of the pair's stages. An absent stage yields ok=false, and
 	// the item contributes no observation to this pair — never a zero, and
 	// never a substitute field.
-	seconds func(item pkg.Item, attempts map[pkg.ItemID]pkg.DeliveryAttempt) (float64, bool)
+	//
+	// delivery is the item's settled delivery; hasDelivery is false when the
+	// item has no delivered attempt, in which case delivery is the zero value.
+	// Only the answered→delivered pair reads either; the other three ignore
+	// both. Passing the value plus its presence, rather than a pointer, keeps
+	// the fold free of one allocation per delivered item.
+	seconds func(
+		item pkg.Item,
+		delivery stageDeltaDelivery,
+		hasDelivery bool,
+	) (float64, bool)
+}
+
+// stageDeltaDelivery is the only part of a delivery attempt this collector
+// retains: the instant the delivery settled.
+//
+// ⚠️ It is a struct rather than the attempt itself so the fold can drop the
+// attempt map. A full pkg.DeliveryAttempt per delivered card is what the
+// materialising read held; the settlement time is the one field the
+// answered→delivered delta needs, and the outcome test happens at the walk,
+// where the whole attempt is already in hand.
+type stageDeltaDelivery struct {
+	settledAt libtime.DateTime
 }
 
 var stageDeltaPairs = []stageDeltaPair{
 	{
 		from: "asked",
 		to:   "created",
-		seconds: func(item pkg.Item, _ map[pkg.ItemID]pkg.DeliveryAttempt) (float64, bool) {
+		seconds: func(item pkg.Item, _ stageDeltaDelivery, _ bool) (float64, bool) {
 			return secondsBetween(item.AskedAt, &item.CreatedAt)
 		},
 	},
 	{
 		from: "created",
 		to:   "displayed",
-		seconds: func(item pkg.Item, _ map[pkg.ItemID]pkg.DeliveryAttempt) (float64, bool) {
+		seconds: func(item pkg.Item, _ stageDeltaDelivery, _ bool) (float64, bool) {
 			return secondsBetween(&item.CreatedAt, item.DisplayedAt)
 		},
 	},
 	{
 		from: "displayed",
 		to:   "answered",
-		seconds: func(item pkg.Item, _ map[pkg.ItemID]pkg.DeliveryAttempt) (float64, bool) {
+		seconds: func(item pkg.Item, _ stageDeltaDelivery, _ bool) (float64, bool) {
 			return secondsBetween(item.DisplayedAt, item.AnsweredAt)
 		},
 	},
 	{
 		from: "answered",
 		to:   "delivered",
-		seconds: func(item pkg.Item, attempts map[pkg.ItemID]pkg.DeliveryAttempt) (float64, bool) {
-			attempt, ok := attempts[item.ItemID]
-			if !ok {
-				return 0, false
-			}
+		seconds: func(item pkg.Item, delivery stageDeltaDelivery, hasDelivery bool) (float64, bool) {
 			// ⚠️ Only a delivered attempt is the delivery. A failed or held
 			// attempt carries an AttemptedAt of its own, but the contract says
 			// the release IS the delivery — counting either would report a
 			// delivery time for an answer that never arrived, which is 245 of
-			// the 736 answered cards measured on 2026-11-11.
-			if attempt.EffectiveOutcome() != pkg.DeliveredOutcome {
+			// the 736 answered cards measured on 2026-11-11. The outcome test
+			// happens at the attempt walk, so an item with no delivered attempt
+			// arrives here with hasDelivery false.
+			if !hasDelivery {
 				return 0, false
 			}
 			// ⚠️ The settlement's own time, not the last write's: a redundant
 			// carrier can overwrite AttemptedAt after the delivery, and the
 			// answered->delivered latency is the delivery's, not its echo's.
-			settledAt := attempt.EffectiveAttemptedAt()
-			return secondsBetween(item.AnsweredAt, &settledAt)
+			return secondsBetween(item.AnsweredAt, &delivery.settledAt)
 		},
 	},
 }
@@ -187,6 +225,15 @@ func NewStageDeltaCollector(
 	source StageDeltaSource,
 	now libtime.CurrentDateTimeGetter,
 ) prometheus.Collector {
+	recomputes := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: stageDeltaRecomputesFamily,
+		Help: "Total number of times the stage-delta population has been recomputed. " +
+			"Incremented only by an actual recompute, never by a cache hit.",
+	})
+	// ⚠️ Pre-initialized so the series exists before the first recompute. A
+	// counter that only appears after 300 s leaves a window that starts on a
+	// fresh process with nothing to compare, which reads as "did not advance".
+	recomputes.Add(0)
 	collector := &stageDeltaCollector{
 		desc: prometheus.NewDesc(
 			stageDeltaFamily,
@@ -195,19 +242,21 @@ func NewStageDeltaCollector(
 			[]string{"from", "to"},
 			nil,
 		),
-		ctx:    ctx,
-		source: source,
-		now:    now,
+		ctx:        ctx,
+		source:     source,
+		now:        now,
+		recomputes: recomputes,
 	}
-	registry.MustRegister(collector)
+	registry.MustRegister(collector, recomputes)
 	return collector
 }
 
 type stageDeltaCollector struct {
-	desc   *prometheus.Desc
-	ctx    context.Context
-	source StageDeltaSource
-	now    libtime.CurrentDateTimeGetter
+	desc       *prometheus.Desc
+	ctx        context.Context
+	source     StageDeltaSource
+	now        libtime.CurrentDateTimeGetter
+	recomputes prometheus.Counter
 
 	// mu guards the cached reading AND is held across the population read, so
 	// two scrapes arriving together share one read instead of starting one
@@ -274,16 +323,22 @@ func (c *stageDeltaCollector) reading() []stageDeltaHistogram {
 	return snapshot
 }
 
-// compute reads the population once and folds every item into the four pairs.
+// compute walks the population once and folds every item into the four pairs.
+//
+// ⚠️ It walks, it does not materialise. The previous form read the whole
+// population into a slice and every delivery attempt into a map, then folded
+// them; over the ~40,000 rows this store carries that live set is what turned
+// one scrape into a 20 s GC storm (profile 2026-11-28: compute 5.93 s of
+// application CPU, the rest scanning the heap). Two folding walks replace it:
+//
+//  1. the attempts, retaining only the settlement time of a DELIVERED attempt,
+//     keyed by item id — the one field the answered→delivered pair needs;
+//  2. the history population, folded pair by pair as each item is decoded.
+//
+// The population, the order and the exclusions are the ones the materialising
+// reads used, so the histograms are unchanged; what is gone is the live set.
 func (c *stageDeltaCollector) compute() ([]stageDeltaHistogram, error) {
-	// ⚠️ History, never Read or ReadBoard: both remove dead items from the
-	// store as a side effect, and a metrics scrape must not mutate the
-	// population it measures. limit <= 0 is the unbounded form.
-	items, err := c.source.History(c.ctx, 0, 0)
-	if err != nil {
-		return nil, err
-	}
-	attempts, err := c.source.DeliveryAttempts(c.ctx)
+	deliveries, err := c.deliveries()
 	if err != nil {
 		return nil, err
 	}
@@ -302,18 +357,10 @@ func (c *stageDeltaCollector) compute() ([]stageDeltaHistogram, error) {
 		counts[i] = make([]uint64, len(stageDeltaBuckets))
 	}
 
-	for _, item := range items {
-		// The population is in the tens of thousands, so a cancelled process
-		// should stop the scan rather than finish it: this loop is the only
-		// long-running one here, and the caller of a scrape is a process
-		// shutting down as often as it is a Prometheus server.
-		select {
-		case <-c.ctx.Done():
-			return nil, c.ctx.Err()
-		default:
-		}
+	err = c.source.HistoryEach(c.ctx, func(item pkg.Item) error {
+		delivery, hasDelivery := deliveries[item.ItemID]
 		for i, pair := range stageDeltaPairs {
-			seconds, ok := pair.seconds(item, attempts)
+			seconds, ok := pair.seconds(item, delivery, hasDelivery)
 			if !ok {
 				continue
 			}
@@ -330,9 +377,41 @@ func (c *stageDeltaCollector) compute() ([]stageDeltaHistogram, error) {
 				counts[i][index]++
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
+	// ⚠️ Incremented only after BOTH walks succeeded. A recompute that failed
+	// halfway serves the previous snapshot, and counting it would let a broken
+	// window satisfy the regression check that reads this counter.
+	c.recomputes.Inc()
 	return foldToHistograms(counts, sums, totals), nil
+}
+
+// deliveries returns the settlement time of every DELIVERED attempt, keyed by
+// item id.
+//
+// ⚠️ It retains one field per delivered attempt rather than the attempt map the
+// materialising read built. The outcome test happens here, where the whole
+// attempt is in hand, so the fold only ever sees attempts that are deliveries.
+func (c *stageDeltaCollector) deliveries() (map[pkg.ItemID]stageDeltaDelivery, error) {
+	deliveries := make(map[pkg.ItemID]stageDeltaDelivery)
+	err := c.source.DeliveryAttemptsEach(
+		c.ctx,
+		func(itemID pkg.ItemID, attempt pkg.DeliveryAttempt) error {
+			if attempt.EffectiveOutcome() != pkg.DeliveredOutcome {
+				return nil
+			}
+			deliveries[itemID] = stageDeltaDelivery{settledAt: attempt.EffectiveAttemptedAt()}
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return deliveries, nil
 }
 
 // foldToHistograms accumulates per-bucket counts into the cumulative form and

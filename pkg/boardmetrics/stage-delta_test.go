@@ -6,6 +6,7 @@ package boardmetrics_test
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	stdtime "time"
@@ -33,6 +34,21 @@ func stageDeltaFamilyFor(registry *prometheus.Registry) *dto.MetricFamily {
 		}
 	}
 	return nil
+}
+
+// recomputeCount returns the value of attention_stage_delta_recomputes_total,
+// scraping once. It fails the spec when the counter is not exposed.
+func recomputeCount(registry *prometheus.Registry) float64 {
+	families, err := registry.Gather()
+	Expect(err).Should(BeNil())
+	for _, family := range families {
+		if family.GetName() == "attention_stage_delta_recomputes_total" {
+			Expect(family.GetMetric()).To(HaveLen(1))
+			return family.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	Fail("attention_stage_delta_recomputes_total is not exposed")
+	return 0
 }
 
 // stageDeltaFor returns the single histogram carrying the given label pair,
@@ -109,6 +125,44 @@ func pointerTo(at stdtime.Time) *stdtime.Time {
 	return &value
 }
 
+// stubHistory makes the source serve items through the folding History walk, in
+// the order given. It is the mock form of the read the collector actually makes.
+func stubHistory(source *mocks.StageDeltaSource, items pkg.Items, walkErr error) {
+	source.HistoryEachCalls(func(_ context.Context, visit func(pkg.Item) error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		for _, item := range items {
+			if err := visit(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// stubAttempts makes the source serve attempts through the folding attempt walk.
+// Map order is irrelevant: the collector folds attempts into a keyed lookup.
+func stubAttempts(
+	source *mocks.StageDeltaSource,
+	attempts map[pkg.ItemID]pkg.DeliveryAttempt,
+	walkErr error,
+) {
+	source.DeliveryAttemptsEachCalls(
+		func(_ context.Context, visit func(pkg.ItemID, pkg.DeliveryAttempt) error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			for id, attempt := range attempts {
+				if err := visit(id, attempt); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	)
+}
+
 var _ = Describe("StageDeltaCollector", func() {
 	var (
 		registry *prometheus.Registry
@@ -119,8 +173,8 @@ var _ = Describe("StageDeltaCollector", func() {
 	BeforeEach(func() {
 		registry = prometheus.NewRegistry()
 		source = &mocks.StageDeltaSource{}
-		source.HistoryReturns(pkg.Items{}, nil)
-		source.DeliveryAttemptsReturns(map[pkg.ItemID]pkg.DeliveryAttempt{}, nil)
+		stubHistory(source, pkg.Items{}, nil)
+		stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{}, nil)
 		clock = stdtime.Date(2026, 11, 13, 10, 0, 0, 0, stdtime.UTC)
 	})
 
@@ -141,7 +195,7 @@ var _ = Describe("StageDeltaCollector", func() {
 	Context("the exposed label set", func() {
 		It("carries exactly from and to, and exactly the four contract pairs", func() {
 			base := clock
-			source.HistoryReturns(pkg.Items{
+			stubHistory(source, pkg.Items{
 				itemAt(
 					"a",
 					base,
@@ -150,7 +204,7 @@ var _ = Describe("StageDeltaCollector", func() {
 					pointerTo(base.Add(9*stdtime.Second)),
 				),
 			}, nil)
-			source.DeliveryAttemptsReturns(map[pkg.ItemID]pkg.DeliveryAttempt{
+			stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{
 				"a": {
 					ItemID:      pkg.ItemID("a"),
 					Outcome:     pkg.DeliveredOutcome,
@@ -203,7 +257,7 @@ var _ = Describe("StageDeltaCollector", func() {
 
 	It("suppresses only the deltas touching a missing stage", func() {
 		base := clock
-		source.HistoryReturns(pkg.Items{
+		stubHistory(source, pkg.Items{
 			itemAt(
 				"no-asked",
 				base,
@@ -212,7 +266,7 @@ var _ = Describe("StageDeltaCollector", func() {
 				pointerTo(base.Add(9*stdtime.Second)),
 			),
 		}, nil)
-		source.DeliveryAttemptsReturns(map[pkg.ItemID]pkg.DeliveryAttempt{
+		stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{
 			"no-asked": {
 				ItemID:      pkg.ItemID("no-asked"),
 				Outcome:     pkg.DeliveredOutcome,
@@ -238,7 +292,7 @@ var _ = Describe("StageDeltaCollector", func() {
 
 	It("observes a negative delta unclamped", func() {
 		base := clock
-		source.HistoryReturns(pkg.Items{
+		stubHistory(source, pkg.Items{
 			itemAt("skewed", base, pointerTo(base.Add(30*stdtime.Second)), nil, nil),
 		}, nil)
 
@@ -257,7 +311,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		"counts an observation above the top bucket, and keeps it out of the finite buckets",
 		func() {
 			base := clock
-			source.HistoryReturns(pkg.Items{
+			stubHistory(source, pkg.Items{
 				itemAt("slow", base, nil, pointerTo(base.Add(7*stdtime.Hour)), nil),
 			}, nil)
 
@@ -276,13 +330,13 @@ var _ = Describe("StageDeltaCollector", func() {
 
 	It("counts only a delivered attempt as the delivery", func() {
 		base := clock
-		source.HistoryReturns(pkg.Items{
+		stubHistory(source, pkg.Items{
 			itemAt("ok", base, nil, pointerTo(base), pointerTo(base.Add(stdtime.Second))),
 			itemAt("failed", base, nil, pointerTo(base), pointerTo(base.Add(stdtime.Second))),
 			itemAt("held", base, nil, pointerTo(base), pointerTo(base.Add(stdtime.Second))),
 		}, nil)
 		attempted := libtime.DateTime(base.Add(10 * stdtime.Second))
-		source.DeliveryAttemptsReturns(map[pkg.ItemID]pkg.DeliveryAttempt{
+		stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{
 			"ok": {
 				ItemID:      pkg.ItemID("ok"),
 				Outcome:     pkg.DeliveredOutcome,
@@ -309,7 +363,7 @@ var _ = Describe("StageDeltaCollector", func() {
 
 	It("reports a snapshot of the population, not an accumulation", func() {
 		base := clock
-		source.HistoryReturns(pkg.Items{
+		stubHistory(source, pkg.Items{
 			itemAt("a", base, nil, pointerTo(base.Add(2*stdtime.Second)), nil),
 		}, nil)
 		register()
@@ -324,7 +378,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		).To(BeNumerically("==", 1))
 
 		// One more item, and the clock past the bound: recomputed, not added to.
-		source.HistoryReturns(pkg.Items{
+		stubHistory(source, pkg.Items{
 			itemAt("a", base, nil, pointerTo(base.Add(2*stdtime.Second)), nil),
 			itemAt("b", base, nil, pointerTo(base.Add(3*stdtime.Second)), nil),
 		}, nil)
@@ -340,25 +394,23 @@ var _ = Describe("StageDeltaCollector", func() {
 		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
-		Expect(source.HistoryCallCount()).To(Equal(1))
+		Expect(source.HistoryEachCallCount()).To(Equal(1))
 
 		clock = clock.Add(301 * stdtime.Second)
 		stageDeltaPairsOf(registry)
-		Expect(source.HistoryCallCount()).To(Equal(2))
+		Expect(source.HistoryEachCallCount()).To(Equal(2))
 	})
 
 	It("shares one read between concurrent scrapes", func() {
 		block := make(chan struct{})
 		entered := make(chan struct{}, 1)
-		source.HistoryCalls(func(
+		source.HistoryEachCalls(func(
 			_ context.Context,
-			_ int,
-			_ int,
-			_ ...pkg.HistoryFilter,
-		) (pkg.Items, error) {
+			_ func(pkg.Item) error,
+		) error {
 			entered <- struct{}{}
 			<-block
-			return pkg.Items{}, nil
+			return nil
 		})
 		register()
 
@@ -385,6 +437,38 @@ var _ = Describe("StageDeltaCollector", func() {
 		wg.Wait()
 		close(done)
 
-		Expect(source.HistoryCallCount()).To(Equal(1))
+		Expect(source.HistoryEachCallCount()).To(Equal(1))
+	})
+
+	// ⚠️ The counter is the observable the regression check reads to prove a
+	// sampling window straddled a recompute. A cache hit must not advance it,
+	// or a window that never recomputed would read as evidence it did.
+	It("counts a recompute, and never a cache hit", func() {
+		register()
+
+		// ⚠️ Read the counter on a gather that does NOT trigger the recompute it
+		// counts: within one Gather the counter may be collected before the
+		// collector runs, so the value would read one behind. Scrape first, then
+		// read — the read is then a cache hit and sees the settled value.
+		stageDeltaPairsOf(registry)
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
+
+		// Same population, inside the refresh window: cached, so no advance.
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
+
+		clock = clock.Add(301 * stdtime.Second)
+		stageDeltaPairsOf(registry)
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 2))
+	})
+
+	It("does not advance the counter when the population read fails", func() {
+		register()
+		stageDeltaPairsOf(registry)
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
+
+		stubHistory(source, pkg.Items{}, errors.New("store unavailable"))
+		clock = clock.Add(301 * stdtime.Second)
+		stageDeltaPairsOf(registry)
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
 	})
 })

@@ -81,6 +81,14 @@ func (n *notifyingAttentionStore) History(
 	return n.store.History(ctx, limit, offset, filters...)
 }
 
+// HistoryEach delegates and never signals: it is the same counting read, folded.
+func (n *notifyingAttentionStore) HistoryEach(
+	ctx context.Context,
+	visit func(Item) error,
+) error {
+	return n.store.HistoryEach(ctx, visit)
+}
+
 // HistoryJSON delegates and never signals: it is the same counting read, encoded.
 func (n *notifyingAttentionStore) HistoryJSON(
 	ctx context.Context,
@@ -290,6 +298,14 @@ func (n *notifyingAttentionStore) DeliveryAttempts(
 	ctx context.Context,
 ) (map[ItemID]DeliveryAttempt, error) {
 	return n.store.DeliveryAttempts(ctx)
+}
+
+// DeliveryAttemptsEach delegates unchanged. It is a read and signals nothing.
+func (n *notifyingAttentionStore) DeliveryAttemptsEach(
+	ctx context.Context,
+	visit func(ItemID, DeliveryAttempt) error,
+) error {
+	return n.store.DeliveryAttemptsEach(ctx, visit)
 }
 
 // DeliveryReports delegates unchanged. It is a read and signals nothing.
