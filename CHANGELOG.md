@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: a manager wake deferred on a busy composer is now persisted to the store and drained at the manager's own turn boundary, instead of living only in the in-memory `wakePass.pending` batch. `AttentionStore` gained `PutPendingWake`, `DrainPendingWakes` and `PendingWakes`; the deferral site writes the record, and the drain reads and deletes in ONE transaction — drain-and-mark, so a replayed drain delivers exactly once. An item answered since it was queued is dropped from the drain and its record still deleted. Before this, a controller restart forgot the wake and a manager continuously busy past every pass never freed. `POST /api/1.0/pending-wakes/drain?session=<id>` on the board router exposes the drain — the store is in-process bbolt, so this is the manager's only read path.
+
 ## v0.113.2
 
 - perf: the manager wake gate resolves each session's transcript path once per pass instead of four times. `gateState` called `LastAssistantText`, `PendingToolCall`, `ModifiedAt` and `transcriptTails`, and each resolved its own path by globbing the whole project tree — four whole-tree `filepath.Glob` walks per session on every 10 s pass, the O(sessions × files) shape `Paths()` already exists to remove. A new `TranscriptReader.GateEvidence(path)` answers all four facts from one tail read plus one stat, and `GateStates` resolves every path from a single `Paths()` scan. Measured on the live daemon 2026-11-26: `filepath.Glob` was **63.3 % of process CPU**, the wake job 83.9 % cumulative, and the process allocated **446 GB in 31 min** against a 60 MB in-use heap — a 577 MB footprint held by allocation churn rather than retained objects.

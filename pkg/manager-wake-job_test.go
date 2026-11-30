@@ -613,6 +613,80 @@ var _ = Describe("manager wake job", func() {
 	)
 
 	It(
+		"TestBusyComposerPersistsTheWakeToTheStore — a deferral is written to the store keyed by the manager, so it survives the process",
+		func() {
+			// The in-memory batch is the carrier only within this process: a restart
+			// forgets it, and a manager continuously busy past every pass never frees
+			// at one. The store record is what a turn-boundary drain can find.
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+			job := newJob()
+			carrier.setVerdict(pkg.DeliveryRetry)
+
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			// The first pass only opens the batch; the window must elapse before a
+			// pass attempts delivery and meets the busy composer.
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+
+			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
+			_, managerSession, itemID := store.PutPendingWakeArgsForCall(0)
+			Expect(managerSession).To(Equal("mgr-1"))
+			Expect(itemID).To(Equal(pkg.ItemID("item-1")))
+		},
+	)
+
+	It(
+		"TestSuccessfulDeliveryWritesNoPendingWake — a pass-boundary delivery leaves the store empty, so the drain cannot re-deliver",
+		func() {
+			// SC2's discriminating half: a wake that lands on the ordinary pass never
+			// reaches the store, so the turn-boundary drain finds nothing for it and
+			// the item is delivered exactly once.
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+			job := newJob()
+			carrier.setVerdict(pkg.DeliveryOK)
+
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+
+			Expect(sink.records).To(HaveLen(1))
+			Expect(store.PutPendingWakeCallCount()).To(Equal(0))
+		},
+	)
+
+	It(
+		"TestADeliveredWakeClearsItsPendingRecord — a pass delivery must not leave the record for the drain to re-deliver",
+		func() {
+			// The reviewer's blocking finding: a record written on a deferral
+			// outlived a later successful pass delivery, so the turn-boundary
+			// drain returned the still-open item a second time. Exactly-once held
+			// within each path but not across them.
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+			job := newJob()
+			carrier.setVerdict(pkg.DeliveryRetry)
+
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
+
+			// The composer frees; the next pass delivers, and must clear the record.
+			carrier.setVerdict(pkg.DeliveryOK)
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+
+			Expect(sink.records).To(HaveLen(1))
+			Expect(store.ClearPendingWakesCallCount()).To(Equal(1))
+			_, managerSession, itemIDs := store.ClearPendingWakesArgsForCall(0)
+			Expect(managerSession).To(Equal("mgr-1"))
+			Expect(itemIDs).To(ConsistOf(pkg.ItemID("item-1")))
+		},
+	)
+
+	It(
 		"TestNoGoalTaskGoesToTheFleetManagerOnly — a card whose task declares no goal wakes only the Fleet Manager",
 		func() {
 			// The task EXISTS but declares no `goals:`, so Foreign answers
