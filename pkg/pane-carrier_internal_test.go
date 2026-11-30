@@ -92,6 +92,11 @@ type fakeTranscriptReader struct {
 	holdCalls  []string
 	pathBySess map[string]string
 
+	// pathCalls and pathsCalls count the two path-resolution surfaces, so a
+	// spec can prove the gate resolves ONE Paths() snapshot and no Path() call.
+	pathCalls  int
+	pathsCalls int
+
 	// lastAssistantText and pendingToolCall script the two reads the manager
 	// gate computation needs. A session absent from either map answers
 	// ("", false), which is the fail-closed direction the real reader takes.
@@ -99,9 +104,13 @@ type fakeTranscriptReader struct {
 	pendingToolCall   map[string]string
 }
 
-func (f *fakeTranscriptReader) Path(sessionID string) string { return f.pathBySess[sessionID] }
+func (f *fakeTranscriptReader) Path(sessionID string) string {
+	f.pathCalls++
+	return f.pathBySess[sessionID]
+}
 
 func (f *fakeTranscriptReader) Paths() map[string]string {
+	f.pathsCalls++
 	out := make(map[string]string, len(f.pathBySess))
 	for sessionID, path := range f.pathBySess {
 		out[sessionID] = path
@@ -142,6 +151,36 @@ func (f *fakeTranscriptReader) LastAssistantText(sessionID string) (string, bool
 func (f *fakeTranscriptReader) PendingToolCall(sessionID string) (string, bool) {
 	name, ok := f.pendingToolCall[sessionID]
 	return name, ok
+}
+
+// GateEvidence answers from the same scripted maps as the sessionID methods,
+// reverse-resolving the path the caller got from Paths(). The two tails are read
+// from the path exactly as the real reader reads them, so a spec that writes a
+// temp transcript keeps the same behaviour it had when gateState called
+// transcriptTails. A path matching no session yields the zero value — the
+// fail-closed direction the real reader takes for an empty path.
+func (f *fakeTranscriptReader) GateEvidence(path string) TranscriptGateEvidence {
+	var evidence TranscriptGateEvidence
+	sessionID := ""
+	for id, sessionPath := range f.pathBySess {
+		if sessionPath == path {
+			sessionID = id
+			break
+		}
+	}
+	if sessionID == "" {
+		return evidence
+	}
+	evidence.LastAssistantText, evidence.AssistantTextKnown = f.LastAssistantText(sessionID)
+	evidence.PendingToolCall, evidence.PendingToolKnown = f.PendingToolCall(sessionID)
+	evidence.ModifiedAt, evidence.ModifiedAtKnown = f.ModifiedAt(sessionID)
+	evidence.CloserTail, _ = readTranscriptWindow(path, nil)
+	evidence.ChannelTail, _ = readRecentTail(
+		path,
+		managerStuckPermChannelWindow,
+		managerStuckReadMaxBytes,
+	)
+	return evidence
 }
 
 var _ = Describe("pane carrier", func() {

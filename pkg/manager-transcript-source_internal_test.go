@@ -61,6 +61,9 @@ var _ = Describe("manager transcript source", func() {
 		})
 		transcripts = &fakeTranscriptReader{
 			lastAssistantText: map[string]string{},
+			pendingToolCall:   map[string]string{},
+			modifiedAt:        map[string]time.Time{},
+			pathBySess:        map[string]string{},
 		}
 		heartbeats = &managerTranscriptTestHeartbeats{fresh: map[string]bool{}}
 	})
@@ -94,6 +97,10 @@ var _ = Describe("manager transcript source", func() {
 
 		By("(c) the same unreadable registry leaves a headless-live session to the transcript half")
 		heartbeats.fresh["live"] = true
+		// The gate now resolves every session's path once via Paths() and reads its
+		// evidence from that path, so a session with a transcript must be mapped —
+		// exactly as the real reader maps it from the project tree.
+		transcripts.pathBySess = map[string]string{"live": "live.jsonl"}
 		transcripts.lastAssistantText["live"] = "👤 You: nothing"
 		states, err = source.GateStates(context.Background(), []string{"live"}, nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -108,6 +115,9 @@ var _ = Describe("manager transcript source", func() {
 			[]byte(`{"sessionId":"idle","status":"idle"}`),
 			0o600,
 		)).To(Succeed())
+		// The gate reads its evidence from the path Paths() resolved, so a
+		// session with a transcript must be mapped, as the real reader maps it.
+		transcripts.pathBySess = map[string]string{"idle": "idle.jsonl"}
 		transcripts.lastAssistantText["idle"] = "👤 You: nothing"
 		source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
 
@@ -130,5 +140,212 @@ var _ = Describe("manager transcript source", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states[0].Decision).To(Equal(ManagerGateCleared))
 		Expect(states[0].Reason).To(Equal("idle:no-ask"))
+	})
+
+	It("ResolvesOnePathsSnapshotPerGateStates", func() {
+		registryDir := GinkgoT().TempDir()
+		transcripts.pathBySess["a"] = "a.jsonl"
+		transcripts.pathBySess["b"] = "b.jsonl"
+		source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
+
+		_, err := source.GateStates(context.Background(), []string{"a", "b"}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(transcripts.pathsCalls).To(Equal(1))
+		Expect(transcripts.pathCalls).To(Equal(0))
+	})
+
+	It("VerdictBranchesThroughGateStates", func() {
+		ptr := func(s string) *string { return &s }
+		frozenAt := managerTranscriptTestNow.Add(-6 * time.Minute)
+
+		cases := []struct {
+			name              string
+			status            *string
+			headless          bool
+			lastAssistantText string
+			pendingTool       string
+			modifiedAt        time.Time
+			openItems         map[string]struct{}
+			decision          ManagerGateDecision
+			reason            string
+		}{
+			{
+				"1-unregistered",
+				nil,
+				false,
+				"",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateHeld,
+				"unregistered",
+			},
+			{
+				"2-stuck",
+				nil,
+				true,
+				"🔴 BLOCKED\n👤 You: nothing",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateGated,
+				"stuck:blocked-closer",
+			},
+			{
+				"3-headless-closer-unknown",
+				nil,
+				true,
+				"",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateHeld,
+				"closer-unknown",
+			},
+			{
+				"4-headless+closer",
+				nil,
+				true,
+				"👤 You: pick — x",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateGated,
+				"headless+closer",
+			},
+			{
+				"5-headless-store",
+				nil,
+				true,
+				"👤 You: nothing",
+				"",
+				time.Time{},
+				map[string]struct{}{"s": {}},
+				ManagerGateGated,
+				"store:open-item",
+			},
+			{
+				"6-headless-no-ask",
+				nil,
+				true,
+				"👤 You: nothing",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateCleared,
+				"headless:no-ask",
+			},
+			{
+				"7-registry-waiting",
+				ptr("waiting"),
+				false,
+				"👤 You: nothing",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateGated,
+				"registry:waiting",
+			},
+			{
+				"8-busy-parked-modal",
+				ptr("busy"),
+				false,
+				"👤 You: nothing",
+				"AskUserQuestion",
+				frozenAt,
+				nil,
+				ManagerGateGated,
+				"busy+parked-modal",
+			},
+			{
+				"9-registered-closer-unknown",
+				ptr("busy"),
+				false,
+				"",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateHeld,
+				"closer-unknown",
+			},
+			{
+				"10-idle+closer",
+				ptr("idle"),
+				false,
+				"👤 You: pick — x",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateGated,
+				"idle+closer",
+			},
+			{
+				"11-idle-store",
+				ptr("idle"),
+				false,
+				"👤 You: nothing",
+				"",
+				time.Time{},
+				map[string]struct{}{"s": {}},
+				ManagerGateGated,
+				"store:open-item",
+			},
+			{
+				"12-idle-no-ask",
+				ptr("idle"),
+				false,
+				"👤 You: nothing",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateCleared,
+				"idle:no-ask",
+			},
+			{
+				"13-held-shell",
+				ptr("shell"),
+				false,
+				"👤 You: nothing",
+				"",
+				time.Time{},
+				nil,
+				ManagerGateHeld,
+				"held:shell",
+			},
+		}
+		Expect(cases).To(HaveLen(13))
+
+		for _, c := range cases {
+			By(c.name)
+			registryDir := GinkgoT().TempDir()
+			if c.status != nil {
+				Expect(os.WriteFile(
+					filepath.Join(registryDir, "s.json"),
+					[]byte(`{"sessionId":"s","status":"`+*c.status+`"}`),
+					0o600,
+				)).To(Succeed())
+			}
+			transcripts.pathBySess = map[string]string{"s": "s.jsonl"}
+			transcripts.lastAssistantText = map[string]string{}
+			transcripts.pendingToolCall = map[string]string{}
+			transcripts.modifiedAt = map[string]time.Time{}
+			if c.lastAssistantText != "" {
+				transcripts.lastAssistantText["s"] = c.lastAssistantText
+			}
+			transcripts.modifiedAt["s"] = c.modifiedAt
+			if c.pendingTool != "" {
+				transcripts.pendingToolCall["s"] = c.pendingTool
+			}
+			if c.headless {
+				heartbeats.fresh["s"] = true
+			}
+			source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
+
+			states, err := source.GateStates(context.Background(), []string{"s"}, c.openItems)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(states).To(HaveLen(1))
+			Expect(states[0].Decision).To(Equal(c.decision), c.name)
+			Expect(states[0].Reason).To(Equal(c.reason), c.name)
+		}
 	})
 })

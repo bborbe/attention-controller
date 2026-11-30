@@ -238,7 +238,9 @@ var _ = Describe("the card's timeline in the board JSON", func() {
 			AttemptedAt: ptr(parse("2026-11-11T10:00:06Z")),
 		}, nil)
 		Expect(heldEntry.Board.DeliveryOutcome).To(BeEmpty())
-		Expect(strings.ToLower(strings.Join(heldEntry.Board.Timeline, "\n"))).NotTo(ContainSubstring("held"))
+		Expect(
+			strings.ToLower(strings.Join(heldEntry.Board.Timeline, "\n")),
+		).NotTo(ContainSubstring("held"))
 	})
 
 	It("keeps the whole timeline absent when the delivery read fails", func() {
