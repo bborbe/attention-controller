@@ -92,7 +92,9 @@ var _ = Describe("AttentionReactPageHandler", func() {
 		rec := get(h, "/index.html")
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		Expect(rec.Body.String()).To(ContainSubstring(`<div id="root">`))
-		Expect(rec.Body.String()).To(ContainSubstring(`commit <span class="bi-value">1a2b3c4d5e6f</span>`))
+		Expect(
+			rec.Body.String(),
+		).To(ContainSubstring(`commit <span class="bi-value">1a2b3c4d5e6f</span>`))
 	})
 
 	It("sends X-Content-Type-Options nosniff on the document and on assets", func() {

@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+// An INTERNAL test, deliberately: the claim is that a deferred wake survives the
+// in-memory batch, and clearing that batch means reaching `wakePass.pending`,
+// which is unexported. An external `pkg_test` spec cannot, and building a fresh
+// job proves nothing — it re-derives the wake from `Store.Read`.
+
+import (
+	"context"
+	stdtime "time"
+
+	libboltkv "github.com/bborbe/boltkv"
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+type fakeLiveness struct{}
+
+func (fakeLiveness) IsLive(ctx context.Context, sessionID string) bool { return true }
+
+type fakeProvenance struct{}
+
+// ⚠️ make(), not Provenances{} — the latter is a NIL map, and the pass writes
+// into what this returns, so a nil one panics.
+func (fakeProvenance) Resolve(ctx context.Context, items Items) Provenances {
+	return make(Provenances)
+}
+
+type fakeNotifier struct{}
+
+func (fakeNotifier) Notify() {}
+
+func (fakeNotifier) Generation() uint64 { return 0 }
+
+func (fakeNotifier) Subscribe() (<-chan struct{}, func()) {
+	return make(chan struct{}), func() {}
+}
+
+type fakeSink struct{ emissions []ManagerWakeEmission }
+
+func (f *fakeSink) Append(ctx context.Context, emission ManagerWakeEmission) error {
+	f.emissions = append(f.emissions, emission)
+	return nil
+}
+
+type fakeLedger struct{ entries SessionLedgerEntries }
+
+func (f *fakeLedger) Post(ctx context.Context, entry SessionLedgerEntry) error { return nil }
+
+func (f *fakeLedger) Import(ctx context.Context, e SessionLedgerEntries) (int, error) {
+	return len(e), nil
+}
+
+func (f *fakeLedger) Patch(
+	ctx context.Context,
+	sessionID string,
+	patch SessionLedgerPatch,
+) (SessionLedgerEntry, bool, error) {
+	return SessionLedgerEntry{}, false, nil
+}
+
+func (f *fakeLedger) Get(
+	ctx context.Context,
+	sessionID string,
+) (SessionLedgerEntry, bool, error) {
+	return SessionLedgerEntry{}, false, nil
+}
+
+func (f *fakeLedger) List(ctx context.Context) (SessionLedgerEntries, error) {
+	return f.entries, nil
+}
+
+func (f *fakeLedger) ListJSON(ctx context.Context) ([]byte, error) { return nil, nil }
+
+type fakeCarrier struct{ verdict DeliveryVerdict }
+
+func (f *fakeCarrier) TypeIntoPane(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	text string,
+	bare bool,
+) (DeliveryVerdict, string) {
+	return f.verdict, "spec"
+}
+
+type fakeClock struct{ now libtime.DateTime }
+
+func (f *fakeClock) Now() libtime.DateTime { return f.now }
+
+func (f *fakeClock) advance(d stdtime.Duration) { f.now = f.now.Add(libtime.Duration(d)) }
+
+var _ = Describe("manager wake job pending record", func() {
+	It("keeps a deferred wake in the store, so it survives the in-memory batch", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+
+		store := NewAttentionStore(
+			db, NewItemIDGenerator(), fakeLiveness{},
+			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
+		)
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID: "w-1", ProducerKind: SessionProducerKind,
+			LivenessRef: "session:w-1", DedupKey: "gate-1",
+			InterruptClass: "approve", Payload: "deploy prod?",
+			AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		ledger := &fakeLedger{entries: SessionLedgerEntries{
+			{SessionID: "mgr-1", Role: "manager"},
+			{SessionID: "w-1", Role: "agent"},
+		}}
+		carrier := &fakeCarrier{verdict: DeliveryRetry}
+		sink := &fakeSink{}
+		job := NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+		)
+
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		Expect(sink.emissions).To(BeEmpty())
+
+		owed, err := store.PendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(owed).To(HaveLen(1))
+		Expect(owed[0].ItemID).To(Equal(item.ItemID))
+
+		// Clear the in-memory batch — what a controller restart does. An EMPTY
+		// map, not nil: `enqueue` writes into it, and a nil one panics.
+		concrete, ok := job.(*managerWakeJob)
+		Expect(ok).To(BeTrue())
+		concrete.pending = map[string]map[string]*managerWakeBatch{}
+		carrier.verdict = DeliveryOK
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+
+		drained, err := store.DrainPendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(drained).To(HaveLen(1))
+		Expect(drained[0].ItemID).To(Equal(item.ItemID))
+	})
+})
