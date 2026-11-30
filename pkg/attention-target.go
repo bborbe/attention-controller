@@ -7,8 +7,10 @@ package pkg
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/bborbe/validation"
 )
 
@@ -33,6 +35,44 @@ const (
 	// not express its third rung.
 	FleetTarget Target = "fleet"
 )
+
+// Tier escalation windows: how long an unanswered item may sit at each tier
+// before its target climbs one rung.
+//
+// ⚠️ These are ANSWER latencies, not loop cadences. The manager round's measured
+// median (1029 s) is how often a manager's loop runs; the gate feed fires on
+// `hst:` within seconds, so a manager normally answers long before its window
+// closes. Escalating early is the safe direction — the card is still open and
+// the tier above can act on it.
+const (
+	// GoalTierWindow is a goal manager's answer window.
+	GoalTierWindow = 120 * time.Second
+	// TopicTierWindow is a topic manager's answer window.
+	TopicTierWindow = 300 * time.Second
+	// FleetTierWindow is the fleet manager's answer window.
+	FleetTierWindow = 600 * time.Second
+)
+
+// EscalateAfter returns how long an item at this target may go unanswered
+// before it climbs one tier, and false when the target is terminal.
+//
+// ⚠️ The operator is terminal: there is no rung above it, so an operator-targeted
+// item carries no `escalate_at` at all. The fleet's window is the last one that
+// escalates — to the operator.
+func (t Target) EscalateAfter() (libtime.Duration, bool) {
+	switch {
+	case t.IsOperator():
+		return 0, false
+	case t == FleetTarget:
+		return libtime.Duration(FleetTierWindow), true
+	case strings.HasPrefix(string(t), GoalTargetPrefix):
+		return libtime.Duration(GoalTierWindow), true
+	case strings.HasPrefix(string(t), TopicTargetPrefix):
+		return libtime.Duration(TopicTierWindow), true
+	default:
+		return 0, false
+	}
+}
 
 // String returns the target as a string.
 func (t Target) String() string {

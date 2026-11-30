@@ -784,23 +784,35 @@ const (
 // any push that puts the marker in the wrong field. LivenessRef is preferred:
 // it is the field the marker belongs in.
 func sessionIDFromItem(item Item) string {
-	if ref := string(item.LivenessRef); ref != "" {
-		if id, ok := strings.CutPrefix(ref, sessionLivenessPrefix); ok {
-			return strings.TrimSpace(id)
-		}
-		// An `owner:<id>` ref carries a session id exactly as `session:` does,
-		// so it resolves the same way. Without this the ref falls through to
-		// ProducerID, and for a worker-posted operator gate that names the
-		// EXITED worker — so the card resolves no pane and claims none, while
-		// the store itself resolves the owner fine.
-		if id, ok := strings.CutPrefix(ref, ownerLivenessPrefix); ok {
-			return strings.TrimSpace(id)
-		}
-		if path, ok := strings.CutPrefix(ref, heartbeatLivenessPrefix); ok {
-			return filepath.Base(strings.TrimSpace(path))
-		}
+	if id := sessionIDFromRef(string(item.LivenessRef)); id != "" {
+		return id
 	}
 	return strings.TrimPrefix(string(item.ProducerID), sessionProducerPrefix)
+}
+
+// sessionIDFromRef recovers the session a liveness ref names, or "" when it
+// names none. It is shared by sessionIDFromItem and the push-side owner
+// resolution, so an item and the request that minted it resolve the same
+// session.
+func sessionIDFromRef(ref string) string {
+	if ref == "" {
+		return ""
+	}
+	if id, ok := strings.CutPrefix(ref, sessionLivenessPrefix); ok {
+		return strings.TrimSpace(id)
+	}
+	// An `owner:<id>` ref carries a session id exactly as `session:` does, so
+	// it resolves the same way. Without this the ref falls through to
+	// ProducerID, and for a worker-posted operator gate that names the EXITED
+	// worker — so the card resolves no pane and claims none, while the store
+	// itself resolves the owner fine.
+	if id, ok := strings.CutPrefix(ref, ownerLivenessPrefix); ok {
+		return strings.TrimSpace(id)
+	}
+	if path, ok := strings.CutPrefix(ref, heartbeatLivenessPrefix); ok {
+		return filepath.Base(strings.TrimSpace(path))
+	}
+	return ""
 }
 
 // resolveByName locates an item's pane without an event line, by joining the

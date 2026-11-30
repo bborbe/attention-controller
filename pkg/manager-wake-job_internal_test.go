@@ -48,6 +48,26 @@ func (f *fakeSink) Append(ctx context.Context, emission ManagerWakeEmission) err
 	return nil
 }
 
+// fakeSubjectScope resolves one manager to a goal, so the structural owner of
+// its worker's card is that manager. Every other session resolves nothing and
+// falls through to the spawn edge.
+type fakeSubjectScope struct{}
+
+func (fakeSubjectScope) Subject(session string) (string, string, bool) {
+	if session == "mgr-1" {
+		return "Goal mgr-1", "", true
+	}
+	return "", "", false
+}
+
+func (fakeSubjectScope) Foreign(_, _ string) (string, bool, bool) {
+	return "", false, false
+}
+
+func (fakeSubjectScope) SessionResolved(_ string) bool { return true }
+
+func (fakeSubjectScope) GoalOwner(_ string) (string, bool) { return "", false }
+
 type fakeLedger struct{ entries SessionLedgerEntries }
 
 func (f *fakeLedger) Post(ctx context.Context, entry SessionLedgerEntry) error { return nil }
@@ -116,12 +136,13 @@ var _ = Describe("manager wake job pending record", func() {
 		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
 		ledger := &fakeLedger{entries: SessionLedgerEntries{
 			{SessionID: "mgr-1", Role: "manager"},
-			{SessionID: "w-1", Role: "agent"},
+			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "mgr-1"},
 		}}
 		carrier := &fakeCarrier{verdict: DeliveryRetry}
 		sink := &fakeSink{}
 		job := NewManagerWakeJob(
 			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
 		)
 
 		Expect(job.WakeOnce(ctx)).To(Succeed())
