@@ -159,9 +159,19 @@ var _ = Describe("manager wake job", func() {
 		})
 	})
 
+	// newJob builds a job with the default vault scope, so ownership resolves the
+	// way production does: a worker inherits its spawner's goal and a manager owns
+	// its own. A spec that scripts the vault passes its own scope LAST, which
+	// replaces the default.
 	newJob := func(options ...pkg.ManagerWakeOption) pkg.ManagerWakeJob {
+		base := make([]pkg.ManagerWakeOption, 0, 1+len(options))
+		base = append(
+			base,
+			pkg.WithManagerWakeGoalScope(&stubGoalScope{subjects: defaultSubjects}),
+		)
 		return pkg.NewManagerWakeJob(
-			store, ledger, provenance, carrier, notifier, clock, sink, options...,
+			store, ledger, provenance, carrier, notifier, clock, sink,
+			append(base, options...)...,
 		)
 	}
 
@@ -309,11 +319,14 @@ var _ = Describe("manager wake job", func() {
 		flushBatch(newJob())
 		Expect(carrier.sessions()).To(ConsistOf("mgr-2"))
 
-		// Positive control: the same fixture with the peer DEAD keeps the item.
+		// ⚠️ The same fixture with the peer DEAD types NOTHING. A dead manager
+		// does not hand its card to a peer: the card keeps targeting the peer's
+		// goal and climbs at its `escalate_at` (row D). Inheriting on absence
+		// here is what made a card jump a tier permanently.
 		carrier = newWakeRecordingCarrier()
 		live["mgr-2"] = false
 		flushBatch(newJob())
-		Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
+		Expect(carrier.sessions()).To(BeEmpty())
 
 		// Positive control: this manager's OWN worker is kept.
 		carrier = newWakeRecordingCarrier()
@@ -340,11 +353,25 @@ var _ = Describe("manager wake job", func() {
 		flushBatch(newJob())
 		Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
 
-		// Positive control: an item owned by NOBODY is kept by every manager.
+		// ⚠️ An item owned by NOBODY resolves to the FLEET, not to every manager.
+		// With no fleet registration attached it is typed nowhere — the model
+		// keeps an unowned card off every goal manager's feed.
 		carrier = newWakeRecordingCarrier()
 		store.ReadReturns(pkg.Items{wakeItem("item-1", "ghost")}, nil)
 		flushBatch(newJob())
-		Expect(carrier.sessions()).To(ConsistOf("mgr-1", "mgr-2"))
+		Expect(carrier.sessions()).To(BeEmpty())
+
+		// Positive control: with a live fleet registered, the same unowned item is
+		// the fleet's.
+		carrier = newWakeRecordingCarrier()
+		live["fleet-1"] = true
+		store.ReadReturns(pkg.Items{wakeItem("item-1", "ghost")}, nil)
+		flushBatch(newJob(pkg.WithManagerWakeFleetRegistry(
+			&stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
+				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
+			}},
+		)))
+		Expect(carrier.sessions()).To(ConsistOf("fleet-1"))
 	})
 
 	It("TestSelfProducedCardNeverWakesItsProducer — a manager is never typed its own card", func() {
@@ -421,11 +448,13 @@ var _ = Describe("manager wake job", func() {
 		flushBatch(newJob())
 		Expect(carrier.sessions()).To(BeEmpty())
 
-		// Positive control: a dead peer manager's own gate is kept by the peer.
+		// ⚠️ A dead peer's own gate is typed NOWHERE: it keeps targeting that
+		// peer's goal and climbs at its `escalate_at`, rather than being inherited
+		// by whichever manager is still live.
 		carrier = newWakeRecordingCarrier()
 		live["mgr-2"] = false
 		flushBatch(newJob())
-		Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
+		Expect(carrier.sessions()).To(BeEmpty())
 	})
 
 	It(
@@ -505,23 +534,33 @@ var _ = Describe("manager wake job", func() {
 		oneManager()
 		store.ReadReturns(pkg.Items{wakeItem("item-foreign", "w-1")}, nil)
 
-		// The vault says the gate belongs to another goal. It sits above the spawn
-		// edge, which would keep it: w-1 was spawned by this manager.
+		// The worker's task belongs to another goal, so the item targets that
+		// goal's manager and not this one — even though this manager spawned it.
 		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
-			goal: "Other Goal", foreign: true, ok: true,
+			subjects: map[string]stubSubject{
+				"w-1":   {goal: "Other Goal", ok: true},
+				"mgr-1": {goal: "Goal mgr-1", ok: true},
+			},
 		})))
 		Expect(carrier.recorded()).To(BeEmpty())
 
-		// Positive control: the same item with the vault answering "mine" is kept,
-		// so the drop is the scope and not the spawn edge.
+		// Positive control: the same item whose task belongs to THIS manager's goal
+		// is kept, so the drop is the subject and not the spawn edge.
 		carrier = newWakeRecordingCarrier()
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{ok: true})))
+		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
+			subjects: map[string]stubSubject{
+				"w-1":   {goal: "Goal mgr-1", ok: true},
+				"mgr-1": {goal: "Goal mgr-1", ok: true},
+			},
+		})))
 		Expect(carrier.recorded()).To(HaveLen(1))
 
-		// Positive control: a vault that cannot answer (ok false) keeps the gate —
-		// an unresolvable owner is not a reason to silence it.
+		// Positive control: a task that resolves no subject keeps the gate through
+		// the spawn edge — its spawner's goal is the structural owner.
 		carrier = newWakeRecordingCarrier()
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{})))
+		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
+			subjects: map[string]stubSubject{"mgr-1": {goal: "Goal mgr-1", ok: true}},
+		})))
 		Expect(carrier.recorded()).To(HaveLen(1))
 	})
 
@@ -543,9 +582,10 @@ var _ = Describe("manager wake job", func() {
 			// liveness branch — kept by nobody. After the fix the goal's manager keeps
 			// it, the spawner does not, and no fleet double-keep (ownedOnSpawnEdge).
 			flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
-				perManager: map[string]stubGoalVerdict{
-					"mgr-goal":  {foreign: false, ok: true},
-					"mgr-spawn": {goal: "Other Goal", foreign: true, ok: true},
+				subjects: map[string]stubSubject{
+					"w-1":       {goal: "Goal mgr-goal", ok: true},
+					"mgr-goal":  {goal: "Goal mgr-goal", ok: true},
+					"mgr-spawn": {goal: "Goal mgr-spawn", ok: true},
 				},
 			})))
 			Expect(carrier.recorded()).To(HaveLen(1))
@@ -554,7 +594,7 @@ var _ = Describe("manager wake job", func() {
 	)
 
 	It(
-		"TestDeadGoalOwnerFallsBackToFleetManager — a card whose goal manager is dead reaches the Fleet Manager",
+		"TestDeadGoalOwnerStaysTargetedAtItsGoal — a dead goal manager's card is not inherited",
 		func() {
 			live["mgr-spawn"] = true
 			live["fleet-1"] = true
@@ -568,21 +608,20 @@ var _ = Describe("manager wake job", func() {
 			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
 				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
 			}}
-			// The card's goal belongs to mgr-dead (not live) and mgr-spawn sees it as
-			// foreign, so the spawner drops it and no goal manager keeps it. Before the
-			// fix ownedOnSpawnEdge blocked the Fleet (the spawner is a live manager) and
-			// the card reached nobody; after the fix the Fleet keeps it.
+			// ⚠️ The card's task belongs to a goal whose manager is not live. It is
+			// NOT inherited by the spawner (a different goal) and NOT by the Fleet:
+			// ownership is structural, so the card keeps targeting that goal and
+			// climbs to the topic at its `escalate_at`. Absence is escalation's job.
 			flushBatch(newJob(
 				pkg.WithManagerWakeGoalScope(&stubGoalScope{
-					perManager: map[string]stubGoalVerdict{
-						"mgr-spawn": {goal: "Dead Goal", foreign: true, ok: true},
+					subjects: map[string]stubSubject{
+						"w-1":       {goal: "Dead Goal", ok: true},
+						"mgr-spawn": {goal: "Goal mgr-spawn", ok: true},
 					},
-					goalOwner: map[string]string{"w-1": "mgr-dead"},
 				}),
 				pkg.WithManagerWakeFleetRegistry(fleet),
 			))
-			Expect(carrier.recorded()).To(HaveLen(1))
-			Expect(carrier.recorded()[0].session).To(Equal("fleet-1"))
+			Expect(carrier.recorded()).To(BeEmpty())
 		},
 	)
 
@@ -763,8 +802,8 @@ var _ = Describe("manager wake job", func() {
 			Expect(carrier.recorded()).To(BeEmpty())
 
 			// Positive control: the manager's OWN worker is still typed to it even
-			// though its task does not resolve — the own-worker branch sits above
-			// the unowned routing.
+			// though the worker's task does not resolve — the spawn edge reaches the
+			// manager's own goal.
 			carrier = newWakeRecordingCarrier()
 			live["mgr-1"] = true
 			ledger.ListReturns(pkg.SessionLedgerEntries{
@@ -773,7 +812,9 @@ var _ = Describe("manager wake job", func() {
 			}, nil)
 			store.ReadReturns(pkg.Items{wakeItem("item-own", "w-own")}, nil)
 			flushBatch(newJob(
-				pkg.WithManagerWakeGoalScope(&stubGoalScope{noTask: true}),
+				pkg.WithManagerWakeGoalScope(&stubGoalScope{
+					subjects: map[string]stubSubject{"mgr-1": {goal: "Goal mgr-1", ok: true}},
+				}),
 				pkg.WithManagerWakeFleetRegistry(fleet),
 			))
 			Expect(carrier.sessions()).To(Equal([]string{"mgr-1"}))
@@ -1193,30 +1234,50 @@ var _ = Describe("manager wake job", func() {
 // stubGoalScope is the vault's answer, scripted. It exists so a spec can pin the
 // three outcomes the exclusion must distinguish: foreign, mine, and could-not-answer.
 type stubGoalScope struct {
-	goal    string
-	foreign bool
-	ok      bool
-	noTask  bool
-	// perManager overrides the fixed answer for a named manager, so one pass can
-	// model a goal's own manager (foreign=false) and a different spawner
-	// (foreign=true) at once.
-	perManager map[string]stubGoalVerdict
+	// subjects scripts Subject per session id: the goal (and optionally the
+	// topic) the session's work structurally belongs to.
+	subjects map[string]stubSubject
+	// noTask scripts SessionResolved. It no longer feeds ownership — the walk
+	// falls to the fleet when nothing names a subject — but the interface still
+	// carries the method.
+	noTask bool
 	// goalOwner scripts GoalOwner per session id.
 	goalOwner map[string]string
 }
 
-// stubGoalVerdict is one manager's scripted Foreign answer.
-type stubGoalVerdict struct {
-	goal    string
-	foreign bool
-	ok      bool
+// stubSubject is one session's scripted structural subject.
+type stubSubject struct {
+	goal  string
+	topic string
+	ok    bool
 }
 
-func (s *stubGoalScope) Foreign(managerSession, _ string) (string, bool, bool) {
-	if v, ok := s.perManager[managerSession]; ok {
-		return v.goal, v.foreign, v.ok
+func (s *stubGoalScope) Subject(session string) (string, string, bool) {
+	if v, ok := s.subjects[session]; ok {
+		return v.goal, v.topic, v.ok
 	}
-	return s.goal, s.foreign, s.ok
+	return "", "", false
+}
+
+// Foreign is retained to satisfy the interface. Ownership is resolved through
+// Subject now, so no spec scripts it.
+func (s *stubGoalScope) Foreign(_, _ string) (string, bool, bool) {
+	return "", false, false
+}
+
+// TopicOf is unused by the wake job; the escalation specs script their own.
+func (s *stubGoalScope) TopicOf(_ string) (string, bool) { return "", false }
+
+// defaultSubjects gives each seeded MANAGER session a goal subject, and leaves
+// every worker unresolved — exactly the production shape, where a worker's
+// ownership comes from the spawn edge up to its manager's page and the manager
+// owns its own goal.
+var defaultSubjects = map[string]stubSubject{
+	"mgr-1":     {goal: "Goal mgr-1", ok: true},
+	"mgr-2":     {goal: "Goal mgr-2", ok: true},
+	"mgr-goal":  {goal: "Goal mgr-goal", ok: true},
+	"mgr-spawn": {goal: "Goal mgr-spawn", ok: true},
+	"fleet-1":   {goal: "Goal fleet-1", ok: true},
 }
 
 func (s *stubGoalScope) GoalOwner(session string) (string, bool) {

@@ -259,6 +259,25 @@ type AttentionStore interface {
 	// identity, not merely against the field's presence.
 	Escalate(ctx context.Context, itemID ItemID, escalatedBy string) (*Item, error)
 
+	// AdvanceTarget moves one open item's target up a tier when its
+	// `escalate_at` has passed, and rewrites the deadline for the new tier. It
+	// reports whether it moved anything.
+	//
+	// ⚠️ It is CONDITIONAL on `from`: the escalation job reads a page and then
+	// writes each expired item, so an item answered or already moved in between
+	// must not be clobbered. A mismatch returns false and nil — not an error.
+	//
+	// It is NOT Escalate: that records who asked for an escalation and leaves
+	// the target alone. This changes who is being asked, which is what keeps a
+	// card off a dead manager's queue instead of stranded on it.
+	AdvanceTarget(
+		ctx context.Context,
+		itemID ItemID,
+		from Target,
+		to Target,
+		escalateAt *libtime.DateTime,
+	) (bool, error)
+
 	// Flag records that the operator believes this item should never have
 	// reached them, as a field write on an open item. It is NOT a transition and
 	// NOT an answer: State and every answer field are left untouched, so a
@@ -547,7 +566,15 @@ type PushRequest struct {
 	Options           AnswerOptions     `json:"options,omitempty"`
 	AnswerCardinality AnswerCardinality `json:"answer_cardinality,omitempty"`
 	Questions         Questions         `json:"questions,omitempty"`
-	ExpiresAt         *libtime.DateTime `json:"expires_at,omitempty"`
+	// OperatorOnly is the ONE lever a producer has over routing: mark the card
+	// operator-only so the controller skips the escalation chain and targets
+	// operator. A boolean, NOT a free-form target — a producer gets to say "this
+	// is yours", never "this goes to that manager". The controller sets it from
+	// the operator-tier classification for permission-class gates; a producer may
+	// also set it explicitly. The computed Target is never accepted from a
+	// producer (see Item.Target).
+	OperatorOnly bool              `json:"operator_only,omitempty"`
+	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.

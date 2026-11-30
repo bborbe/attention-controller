@@ -475,21 +475,6 @@ func (p *wakePass) isLive(sessionID string) bool {
 	return live
 }
 
-// isManager reports whether a session is a manager: an explicit `role: manager`
-// row, or NO row at all.
-//
-// ⚠️ Absence is a manager, not a worker. `/supervisor:open` starts a manager in
-// a plain tab, which writes no ledger row, so absence is the common case — and
-// reading it as a worker would hand every manager's gates to every other
-// manager, which is the fleet-wide wake this job removes.
-func (p *wakePass) isManager(sessionID string) bool {
-	entry, ok := p.owners[sessionID]
-	if !ok {
-		return true
-	}
-	return entry.Role == managerLedgerRole
-}
-
 // isHuman reports whether a session's ledger row declares `role: human` — the
 // operator's own workspace, opened into the Direct window rather than as a
 // worker.
@@ -1054,209 +1039,82 @@ func (p *wakePass) stale(last libtime.DateTime) bool {
 	return p.now.Sub(last) > libtime.Duration(p.job.reemitAfter)
 }
 
-// keeps is the ownership rule: self-produced drop, peer drop, role-human drop,
-// dead-manager keep, unowned keep.
+// keeps is the ownership rule, and it reads in exactly two parts:
 //
-// The keep-set is wide on purpose. It drops a card the manager ITSELF produced,
-// a live peer manager's card (reached by the spawn edge or by hop 3b), and a
-// `role: human` row. Everything else is kept, because an unresolvable owner is
-// not a reason to silence a gate:
+//	structural owner == this manager  AND  the exclusions pass
 //
-//   - self-produced   — DROPPED: the answer routes back to the producer and
+// The structural half is OwnerTier: session → spawner → the task's goal → the
+// goal's declaring topic → fleet → operator, resolved from the ledger and the
+// vault alone. The exclusions are the three cases no ownership answer can
+// override:
+//
+//   - self-produced — DROPPED: the answer routes back to the producer and
 //     `closed` is terminal, so typing it back replays a gate the manager can
-//     neither answer nor dismiss until it expires;
-//   - self-owned      — the manager's own gate, raised by someone else, is the
-//     one it exists to see;
-//   - own worker      — the panes a manager exists to see;
-//   - worker spawner  — not a manager, so no manager owns it;
-//   - dead manager    — nobody can act on it, so every manager inherits it;
-//   - unowned         — no spawner resolved at all;
-//   - liveness unknown — a peer drop requires a RESOLVED live peer.
+//     neither answer nor dismiss until it expires (measured 2026-11-24:
+//     `374a0226…` typed six times to its own producer `0551a75f`);
+//   - `role: human` — DROPPED: the operator's own workspace is never a
+//     manager's to route, whoever spawned it (measured 2026-10-27: pane 2165
+//     fired the feed three times across three windows and relayed nothing);
+//   - no session at all — DROPPED: an untargeted card is the operator's, and
+//     the operator is the one tier that never hides it.
+//
+// ⚠️ Liveness is NOT part of this rule any more. "Can M act on I now" is not
+// "who owns I": a card whose goal manager is down keeps targeting that manager
+// and climbs at its deadline. Routing on absence here would move it a tier up
+// permanently, since a target never silently re-resolves. The one liveness
+// input left is the fleet registration list `isFleetManager` reads, which is
+// how a manager is recognised as the fleet tier at all.
 func (p *wakePass) keeps(manager string, item Item) bool {
-	// ⚠️ A card the manager ITSELF produced is not a gate it can act on: the
-	// answer routes back to the producer, and `closed` is terminal, so
-	// dismissing it would retire an unanswered OPERATOR card. Typing it back
-	// replayed the same line every re-emit until expiry (measured 2026-11-24:
-	// `374a0226…` typed six times to its own producer `0551a75f`).
-	//
-	// The test is on ProducerID — the field that names WHO ASKED — not on
+	// ⚠️ The test is on ProducerID — the field that names WHO ASKED — not on
 	// sessionIDFromItem, which prefers `liveness_ref` and would also drop a card
-	// this manager merely OWNS (`owner:` / `heartbeat:`). Those are kept below:
-	// a manager still sees its own gate when another producer raised it.
-	//
-	// ⚠️ It sits ABOVE the empty-session return: an item whose `liveness_ref`
-	// resolves empty (a blank `session:` marker) but whose producer is the
-	// manager is still the manager's own card.
+	// this manager merely OWNS (`owner:` / `heartbeat:`). A manager still sees
+	// its own gate when another producer raised it.
 	if strings.TrimPrefix(string(item.ProducerID), sessionProducerPrefix) == manager {
 		return false
 	}
+	// ⚠️ An empty session is NOT dropped here: a producer with no session (a cron
+	// job, a dark-factory run, a k8s agent) is unowned work, and the structural
+	// walk below resolves it to the fleet.
 	sessionID := sessionIDFromItem(item)
-	if sessionID == "" {
-		return true
-	}
+	// The manager's own gate, raised by someone else, is the one it exists to
+	// see. It is decided here rather than by the structural walk: a manager that
+	// is stamped on no page resolves no subject, and its own card must still
+	// reach it.
 	if sessionID == manager {
 		return true
 	}
-	// The operator's own workspace is never a manager's to route. It sits above
-	// every spawn-edge branch because `own-worker` returns true for a pane this
-	// watcher spawned, which is exactly the reported case: the manager WAS the
-	// human row's spawner, and still has no business waking for it.
 	if p.isHuman(sessionID) {
 		return false
 	}
-	// The vault's durable answer, where it has one: a gate whose page belongs to
-	// another goal is not this manager's. ⚠️ It sits ABOVE the own-worker branch
-	// deliberately — a positively-foreign pane is foreign even when this manager
-	// spawned it, which is the case `TestForeignGoalNeverWakes` pins.
-	keep, decided, scoped := p.goalScopeDecision(manager, item, sessionID)
-	if decided {
-		return keep
-	}
-	spawner := p.owners[sessionID].SpawnerSessionID
-	if spawner == manager && sameVaultDir(p.owners[manager].Cwd, p.owners[sessionID].Cwd) {
-		// A manager's OWN workers are the panes it EXISTS to see, so the UNOWNED
-		// class must never silence them — a wrapper-backed worker writes no
-		// `worker-manager` record and would otherwise lose its card. (The foreign
-		// branch above still applies: a resolved foreign goal outranks the spawn
-		// edge, which is the documented contract.)
-		//
-		// ⚠️ The spawn edge confers ownership only WITHIN one vault. A manager
-		// registered in vault A that spawns a worker in vault B is not that
-		// worker's owner: the vault cannot see the manager, so the foreign guard
-		// above never fires, and an unguarded `spawner == manager` return hands it
-		// every card its cross-vault worker raises. Measured 2026-11-25: `2410e53c`
-		// (seibert-brogrammers) spawned `76e9af4b` (private-personal) and kept 142
-		// emission rows. When the two vaults differ the branch falls through, and
-		// the unowned / no-goal routing below decides instead.
-		return true
-	}
-	// The unowned class — the task index knows NO task for this session — goes
-	// to the Fleet Manager ALONE.
-	//
-	// ⚠️ It must not be gated on the manager having a GOAL page. Measured
-	// 2026-11-21 on v0.107.9: `5a44d47d` is a live manager with a ledger row but
-	// no goal page, so a `ManagerResolved` gate left it unresolved, the fail-open
-	// kept everything, and the cron card was typed to it. The same gate also
-	// lost the race against a goal page stamped 79 minutes after the card
-	// (`9d046b08`).
-	//
-	// ⚠️ Every manager this pass considers comes from the ledger (`liveManagers`
-	// iterates `p.owners`), so "the manager's scope cannot be resolved at all"
-	// cannot occur here — there is no unresolvable-manager case to preserve. The
-	// Fleet Manager test is the REGISTRY check, never a vault read.
-	if p.job.goalScope != nil && !scoped &&
-		!p.job.goalScope.SessionResolved(sessionID) {
-		return p.fleetOnly(sessionID, spawner, manager)
-	}
-	// ⚠️ The task-with-no-goal class. `Foreign` answers `ok=false` here too — the
-	// session anchors a real task, but that task declares no `goals:` — and
-	// `SessionResolved` is TRUE for exactly that case, so the branch above misses
-	// it and hop 3b would keep the card for EVERY manager. No goal manager owns
-	// such a card, so it goes to the Fleet Manager alone: same destination, and
-	// the same reason, as the unowned class.
-	//
-	// Measured 2026-11-24: three cards of this class were typed to two goal
-	// managers (`2410e53c`, `146c4ab0`) inside one hour, while the Fleet Manager
-	// was the only manager that could act on them.
-	if p.job.goalScope != nil && !scoped &&
-		p.job.goalScope.SessionResolved(sessionID) {
-		return p.fleetOnly(sessionID, spawner, manager)
-	}
-	if spawner == "" {
-		// HOP 3b — the item's own session IS the manager, and an operator-started
-		// manager was never spawned, so the spawn edge has nothing to say.
-		if p.isManager(sessionID) && p.isLive(sessionID) {
-			return false
-		}
-		return true
-	}
-	if !p.isManager(spawner) {
-		return true
-	}
-	return !p.isLive(spawner)
-}
-
-// goalScopeDecision settles a card for this manager from the vault goal scope: a
-// foreign goal drops it, and the manager's OWN goal keeps it. decided=false when
-// the scope cannot answer, so keeps() falls through to the spawn-edge branches.
-//
-// ⚠️ The goal-owner keep lives here, not in the spawn-edge tail, because the
-// tail's `return !isLive(spawner)` drops the card when a DIFFERENT live manager
-// spawned the producer — which is exactly the C2 foreign-drop class. The Fleet
-// Manager does not double-keep it (`ownedOnSpawnEdge` blocks the fleet for a live
-// same-vault spawner).
-func (p *wakePass) goalScopeDecision(
-	manager string,
-	item Item,
-	sessionID string,
-) (keep bool, decided bool, scoped bool) {
-	if p.job.goalScope == nil {
-		return false, false, false
-	}
-	goal, foreign, isScoped := p.job.goalScope.Foreign(manager, sessionID)
-	if !isScoped {
-		return false, false, false
-	}
-	if foreign {
-		glog.V(3).Infof(
-			"job=manager-wake action=foreign_goal item=%s manager=%s goal=%q",
-			item.ItemID, manager, goal,
-		)
-		return false, true, true
-	}
-	return true, true, true
-}
-
-// fleetOnly reports whether a card with no resolvable goal owner is kept for
-// the Fleet Manager alone.
-//
-// ⚠️ A live manager on the spawn edge owns the card already (the own-worker
-// branch above kept it for that manager), so the Fleet Manager must not also
-// receive it. Without this guard the Fleet Manager — now enumerable without a
-// ledger row — would be woken for every scope-unresolved card a goal manager
-// already owns.
-func (p *wakePass) fleetOnly(sessionID, spawner, manager string) bool {
-	// The item's goal's own manager decides first. If it is live it keeps the card
-	// itself (the goal-owner branch in keeps()), so the Fleet must not double-keep
-	// it; if it is dead, no manager owns the card and the Fleet takes it. Without
-	// this, a live spawner that is FOREIGN to the item's goal blocked the Fleet via
-	// ownedOnSpawnEdge while the dead goal owner never kept it — the card reached no
-	// manager (the C2 no-live-manager class).
-	if p.job.goalScope != nil {
-		if owner, ok := p.job.goalScope.GoalOwner(sessionID); ok {
-			if p.isLive(owner) {
-				return false
-			}
-			return p.isFleetManager(manager)
-		}
-	}
-	if p.ownedOnSpawnEdge(sessionID, spawner, manager) {
+	owner, ok := p.OwnerTier(sessionID)
+	if !ok {
 		return false
 	}
-	return p.isFleetManager(manager)
+	return p.ownsTier(manager, owner)
 }
 
-// ownedOnSpawnEdge reports whether a manager OTHER than the one being evaluated
-// owns the card through the spawn edge: a live manager spawned the producer.
+// ownsTier reports whether this manager IS the tier a target names.
 //
-// It exists so the Fleet Manager routing for the unowned and task-with-no-goal
-// classes does not also fire for a card a goal manager already owns.
-//
-// ⚠️ It must mirror the own-worker branch's conditions EXACTLY, vault comparison
-// included. That branch confers ownership only when the spawner is a live
-// manager AND both sessions sit in the same vault; a cross-vault manager
-// deliberately falls through to the unowned routing. Dropping the vault check
-// here would return "owned elsewhere" for a card the own-worker branch declined,
-// so neither that manager nor the Fleet Manager would be woken — the
-// woken-to-nobody class this change exists to remove.
-func (p *wakePass) ownedOnSpawnEdge(sessionID, spawner, manager string) bool {
-	if spawner == "" || spawner == manager {
+// ⚠️ The fleet tier is the one rung with no subject to compare: exactly one
+// manager holds it, and `isFleetManager` reads the live registry to say which.
+// Every other rung compares against the manager's OWN structural target, so a
+// goal manager is its goal's owner and a topic manager its topic's — one
+// resolution, no live-manager iteration.
+func (p *wakePass) ownsTier(manager string, target Target) bool {
+	if target == FleetTarget {
+		return p.isFleetManager(manager)
+	}
+	if target.IsOperator() {
 		return false
 	}
-	if !p.isManager(spawner) || !p.isLive(spawner) {
-		return false
-	}
-	return sameVaultDir(p.owners[spawner].Cwd, p.owners[sessionID].Cwd)
+	mine, ok := p.OwnerTier(manager)
+	return ok && mine == target
+}
+
+// OwnerTier resolves one session to its structural owner from this pass's
+// ledger snapshot and the job's goal scope.
+func (p *wakePass) OwnerTier(sessionID string) (Target, bool) {
+	return ownerTierOf(sessionID, p.owners, p.job.goalScope)
 }
 
 // sameVaultDir reports whether two cwds resolve to the same Obsidian vault.

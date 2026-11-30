@@ -49,6 +49,25 @@ func (n *notifyingAttentionStore) Push(
 	return item, nil
 }
 
+// AdvanceTarget delegates and signals when it moved something: the item's
+// target changed, so every surface rendering it must re-read.
+func (n *notifyingAttentionStore) AdvanceTarget(
+	ctx context.Context,
+	itemID ItemID,
+	from Target,
+	to Target,
+	escalateAt *libtime.DateTime,
+) (bool, error) {
+	moved, err := n.store.AdvanceTarget(ctx, itemID, from, to, escalateAt)
+	if err != nil {
+		return false, err
+	}
+	if moved {
+		n.notifier.Notify()
+	}
+	return moved, nil
+}
+
 // Get delegates and never signals: a read cannot change the store.
 func (n *notifyingAttentionStore) Get(ctx context.Context, itemID ItemID) (*Item, error) {
 	return n.store.Get(ctx, itemID)

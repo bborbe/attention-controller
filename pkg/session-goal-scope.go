@@ -53,6 +53,28 @@ type GoalScope interface {
 	// that is foreign to the item's goal drops the card and the dead goal owner
 	// never keeps it, so the card reaches no manager (the C2 no-live-manager class).
 	GoalOwner(session string) (managerSession string, ok bool)
+
+	// Subject returns the goal the session's work belongs to and that goal's
+	// declaring topic — the manager-agnostic identity a target is computed from.
+	// It is the reverse question to Foreign's: not "is this MINE", but "whose is
+	// it at all", so no manager parameter is needed.
+	//
+	// Exactly one of goal and topic is non-empty when ok is true: a task-anchored
+	// session resolves its goal (and the topic page that declares it), and a
+	// manager session — which anchors no task — resolves from the page it is
+	// stamped on, a goal page or a topic page.
+	//
+	// ⚠️ ok=false is the fail-open answer, not an error: no vault, an unreadable
+	// vault, a session that anchors no task, a task that declares no goal, and a
+	// session stamped on no page all mean "this session's subject cannot be
+	// resolved here", and every caller keeps walking its own fallback chain.
+	Subject(session string) (goal, topic string, ok bool)
+
+	// TopicOf returns the topic page that declares goal under its `## Goals`
+	// heading, or ok=false when no topic lists it. It is the reverse of the
+	// topic rung Subject returns: here the goal is known and its declaring
+	// topic is what the escalation chain needs to climb one tier.
+	TopicOf(goal string) (topic string, ok bool)
 }
 
 // NewGoalScope returns a GoalScope reading vaultDir's goal and task pages.
@@ -156,6 +178,56 @@ func (s *goalScope) GoalOwner(session string) (string, bool) {
 	return "", false
 }
 
+// Subject implements GoalScope.
+func (s *goalScope) Subject(session string) (string, string, bool) {
+	if s.vaultDir == "" || session == "" || s.tasks == nil {
+		return "", "", false
+	}
+	if task, ok := s.tasks.Lookup(session); ok {
+		if task.GoalName != "" {
+			return task.GoalName, task.TopicName, true
+		}
+		// A task that declares no goal names no manager tier. It is a real
+		// answer ("nothing here"), so the caller's spawner walk and fleet
+		// fallback decide — not this function.
+		return "", "", false
+	}
+	if goal := s.goalOf(session); goal != "" {
+		return goal, "", true
+	}
+	if topic := s.topicOf(session); topic != "" {
+		return "", topic, true
+	}
+	return "", "", false
+}
+
+// TopicOf implements GoalScope.
+func (s *goalScope) TopicOf(goal string) (string, bool) {
+	if s.vaultDir == "" || goal == "" {
+		return "", false
+	}
+	dir := filepath.Join(s.vaultDir, topicDirName)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+		return "", false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
+			continue
+		}
+		if slices.Contains(goalSectionTitles(content), goal) {
+			return strings.TrimSuffix(entry.Name(), ".md"), true
+		}
+	}
+	return "", false
+}
+
 // managerOfGoal returns the session stamped on the goal's own page, or "".
 //
 // ⚠️ It is the reverse of `goalOf` (session → goal): here the goal NAME is known
@@ -225,11 +297,47 @@ func (s *goalScope) goalsOf(sessionID string) []string {
 // topicGoalsOf returns the goals declared by the topic page stamped with
 // sessionID, or nil when no topic page carries that stamp.
 func (s *goalScope) topicGoalsOf(sessionID string) []string {
+	content, ok := s.topicPageOf(sessionID)
+	if !ok {
+		return nil
+	}
+	return s.existingGoals(goalSectionTitles(content))
+}
+
+// topicOf returns the title of the topic page stamped with sessionID, or "".
+func (s *goalScope) topicOf(sessionID string) string {
+	name, ok := s.topicPageNameOf(sessionID)
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// topicPageOf returns the content of the topic page stamped with sessionID.
+func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
+	name, ok := s.topicPageNameOf(sessionID)
+	if !ok {
+		return nil, false
+	}
+	content, err := os.ReadFile(filepath.Join(s.vaultDir, topicDirName, name+".md"))
+	if err != nil {
+		glog.V(2).Infof("goal scope: read topic %s failed: %v", name, err)
+		return nil, false
+	}
+	return content, true
+}
+
+// topicPageNameOf returns the title of the topic page stamped with sessionID.
+//
+// ⚠️ It matches the stamp through `sweepGateOwnerID`, never raw: the vault
+// writes both `claude_session_id: abc` and `claude_session_id: "abc"`, and a
+// raw comparison under-fires on the quoted form — silently.
+func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 	dir := filepath.Join(s.vaultDir, topicDirName)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
-		return nil
+		return "", false
 	}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
@@ -243,9 +351,9 @@ func (s *goalScope) topicGoalsOf(sessionID string) []string {
 		if sweepGateOwnerID(frontmatterValue(content, taskSessionKey)) != sessionID {
 			continue
 		}
-		return s.existingGoals(goalSectionTitles(content))
+		return strings.TrimSuffix(entry.Name(), ".md"), true
 	}
-	return nil
+	return "", false
 }
 
 // existingGoals keeps only the titles that name a file under `24 Goals/`.

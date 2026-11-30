@@ -138,6 +138,21 @@ type Item struct {
 	Context ItemContext `json:"context,omitempty"`
 	// AnswerMechanism is how this item is answered.
 	AnswerMechanism AnswerMechanism `json:"answer_mechanism"`
+	// Target is who must answer this item: `operator`, or a kinded manager
+	// subject `goal:<slug>` / `topic:<slug>`. ⚠️ COMPUTED by the controller from
+	// ownership and the operator-tier classification — never accepted from a
+	// producer (a producer's only lever is PushRequest.OperatorOnly). The board
+	// renders target==operator; a manager's gate feed renders target==its subject.
+	// Empty reads as operator (the fail-open default). Derived at raise and moved
+	// only by escalation. See the schema page.
+	Target Target `json:"target,omitempty"`
+	// EscalateAt is when an unanswered item's Target moves one tier up (worker's
+	// manager -> topic -> fleet -> operator). ⚠️ COMPUTED by the controller from
+	// the target's tier — never producer-set: a deadline a producer could set is
+	// the routing lever by another name. Absent for an operator-targeted item,
+	// which has nothing above it, so the escalation query tests for absence rather
+	// than a far-future sentinel.
+	EscalateAt *libtime.DateTime `json:"escalate_at,omitempty"`
 	// Options are the choices a `message` item offers the operator.
 	// Producer-declared, and rejected on a `permission` or `ack` item: a
 	// `permission` item is approve-shaped and its verdict is Decision, so
@@ -376,6 +391,7 @@ func (i Item) Validate(ctx context.Context) error {
 		),
 		validation.Name("Questions", validation.HasValidationFunc(i.validateQuestions)),
 		validation.Name("AnswerMechanism", i.AnswerMechanism),
+		validation.Name("Target", i.Target),
 		validation.Name("Decision", i.Decision),
 		validation.Name("Answer", validation.HasValidationFunc(i.validateAnswer)),
 		validation.Name("Answers", validation.HasValidationFunc(i.validateAnswers)),

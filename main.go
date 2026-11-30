@@ -376,9 +376,21 @@ func (a *application) initAndServe(
 		// the db itself is closed by Run once the listener has drained.
 		defer gate.Close("shutting-down")
 
+		// ⚠️ The task index is built BEFORE the store, not inside the server.
+		// The store computes every item's `target` from the vault's goal/topic
+		// pages, so it needs the same index the watcher rebuilds and the
+		// provenance resolver reads — one index, one answer.
+		var tasks pkg.TaskIndex
+		err = runInitStep(ctx, gate, now, "build-task-index", func(ctx context.Context) error {
+			tasks = pkg.NewTaskIndex(ctx, a.VaultDir, libtime.NewCurrentDateTime())
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 		var deps storeDeps
 		err = runInitStep(ctx, gate, now, "create-store", func(ctx context.Context) error {
-			created, err := a.createStoreDeps(ctx, db)
+			created, err := a.createStoreDeps(ctx, db, tasks)
 			if err != nil {
 				return err
 			}
@@ -398,10 +410,15 @@ type storeDeps struct {
 	notifier        pkg.AttentionChangeNotifier
 	boardMetrics    pkg.Metrics
 	livenessChecker pkg.SessionLivenessChecker
+	tasks           pkg.TaskIndex
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
-func (a *application) createStoreDeps(ctx context.Context, db libkv.DB) (storeDeps, error) {
+func (a *application) createStoreDeps(
+	ctx context.Context,
+	db libkv.DB,
+	tasks pkg.TaskIndex,
+) (storeDeps, error) {
 	// ⚠️ One liveness checker, two consumers: the store prunes items whose
 	// producer it reads as gone, and the provenance resolver counts the live
 	// managers that cover a worker. Two checkers would be two caches that could
@@ -435,7 +452,9 @@ func (a *application) createStoreDeps(ctx context.Context, db libkv.DB) (storeDe
 	// readable error.
 	sessionLedger := pkg.NewSessionLedgerStore(db)
 
-	rawStore, err := a.createAttentionStore(ctx, db, livenessChecker, boardMetrics, sessionLedger)
+	rawStore, err := a.createAttentionStore(
+		ctx, db, livenessChecker, boardMetrics, sessionLedger, tasks,
+	)
 	if err != nil {
 		return storeDeps{}, err
 	}
@@ -479,6 +498,7 @@ func (a *application) createAttentionStore(
 	livenessChecker pkg.SessionLivenessChecker,
 	lostAnswers pkg.LostAnswerCounter,
 	sessionLedger pkg.SessionLedgerStore,
+	tasks pkg.TaskIndex,
 ) (pkg.AttentionStore, error) {
 	heartbeatWindow, err := libtime.ParseDuration(ctx, a.HeartbeatWindow)
 	if err != nil {
@@ -518,6 +538,15 @@ func (a *application) createAttentionStore(
 	// ⚠️ The Decision Record writer is attached only when a vault is configured.
 	// See decisionRecordStoreOptions.
 	options = append(options, decisionRecordStoreOptions(a.VaultDir)...)
+	// ⚠️ The target resolver is what makes `target` a controller field rather
+	// than a producer one. It reads the SAME task index the watcher rebuilds and
+	// the wake job scopes with, so a card's target and the manager the wake job
+	// decides owns it cannot disagree. A vault-less host still gets the seam:
+	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
+	// the operator.
+	options = append(options, pkg.WithOwnerTier(
+		pkg.NewOwnerTier(sessionLedger, pkg.NewGoalScope(a.VaultDir, tasks)),
+	))
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),
@@ -1033,18 +1062,13 @@ func (a *application) createHTTPServer(
 		// be two subprocess paths whose failure semantics could drift — and the
 		// activator's correctness rests on resolving against the LIVE list.
 		panes := pkg.NewWeztermPaneLister(libtime.NewCurrentDateTime())
-		// ⚠️ One index, two consumers: the resolver reads it on every render and
-		// the watcher rebuilds it on every vault change. Built here rather than
-		// inside createProvenanceResolver so the watcher below can be handed the
-		// same instance — two indexes would be two independent maps that could
-		// disagree about the same session.
-		//
-		// ⚠️ The boot build walks the whole vault, so it runs as its own named
-		// init step: on a slow disk it is the step the starting screen names.
-		tasks, err := a.buildTaskIndex(ctx, gate)
-		if err != nil {
-			return err
-		}
+		// ⚠️ One index, three consumers: the store computes every item's target
+		// from it, the resolver reads it on every render, and the watcher
+		// rebuilds it on every vault change. It is built in the `build-task-index`
+		// init step before the store, and handed down through storeDeps — two
+		// indexes would be two independent maps that could disagree about the
+		// same session.
+		tasks := deps.tasks
 		watcher := pkg.NewTaskIndexWatcher(tasks, a.VaultDir)
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
@@ -1192,7 +1216,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(22)
+		runner := run.NewConcurrentRunner(23)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1216,27 +1240,26 @@ func (a *application) createHTTPServer(
 	}
 }
 
-// buildTaskIndex runs the task index's boot build as the `build-task-index`
-// init step.
+// addEscalationJob registers the arm that makes `escalate_at` mean anything.
 //
-// ⚠️ The boot build walks the whole vault, so it is its own named step: on a
-// slow disk it is the step the starting screen names and the stderr log ends on.
-func (a *application) buildTaskIndex(
+// ⚠️ Without it a card targeted at a dead manager sits open forever — off the
+// operator's board (target ≠ operator) and with no manager alive to answer it,
+// which is the hold's filter arrived at from a new direction. With it that card
+// is a LATE one: goal → topic → fleet → operator, one rung per deadline.
+//
+// It reads the SAME goal scope the wake job scopes with, so a hop and an
+// ownership answer cannot disagree.
+func (a *application) addEscalationJob(
 	ctx context.Context,
-	gate handler.StartupGate,
-) (pkg.TaskIndex, error) {
-	var tasks pkg.TaskIndex
-	err := runInitStep(
-		ctx,
-		gate,
+	runner run.ConcurrentRunner,
+	store pkg.AttentionStore,
+	tasks pkg.TaskIndex,
+) {
+	runner.Add(ctx, pkg.NewEscalationJob(
+		store,
+		pkg.NewGoalScope(a.VaultDir, tasks),
 		libtime.NewCurrentDateTime(),
-		"build-task-index",
-		func(ctx context.Context) error {
-			tasks = pkg.NewTaskIndex(ctx, a.VaultDir, libtime.NewCurrentDateTime())
-			return nil
-		},
-	)
-	return tasks, err
+	).Run)
 }
 
 // addMaintenanceJobs registers the answered sweep and the in-process jobs.
@@ -1498,16 +1521,13 @@ func (a *application) addAttentionWatcherJobs(
 			pkg.WithRoutineGateSettleSignaller(signaller),
 		).Run)
 	}
-	// ⚠️ The release-expired-holds arm is deliberately NOT registered: its book
-	// has no producer yet. `NewEventIngestJob` takes no hold book, so nothing
-	// calls `ManagerHoldBook.Hold`, and both sinks resolve a nil kind resolver so
-	// no manager-tier gate is ever identified to hold. Registering it would drain
-	// an always-empty book — a job that can never post, which reads in a log
-	// exactly like a quiet fleet. It lands with the ingest change that fills the
-	// book; until then manager gates post immediately, as they did before.
-	// ⚠️ The book lives under the attention state dir, not the context-state dir:
-	// the statusline owns the latter, and its files are the readings this job
-	// judges rather than a place this job writes.
+	// ⚠️ There is no hold arm and no hold book: a manager-answerable card is
+	// never withheld. It is posted at once carrying its `target` and
+	// `escalate_at`, the manager's feed renders it, and the deadline climbs it a
+	// tier while it stays open. A card that is never withheld cannot be lost in
+	// a window.
+	//
+	a.addEscalationJob(ctx, runner, store, tasks)
 	a.addContextCrossingJob(ctx, runner, store, liveness, stateDir, contextDir)
 	// The wake job is the second writer on the same books (the pane carrier the
 	// delivery arm already types through), so it is registered HERE and not on the
