@@ -1138,7 +1138,11 @@ func (p *wakePass) keeps(manager string, item Item) bool {
 // spawned the producer — which is exactly the C2 foreign-drop class. The Fleet
 // Manager does not double-keep it (`ownedOnSpawnEdge` blocks the fleet for a live
 // same-vault spawner).
-func (p *wakePass) goalScopeDecision(manager string, item Item, sessionID string) (keep bool, decided bool, scoped bool) {
+func (p *wakePass) goalScopeDecision(
+	manager string,
+	item Item,
+	sessionID string,
+) (keep bool, decided bool, scoped bool) {
 	if p.job.goalScope == nil {
 		return false, false, false
 	}

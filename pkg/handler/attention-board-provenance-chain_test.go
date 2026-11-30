@@ -123,26 +123,29 @@ var _ = Describe("the provenance chain in the board JSON", func() {
 		)
 	}
 
-	It("raises a production-touching session's card to the elevated risk, and leaves a plain one", func() {
-		marked := sessionIDOf("marked")
-		plain := sessionIDOf("plain")
-		writeTask("Marked.md", marked, "- [ ] ⚠️ production-touching — `make install`")
-		writeTask("Plain.md", plain, "- [ ] ordinary step")
-		writeSpawn(marked, "headless")
-		writeSpawn(plain, "headless")
-		markedItem := pushPark(marked, "park-marked")
-		plainItem := pushPark(plain, "park-plain")
+	It(
+		"raises a production-touching session's card to the elevated risk, and leaves a plain one",
+		func() {
+			marked := sessionIDOf("marked")
+			plain := sessionIDOf("plain")
+			writeTask("Marked.md", marked, "- [ ] ⚠️ production-touching — `make install`")
+			writeTask("Plain.md", plain, "- [ ] ordinary step")
+			writeSpawn(marked, "headless")
+			writeSpawn(plain, "headless")
+			markedItem := pushPark(marked, "park-marked")
+			plainItem := pushPark(plain, "park-plain")
 
-		board := readBoardByID(buildBoardWithLedger(sessionLedger))
+			board := readBoardByID(buildBoardWithLedger(sessionLedger))
 
-		// Positive control: both cards resolved their task, so the difference
-		// below is the marker and nothing else.
-		Expect(board[markedItem.ItemID].Board.Provenance.TaskName).To(Equal("Marked"))
-		Expect(board[plainItem.ItemID].Board.Provenance.TaskName).To(Equal("Plain"))
-		Expect(board[markedItem.ItemID].Board.Risk).To(Equal(pkg.ElevatedRisk))
-		Expect(board[plainItem.ItemID].Board.Risk).To(Equal(pkg.RiskOf(*plainItem, false)))
-		Expect(board[plainItem.ItemID].Board.Risk).NotTo(Equal(pkg.ElevatedRisk))
-	})
+			// Positive control: both cards resolved their task, so the difference
+			// below is the marker and nothing else.
+			Expect(board[markedItem.ItemID].Board.Provenance.TaskName).To(Equal("Marked"))
+			Expect(board[plainItem.ItemID].Board.Provenance.TaskName).To(Equal("Plain"))
+			Expect(board[markedItem.ItemID].Board.Risk).To(Equal(pkg.ElevatedRisk))
+			Expect(board[plainItem.ItemID].Board.Risk).To(Equal(pkg.RiskOf(*plainItem, false)))
+			Expect(board[plainItem.ItemID].Board.Risk).NotTo(Equal(pkg.ElevatedRisk))
+		},
+	)
 
 	It("serves the card when the session resolves no task", func() {
 		sessionID := sessionIDOf("no-task")

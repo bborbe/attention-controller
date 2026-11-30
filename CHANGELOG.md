@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: the manager wake gate resolves each session's transcript path once per pass instead of four times. `gateState` called `LastAssistantText`, `PendingToolCall`, `ModifiedAt` and `transcriptTails`, and each resolved its own path by globbing the whole project tree — four whole-tree `filepath.Glob` walks per session on every 10 s pass, the O(sessions × files) shape `Paths()` already exists to remove. A new `TranscriptReader.GateEvidence(path)` answers all four facts from one tail read plus one stat, and `GateStates` resolves every path from a single `Paths()` scan. Measured on the live daemon 2026-11-26: `filepath.Glob` was **63.3 % of process CPU**, the wake job 83.9 % cumulative, and the process allocated **446 GB in 31 min** against a 60 MB in-use heap — a 577 MB footprint held by allocation churn rather than retained objects.
+
 ## v0.113.1
 
 - fix: the React board coalesces its re-reads. Each stream event refetches `GET /api/1.0/attention/board` through one loader: one read in flight plus one trailing read, and stale responses are dropped. A burst of upserts no longer fans out into parallel reads that can land out of order. Each card is keyed on its item id, so an echo no longer steals focus from a field being typed in, and a missing `/assets/` file answers 404 instead of the index document (#366). These lines were folded into the `v0.113.0` entry by #366's merge, but that tag does not contain #366; they are moved here and the `v0.113.0` entry is restored to its released text.
