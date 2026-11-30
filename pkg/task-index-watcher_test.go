@@ -77,6 +77,20 @@ var _ = Describe("TaskIndexWatcher", func() {
 		Eventually(done, "5s").Should(Receive(BeNil()))
 	})
 
+	It("panics at construction when the task index is nil", func() {
+		// ⚠️ The 2026-11-30 crash, pinned. createStoreDeps omitted the index from its
+		// returned struct, the watcher was handed the zero value, and the panic landed
+		// on the first write into `25 Tasks/` inside a background goroutine — taking
+		// the whole board down and restarting it every 30 s. Run cannot report this
+		// instead: it is fail-soft by contract, so an unusable index would have been a
+		// silent no-op. Construction is the only place the wiring mistake can be named,
+		// and the message must name the dependency or the assertion proves only that
+		// something panicked.
+		Expect(func() {
+			pkg.NewTaskIndexWatcher(nil, "/tmp/vault")
+		}).To(PanicWith(ContainSubstring("TaskIndex")))
+	})
+
 	It("returns immediately when no vault is configured", func() {
 		// An empty vaultDir is the ordinary case for a host with no vault: there
 		// is nothing to watch, and joining "" with the task directory would

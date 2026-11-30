@@ -66,7 +66,19 @@ var newTaskIndexFSWatcher = newTaskDirWatcher
 // ⚠️ An empty vaultDir yields a watcher that returns immediately: there is no
 // vault to watch, and `filepath.Join("", taskDirName)` would resolve to a
 // relative path rather than the vault's own directory.
+//
+// ⚠️ A nil index is rejected HERE, at construction, rather than tolerated until
+// Run dereferences it. On 2026-11-30 the server crash-looped because
+// createStoreDeps omitted the index from its returned struct, so the watcher was
+// handed the zero value and panicked on the first write into `25 Tasks/` — a
+// background goroutine taking the whole process down. Run cannot report that
+// instead: its contract is fail-soft (see its own doc comment), so an index it
+// cannot use would be a silent no-op rather than a failure. A wiring mistake is
+// a programmer error, and the only place it can be named is the constructor.
 func NewTaskIndexWatcher(index TaskIndex, vaultDir string) TaskIndexWatcher {
+	if index == nil {
+		panic("NewTaskIndexWatcher: TaskIndex is nil — the task index was not wired into storeDeps")
+	}
 	return &taskIndexWatcher{
 		index:    index,
 		vaultDir: vaultDir,
