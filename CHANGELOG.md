@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: the stage-delta collector folds the attention store instead of materialising it. `GET /metrics` stalled for 20–28 s once per 300 s refresh window because `compute()` read the whole history into a slice and every delivery attempt into a map before folding them; over the ~40,000 rows the store carries, that live set turned one scrape into a GC storm (profile 2026-11-28: `compute` 5.93 s of application CPU, the rest scanning the heap). It now walks both populations and folds as it goes, retaining only the settlement time of delivered attempts. The histogram's population, order, buckets and label set are unchanged. Adds `attention_stage_delta_recomputes_total`, a counter incremented only by an actual recompute — never by a cache hit — so a sampling window can prove it straddled one.
+
 ## v0.114.0
 
 - feat: a manager wake deferred on a busy composer is now persisted to the store and drained at the manager's own turn boundary, instead of living only in the in-memory `wakePass.pending` batch. `AttentionStore` gained `PutPendingWake`, `DrainPendingWakes` and `PendingWakes`; the deferral site writes the record, and the drain reads and deletes in ONE transaction — drain-and-mark, so a replayed drain delivers exactly once. An item answered since it was queued is dropped from the drain and its record still deleted. Before this, a controller restart forgot the wake and a manager continuously busy past every pass never freed. `POST /api/1.0/pending-wakes/drain?session=<id>` on the board router exposes the drain — the store is in-process bbolt, so this is the manager's only read path.
