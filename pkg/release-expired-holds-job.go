@@ -21,8 +21,12 @@ const (
 	// subjects with ≥4 arms on 2026-11-30: median 1029 s, p25 959 s, p75 1895 s.
 	ManagerRoundMedianSeconds = 1029
 	// ParkWindowSeconds is how long a parked worker prompt waits for an answer.
-	// Source: claude-supervisor permission-answer-poll.py DEFAULT_TIMEOUT = 540 s.
-	ParkWindowSeconds = 540
+	// Source: claude-supervisor hooks/hooks.json ("timeout": 590) — the Go
+	// permission-answer hook. ⚠️ NOT permission-answer-poll.py (DEFAULT_TIMEOUT =
+	// 540): that script was deleted 2026-11-20 in f93a1784 and is absent from
+	// origin/master, so citing it would be a measurement of a file that no longer
+	// runs.
+	ParkWindowSeconds = 590
 	// ParkWindowMarginSeconds is the headroom kept below the park window so the
 	// operator's answer can still reach the worker before its prompt times out —
 	// the same 60 s the harness keeps between 540 and its 600 s hook default.
@@ -37,8 +41,8 @@ const (
 // a slow card for a lost one.
 //
 // ⚠️ It is min(measured median round, park window − margin), NOT the median
-// alone. A card held 1029 s while its worker's prompt died at 540 s can never be
-// answered — that is a delay that turns a live question into a lost one. 480 s
+// alone. A card held 1029 s while its worker's prompt died at 590 s can never be
+// answered — that is a delay that turns a live question into a lost one. 530 s
 // here is the park-window term; the 1029 s median is the upper bound it is
 // min'd against.
 var ManagerHoldWindow = minHoldWindow(

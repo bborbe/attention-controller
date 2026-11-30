@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- feat: hold a manager-answerable attention gate off the board until its owner manager answers it or the hold window expires. The event ingest now fills a hold book (`pkg/hold-event-sink.go`) instead of posting every manager-tier gate at once, and the release arm posts any gate still held when `ManagerHoldWindow` runs out — `min(measured median manager round 1029 s, park window 540 s − 60 s margin)` ≈ 480 s. An operator-only form is never held, and a gate whose permission tier cannot be determined is never held (fail-open to the operator). Reconciles the 2026-11-18 "no hold" ruling, which was superseded on its own evidence: the earlier hold was unwired, not wrong.
+- feat: hold a manager-answerable attention gate off the board until its owner manager answers it or the hold window expires. The event ingest now fills a hold book (`pkg/hold-event-sink.go`) instead of posting every manager-tier gate at once, and the release arm posts any gate still held when `ManagerHoldWindow` runs out — `min(measured median manager round 1029 s, park window 590 s − 60 s margin)` ≈ 530 s. An operator-only form is never held, and a gate whose permission tier cannot be determined is never held (fail-open to the operator). Reconciles the 2026-11-18 "no hold" ruling, which was superseded on its own evidence: the earlier hold was unwired, not wrong.
 
 ## v0.113.2
 
