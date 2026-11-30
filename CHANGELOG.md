@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a card held for the manager tier is no longer delivered headlessly, so the gate reaches the wake job instead of being answered to the worker.** `DeliverHeadless` (`pkg/headless-answer.go`) reads the item's delivery attempt and returns without delivering when the last attempt is `HeldStatus` under the `tier-manager` rule; the guard sits at the single choke point every headless delivery flows through, not at one caller. Measured 2026-11-30: 110 of 122 agent-session tier-manager gates were answered by the headless arm in 3–36 s, before the 10 s wake pass could type them into a manager's pane, after which the wake job dropped them as answered. The routine rule names are now constants in `pkg/routine-policy.go`. Change set: `pkg/headless-answer.go`, `pkg/headless-answer_test.go`, `pkg/routine-policy.go`, `CHANGELOG.md`.
+
 ## v0.115.0
 
 - feat: **every attention item now carries a controller-computed `target` and `escalate_at`; the manager hold is gone.** `OwnerTier` resolves a session's structural owner — session → spawner → the task's goal → the goal's declaring topic → fleet → operator — from the spawn ledger and the vault's pages alone, never from liveness. The store computes `target` from it on every push and seeds `escalate_at` from the tier's own window (goal 120 s, topic 300 s, fleet 600 s, operator terminal), and a request's `operator_only` overrides the target to `operator` with no deadline. `GoalScope` gained `Subject(session)`, the manager-agnostic owner accessor the resolution needs. Deleted in the same change, so no second mechanism survives: `ManagerHoldBook` and its tests, `ReleaseExpiredHoldsJob` and its tests, `ManagerHoldWindow`, and `main.go`'s hold wiring. A card that is never withheld cannot be lost in a window.

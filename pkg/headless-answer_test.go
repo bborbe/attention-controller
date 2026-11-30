@@ -149,6 +149,30 @@ var _ = Describe("headless answer delivery", func() {
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
+	It("does not deliver a card held for the manager tier", func() {
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			ItemID:  pkg.ItemID("item-1"),
+			Status:  pkg.HeldStatus,
+			Carrier: "tier-manager",
+		}, nil)
+		item := headlessItem("item-1")
+		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeFalse(),
+			"a manager-tier gate must stay pending for the wake job")
+		Expect(wrapper.delivered).To(BeEmpty())
+		Expect(store.RecordAttemptCallCount()).To(Equal(0))
+	})
+
+	It("still delivers a card held under a non-manager rule", func() {
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			ItemID:  pkg.ItemID("item-1"),
+			Status:  pkg.HeldStatus,
+			Carrier: "no-routine-rule",
+		}, nil)
+		item := headlessItem("item-1")
+		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(wrapper.delivered).To(HaveLen(1))
+	})
+
 	It("does not deliver a second time on a later pass", func() {
 		item := headlessItem("item-1")
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())

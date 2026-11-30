@@ -210,6 +210,19 @@ type routineBashVerdict struct {
 // seconds, and the gate it held should not wait five minutes to be retried.
 const routineBashErrorTTL = 10 * time.Second
 
+// The routine rule names. Only routineRuleAllowlist lets the watcher answer;
+// every other tier holds the gate for a manager or the operator.
+//
+// ⚠️ routineRuleManager is read by the headless arm as well (see
+// headlessAnswerDelivery.heldForManager): a gate held for the manager tier must
+// never be settled by a headless delivery, or the manager never sees it.
+const (
+	routineRuleAllowlist = "tier-allowlist"
+	routineRuleManager   = "tier-manager"
+	routineRuleOperator  = "tier-operator"
+	routineRuleError     = "tier-error"
+)
+
 // RoutineRuleForItem returns the rule name and whether the watcher may answer
 // item's gate.
 //
@@ -298,7 +311,7 @@ func (p *routinePolicy) cachedVerdict(
 		return "", false, false
 	}
 	ttl := RoutineGateHoldRepeatInterval
-	if verdict.rule == "tier-error" {
+	if verdict.rule == routineRuleError {
 		ttl = routineBashErrorTTL
 	}
 	if !now.Before(verdict.recordedAt.Add(libtime.Duration(ttl))) {
@@ -313,17 +326,17 @@ func (p *routinePolicy) classify(ctx context.Context, command string) (string, b
 	if err != nil {
 		// ⚠️ The error names the failure class only, never the command.
 		glog.Warningf("job=attention-watcher action=routine_bash_classifier_error error=%v", err)
-		return "tier-error", false
+		return routineRuleError, false
 	}
 	switch tier {
 	case RoutineBashTierAllowlist:
-		return "tier-allowlist", true
+		return routineRuleAllowlist, true
 	case RoutineBashTierManager:
-		return "tier-manager", false
+		return routineRuleManager, false
 	case RoutineBashTierOperator:
-		return "tier-operator", false
+		return routineRuleOperator, false
 	default:
-		return "tier-error", false
+		return routineRuleError, false
 	}
 }
 

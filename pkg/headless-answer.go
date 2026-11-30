@@ -122,6 +122,7 @@ func NewHeadlessAnswerDelivery(
 		attempts:  map[ItemID]int{},
 		inFlight:  map[ItemID]bool{},
 		retried:   map[ItemID]bool{},
+		skipped:   map[ItemID]bool{},
 	}
 	for _, option := range options {
 		option(delivery)
@@ -158,6 +159,9 @@ type headlessAnswerDelivery struct {
 	// write per retry is the write amplification AttentionDeliveryRetryBackoff
 	// exists to stop, so the first retry writes and the rest are log lines.
 	retried map[ItemID]bool
+	// skipped marks a card this arm refused because it is held for the manager
+	// tier, so the reason is logged once rather than once per cycle.
+	skipped map[ItemID]bool
 }
 
 // begin reserves a card for this cycle: terminal=true when it is already
@@ -194,6 +198,43 @@ func (d *headlessAnswerDelivery) CanResume(ctx context.Context, sessionID string
 	return ok && strings.EqualFold(strings.TrimSpace(mode), "headless")
 }
 
+// heldForManager reports whether the card's recorded delivery attempt is a hold
+// under the manager-tier rule.
+//
+// ⚠️ It fails OPEN. An unreadable or absent record means the rule is unknown,
+// and refusing every card on an unknown rule would strand answers the pane path
+// cannot carry either — the failure this arm exists to prevent. The hold is
+// written by the routine settle job with the rule as its carrier, so the record
+// is the only place this arm can read the decision it is second-guessing.
+func (d *headlessAnswerDelivery) heldForManager(ctx context.Context, item Item) bool {
+	if d.store == nil {
+		return false
+	}
+	report, err := d.store.Delivery(ctx, item.ItemID)
+	if err != nil || report == nil {
+		return false
+	}
+	return report.Status == HeldStatus && report.Carrier == routineRuleManager
+}
+
+// logManagerTierSkip records the refusal once per card: this runs every cycle,
+// and a per-cycle line for a card that is legitimately pending would bury the
+// log the operator reads.
+func (d *headlessAnswerDelivery) logManagerTierSkip(itemID ItemID) {
+	d.mu.Lock()
+	seen := d.skipped[itemID]
+	d.skipped[itemID] = true
+	d.mu.Unlock()
+	if seen {
+		return
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=headless_skip item=%s reason=%q",
+		itemID,
+		"held for the manager tier; the wake job owns it",
+	)
+}
+
 // DeliverHeadless attempts one delivery, retrying until delivered once or the
 // item's own deadline passes.
 func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item) bool {
@@ -201,6 +242,16 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 		// The cycle was cancelled before it could act — a shutdown, or a runner
 		// draining. The card stays pending: nothing was attempted, so nothing may
 		// be recorded, and the next cycle owns it.
+		return false
+	}
+	// ⚠️ A gate held for the MANAGER tier is not this arm's to settle. The
+	// routine policy declined it precisely so a manager would answer it; the
+	// wake job types it into the manager's pane, and delivering it here instead
+	// answered it to the worker — 110 of 122 agent-session gates on 2026-11-30 —
+	// before the wake job's next pass could see it. Returning false keeps the
+	// card open and pending for the arm that owns it.
+	if d.heldForManager(ctx, item) {
+		d.logManagerTierSkip(item.ItemID)
 		return false
 	}
 	terminal, reserved := d.begin(item.ItemID)
