@@ -1072,10 +1072,10 @@ func (p *wakePass) keeps(manager string, item Item) bool {
 	if strings.TrimPrefix(string(item.ProducerID), sessionProducerPrefix) == manager {
 		return false
 	}
+	// ⚠️ An empty session is NOT dropped here: a producer with no session (a cron
+	// job, a dark-factory run, a k8s agent) is unowned work, and the structural
+	// walk below resolves it to the fleet.
 	sessionID := sessionIDFromItem(item)
-	if sessionID == "" {
-		return false
-	}
 	// The manager's own gate, raised by someone else, is the one it exists to
 	// see. It is decided here rather than by the structural walk: a manager that
 	// is stamped on no page resolves no subject, and its own card must still

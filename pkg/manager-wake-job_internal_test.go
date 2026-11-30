@@ -68,6 +68,8 @@ func (fakeSubjectScope) SessionResolved(_ string) bool { return true }
 
 func (fakeSubjectScope) GoalOwner(_ string) (string, bool) { return "", false }
 
+func (fakeSubjectScope) TopicOf(_ string) (string, bool) { return "", false }
+
 type fakeLedger struct{ entries SessionLedgerEntries }
 
 func (f *fakeLedger) Post(ctx context.Context, entry SessionLedgerEntry) error { return nil }

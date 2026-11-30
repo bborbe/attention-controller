@@ -22,11 +22,16 @@ import (
 // ownership's.
 //
 // The chain is session → spawner → the task's goal → the goal's declaring topic
-// → fleet → operator. The operator rung is the fail-open default: with no vault
-// to read, an item is the operator's, never nobody's.
+// → fleet → operator.
+//
+// ⚠️ "No session" is not "no producer". A cron job, a dark-factory run and a
+// k8s agent all have a producer and no session, so they are UNOWNED work and
+// belong with the fleet — the tier that handles it. Only a card that resolves to
+// nothing at all (no vault to read) falls through to the operator, which is the
+// fail-open direction: an unresolvable card is the operator's, never nobody's.
 type OwnerTier interface {
-	// OwnerTier resolves sessionID to its structural owner. ok is false when
-	// nothing resolves at all (no session id, no vault), and the target is then
+	// OwnerTier resolves sessionID to its structural owner. ok is false only
+	// when no structural fact can be read at all (no vault); the target is then
 	// the operator's.
 	OwnerTier(ctx context.Context, sessionID string) (Target, bool)
 }
@@ -79,8 +84,14 @@ func ownerTierOf(
 	owners map[string]SessionLedgerEntry,
 	scope GoalScope,
 ) (Target, bool) {
-	if sessionID == "" || scope == nil {
+	if scope == nil {
+		// No vault: no structural fact to stand on.
 		return OperatorTarget, false
+	}
+	if sessionID == "" {
+		// A producer with no session — a cron job, a dark-factory run, a k8s
+		// agent — is unowned work, and the fleet is the tier that handles it.
+		return FleetTarget, true
 	}
 	seen := make(map[string]struct{}, ownerTierMaxDepth)
 	current := sessionID

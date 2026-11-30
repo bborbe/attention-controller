@@ -333,15 +333,20 @@ func askedAtOrNil(askedAt *libtime.DateTime) *libtime.DateTime {
 // a free-form target, so a producer can say "this is yours" and never "this
 // goes to that manager".
 //
-// A store with no resolver, a session that resolves nothing, and a resolver
-// error all yield the operator — the fail-open direction. An untargeted card is
-// the operator's, never nobody's.
+// ⚠️ "No session" is not "no producer": a cron job, a dark-factory run and a k8s
+// agent all have a producer and no session, and the resolver sends them to the
+// fleet. The operator is reserved for a card that resolves to nothing at all —
+// no resolver attached, no producer named, or a resolver error — which is the
+// fail-open direction: an unresolvable card is the operator's, never nobody's.
 func (a *attentionStore) resolveTarget(
 	ctx context.Context,
 	request PushRequest,
 	now libtime.DateTime,
 ) (Target, *libtime.DateTime) {
 	if request.OperatorOnly || a.ownerTier == nil {
+		return OperatorTarget, nil
+	}
+	if request.ProducerID == "" && request.ProducerKind == "" {
 		return OperatorTarget, nil
 	}
 	target, ok := a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))

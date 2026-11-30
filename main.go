@@ -1216,7 +1216,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(22)
+		runner := run.NewConcurrentRunner(23)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1238,6 +1238,28 @@ func (a *application) createHTTPServer(
 		a.openGate(gate, router)
 		return runner.Run(ctx)
 	}
+}
+
+// addEscalationJob registers the arm that makes `escalate_at` mean anything.
+//
+// ⚠️ Without it a card targeted at a dead manager sits open forever — off the
+// operator's board (target ≠ operator) and with no manager alive to answer it,
+// which is the hold's filter arrived at from a new direction. With it that card
+// is a LATE one: goal → topic → fleet → operator, one rung per deadline.
+//
+// It reads the SAME goal scope the wake job scopes with, so a hop and an
+// ownership answer cannot disagree.
+func (a *application) addEscalationJob(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.AttentionStore,
+	tasks pkg.TaskIndex,
+) {
+	runner.Add(ctx, pkg.NewEscalationJob(
+		store,
+		pkg.NewGoalScope(a.VaultDir, tasks),
+		libtime.NewCurrentDateTime(),
+	).Run)
 }
 
 // addMaintenanceJobs registers the answered sweep and the in-process jobs.
@@ -1504,6 +1526,8 @@ func (a *application) addAttentionWatcherJobs(
 	// `escalate_at`, the manager's feed renders it, and the deadline climbs it a
 	// tier while it stays open. A card that is never withheld cannot be lost in
 	// a window.
+	//
+	a.addEscalationJob(ctx, runner, store, tasks)
 	a.addContextCrossingJob(ctx, runner, store, liveness, stateDir, contextDir)
 	// The wake job is the second writer on the same books (the pane carrier the
 	// delivery arm already types through), so it is registered HERE and not on the

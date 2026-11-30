@@ -1265,6 +1265,9 @@ func (s *stubGoalScope) Foreign(_, _ string) (string, bool, bool) {
 	return "", false, false
 }
 
+// TopicOf is unused by the wake job; the escalation specs script their own.
+func (s *stubGoalScope) TopicOf(_ string) (string, bool) { return "", false }
+
 // defaultSubjects gives each seeded MANAGER session a goal subject, and leaves
 // every worker unresolved — exactly the production shape, where a worker's
 // ownership comes from the spawn edge up to its manager's page and the manager

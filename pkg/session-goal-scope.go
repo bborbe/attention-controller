@@ -69,6 +69,12 @@ type GoalScope interface {
 	// session stamped on no page all mean "this session's subject cannot be
 	// resolved here", and every caller keeps walking its own fallback chain.
 	Subject(session string) (goal, topic string, ok bool)
+
+	// TopicOf returns the topic page that declares goal under its `## Goals`
+	// heading, or ok=false when no topic lists it. It is the reverse of the
+	// topic rung Subject returns: here the goal is known and its declaring
+	// topic is what the escalation chain needs to climb one tier.
+	TopicOf(goal string) (topic string, ok bool)
 }
 
 // NewGoalScope returns a GoalScope reading vaultDir's goal and task pages.
@@ -193,6 +199,33 @@ func (s *goalScope) Subject(session string) (string, string, bool) {
 		return "", topic, true
 	}
 	return "", "", false
+}
+
+// TopicOf implements GoalScope.
+func (s *goalScope) TopicOf(goal string) (string, bool) {
+	if s.vaultDir == "" || goal == "" {
+		return "", false
+	}
+	dir := filepath.Join(s.vaultDir, topicDirName)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+		return "", false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
+			continue
+		}
+		if slices.Contains(goalSectionTitles(content), goal) {
+			return strings.TrimSuffix(entry.Name(), ".md"), true
+		}
+	}
+	return "", false
 }
 
 // managerOfGoal returns the session stamped on the goal's own page, or "".

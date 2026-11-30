@@ -10,6 +10,23 @@ import (
 )
 
 type AttentionStore struct {
+	AdvanceTargetStub        func(context.Context, pkg.ItemID, pkg.Target, pkg.Target, *time.DateTime) (bool, error)
+	advanceTargetMutex       sync.RWMutex
+	advanceTargetArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.Target
+		arg4 pkg.Target
+		arg5 *time.DateTime
+	}
+	advanceTargetReturns struct {
+		result1 bool
+		result2 error
+	}
+	advanceTargetReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
+	}
 	AnswerStub        func(context.Context, pkg.ItemID, string, string, pkg.Decision, *pkg.Answer, pkg.Answers, *pkg.AnsweredClient, ...pkg.AnswerRoute) (*pkg.Item, error)
 	answerMutex       sync.RWMutex
 	answerArgsForCall []struct {
@@ -452,6 +469,74 @@ type AttentionStore struct {
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
+}
+
+func (fake *AttentionStore) AdvanceTarget(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.Target, arg4 pkg.Target, arg5 *time.DateTime) (bool, error) {
+	fake.advanceTargetMutex.Lock()
+	ret, specificReturn := fake.advanceTargetReturnsOnCall[len(fake.advanceTargetArgsForCall)]
+	fake.advanceTargetArgsForCall = append(fake.advanceTargetArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.Target
+		arg4 pkg.Target
+		arg5 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5})
+	stub := fake.AdvanceTargetStub
+	fakeReturns := fake.advanceTargetReturns
+	fake.recordInvocation("AdvanceTarget", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.advanceTargetMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) AdvanceTargetCallCount() int {
+	fake.advanceTargetMutex.RLock()
+	defer fake.advanceTargetMutex.RUnlock()
+	return len(fake.advanceTargetArgsForCall)
+}
+
+func (fake *AttentionStore) AdvanceTargetCalls(stub func(context.Context, pkg.ItemID, pkg.Target, pkg.Target, *time.DateTime) (bool, error)) {
+	fake.advanceTargetMutex.Lock()
+	defer fake.advanceTargetMutex.Unlock()
+	fake.AdvanceTargetStub = stub
+}
+
+func (fake *AttentionStore) AdvanceTargetArgsForCall(i int) (context.Context, pkg.ItemID, pkg.Target, pkg.Target, *time.DateTime) {
+	fake.advanceTargetMutex.RLock()
+	defer fake.advanceTargetMutex.RUnlock()
+	argsForCall := fake.advanceTargetArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+}
+
+func (fake *AttentionStore) AdvanceTargetReturns(result1 bool, result2 error) {
+	fake.advanceTargetMutex.Lock()
+	defer fake.advanceTargetMutex.Unlock()
+	fake.AdvanceTargetStub = nil
+	fake.advanceTargetReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) AdvanceTargetReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.advanceTargetMutex.Lock()
+	defer fake.advanceTargetMutex.Unlock()
+	fake.AdvanceTargetStub = nil
+	if fake.advanceTargetReturnsOnCall == nil {
+		fake.advanceTargetReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.advanceTargetReturnsOnCall[i] = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *AttentionStore) Answer(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 string, arg5 pkg.Decision, arg6 *pkg.Answer, arg7 pkg.Answers, arg8 *pkg.AnsweredClient, arg9 ...pkg.AnswerRoute) (*pkg.Item, error) {

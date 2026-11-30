@@ -20,6 +20,9 @@ import (
 // scriptedGoalScope is the vault's structural answer, scripted per session.
 type scriptedGoalScope struct {
 	subjects map[string]scriptedSubject
+	// topics maps a goal to the topic page that declares it, for the escalation
+	// chain's goal → topic hop.
+	topics map[string]string
 }
 
 type scriptedSubject struct {
@@ -42,6 +45,11 @@ func (s *scriptedGoalScope) Foreign(_, _ string) (string, bool, bool) {
 func (s *scriptedGoalScope) SessionResolved(_ string) bool { return true }
 
 func (s *scriptedGoalScope) GoalOwner(_ string) (string, bool) { return "", false }
+
+func (s *scriptedGoalScope) TopicOf(goal string) (string, bool) {
+	topic, ok := s.topics[goal]
+	return topic, ok
+}
 
 // fakeOwnerTier is the store-side resolver, scripted per session.
 type fakeOwnerTier struct {
@@ -113,22 +121,27 @@ var _ = Describe("OwnerTier", func() {
 		Expect(target).To(Equal(pkg.FleetTarget))
 	})
 
-	It("returns the operator for nothing", func() {
+	It("returns the fleet for a producer with no session", func() {
 		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
 		build()
 
-		// An empty session names nothing at all.
+		// "No session" is not "no producer": a cron job, a dark-factory run and a
+		// k8s agent all have a producer and no session, and they are unowned work
+		// — the fleet's, not the operator's.
 		target, ok := tiers.OwnerTier(ctx, "")
-		Expect(ok).To(BeFalse())
-		Expect(target.IsOperator()).To(BeTrue())
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.FleetTarget))
+	})
 
-		// A vault-less host cannot resolve any structural fact, so the answer is
-		// the operator's — never nobody's.
+	It("returns the operator for nothing", func() {
 		ledger.ListReturns(pkg.SessionLedgerEntries{
 			{SessionID: "w-1", Role: "agent"},
 		}, nil)
+		// A vault-less host cannot resolve any structural fact, so the answer is
+		// the operator's — never nobody's.
 		tiers = pkg.NewOwnerTier(ledger, nil)
-		target, ok = tiers.OwnerTier(ctx, "w-1")
+
+		target, ok := tiers.OwnerTier(ctx, "w-1")
 		Expect(ok).To(BeFalse())
 		Expect(target.IsOperator()).To(BeTrue())
 	})
