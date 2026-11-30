@@ -391,6 +391,7 @@ func (i Item) Validate(ctx context.Context) error {
 		),
 		validation.Name("Questions", validation.HasValidationFunc(i.validateQuestions)),
 		validation.Name("AnswerMechanism", i.AnswerMechanism),
+		validation.Name("Target", i.Target),
 		validation.Name("Decision", i.Decision),
 		validation.Name("Answer", validation.HasValidationFunc(i.validateAnswer)),
 		validation.Name("Answers", validation.HasValidationFunc(i.validateAnswers)),

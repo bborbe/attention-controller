@@ -474,6 +474,25 @@ export interface Item {
    */
   answer_mechanism: AnswerMechanism;
   /**
+   * Target is who must answer this item: `operator`, or a kinded manager
+   * subject `goal:<slug>` / `topic:<slug>`. ⚠️ COMPUTED by the controller from
+   * ownership and the operator-tier classification — never accepted from a
+   * producer (a producer's only lever is PushRequest.OperatorOnly). The board
+   * renders target==operator; a manager's gate feed renders target==its subject.
+   * Empty reads as operator (the fail-open default). Derived at raise and moved
+   * only by escalation. See the schema page.
+   */
+  target?: Target;
+  /**
+   * EscalateAt is when an unanswered item's Target moves one tier up (worker's
+   * manager -> topic -> fleet -> operator). ⚠️ COMPUTED by the controller from
+   * the target's tier — never producer-set: a deadline a producer could set is
+   * the routing lever by another name. Absent for an operator-targeted item,
+   * which has nothing above it, so the escalation query tests for absence rather
+   * than a far-future sentinel.
+   */
+  escalate_at?: any /* libtime.DateTime */;
+  /**
    * Options are the choices a `message` item offers the operator.
    * Producer-declared, and rejected on a `permission` or `ack` item: a
    * `permission` item is approve-shaped and its verdict is Decision, so
@@ -768,6 +787,30 @@ export const ClosedState: State = "closed";
  * States is a collection of State.
  */
 export type States = State[];
+
+//////////
+// source: attention-target.go
+
+/**
+ * Target is who must answer an attention item: the operator, or a kinded
+ * manager subject.
+ * ⚠️ The subject is KINDED (`goal:<slug>` / `topic:<slug>`), not a bare slug:
+ * the escalation chain must know which tier it is looking at, and a bare slug
+ * cannot tell a goal from a topic of the same name.
+ */
+export type Target = string;
+/**
+ * OperatorTarget is the operator's own board.
+ */
+export const OperatorTarget: Target = "operator";
+/**
+ * GoalTargetPrefix names a goal manager's subject.
+ */
+export const GoalTargetPrefix = "goal:";
+/**
+ * TopicTargetPrefix names a topic manager's subject.
+ */
+export const TopicTargetPrefix = "topic:";
 
 //////////
 // source: board-item.go
