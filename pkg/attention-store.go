@@ -415,6 +415,15 @@ type AttentionStore interface {
 	// the drain never calls it.
 	PendingWakes(ctx context.Context, managerSession string) (Items, error)
 
+	// ClearPendingWakes deletes the records for the given items without
+	// returning them, for a wake delivered by a pass rather than by the drain.
+	//
+	// ⚠️ Without it, a record written on a deferral outlives a later successful
+	// pass delivery, and the turn-boundary drain returns the still-open item a
+	// second time — exactly-once would hold within each path but not across
+	// them. An unknown key is not an error.
+	ClearPendingWakes(ctx context.Context, managerSession string, itemIDs []ItemID) error
+
 	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
 	// one read transaction — the deliver arm consults it for every item on every
 	// cycle.

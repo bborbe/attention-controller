@@ -657,6 +657,36 @@ var _ = Describe("manager wake job", func() {
 	)
 
 	It(
+		"TestADeliveredWakeClearsItsPendingRecord — a pass delivery must not leave the record for the drain to re-deliver",
+		func() {
+			// The reviewer's blocking finding: a record written on a deferral
+			// outlived a later successful pass delivery, so the turn-boundary
+			// drain returned the still-open item a second time. Exactly-once held
+			// within each path but not across them.
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+			job := newJob()
+			carrier.setVerdict(pkg.DeliveryRetry)
+
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
+
+			// The composer frees; the next pass delivers, and must clear the record.
+			carrier.setVerdict(pkg.DeliveryOK)
+			advance(pkg.ManagerWakeBatchWindow)
+			Expect(job.WakeOnce(context.Background())).To(Succeed())
+
+			Expect(sink.records).To(HaveLen(1))
+			Expect(store.ClearPendingWakesCallCount()).To(Equal(1))
+			_, managerSession, itemIDs := store.ClearPendingWakesArgsForCall(0)
+			Expect(managerSession).To(Equal("mgr-1"))
+			Expect(itemIDs).To(ConsistOf(pkg.ItemID("item-1")))
+		},
+	)
+
+	It(
 		"TestNoGoalTaskGoesToTheFleetManagerOnly — a card whose task declares no goal wakes only the Fleet Manager",
 		func() {
 			// The task EXISTS but declares no `goals:`, so Foreign answers

@@ -732,6 +732,11 @@ func (p *wakePass) flushPending(
 				manager, batchItemIDs(batch),
 			)
 		}
+		// ⚠️ Clear the persisted record too. A record written on an earlier
+		// deferral would otherwise outlive this delivery, and the turn-boundary
+		// drain would return the still-open item a second time — exactly-once
+		// would hold within each path but not across them.
+		p.clearDeliveredWakes(manager, batch)
 		for _, item := range batch.items {
 			delivered[item.ItemID] = struct{}{}
 		}
@@ -759,6 +764,24 @@ func (p *wakePass) persistDeferredWakes(manager string, batch *managerWakeBatch)
 				manager, item.ItemID, err,
 			)
 		}
+	}
+}
+
+// clearDeliveredWakes removes the persisted records for a batch this pass has
+// just delivered, so the turn-boundary drain cannot re-deliver them.
+//
+// ⚠️ A failed clear is logged, not fatal: the drain re-reads the live item, so
+// the worst case is one redundant delivery attempt, never a lost wake.
+func (p *wakePass) clearDeliveredWakes(manager string, batch *managerWakeBatch) {
+	itemIDs := make([]ItemID, 0, len(batch.items))
+	for _, item := range batch.items {
+		itemIDs = append(itemIDs, item.ItemID)
+	}
+	if err := p.job.store.ClearPendingWakes(p.ctx, manager, itemIDs); err != nil {
+		glog.V(2).Infof(
+			"job=manager-wake action=pending_wake_clear_failed manager=%s err=%v",
+			manager, err,
+		)
 	}
 }
 

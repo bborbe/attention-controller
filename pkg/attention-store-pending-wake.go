@@ -186,3 +186,43 @@ func (a *attentionStore) PendingWakes(
 	}
 	return items, nil
 }
+
+// ClearPendingWakes deletes the records for the given items without returning
+// them, for a wake that was delivered by a pass rather than by the drain.
+//
+// ⚠️ It exists because DrainPendingWakes is not the only delivery path. A wake
+// persisted on a busy-composer deferral is delivered by a LATER PASS once the
+// composer frees; without this call the record outlives that delivery, and the
+// turn-boundary drain returns a still-open item a second time — so exactly-once
+// fails across the two paths even though it holds within either one.
+//
+// An unknown key is not an error: the record may never have been written (the
+// batch was never deferred) or may already have been drained.
+func (a *attentionStore) ClearPendingWakes(
+	ctx context.Context,
+	managerSession string,
+	itemIDs []ItemID,
+) error {
+	if strings.TrimSpace(managerSession) == "" {
+		return errors.Wrapf(
+			ctx,
+			ErrManagerSessionRequired,
+			"manager session is empty",
+		)
+	}
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	return a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		for _, itemID := range itemIDs {
+			if err := a.pendingWakes.Remove(
+				ctx, tx, pendingWakeKey(managerSession, itemID),
+			); err != nil {
+				return errors.Wrapf(
+					ctx, err, "remove pending wake %s failed", itemID,
+				)
+			}
+		}
+		return nil
+	})
+}

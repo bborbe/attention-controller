@@ -276,6 +276,16 @@ func (n *notifyingAttentionStore) PendingWakes(
 	return n.store.PendingWakes(ctx, managerSession)
 }
 
+// ClearPendingWakes delegates and never signals, for the same reason
+// PutPendingWake does not: clearing bookkeeping changes no rendered item.
+func (n *notifyingAttentionStore) ClearPendingWakes(
+	ctx context.Context,
+	managerSession string,
+	itemIDs []ItemID,
+) error {
+	return n.store.ClearPendingWakes(ctx, managerSession, itemIDs)
+}
+
 // ParkDelivery delegates and signals: a park is a board-visible state change.
 func (n *notifyingAttentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) error {
 	if err := n.store.ParkDelivery(ctx, park); err != nil {

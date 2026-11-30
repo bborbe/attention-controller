@@ -43,6 +43,19 @@ type AttentionStore struct {
 	clearDeliveryParkReturnsOnCall map[int]struct {
 		result1 error
 	}
+	ClearPendingWakesStub        func(context.Context, string, []pkg.ItemID) error
+	clearPendingWakesMutex       sync.RWMutex
+	clearPendingWakesArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 []pkg.ItemID
+	}
+	clearPendingWakesReturns struct {
+		result1 error
+	}
+	clearPendingWakesReturnsOnCall map[int]struct {
+		result1 error
+	}
 	CloseStub        func(context.Context, pkg.ItemID, string, *pkg.AnsweredClient) (*pkg.Item, error)
 	closeMutex       sync.RWMutex
 	closeArgsForCall []struct {
@@ -571,6 +584,74 @@ func (fake *AttentionStore) ClearDeliveryParkReturnsOnCall(i int, result1 error)
 		})
 	}
 	fake.clearDeliveryParkReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) ClearPendingWakes(arg1 context.Context, arg2 string, arg3 []pkg.ItemID) error {
+	var arg3Copy []pkg.ItemID
+	if arg3 != nil {
+		arg3Copy = make([]pkg.ItemID, len(arg3))
+		copy(arg3Copy, arg3)
+	}
+	fake.clearPendingWakesMutex.Lock()
+	ret, specificReturn := fake.clearPendingWakesReturnsOnCall[len(fake.clearPendingWakesArgsForCall)]
+	fake.clearPendingWakesArgsForCall = append(fake.clearPendingWakesArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 []pkg.ItemID
+	}{arg1, arg2, arg3Copy})
+	stub := fake.ClearPendingWakesStub
+	fakeReturns := fake.clearPendingWakesReturns
+	fake.recordInvocation("ClearPendingWakes", []interface{}{arg1, arg2, arg3Copy})
+	fake.clearPendingWakesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) ClearPendingWakesCallCount() int {
+	fake.clearPendingWakesMutex.RLock()
+	defer fake.clearPendingWakesMutex.RUnlock()
+	return len(fake.clearPendingWakesArgsForCall)
+}
+
+func (fake *AttentionStore) ClearPendingWakesCalls(stub func(context.Context, string, []pkg.ItemID) error) {
+	fake.clearPendingWakesMutex.Lock()
+	defer fake.clearPendingWakesMutex.Unlock()
+	fake.ClearPendingWakesStub = stub
+}
+
+func (fake *AttentionStore) ClearPendingWakesArgsForCall(i int) (context.Context, string, []pkg.ItemID) {
+	fake.clearPendingWakesMutex.RLock()
+	defer fake.clearPendingWakesMutex.RUnlock()
+	argsForCall := fake.clearPendingWakesArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) ClearPendingWakesReturns(result1 error) {
+	fake.clearPendingWakesMutex.Lock()
+	defer fake.clearPendingWakesMutex.Unlock()
+	fake.ClearPendingWakesStub = nil
+	fake.clearPendingWakesReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) ClearPendingWakesReturnsOnCall(i int, result1 error) {
+	fake.clearPendingWakesMutex.Lock()
+	defer fake.clearPendingWakesMutex.Unlock()
+	fake.ClearPendingWakesStub = nil
+	if fake.clearPendingWakesReturnsOnCall == nil {
+		fake.clearPendingWakesReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.clearPendingWakesReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }
