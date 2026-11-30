@@ -139,9 +139,12 @@ type Item struct {
 	// AnswerMechanism is how this item is answered.
 	AnswerMechanism AnswerMechanism `json:"answer_mechanism"`
 	// Target is who must answer this item: `operator`, or a kinded manager
-	// subject `goal:<slug>` / `topic:<slug>`. The board renders target==operator;
-	// a manager's gate feed renders target==its subject. Empty reads as operator —
-	// the pre-change default and the fail-open direction. See the schema page.
+	// subject `goal:<slug>` / `topic:<slug>`. ⚠️ COMPUTED by the controller from
+	// ownership and the operator-tier classification — never accepted from a
+	// producer (a producer's only lever is PushRequest.OperatorOnly). The board
+	// renders target==operator; a manager's gate feed renders target==its subject.
+	// Empty reads as operator (the fail-open default). Derived at raise and moved
+	// only by escalation. See the schema page.
 	Target Target `json:"target,omitempty"`
 	// EscalateAt is when an unanswered item's Target moves one tier up (worker's
 	// manager -> topic -> fleet -> operator). Absent for an operator-targeted

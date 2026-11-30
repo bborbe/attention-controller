@@ -527,7 +527,15 @@ type PushRequest struct {
 	Options           AnswerOptions     `json:"options,omitempty"`
 	AnswerCardinality AnswerCardinality `json:"answer_cardinality,omitempty"`
 	Questions         Questions         `json:"questions,omitempty"`
-	ExpiresAt         *libtime.DateTime `json:"expires_at,omitempty"`
+	// OperatorOnly is the ONE lever a producer has over routing: mark the card
+	// operator-only so the controller skips the escalation chain and targets
+	// operator. A boolean, NOT a free-form target — a producer gets to say "this
+	// is yours", never "this goes to that manager". The controller sets it from
+	// the operator-tier classification for permission-class gates; a producer may
+	// also set it explicitly. The computed Target is never accepted from a
+	// producer (see Item.Target).
+	OperatorOnly bool              `json:"operator_only,omitempty"`
+	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.
