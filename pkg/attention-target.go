@@ -27,6 +27,11 @@ const (
 	GoalTargetPrefix = "goal:"
 	// TopicTargetPrefix names a topic manager's subject.
 	TopicTargetPrefix = "topic:"
+	// FleetTarget names the fleet manager — the tier between topic and operator.
+	// ⚠️ It is a bare value, not `fleet:<slug>`: there is exactly one fleet, so it
+	// has no subject to name. Without it the goal→topic→fleet→operator chain could
+	// not express its third rung.
+	FleetTarget Target = "fleet"
 )
 
 // String returns the target as a string.
@@ -41,10 +46,10 @@ func (t Target) IsOperator() bool {
 	return t == "" || t == OperatorTarget
 }
 
-// Validate accepts the empty target (read as operator), `operator`, and a
-// non-empty `goal:` / `topic:` subject.
+// Validate accepts the empty target (read as operator), `operator`, `fleet`,
+// and a non-empty `goal:` / `topic:` subject.
 func (t Target) Validate(ctx context.Context) error {
-	if t.IsOperator() {
+	if t.IsOperator() || t == FleetTarget {
 		return nil
 	}
 	value := string(t)
