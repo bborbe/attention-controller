@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.116.0
 
 - fix: **`AdvanceTarget` refuses a descent, and SC1/SC5 get their probes.** The schema says a target never descends; that held only in the escalation job's arithmetic, while `AdvanceTarget` is an exported primitive that wrote whatever `to` it was handed. It now returns `moved=false` (not an error — the card stays where it was) when the caller asks for a lower tier, via the same `targetRank` the re-push guard uses. Tests added: `pkg/attention-target-nowithhold_test.go` — the SC5 restart test reopens the SAME Bolt directory and asserts the item is still `open` and still targeting the tier it was created at (a store-only read would pass while a delivery defect leaves it on no surface); and the SC1 producer-surface probe, which asserts `PushRequest` carries no `Target`/`EscalateAt` field and that a `target` smuggled into the JSON body lands nowhere. Change set: `pkg/attention-store-advance-target.go`, `pkg/attention-store-target_test.go`, `pkg/attention-target-nowithhold_test.go`, `CHANGELOG.md`.
 
