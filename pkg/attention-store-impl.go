@@ -355,7 +355,7 @@ func (a *attentionStore) resolveTarget(
 	}
 	target, ok := a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))
 	if !ok || target.IsOperator() {
-		return OperatorTarget, nil
+		return UndeterminedTarget, nil
 	}
 	after, escalates := target.EscalateAfter()
 	if !escalates {

@@ -74,6 +74,18 @@ func (t Target) EscalateAfter() (libtime.Duration, bool) {
 	}
 }
 
+// UndeterminedTarget is the target a card falls to when no tier can be
+// determined. It is OperatorTarget by the schema's fail-open direction: an
+// unresolvable card is the operator's, never nobody's.
+//
+// ⚠️ It DOCUMENTS the current default; it does not change it. A `permission`
+// item has no tier classifier in the store — `permission-tier.py` is a
+// Bash-only bridge (`routine-bash-classifier.go`), not injected here — so a
+// permission gate resolves by ownership. Wiring the classifier into the store
+// is a separate row; until then this constant names the default so a reader
+// does not change it by accident.
+const UndeterminedTarget Target = OperatorTarget
+
 // requestIsOperatorTier reports whether a push is an operator-only form, so the
 // store targets it at the operator even when a manager owns the session.
 // `operatorTier()` is the ONE classifier for this; a second copy would drift.
