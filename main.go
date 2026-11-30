@@ -481,6 +481,11 @@ func (a *application) createStoreDeps(
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
 		livenessChecker: livenessChecker,
+		// ⚠️ Carried into the deps, not only into the store. The task-index
+		// watcher reads deps.tasks (main.go:1071) and panics on the first vault
+		// write when it is the zero value — the store got the index, the struct
+		// did not.
+		tasks: tasks,
 	}, nil
 }
 
