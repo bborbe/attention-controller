@@ -74,6 +74,30 @@ func (t Target) EscalateAfter() (libtime.Duration, bool) {
 	}
 }
 
+// targetRank orders the tiers for the one comparison a re-push needs: a target
+// may climb (escalation, or a producer setting `operator_only` on a later push)
+// but never descend. The operator is the top rung and is terminal; an empty
+// target reads as the operator, so it ranks there too.
+//
+// ⚠️ It ranks a SUBJECT as its tier, not as its identity: `goal:A` and `goal:B`
+// are the same rank, so a re-push whose task moved between goals takes the new
+// goal rather than being frozen at the old one. Only a tier change is a
+// descent.
+func targetRank(t Target) int {
+	switch {
+	case t.IsOperator():
+		return 4
+	case t == FleetTarget:
+		return 3
+	case strings.HasPrefix(string(t), TopicTargetPrefix):
+		return 2
+	case strings.HasPrefix(string(t), GoalTargetPrefix):
+		return 1
+	default:
+		return 4
+	}
+}
+
 // UndeterminedTarget is the target a card falls to when no tier can be
 // determined. It is OperatorTarget by the schema's fail-open direction: an
 // unresolvable card is the operator's, never nobody's.

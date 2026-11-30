@@ -275,6 +275,20 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 	if err := request.Validate(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "validate push request failed")
 	}
+	// ⚠️ **RESOLVED OUTSIDE THE WRITE TRANSACTION, and the placement is a fix
+	// rather than tidiness.** `resolveTarget` reads the spawn ledger, and that
+	// ledger is THIS Bolt DB (`NewSessionLedgerStore(db)`), so resolving it from
+	// inside `db.Update` nests a `db.View` in a write transaction. The read
+	// fails, `ownerTier.OwnerTier` swallows the failure as
+	// `(OperatorTarget, false)` — the fail-open direction — and every push taken
+	// while the ledger cache was cold targeted the operator with no deadline.
+	// The Decision Record rule above is hoisted for the same reason: no DB read
+	// may run under the store's write lock.
+	//
+	// ⚠️ It also serves the re-push. A dedup re-push must refresh routing, so
+	// `updateExistingIfLive` consumes the same resolution — one read, both paths.
+	createdAt := a.currentDateTimeGetter.Now()
+	target, escalateAt := a.resolveTarget(ctx, request, createdAt)
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// ⚠️ FIRST, before `updateExistingIfLive`, because that is what reads the
@@ -286,7 +300,9 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 		if err := a.ensureDedupIndex(ctx, tx); err != nil {
 			return err
 		}
-		updated, err := a.updateExistingIfLive(ctx, tx, request)
+		updated, err := a.updateExistingIfLive(
+			ctx, tx, request, createdAt, target, escalateAt,
+		)
 		if err != nil {
 			return err
 		}
@@ -294,7 +310,7 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 			result = updated
 			return nil
 		}
-		item, err := a.newItem(ctx, request)
+		item, err := a.newItem(ctx, request, createdAt, target, escalateAt)
 		if err != nil {
 			return err
 		}
@@ -367,14 +383,22 @@ func (a *attentionStore) resolveTarget(
 
 // newItem builds a fresh item in the open state. The store owns ItemID, State,
 // CreatedAt and the answer fields; the producer owns everything else.
-func (a *attentionStore) newItem(ctx context.Context, request PushRequest) (*Item, error) {
+//
+// ⚠️ `createdAt`, `target` and `escalateAt` are resolved by the caller, BEFORE
+// the write transaction: `resolveTarget` reads the spawn ledger, which is this
+// same Bolt DB, and a nested read under the write lock fails silently. See Push.
+func (a *attentionStore) newItem(
+	ctx context.Context,
+	request PushRequest,
+	createdAt libtime.DateTime,
+	target Target,
+	escalateAt *libtime.DateTime,
+) (*Item, error) {
 	itemID, err := a.itemIDGenerator.Generate(ctx)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "generate item id failed")
 	}
-	createdAt := a.currentDateTimeGetter.Now()
 	expiresAt, defaulted := expiresAtOrDefault(request.ExpiresAt, createdAt)
-	target, escalateAt := a.resolveTarget(ctx, request, createdAt)
 	item := &Item{
 		ItemID:            itemID,
 		ProducerID:        request.ProducerID,
