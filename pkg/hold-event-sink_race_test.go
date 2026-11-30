@@ -110,7 +110,7 @@ var _ = Describe("manager hold close-vs-release race", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		book = pkg.NewManagerHoldBook()
+		book = mustHoldBook(ctx)
 		now = stdtime.Date(2026, 11, 30, 12, 0, 0, 0, stdtime.UTC)
 		tasks = &fakeTaskIndex{
 			tasks:  map[string]pkg.Task{"w1": {Goals: []string{"Goal A"}}},
@@ -143,7 +143,7 @@ var _ = Describe("manager hold close-vs-release race", func() {
 	}
 
 	holdExpired := func(itemID string) {
-		book.Hold(itemID, pkg.ManagerHold{
+		_ = book.Hold(ctx, itemID, pkg.ManagerHold{
 			Record: pkg.EventIngestRecord{
 				ItemID:    itemID,
 				SessionID: "w1",

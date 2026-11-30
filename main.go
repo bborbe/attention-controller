@@ -1206,7 +1206,7 @@ func (a *application) createHTTPServer(
 		}
 		runner.Add(ctx, watcher.Run)
 
-		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
+		if err := a.addMaintenanceJobs(ctx, runner, db, store, panes, livenessChecker, provenance,
 			sessionLedger, notifier, sessionHeartbeatStore, tasks); err != nil {
 			return err
 		}
@@ -1246,6 +1246,7 @@ func (a *application) buildTaskIndex(
 func (a *application) addMaintenanceJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
+	db libkv.DB,
 	store pkg.AttentionStore,
 	panes pkg.PaneLister,
 	liveness pkg.SessionLivenessChecker,
@@ -1266,7 +1267,7 @@ func (a *application) addMaintenanceJobs(
 	// serialise behind 1,600 file reads.
 	runner.Add(ctx, sessionHeartbeatStore.Run)
 	return a.addInProcessJobs(
-		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
+		ctx, runner, db, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks,
 	)
 }
@@ -1319,6 +1320,7 @@ func (a *application) addAnsweredSweep(
 func (a *application) addInProcessJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
+	db libkv.DB,
 	store pkg.AttentionStore,
 	panes pkg.PaneLister,
 	liveness pkg.SessionLivenessChecker,
@@ -1389,7 +1391,7 @@ func (a *application) addInProcessJobs(
 	// for the same reason this method exists at all: createHTTPServer sits at the
 	// linter's length bound, and each job's rationale belongs beside the job.
 	return a.addAttentionWatcherJobs(
-		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
+		ctx, runner, db, store, panes, liveness, provenance, sessionLedger, notifier,
 		heartbeats, tasks,
 	)
 }
@@ -1408,6 +1410,7 @@ func (a *application) addInProcessJobs(
 func (a *application) addAttentionWatcherJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
+	db libkv.DB,
 	store pkg.AttentionStore,
 	panes pkg.PaneLister,
 	liveness pkg.SessionLivenessChecker,
@@ -1431,22 +1434,15 @@ func (a *application) addAttentionWatcherJobs(
 	// hold-release arm posts an expired gate. A second sink would be a second
 	// mapping from the same event onto the same schema.
 	sink := pkg.NewStoreEventSink(store, nil)
-	holdSink, holdBook := a.managerHoldSink(ctx, sink, liveness, tasks)
+	if err := a.addManagerHoldIngest(ctx, runner, db, sink, liveness, tasks, stateDir); err != nil {
+		return err
+	}
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,
 		pkg.EventPruneRetain,
 		pkg.EventPruneInterval,
 		libtime.NewCurrentDateTime(),
-	).Run)
-	runner.Add(ctx, pkg.NewEventIngestJob(
-		stateDir,
-		holdSink,
-		// The class-3 filter: a closer naming a task the vault already finished is
-		// consumed instead of raising a card. It reads the same single vault root the
-		// task index reads, and fails open — an unreadable vault suppresses nothing.
-		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(a.VaultDir)),
-		pkg.EventIngestInterval,
 	).Run)
 	// ⚠️ ONE wrapper client, two arms. The settle arm answers an open gate and
 	// the delivery arms carry a finished answer, and both reach the same wrapper
@@ -1499,10 +1495,6 @@ func (a *application) addAttentionWatcherJobs(
 			pkg.WithRoutineGateSettleSignaller(signaller),
 		).Run)
 	}
-	// The release-expired-holds arm drains the book the ingest fills: a gate
-	// still held when its window runs out is posted to the board, so a held card
-	// that nobody answered is never lost.
-	a.addReleaseExpiredHoldsJob(ctx, runner, holdBook, sink, liveness)
 	// ⚠️ The book lives under the attention state dir, not the context-state dir:
 	// the statusline owns the latter, and its files are the readings this job
 	// judges rather than a place this job writes.

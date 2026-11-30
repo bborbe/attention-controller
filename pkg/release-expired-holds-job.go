@@ -152,45 +152,23 @@ func (j *releaseExpiredHoldsJob) ReleaseOnce(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		hold, claimed := j.book.Claim(now, j.window)
+		hold, claimed, err := j.book.Claim(ctx, now, j.window)
+		if err != nil {
+			return err
+		}
 		if !claimed {
 			break
 		}
-		if !j.liveness.IsLive(ctx, hold.Record.SessionID) {
-			// The session exited before the hand-off expired: there is nobody
-			// left to answer, so the hold is dropped rather than posted.
-			j.book.FinishClaim(hold.Record.ItemID)
-			glog.V(2).Infof(
-				"job=attention-watcher action=unhold item=%s manager=%s reason=session-gone",
-				hold.Record.ItemID,
-				hold.Manager,
-			)
+		outcome, err := j.releaseOne(ctx, hold)
+		if err != nil {
+			return err
+		}
+		switch outcome {
+		case releasePosted:
+			opened++
+		case releaseDropped:
 			dropped++
-			continue
-		}
-		if j.book.WasClosed(hold.Record.ItemID) {
-			// A close landed between the claim and the post: the manager already
-			// answered, so the gate is never shown.
-			j.book.FinishClaim(hold.Record.ItemID)
-			glog.V(2).Infof(
-				"job=attention-watcher action=unhold item=%s manager=%s reason=closed-before-post",
-				hold.Record.ItemID,
-				hold.Manager,
-			)
-			retired++
-			continue
-		}
-		if err := j.sink.Open(ctx, hold.Record); err != nil {
-			// The hold goes back in the book, so the next pass retries it rather
-			// than losing the gate to a transient store failure.
-			j.book.Restore(hold)
-			return errors.Wrapf(ctx, err, "release %s failed", hold.Record.ItemID)
-		}
-		opened++
-		if j.book.FinishClaim(hold.Record.ItemID) {
-			// A close landed while the post was in flight: retire what was just
-			// posted, so the operator does not keep a card the manager answered.
-			j.retire(ctx, hold)
+		case releaseRetired:
 			retired++
 		}
 	}
@@ -203,6 +181,71 @@ func (j *releaseExpiredHoldsJob) ReleaseOnce(ctx context.Context) error {
 		)
 	}
 	return nil
+}
+
+// releaseOutcome is what one claimed hold's release did.
+type releaseOutcome int
+
+const (
+	releasePosted releaseOutcome = iota
+	releaseDropped
+	releaseRetired
+)
+
+// releaseOne posts, drops or retires ONE claimed hold, returning what it did.
+func (j *releaseExpiredHoldsJob) releaseOne(
+	ctx context.Context,
+	hold ManagerHold,
+) (releaseOutcome, error) {
+	if !j.liveness.IsLive(ctx, hold.Record.SessionID) {
+		// The session exited before the hand-off expired: there is nobody left to
+		// answer, so the hold is dropped rather than posted.
+		if _, err := j.book.FinishClaim(ctx, hold.Record.ItemID); err != nil {
+			return 0, err
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=unhold item=%s manager=%s reason=session-gone",
+			hold.Record.ItemID,
+			hold.Manager,
+		)
+		return releaseDropped, nil
+	}
+	if j.book.WasClosed(hold.Record.ItemID) {
+		// A close landed between the claim and the post: the manager already
+		// answered, so the gate is never shown.
+		if _, err := j.book.FinishClaim(ctx, hold.Record.ItemID); err != nil {
+			return 0, err
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=unhold item=%s manager=%s reason=closed-before-post",
+			hold.Record.ItemID,
+			hold.Manager,
+		)
+		return releaseRetired, nil
+	}
+	if err := j.sink.Open(ctx, hold.Record); err != nil {
+		// The hold goes back in the book, so the next pass retries it rather than
+		// losing the gate to a transient store failure.
+		if restoreErr := j.book.Restore(ctx, hold); restoreErr != nil {
+			glog.Warningf(
+				"job=attention-watcher action=restore_error item=%s error=%v",
+				hold.Record.ItemID,
+				restoreErr,
+			)
+		}
+		return 0, errors.Wrapf(ctx, err, "release %s failed", hold.Record.ItemID)
+	}
+	closed, err := j.book.FinishClaim(ctx, hold.Record.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	if closed {
+		// A close landed while the post was in flight: retire what was just
+		// posted, so the operator does not keep a card the manager answered.
+		j.retire(ctx, hold)
+		return releaseRetired, nil
+	}
+	return releasePosted, nil
 }
 
 // retire closes a card the release arm just posted because its gate closed

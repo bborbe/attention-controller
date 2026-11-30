@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 
+	libkv "github.com/bborbe/kv"
 	"github.com/bborbe/run"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -23,11 +24,18 @@ import (
 // its own rationale instead of in the 2000-line main.go.
 func (a *application) managerHoldSink(
 	ctx context.Context,
+	db libkv.DB,
 	sink pkg.EventIngestSink,
 	liveness pkg.SessionLivenessChecker,
 	tasks pkg.TaskIndex,
-) (pkg.EventIngestSink, pkg.ManagerHoldBook) {
-	holdBook := pkg.NewManagerHoldBook()
+) (pkg.EventIngestSink, pkg.ManagerHoldBook, error) {
+	// ⚠️ The book is DURABLE: a hold a restart erases is a gate the ingest
+	// already advanced past, i.e. a dropped card. Persisted to the process's
+	// BoltDB; in-flight claims are restored to the waiting set on load.
+	holdBook, err := pkg.NewManagerHoldBook(ctx, pkg.NewManagerHoldStore(db))
+	if err != nil {
+		return nil, nil, err
+	}
 	sessionsDir := a.SessionsDir
 	if sessionsDir == "" {
 		if resolved, err := defaultSessionsDir(ctx); err != nil {
@@ -57,7 +65,39 @@ func (a *application) managerHoldSink(
 		pkg.NewSessionNamesFunc(sessionsDir),
 		permissionTier,
 		libtime.NewCurrentDateTime(),
-	), holdBook
+	), holdBook, nil
+}
+
+// addManagerHoldIngest builds the durable hold sink and registers the ingest
+// job that fills the book and the release arm that drains it. They are
+// registered together because the ingest is the release arm's only producer.
+func (a *application) addManagerHoldIngest(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	db libkv.DB,
+	sink pkg.EventIngestSink,
+	liveness pkg.SessionLivenessChecker,
+	tasks pkg.TaskIndex,
+	stateDir string,
+) error {
+	holdSink, holdBook, err := a.managerHoldSink(ctx, db, sink, liveness, tasks)
+	if err != nil {
+		return err
+	}
+	runner.Add(ctx, pkg.NewEventIngestJob(
+		stateDir,
+		holdSink,
+		// The class-3 filter: a closer naming a task the vault already finished is
+		// consumed instead of raising a card. It reads the same single vault root the
+		// task index reads, and fails open — an unreadable vault suppresses nothing.
+		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(a.VaultDir)),
+		pkg.EventIngestInterval,
+	).Run)
+	// The release-expired-holds arm drains the book the ingest fills: a gate
+	// still held when its window runs out is posted to the board, so a held card
+	// that nobody answered is never lost.
+	a.addReleaseExpiredHoldsJob(ctx, runner, holdBook, sink, liveness)
+	return nil
 }
 
 // addReleaseExpiredHoldsJob registers the arm that drains the hold book: a gate

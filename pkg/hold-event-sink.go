@@ -86,14 +86,18 @@ func (s *HoldEventSink) Open(ctx context.Context, record EventIngestRecord) erro
 	if !hold {
 		return s.delegate.Open(ctx, record)
 	}
-	s.book.Hold(record.ItemID, ManagerHold{
+	if err := s.book.Hold(ctx, record.ItemID, ManagerHold{
 		Record:  record,
 		Manager: manager,
 		Reason:  reason,
 		// HeldAt is the clock the window is measured from. A repeat Hold of the
 		// same id is a no-op in the book, so a re-read cannot extend it.
 		HeldAt: s.now.Now().Time(),
-	})
+	}); err != nil {
+		// The hold was not persisted, so the caller must NOT advance past this
+		// record — a restart would lose a gate the cursor had already passed.
+		return err
+	}
 	glog.V(2).Infof(
 		"job=attention-watcher action=hold item=%s manager=%s reason=%s",
 		record.ItemID,
@@ -119,14 +123,18 @@ func (s *HoldEventSink) Close(ctx context.Context, record EventIngestRecord) err
 	if s.book.WasClosed(record.ItemID) {
 		return nil
 	}
-	if _, held := s.book.Take(record.ItemID); held {
+	if _, held, err := s.book.Take(ctx, record.ItemID); err != nil {
+		return err
+	} else if held {
 		glog.V(2).Infof(
 			"job=attention-watcher action=unhold item=%s reason=closed",
 			record.ItemID,
 		)
 		return nil
 	}
-	if s.book.MarkClosed(record.ItemID) {
+	if marked, err := s.book.MarkClosed(ctx, record.ItemID); err != nil {
+		return err
+	} else if marked {
 		glog.V(2).Infof(
 			"job=attention-watcher action=unhold item=%s reason=closed-in-flight",
 			record.ItemID,

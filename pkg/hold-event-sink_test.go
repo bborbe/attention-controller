@@ -96,7 +96,7 @@ var _ = Describe("HoldEventSink", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		book = pkg.NewManagerHoldBook()
+		book = mustHoldBook(ctx)
 		delegate = &recordingSink{}
 		now = stdtime.Date(2026, 11, 30, 12, 0, 0, 0, stdtime.UTC)
 	})

@@ -55,13 +55,13 @@ var _ = Describe("ReleaseExpiredHoldsJob", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		book = pkg.NewManagerHoldBook()
+		book = mustHoldBook(ctx)
 		sink = &recordingSink{}
 		now = stdtime.Now()
 	})
 
 	It("posts a hold whose window expired while its session is live", func() {
-		book.Hold("a", hold("a", now.Add(-10*stdtime.Minute)))
+		_ = book.Hold(ctx, "a", hold("a", now.Add(-10*stdtime.Minute)))
 
 		Expect(job(true).ReleaseOnce(ctx)).To(Succeed())
 
@@ -70,7 +70,7 @@ var _ = Describe("ReleaseExpiredHoldsJob", func() {
 	})
 
 	It("drops a hold whose session exited before the window ran out", func() {
-		book.Hold("a", hold("a", now.Add(-10*stdtime.Minute)))
+		_ = book.Hold(ctx, "a", hold("a", now.Add(-10*stdtime.Minute)))
 
 		Expect(job(false).ReleaseOnce(ctx)).To(Succeed())
 
@@ -79,7 +79,7 @@ var _ = Describe("ReleaseExpiredHoldsJob", func() {
 	})
 
 	It("leaves a hold alone until its window expires", func() {
-		book.Hold("a", hold("a", now))
+		_ = book.Hold(ctx, "a", hold("a", now))
 
 		Expect(job(true).ReleaseOnce(ctx)).To(Succeed())
 
@@ -88,7 +88,7 @@ var _ = Describe("ReleaseExpiredHoldsJob", func() {
 	})
 
 	It("keeps the hold when the store fails, so the next pass retries it", func() {
-		book.Hold("a", hold("a", now.Add(-10*stdtime.Minute)))
+		_ = book.Hold(ctx, "a", hold("a", now.Add(-10*stdtime.Minute)))
 		sink.err = fmt.Errorf("store down")
 
 		Expect(job(true).ReleaseOnce(ctx)).NotTo(Succeed())
