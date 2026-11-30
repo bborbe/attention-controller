@@ -147,9 +147,11 @@ type Item struct {
 	// only by escalation. See the schema page.
 	Target Target `json:"target,omitempty"`
 	// EscalateAt is when an unanswered item's Target moves one tier up (worker's
-	// manager -> topic -> fleet -> operator). Absent for an operator-targeted
-	// item, which has nothing above it, so the escalation query tests for absence
-	// rather than a far-future sentinel.
+	// manager -> topic -> fleet -> operator). ⚠️ COMPUTED by the controller from
+	// the target's tier — never producer-set: a deadline a producer could set is
+	// the routing lever by another name. Absent for an operator-targeted item,
+	// which has nothing above it, so the escalation query tests for absence rather
+	// than a far-future sentinel.
 	EscalateAt *libtime.DateTime `json:"escalate_at,omitempty"`
 	// Options are the choices a `message` item offers the operator.
 	// Producer-declared, and rejected on a `permission` or `ack` item: a
