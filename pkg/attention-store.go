@@ -406,8 +406,9 @@ type AttentionStore interface {
 	// exactly once.
 	//
 	// An item no longer open is dropped rather than returned — the wake is moot —
-	// but its record is still deleted. The items are returned as they stood when
-	// queued, not re-read.
+	// but its record is still deleted. The items are returned as they stand
+	// NOW, re-read inside the drain, not as they stood when queued: a gate
+	// answered since queueing is dropped rather than handed to the manager.
 	DrainPendingWakes(ctx context.Context, managerSession string) (Items, error)
 
 	// PendingWakes returns the wakes owed to managerSession without draining
