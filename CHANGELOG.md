@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.114.2
 
 - fix: **a question card superseded before it was answered now leaves a notice naming the card that replaced it, so the worker learns its ask was lost instead of the close record reading as a silent `no_answerer`.** `pkg/attnlog/gate.go` `supersede` gains the superseding item id on the close line (`superseded_by`) and, when the prior item is `question`-kind and unanswered, writes `<sid>.superseded.json`; `pkg/attnlog/attnlog.go` surfaces that notice on the session's next hook invocation as an inbox line on stderr and clears it. The by-design `Stop` closer panel still supersedes — it is not blocked — but the loss is now reported. Change set: `pkg/attnlog/gate.go`, `pkg/attnlog/store.go`, `pkg/attnlog/attnlog.go`, `pkg/attnlog/supersede_notice_test.go`, `CHANGELOG.md`.
 
