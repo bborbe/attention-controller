@@ -13,13 +13,47 @@ import (
 	"github.com/golang/glog"
 )
 
+// The two constants ManagerHoldWindow is derived from, kept separate so the
+// derivation is re-readable rather than a bare number.
+const (
+	// ManagerRoundMedianSeconds is the measured median manager round-to-round gap
+	// — the SC2 producer's value. Source: scripts/manager-liveness.py over 126
+	// subjects with ≥4 arms on 2026-11-30: median 1029 s, p25 959 s, p75 1895 s.
+	ManagerRoundMedianSeconds = 1029
+	// ParkWindowSeconds is how long a parked worker prompt waits for an answer.
+	// Source: claude-supervisor permission-answer-poll.py DEFAULT_TIMEOUT = 540 s.
+	ParkWindowSeconds = 540
+	// ParkWindowMarginSeconds is the headroom kept below the park window so the
+	// operator's answer can still reach the worker before its prompt times out —
+	// the same 60 s the harness keeps between 540 and its 600 s hook default.
+	ParkWindowMarginSeconds = 60
+)
+
 // ManagerHoldWindow is how long a manager-tier gate is held before it is posted
 // anyway.
 //
 // ⚠️ It is a delay, never a filter. A gate whose manager never answers is
 // posted at the end of the window; the alternative — dropping it — would trade
 // a slow card for a lost one.
-const ManagerHoldWindow = 5 * time.Minute
+//
+// ⚠️ It is min(measured median round, park window − margin), NOT the median
+// alone. A card held 1029 s while its worker's prompt died at 540 s can never be
+// answered — that is a delay that turns a live question into a lost one. 480 s
+// here is the park-window term; the 1029 s median is the upper bound it is
+// min'd against.
+var ManagerHoldWindow = minHoldWindow(
+	ManagerRoundMedianSeconds*time.Second,
+	(ParkWindowSeconds-ParkWindowMarginSeconds)*time.Second,
+)
+
+// minHoldWindow returns the smaller of two durations — the explicit min the
+// ManagerHoldWindow derivation names.
+func minHoldWindow(a, b time.Duration) time.Duration {
+	if b < a {
+		return b
+	}
+	return a
+}
 
 // ManagerHoldReleaseInterval is how often the release arm checks the book.
 const ManagerHoldReleaseInterval = 10 * time.Second

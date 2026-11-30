@@ -89,6 +89,34 @@ func NewRoutineBashClassifier(
 	}
 }
 
+// PermissionTierClassifier rates a gate's tool and content with the permission
+// tier. It is a SEPARATE interface from RoutineBashClassifier so the manager
+// hold can classify any tool (`Edit`, `Write`, …), not only Bash, without
+// widening that interface or regenerating its mock. The concrete type is shared.
+type PermissionTierClassifier interface {
+	// ClassifyTool returns the tier the classifier assigned to a call of tool
+	// with content command. ⚠️ Every failure is an error, never a tier — and a
+	// caller holding a gate must treat an error as "do not hold", never as a
+	// tier it can act on.
+	ClassifyTool(ctx context.Context, tool string, command string) (string, error)
+}
+
+// NewPermissionTierClassifier builds a PermissionTierClassifier over the same
+// exec path NewRoutineBashClassifier uses.
+func NewPermissionTierClassifier(
+	interpreter string,
+	interpreterArgs []string,
+	script string,
+	timeout time.Duration,
+) PermissionTierClassifier {
+	return &routineBashClassifier{
+		interpreter:     interpreter,
+		interpreterArgs: append([]string(nil), interpreterArgs...),
+		script:          script,
+		timeout:         timeout,
+	}
+}
+
 type routineBashClassifier struct {
 	interpreter     string
 	interpreterArgs []string
@@ -102,11 +130,28 @@ type routineBashClassifier struct {
 // ⚠️ The command is a headless child's text, so it reaches the classifier only
 // on stdin — never in argv, never through a shell.
 func (c *routineBashClassifier) Classify(ctx context.Context, command string) (string, error) {
+	return c.ClassifyTool(ctx, "Bash", command)
+}
+
+// ClassifyTool runs `<interpreter> <script> --tool <tool> --input -` with the
+// command on stdin.
+//
+// ⚠️ The tool is the gate's OWN (`Bash`, `Edit`, …). Classifying every gate as
+// Bash would tier an Edit gate with the Bash allowlist — the wrong population,
+// and the defect SC3's "enumerated population" clause exists to forbid.
+//
+// ⚠️ The command is a headless child's text, so it reaches the classifier only
+// on stdin — never in argv, never through a shell.
+func (c *routineBashClassifier) ClassifyTool(
+	ctx context.Context,
+	tool string,
+	command string,
+) (string, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	argv := make([]string, 0, len(c.interpreterArgs)+5)
 	argv = append(argv, c.interpreterArgs...)
-	argv = append(argv, c.script, "--tool", "Bash", "--input", "-")
+	argv = append(argv, c.script, "--tool", tool, "--input", "-")
 	// #nosec G204 -- the interpreter and the script are operator configuration;
 	// the gate-supplied command is stdin, never an argv word.
 	cmd := exec.CommandContext(commandCtx, c.interpreter, argv...)
@@ -253,3 +298,5 @@ func NewDefaultRoutinePolicy(setting string) RoutinePolicy {
 
 // Compile-time guard.
 var _ RoutineBashClassifier = (*routineBashClassifier)(nil)
+
+var _ PermissionTierClassifier = (*routineBashClassifier)(nil)

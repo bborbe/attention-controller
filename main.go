@@ -1189,7 +1189,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(22)
+		runner := run.NewConcurrentRunner(23)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1428,6 +1428,7 @@ func (a *application) addAttentionWatcherJobs(
 	// hold-release arm posts an expired gate. A second sink would be a second
 	// mapping from the same event onto the same schema.
 	sink := pkg.NewStoreEventSink(store, nil)
+	holdSink, holdBook := a.managerHoldSink(ctx, sink, liveness, tasks)
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,
@@ -1437,7 +1438,7 @@ func (a *application) addAttentionWatcherJobs(
 	).Run)
 	runner.Add(ctx, pkg.NewEventIngestJob(
 		stateDir,
-		sink,
+		holdSink,
 		// The class-3 filter: a closer naming a task the vault already finished is
 		// consumed instead of raising a card. It reads the same single vault root the
 		// task index reads, and fails open — an unreadable vault suppresses nothing.
@@ -1495,13 +1496,10 @@ func (a *application) addAttentionWatcherJobs(
 			pkg.WithRoutineGateSettleSignaller(signaller),
 		).Run)
 	}
-	// ⚠️ The release-expired-holds arm is deliberately NOT registered: its book
-	// has no producer yet. `NewEventIngestJob` takes no hold book, so nothing
-	// calls `ManagerHoldBook.Hold`, and both sinks resolve a nil kind resolver so
-	// no manager-tier gate is ever identified to hold. Registering it would drain
-	// an always-empty book — a job that can never post, which reads in a log
-	// exactly like a quiet fleet. It lands with the ingest change that fills the
-	// book; until then manager gates post immediately, as they did before.
+	// The release-expired-holds arm drains the book the ingest fills: a gate
+	// still held when its window runs out is posted to the board, so a held card
+	// that nobody answered is never lost.
+	a.addReleaseExpiredHoldsJob(ctx, runner, holdBook, sink, liveness)
 	// ⚠️ The book lives under the attention state dir, not the context-state dir:
 	// the statusline owns the latter, and its files are the readings this job
 	// judges rather than a place this job writes.

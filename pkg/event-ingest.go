@@ -88,6 +88,10 @@ type EventIngestRecord struct {
 	Event string
 	// Detail is the human-readable detail the class-3 filter reads.
 	Detail string
+	// ToolName is the tool the gate is on (`Bash`, `Edit`, …), or "" when the
+	// record names none (a question carries no tool). Read by the manager-hold
+	// permission-tier check, which must classify the actual tool, not assume Bash.
+	ToolName string
 	// Forward is the hook's own declaration. False means "cleared locally,
 	// do not post a close" — a closer panel read while the session keeps
 	// running proves nothing about an answer.
@@ -530,6 +534,7 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		Type      string   `json:"type"`
 		Event     string   `json:"event"`
 		Detail    string   `json:"detail"`
+		ToolName  string   `json:"tool_name"`
 		Forward   *bool    `json:"forward"`
 	}
 	if err := json.Unmarshal(stripped, &raw); err != nil {
@@ -550,6 +555,7 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		Open:      raw.Type == "open",
 		Event:     raw.Event,
 		Detail:    raw.Detail,
+		ToolName:  raw.ToolName,
 		Forward:   forward,
 		Raw:       append(json.RawMessage(nil), stripped...),
 	}, true

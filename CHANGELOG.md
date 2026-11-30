@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: hold a manager-answerable attention gate off the board until its owner manager answers it or the hold window expires. The event ingest now fills a hold book (`pkg/hold-event-sink.go`) instead of posting every manager-tier gate at once, and the release arm posts any gate still held when `ManagerHoldWindow` runs out — `min(measured median manager round 1029 s, park window 540 s − 60 s margin)` ≈ 480 s. An operator-only form is never held, and a gate whose permission tier cannot be determined is never held (fail-open to the operator). Reconciles the 2026-11-18 "no hold" ruling, which was superseded on its own evidence: the earlier hold was unwired, not wrong.
+
 ## v0.113.2
 
 - perf: the manager wake gate resolves each session's transcript path once per pass instead of four times. `gateState` called `LastAssistantText`, `PendingToolCall`, `ModifiedAt` and `transcriptTails`, and each resolved its own path by globbing the whole project tree — four whole-tree `filepath.Glob` walks per session on every 10 s pass, the O(sessions × files) shape `Paths()` already exists to remove. A new `TranscriptReader.GateEvidence(path)` answers all four facts from one tail read plus one stat, and `GateStates` resolves every path from a single `Paths()` scan. Measured on the live daemon 2026-11-26: `filepath.Glob` was **63.3 % of process CPU**, the wake job 83.9 % cumulative, and the process allocated **446 GB in 31 min** against a 60 MB in-use heap — a 577 MB footprint held by allocation churn rather than retained objects.
