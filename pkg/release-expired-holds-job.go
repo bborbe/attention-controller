@@ -87,12 +87,13 @@ func NewReleaseExpiredHoldsJob(
 	now libtime.CurrentDateTimeGetter,
 ) ReleaseExpiredHoldsJob {
 	return &releaseExpiredHoldsJob{
-		book:     book,
-		sink:     sink,
-		liveness: liveness,
-		window:   window,
-		interval: interval,
-		now:      now,
+		book:          book,
+		sink:          sink,
+		liveness:      liveness,
+		window:        window,
+		interval:      interval,
+		now:           now,
+		pendingRetire: map[string]ManagerHold{},
 	}
 }
 
@@ -103,6 +104,11 @@ type releaseExpiredHoldsJob struct {
 	window   time.Duration
 	interval time.Duration
 	now      libtime.CurrentDateTimeGetter
+	// pendingRetire holds gates whose post landed but whose retire close failed.
+	// It is the retry half of "the poster retires what it just posted": a
+	// transient store fault must not leave a ghost card the manager answered.
+	// It is touched only by ReleaseOnce, which Run drives from one goroutine.
+	pendingRetire map[string]ManagerHold
 }
 
 // Run releases until the context is cancelled.
@@ -126,21 +132,34 @@ func (j *releaseExpiredHoldsJob) Run(ctx context.Context) error {
 }
 
 // ReleaseOnce posts every hold whose window expired and whose session is live.
+//
+// ⚠️ Each hold is CLAIMED before it is posted and FINISHED after, never listed
+// by a snapshot. The claim removes it under the lock and the finish reports a
+// Close that landed during the post, so neither failure mode survives:
+//
+//   - Lost card — a post that fails after the claim puts the hold back with
+//     Restore, so the gate is retried rather than dropped.
+//   - Ghost card — a Close that lands after the claim is recorded by MarkClosed;
+//     the poster sees it with FinishClaim and retires the card it just posted.
 func (j *releaseExpiredHoldsJob) ReleaseOnce(ctx context.Context) error {
 	if j.window <= 0 {
 		return errors.Errorf(ctx, "hold window must be positive")
 	}
+	j.drainRetires(ctx)
 	now := j.now.Now().Time()
-	expired := j.book.Expired(now, j.window)
-	opened, dropped := 0, 0
-	for _, hold := range expired {
+	opened, dropped, retired := 0, 0, 0
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil
+		}
+		hold, claimed := j.book.Claim(now, j.window)
+		if !claimed {
+			break
 		}
 		if !j.liveness.IsLive(ctx, hold.Record.SessionID) {
 			// The session exited before the hand-off expired: there is nobody
 			// left to answer, so the hold is dropped rather than posted.
-			j.book.Take(hold.Record.ItemID)
+			j.book.FinishClaim(hold.Record.ItemID)
 			glog.V(2).Infof(
 				"job=attention-watcher action=unhold item=%s manager=%s reason=session-gone",
 				hold.Record.ItemID,
@@ -149,28 +168,84 @@ func (j *releaseExpiredHoldsJob) ReleaseOnce(ctx context.Context) error {
 			dropped++
 			continue
 		}
+		if j.book.WasClosed(hold.Record.ItemID) {
+			// A close landed between the claim and the post: the manager already
+			// answered, so the gate is never shown.
+			j.book.FinishClaim(hold.Record.ItemID)
+			glog.V(2).Infof(
+				"job=attention-watcher action=unhold item=%s manager=%s reason=closed-before-post",
+				hold.Record.ItemID,
+				hold.Manager,
+			)
+			retired++
+			continue
+		}
 		if err := j.sink.Open(ctx, hold.Record); err != nil {
-			// The hold stays in the book, so the next pass retries it rather
+			// The hold goes back in the book, so the next pass retries it rather
 			// than losing the gate to a transient store failure.
+			j.book.Restore(hold)
 			return errors.Wrapf(ctx, err, "release %s failed", hold.Record.ItemID)
 		}
-		j.book.Take(hold.Record.ItemID)
-		glog.V(2).Infof(
-			"job=attention-watcher action=release item=%s manager=%s",
-			hold.Record.ItemID,
-			hold.Manager,
-		)
 		opened++
+		if j.book.FinishClaim(hold.Record.ItemID) {
+			// A close landed while the post was in flight: retire what was just
+			// posted, so the operator does not keep a card the manager answered.
+			j.retire(ctx, hold)
+			retired++
+		}
 	}
-	if len(expired) > 0 {
+	if opened+dropped+retired > 0 {
 		glog.Infof(
-			"job=attention-watcher action=release files=%d opened=%d dropped=%d",
-			len(expired),
+			"job=attention-watcher action=release opened=%d dropped=%d retired=%d",
 			opened,
 			dropped,
+			retired,
 		)
 	}
 	return nil
+}
+
+// retire closes a card the release arm just posted because its gate closed
+// during the post. A failed close is queued and retried on the next pass: the
+// post already landed, so leaving the card open is a ghost the manager answered.
+func (j *releaseExpiredHoldsJob) retire(ctx context.Context, hold ManagerHold) {
+	closeRecord := hold.Record
+	closeRecord.Open = false
+	if err := j.sink.Close(ctx, closeRecord); err != nil {
+		j.pendingRetire[hold.Record.ItemID] = hold
+		glog.Warningf(
+			"job=attention-watcher action=retire_error item=%s error=%v",
+			hold.Record.ItemID,
+			err,
+		)
+		return
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=retire item=%s manager=%s",
+		hold.Record.ItemID,
+		hold.Manager,
+	)
+}
+
+// drainRetires retries the retire closes that failed on an earlier pass.
+func (j *releaseExpiredHoldsJob) drainRetires(ctx context.Context) {
+	for itemID, hold := range j.pendingRetire {
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		closeRecord := hold.Record
+		closeRecord.Open = false
+		if err := j.sink.Close(ctx, closeRecord); err != nil {
+			glog.V(2).Infof(
+				"job=attention-watcher action=retire_retry_error item=%s error=%v",
+				itemID,
+				err,
+			)
+			continue
+		}
+		delete(j.pendingRetire, itemID)
+		glog.V(2).Infof("job=attention-watcher action=retire_retry item=%s", itemID)
+	}
 }
 
 // Compile-time guard: the job must satisfy its own interface.

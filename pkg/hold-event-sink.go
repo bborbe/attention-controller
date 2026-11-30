@@ -109,10 +109,26 @@ func (s *HoldEventSink) Open(ctx context.Context, record EventIngestRecord) erro
 // answered it, or the session ended — so it is taken and never shown. This is
 // what lets the release arm decide purely on "still in the book": an answered
 // gate is gone from the book, an unanswered one is still there.
+//
+// ⚠️ A close can also arrive while the release arm is POSTING that same gate
+// (the hold is claimed, not yet finished). It must not be delegated then — the
+// board has no card to close yet — so it is recorded with MarkClosed and the
+// poster retires the card it just posted. WasClosed is consulted first so a
+// duplicate close cannot act on a hold the poster already owns.
 func (s *HoldEventSink) Close(ctx context.Context, record EventIngestRecord) error {
+	if s.book.WasClosed(record.ItemID) {
+		return nil
+	}
 	if _, held := s.book.Take(record.ItemID); held {
 		glog.V(2).Infof(
 			"job=attention-watcher action=unhold item=%s reason=closed",
+			record.ItemID,
+		)
+		return nil
+	}
+	if s.book.MarkClosed(record.ItemID) {
+		glog.V(2).Infof(
+			"job=attention-watcher action=unhold item=%s reason=closed-in-flight",
 			record.ItemID,
 		)
 		return nil
