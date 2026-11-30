@@ -28,8 +28,7 @@ const (
 	// runs.
 	ParkWindowSeconds = 590
 	// ParkWindowMarginSeconds is the headroom kept below the park window so the
-	// operator's answer can still reach the worker before its prompt times out —
-	// the same 60 s the harness keeps between 540 and its 600 s hook default.
+	// operator's answer can still reach the worker before its prompt times out.
 	ParkWindowMarginSeconds = 60
 )
 
