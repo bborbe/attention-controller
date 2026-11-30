@@ -197,7 +197,7 @@ func (a *App) openItem(
 		if foldRepeatedPermission(prior.ItemID, itemID) {
 			return
 		}
-		a.supersede(stateDir, event.SessionID, prior)
+		a.supersede(stateDir, event.SessionID, prior, itemID)
 	}
 	record := openItemRecord{
 		ItemID:     itemID,
@@ -228,19 +228,40 @@ func (a *App) openItem(
 }
 
 // supersede closes a prior open item that a new ask replaces.
-func (a *App) supersede(stateDir, sessionID string, prior openItem) {
+func (a *App) supersede(stateDir, sessionID string, prior openItem, supersedingItemID string) {
 	record := map[string]any{
 		"item_id":    prior.ItemID,
 		"session_id": sessionID,
 		"ts":         a.now(),
 		"closed_by":  supersededByNewItem,
 	}
+	if supersedingItemID != "" {
+		// Name what replaced it: a close record that only says "superseded" leaves
+		// the reader unable to find the card that took its place.
+		record["superseded_by"] = supersedingItemID
+	}
+	answererKind := "no_answerer"
 	if session, kind, attributed := a.answerer(stateDir, sessionID); attributed {
 		record["answerer_session"] = session
 		record["answerer_kind"] = kind
+		answererKind = kind
 	}
 	appendEvent(stateDir, sessionID, record)
 	removeStateFile(stateDir, openPath(sessionID))
+	// A question card closed unanswered is a lost ask, not a replaced one: leave a
+	// notice naming the card that replaced it, for the worker's next hook to
+	// surface. A permission card is not treated this way — its verdict is the
+	// answer surface, and a superseded permission gate is reported elsewhere.
+	if prior.Kind == "question" && answererKind == "no_answerer" {
+		writeJSONAtomic(stateDir, supersededPath(sessionID), supersededNotice{
+			ItemID:       prior.ItemID,
+			SupersededBy: supersedingItemID,
+			SessionID:    sessionID,
+			Kind:         prior.Kind,
+			Detail:       prior.Detail,
+			TS:           a.now(),
+		})
+	}
 }
 
 // foldRepeatedPermission reports whether the new ask is the same item as the

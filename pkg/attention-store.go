@@ -75,6 +75,17 @@ type AttentionStore interface {
 	// encoded page: the endpoint takes HistoryJSON and pays no decode at all.
 	History(ctx context.Context, limit int, offset int, filters ...HistoryFilter) (Items, error)
 
+	// HistoryEach walks the population History(0, 0) returns and hands each item
+	// to visit as it is decoded, without collecting them.
+	//
+	// ⚠️ It is the folding form of the unbounded History read. A caller that
+	// aggregates the population (a metrics collector, a count) does not need the
+	// decoded items to coexist, and over the ~40,000 rows this store carries the
+	// slice History returns is what a scrape cannot afford to hold. The walk,
+	// the exclusions and the order are History's, so a fold here sees the same
+	// population.
+	HistoryEach(ctx context.Context, visit func(Item) error) error
+
 	// HistoryJSON returns the same page as History, encoded, and is the form the
 	// history endpoint serves.
 	//
@@ -514,6 +525,15 @@ type AttentionStore interface {
 	// absent key means "no attempt recorded", which is not the same as a failed
 	// attempt and must not be read as one.
 	DeliveryAttempts(ctx context.Context) (map[ItemID]DeliveryAttempt, error)
+
+	// DeliveryAttemptsEach walks every recorded delivery attempt in one read
+	// transaction and hands each to visit, without building the map
+	// DeliveryAttempts returns.
+	//
+	// ⚠️ It is the folding form of the same read, for a caller that aggregates
+	// the attempts and retains only some fields of some of them. It reads the
+	// same records, so the two forms cannot disagree about an attempt.
+	DeliveryAttemptsEach(ctx context.Context, visit func(ItemID, DeliveryAttempt) error) error
 }
 
 // Items is a collection of Item.

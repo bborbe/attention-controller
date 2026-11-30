@@ -10,168 +10,156 @@ import (
 )
 
 type StageDeltaSource struct {
-	DeliveryAttemptsStub        func(context.Context) (map[pkg.ItemID]pkg.DeliveryAttempt, error)
-	deliveryAttemptsMutex       sync.RWMutex
-	deliveryAttemptsArgsForCall []struct {
+	DeliveryAttemptsEachStub        func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error
+	deliveryAttemptsEachMutex       sync.RWMutex
+	deliveryAttemptsEachArgsForCall []struct {
 		arg1 context.Context
+		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
 	}
-	deliveryAttemptsReturns struct {
-		result1 map[pkg.ItemID]pkg.DeliveryAttempt
-		result2 error
+	deliveryAttemptsEachReturns struct {
+		result1 error
 	}
-	deliveryAttemptsReturnsOnCall map[int]struct {
-		result1 map[pkg.ItemID]pkg.DeliveryAttempt
-		result2 error
+	deliveryAttemptsEachReturnsOnCall map[int]struct {
+		result1 error
 	}
-	HistoryStub        func(context.Context, int, int, ...pkg.HistoryFilter) (pkg.Items, error)
-	historyMutex       sync.RWMutex
-	historyArgsForCall []struct {
+	HistoryEachStub        func(context.Context, func(pkg.Item) error) error
+	historyEachMutex       sync.RWMutex
+	historyEachArgsForCall []struct {
 		arg1 context.Context
-		arg2 int
-		arg3 int
-		arg4 []pkg.HistoryFilter
+		arg2 func(pkg.Item) error
 	}
-	historyReturns struct {
-		result1 pkg.Items
-		result2 error
+	historyEachReturns struct {
+		result1 error
 	}
-	historyReturnsOnCall map[int]struct {
-		result1 pkg.Items
-		result2 error
+	historyEachReturnsOnCall map[int]struct {
+		result1 error
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *StageDeltaSource) DeliveryAttempts(arg1 context.Context) (map[pkg.ItemID]pkg.DeliveryAttempt, error) {
-	fake.deliveryAttemptsMutex.Lock()
-	ret, specificReturn := fake.deliveryAttemptsReturnsOnCall[len(fake.deliveryAttemptsArgsForCall)]
-	fake.deliveryAttemptsArgsForCall = append(fake.deliveryAttemptsArgsForCall, struct {
+func (fake *StageDeltaSource) DeliveryAttemptsEach(arg1 context.Context, arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error) error {
+	fake.deliveryAttemptsEachMutex.Lock()
+	ret, specificReturn := fake.deliveryAttemptsEachReturnsOnCall[len(fake.deliveryAttemptsEachArgsForCall)]
+	fake.deliveryAttemptsEachArgsForCall = append(fake.deliveryAttemptsEachArgsForCall, struct {
 		arg1 context.Context
-	}{arg1})
-	stub := fake.DeliveryAttemptsStub
-	fakeReturns := fake.deliveryAttemptsReturns
-	fake.recordInvocation("DeliveryAttempts", []interface{}{arg1})
-	fake.deliveryAttemptsMutex.Unlock()
+		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+	}{arg1, arg2})
+	stub := fake.DeliveryAttemptsEachStub
+	fakeReturns := fake.deliveryAttemptsEachReturns
+	fake.recordInvocation("DeliveryAttemptsEach", []interface{}{arg1, arg2})
+	fake.deliveryAttemptsEachMutex.Unlock()
 	if stub != nil {
-		return stub(arg1)
+		return stub(arg1, arg2)
 	}
 	if specificReturn {
-		return ret.result1, ret.result2
+		return ret.result1
 	}
-	return fakeReturns.result1, fakeReturns.result2
+	return fakeReturns.result1
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsCallCount() int {
-	fake.deliveryAttemptsMutex.RLock()
-	defer fake.deliveryAttemptsMutex.RUnlock()
-	return len(fake.deliveryAttemptsArgsForCall)
+func (fake *StageDeltaSource) DeliveryAttemptsEachCallCount() int {
+	fake.deliveryAttemptsEachMutex.RLock()
+	defer fake.deliveryAttemptsEachMutex.RUnlock()
+	return len(fake.deliveryAttemptsEachArgsForCall)
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsCalls(stub func(context.Context) (map[pkg.ItemID]pkg.DeliveryAttempt, error)) {
-	fake.deliveryAttemptsMutex.Lock()
-	defer fake.deliveryAttemptsMutex.Unlock()
-	fake.DeliveryAttemptsStub = stub
+func (fake *StageDeltaSource) DeliveryAttemptsEachCalls(stub func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = stub
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsArgsForCall(i int) context.Context {
-	fake.deliveryAttemptsMutex.RLock()
-	defer fake.deliveryAttemptsMutex.RUnlock()
-	argsForCall := fake.deliveryAttemptsArgsForCall[i]
-	return argsForCall.arg1
+func (fake *StageDeltaSource) DeliveryAttemptsEachArgsForCall(i int) (context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) {
+	fake.deliveryAttemptsEachMutex.RLock()
+	defer fake.deliveryAttemptsEachMutex.RUnlock()
+	argsForCall := fake.deliveryAttemptsEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsReturns(result1 map[pkg.ItemID]pkg.DeliveryAttempt, result2 error) {
-	fake.deliveryAttemptsMutex.Lock()
-	defer fake.deliveryAttemptsMutex.Unlock()
-	fake.DeliveryAttemptsStub = nil
-	fake.deliveryAttemptsReturns = struct {
-		result1 map[pkg.ItemID]pkg.DeliveryAttempt
-		result2 error
-	}{result1, result2}
+func (fake *StageDeltaSource) DeliveryAttemptsEachReturns(result1 error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = nil
+	fake.deliveryAttemptsEachReturns = struct {
+		result1 error
+	}{result1}
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsReturnsOnCall(i int, result1 map[pkg.ItemID]pkg.DeliveryAttempt, result2 error) {
-	fake.deliveryAttemptsMutex.Lock()
-	defer fake.deliveryAttemptsMutex.Unlock()
-	fake.DeliveryAttemptsStub = nil
-	if fake.deliveryAttemptsReturnsOnCall == nil {
-		fake.deliveryAttemptsReturnsOnCall = make(map[int]struct {
-			result1 map[pkg.ItemID]pkg.DeliveryAttempt
-			result2 error
+func (fake *StageDeltaSource) DeliveryAttemptsEachReturnsOnCall(i int, result1 error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = nil
+	if fake.deliveryAttemptsEachReturnsOnCall == nil {
+		fake.deliveryAttemptsEachReturnsOnCall = make(map[int]struct {
+			result1 error
 		})
 	}
-	fake.deliveryAttemptsReturnsOnCall[i] = struct {
-		result1 map[pkg.ItemID]pkg.DeliveryAttempt
-		result2 error
-	}{result1, result2}
+	fake.deliveryAttemptsEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
-func (fake *StageDeltaSource) History(arg1 context.Context, arg2 int, arg3 int, arg4 ...pkg.HistoryFilter) (pkg.Items, error) {
-	fake.historyMutex.Lock()
-	ret, specificReturn := fake.historyReturnsOnCall[len(fake.historyArgsForCall)]
-	fake.historyArgsForCall = append(fake.historyArgsForCall, struct {
+func (fake *StageDeltaSource) HistoryEach(arg1 context.Context, arg2 func(pkg.Item) error) error {
+	fake.historyEachMutex.Lock()
+	ret, specificReturn := fake.historyEachReturnsOnCall[len(fake.historyEachArgsForCall)]
+	fake.historyEachArgsForCall = append(fake.historyEachArgsForCall, struct {
 		arg1 context.Context
-		arg2 int
-		arg3 int
-		arg4 []pkg.HistoryFilter
-	}{arg1, arg2, arg3, arg4})
-	stub := fake.HistoryStub
-	fakeReturns := fake.historyReturns
-	fake.recordInvocation("History", []interface{}{arg1, arg2, arg3, arg4})
-	fake.historyMutex.Unlock()
+		arg2 func(pkg.Item) error
+	}{arg1, arg2})
+	stub := fake.HistoryEachStub
+	fakeReturns := fake.historyEachReturns
+	fake.recordInvocation("HistoryEach", []interface{}{arg1, arg2})
+	fake.historyEachMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2, arg3, arg4...)
+		return stub(arg1, arg2)
 	}
 	if specificReturn {
-		return ret.result1, ret.result2
+		return ret.result1
 	}
-	return fakeReturns.result1, fakeReturns.result2
+	return fakeReturns.result1
 }
 
-func (fake *StageDeltaSource) HistoryCallCount() int {
-	fake.historyMutex.RLock()
-	defer fake.historyMutex.RUnlock()
-	return len(fake.historyArgsForCall)
+func (fake *StageDeltaSource) HistoryEachCallCount() int {
+	fake.historyEachMutex.RLock()
+	defer fake.historyEachMutex.RUnlock()
+	return len(fake.historyEachArgsForCall)
 }
 
-func (fake *StageDeltaSource) HistoryCalls(stub func(context.Context, int, int, ...pkg.HistoryFilter) (pkg.Items, error)) {
-	fake.historyMutex.Lock()
-	defer fake.historyMutex.Unlock()
-	fake.HistoryStub = stub
+func (fake *StageDeltaSource) HistoryEachCalls(stub func(context.Context, func(pkg.Item) error) error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = stub
 }
 
-func (fake *StageDeltaSource) HistoryArgsForCall(i int) (context.Context, int, int, []pkg.HistoryFilter) {
-	fake.historyMutex.RLock()
-	defer fake.historyMutex.RUnlock()
-	argsForCall := fake.historyArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+func (fake *StageDeltaSource) HistoryEachArgsForCall(i int) (context.Context, func(pkg.Item) error) {
+	fake.historyEachMutex.RLock()
+	defer fake.historyEachMutex.RUnlock()
+	argsForCall := fake.historyEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
 }
 
-func (fake *StageDeltaSource) HistoryReturns(result1 pkg.Items, result2 error) {
-	fake.historyMutex.Lock()
-	defer fake.historyMutex.Unlock()
-	fake.HistoryStub = nil
-	fake.historyReturns = struct {
-		result1 pkg.Items
-		result2 error
-	}{result1, result2}
+func (fake *StageDeltaSource) HistoryEachReturns(result1 error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = nil
+	fake.historyEachReturns = struct {
+		result1 error
+	}{result1}
 }
 
-func (fake *StageDeltaSource) HistoryReturnsOnCall(i int, result1 pkg.Items, result2 error) {
-	fake.historyMutex.Lock()
-	defer fake.historyMutex.Unlock()
-	fake.HistoryStub = nil
-	if fake.historyReturnsOnCall == nil {
-		fake.historyReturnsOnCall = make(map[int]struct {
-			result1 pkg.Items
-			result2 error
+func (fake *StageDeltaSource) HistoryEachReturnsOnCall(i int, result1 error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = nil
+	if fake.historyEachReturnsOnCall == nil {
+		fake.historyEachReturnsOnCall = make(map[int]struct {
+			result1 error
 		})
 	}
-	fake.historyReturnsOnCall[i] = struct {
-		result1 pkg.Items
-		result2 error
-	}{result1, result2}
+	fake.historyEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *StageDeltaSource) Invocations() map[string][][]interface{} {
