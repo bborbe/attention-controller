@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.114.1
 
 - fix: the stage-delta collector folds the attention store instead of materialising it. `GET /metrics` stalled for 20–28 s once per 300 s refresh window because `compute()` read the whole history into a slice and every delivery attempt into a map before folding them; over the ~40,000 rows the store carries, that live set turned one scrape into a GC storm (profile 2026-11-28: `compute` 5.93 s of application CPU, the rest scanning the heap). It now walks both populations and folds as it goes, retaining only the settlement time of delivered attempts. The histogram's population, order, buckets and label set are unchanged. Adds `attention_stage_delta_recomputes_total`, a counter incremented only by an actual recompute — never by a cache hit — so a sampling window can prove it straddled one.
 
