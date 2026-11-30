@@ -374,38 +374,41 @@ var _ = Describe("manager wake job", func() {
 		Expect(carrier.sessions()).To(ConsistOf("fleet-1"))
 	})
 
-	It("TestStoredTargetRoutesTheCard — a card reaches the tier its target names, escalated or not", func() {
-		// ⚠️ Defect (1): `keeps()` re-resolved the PRODUCER's owner and never read
-		// `item.Target`, so a card the escalation job had moved up a tier was still
-		// kept and dropped for exactly the managers it was at before — the climb
-		// reached nobody. The stored target is the routing decision.
-		live["mgr-1"] = true
-		live["mgr-topic"] = true
-		ledger.ListReturns(pkg.SessionLedgerEntries{
-			ledgerRow("mgr-1", "manager", ""),
-			ledgerRow("mgr-topic", "manager", ""),
-			ledgerRow("w-1", "agent", "mgr-1"),
-		}, nil)
-		scope := &stubGoalScope{subjects: map[string]stubSubject{
-			"mgr-1":     {goal: "Goal mgr-1", ok: true},
-			"mgr-topic": {topic: "Some Topic", ok: true},
-		}}
+	It(
+		"TestStoredTargetRoutesTheCard — a card reaches the tier its target names, escalated or not",
+		func() {
+			// ⚠️ Defect (1): `keeps()` re-resolved the PRODUCER's owner and never read
+			// `item.Target`, so a card the escalation job had moved up a tier was still
+			// kept and dropped for exactly the managers it was at before — the climb
+			// reached nobody. The stored target is the routing decision.
+			live["mgr-1"] = true
+			live["mgr-topic"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-1", "manager", ""),
+				ledgerRow("mgr-topic", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-1"),
+			}, nil)
+			scope := &stubGoalScope{subjects: map[string]stubSubject{
+				"mgr-1":     {goal: "Goal mgr-1", ok: true},
+				"mgr-topic": {topic: "Some Topic", ok: true},
+			}}
 
-		// The producer is structurally the GOAL manager's worker, but the card's
-		// stored target is the TOPIC manager's — the shape escalation produces.
-		escalated := wakeItem("item-1", "w-1")
-		escalated.Target = pkg.Target("topic:Some Topic")
-		store.ReadReturns(pkg.Items{escalated}, nil)
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(scope)))
-		Expect(carrier.sessions()).To(ConsistOf("mgr-topic"))
+			// The producer is structurally the GOAL manager's worker, but the card's
+			// stored target is the TOPIC manager's — the shape escalation produces.
+			escalated := wakeItem("item-1", "w-1")
+			escalated.Target = pkg.Target("topic:Some Topic")
+			store.ReadReturns(pkg.Items{escalated}, nil)
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(scope)))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-topic"))
 
-		// Control: an item with NO stored target still resolves structurally,
-		// exactly as before — the goal manager keeps its own worker's card.
-		carrier = newWakeRecordingCarrier()
-		store.ReadReturns(pkg.Items{wakeItem("item-2", "w-1")}, nil)
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(scope)))
-		Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
-	})
+			// Control: an item with NO stored target still resolves structurally,
+			// exactly as before — the goal manager keeps its own worker's card.
+			carrier = newWakeRecordingCarrier()
+			store.ReadReturns(pkg.Items{wakeItem("item-2", "w-1")}, nil)
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(scope)))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
+		},
+	)
 
 	It("TestSelfProducedCardNeverWakesItsProducer — a manager is never typed its own card", func() {
 		oneManager()

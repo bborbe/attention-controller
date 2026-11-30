@@ -109,7 +109,9 @@ var _ = Describe("AttentionStore target routing", func() {
 
 		first, err := store.Push(ctx, push("worker-1", "dedup-1"))
 		Expect(err).To(BeNil())
-		Expect(first.Target).To(Equal(pkg.Target("goal:Some Goal")), "the first push routes by ownership")
+		Expect(
+			first.Target,
+		).To(Equal(pkg.Target("goal:Some Goal")), "the first push routes by ownership")
 
 		second := push("worker-1", "dedup-1")
 		second.OperatorOnly = true
@@ -151,7 +153,9 @@ var _ = Describe("AttentionStore target routing", func() {
 
 		updated, err := store.Push(ctx, push("worker-1", "dedup-1"))
 		Expect(err).To(BeNil())
-		Expect(updated.Target).To(Equal(pkg.Target("topic:Some Topic")), "a re-push must not descend")
+		Expect(
+			updated.Target,
+		).To(Equal(pkg.Target("topic:Some Topic")), "a re-push must not descend")
 	})
 
 	It("refuses a descent even when a caller passes a lower tier", func() {

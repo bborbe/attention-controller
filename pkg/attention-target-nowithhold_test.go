@@ -89,7 +89,9 @@ var _ = Describe("AttentionStore no-withhold restart", func() {
 		item, err := restarted.Get(ctx, pushed.ItemID)
 		Expect(err).To(BeNil())
 		Expect(item.State).To(Equal(pkg.OpenState), "nothing withheld it")
-		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")), "the routing decision survived too")
+		Expect(
+			item.Target,
+		).To(Equal(pkg.Target("goal:Some Goal")), "the routing decision survived too")
 	})
 })
 
