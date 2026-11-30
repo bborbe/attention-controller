@@ -349,6 +349,10 @@ func (a *attentionStore) resolveTarget(
 	if request.ProducerID == "" && request.ProducerKind == "" {
 		return OperatorTarget, nil
 	}
+	// Operator-tier forms target the operator even when a manager owns the session.
+	if requestIsOperatorTier(request) {
+		return OperatorTarget, nil
+	}
 	target, ok := a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))
 	if !ok || target.IsOperator() {
 		return OperatorTarget, nil

@@ -168,8 +168,8 @@ var _ = Describe("Push computes target and escalate_at", func() {
 			ProducerKind:    pkg.SessionProducerKind,
 			LivenessRef:     "session:w-1",
 			DedupKey:        "gate-1",
-			InterruptClass:  "approve",
-			Payload:         "deploy prod?",
+			InterruptClass:  "pick",
+			Payload:         "which file should the batch write to?",
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 		}
 	})

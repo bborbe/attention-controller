@@ -59,8 +59,8 @@ var _ = Describe("EscalationJob", func() {
 			ProducerKind:    pkg.SessionProducerKind,
 			LivenessRef:     "session:w-1",
 			DedupKey:        "gate-1",
-			InterruptClass:  "approve",
-			Payload:         "deploy prod?",
+			InterruptClass:  "pick",
+			Payload:         "which file should the batch write to?",
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 		})
 		Expect(err).To(BeNil())

@@ -74,6 +74,18 @@ func (t Target) EscalateAfter() (libtime.Duration, bool) {
 	}
 }
 
+// requestIsOperatorTier reports whether a push is an operator-only form, so the
+// store targets it at the operator even when a manager owns the session.
+// `operatorTier()` is the ONE classifier for this; a second copy would drift.
+func requestIsOperatorTier(request PushRequest) bool {
+	return operatorTier(&Item{
+		AnswerMechanism: request.AnswerMechanism,
+		InterruptClass:  request.InterruptClass,
+		ProducerKind:    request.ProducerKind,
+		Payload:         request.Payload,
+	})
+}
+
 // String returns the target as a string.
 func (t Target) String() string {
 	return string(t)
