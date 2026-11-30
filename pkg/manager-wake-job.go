@@ -1086,11 +1086,27 @@ func (p *wakePass) keeps(manager string, item Item) bool {
 	if p.isHuman(sessionID) {
 		return false
 	}
-	owner, ok := p.OwnerTier(sessionID)
-	if !ok {
-		return false
+	// ⚠️ **THE STORED TARGET IS THE ROUTING DECISION, and reading it here is what
+	// makes escalation mean anything.** Re-resolving the producer's owner answers
+	// "who structurally owns this work", which is the SAME answer at every tier
+	// the card has ever been at — so a card the escalation job had already moved
+	// from its goal manager up to the topic manager was still kept and dropped
+	// for exactly the managers it was at before, and the climb reached nobody.
+	// `target` never descends, so reading it can only widen a card's audience as
+	// it ages, which is the direction this model promises.
+	//
+	// ⚠️ An EMPTY target falls back to the structural walk: items minted before
+	// the target model carry none, and treating "absent" as "the operator's"
+	// would silently drop every pre-migration card from every manager's feed.
+	target := item.Target
+	if target == "" {
+		owner, ok := p.OwnerTier(sessionID)
+		if !ok {
+			return false
+		}
+		target = owner
 	}
-	return p.ownsTier(manager, owner)
+	return p.ownsTier(manager, target)
 }
 
 // ownsTier reports whether this manager IS the tier a target names.
