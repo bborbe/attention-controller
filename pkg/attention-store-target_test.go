@@ -153,4 +153,38 @@ var _ = Describe("AttentionStore target routing", func() {
 		Expect(err).To(BeNil())
 		Expect(updated.Target).To(Equal(pkg.Target("topic:Some Topic")), "a re-push must not descend")
 	})
+
+	It("refuses a descent even when a caller passes a lower tier", func() {
+		// SC4's "nothing descends", enforced at the primitive rather than only in
+		// the escalation job's arithmetic: `AdvanceTarget` is exported, and the
+		// guarantee must not depend on every future caller computing `to` right.
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		defer func() { Expect(db.Close()).To(BeNil()) }()
+		store := newStore(db, pkg.WithOwnerTier(
+			pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+		))
+
+		first, err := store.Push(ctx, push("worker-1", "dedup-1"))
+		Expect(err).To(BeNil())
+
+		moved, err := store.AdvanceTarget(
+			ctx, first.ItemID,
+			pkg.Target("goal:Some Goal"), pkg.Target("topic:Some Topic"), nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(moved).To(BeTrue())
+
+		// The refused move is not an error: the card stays exactly where it was.
+		down, err := store.AdvanceTarget(
+			ctx, first.ItemID,
+			pkg.Target("topic:Some Topic"), pkg.Target("goal:Some Goal"), nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(down).To(BeFalse())
+
+		item, err := store.Get(ctx, first.ItemID)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("topic:Some Topic")))
+	})
 })
