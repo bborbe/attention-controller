@@ -123,23 +123,32 @@ var _ = Describe("manager wake job pending record", func() {
 		Expect(err).To(BeNil())
 		DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
 
-		store := NewAttentionStore(
-			db, NewItemIDGenerator(), fakeLiveness{},
-			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
-		)
-		item, err := store.Push(ctx, PushRequest{
-			ProducerID: "w-1", ProducerKind: SessionProducerKind,
-			LivenessRef: "session:w-1", DedupKey: "gate-1",
-			InterruptClass: "approve", Payload: "deploy prod?",
-			AnswerMechanism: MessageAnswerMechanism,
-		})
-		Expect(err).To(BeNil())
-
-		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		// ⚠️ The store carries an owner resolver and the item is a PERMISSION gate:
+		// the wake job now routes on the item's stored `target`, so an item pushed
+		// without a resolver stores `operator` (the fail-open default) and is
+		// correctly typed to no manager at all — which would make this spec pass for
+		// the wrong reason. With the resolver attached the target is the goal, and
+		// the spec still exercises what it exists for: the deferred wake survives
+		// the in-memory batch.
 		ledger := &fakeLedger{entries: SessionLedgerEntries{
 			{SessionID: "mgr-1", Role: "manager"},
 			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "mgr-1"},
 		}}
+		store := NewAttentionStore(
+			db, NewItemIDGenerator(), fakeLiveness{},
+			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
+			WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{})),
+		)
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID: "w-1", ProducerKind: SessionProducerKind,
+			LivenessRef: "session:w-1", DedupKey: "gate-1",
+			InterruptClass: "permission", Payload: "Bash: deploy prod?",
+			AnswerMechanism: PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(Target("goal:Goal mgr-1")))
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
 		carrier := &fakeCarrier{verdict: DeliveryRetry}
 		sink := &fakeSink{}
 		job := NewManagerWakeJob(

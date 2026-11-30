@@ -275,6 +275,20 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 	if err := request.Validate(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "validate push request failed")
 	}
+	// ⚠️ **RESOLVED OUTSIDE THE WRITE TRANSACTION, and the placement is a fix
+	// rather than tidiness.** `resolveTarget` reads the spawn ledger, and that
+	// ledger is THIS Bolt DB (`NewSessionLedgerStore(db)`), so resolving it from
+	// inside `db.Update` nests a `db.View` in a write transaction. The read
+	// fails, `ownerTier.OwnerTier` swallows the failure as
+	// `(OperatorTarget, false)` — the fail-open direction — and every push taken
+	// while the ledger cache was cold targeted the operator with no deadline.
+	// The Decision Record rule above is hoisted for the same reason: no DB read
+	// may run under the store's write lock.
+	//
+	// ⚠️ It also serves the re-push. A dedup re-push must refresh routing, so
+	// `updateExistingIfLive` consumes the same resolution — one read, both paths.
+	createdAt := a.currentDateTimeGetter.Now()
+	target, escalateAt := a.resolveTarget(ctx, request, createdAt)
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// ⚠️ FIRST, before `updateExistingIfLive`, because that is what reads the
@@ -286,7 +300,9 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 		if err := a.ensureDedupIndex(ctx, tx); err != nil {
 			return err
 		}
-		updated, err := a.updateExistingIfLive(ctx, tx, request)
+		updated, err := a.updateExistingIfLive(
+			ctx, tx, request, createdAt, target, escalateAt,
+		)
 		if err != nil {
 			return err
 		}
@@ -294,7 +310,7 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 			result = updated
 			return nil
 		}
-		item, err := a.newItem(ctx, request)
+		item, err := a.newItem(ctx, request, createdAt, target, escalateAt)
 		if err != nil {
 			return err
 		}
@@ -321,89 +337,6 @@ func askedAtOrNil(askedAt *libtime.DateTime) *libtime.DateTime {
 		return nil
 	}
 	return askedAt
-}
-
-// resolveTarget computes the two fields the controller owns and no producer
-// may set: the tier that must answer the item, and the instant it climbs one
-// tier.
-//
-// ⚠️ `operator_only` is the producer's ONE lever over routing, and it wins over
-// everything: an operator-only card targets the operator with no `escalate_at`,
-// because there is no tier above the operator to climb to. It is a boolean, not
-// a free-form target, so a producer can say "this is yours" and never "this
-// goes to that manager".
-//
-// ⚠️ "No session" is not "no producer": a cron job, a dark-factory run and a k8s
-// agent all have a producer and no session, and the resolver sends them to the
-// fleet. The operator is reserved for a card that resolves to nothing at all —
-// no resolver attached, no producer named, or a resolver error — which is the
-// fail-open direction: an unresolvable card is the operator's, never nobody's.
-func (a *attentionStore) resolveTarget(
-	ctx context.Context,
-	request PushRequest,
-	now libtime.DateTime,
-) (Target, *libtime.DateTime) {
-	if request.OperatorOnly || a.ownerTier == nil {
-		return OperatorTarget, nil
-	}
-	if request.ProducerID == "" && request.ProducerKind == "" {
-		return OperatorTarget, nil
-	}
-	// Operator-tier forms target the operator even when a manager owns the session.
-	if requestIsOperatorTier(request) {
-		return OperatorTarget, nil
-	}
-	target, ok := a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))
-	if !ok || target.IsOperator() {
-		return UndeterminedTarget, nil
-	}
-	after, escalates := target.EscalateAfter()
-	if !escalates {
-		return target, nil
-	}
-	escalateAt := now.Add(after)
-	return target, &escalateAt
-}
-
-// newItem builds a fresh item in the open state. The store owns ItemID, State,
-// CreatedAt and the answer fields; the producer owns everything else.
-func (a *attentionStore) newItem(ctx context.Context, request PushRequest) (*Item, error) {
-	itemID, err := a.itemIDGenerator.Generate(ctx)
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "generate item id failed")
-	}
-	createdAt := a.currentDateTimeGetter.Now()
-	expiresAt, defaulted := expiresAtOrDefault(request.ExpiresAt, createdAt)
-	target, escalateAt := a.resolveTarget(ctx, request, createdAt)
-	item := &Item{
-		ItemID:            itemID,
-		ProducerID:        request.ProducerID,
-		ProducerKind:      request.ProducerKind,
-		ProvenanceClass:   request.ProvenanceClass,
-		LivenessRef:       request.LivenessRef,
-		DedupKey:          request.DedupKey,
-		InterruptClass:    request.InterruptClass,
-		Risk:              request.Risk,
-		Payload:           request.Payload,
-		Context:           request.Context,
-		AnswerMechanism:   request.AnswerMechanism,
-		Options:           request.Options,
-		AnswerCardinality: request.AnswerCardinality,
-		Questions:         request.Questions,
-		State:             OpenState,
-		CreatedAt:         createdAt,
-		AskedAt:           askedAtOrNil(request.AskedAt),
-		ExpiresAt:         expiresAt,
-		Target:            target,
-		EscalateAt:        escalateAt,
-		// Recorded so the renewal pass can tell this deadline from a producer's
-		// own TTL. See Item.ExpiresAtDefaulted.
-		ExpiresAtDefaulted: defaulted,
-	}
-	if err := item.Validate(ctx); err != nil {
-		return nil, errors.Wrap(ctx, err, "validate item failed")
-	}
-	return item, nil
 }
 
 func (a *attentionStore) Get(ctx context.Context, itemID ItemID) (*Item, error) {

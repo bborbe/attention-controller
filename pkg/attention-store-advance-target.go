@@ -47,6 +47,14 @@ func (a *attentionStore) AdvanceTarget(
 		if item.State != OpenState || item.Target != from {
 			return nil
 		}
+		// ⚠️ **A TARGET NEVER DESCENDS, and the guard lives here rather than only in
+		// the escalation job's arithmetic.** The job climbs by construction, but this
+		// is an exported primitive and the schema's guarantee must not depend on every
+		// future caller computing `to` correctly. A refused move is not an error: the
+		// item stays exactly where it was, which is the fail-safe answer.
+		if targetRank(to) < targetRank(from) {
+			return nil
+		}
 		item.Target = to
 		item.EscalateAt = escalateAt
 		if err := a.putItem(ctx, tx, *item); err != nil {

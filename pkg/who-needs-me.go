@@ -90,6 +90,16 @@ type WhoNeedsMeRow struct {
 	Options []string `json:"options,omitempty"`
 	// Headless reports whether the session is a headless worker.
 	Headless bool `json:"headless"`
+	// Target is the item's controller-computed routing target (`operator`,
+	// `goal:<title>`, `topic:<title>`, `fleet`), or "" when it has none.
+	//
+	// ⚠️ **This is the field a manager's gate feed filters on.** The target model
+	// routes every item to exactly one tier, and a manager's feed renders only the
+	// items whose target is its own subject — a consumer that cannot see `target`
+	// cannot tell its own cards from every other manager's. `omitempty` is
+	// deliberate: an item with no target reads as the operator's (the board's own
+	// fail-open), and a consumer that finds the key absent must treat it that way.
+	Target string `json:"target,omitempty"`
 	// Source names where this row came from: `store` or `event-log`.
 	Source string `json:"source"`
 	// Replayed is true on the store-down fallback.
@@ -249,6 +259,7 @@ func rowFromItem(item Item, provenance Provenance, now time.Time) (WhoNeedsMeRow
 		Topic:                 singleLine(provenance.TopicName),
 		Options:               optionsOf(item),
 		Headless:              provenance.Headless,
+		Target:                string(item.Target),
 		Source:                "store",
 	}, true
 }

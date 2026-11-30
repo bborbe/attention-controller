@@ -91,6 +91,39 @@ var _ = Describe("WhoNeedsMeReader", func() {
 		},
 	)
 
+	It("carries the item's computed target on the row — the manager feed's filter key", func() {
+		// ⚠️ Without this field a consumer cannot tell its own cards from every other
+		// manager's: `gate-owner-filter.py` compares `row.target` against the manager's
+		// own subject, and a row that never carries it reads as "no target" for all.
+		item := permissionItem()
+		item.Target = pkg.Target("goal:Some Goal")
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{item}, nil)
+		provenance := &mocks.ProvenanceResolver{}
+		provenance.ResolveReturns(pkg.Provenances{"store-1": {Pane: "3"}})
+		panes := &mocks.PaneLister{}
+		panes.ListReturns(map[int]pkg.Pane{}, nil)
+
+		feed, err := newReader(store, provenance, panes, "", "").Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.Items).To(HaveLen(1))
+		Expect(feed.Items[0].Target).To(Equal("goal:Some Goal"))
+	})
+
+	It("leaves the target empty when the item has none — it reads as the operator's", func() {
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{permissionItem()}, nil)
+		provenance := &mocks.ProvenanceResolver{}
+		provenance.ResolveReturns(pkg.Provenances{"store-1": {Pane: "3"}})
+		panes := &mocks.PaneLister{}
+		panes.ListReturns(map[int]pkg.Pane{}, nil)
+
+		feed, err := newReader(store, provenance, panes, "", "").Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.Items).To(HaveLen(1))
+		Expect(feed.Items[0].Target).To(BeEmpty())
+	})
+
 	It("omits an ack item — it is not a gate (AC1)", func() {
 		store := &mocks.AttentionStore{}
 		ack := permissionItem()
