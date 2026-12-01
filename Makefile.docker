@@ -11,6 +11,15 @@ BUILD_REPO_URL ?= https://github.com/$(SERVICE).git
 BUILD_DOCKERFILE ?= Dockerfile
 BUILD_PUSH_SECRET ?= buildkit-push
 
+# The cluster build script is shared: it lives in bborbe/coding and is fetched at
+# build time, so a change to it is one PR there instead of one PR in every repo.
+# Only build-cluster.sh and build-job.yaml are fetched; cluster-alias.sh stays
+# vendored (the parse-time BUILD_TARGET probe sources it) and is copied into the
+# fetch dir, so the probe and the build can never resolve different aliases.
+BUILD_SCRIPTS_URL ?= https://raw.githubusercontent.com/bborbe/coding/master/hack
+BUILD_SCRIPTS_DIR ?= $(CURDIR)/.build-scripts
+PUSH ?= true
+
 .PHONY: build
 build:
 ifeq ($(BUILD_TARGET),local)
@@ -38,6 +47,12 @@ else
 # cluster push target are one reference. The build lane's buildkit-push
 # credential authenticates against Docker Hub; the private-mirror copy the
 # deployment pulls is produced by nuke's mirror step, not by this build.
+	@mkdir -p $(BUILD_SCRIPTS_DIR)
+	@curl -fsSL --retry 3 -H 'Cache-Control: no-cache' -o $(BUILD_SCRIPTS_DIR)/build-cluster.sh $(BUILD_SCRIPTS_URL)/build-cluster.sh
+	@curl -fsSL --retry 3 -H 'Cache-Control: no-cache' -o $(BUILD_SCRIPTS_DIR)/build-job.yaml $(BUILD_SCRIPTS_URL)/build-job.yaml
+	@cp hack/cluster-alias.sh $(BUILD_SCRIPTS_DIR)/
+	@chmod +x $(BUILD_SCRIPTS_DIR)/build-cluster.sh
+	@sha256sum $(BUILD_SCRIPTS_DIR)/build-cluster.sh
 	BUILD_TARGET='$(BUILD_TARGET)' \
 	NAMESPACE='$(BUILD_NAMESPACE)' \
 	REPO_URL='$(BUILD_REPO_URL)' \
@@ -46,10 +61,10 @@ else
 	DOCKERFILE='$(BUILD_DOCKERFILE)' \
 	IMAGE='$(DOCKER_REGISTRY)/$(SERVICE)' \
 	DOCKER_REGISTRY='$(DOCKER_REGISTRY)' \
-	PUSH='true' \
+	PUSH='$(PUSH)' \
 	PUSH_SECRET='$(BUILD_PUSH_SECRET)' \
 	TIMEOUT='$(BUILD_TIMEOUT)' \
-	hack/build-cluster.sh
+	$(BUILD_SCRIPTS_DIR)/build-cluster.sh
 endif
 
 # A remote target pushes from inside the cluster and never loads the image on
