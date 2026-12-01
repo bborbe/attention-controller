@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.117.1
 
 - fix: **The headless answer arm resolves the asking session, not the relayer.** `deliverySessionID` was producer-first, so on a relayed card — a manager posting for a worker — it keyed the wrapper by the manager's session and the attempt record named the manager as the delivery target. The wrapper's own `subjectSessionID` (`pkg/board.go`) has always been liveness-first, and every other arm resolves through `itemSessionID`, so this arm was the outlier: one card could carry two different `target_session` values depending on which arm wrote the record, which makes a misroute reading uninterpretable (measured 2026-12-01 on item `02671ace…`: producer `1bb9a8b4…` relaying for liveness `owner:8425420a…`, delivered correctly to `8425420a…`). `deliverySessionID` now prefers the liveness session (`session:` / `owner:` / `heartbeat:`) and falls back to the producer id, matching `subjectSessionID`. The previous producer-first rationale — that an `owner:` ref names an owner rather than the asking session — is superseded: `owner:` is a legal liveness marker because it names a session, and the wrapper already resolves it first. Tests: `pkg/headless-liveness-first_internal_test.go` pins both directions (liveness wins over a differing producer; the producer remains the fallback). Change set: `pkg/headless-answer.go`, `pkg/headless-liveness-first_internal_test.go`, `CHANGELOG.md`.
 
