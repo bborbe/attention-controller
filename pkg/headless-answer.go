@@ -380,17 +380,27 @@ func (d *headlessAnswerDelivery) attemptsOf(item Item) string {
 
 // deliverySessionID returns the id the wrapper is keyed by.
 //
-// ⚠️ The producer id is the answer's own target: the item was asked by that
-// session, so that is the conversation the answer belongs to. The liveness ref
-// is the fallback rather than the first choice — an `owner:` item's ref names
-// the owner, which is not the same session, and delivering there would move the
-// answer into a conversation that never asked.
+// ⚠️ LIVENESS FIRST, producer fallback — the same resolution as claude-wrapper's
+// `subjectSessionID` (`pkg/board.go`), which is what `deliver` uses and what the
+// delivery-attempt record names. The order is load-bearing, not stylistic: on a
+// relayed card a manager posts for a worker, `producer_id` names the RELAYER and
+// `liveness_ref` names the WORKER who asked, so a producer-first resolution
+// delivers the answer into the relayer's conversation.
+//
+// ⚠️ This was producer-first, with the rationale that an `owner:` ref names an
+// owner rather than the asking session. That rationale is superseded: `owner:` is
+// a legal liveness marker precisely because it names a session, and the wrapper
+// already resolves it first. Leaving this arm producer-first made the recorded
+// target depend on which arm wrote the attempt — one card could carry two
+// different `target_session` values, which makes a misroute reading
+// uninterpretable (measured 2026-12-01 on item 02671ace…).
 func deliverySessionID(ctx context.Context, item Item) (string, bool) {
-	if isUUID(string(item.ProducerID)) {
-		return string(item.ProducerID), true
-	}
 	if sessionID, ok := itemSessionID(ctx, item); ok && isUUID(sessionID) {
 		return sessionID, true
+	}
+	producer := strings.TrimPrefix(string(item.ProducerID), "session:")
+	if isUUID(producer) {
+		return producer, true
 	}
 	return "", false
 }
