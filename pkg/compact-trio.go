@@ -334,7 +334,7 @@ func (j *compactTrioJob) advance(ctx context.Context, item Item) {
 		// tick forever — the same "gate that can never open" the ceiling exists
 		// to bound. Restarting is safe here: nothing has been sent.
 		if verdict == DeliveryRetry && j.overdue(progress) {
-			j.giveUp(ctx, item, progress, "pane could not be resolved")
+			j.giveUp(ctx, item, progress, "pane could not be resolved", sessionID)
 		}
 		return
 	}
@@ -389,7 +389,7 @@ func (j *compactTrioJob) step(
 	open, why := j.gateOpen(ctx, sessionID, pane, progress)
 	if !open {
 		if j.overdue(progress) {
-			j.giveUp(ctx, item, progress, why)
+			j.giveUp(ctx, item, progress, why, sessionID)
 		}
 		return
 	}
@@ -424,7 +424,7 @@ func (j *compactTrioJob) step(
 				pane,
 				len(CompactTrioCommands),
 			)
-			j.record(ctx, item, DeliveredOutcome)
+			j.record(ctx, item, DeliveredOutcome, sessionID)
 			j.finish(item.ItemID)
 		}
 	case DeliveryRetry:
@@ -440,7 +440,7 @@ func (j *compactTrioJob) step(
 			verdict,
 			why,
 		)
-		j.record(ctx, item, FailedOutcome)
+		j.record(ctx, item, FailedOutcome, sessionID)
 		j.finish(item.ItemID)
 	}
 }
@@ -450,9 +450,14 @@ func (j *compactTrioJob) step(
 // ⚠️ This is the DURABLE half of "never compact twice": `finished` forgets on
 // restart, the attempt record does not. A failure is logged and never stops the
 // tick — the sequence has already ended either way.
-func (j *compactTrioJob) record(ctx context.Context, item Item, outcome DeliveryOutcome) {
+func (j *compactTrioJob) record(
+	ctx context.Context,
+	item Item,
+	outcome DeliveryOutcome,
+	targetSession string,
+) {
 	if _, err := j.store.RecordAttempt(
-		ctx, item.ItemID, compactTrioCarrier, outcome,
+		ctx, item.ItemID, compactTrioCarrier, outcome, targetSession,
 	); err != nil {
 		glog.Warningf(
 			"job=compact-trio action=attempt_error item=%s outcome=%s error=%v",
@@ -528,6 +533,7 @@ func (j *compactTrioJob) giveUp(
 	item Item,
 	progress *compactTrioProgress,
 	why string,
+	sessionID string,
 ) {
 	if progress.step > 1 {
 		glog.Warningf(
@@ -537,7 +543,7 @@ func (j *compactTrioJob) giveUp(
 			len(CompactTrioCommands),
 			why,
 		)
-		j.record(ctx, item, FailedOutcome)
+		j.record(ctx, item, FailedOutcome, sessionID)
 		j.finish(item.ItemID)
 		return
 	}
@@ -551,7 +557,7 @@ func (j *compactTrioJob) giveUp(
 			progress.restarts-1,
 			why,
 		)
-		j.record(ctx, item, FailedOutcome)
+		j.record(ctx, item, FailedOutcome, sessionID)
 		j.finish(item.ItemID)
 		return
 	}

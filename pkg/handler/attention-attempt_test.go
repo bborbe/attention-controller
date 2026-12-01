@@ -135,7 +135,7 @@ var _ = Describe("AttentionAttemptHandler", func() {
 			recordHandler,
 			http.MethodPost,
 			item.ItemID,
-			`{"carrier":"supervisor:attention-next","outcome":"delivered"}`,
+			`{"carrier":"supervisor:attention-next","outcome":"delivered","target_session":"session-b"}`,
 		)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 
@@ -143,6 +143,7 @@ var _ = Describe("AttentionAttemptHandler", func() {
 		Expect(json.Unmarshal(rec.Body.Bytes(), &attempt)).To(BeNil())
 		Expect(attempt.Carrier).To(Equal("supervisor:attention-next"))
 		Expect(attempt.Outcome).To(Equal(pkg.DeliveredOutcome))
+		Expect(attempt.TargetSession).To(Equal("session-b"))
 
 		// The whole point of the record: one query, and the answer's fate is
 		// readable without inference from which files exist.
@@ -152,6 +153,9 @@ var _ = Describe("AttentionAttemptHandler", func() {
 		Expect(json.Unmarshal(readBack.Body.Bytes(), &report)).To(BeNil())
 		Expect(report.Status).To(Equal(pkg.DeliveredStatus))
 		Expect(report.Carrier).To(Equal("supervisor:attention-next"))
+		// The POST→GET round trip carries the target across the HTTP boundary:
+		// the handler decodes it from the request, and the report returns it.
+		Expect(report.TargetSession).To(Equal("session-b"))
 	})
 
 	It("returns 400 when the carrier is empty", func() {

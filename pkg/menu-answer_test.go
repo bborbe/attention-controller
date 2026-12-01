@@ -129,7 +129,7 @@ var _ = Describe("menu answer job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"1"}))
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, itemID, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, itemID, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(itemID).To(Equal(pkg.ItemID("item-1")))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
@@ -169,7 +169,7 @@ var _ = Describe("menu answer job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -180,7 +180,7 @@ var _ = Describe("menu answer job", func() {
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 
@@ -192,7 +192,7 @@ var _ = Describe("menu answer job", func() {
 		writer.texts = []string{"menu\nEnter to select"}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -248,7 +248,7 @@ var _ = Describe("menu answer job", func() {
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 	})
 
@@ -277,7 +277,7 @@ var _ = Describe("menu answer job", func() {
 			store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
 			Expect(store.RecordAttemptCallCount()).To(Equal(2))
-			_, _, _, outcome := store.RecordAttemptArgsForCall(1)
+			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
 			Expect(outcome).To(Equal(pkg.HeldOutcome))
 
 			// Settled now: a third cycle writes nothing more.
@@ -299,7 +299,7 @@ var _ = Describe("menu answer job", func() {
 		writer.texts = []string{"menu\nEnter to select", "done\n"}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"\x1b"}))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -315,7 +315,7 @@ var _ = Describe("menu answer job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"1"}))
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -329,7 +329,7 @@ var _ = Describe("menu answer job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -346,7 +346,7 @@ var _ = Describe("menu answer job", func() {
 		// The first retry records that this arm looked; the card is not yet
 		// failed, so the outcome is `retried`.
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, first := store.RecordAttemptArgsForCall(0)
+		_, _, _, first, _ := store.RecordAttemptArgsForCall(0)
 		Expect(first).To(Equal(pkg.RetriedOutcome))
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
@@ -354,7 +354,7 @@ var _ = Describe("menu answer job", func() {
 		// The allowance is spent, so the second cycle settles `failed` — and does
 		// NOT re-write the retry record it already wrote.
 		Expect(store.RecordAttemptCallCount()).To(Equal(2))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(1)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 
@@ -422,7 +422,7 @@ var _ = Describe("menu answer job", func() {
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(headless.calls).To(BeEmpty(), "a dead tab session must not be resumed")
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 

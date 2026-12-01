@@ -180,7 +180,7 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 
 		_, err := store.Close(ctx, id, "", nil)
 		Expect(err).To(BeNil())
-		_, err = store.RecordAttempt(ctx, id, "watcher", pkg.DeliveredOutcome)
+		_, err = store.RecordAttempt(ctx, id, "watcher", pkg.DeliveredOutcome, "")
 		Expect(err).To(BeNil())
 
 		advance(pastGrace)
@@ -193,7 +193,7 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 
 		_, err := store.Close(ctx, id, "", nil)
 		Expect(err).To(BeNil())
-		_, err = store.RecordAttempt(ctx, id, "watcher", pkg.HeldOutcome)
+		_, err = store.RecordAttempt(ctx, id, "watcher", pkg.HeldOutcome, "")
 		Expect(err).To(BeNil())
 
 		advance(pastGrace)
@@ -212,7 +212,7 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 
 		_, err := store.Close(ctx, id, "", nil)
 		Expect(err).To(BeNil())
-		_, err = store.RecordAttempt(ctx, id, "watcher", pkg.RetriedOutcome)
+		_, err = store.RecordAttempt(ctx, id, "watcher", pkg.RetriedOutcome, "")
 		Expect(err).To(BeNil())
 
 		advance(pastGrace)
@@ -226,7 +226,7 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 		// hour before the sweep closed it), so the record is present at close time
 		// and no candidate is even created.
 		id := answer("producer-retried-first", "key-retried-first")
-		_, err := store.RecordAttempt(ctx, id, "watcher", pkg.RetriedOutcome)
+		_, err := store.RecordAttempt(ctx, id, "watcher", pkg.RetriedOutcome, "")
 		Expect(err).To(BeNil())
 
 		_, err = store.Close(ctx, id, "", nil)
@@ -244,7 +244,7 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 		// the close's own `watcher:gate-resolved` backfill was all the trail held —
 		// counted as a loss. Measured 2026-11-19 on 3a5a4ab9… and f3a96f81….
 		id := answer("producer-resolved", "key-resolved")
-		_, err := store.RecordAttempt(ctx, id, "watcher:attention-watcher", pkg.HeldOutcome)
+		_, err := store.RecordAttempt(ctx, id, "watcher:attention-watcher", pkg.HeldOutcome, "")
 		Expect(err).To(BeNil())
 
 		_, err = store.Close(ctx, id, "", nil)
@@ -283,7 +283,7 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 
 	It("does not count an answered item that did receive a delivery attempt", func() {
 		id := answer("producer-attempted", "key-attempted")
-		_, err := store.RecordAttempt(ctx, id, "watcher", pkg.DeliveredOutcome)
+		_, err := store.RecordAttempt(ctx, id, "watcher", pkg.DeliveredOutcome, "")
 		Expect(err).To(BeNil())
 
 		_, err = store.Close(ctx, id, "", nil)

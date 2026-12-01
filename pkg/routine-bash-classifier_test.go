@@ -124,7 +124,7 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 	}
 	heldCarrier := func() string {
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, carrier, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 		return carrier
 	}
@@ -155,7 +155,7 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 		Expect(job.SettleOnce(ctx)).To(Succeed())
 		Expect(wrapper.answered).To(Equal([]string{bashSessionID + ":allow"}))
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, id, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, id, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(id).To(Equal(pkg.ItemID("item-1")))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
@@ -389,7 +389,7 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 			Expect(strings.Count(output, reasonMarker)).To(Equal(0))
 			Expect(strings.Count(output, commandMarker)).To(Equal(0))
 			Expect(store.RecordAttemptCallCount()).To(Equal(1))
-			_, _, carrier, _ := store.RecordAttemptArgsForCall(0)
+			_, _, carrier, _, _ := store.RecordAttemptArgsForCall(0)
 			Expect(strings.Count(carrier, reasonMarker)).To(Equal(0))
 			Expect(strings.Count(carrier, commandMarker)).To(Equal(0))
 		}
@@ -704,7 +704,7 @@ var _ = Describe("default routine policy", func() {
 		Expect(strings.Count(output, "action=routine_bash_classifier_disabled")).To(Equal(1))
 		settle(policy)
 		Expect(wrapper.answered).To(BeEmpty())
-		_, _, carrier, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(carrier).To(Equal("no-routine-rule"))
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 	})
@@ -727,7 +727,7 @@ var _ = Describe("default routine policy", func() {
 		settle(pkg.NewDefaultRoutinePolicy(""))
 		Expect(markerLines(marker)).To(Equal(1))
 		Expect(wrapper.answered).To(Equal([]string{bashSessionID + ":allow"}))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -741,7 +741,7 @@ var _ = Describe("default routine policy", func() {
 		settle(pkg.NewDefaultRoutinePolicy(""))
 		// A delivered gate records the watcher carrier; a fall-through records
 		// `no-routine-rule` and holds. Only the tier path can answer `allow`.
-		_, _, carrier, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(carrier).NotTo(Equal("no-routine-rule"))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 		Expect(wrapper.answered).To(Equal([]string{bashSessionID + ":allow"}))
@@ -758,7 +758,7 @@ var _ = Describe("default routine policy", func() {
 		settle(pkg.NewDefaultRoutinePolicy(""))
 		Expect(markerLines(marker)).To(Equal(1))
 		Expect(wrapper.answered).To(BeEmpty())
-		_, _, carrier, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(carrier).To(Equal("tier-manager"))
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 	})
@@ -777,7 +777,7 @@ var _ = Describe("default routine policy", func() {
 			Expect(marker).NotTo(BeAnExistingFile())
 			Expect(wrapper.answered).To(BeEmpty())
 			Expect(store.RecordAttemptCallCount()).To(Equal(1))
-			_, _, carrier, outcome := store.RecordAttemptArgsForCall(0)
+			_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
 			Expect(carrier).To(Equal("no-routine-rule"))
 			Expect(outcome).To(Equal(pkg.HeldOutcome))
 		},

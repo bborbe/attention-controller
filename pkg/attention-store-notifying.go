@@ -238,8 +238,9 @@ func (n *notifyingAttentionStore) RecordAttempt(
 	itemID ItemID,
 	carrier string,
 	outcome DeliveryOutcome,
+	targetSession string,
 ) (*DeliveryAttempt, error) {
-	attempt, err := n.store.RecordAttempt(ctx, itemID, carrier, outcome)
+	attempt, err := n.store.RecordAttempt(ctx, itemID, carrier, outcome, targetSession)
 	if err != nil {
 		return nil, err
 	}

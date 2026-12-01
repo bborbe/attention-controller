@@ -105,6 +105,7 @@ var _ = Describe("Delivery trail", func() {
 
 		attempt, err := store.RecordAttempt(
 			ctx, item.ItemID, "supervisor:attention-next", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 		// Stamped from the store's own clock inside the write, never supplied by
@@ -125,6 +126,7 @@ var _ = Describe("Delivery trail", func() {
 
 		_, err := store.RecordAttempt(
 			ctx, failedItem.ItemID, "supervisor:attention-next", pkg.FailedOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -148,6 +150,7 @@ var _ = Describe("Delivery trail", func() {
 
 		_, err := store.RecordAttempt(
 			ctx, item.ItemID, "watcher:attention-watcher:no-routine-rule", pkg.HeldOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -185,6 +188,7 @@ var _ = Describe("Delivery trail", func() {
 
 		_, err := store.RecordAttempt(
 			ctx, pkg.ItemID("no-such-item"), "supervisor:attention-next", pkg.DeliveredOutcome,
+			"",
 		)
 		// Asserted on the SENTINEL, not on the message. A substring match is
 		// satisfied by libkv's own text ("bucket not found"), so it passes even
@@ -198,7 +202,13 @@ var _ = Describe("Delivery trail", func() {
 		store := storeAt(pkg.DeliveryTrailEpoch.Add(stdtime.Hour))
 		item := push(store, "gate-1")
 
-		_, err := store.RecordAttempt(ctx, item.ItemID, "some-arm", pkg.DeliveryOutcome("maybe"))
+		_, err := store.RecordAttempt(
+			ctx,
+			item.ItemID,
+			"some-arm",
+			pkg.DeliveryOutcome("maybe"),
+			"",
+		)
 		Expect(err).NotTo(BeNil())
 
 		// The refused write left no record behind, so the item still reads as

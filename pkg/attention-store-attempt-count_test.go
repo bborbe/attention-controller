@@ -125,6 +125,7 @@ var _ = Describe("Delivery attempt count", func() {
 			item.ItemID,
 			"attention-watcher",
 			pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 

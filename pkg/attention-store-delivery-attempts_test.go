@@ -81,6 +81,7 @@ var _ = Describe("Delivery attempts bulk read", func() {
 		item := push(attentionStore, "gate-1")
 		_, err := attentionStore.RecordAttempt(
 			ctx, item.ItemID, "supervisor:attention-next", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -101,10 +102,12 @@ var _ = Describe("Delivery attempts bulk read", func() {
 		held := push(attentionStore, "gate-2")
 		_, err := attentionStore.RecordAttempt(
 			ctx, delivered.ItemID, "supervisor:attention-next", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 		_, err = attentionStore.RecordAttempt(
 			ctx, held.ItemID, "supervisor:attention-next", pkg.HeldOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -182,6 +185,7 @@ var _ = Describe("Delivery reports bulk read", func() {
 		untouched := push(attentionStore, "gate-2")
 		_, err := attentionStore.RecordAttempt(
 			ctx, delivered.ItemID, "supervisor:attention-next", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 

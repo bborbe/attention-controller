@@ -84,6 +84,7 @@ var _ = Describe("A settled delivery survives a late carrier write", func() {
 		// The real delivery: the watcher reached the worker.
 		_, err := attentionStore.RecordAttempt(
 			ctx, item.ItemID, "watcher:attention-watcher", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -96,6 +97,7 @@ var _ = Describe("A settled delivery survives a late carrier write", func() {
 		now = now.Add(15 * stdtime.Second)
 		_, err = attentionStore.RecordAttempt(
 			ctx, item.ItemID, "supervisor:attention-poll", pkg.FailedOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -132,6 +134,7 @@ var _ = Describe("A settled delivery survives a late carrier write", func() {
 
 		_, err := attentionStore.RecordAttempt(
 			ctx, item.ItemID, "supervisor:attention-poll", pkg.FailedOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -142,6 +145,7 @@ var _ = Describe("A settled delivery survives a late carrier write", func() {
 		now = now.Add(15 * stdtime.Second)
 		_, err = attentionStore.RecordAttempt(
 			ctx, item.ItemID, "watcher:attention-watcher", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 

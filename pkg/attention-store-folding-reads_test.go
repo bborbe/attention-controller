@@ -120,10 +120,12 @@ var _ = Describe("Folding reads", func() {
 		held := push(attentionStore, "gate-2")
 		_, err := attentionStore.RecordAttempt(
 			ctx, delivered.ItemID, "supervisor:attention-next", pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 		_, err = attentionStore.RecordAttempt(
 			ctx, held.ItemID, "supervisor:attention-next", pkg.HeldOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 

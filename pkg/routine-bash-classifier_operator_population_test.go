@@ -360,7 +360,7 @@ var _ = Describe("operator-tier payload replay through the settle arm", func() {
 		carriers := map[string]int{}
 		Expect(store.RecordAttemptCallCount()).To(Equal(len(commands)))
 		for index := 0; index < store.RecordAttemptCallCount(); index++ {
-			_, _, carrier, outcome := store.RecordAttemptArgsForCall(index)
+			_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(index)
 			carriers[carrier]++
 			Expect(outcome).To(Equal(pkg.HeldOutcome), "a gate was not held")
 			// The classifier's own verdict maps to `tier-operator`; the credential
@@ -388,7 +388,7 @@ var _ = Describe("operator-tier payload replay through the settle arm", func() {
 			controlWrapper.answered,
 		).To(Equal([]string{"replay-session-allowlist-control:allow"}))
 		Expect(controlStore.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, controlOutcome := controlStore.RecordAttemptArgsForCall(0)
+		_, _, _, controlOutcome, _ := controlStore.RecordAttemptArgsForCall(0)
 		Expect(controlOutcome).To(Equal(pkg.DeliveredOutcome))
 	})
 })

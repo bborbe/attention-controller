@@ -35,11 +35,13 @@ func (a *attentionStore) RecordAttempt(
 	itemID ItemID,
 	carrier string,
 	outcome DeliveryOutcome,
+	targetSession string,
 ) (*DeliveryAttempt, error) {
 	attempt := DeliveryAttempt{
-		ItemID:  itemID,
-		Carrier: carrier,
-		Outcome: outcome,
+		ItemID:        itemID,
+		Carrier:       carrier,
+		Outcome:       outcome,
+		TargetSession: targetSession,
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
@@ -254,15 +256,17 @@ func carrySettlement(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcom
 		attempt.Settled = existing.Settled
 		if attempt.Settled == nil && existing.Outcome == DeliveredOutcome {
 			attempt.Settled = &DeliverySettlement{
-				Carrier:     existing.Carrier,
-				AttemptedAt: existing.AttemptedAt,
+				Carrier:       existing.Carrier,
+				AttemptedAt:   existing.AttemptedAt,
+				TargetSession: existing.TargetSession,
 			}
 		}
 	}
 	if attempt.Settled == nil && outcome == DeliveredOutcome {
 		attempt.Settled = &DeliverySettlement{
-			Carrier:     attempt.Carrier,
-			AttemptedAt: attempt.AttemptedAt,
+			Carrier:       attempt.Carrier,
+			AttemptedAt:   attempt.AttemptedAt,
+			TargetSession: attempt.TargetSession,
 		}
 	}
 }
@@ -427,6 +431,10 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	attemptedAt := attempt.EffectiveAttemptedAt()
 	report.Carrier = attempt.EffectiveCarrier()
 	report.AttemptedAt = &attemptedAt
+	// The record's own target, never one recomputed from the item's current
+	// liveness reference: a derived value cannot disagree with the item, so it
+	// could never expose the wrong-pane delivery this field exists to show.
+	report.TargetSession = attempt.EffectiveTargetSession()
 	switch attempt.EffectiveOutcome() {
 	case DeliveredOutcome:
 		report.Status = DeliveredStatus

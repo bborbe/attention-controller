@@ -267,6 +267,7 @@ var _ = Describe("AttentionStore Close", func() {
 				item.ItemID,
 				"watcher:attention-watcher:retrying",
 				pkg.RetriedOutcome,
+				"",
 			)
 			Expect(err).To(BeNil())
 

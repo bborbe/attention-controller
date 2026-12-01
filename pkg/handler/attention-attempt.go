@@ -67,8 +67,9 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 					)
 				}
 				var request struct {
-					Carrier string              `json:"carrier"`
-					Outcome pkg.DeliveryOutcome `json:"outcome"`
+					Carrier       string              `json:"carrier"`
+					Outcome       pkg.DeliveryOutcome `json:"outcome"`
+					TargetSession string              `json:"target_session"`
 				}
 				if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
 					return libhttp.WrapWithDetails(
@@ -101,7 +102,13 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 						},
 					)
 				}
-				attempt, err := store.RecordAttempt(ctx, itemID, request.Carrier, request.Outcome)
+				attempt, err := store.RecordAttempt(
+					ctx,
+					itemID,
+					request.Carrier,
+					request.Outcome,
+					request.TargetSession,
+				)
 				if err != nil {
 					return wrapAttemptError(ctx, err, itemID)
 				}

@@ -241,7 +241,7 @@ func (j *routineGateSettleJob) settle(
 		if j.holdRecorded(reports, item, rule) {
 			return
 		}
-		j.recordAttempt(ctx, item, rule, HeldOutcome)
+		j.recordAttempt(ctx, item, rule, HeldOutcome, sessionID)
 		return
 	}
 	verdict, reason := j.wrapper.AnswerViaWrapper(
@@ -259,14 +259,14 @@ func (j *routineGateSettleJob) settle(
 	)
 	switch verdict {
 	case DeliveryOK:
-		j.recordAttempt(ctx, item, attentionWatcherCarrier, DeliveredOutcome)
+		j.recordAttempt(ctx, item, attentionWatcherCarrier, DeliveredOutcome, sessionID)
 		// Harmless no-op: this arm only sees open gates, and an open card
 		// classifies NOTHING. The call keeps every DeliveryOK site uniform.
 		if j.signaller != nil {
 			j.signaller.Signal(ctx, sessionID, item)
 		}
 	case DeliveryRefuse:
-		j.recordAttempt(ctx, item, attentionWatcherCarrier, FailedOutcome)
+		j.recordAttempt(ctx, item, attentionWatcherCarrier, FailedOutcome, sessionID)
 	default:
 		// retry / resolved: nothing to record yet.
 	}
@@ -301,8 +301,15 @@ func (j *routineGateSettleJob) recordAttempt(
 	item Item,
 	carrier string,
 	outcome DeliveryOutcome,
+	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(ctx, item.ItemID, carrier, outcome); err != nil {
+	if _, err := j.store.RecordAttempt(
+		ctx,
+		item.ItemID,
+		carrier,
+		outcome,
+		targetSession,
+	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=attempt_error item=%s outcome=%s error=%v",
 			item.ItemID,
