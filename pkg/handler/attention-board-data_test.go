@@ -583,85 +583,96 @@ var _ = Describe("the board JSON's per-card data", func() {
 			Expect(view.NoJump).To(BeEmpty())
 		})
 
-		It("derives the explanation per read, so a changed reason changes it with no store write", func() {
-			item := push("producer-nojump-render", "gate-nojump-render", "does this change?")
-			provenance.ResolveReturns(pkg.Provenances{
-				item.ItemID: pkg.Provenance{Host: "burn", Cwd: "/tmp"},
-			})
-			Expect(viewOf(item.ItemID).NoJump).To(ContainSubstring("No pane was recorded"))
+		It(
+			"derives the explanation per read, so a changed reason changes it with no store write",
+			func() {
+				item := push("producer-nojump-render", "gate-nojump-render", "does this change?")
+				provenance.ResolveReturns(pkg.Provenances{
+					item.ItemID: pkg.Provenance{Host: "burn", Cwd: "/tmp"},
+				})
+				Expect(viewOf(item.ItemID).NoJump).To(ContainSubstring("No pane was recorded"))
 
-			provenance.ResolveReturns(pkg.Provenances{
-				item.ItemID: pkg.Provenance{
-					Host:         "burn",
-					Cwd:          "/tmp",
-					PaneRecorded: true,
-					Routable:     false,
-				},
-			})
+				provenance.ResolveReturns(pkg.Provenances{
+					item.ItemID: pkg.Provenance{
+						Host:         "burn",
+						Cwd:          "/tmp",
+						PaneRecorded: true,
+						Routable:     false,
+					},
+				})
 
-			Expect(viewOf(item.ItemID).NoJump).To(ContainSubstring("does not resolve to this session"))
-		})
+				Expect(
+					viewOf(item.ItemID).NoJump,
+				).To(ContainSubstring("does not resolve to this session"))
+			},
+		)
 
-		It("keeps its jump target, marked unvalidated, when only the pane listing was unreadable", func() {
-			// The real resolver over a real event log and session registry, with a
-			// pane listing that fails — the wedged-mux case.
-			stateDir := GinkgoT().TempDir()
-			sessionsDir := GinkgoT().TempDir()
-			Expect(os.WriteFile(
-				filepath.Join(stateDir, "producer-nopane.events.jsonl"),
-				[]byte(`{"item_id":"gate-nopane","session_id":"producer-nopane",`+
-					`"host":"burn","cwd":"/tmp","tool_name":"","pane":"58"}`+"\n"),
-				0o600,
-			)).To(BeNil())
-			Expect(os.WriteFile(
-				filepath.Join(sessionsDir, "12345.json"),
-				[]byte(`{"sessionId":"producer-nopane","name":"⚙ Go Mod Update 2026-10"}`),
-				0o600,
-			)).To(BeNil())
+		It(
+			"keeps its jump target, marked unvalidated, when only the pane listing was unreadable",
+			func() {
+				// The real resolver over a real event log and session registry, with a
+				// pane listing that fails — the wedged-mux case.
+				stateDir := GinkgoT().TempDir()
+				sessionsDir := GinkgoT().TempDir()
+				Expect(os.WriteFile(
+					filepath.Join(stateDir, "producer-nopane.events.jsonl"),
+					[]byte(`{"item_id":"gate-nopane","session_id":"producer-nopane",`+
+						`"host":"burn","cwd":"/tmp","tool_name":"","pane":"58"}`+"\n"),
+					0o600,
+				)).To(BeNil())
+				Expect(os.WriteFile(
+					filepath.Join(sessionsDir, "12345.json"),
+					[]byte(`{"sessionId":"producer-nopane","name":"⚙ Go Mod Update 2026-10"}`),
+					0o600,
+				)).To(BeNil())
 
-			paneLister := &mocks.PaneLister{}
-			paneLister.ListReturns(nil, errors.New(ctx, "wezterm not found"))
+				paneLister := &mocks.PaneLister{}
+				paneLister.ListReturns(nil, errors.New(ctx, "wezterm not found"))
 
-			httpHandler = handler.NewAttentionBoardReadHandler(
-				store,
-				pkg.NewProvenanceResolver(
-					pkg.NewEventLogReader(stateDir),
-					sessionsDir,
-					pkg.NewSessionLedgerStore(db),
-					paneLister,
-					nil,
-					libtime.NewCurrentDateTime(),
-				),
-				false,
-				vaultDir,
-			)
+				httpHandler = handler.NewAttentionBoardReadHandler(
+					store,
+					pkg.NewProvenanceResolver(
+						pkg.NewEventLogReader(stateDir),
+						sessionsDir,
+						pkg.NewSessionLedgerStore(db),
+						paneLister,
+						nil,
+						libtime.NewCurrentDateTime(),
+					),
+					false,
+					vaultDir,
+				)
 
-			item := push("producer-nopane", "gate-nopane", "who owns this?")
+				item := push("producer-nopane", "gate-nopane", "who owns this?")
 
-			view := viewOf(item.ItemID)
+				view := viewOf(item.ItemID)
 
-			Expect(view.JumpURL).To(Equal("/jump/" + item.ItemID.String()))
-			Expect(view.Provenance.Pane).To(Equal("58"))
-			Expect(view.Provenance.PaneUnvalidated).To(BeTrue())
-			Expect(view.NoJump).To(BeEmpty())
-		})
+				Expect(view.JumpURL).To(Equal("/jump/" + item.ItemID.String()))
+				Expect(view.Provenance.Pane).To(Equal("58"))
+				Expect(view.Provenance.PaneUnvalidated).To(BeTrue())
+				Expect(view.NoJump).To(BeEmpty())
+			},
+		)
 	})
 
 	Describe("the read-aloud flag", func() {
-		It("carries speak_enabled on every card when read-aloud is enabled, and on none when not", func() {
-			first := push("producer-speak-a", "gate-speak-a", "first ask")
-			second := push("producer-speak-b", "gate-speak-b", "second ask")
+		It(
+			"carries speak_enabled on every card when read-aloud is enabled, and on none when not",
+			func() {
+				first := push("producer-speak-a", "gate-speak-a", "first ask")
+				second := push("producer-speak-b", "gate-speak-b", "second ask")
 
-			for _, entry := range readBoardByID(httpHandler) {
-				Expect(entry.Board.SpeakEnabled).To(BeFalse())
-			}
+				for _, entry := range readBoardByID(httpHandler) {
+					Expect(entry.Board.SpeakEnabled).To(BeFalse())
+				}
 
-			enabled := readBoardByID(
-				handler.NewAttentionBoardReadHandler(store, provenance, true, vaultDir),
-			)
-			Expect(enabled[first.ItemID].Board.SpeakEnabled).To(BeTrue())
-			Expect(enabled[second.ItemID].Board.SpeakEnabled).To(BeTrue())
-		})
+				enabled := readBoardByID(
+					handler.NewAttentionBoardReadHandler(store, provenance, true, vaultDir),
+				)
+				Expect(enabled[first.ItemID].Board.SpeakEnabled).To(BeTrue())
+				Expect(enabled[second.ItemID].Board.SpeakEnabled).To(BeTrue())
+			},
+		)
 	})
 
 	Describe("the flag", func() {

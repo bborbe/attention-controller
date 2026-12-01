@@ -135,7 +135,7 @@ var _ = Describe("routine gate settle job", func() {
 		Expect(wrapper.answered).To(ConsistOf(
 			"11111111-2222-3333-4444-555555555555:allow"))
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -148,7 +148,7 @@ var _ = Describe("routine gate settle job", func() {
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
 		Expect(wrapper.answered).To(BeEmpty())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, carrier, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(carrier).To(Equal("path-outside-workspace:Read"))
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 	})
@@ -236,7 +236,7 @@ var _ = Describe("routine gate settle job", func() {
 		store.ReadReturns(pkg.Items{permissionItem("item-1")}, nil)
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 })

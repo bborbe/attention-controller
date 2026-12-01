@@ -29,9 +29,10 @@ import (
 
 // recordedAttempt is one RecordAttempt the fake client saw.
 type recordedAttempt struct {
-	itemID  pkg.ItemID
-	carrier string
-	outcome pkg.DeliveryOutcome
+	itemID        pkg.ItemID
+	carrier       string
+	outcome       pkg.DeliveryOutcome
+	targetSession string
 }
 
 // recordingClient is a storeClient that records every call, so "no store
@@ -94,11 +95,17 @@ func (c *recordingClient) RecordAttempt(
 	itemID pkg.ItemID,
 	carrier string,
 	outcome pkg.DeliveryOutcome,
+	targetSession string,
 ) error {
 	c.attemptCalls++
 	c.attempts = append(
 		c.attempts,
-		recordedAttempt{itemID: itemID, carrier: carrier, outcome: outcome},
+		recordedAttempt{
+			itemID:        itemID,
+			carrier:       carrier,
+			outcome:       outcome,
+			targetSession: targetSession,
+		},
 	)
 	if c.trace != nil {
 		*c.trace = append(*c.trace, traceAttempt)

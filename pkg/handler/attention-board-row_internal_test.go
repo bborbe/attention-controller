@@ -71,7 +71,9 @@ var _ = Describe("board row blast radius", func() {
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 		}
 		plain := newBoardView(newBoardRow(item, pkg.Provenance{}, nil, false, ""))
-		marked := newBoardView(newBoardRow(item, pkg.Provenance{ProductionTouching: true}, nil, false, ""))
+		marked := newBoardView(
+			newBoardRow(item, pkg.Provenance{ProductionTouching: true}, nil, false, ""),
+		)
 		Expect(marked.Risk).To(Equal(pkg.RiskOf(item, true)))
 		Expect(plain.Risk).To(Equal(pkg.RiskOf(item, false)))
 		Expect(marked.Risk).NotTo(Equal(plain.Risk))

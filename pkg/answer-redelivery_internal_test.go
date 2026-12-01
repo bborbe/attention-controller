@@ -236,7 +236,7 @@ func TestUndeliveredAnswerStillDeliversAfterRestart(t *testing.T) {
 	item := answeredCard(t, ctx, store, session)
 	// A durable retry record exists, but the transcript does not carry the line:
 	// the copy never landed, so the answer must still be delivered.
-	if _, err := store.RecordAttempt(ctx, item.ItemID, attentionWatcherRetryCarrier, RetriedOutcome); err != nil {
+	if _, err := store.RecordAttempt(ctx, item.ItemID, attentionWatcherRetryCarrier, RetriedOutcome, ""); err != nil {
 		t.Fatalf("record retry: %v", err)
 	}
 

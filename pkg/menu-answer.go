@@ -578,7 +578,9 @@ func (j *menuAnswerJob) deliver(
 		// wanted it off the board. Nothing is typed, and `held` records that a rule
 		// declined on purpose — `failed` would put an undeliverable card in front of
 		// the operator for a gate nothing failed on.
-		j.settle(ctx, item, progress, HeldOutcome, "answer hidden — handled elsewhere")
+		// Nothing was typed and no target was resolved: the arm declined before
+		// looking the session up, so the record carries no target.
+		j.settle(ctx, item, progress, HeldOutcome, "answer hidden — handled elsewhere", "")
 		return
 	}
 	keys, err := MenuDigits(ctx, questions, item.Answers, item.Answer)
@@ -586,7 +588,8 @@ func (j *menuAnswerJob) deliver(
 		if progress.done {
 			return
 		}
-		j.settle(ctx, item, progress, FailedOutcome, err.Error())
+		// The keys never resolved, so no session was looked up: no target.
+		j.settle(ctx, item, progress, FailedOutcome, err.Error(), "")
 		return
 	}
 	// A different key sequence means the operator re-answered the card. The stale
@@ -630,7 +633,7 @@ func (j *menuAnswerJob) deliver(
 				j.deliverHeadless(ctx, item, progress, reason)
 				break
 			}
-			j.settle(ctx, item, progress, FailedOutcome, reason)
+			j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 		case DeliveryNoPane:
 			// ⚠️ A pane-less session is pane-less by construction — the normal
 			// shape for every headless `sdk-cli` worker — so the keys have nowhere
@@ -643,20 +646,20 @@ func (j *menuAnswerJob) deliver(
 			// The gate was already gone when the arm looked. It DID pick the answer
 			// up, so an absent record would derive as "no arm ever attempted it",
 			// which is untrue — `held` is the honest outcome.
-			j.settle(ctx, item, progress, HeldOutcome, reason)
+			j.settle(ctx, item, progress, HeldOutcome, reason, sessionID)
 		default:
-			j.retry(ctx, item, progress, reason)
+			j.retry(ctx, item, progress, reason, sessionID)
 		}
 		return
 	}
 	verdict, reason = j.answerOnce(ctx, pane, keys, progress)
 	switch verdict {
 	case DeliveryOK:
-		j.settle(ctx, item, progress, DeliveredOutcome, reason)
+		j.settle(ctx, item, progress, DeliveredOutcome, reason, sessionID)
 	case DeliveryRefuse:
-		j.settle(ctx, item, progress, FailedOutcome, reason)
+		j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 	default:
-		j.retry(ctx, item, progress, reason)
+		j.retry(ctx, item, progress, reason, sessionID)
 	}
 }
 
@@ -721,6 +724,7 @@ func (j *menuAnswerJob) retry(
 	item Item,
 	progress *menuProgress,
 	reason string,
+	targetSession string,
 ) {
 	progress.cycles++
 	glog.V(2).Infof(
@@ -729,7 +733,7 @@ func (j *menuAnswerJob) retry(
 		DeliveryRetry,
 		reason,
 	)
-	j.recordRetry(ctx, item, progress)
+	j.recordRetry(ctx, item, progress, targetSession)
 	if progress.cycles < j.maxCycles {
 		return
 	}
@@ -739,6 +743,7 @@ func (j *menuAnswerJob) retry(
 		progress,
 		FailedOutcome,
 		"gave up after "+strconv.Itoa(progress.cycles)+" cycles: "+reason,
+		targetSession,
 	)
 }
 
@@ -756,11 +761,12 @@ func (j *menuAnswerJob) recordRetry(
 	ctx context.Context,
 	item Item,
 	progress *menuProgress,
+	targetSession string,
 ) {
 	if progress.retryRecorded {
 		return
 	}
-	if !j.recordAttempt(ctx, item, RetriedOutcome) {
+	if !j.recordAttempt(ctx, item, RetriedOutcome, targetSession) {
 		return
 	}
 	progress.retryRecorded = true
@@ -782,8 +788,9 @@ func (j *menuAnswerJob) settle(
 	progress *menuProgress,
 	outcome DeliveryOutcome,
 	reason string,
+	targetSession string,
 ) {
-	if !j.recordAttempt(ctx, item, outcome) {
+	if !j.recordAttempt(ctx, item, outcome, targetSession) {
 		return
 	}
 	progress.done = true
@@ -966,8 +973,15 @@ func (j *menuAnswerJob) recordAttempt(
 	ctx context.Context,
 	item Item,
 	outcome DeliveryOutcome,
+	targetSession string,
 ) bool {
-	if _, err := j.store.RecordAttempt(ctx, item.ItemID, attentionWatcherCarrier, outcome); err != nil {
+	if _, err := j.store.RecordAttempt(
+		ctx,
+		item.ItemID,
+		attentionWatcherCarrier,
+		outcome,
+		targetSession,
+	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=menu_attempt_error item=%s outcome=%s error=%v",
 			item.ItemID,

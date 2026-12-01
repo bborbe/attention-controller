@@ -128,6 +128,7 @@ var _ = Describe("Answer hold", func() {
 			item.ItemID,
 			"attention-watcher:undeliverable",
 			pkg.FailedOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 

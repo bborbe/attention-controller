@@ -171,6 +171,15 @@ type DeliveryAttempt struct {
 	Carrier     string           `json:"carrier"`
 	Outcome     DeliveryOutcome  `json:"outcome"`
 	AttemptedAt libtime.DateTime `json:"attempted_at"`
+	// TargetSession is the session the arm resolved and typed into — written by
+	// that arm at attempt time, never re-derived at read time.
+	//
+	// ⚠️ It is the difference between "the answer was delivered" and "the answer
+	// was delivered to the session that asked". A value computed from the item's
+	// current liveness reference cannot disagree with the item, so it would hide
+	// exactly the wrong-pane delivery it exists to expose: the item is read AFTER
+	// the attempt, and a misrouted answer leaves the item unchanged.
+	TargetSession string `json:"target_session,omitempty"`
 
 	// Settled is the first write that actually reached the asking session.
 	//
@@ -194,6 +203,10 @@ type DeliveryAttempt struct {
 type DeliverySettlement struct {
 	Carrier     string           `json:"carrier"`
 	AttemptedAt libtime.DateTime `json:"attempted_at"`
+	// TargetSession is the session the settling arm delivered into, carried so a
+	// settled report names the arm that actually delivered rather than the target
+	// of a later, redundant write.
+	TargetSession string `json:"target_session,omitempty"`
 }
 
 // EffectiveOutcome is the outcome a reader should act on: the settled delivery
@@ -216,6 +229,19 @@ func (d DeliveryAttempt) EffectiveCarrier() string {
 		return d.Settled.Carrier
 	}
 	return d.Carrier
+}
+
+// EffectiveTargetSession is the session the effective attempt reached: the
+// settled delivery's target when one exists, otherwise the last write's.
+//
+// ⚠️ It reads the record, never the item. Recomputing it from
+// item.LivenessRef would make the report agree with the item by construction and
+// so could never expose a wrong-pane delivery.
+func (d DeliveryAttempt) EffectiveTargetSession() string {
+	if d.Settled != nil {
+		return d.Settled.TargetSession
+	}
+	return d.TargetSession
 }
 
 // EffectiveAttemptedAt is when the effective outcome was observed.
@@ -246,6 +272,9 @@ type DeliveryReport struct {
 	Status      DeliveryStatus    `json:"status"`
 	Carrier     string            `json:"carrier,omitempty"`
 	AttemptedAt *libtime.DateTime `json:"attempted_at,omitempty"`
+	// TargetSession is the session the effective attempt resolved and typed
+	// into, so a reader can compare it with the session that asked.
+	TargetSession string `json:"target_session,omitempty"`
 }
 
 // deliveryAttemptBucketName is the bucket attempt records live in. It is a
@@ -255,7 +284,7 @@ var deliveryAttemptBucketName = libkv.NewBucketName("attention-delivery-attempts
 
 // deliveryAttemptCountBucketName is the bucket attempt COUNTS live in. It is a
 // STORAGE layout, not a schema: [[Attention Item Schema]] § Delivery attempts
-// fixes the attempt record at four fields and derives `never_attempted` from
+// fixes the attempt record at five fields and derives `never_attempted` from
 // that record's ABSENCE, so a count cannot ride on it — writing a record to
 // carry a count would make `never_attempted` unreachable. The count is
 // therefore a sibling record, and the two answer different questions: the

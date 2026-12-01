@@ -134,7 +134,13 @@ var _ = Describe("AttentionStore close-path delivery record", func() {
 
 	It("does not downgrade a delivered record when the card is closed afterwards", func() {
 		id := answer("producer-delivered", "key-delivered")
-		_, err := store.RecordAttempt(ctx, id, "watcher:attention-watcher", pkg.DeliveredOutcome)
+		_, err := store.RecordAttempt(
+			ctx,
+			id,
+			"watcher:attention-watcher",
+			pkg.DeliveredOutcome,
+			"",
+		)
 		Expect(err).To(BeNil())
 
 		_, err = store.Close(ctx, id, "", nil)
@@ -147,7 +153,7 @@ var _ = Describe("AttentionStore close-path delivery record", func() {
 
 	It("does not downgrade a failed record from a real attempt", func() {
 		id := answer("producer-failed", "key-failed")
-		_, err := store.RecordAttempt(ctx, id, "watcher:attention-watcher", pkg.FailedOutcome)
+		_, err := store.RecordAttempt(ctx, id, "watcher:attention-watcher", pkg.FailedOutcome, "")
 		Expect(err).To(BeNil())
 
 		_, err = store.Close(ctx, id, "", nil)

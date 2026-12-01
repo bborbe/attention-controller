@@ -565,7 +565,7 @@ func (j *attentionWatcherJob) deliver(
 	count := j.recordAttemptCount(ctx, item, verdict, reason)
 	switch verdict {
 	case DeliveryOK:
-		j.recordAttempt(ctx, item, DeliveredOutcome)
+		j.recordAttempt(ctx, item, DeliveredOutcome, sessionID)
 		// ⚠️ Settle AFTER the delivered record is durable: the record is the
 		// evidence the card left the open set only once delivery was observed.
 		j.settleAnswer(ctx, item)
@@ -613,7 +613,7 @@ func (j *attentionWatcherJob) deliver(
 		// the outcome the menu arm writes for this same verdict, so the two arms do
 		// not disagree about what `resolved` means. Measured 2026-11-19: two live
 		// closes, 3a5a4ab9… and f3a96f81….
-		j.recordAttempt(ctx, item, HeldOutcome)
+		j.recordAttempt(ctx, item, HeldOutcome, sessionID)
 		j.maybePark(ctx, item, count, verdict, reason)
 		// The gate is gone: there is nothing left for this entry to guard.
 		j.forget(item.ItemID)
@@ -657,7 +657,7 @@ func (j *attentionWatcherJob) refuse(
 		item.ItemID,
 		reason,
 	)
-	j.recordAttempt(ctx, item, FailedOutcome)
+	j.recordAttempt(ctx, item, FailedOutcome, sessionID)
 	j.maybePark(ctx, item, count, DeliveryRefuse, reason)
 }
 
@@ -827,7 +827,8 @@ func (j *attentionWatcherJob) recordRetry(
 		"job=attention-watcher action=retry_recorded item=%s",
 		item.ItemID,
 	)
-	j.recordAttemptAs(ctx, item, attentionWatcherRetryCarrier, RetriedOutcome)
+	retryTarget, _ := itemSessionID(ctx, item)
+	j.recordAttemptAs(ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget)
 }
 
 // markUndeliverableIfOverdue records a terminal `failed` attempt for an answer
@@ -881,7 +882,14 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 		AttentionDeliveryBound,
 		reason,
 	)
-	j.recordAttemptAs(ctx, item, attentionWatcherUndeliverableCarrier, FailedOutcome)
+	undeliverableTarget, _ := itemSessionID(ctx, item)
+	j.recordAttemptAs(
+		ctx,
+		item,
+		attentionWatcherUndeliverableCarrier,
+		FailedOutcome,
+		undeliverableTarget,
+	)
 }
 
 // recordAttempt writes the trail entry, logging rather than failing: the
@@ -891,8 +899,9 @@ func (j *attentionWatcherJob) recordAttempt(
 	ctx context.Context,
 	item Item,
 	outcome DeliveryOutcome,
+	targetSession string,
 ) {
-	j.recordAttemptAs(ctx, item, attentionWatcherCarrier, outcome)
+	j.recordAttemptAs(ctx, item, attentionWatcherCarrier, outcome, targetSession)
 }
 
 // recordAttemptAs writes the trail entry under a named carrier, logging rather
@@ -906,8 +915,9 @@ func (j *attentionWatcherJob) recordAttemptAs(
 	item Item,
 	carrier string,
 	outcome DeliveryOutcome,
+	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(ctx, item.ItemID, carrier, outcome); err != nil {
+	if _, err := j.store.RecordAttempt(ctx, item.ItemID, carrier, outcome, targetSession); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=attempt_error item=%s outcome=%s error=%v",
 			item.ItemID,

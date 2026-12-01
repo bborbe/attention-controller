@@ -81,13 +81,17 @@ var _ = Describe("TestStoreClientHTTPContract", func() {
 		defer server.Close()
 
 		err := newHTTPStoreClient(server.URL).
-			RecordAttempt(ctx, itemID, attemptCarrier, pkg.DeliveredOutcome)
+			RecordAttempt(ctx, itemID, attemptCarrier, pkg.DeliveredOutcome, "session-42")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(method).To(Equal(http.MethodPost))
 		Expect(path).To(Equal("/api/1.0/attention/item-1/attempt"))
+		// ⚠️ The exact body, target included: this is the client half of the HTTP
+		// boundary, and the handler's own round-trip cannot prove the client sends
+		// the field at all.
 		Expect(body).To(Equal(map[string]string{
-			"carrier": "supervisor:permission-answer-poll",
-			"outcome": "delivered",
+			"carrier":        "supervisor:permission-answer-poll",
+			"outcome":        "delivered",
+			"target_session": "session-42",
 		}))
 	})
 

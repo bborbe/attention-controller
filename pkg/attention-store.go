@@ -353,6 +353,7 @@ type AttentionStore interface {
 		itemID ItemID,
 		carrier string,
 		outcome DeliveryOutcome,
+		targetSession string,
 	) (*DeliveryAttempt, error)
 
 	// RecordAttemptCount increments how many times this item's answer has been

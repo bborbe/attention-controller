@@ -70,8 +70,8 @@ var _ = Describe("resolved verdict across both delivery arms", func() {
 			"the prose arm must record the look")
 		Expect(menuStore.RecordAttemptCallCount()).To(Equal(1),
 			"the menu arm must record the look")
-		_, _, proseCarrier, proseOutcome := proseStore.RecordAttemptArgsForCall(0)
-		_, _, menuCarrier, menuOutcome := menuStore.RecordAttemptArgsForCall(0)
+		_, _, proseCarrier, proseOutcome, _ := proseStore.RecordAttemptArgsForCall(0)
+		_, _, menuCarrier, menuOutcome, _ := menuStore.RecordAttemptArgsForCall(0)
 
 		Expect(proseCarrier).To(Equal(menuCarrier),
 			"both arms must attribute the same verdict to the same carrier")

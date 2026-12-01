@@ -144,7 +144,7 @@ var _ = Describe("headless answer delivery", func() {
 		Expect(wrapper.delivered[0]).To(ContainSubstring("Yes"))
 
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, itemID, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, itemID, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(itemID).To(Equal(pkg.ItemID("item-1")))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
@@ -189,14 +189,14 @@ var _ = Describe("headless answer delivery", func() {
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeFalse())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1),
 			"one record for the retry, not one per cycle")
-		_, _, _, retryOutcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, retryOutcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(retryOutcome).To(Equal(pkg.RetriedOutcome))
 
 		// The wrapper recovers and the answer lands exactly once.
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
 		Expect(store.RecordAttemptCallCount()).To(Equal(2))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(1)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -210,7 +210,7 @@ var _ = Describe("headless answer delivery", func() {
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
 		Expect(wrapper.delivered).To(BeEmpty(), "an expired answer must not be delivered")
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 
@@ -220,7 +220,7 @@ var _ = Describe("headless answer delivery", func() {
 		item.LivenessRef = pkg.LivenessRef("owner:session-a")
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
 		Expect(wrapper.delivered).To(BeEmpty())
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 
@@ -229,7 +229,7 @@ var _ = Describe("headless answer delivery", func() {
 		item.Answer = nil
 		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
 		Expect(wrapper.delivered).To(BeEmpty())
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 	// ⚠️ ONE deliverer is wired into both the attention-watcher job and the
@@ -323,7 +323,7 @@ var _ = Describe("menu answer job headless path", func() {
 		// A second cycle must not deliver the same answer again.
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(wrapper.delivered).To(HaveLen(1))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -336,12 +336,12 @@ var _ = Describe("menu answer job headless path", func() {
 		// The first cycle records the retry, so the card never reads
 		// `never_attempted` while an arm is retrying it.
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, retryOutcome := store.RecordAttemptArgsForCall(0)
+		_, _, _, retryOutcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(retryOutcome).To(Equal(pkg.RetriedOutcome))
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(wrapper.delivered).To(HaveLen(2))
-		_, _, _, outcome := store.RecordAttemptArgsForCall(1)
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 

@@ -87,7 +87,7 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 
 	It("marks a card whose answer failed to deliver", func() {
 		item := answered("undeliverable-failed", "Which surface?")
-		_, err := store.RecordAttempt(ctx, item.ItemID, "attention-watcher", pkg.FailedOutcome)
+		_, err := store.RecordAttempt(ctx, item.ItemID, "attention-watcher", pkg.FailedOutcome, "")
 		Expect(err).To(BeNil())
 
 		entry := boardEntryOf(httpHandler, item.ItemID)
@@ -97,7 +97,13 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 
 	It("does not mark a card whose answer was delivered", func() {
 		item := answered("undeliverable-delivered", "Which surface?")
-		_, err := store.RecordAttempt(ctx, item.ItemID, "attention-watcher", pkg.DeliveredOutcome)
+		_, err := store.RecordAttempt(
+			ctx,
+			item.ItemID,
+			"attention-watcher",
+			pkg.DeliveredOutcome,
+			"",
+		)
 		Expect(err).To(BeNil())
 
 		entry := boardEntryOf(httpHandler, item.ItemID)
@@ -140,13 +146,20 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 	It("marks only the failed card when a delivered card sits beside it", func() {
 		failed := answered("undeliverable-beside-failed", "Deploy prod?")
 		delivered := answered("undeliverable-beside-delivered", "Restart dev?")
-		_, err := store.RecordAttempt(ctx, failed.ItemID, "attention-watcher", pkg.FailedOutcome)
+		_, err := store.RecordAttempt(
+			ctx,
+			failed.ItemID,
+			"attention-watcher",
+			pkg.FailedOutcome,
+			"",
+		)
 		Expect(err).To(BeNil())
 		_, err = store.RecordAttempt(
 			ctx,
 			delivered.ItemID,
 			"attention-watcher",
 			pkg.DeliveredOutcome,
+			"",
 		)
 		Expect(err).To(BeNil())
 
@@ -172,15 +185,22 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 				delivered.ItemID,
 				"attention-watcher",
 				pkg.DeliveredOutcome,
+				"",
 			)
 			Expect(err).To(BeNil())
 
 			failed := answered("undeliverable-outcome-failed", "Fail?")
-			_, err = store.RecordAttempt(ctx, failed.ItemID, "attention-watcher", pkg.FailedOutcome)
+			_, err = store.RecordAttempt(
+				ctx,
+				failed.ItemID,
+				"attention-watcher",
+				pkg.FailedOutcome,
+				"",
+			)
 			Expect(err).To(BeNil())
 
 			held := answered("undeliverable-declined", "Decline?")
-			_, err = store.RecordAttempt(ctx, held.ItemID, "attention-watcher", pkg.HeldOutcome)
+			_, err = store.RecordAttempt(ctx, held.ItemID, "attention-watcher", pkg.HeldOutcome, "")
 			Expect(err).To(BeNil())
 
 			neverItem := answered("undeliverable-outcome-never", "Never?")

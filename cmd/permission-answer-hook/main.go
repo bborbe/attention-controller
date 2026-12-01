@@ -121,6 +121,7 @@ type storeClient interface {
 		itemID pkg.ItemID,
 		carrier string,
 		outcome pkg.DeliveryOutcome,
+		targetSession string,
 	) error
 	Subscribe(ctx context.Context) (Subscription, error)
 }
@@ -208,10 +209,12 @@ func (c *httpStoreClient) RecordAttempt(
 	itemID pkg.ItemID,
 	carrier string,
 	outcome pkg.DeliveryOutcome,
+	targetSession string,
 ) error {
 	payload, err := json.Marshal(map[string]string{
-		"carrier": carrier,
-		"outcome": outcome.String(),
+		"carrier":        carrier,
+		"outcome":        outcome.String(),
+		"target_session": targetSession,
 	})
 	if err != nil {
 		return errors.Wrapf(ctx, err, "encode attempt for %s failed", itemID)
@@ -913,8 +916,15 @@ func recordDeliveryAttempt(
 	ctx context.Context,
 	client storeClient,
 	itemID pkg.ItemID,
+	targetSession string,
 ) error {
-	if err := client.RecordAttempt(ctx, itemID, attemptCarrier, pkg.DeliveredOutcome); err != nil {
+	if err := client.RecordAttempt(
+		ctx,
+		itemID,
+		attemptCarrier,
+		pkg.DeliveredOutcome,
+		targetSession,
+	); err != nil {
 		return errors.Wrapf(ctx, err, "record delivery attempt for %s failed", itemID)
 	}
 	return nil
@@ -926,7 +936,12 @@ func recordDeliveryAttempt(
 // ⚠️ The ordering is load-bearing. The answer goes out first and the record is
 // posted after it, so a slow or failing store write can never delay, gate or
 // alter the verdict — and no record is posted on a path that wrote no answer.
-func emitDecision(ctx context.Context, opts hookOptions, result settleResult) {
+func emitDecision(
+	ctx context.Context,
+	opts hookOptions,
+	result settleResult,
+	targetSession string,
+) {
 	if err := writeDecision(opts.Stdout, result.Decision); err != nil {
 		glog.Warningf(
 			"permission-answer-hook: write decision for %s failed: %v",
@@ -935,7 +950,7 @@ func emitDecision(ctx context.Context, opts hookOptions, result settleResult) {
 		)
 		return
 	}
-	if err := recordDeliveryAttempt(ctx, opts.Client, result.ItemID); err != nil {
+	if err := recordDeliveryAttempt(ctx, opts.Client, result.ItemID, targetSession); err != nil {
 		glog.Warningf(
 			"permission-answer-hook: record delivery attempt for %s failed: %v",
 			result.ItemID,
@@ -972,7 +987,7 @@ func run(ctx context.Context, opts hookOptions) error {
 	}
 	result := settle(ctx, opts, item, started)
 	if result.Decision != "" {
-		emitDecision(ctx, opts, result)
+		emitDecision(ctx, opts, result, input.SessionID)
 		return nil
 	}
 	writeSettleReason(opts, result)

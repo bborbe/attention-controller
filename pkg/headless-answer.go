@@ -213,9 +213,13 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 		return false
 	}
 	defer d.release(item.ItemID)
+	// Resolved once, before any settle: the target is the session the wrapper is
+	// keyed by, and a record written after the attempt must name the session the
+	// arm actually typed into rather than one re-derived later.
+	targetSession, targetOK := deliverySessionID(ctx, item)
 	if d.expired(item) {
 		d.settle(ctx, item, FailedOutcome,
-			"answer expired before it could be delivered ("+d.attemptsOf(item)+")")
+			"answer expired before it could be delivered ("+d.attemptsOf(item)+")", targetSession)
 		return true
 	}
 	if d.wrapper == nil {
@@ -223,13 +227,13 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 		// unconfigured wrapper is a configuration defect the item's deadline
 		// bounds, and recording `failed` here would report a delivery attempt
 		// that never happened.
-		d.retry(ctx, item, "no wrapper configured")
+		d.retry(ctx, item, "no wrapper configured", targetSession)
 		return false
 	}
-	sessionID, ok := deliverySessionID(ctx, item)
+	sessionID, ok := targetSession, targetOK
 	if !ok {
 		d.settle(ctx, item, FailedOutcome,
-			"no wrapper-keyable session id for item "+string(item.ItemID))
+			"no wrapper-keyable session id for item "+string(item.ItemID), "")
 		return true
 	}
 	answerContext := AnswerContext{}
@@ -238,19 +242,19 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 	}
 	text, ok := AnswerTurnText(ctx, item, answerContext)
 	if !ok {
-		d.settle(ctx, item, FailedOutcome, "the card carries no answer to deliver")
+		d.settle(ctx, item, FailedOutcome, "the card carries no answer to deliver", sessionID)
 		return true
 	}
 	verdict, reason := d.wrapper.DeliverMessage(ctx, sessionID, answerContext.Cwd, text)
 	switch verdict {
 	case DeliveryOK:
-		d.settle(ctx, item, DeliveredOutcome, reason)
+		d.settle(ctx, item, DeliveredOutcome, reason, sessionID)
 		return true
 	case DeliveryRefuse:
-		d.settle(ctx, item, FailedOutcome, reason)
+		d.settle(ctx, item, FailedOutcome, reason, sessionID)
 		return true
 	default:
-		d.retry(ctx, item, reason)
+		d.retry(ctx, item, reason, sessionID)
 		return false
 	}
 }
@@ -271,6 +275,7 @@ func (d *headlessAnswerDelivery) settle(
 	item Item,
 	outcome DeliveryOutcome,
 	reason string,
+	targetSession string,
 ) {
 	d.mu.Lock()
 	d.delivered[item.ItemID] = true
@@ -288,6 +293,7 @@ func (d *headlessAnswerDelivery) settle(
 		item.ItemID,
 		attentionWatcherCarrier,
 		outcome,
+		targetSession,
 	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=headless_attempt_error item=%s outcome=%s error=%v",
@@ -319,7 +325,12 @@ func (d *headlessAnswerDelivery) settle(
 // failed yet, and the answer is still pending for the next cycle. The record is
 // written once per card — see `retried` — because this loop has no backoff of its
 // own.
-func (d *headlessAnswerDelivery) retry(ctx context.Context, item Item, reason string) {
+func (d *headlessAnswerDelivery) retry(
+	ctx context.Context,
+	item Item,
+	reason string,
+	targetSession string,
+) {
 	d.mu.Lock()
 	d.attempts[item.ItemID]++
 	attempts := d.attempts[item.ItemID]
@@ -343,6 +354,7 @@ func (d *headlessAnswerDelivery) retry(ctx context.Context, item Item, reason st
 		item.ItemID,
 		attentionWatcherCarrier,
 		RetriedOutcome,
+		targetSession,
 	); err != nil {
 		// ⚠️ Cleared on failure so the next cycle writes it: a record that never
 		// landed leaves the card reading `never_attempted`, which is the whole

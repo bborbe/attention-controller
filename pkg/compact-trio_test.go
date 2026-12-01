@@ -332,7 +332,7 @@ var _ = Describe("compact trio", func() {
 		}
 
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, carrierName, outcome := store.RecordAttemptArgsForCall(0)
+		_, _, carrierName, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(carrierName).To(Equal("attention-watcher:compact-trio"))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
