@@ -52,7 +52,7 @@ else
 	@curl -fsSL --retry 3 -H 'Cache-Control: no-cache' -o $(BUILD_SCRIPTS_DIR)/build-job.yaml $(BUILD_SCRIPTS_URL)/build-job.yaml
 	@cp hack/cluster-alias.sh $(BUILD_SCRIPTS_DIR)/
 	@chmod +x $(BUILD_SCRIPTS_DIR)/build-cluster.sh
-	@sha256sum $(BUILD_SCRIPTS_DIR)/build-cluster.sh
+	@if command -v sha256sum >/dev/null 2>&1; then sha256sum $(BUILD_SCRIPTS_DIR)/build-cluster.sh; else shasum -a 256 $(BUILD_SCRIPTS_DIR)/build-cluster.sh; fi
 	BUILD_TARGET='$(BUILD_TARGET)' \
 	NAMESPACE='$(BUILD_NAMESPACE)' \
 	REPO_URL='$(BUILD_REPO_URL)' \
