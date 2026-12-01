@@ -9,12 +9,16 @@ import (
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 func (a *attentionStore) updateExistingIfLive(
 	ctx context.Context,
 	tx libkv.Tx,
 	request PushRequest,
+	createdAt libtime.DateTime,
+	target Target,
+	escalateAt *libtime.DateTime,
 ) (*Item, error) {
 	existing, err := a.findOpenByDedupKey(ctx, tx, request)
 	if err != nil {
@@ -46,7 +50,19 @@ func (a *attentionStore) updateExistingIfLive(
 	// (the field returns to absent rather than keeping a stale instant from the
 	// previous push).
 	existing.AskedAt = askedAtOrNil(request.AskedAt)
-	existing.CreatedAt = a.currentDateTimeGetter.Now()
+	existing.CreatedAt = createdAt
+	// ⚠️ ROUTING IS REFRESHED HERE TOO, and the raise-only guard is the point.
+	// A dedup re-push reflects the latest declaration, so `operator_only` set on
+	// a later push must move the card to the operator — before this, it was
+	// honoured only on first creation. But a re-push must never move a target
+	// DOWN: escalation may already have carried the card up a tier, and
+	// recomputing the structural owner would silently undo that (the schema's
+	// "nothing descends"). Same rank takes the fresh deadline, because a
+	// suppressed re-push re-asks the question and re-arms its window.
+	if targetRank(existing.Target) <= targetRank(target) {
+		existing.Target = target
+		existing.EscalateAt = escalateAt
+	}
 	// ⚠️ After CreatedAt, never before: a re-push without a deadline re-arms the
 	// default from the NEW created_at. Copying the request's nil straight in would
 	// clear the stored default and leave the row with no expiry at all.

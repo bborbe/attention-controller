@@ -27,6 +27,10 @@ func boardItemsOf(
 	speakEnabled bool,
 	vaultName string,
 ) []pkg.BoardItem {
+	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
+	// A manager-targeted item renders on that manager's gate feed, never here;
+	// an item with no target reads as operator (the fail-open default).
+	items = operatorTargetedItems(items)
 	provenances := provenance.Resolve(ctx, items)
 	reports := deliveryReportsOf(ctx, store, items)
 	result := make([]pkg.BoardItem, 0, len(items))
@@ -41,6 +45,19 @@ func boardItemsOf(
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
 	}
 	return result
+}
+
+// operatorTargetedItems keeps only the items the operator's board renders —
+// those whose target is the operator (or empty, which reads as operator). A
+// manager-targeted item belongs on that manager's gate feed.
+func operatorTargetedItems(items pkg.Items) pkg.Items {
+	out := make(pkg.Items, 0, len(items))
+	for _, item := range items {
+		if item.Target.IsOperator() {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 // newBoardView projects a row onto the fields the React card renders.

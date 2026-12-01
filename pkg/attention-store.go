@@ -75,6 +75,17 @@ type AttentionStore interface {
 	// encoded page: the endpoint takes HistoryJSON and pays no decode at all.
 	History(ctx context.Context, limit int, offset int, filters ...HistoryFilter) (Items, error)
 
+	// HistoryEach walks the population History(0, 0) returns and hands each item
+	// to visit as it is decoded, without collecting them.
+	//
+	// ⚠️ It is the folding form of the unbounded History read. A caller that
+	// aggregates the population (a metrics collector, a count) does not need the
+	// decoded items to coexist, and over the ~40,000 rows this store carries the
+	// slice History returns is what a scrape cannot afford to hold. The walk,
+	// the exclusions and the order are History's, so a fold here sees the same
+	// population.
+	HistoryEach(ctx context.Context, visit func(Item) error) error
+
 	// HistoryJSON returns the same page as History, encoded, and is the form the
 	// history endpoint serves.
 	//
@@ -248,6 +259,25 @@ type AttentionStore interface {
 	// identity, not merely against the field's presence.
 	Escalate(ctx context.Context, itemID ItemID, escalatedBy string) (*Item, error)
 
+	// AdvanceTarget moves one open item's target up a tier when its
+	// `escalate_at` has passed, and rewrites the deadline for the new tier. It
+	// reports whether it moved anything.
+	//
+	// ⚠️ It is CONDITIONAL on `from`: the escalation job reads a page and then
+	// writes each expired item, so an item answered or already moved in between
+	// must not be clobbered. A mismatch returns false and nil — not an error.
+	//
+	// It is NOT Escalate: that records who asked for an escalation and leaves
+	// the target alone. This changes who is being asked, which is what keeps a
+	// card off a dead manager's queue instead of stranded on it.
+	AdvanceTarget(
+		ctx context.Context,
+		itemID ItemID,
+		from Target,
+		to Target,
+		escalateAt *libtime.DateTime,
+	) (bool, error)
+
 	// Flag records that the operator believes this item should never have
 	// reached them, as a field write on an open item. It is NOT a transition and
 	// NOT an answer: State and every answer field are left untouched, so a
@@ -378,6 +408,54 @@ type AttentionStore interface {
 		reason string,
 	) (int, error)
 
+	// PutPendingWake records that a wake for itemID is owed to managerSession
+	// because the manager's pane composer was busy.
+	//
+	// ⚠️ It is the DURABLE half of a deferral that flushPending otherwise keeps
+	// only in memory (wakePass.pending): a controller restart would forget the
+	// wake was owed, and a manager continuously busy past every pass never frees.
+	// Written by the arm that ATTEMPTS delivery, on the deferral verdict — never
+	// by the arm that records the answer.
+	//
+	// The item must exist: a pending wake against an unknown item is
+	// ErrItemNotFound rather than an orphan record, because the drain returns the
+	// items it drains and a record with nothing to return could never be read.
+	// An empty manager session is ErrManagerSessionRequired — the session is the
+	// key half, and a wake queued for nobody is never drained.
+	PutPendingWake(
+		ctx context.Context,
+		managerSession string,
+		itemID ItemID,
+	) error
+
+	// DrainPendingWakes returns the wakes owed to managerSession and deletes
+	// their records in ONE transaction — drain-and-mark, never drain-and-hope.
+	//
+	// ⚠️ The atomicity IS the idempotency: the `Stop` hook that drains can fire
+	// more than once for one turn boundary, and a second call finds the bucket
+	// empty because the first committed the deletion, so a wake is delivered
+	// exactly once.
+	//
+	// An item no longer open is dropped rather than returned — the wake is moot —
+	// but its record is still deleted. The items are returned as they stand
+	// NOW, re-read inside the drain, not as they stood when queued: a gate
+	// answered since queueing is dropped rather than handed to the manager.
+	DrainPendingWakes(ctx context.Context, managerSession string) (Items, error)
+
+	// PendingWakes returns the wakes owed to managerSession without draining
+	// them. It is the read half the tests and the no-double-delivery check use;
+	// the drain never calls it.
+	PendingWakes(ctx context.Context, managerSession string) (Items, error)
+
+	// ClearPendingWakes deletes the records for the given items without
+	// returning them, for a wake delivered by a pass rather than by the drain.
+	//
+	// ⚠️ Without it, a record written on a deferral outlives a later successful
+	// pass delivery, and the turn-boundary drain returns the still-open item a
+	// second time — exactly-once would hold within each path but not across
+	// them. An unknown key is not an error.
+	ClearPendingWakes(ctx context.Context, managerSession string, itemIDs []ItemID) error
+
 	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
 	// one read transaction — the deliver arm consults it for every item on every
 	// cycle.
@@ -448,6 +526,15 @@ type AttentionStore interface {
 	// absent key means "no attempt recorded", which is not the same as a failed
 	// attempt and must not be read as one.
 	DeliveryAttempts(ctx context.Context) (map[ItemID]DeliveryAttempt, error)
+
+	// DeliveryAttemptsEach walks every recorded delivery attempt in one read
+	// transaction and hands each to visit, without building the map
+	// DeliveryAttempts returns.
+	//
+	// ⚠️ It is the folding form of the same read, for a caller that aggregates
+	// the attempts and retains only some fields of some of them. It reads the
+	// same records, so the two forms cannot disagree about an attempt.
+	DeliveryAttemptsEach(ctx context.Context, visit func(ItemID, DeliveryAttempt) error) error
 }
 
 // Items is a collection of Item.
@@ -480,7 +567,15 @@ type PushRequest struct {
 	Options           AnswerOptions     `json:"options,omitempty"`
 	AnswerCardinality AnswerCardinality `json:"answer_cardinality,omitempty"`
 	Questions         Questions         `json:"questions,omitempty"`
-	ExpiresAt         *libtime.DateTime `json:"expires_at,omitempty"`
+	// OperatorOnly is the ONE lever a producer has over routing: mark the card
+	// operator-only so the controller skips the escalation chain and targets
+	// operator. A boolean, NOT a free-form target — a producer gets to say "this
+	// is yours", never "this goes to that manager". The controller sets it from
+	// the operator-tier classification for permission-class gates; a producer may
+	// also set it explicitly. The computed Target is never accepted from a
+	// producer (see Item.Target).
+	OperatorOnly bool              `json:"operator_only,omitempty"`
+	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.

@@ -15,6 +15,7 @@ package attnlog
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -45,6 +46,10 @@ type App struct {
 	// Hostname returns the machine name the open item records. It defaults to
 	// os.Hostname.
 	Hostname func() string
+	// Err receives the inbox lines this hook surfaces (a superseded unanswered
+	// question). It defaults to os.Stderr, which Claude Code shows in the
+	// transcript.
+	Err io.Writer
 }
 
 // NewApp creates the hook with the process clock and environment.
@@ -71,6 +76,29 @@ func (a *App) getenv(key string) string {
 		return a.Getenv(key)
 	}
 	return os.Getenv(key)
+}
+
+// errWriter returns the injected inbox writer, or the process stderr.
+func (a *App) errWriter() io.Writer {
+	if a.Err != nil {
+		return a.Err
+	}
+	return os.Stderr
+}
+
+// surfaceSupersededNotice prints a pending superseded-question notice and clears
+// it. The hook runs in the asking session, so this is the inbox the worker reads
+// on its next turn: a question card a different ask replaced before it was
+// answered is reported by name instead of vanishing into a close record.
+func (a *App) surfaceSupersededNotice(stateDir, sessionID string) {
+	notice, ok := readSupersededNotice(stateDir, sessionID)
+	if !ok {
+		return
+	}
+	fmt.Fprintf(a.errWriter(),
+		"attention: question card %s was superseded by %s before it was answered\n",
+		notice.ItemID, notice.SupersededBy)
+	removeStateFile(stateDir, supersededPath(sessionID))
 }
 
 // payload is the subset of a Claude Code hook payload the hot path reads.
@@ -120,6 +148,10 @@ func (a *App) Handle(reader io.Reader) error {
 	// check, so an open item is answered even by an event this build does not
 	// know yet.
 	a.closeOpen(stateDir, event)
+	// A superseded unanswered question is reported before the rest of this
+	// event's work, so the worker sees the loss on its first turn after it
+	// happened rather than never.
+	a.surfaceSupersededNotice(stateDir, event.SessionID)
 
 	switch event.HookEventName {
 	case "PreToolUse":

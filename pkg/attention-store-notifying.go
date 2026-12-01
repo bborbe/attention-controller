@@ -49,6 +49,25 @@ func (n *notifyingAttentionStore) Push(
 	return item, nil
 }
 
+// AdvanceTarget delegates and signals when it moved something: the item's
+// target changed, so every surface rendering it must re-read.
+func (n *notifyingAttentionStore) AdvanceTarget(
+	ctx context.Context,
+	itemID ItemID,
+	from Target,
+	to Target,
+	escalateAt *libtime.DateTime,
+) (bool, error) {
+	moved, err := n.store.AdvanceTarget(ctx, itemID, from, to, escalateAt)
+	if err != nil {
+		return false, err
+	}
+	if moved {
+		n.notifier.Notify()
+	}
+	return moved, nil
+}
+
 // Get delegates and never signals: a read cannot change the store.
 func (n *notifyingAttentionStore) Get(ctx context.Context, itemID ItemID) (*Item, error) {
 	return n.store.Get(ctx, itemID)
@@ -79,6 +98,14 @@ func (n *notifyingAttentionStore) History(
 	filters ...HistoryFilter,
 ) (Items, error) {
 	return n.store.History(ctx, limit, offset, filters...)
+}
+
+// HistoryEach delegates and never signals: it is the same counting read, folded.
+func (n *notifyingAttentionStore) HistoryEach(
+	ctx context.Context,
+	visit func(Item) error,
+) error {
+	return n.store.HistoryEach(ctx, visit)
 }
 
 // HistoryJSON delegates and never signals: it is the same counting read, encoded.
@@ -245,6 +272,48 @@ func (n *notifyingAttentionStore) DeliveryAttemptCounts(
 	return n.store.DeliveryAttemptCounts(ctx)
 }
 
+// PutPendingWake delegates and never signals.
+//
+// ⚠️ It is a write, but not one any live view renders: a pending wake is
+// delivery bookkeeping, not item state, so a board re-read would show nothing
+// changed. Signalling here would wake every subscriber once per busy-composer
+// deferral — one per ManagerWakeBatchWindow per busy manager — to re-read an
+// unchanged store.
+func (n *notifyingAttentionStore) PutPendingWake(
+	ctx context.Context,
+	managerSession string,
+	itemID ItemID,
+) error {
+	return n.store.PutPendingWake(ctx, managerSession, itemID)
+}
+
+// DrainPendingWakes delegates and never signals, for the same reason
+// PutPendingWake does not: draining a record changes no rendered item.
+func (n *notifyingAttentionStore) DrainPendingWakes(
+	ctx context.Context,
+	managerSession string,
+) (Items, error) {
+	return n.store.DrainPendingWakes(ctx, managerSession)
+}
+
+// PendingWakes delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) PendingWakes(
+	ctx context.Context,
+	managerSession string,
+) (Items, error) {
+	return n.store.PendingWakes(ctx, managerSession)
+}
+
+// ClearPendingWakes delegates and never signals, for the same reason
+// PutPendingWake does not: clearing bookkeeping changes no rendered item.
+func (n *notifyingAttentionStore) ClearPendingWakes(
+	ctx context.Context,
+	managerSession string,
+	itemIDs []ItemID,
+) error {
+	return n.store.ClearPendingWakes(ctx, managerSession, itemIDs)
+}
+
 // ParkDelivery delegates and signals: a park is a board-visible state change.
 func (n *notifyingAttentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) error {
 	if err := n.store.ParkDelivery(ctx, park); err != nil {
@@ -291,6 +360,14 @@ func (n *notifyingAttentionStore) DeliveryAttempts(
 	ctx context.Context,
 ) (map[ItemID]DeliveryAttempt, error) {
 	return n.store.DeliveryAttempts(ctx)
+}
+
+// DeliveryAttemptsEach delegates unchanged. It is a read and signals nothing.
+func (n *notifyingAttentionStore) DeliveryAttemptsEach(
+	ctx context.Context,
+	visit func(ItemID, DeliveryAttempt) error,
+) error {
+	return n.store.DeliveryAttemptsEach(ctx, visit)
 }
 
 // DeliveryReports delegates unchanged. It is a read and signals nothing.

@@ -28,6 +28,9 @@ const (
 	toolSuffix   = ".tool.json"
 	answerSuffix = ".answer.json"
 	postedSuffix = ".posted.json"
+	// supersededSuffix is the notice a superseded unanswered question leaves for
+	// the worker's next hook invocation to surface as an inbox line.
+	supersededSuffix = ".superseded.json"
 
 	// suppressedClosersFile is the global log of closers the Stop branch
 	// deliberately did not card. The unforwarded-closer diagnostic reads it so a
@@ -85,6 +88,7 @@ type openItem struct {
 	ItemID    string     `json:"item_id"`
 	SessionID string     `json:"session_id"`
 	Kind      string     `json:"kind"`
+	Detail    string     `json:"detail"`
 	Event     string     `json:"event"`
 	ToolName  string     `json:"tool_name"`
 	AgentID   string     `json:"agent_id"`
@@ -98,6 +102,19 @@ type answerMarker struct {
 	Session   string  `json:"session"`
 	Kind      string  `json:"kind"`
 	TS        float64 `json:"ts"`
+}
+
+// supersededNotice is the shape of `<sid>.superseded.json`: a question card that
+// was superseded by a different ask before anyone answered it. The worker's next
+// hook invocation surfaces it as an inbox line, so the loss is reported to the
+// session that asked rather than vanishing into a close record.
+type supersededNotice struct {
+	ItemID       string  `json:"item_id"`
+	SupersededBy string  `json:"superseded_by"`
+	SessionID    string  `json:"session_id"`
+	Kind         string  `json:"kind"`
+	Detail       string  `json:"detail,omitempty"`
+	TS           float64 `json:"ts"`
 }
 
 // stateDir resolves the state directory from the injected environment.
@@ -141,6 +158,9 @@ func answerPath(sessionID string) string { return sessionID + answerSuffix }
 
 // postedCardPath is the posted-card marker name.
 func postedCardPath(sessionID string) string { return sessionID + postedSuffix }
+
+// supersededPath is the superseded-question notice name.
+func supersededPath(sessionID string) string { return sessionID + supersededSuffix }
 
 // marshalJSON encodes v with HTML escaping disabled so `<`, `>` and `&` survive
 // a detail untouched. The returned bytes end with a newline.
@@ -294,6 +314,16 @@ func readAnswerMarker(stateDir, sessionID string) (answerMarker, bool) {
 		return answerMarker{}, false
 	}
 	return marker, true
+}
+
+// readSupersededNotice returns the pending superseded-question notice for a
+// session, or false when absent.
+func readSupersededNotice(stateDir, sessionID string) (supersededNotice, bool) {
+	var notice supersededNotice
+	if !readJSON(stateDir, supersededPath(sessionID), &notice) {
+		return supersededNotice{}, false
+	}
+	return notice, true
 }
 
 // truncateRunes truncates text to at most limit code points.

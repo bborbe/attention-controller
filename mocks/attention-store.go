@@ -10,6 +10,23 @@ import (
 )
 
 type AttentionStore struct {
+	AdvanceTargetStub        func(context.Context, pkg.ItemID, pkg.Target, pkg.Target, *time.DateTime) (bool, error)
+	advanceTargetMutex       sync.RWMutex
+	advanceTargetArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.Target
+		arg4 pkg.Target
+		arg5 *time.DateTime
+	}
+	advanceTargetReturns struct {
+		result1 bool
+		result2 error
+	}
+	advanceTargetReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
+	}
 	AnswerStub        func(context.Context, pkg.ItemID, string, string, pkg.Decision, *pkg.Answer, pkg.Answers, *pkg.AnsweredClient, ...pkg.AnswerRoute) (*pkg.Item, error)
 	answerMutex       sync.RWMutex
 	answerArgsForCall []struct {
@@ -41,6 +58,19 @@ type AttentionStore struct {
 		result1 error
 	}
 	clearDeliveryParkReturnsOnCall map[int]struct {
+		result1 error
+	}
+	ClearPendingWakesStub        func(context.Context, string, []pkg.ItemID) error
+	clearPendingWakesMutex       sync.RWMutex
+	clearPendingWakesArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 []pkg.ItemID
+	}
+	clearPendingWakesReturns struct {
+		result1 error
+	}
+	clearPendingWakesReturnsOnCall map[int]struct {
 		result1 error
 	}
 	CloseStub        func(context.Context, pkg.ItemID, string, *pkg.AnsweredClient) (*pkg.Item, error)
@@ -99,6 +129,18 @@ type AttentionStore struct {
 		result1 map[pkg.ItemID]pkg.DeliveryAttempt
 		result2 error
 	}
+	DeliveryAttemptsEachStub        func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error
+	deliveryAttemptsEachMutex       sync.RWMutex
+	deliveryAttemptsEachArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+	}
+	deliveryAttemptsEachReturns struct {
+		result1 error
+	}
+	deliveryAttemptsEachReturnsOnCall map[int]struct {
+		result1 error
+	}
 	DeliveryParksStub        func(context.Context) (map[pkg.ItemID]pkg.DeliveryPark, error)
 	deliveryParksMutex       sync.RWMutex
 	deliveryParksArgsForCall []struct {
@@ -124,6 +166,20 @@ type AttentionStore struct {
 	}
 	deliveryReportsReturnsOnCall map[int]struct {
 		result1 map[pkg.ItemID]*pkg.DeliveryReport
+		result2 error
+	}
+	DrainPendingWakesStub        func(context.Context, string) (pkg.Items, error)
+	drainPendingWakesMutex       sync.RWMutex
+	drainPendingWakesArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	drainPendingWakesReturns struct {
+		result1 pkg.Items
+		result2 error
+	}
+	drainPendingWakesReturnsOnCall map[int]struct {
+		result1 pkg.Items
 		result2 error
 	}
 	EscalateStub        func(context.Context, pkg.ItemID, string) (*pkg.Item, error)
@@ -200,6 +256,18 @@ type AttentionStore struct {
 		result1 pkg.Items
 		result2 error
 	}
+	HistoryEachStub        func(context.Context, func(pkg.Item) error) error
+	historyEachMutex       sync.RWMutex
+	historyEachArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pkg.Item) error
+	}
+	historyEachReturns struct {
+		result1 error
+	}
+	historyEachReturnsOnCall map[int]struct {
+		result1 error
+	}
 	HistoryJSONStub        func(context.Context, int, int, ...pkg.HistoryFilter) ([]byte, error)
 	historyJSONMutex       sync.RWMutex
 	historyJSONArgsForCall []struct {
@@ -254,6 +322,20 @@ type AttentionStore struct {
 	parkDeliveryReturnsOnCall map[int]struct {
 		result1 error
 	}
+	PendingWakesStub        func(context.Context, string) (pkg.Items, error)
+	pendingWakesMutex       sync.RWMutex
+	pendingWakesArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	pendingWakesReturns struct {
+		result1 pkg.Items
+		result2 error
+	}
+	pendingWakesReturnsOnCall map[int]struct {
+		result1 pkg.Items
+		result2 error
+	}
 	PushStub        func(context.Context, pkg.PushRequest) (*pkg.Item, error)
 	pushMutex       sync.RWMutex
 	pushArgsForCall []struct {
@@ -267,6 +349,19 @@ type AttentionStore struct {
 	pushReturnsOnCall map[int]struct {
 		result1 *pkg.Item
 		result2 error
+	}
+	PutPendingWakeStub        func(context.Context, string, pkg.ItemID) error
+	putPendingWakeMutex       sync.RWMutex
+	putPendingWakeArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.ItemID
+	}
+	putPendingWakeReturns struct {
+		result1 error
+	}
+	putPendingWakeReturnsOnCall map[int]struct {
+		result1 error
 	}
 	RateStub        func(context.Context, pkg.ItemID, pkg.Rating) (*pkg.Item, error)
 	rateMutex       sync.RWMutex
@@ -401,6 +496,74 @@ type AttentionStore struct {
 	invocationsMutex sync.RWMutex
 }
 
+func (fake *AttentionStore) AdvanceTarget(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.Target, arg4 pkg.Target, arg5 *time.DateTime) (bool, error) {
+	fake.advanceTargetMutex.Lock()
+	ret, specificReturn := fake.advanceTargetReturnsOnCall[len(fake.advanceTargetArgsForCall)]
+	fake.advanceTargetArgsForCall = append(fake.advanceTargetArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.Target
+		arg4 pkg.Target
+		arg5 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5})
+	stub := fake.AdvanceTargetStub
+	fakeReturns := fake.advanceTargetReturns
+	fake.recordInvocation("AdvanceTarget", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.advanceTargetMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) AdvanceTargetCallCount() int {
+	fake.advanceTargetMutex.RLock()
+	defer fake.advanceTargetMutex.RUnlock()
+	return len(fake.advanceTargetArgsForCall)
+}
+
+func (fake *AttentionStore) AdvanceTargetCalls(stub func(context.Context, pkg.ItemID, pkg.Target, pkg.Target, *time.DateTime) (bool, error)) {
+	fake.advanceTargetMutex.Lock()
+	defer fake.advanceTargetMutex.Unlock()
+	fake.AdvanceTargetStub = stub
+}
+
+func (fake *AttentionStore) AdvanceTargetArgsForCall(i int) (context.Context, pkg.ItemID, pkg.Target, pkg.Target, *time.DateTime) {
+	fake.advanceTargetMutex.RLock()
+	defer fake.advanceTargetMutex.RUnlock()
+	argsForCall := fake.advanceTargetArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+}
+
+func (fake *AttentionStore) AdvanceTargetReturns(result1 bool, result2 error) {
+	fake.advanceTargetMutex.Lock()
+	defer fake.advanceTargetMutex.Unlock()
+	fake.AdvanceTargetStub = nil
+	fake.advanceTargetReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) AdvanceTargetReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.advanceTargetMutex.Lock()
+	defer fake.advanceTargetMutex.Unlock()
+	fake.AdvanceTargetStub = nil
+	if fake.advanceTargetReturnsOnCall == nil {
+		fake.advanceTargetReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.advanceTargetReturnsOnCall[i] = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) Answer(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 string, arg5 pkg.Decision, arg6 *pkg.Answer, arg7 pkg.Answers, arg8 *pkg.AnsweredClient, arg9 ...pkg.AnswerRoute) (*pkg.Item, error) {
 	fake.answerMutex.Lock()
 	ret, specificReturn := fake.answerReturnsOnCall[len(fake.answerArgsForCall)]
@@ -531,6 +694,74 @@ func (fake *AttentionStore) ClearDeliveryParkReturnsOnCall(i int, result1 error)
 		})
 	}
 	fake.clearDeliveryParkReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) ClearPendingWakes(arg1 context.Context, arg2 string, arg3 []pkg.ItemID) error {
+	var arg3Copy []pkg.ItemID
+	if arg3 != nil {
+		arg3Copy = make([]pkg.ItemID, len(arg3))
+		copy(arg3Copy, arg3)
+	}
+	fake.clearPendingWakesMutex.Lock()
+	ret, specificReturn := fake.clearPendingWakesReturnsOnCall[len(fake.clearPendingWakesArgsForCall)]
+	fake.clearPendingWakesArgsForCall = append(fake.clearPendingWakesArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 []pkg.ItemID
+	}{arg1, arg2, arg3Copy})
+	stub := fake.ClearPendingWakesStub
+	fakeReturns := fake.clearPendingWakesReturns
+	fake.recordInvocation("ClearPendingWakes", []interface{}{arg1, arg2, arg3Copy})
+	fake.clearPendingWakesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) ClearPendingWakesCallCount() int {
+	fake.clearPendingWakesMutex.RLock()
+	defer fake.clearPendingWakesMutex.RUnlock()
+	return len(fake.clearPendingWakesArgsForCall)
+}
+
+func (fake *AttentionStore) ClearPendingWakesCalls(stub func(context.Context, string, []pkg.ItemID) error) {
+	fake.clearPendingWakesMutex.Lock()
+	defer fake.clearPendingWakesMutex.Unlock()
+	fake.ClearPendingWakesStub = stub
+}
+
+func (fake *AttentionStore) ClearPendingWakesArgsForCall(i int) (context.Context, string, []pkg.ItemID) {
+	fake.clearPendingWakesMutex.RLock()
+	defer fake.clearPendingWakesMutex.RUnlock()
+	argsForCall := fake.clearPendingWakesArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) ClearPendingWakesReturns(result1 error) {
+	fake.clearPendingWakesMutex.Lock()
+	defer fake.clearPendingWakesMutex.Unlock()
+	fake.ClearPendingWakesStub = nil
+	fake.clearPendingWakesReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) ClearPendingWakesReturnsOnCall(i int, result1 error) {
+	fake.clearPendingWakesMutex.Lock()
+	defer fake.clearPendingWakesMutex.Unlock()
+	fake.ClearPendingWakesStub = nil
+	if fake.clearPendingWakesReturnsOnCall == nil {
+		fake.clearPendingWakesReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.clearPendingWakesReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }
@@ -795,6 +1026,68 @@ func (fake *AttentionStore) DeliveryAttemptsReturnsOnCall(i int, result1 map[pkg
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) DeliveryAttemptsEach(arg1 context.Context, arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error) error {
+	fake.deliveryAttemptsEachMutex.Lock()
+	ret, specificReturn := fake.deliveryAttemptsEachReturnsOnCall[len(fake.deliveryAttemptsEachArgsForCall)]
+	fake.deliveryAttemptsEachArgsForCall = append(fake.deliveryAttemptsEachArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+	}{arg1, arg2})
+	stub := fake.DeliveryAttemptsEachStub
+	fakeReturns := fake.deliveryAttemptsEachReturns
+	fake.recordInvocation("DeliveryAttemptsEach", []interface{}{arg1, arg2})
+	fake.deliveryAttemptsEachMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachCallCount() int {
+	fake.deliveryAttemptsEachMutex.RLock()
+	defer fake.deliveryAttemptsEachMutex.RUnlock()
+	return len(fake.deliveryAttemptsEachArgsForCall)
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachCalls(stub func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = stub
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachArgsForCall(i int) (context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) {
+	fake.deliveryAttemptsEachMutex.RLock()
+	defer fake.deliveryAttemptsEachMutex.RUnlock()
+	argsForCall := fake.deliveryAttemptsEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachReturns(result1 error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = nil
+	fake.deliveryAttemptsEachReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) DeliveryAttemptsEachReturnsOnCall(i int, result1 error) {
+	fake.deliveryAttemptsEachMutex.Lock()
+	defer fake.deliveryAttemptsEachMutex.Unlock()
+	fake.DeliveryAttemptsEachStub = nil
+	if fake.deliveryAttemptsEachReturnsOnCall == nil {
+		fake.deliveryAttemptsEachReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.deliveryAttemptsEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *AttentionStore) DeliveryParks(arg1 context.Context) (map[pkg.ItemID]pkg.DeliveryPark, error) {
 	fake.deliveryParksMutex.Lock()
 	ret, specificReturn := fake.deliveryParksReturnsOnCall[len(fake.deliveryParksArgsForCall)]
@@ -920,6 +1213,71 @@ func (fake *AttentionStore) DeliveryReportsReturnsOnCall(i int, result1 map[pkg.
 	}
 	fake.deliveryReportsReturnsOnCall[i] = struct {
 		result1 map[pkg.ItemID]*pkg.DeliveryReport
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) DrainPendingWakes(arg1 context.Context, arg2 string) (pkg.Items, error) {
+	fake.drainPendingWakesMutex.Lock()
+	ret, specificReturn := fake.drainPendingWakesReturnsOnCall[len(fake.drainPendingWakesArgsForCall)]
+	fake.drainPendingWakesArgsForCall = append(fake.drainPendingWakesArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.DrainPendingWakesStub
+	fakeReturns := fake.drainPendingWakesReturns
+	fake.recordInvocation("DrainPendingWakes", []interface{}{arg1, arg2})
+	fake.drainPendingWakesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) DrainPendingWakesCallCount() int {
+	fake.drainPendingWakesMutex.RLock()
+	defer fake.drainPendingWakesMutex.RUnlock()
+	return len(fake.drainPendingWakesArgsForCall)
+}
+
+func (fake *AttentionStore) DrainPendingWakesCalls(stub func(context.Context, string) (pkg.Items, error)) {
+	fake.drainPendingWakesMutex.Lock()
+	defer fake.drainPendingWakesMutex.Unlock()
+	fake.DrainPendingWakesStub = stub
+}
+
+func (fake *AttentionStore) DrainPendingWakesArgsForCall(i int) (context.Context, string) {
+	fake.drainPendingWakesMutex.RLock()
+	defer fake.drainPendingWakesMutex.RUnlock()
+	argsForCall := fake.drainPendingWakesArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) DrainPendingWakesReturns(result1 pkg.Items, result2 error) {
+	fake.drainPendingWakesMutex.Lock()
+	defer fake.drainPendingWakesMutex.Unlock()
+	fake.DrainPendingWakesStub = nil
+	fake.drainPendingWakesReturns = struct {
+		result1 pkg.Items
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) DrainPendingWakesReturnsOnCall(i int, result1 pkg.Items, result2 error) {
+	fake.drainPendingWakesMutex.Lock()
+	defer fake.drainPendingWakesMutex.Unlock()
+	fake.DrainPendingWakesStub = nil
+	if fake.drainPendingWakesReturnsOnCall == nil {
+		fake.drainPendingWakesReturnsOnCall = make(map[int]struct {
+			result1 pkg.Items
+			result2 error
+		})
+	}
+	fake.drainPendingWakesReturnsOnCall[i] = struct {
+		result1 pkg.Items
 		result2 error
 	}{result1, result2}
 }
@@ -1253,6 +1611,68 @@ func (fake *AttentionStore) HistoryCreatedSinceReturnsOnCall(i int, result1 pkg.
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) HistoryEach(arg1 context.Context, arg2 func(pkg.Item) error) error {
+	fake.historyEachMutex.Lock()
+	ret, specificReturn := fake.historyEachReturnsOnCall[len(fake.historyEachArgsForCall)]
+	fake.historyEachArgsForCall = append(fake.historyEachArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pkg.Item) error
+	}{arg1, arg2})
+	stub := fake.HistoryEachStub
+	fakeReturns := fake.historyEachReturns
+	fake.recordInvocation("HistoryEach", []interface{}{arg1, arg2})
+	fake.historyEachMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) HistoryEachCallCount() int {
+	fake.historyEachMutex.RLock()
+	defer fake.historyEachMutex.RUnlock()
+	return len(fake.historyEachArgsForCall)
+}
+
+func (fake *AttentionStore) HistoryEachCalls(stub func(context.Context, func(pkg.Item) error) error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = stub
+}
+
+func (fake *AttentionStore) HistoryEachArgsForCall(i int) (context.Context, func(pkg.Item) error) {
+	fake.historyEachMutex.RLock()
+	defer fake.historyEachMutex.RUnlock()
+	argsForCall := fake.historyEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) HistoryEachReturns(result1 error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = nil
+	fake.historyEachReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) HistoryEachReturnsOnCall(i int, result1 error) {
+	fake.historyEachMutex.Lock()
+	defer fake.historyEachMutex.Unlock()
+	fake.HistoryEachStub = nil
+	if fake.historyEachReturnsOnCall == nil {
+		fake.historyEachReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.historyEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *AttentionStore) HistoryJSON(arg1 context.Context, arg2 int, arg3 int, arg4 ...pkg.HistoryFilter) ([]byte, error) {
 	fake.historyJSONMutex.Lock()
 	ret, specificReturn := fake.historyJSONReturnsOnCall[len(fake.historyJSONArgsForCall)]
@@ -1509,6 +1929,71 @@ func (fake *AttentionStore) ParkDeliveryReturnsOnCall(i int, result1 error) {
 	}{result1}
 }
 
+func (fake *AttentionStore) PendingWakes(arg1 context.Context, arg2 string) (pkg.Items, error) {
+	fake.pendingWakesMutex.Lock()
+	ret, specificReturn := fake.pendingWakesReturnsOnCall[len(fake.pendingWakesArgsForCall)]
+	fake.pendingWakesArgsForCall = append(fake.pendingWakesArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.PendingWakesStub
+	fakeReturns := fake.pendingWakesReturns
+	fake.recordInvocation("PendingWakes", []interface{}{arg1, arg2})
+	fake.pendingWakesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) PendingWakesCallCount() int {
+	fake.pendingWakesMutex.RLock()
+	defer fake.pendingWakesMutex.RUnlock()
+	return len(fake.pendingWakesArgsForCall)
+}
+
+func (fake *AttentionStore) PendingWakesCalls(stub func(context.Context, string) (pkg.Items, error)) {
+	fake.pendingWakesMutex.Lock()
+	defer fake.pendingWakesMutex.Unlock()
+	fake.PendingWakesStub = stub
+}
+
+func (fake *AttentionStore) PendingWakesArgsForCall(i int) (context.Context, string) {
+	fake.pendingWakesMutex.RLock()
+	defer fake.pendingWakesMutex.RUnlock()
+	argsForCall := fake.pendingWakesArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) PendingWakesReturns(result1 pkg.Items, result2 error) {
+	fake.pendingWakesMutex.Lock()
+	defer fake.pendingWakesMutex.Unlock()
+	fake.PendingWakesStub = nil
+	fake.pendingWakesReturns = struct {
+		result1 pkg.Items
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PendingWakesReturnsOnCall(i int, result1 pkg.Items, result2 error) {
+	fake.pendingWakesMutex.Lock()
+	defer fake.pendingWakesMutex.Unlock()
+	fake.PendingWakesStub = nil
+	if fake.pendingWakesReturnsOnCall == nil {
+		fake.pendingWakesReturnsOnCall = make(map[int]struct {
+			result1 pkg.Items
+			result2 error
+		})
+	}
+	fake.pendingWakesReturnsOnCall[i] = struct {
+		result1 pkg.Items
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) Push(arg1 context.Context, arg2 pkg.PushRequest) (*pkg.Item, error) {
 	fake.pushMutex.Lock()
 	ret, specificReturn := fake.pushReturnsOnCall[len(fake.pushArgsForCall)]
@@ -1572,6 +2057,69 @@ func (fake *AttentionStore) PushReturnsOnCall(i int, result1 *pkg.Item, result2 
 		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *AttentionStore) PutPendingWake(arg1 context.Context, arg2 string, arg3 pkg.ItemID) error {
+	fake.putPendingWakeMutex.Lock()
+	ret, specificReturn := fake.putPendingWakeReturnsOnCall[len(fake.putPendingWakeArgsForCall)]
+	fake.putPendingWakeArgsForCall = append(fake.putPendingWakeArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.ItemID
+	}{arg1, arg2, arg3})
+	stub := fake.PutPendingWakeStub
+	fakeReturns := fake.putPendingWakeReturns
+	fake.recordInvocation("PutPendingWake", []interface{}{arg1, arg2, arg3})
+	fake.putPendingWakeMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) PutPendingWakeCallCount() int {
+	fake.putPendingWakeMutex.RLock()
+	defer fake.putPendingWakeMutex.RUnlock()
+	return len(fake.putPendingWakeArgsForCall)
+}
+
+func (fake *AttentionStore) PutPendingWakeCalls(stub func(context.Context, string, pkg.ItemID) error) {
+	fake.putPendingWakeMutex.Lock()
+	defer fake.putPendingWakeMutex.Unlock()
+	fake.PutPendingWakeStub = stub
+}
+
+func (fake *AttentionStore) PutPendingWakeArgsForCall(i int) (context.Context, string, pkg.ItemID) {
+	fake.putPendingWakeMutex.RLock()
+	defer fake.putPendingWakeMutex.RUnlock()
+	argsForCall := fake.putPendingWakeArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) PutPendingWakeReturns(result1 error) {
+	fake.putPendingWakeMutex.Lock()
+	defer fake.putPendingWakeMutex.Unlock()
+	fake.PutPendingWakeStub = nil
+	fake.putPendingWakeReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) PutPendingWakeReturnsOnCall(i int, result1 error) {
+	fake.putPendingWakeMutex.Lock()
+	defer fake.putPendingWakeMutex.Unlock()
+	fake.PutPendingWakeStub = nil
+	if fake.putPendingWakeReturnsOnCall == nil {
+		fake.putPendingWakeReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.putPendingWakeReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *AttentionStore) Rate(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.Rating) (*pkg.Item, error) {

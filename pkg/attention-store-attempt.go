@@ -484,3 +484,33 @@ func (a *attentionStore) DeliveryAttempts(
 	}
 	return attempts, nil
 }
+
+// DeliveryAttemptsEach walks every recorded delivery attempt in one read
+// transaction and hands each to visit, without building the map
+// DeliveryAttempts returns.
+//
+// ⚠️ It exists for a caller that folds the attempts into an aggregate and needs
+// only some of them: the map holds every attempt at once, and a caller that
+// keeps a few fields of the delivered ones pays for the rest. It reads exactly
+// the records DeliveryAttempts reads, so the two cannot disagree about an
+// attempt — only about how many of them are retained.
+//
+// A visitor error stops the walk and is returned unchanged.
+func (a *attentionStore) DeliveryAttemptsEach(
+	ctx context.Context,
+	visit func(ItemID, DeliveryAttempt) error,
+) error {
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.attempts.Map(
+			ctx,
+			tx,
+			func(ctx context.Context, key string, attempt DeliveryAttempt) error {
+				return visit(ItemID(key), attempt)
+			},
+		)
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "delivery attempts each failed")
+	}
+	return nil
+}
