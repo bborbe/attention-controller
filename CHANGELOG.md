@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **a tier-manager permission card gets a 120 s grace window before an automated arm may answer it.** The routine policy holds a gate for a manager (`rule=tier-manager`), but an automated arm (`attention-watch-auto`, `supervisor`) answered 80 of 98 such gates in 12–46 s, before the manager's wake pass could type its second tick (~20 s). `Answer` now reads the latest delivery attempt inside its transaction and refuses an automated arm with `ErrManagerTierAnswerGrace` (`MANAGER_TIER_ANSWER_GRACE`, HTTP 409) while the card is under `ManagerTierAnswerGrace` from `asked_at` (falling back to `created_at`). The operator's arms (`operator`, `attention-board`, `supervisor:attention-next`) and a manager's arm (`manager`, `*gate-answerer`) answer throughout, and a release write (`resolved_by` set) is exempt so the delivery arm can still settle a held card. After 120 s every arm answers exactly as before; no card is ever refused past the window. Only the `permission` class and only a `tier-manager` hold are governed — every other item is untouched. Task: 738c0179-224b-43f7-a1e4-86ba345f0960
+
 ## v0.118.0
 
 - feat: consume the shared cluster build script instead of a vendored copy — `hack/build-cluster.sh` is gone and `Makefile.docker` fetches `build-cluster.sh` and `build-job.yaml` from `bborbe/coding` into `.build-scripts/` at build time, so a change to the build path is one PR there instead of one PR in every repo. `hack/cluster-alias.sh` stays vendored (the parse-time `BUILD_TARGET` probe sources it) and is copied into the fetch dir, so the probe and the build cannot resolve different aliases. The recipe prints the fetched script's `sha256sum` so a build can be traced to the exact script revision that ran it, and `PUSH` is now a make variable (`PUSH=false make build …`). Task: 81f18fc5-f22f-45b5-8dd3-1d20675bed77

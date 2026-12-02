@@ -101,8 +101,11 @@ func endsWithWordCharacter(word string) bool {
 
 // operatorTier reports whether an item may be settled only by the operator.
 //
-// ⚠️ The `permission` class is excluded: it is tiered by `permission-tier.py`,
-// and a manager-tier permission answer must keep landing. The `ack` class is not
+// ⚠️ The `permission` class is excluded from THIS rule: it is tiered by
+// `permission-tier.py`, and a manager-tier permission answer still lands. It is
+// governed separately, and only for a bounded time, by ManagerTierAnswerGrace —
+// a permission card the routine policy held for a manager refuses an automated
+// arm's answer for 120 s, then answers as before. The `ack` class is not
 // governed either — it is a separate operator-tier class with its own producer
 // path, out of this rule's scope.
 func operatorTier(item *Item) bool {

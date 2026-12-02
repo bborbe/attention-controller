@@ -101,6 +101,10 @@ const (
 	routineBashGlobMatchCap = 256
 	// routineBashGlobScanCap is the most directory entries one glob may read.
 	routineBashGlobScanCap = 4096
+	// routineBashRuleTierManager is the rule name recorded on a held attempt when
+	// the classifier rated the gate manager-tier. It is the carrier the answer
+	// grace reads back.
+	routineBashRuleTierManager = "tier-manager"
 )
 
 // routineTokenPattern reduces a gate-supplied tool name to a token safe for a
@@ -319,7 +323,7 @@ func (p *routinePolicy) classify(ctx context.Context, command string) (string, b
 	case RoutineBashTierAllowlist:
 		return "tier-allowlist", true
 	case RoutineBashTierManager:
-		return "tier-manager", false
+		return routineBashRuleTierManager, false
 	case RoutineBashTierOperator:
 		return "tier-operator", false
 	default:

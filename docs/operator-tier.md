@@ -5,9 +5,14 @@ the doctrine for which message cards are operator-tier and which arms may settle
 tables below are mirrored from `pkg/operator-tier.go` — `TestOperatorTierDocMatchesCode` parses
 them and compares row for row, so a missing, extra or reordered row fails the build.
 
-The `permission` class is **not** governed here: `permission-tier.py` tiers permission gates, and
-a manager-tier permission answer must keep landing. The `ack` class is not governed either — it
-is a separate operator-tier class with its own producer path.
+The `permission` class is **not** governed by this operator rule: `permission-tier.py` tiers
+permission gates, and a manager-tier permission answer still lands. It is governed instead by a
+separate, time-bounded rule — `ManagerTierAnswerGrace` (120 s): a permission card the routine
+policy held for a manager (`rule=tier-manager`) refuses an automated arm's answer until the
+grace window closes, so the manager's wake pass can type it first. The operator's arms and a
+manager's arm answer throughout, and a release write (`resolved_by` set) is exempt. After the
+window every arm answers exactly as before. The `ack` class is not governed either — it is a
+separate operator-tier class with its own producer path.
 
 ## Which cards are operator-tier
 

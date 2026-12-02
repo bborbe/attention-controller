@@ -375,4 +375,29 @@ var _ = Describe("AttentionAnswerHandler", func() {
 			Expect(got.AnsweredAt).To(BeNil())
 		},
 	)
+
+	It(
+		"answers MANAGER_TIER_ANSWER_GRACE for a tier-manager held card answered by an automated arm",
+		func() {
+			item := pushParkedGate()
+			_, err := store.RecordAttempt(ctx, item.ItemID, "tier-manager", pkg.HeldOutcome, "")
+			Expect(err).To(BeNil())
+
+			rec := answer(
+				item.ItemID,
+				`{"answered_by":"attention-watch-auto","decision":"allow"}`,
+			)
+
+			Expect(rec.Code).To(Equal(http.StatusConflict))
+
+			var errorResponse libhttp.ErrorResponse
+			Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+			Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeManagerTierAnswerGrace))
+			Expect(errorResponse.Error.Code).NotTo(Equal(libhttp.ErrorCodeValidation))
+
+			got, getErr := store.Get(ctx, item.ItemID)
+			Expect(getErr).To(BeNil())
+			Expect(got.AnsweredAt).To(BeNil())
+		},
+	)
 })
