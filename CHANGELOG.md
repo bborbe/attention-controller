@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: The answered-card signal is now produced by this service's own delivery arms instead of a per-session Python watcher. An operator answer emits exactly one `ANSWERED <item-id>` line for the session that asked, from whichever arm carried it — pane, headless, menu or routine-gate settle — and the line rides the existing two-second delivery tick, so no second timer is introduced. The signal is read from the card's own state and `producer_id` and gated by the ported attribution ladder: a scripted click reads `AUTOMATED`, a close with no answer reads `UNATTRIBUTED`, a decline reads `DECLINED` and a hidden answer reads `HIDDEN`, and none of them emits. One answered card therefore produces one wake where two channels previously notified the same session. Contract: `docs/answer-attribution.md`.
+
 ## v0.119.1
 
 - fix: **the grace-window refusal exempted any non-empty `resolved_by`, so `attention-watch-auto` still answered inside the window.** `attention-answer.py` stamps `resolved_by` from `CLAUDE_CODE_SESSION_ID` on every answer it posts, and the watcher inherits a manager's id — so the exemption meant for the delivery arm's release write also covered the watcher's first answer. Measured 2026-12-02 on item `49f33144…`: refused at 6.4 s without `resolved_by`, answered at 30.9 s when the watcher's own request carried it. The exemption is now scoped to a SECOND write (`answered_at != nil`), which is the delivery arm's release and never an automated arm's first attempt. Spec 025's Desired Behavior table, constraints and acceptance criteria are corrected in the same change. Task: 738c0179-224b-43f7-a1e4-86ba345f0960

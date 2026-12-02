@@ -1,33 +1,36 @@
 ---
 spec: ["019-who-needs-me-data-endpoint"]
 status: draft
-created: "2026-11-18T10:30:00Z"
+created: "2026-12-02T00:00:00Z"
 ---
 
 # Make the session-registry reader report a failed read
 
 <summary>
-- The one session-registry reader can now tell a caller whether the read succeeded.
-- A caller that wants to distinguish "no sessions" from "registry down" gets that distinction.
-- Existing readers keep their current behavior: a failed read still resolves no name, it just no longer hides the failure.
-- The worker-coverage parity check and the provenance resolver are updated to the new signature.
-- A test proves an unreadable registry returns an error rather than a silent empty map.
-- No second registry reader is introduced.
+- The one session-registry reader can now tell its callers whether the read succeeded.
+- A caller can distinguish "no sessions registered" from "the registry could not be read".
+- Existing readers keep their behavior: an unreadable registry still resolves no name.
+- The provenance resolver and the worker-coverage check are updated to the new shape.
+- The who-needs-me reader consumes the same error to report a per-source status.
+- A test proves an unreadable directory returns an error instead of a silent empty result.
+- No second directory walk and no second registry reader are introduced.
 - `make precommit` passes.
 </summary>
 
 <objective>
-Extend `readSessionNames` in `pkg/session-registry-reader.go` to return `(map[string]sessionName, error)` so the who-needs-me feed can set `sources.registry: "failed"`, and update every call site without changing its fail-open rendering.
+Extend `readSessionNames` in `pkg/session-registry-reader.go` to return `(map[string]sessionName, error)` and update every call site, so the who-needs-me feed can set `sources.registry: "failed"` without adding a second registry reader.
 </objective>
 
 <context>
 Read before changing anything:
 
-- `pkg/session-registry-reader.go` — the whole file. `readSessionNames` and `readSessionNamesWithError` are the reader(s) to consolidate.
-- `pkg/provenance.go` — the `sessionNames` method (around line 1120) is the resolver's call site. Its fail-open rendering must not change.
-- `pkg/worker-coverage-parity_internal_test.go` — line ~64 assigns one return value; it must accept two.
-- `pkg/session-liveness-checker.go` — `sessionRegistryEntry` shows the on-disk JSON shape (`sessionId`, `name`, `nameSource`).
-- The spec `specs/in-progress/019-who-needs-me-data-endpoint.md`, especially Constraints and AC5.
+- `pkg/session-registry-reader.go` — the whole file. Today `readSessionNames` returns only `map[string]sessionName` and delegates to `readSessionNamesWithError`; `readSessionRegistryEntries` performs the one directory walk and already returns `(entries, error)`.
+- `pkg/provenance.go` — `sessionNames` (the resolver's call site) and `sessionName` (`Name`, `Source`). Its fail-open rendering must not change.
+- `pkg/session-liveness-checker.go` — `sessionRegistryEntry` (`SessionID`, `Name`, `NameSource`, `Status`) is the on-disk JSON shape.
+- `pkg/worker-coverage-parity_internal_test.go` — the env-gated parity spec calls `readSessionNames` and assigns one return value; it must compile with two.
+- `pkg/who-needs-me.go` — `hostSnapshot` calls `readSessionNamesWithError` today. If this file exists in the baseline, update its call in this prompt; otherwise prompt `2-spec-019-who-needs-me-reader.md` creates it and will call the two-value `readSessionNames`.
+- `pkg/pkg_suite_test.go` — the existing Ginkgo suite; do not add a second `RunSpecs`.
+- The spec `specs/in-progress/019-who-needs-me-data-endpoint.md`, especially AC5 and the `readSessionNames` constraint.
 
 Reference docs (in-container paths):
 
@@ -35,56 +38,66 @@ Reference docs (in-container paths):
 - `/home/node/.claude/plugins/marketplaces/coding/docs/go-error-wrapping-guide.md`
 - `/home/node/.claude/plugins/marketplaces/coding/docs/go-patterns.md`
 - `docs/dod.md`
+
+<!-- Open question for the reviewer: the merged tree carries both `readSessionNames` (fail-open) and `readSessionNamesWithError` (shared walk). This prompt follows the spec constraint literally — fold the error into `readSessionNames`, delete the helper, keep `readSessionRegistryEntries` as the only walk. If the reviewer prefers to keep the two-function shape, skip requirement 2 and the `readSessionNamesWithError` grep in `<verification>`. -->
 </context>
 
 <requirements>
-1. In `pkg/session-registry-reader.go`, change the signature to:
+1. In `pkg/session-registry-reader.go`, make `readSessionNames` the error-returning reader:
 
    ```go
    func readSessionNames(ctx context.Context, sessionsDir string) (map[string]sessionName, error)
    ```
 
+   Move the body of the current `readSessionNamesWithError` into it. `readSessionRegistryEntries` stays the one directory walk; do not add a second walk or a second reader.
+
    Behavior:
-   - An empty `sessionsDir` returns an empty map and `nil` error.
-   - An `os.ReadDir` failure returns the (empty) map and `errors.Wrap(ctx, err, "read session registry failed")`.
-   - Cancellation during the scan returns the names read so far plus `errors.Wrap(ctx, ctx.Err(), "session registry scan cancelled")`.
+   - An empty `sessionsDir` returns an empty map and `nil` error (the entry walk already does this).
+   - An `os.ReadDir` failure returns the empty map and the wrapped `read session registry failed` error produced by `readSessionRegistryEntries`.
+   - Cancellation during the scan returns the names read so far plus the wrapped `session registry scan cancelled` error.
    - A per-entry read or JSON parse failure is still skipped, not an error: one corrupt entry must not turn the whole registry into a failed read.
    - Keep the existing `glog.V(...)` lines at their current verbosity.
 
-2. There must be exactly one registry reader. If the tree currently defines a separate `readSessionNamesWithError`, fold its body into `readSessionNames` and delete the helper; do not leave two functions that scan the same directory.
+2. Delete `readSessionNamesWithError`. There must be exactly one exported-to-package registry reader (`readSessionNames`) over one walk (`readSessionRegistryEntries`).
 
-3. Update the resolver call site in `pkg/provenance.go` (`sessionNames`). Keep its fail-open contract — a failed registry resolves no name — but make the failure visible:
+3. Update `pkg/provenance.go`'s `sessionNames` to the two-value form while preserving its fail-open contract:
 
    ```go
    func (r *provenanceResolver) sessionNames(ctx context.Context) map[string]sessionName {
-       names, err := readSessionNames(ctx, r.sessionsDir)
-       if err != nil {
-           glog.V(2).Infof("read session registry %s failed: %v", r.sessionsDir, err)
-       }
+       names, _ := readSessionNames(ctx, r.sessionsDir)
+       // Fail open: a failed registry resolves no name. The reader already logs
+       // the failure at V(2), so this call only keeps the partial map.
        return names
    }
    ```
 
-4. Update `pkg/worker-coverage-parity_internal_test.go` line ~64 to the two-value form:
+4. Update `pkg/worker-coverage-parity_internal_test.go` to compile with two values:
 
    ```go
    names, err := readSessionNames(ctx, sessionsDir)
    Expect(err).To(BeNil())
    ```
 
-5. Run `grep -rn 'readSessionNames' pkg/` and update every remaining call site. If `pkg/who-needs-me.go` already exists in the tree and calls the reader, update it to consume the error; otherwise leave it for the reader prompt.
+   The spec is skipped unless `ATTENTION_COVERAGE_PARITY=1`, but it must compile and pass `go vet`.
 
-6. Add `pkg/session-registry-reader_internal_test.go` with `package pkg` and Ginkgo/Gomega specs:
+5. Update `pkg/who-needs-me.go`'s `hostSnapshot` to call `readSessionNames(ctx, r.sessionsDir)` (two values) and set `sources.Registry = sourceFailed` when the error is non-nil, keeping the returned partial map. If `pkg/who-needs-me.go` does not exist yet, skip this step; prompt 2 will create it against the new signature.
+
+6. Run `grep -rn 'readSessionNames' pkg/` and update every remaining call site. `readSessionNamesWithError` must no longer be referenced.
+
+7. Add `pkg/session-registry-reader_internal_test.go` (`package pkg`) with Ginkgo/Gomega specs:
    - A temp directory holding one `<session-id>.json` with `{"sessionId":"<id>","name":"<name>","nameSource":"user"}` returns that entry and a `nil` error.
-   - Pointing `sessionsDir` at a regular file (write it with `os.WriteFile`) makes `os.ReadDir` fail with `ENOTDIR`; the call returns an error and an empty map — this is the failure AC5's registry status depends on.
    - An empty directory returns an empty map and a `nil` error.
+   - Pointing `sessionsDir` at a regular file written with `os.WriteFile` makes `os.ReadDir` fail with `ENOTDIR`; the call returns a non-nil error and an empty map. This is the failure AC5's registry status depends on.
 
-   The package already has a Ginkgo suite (`pkg/pkg_suite_test.go`); do not add a second `RunSpecs`.
+   The `pkg` package already has a Ginkgo suite; do not add a second `RunSpecs`.
+
+8. Before finishing, re-run `<verification>` and walk every requirement above against the change.
 </requirements>
 
 <constraints>
-- This is the only registry reader; do not add a second one.
+- This is the only registry reader; do not add a second one or a second directory walk.
 - Existing behavior is preserved: a failed read still resolves no name for the provenance resolver and the worker-coverage check.
+- Error handling follows `github.com/bborbe/errors` patterns (`errors.Wrap`), not bare `fmt.Errorf`.
 - Never call `time.Now()`; this prompt introduces no clock use.
 - Do NOT commit — dark-factory handles git.
 - Existing tests must still pass.
@@ -92,8 +105,9 @@ Reference docs (in-container paths):
 </constraints>
 
 <verification>
-- `make test` — passes, including the new registry-reader specs.
-- `make precommit` — exits 0.
-- `grep -rn 'func readSessionNames' pkg/session-registry-reader.go` — shows the two-value signature.
-- `grep -rn 'readSessionNamesWithError' pkg/ | wc -l` — prints `0`.
+- `ROOTDIR=/workspace make test` — passes, including the new registry-reader specs.
+- `ROOTDIR=/workspace make precommit` — exits 0.
+- `grep -n 'func readSessionNames(ctx context.Context, sessionsDir string) (map' pkg/session-registry-reader.go` — prints the two-value signature.
+- `! grep -rq 'readSessionNamesWithError' pkg/` — exits 0 (no references remain).
+- `test -f pkg/session-registry-reader_internal_test.go` — exits 0.
 </verification>
