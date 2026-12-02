@@ -100,6 +100,25 @@ var _ = Describe("Manager-tier answer grace", func() {
 		Expect(got.AnsweredAt).To(BeNil())
 	})
 
+	// ⚠️ `attention-answer.py` stamps resolved_by from the caller's session on
+	// EVERY answer, so the automated watcher sends one too. A non-empty
+	// resolved_by on a FIRST write is not a release write and must not be exempt.
+	It("refuses an automated arm that carries a resolved_by on its first answer", func() {
+		item := pushPermission("grace-auto-resolved", nil)
+		holdForManager(item)
+		advance(30 * time.Second)
+
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-watch-auto", "inherited-manager-session",
+			pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(errors.Is(err, pkg.ErrManagerTierAnswerGrace)).To(BeTrue())
+
+		got, getErr := store.Get(ctx, item.ItemID)
+		Expect(getErr).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+	})
+
 	It("lets the operator's board answer inside the window", func() {
 		item := pushPermission("grace-board", nil)
 		holdForManager(item)
