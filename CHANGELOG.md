@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the grace-window refusal exempted any non-empty `resolved_by`, so `attention-watch-auto` still answered inside the window.** `attention-answer.py` stamps `resolved_by` from `CLAUDE_CODE_SESSION_ID` on every answer it posts, and the watcher inherits a manager's id — so the exemption meant for the delivery arm's release write also covered the watcher's first answer. Measured 2026-12-02 on item `49f33144…`: refused at 6.4 s without `resolved_by`, answered at 30.9 s when the watcher's own request carried it. The exemption is now scoped to a SECOND write (`answered_at != nil`), which is the delivery arm's release and never an automated arm's first attempt. Spec 025's Desired Behavior table, constraints and acceptance criteria are corrected in the same change. Task: 738c0179-224b-43f7-a1e4-86ba345f0960
+
 ## v0.119.0
 
 - feat: **a tier-manager permission card gets a 120 s grace window before an automated arm may answer it.** The routine policy holds a gate for a manager (`rule=tier-manager`), but an automated arm (`attention-watch-auto`, `supervisor`) answered 80 of 98 such gates in 12–46 s, before the manager's wake pass could type its second tick (~20 s). `Answer` now reads the latest delivery attempt inside its transaction and refuses an automated arm with `ErrManagerTierAnswerGrace` (`MANAGER_TIER_ANSWER_GRACE`, HTTP 409) while the card is under `ManagerTierAnswerGrace` from `asked_at` (falling back to `created_at`). The operator's arms (`operator`, `attention-board`, `supervisor:attention-next`) and a manager's arm (`manager`, `*gate-answerer`) answer throughout, and a release write (`resolved_by` set) is exempt so the delivery arm can still settle a held card. After 120 s every arm answers exactly as before; no card is ever refused past the window. Only the `permission` class and only a `tier-manager` hold are governed — every other item is untouched. Task: 738c0179-224b-43f7-a1e4-86ba345f0960

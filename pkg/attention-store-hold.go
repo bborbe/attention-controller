@@ -35,12 +35,17 @@ const ManagerTierAnswerGrace = 120 * time.Second
 // inside the grace window.
 //
 // ⚠️ The release write is exempt, and that exemption is load-bearing. A held
-// permission card is settled by a second Answer carrying `resolved_by` — the
+// permission card is settled by a SECOND Answer carrying `resolved_by` — the
 // delivery arm's own write, which heldAnswerRefused deliberately exempts for the
 // permission class so the release path can attach the resolver. That write
 // carries the delivery arm, which is neither operator nor manager; without the
 // exemption the guard would refuse it for up to ManagerTierAnswerGrace and every
 // held card inside the window would stay open and never settle.
+//
+// ⚠️ The exemption is scoped to `item.AnsweredAt != nil`, i.e. a second write.
+// A non-empty `resolved_by` alone is not evidence of a release write: every
+// answer `attention-answer.py` posts carries one, so the automated watcher does
+// too. See the inline note at the check.
 func managerTierAnswerGraceRefused(
 	item *Item,
 	attempt *DeliveryAttempt,
@@ -51,7 +56,16 @@ func managerTierAnswerGraceRefused(
 	if item.AnswerMechanism != PermissionAnswerMechanism {
 		return false
 	}
-	if resolvedBy != "" {
+	// ⚠️ Only a SECOND write on an already-answered card is the release write.
+	// `attention-answer.py` stamps `resolved_by` from `CLAUDE_CODE_SESSION_ID` on
+	// EVERY answer it posts, so the automated watcher (launched from a manager's
+	// session) sends a non-empty `resolved_by` too. Exempting any non-empty value
+	// let `attention-watch-auto` answer inside the window — measured 2026-12-02 on
+	// item 49f33144: refused at 6.4 s without `resolved_by`, then answered at
+	// 30.9 s when the watcher's own request carried the manager's inherited id.
+	// The delivery arm's release write always follows the manager's first answer,
+	// so `AnsweredAt != nil` separates it from an automated arm's first attempt.
+	if resolvedBy != "" && item.AnsweredAt != nil {
 		return false
 	}
 	if attempt == nil ||

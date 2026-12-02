@@ -56,6 +56,7 @@ A card the routine policy declined for a manager survives long enough for the ma
 - [ ] **The operator's board and a manager arm answer the same card inside the window** — the same fixture answered by `attention-board` and by `supervisor:gate-answerer` both succeed.
 - [ ] **After the window the automated arm answers** — the same fixture with a clock 121 s past `asked_at` succeeds and the item is `answered`.
 - [ ] **The delivery arm's own release write lands inside the window** — the same fixture: a manager answers at 30 s, then the delivery arm posts the `resolved_by` write at 40 s; the second write succeeds and the item settles as delivered. ⚠️ Without this AC a guard placed at the top of `answerTransitionAllowed` passes every other criterion while refusing the release and leaving every held card unsettled.
+- [ ] **A non-empty `resolved_by` on a FIRST write is NOT exempt** — the same fixture: `attention-watch-auto` answers at 30 s **with** `resolved_by` set; the store returns `ErrManagerTierAnswerGrace` and the item is still `open`. ⚠️ Added 2026-12-02 after the deployed build was bypassed: `attention-answer.py` stamps `resolved_by` from `CLAUDE_CODE_SESSION_ID` on every answer, so the automated watcher sends one too (measured on item `49f33144…`: refused at 6.4 s without it, answered at 30.9 s when the watcher's request carried it). The release-write exemption is scoped to a second write — `item.AnsweredAt != nil` — which is the only record that distinguishes the delivery arm's release from an automated arm's first attempt.
 - [ ] **Cards not held under `tier-manager` are untouched** — a permission card with no attempt, and one whose latest attempt is `held` under `bash-denied-path`, both answer as today inside the window.
 - [ ] **A non-permission card is untouched** — a `message` card with a `tier-manager` attempt answers as today (the rule governs the permission class only).
 - [ ] **The refusal is distinguishable on the wire** — the handler maps `ErrManagerTierAnswerGrace` to the new code `MANAGER_TIER_ANSWER_GRACE` and HTTP 409, not to the generic validation conflict; evidence: `go test ./pkg/handler/...` asserts the code and status on a refused answer.
@@ -81,17 +82,19 @@ For a `permission` item whose latest delivery attempt is `outcome: held` with `c
 |---|---|
 | `operator`, `attention-board`, `supervisor:attention-next` | allowed |
 | `manager`, `supervisor:gate-answerer` | allowed |
-| **any arm on a RELEASE write (`resolved_by != ""`)** | **allowed** |
+| **any arm on a RELEASE write (a SECOND write: `resolved_by != ""` and `answered_at != nil`)** | **allowed** |
 | `attention-watch-auto`, `supervisor`, any other arm | refused with `ErrManagerTierAnswerGrace` |
 
 At 120 s or older, every arm is allowed. Every other item is unaffected.
 
 ⚠️ **The release write is exempt, and that exemption is load-bearing.** A held permission card is settled by a second `Answer` carrying `resolved_by` — the delivery arm's own write, which `heldAnswerRefused` (`pkg/attention-store-hold.go:66`) deliberately exempts for the `permission` class so the release path can attach the resolver. That write carries the delivery arm (`watcher:attention-watcher`), which is neither operator nor manager; without this exemption the guard would refuse it for up to 120 s and **every held card inside the window would stay open and never settle**. The exemption mirrors `heldAnswerRefused` exactly.
 
+⚠️ **The exemption is scoped to a SECOND write (`answered_at != nil`), not to `resolved_by != ""` alone — corrected 2026-12-02 after the first build was bypassed.** `attention-answer.py` stamps `resolved_by` from `CLAUDE_CODE_SESSION_ID` on every answer it posts, so the automated watcher (launched from a manager's session) sends a non-empty value too. The first build exempted any non-empty `resolved_by` and the watcher answered a held gate at 30.9 s; the same request without `resolved_by` had been refused at 6.4 s. The delivery arm's release write always follows the manager's first answer, so `answered_at != nil` is the discriminator the store can actually see.
+
 ## Constraints
 
 - The check lives inside the answer transaction (`answerTransitionAllowed`, `pkg/attention-store-hold.go`), reading the attempt inside the same transaction — never a separate `View` then `Update`.
-- **A release write is exempt (`resolvedBy != ""`)**, mirroring `heldAnswerRefused`; see § Desired Behavior.
+- **A release write is exempt (`resolvedBy != ""` AND `item.AnsweredAt != nil`)**, mirroring `heldAnswerRefused` but scoped to a second write; see § Desired Behavior.
 - The grace is **independent of the escalation clock**. `GoalTierWindow` is also 120 s, so the two fire at roughly the same moment; they are not coupled. The rule keys on the attempt carrier, not on `target`, so a card that escalated to `topic:`/`fleet:` while still carrying a `tier-manager` hold inside its window is still governed — which is correct, because the manager's chance does not end when the card climbs.
 - The clock is the store's (`a.currentDateTimeGetter.Now()`), never a caller's.
 - The refusal is a distinct sentinel in `pkg/errors.go`, wrapped with `github.com/bborbe/errors`, never `fmt.Errorf`.
@@ -103,14 +106,15 @@ At 120 s or older, every arm is allowed. Every other item is unaffected.
 |---|---|---|
 | No attempt record (`attempt == nil`) | Not refused — a gate that never reached the settle arm is not this rule's population | None needed; re-read the attempt |
 | A settled delivery overwriting the hold | `RecordAttempt` keeps a settled `delivered` first-write-wins, so a later `held` cannot erase a delivery | None needed; the guard reads the stored attempt as it stands |
-| The delivery arm's release write refused (`resolved_by != ""`) | Exempt, so the card settles | Covered by the release-write AC; a guard without the exemption leaves every held card open |
+| The delivery arm's release write refused (`resolved_by != ""` on a second write) | Exempt, so the card settles | Covered by the release-write AC; a guard without the exemption leaves every held card open |
+| An automated arm sends `resolved_by` on its FIRST write | Refused — a first write is not a release write | Covered by the first-write AC; exempting any non-empty `resolved_by` lets `attention-watch-auto` answer inside the window (measured 2026-12-02) |
 | A manager that never answers | After 120 s the automated arms resume | Delay bounded at 120 s, never the 24 h expiry |
 | Clock skew: a future-dated `asked_at` | Window extends, bounded by the `created_at` fallback and the card's own expiry | Verify with a future-dated `asked_at` fixture |
 | The escalation rung fires at the same 120 s | The rule keys on the attempt carrier, not `target`, so the card stays governed inside its window | Intended: the manager's chance does not end when the card climbs |
 
 ## Security / Abuse Cases
 
-`answered_by` is a declaration; a caller that names itself `attention-board` bypasses the window. So is `resolved_by` — a non-empty one is the release-write exemption, and a caller that sends it unearned bypasses the window the same way. Both are the trust model `ErrOperatorTierLowerArm` already carries: the store can refuse the declared arm, never verify it. The arms that would need to lie are the ones this change is aimed at, on a local, single-operator boundary. No credential, token or payload content is read or written by the rule.
+`answered_by` is a declaration; a caller that names itself `attention-board` bypasses the window. So is `resolved_by` — on a second write it is the release-write exemption, and a caller that sends it on a first write is refused (it is not a release write). Both are the trust model `ErrOperatorTierLowerArm` already carries: the store can refuse the declared arm, never verify it. The arms that would need to lie are the ones this change is aimed at, on a local, single-operator boundary. No credential, token or payload content is read or written by the rule.
 
 ## Suggested Decomposition
 
