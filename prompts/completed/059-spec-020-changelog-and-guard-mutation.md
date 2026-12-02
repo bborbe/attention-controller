@@ -1,8 +1,13 @@
 ---
-status: approved
+status: completed
 spec: [020-answered-signal-folded-into-delivery-arm]
+summary: 'Added the feat bullet under a new ## Unreleased and proved all ten guards by mutation, with guard 9''s one-definition-site coverage shown to rest on Go''s redeclaration rule rather than the spec; plain precommit fails only on a pre-existing non-reaping-PID-1 zombie spec and exits 0 under a subreaper.'
+execution_id: b21aecd3-2c9b-50af-9d82-b2c77d26e0cf-exec-059-spec-020-changelog-and-guard-mutation
+dark-factory-version: dev
 created: "2026-11-18T07:36:43Z"
 queued: "2026-11-18T08:54:12Z"
+started: "2026-12-02T10:42:44Z"
+completed: "2026-12-02T11:07:50Z"
 ---
 
 # Record the change and prove every guard fails when deleted
