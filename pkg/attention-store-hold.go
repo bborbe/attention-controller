@@ -11,10 +11,88 @@ package pkg
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
 )
+
+// ManagerTierAnswerGrace is how long a `permission` card the routine policy
+// held for a manager (`rule=tier-manager`) refuses an automated arm's answer.
+//
+// ⚠️ 120 s clears the wake's two-tick minimum (~20 s) and the measured answer
+// latency (median 46 s), and bounds the worst case to a 120 s delay rather than
+// the card's 24 h expiry. It is deliberately independent of GoalTierWindow: the
+// rule keys on the attempt carrier, not on `target`, so a card that escalated
+// while still carrying the hold stays governed.
+const ManagerTierAnswerGrace = 120 * time.Second
+
+// managerTierAnswerGraceRefused reports whether this answer must be refused
+// because an automated arm is answering a tier-manager held permission card
+// inside the grace window.
+//
+// ⚠️ The release write is exempt, and that exemption is load-bearing. A held
+// permission card is settled by a second Answer carrying `resolved_by` — the
+// delivery arm's own write, which heldAnswerRefused deliberately exempts for the
+// permission class so the release path can attach the resolver. That write
+// carries the delivery arm, which is neither operator nor manager; without the
+// exemption the guard would refuse it for up to ManagerTierAnswerGrace and every
+// held card inside the window would stay open and never settle.
+func managerTierAnswerGraceRefused(
+	item *Item,
+	attempt *DeliveryAttempt,
+	answeredBy string,
+	resolvedBy string,
+	now libtime.DateTime,
+) bool {
+	if item.AnswerMechanism != PermissionAnswerMechanism {
+		return false
+	}
+	if resolvedBy != "" {
+		return false
+	}
+	if attempt == nil ||
+		attempt.EffectiveOutcome() != HeldOutcome ||
+		attempt.EffectiveCarrier() != routineBashRuleTierManager {
+		return false
+	}
+	if operatorArm(answeredBy) || managerArm(answeredBy) {
+		return false
+	}
+	// asked_at is the gate's own ask time and is preferred over created_at; it is
+	// a pointer and absent on items pushed before the field existed.
+	base := item.CreatedAt
+	if item.AskedAt != nil {
+		base = *item.AskedAt
+	}
+	elapsed := now.Sub(base)
+	if elapsed >= libtime.Duration(ManagerTierAnswerGrace) {
+		return false
+	}
+	// The refusal is the measurement the fix exists to produce, so it carries the
+	// arm and the elapsed seconds rather than only the item: "who was stopped and
+	// how far into the window" is what tells a manager-first answer from an
+	// automated one that merely arrived late.
+	glog.V(2).Infof(
+		"job=attention-store action=manager_tier_answer_grace_refused item=%s arm=%q "+
+			"elapsed_s=%.1f grace_s=%.0f",
+		item.ItemID,
+		answeredBy,
+		elapsed.Duration().Seconds(),
+		ManagerTierAnswerGrace.Seconds(),
+	)
+	return true
+}
+
+// managerArm reports whether arm is one a manager answers a gate through. The
+// goal/topic/fleet tiers answer as `manager`, and the dispatched gate answerer
+// carries its own name.
+func managerArm(arm string) bool {
+	return arm == "manager" || strings.Contains(arm, "gate-answerer")
+}
 
 // heldCard reports whether the item is a HELD card: an answer the store has
 // recorded but not yet delivered, still in the open set.
@@ -81,6 +159,9 @@ func answerTransitionAllowed(
 	itemID ItemID,
 	answeredBy string,
 	resolvedBy string,
+	attempts libkv.StoreTx[string, DeliveryAttempt],
+	tx libkv.Tx,
+	now libtime.DateTime,
 ) error {
 	// An operator-tier message card may not be answered by a lower arm. Unlike
 	// the close route, the empty arm is NOT allowed here: an answer must name who
@@ -90,6 +171,25 @@ func answerTransitionAllowed(
 			ctx,
 			ErrOperatorTierLowerArm,
 			"item %s is operator-tier and arm %q may not answer it",
+			itemID,
+			answeredBy,
+		)
+	}
+	// A permission card the routine policy held for a manager gets a grace window
+	// before an automated arm may answer it, so the manager's wake pass can type
+	// it first. ⚠️ The attempt is read inside THIS transaction: a separate View
+	// followed by this Update could let an arm answer against an attempt the
+	// settle arm replaced in between. A missing record is not an error — a gate
+	// that never reached the settle arm is not this rule's population.
+	attempt, attemptErr := attempts.Get(ctx, tx, itemID.String())
+	if attemptErr != nil && !isNotFound(attemptErr) {
+		return errors.Wrap(ctx, attemptErr, "get delivery attempt failed")
+	}
+	if managerTierAnswerGraceRefused(item, attempt, answeredBy, resolvedBy, now) {
+		return errors.Wrapf(
+			ctx,
+			ErrManagerTierAnswerGrace,
+			"item %s is held for a manager and arm %q may not answer it yet",
 			itemID,
 			answeredBy,
 		)

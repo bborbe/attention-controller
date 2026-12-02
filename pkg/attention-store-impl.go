@@ -1306,14 +1306,17 @@ func (a *attentionStore) Answer(
 		// AnsweredState: parkForEvidence needs it to refuse a move the transition
 		// table does not have (see there).
 		priorState := item.State
+		now := a.currentDateTimeGetter.Now()
 		// The compare-and-set itself. It succeeds from open, and from answered
 		// on a `permission` item only when the write is an ARM answer — see the
 		// AnsweredState arm. The failure modes are distinct and a caller can
-		// tell them apart.
-		if err := answerTransitionAllowed(ctx, item, itemID, answeredBy, resolvedBy); err != nil {
+		// tell them apart. The attempt record the answer grace reads is fetched
+		// inside this same transaction, by the guard itself.
+		if err := answerTransitionAllowed(
+			ctx, item, itemID, answeredBy, resolvedBy, a.attempts, tx, now,
+		); err != nil {
 			return err
 		}
-		now := a.currentDateTimeGetter.Now()
 		// ⚠️ The HOLD, continued — scoped to PERMISSION cards, the class the parked
 		// worker waits on. A permission card stays OPEN here (the schema's
 		// open→answered trigger is delivery, not the click), so the board cannot

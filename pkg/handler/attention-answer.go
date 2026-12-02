@@ -218,6 +218,16 @@ func wrapAnswerError(
 			http.StatusConflict,
 			map[string]any{"item_id": itemID.String()},
 		)
+	case errors.Is(err, pkg.ErrManagerTierAnswerGrace):
+		// The card is open and held for a manager; an automated arm may not answer
+		// it inside the grace window. The fix is to wait (or leave it to the
+		// manager), not to correct a body — so this is not ErrorCodeValidation.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			pkg.ErrorCodeManagerTierAnswerGrace,
+			http.StatusConflict,
+			map[string]any{"item_id": itemID.String()},
+		)
 	default:
 		return libhttp.WrapWithDetails(
 			errors.Wrap(ctx, err, "answer failed"),

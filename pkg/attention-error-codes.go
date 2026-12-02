@@ -109,4 +109,15 @@ const (
 	// ITEM_CLOSED or ALREADY_ANSWERED either — the card is still open and no
 	// answer was routed.
 	ErrorCodeOperatorTierLowerArm = "OPERATOR_TIER_LOWER_ARM"
+
+	// ErrorCodeManagerTierAnswerGrace is the code a caller receives when an
+	// automated arm answers a `permission` card the routine policy held for a
+	// manager (`rule=tier-manager`) inside ManagerTierAnswerGrace.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed
+	// and named a real, open item, so the caller's fix is to wait (or leave the
+	// card to the manager), not to correct a body. It is deliberately not
+	// ITEM_CLOSED or ALREADY_ANSWERED either — the card is still open and no
+	// answer was routed.
+	ErrorCodeManagerTierAnswerGrace = "MANAGER_TIER_ANSWER_GRACE"
 )

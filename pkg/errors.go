@@ -127,14 +127,33 @@ var (
 	// carries an operator-only word). `answered_by` is a caller declaration, so
 	// the store can refuse only the declared arm, never verify it; that is the
 	// same trust model every other actor field carries. The `permission` class is
-	// deliberately NOT governed here — it is tiered by permission-tier.py, and a
-	// manager-tier permission answer must keep landing.
+	// governed separately by ErrManagerTierAnswerGrace below: a manager-tier
+	// permission answer still lands, but not from an automated arm inside the
+	// grace window.
 	//
 	// ⚠️ It is deliberately NOT ErrIllegalTransition. `open -> answered` and
 	// `open -> closed` are both rows of the schema's table, so a caller told
 	// "illegal transition" would be told the wrong thing — and could not tell
 	// "this transition does not exist" from "this arm may not cause it".
 	ErrOperatorTierLowerArm = stderrors.New("operator-tier item settled by a lower arm")
+
+	// ErrManagerTierAnswerGrace is returned when an automated arm tries to
+	// answer a `permission` card that the routine policy held for a manager
+	// (`rule=tier-manager`) inside the grace window.
+	//
+	// ⚠️ It is a WINDOW, not a tier. After ManagerTierAnswerGrace every arm
+	// answers exactly as before, so a manager that never answers delays the card
+	// by the window and strands nobody past it. The operator's arms and a
+	// manager's own arm answer throughout, and a release write (`resolved_by`
+	// set) is exempt — without that exemption the delivery arm's own write would
+	// be refused and every held card inside the window would stay open and never
+	// settle.
+	//
+	// ⚠️ Like ErrOperatorTierLowerArm it is deliberately NOT ErrIllegalTransition
+	// and NOT ErrAlreadyAnswered: the card is still open and no answer was
+	// routed, so the caller's fix is to leave it to the manager, not to correct a
+	// body.
+	ErrManagerTierAnswerGrace = stderrors.New("manager-tier answer inside the grace window")
 
 	// ErrHeldCardCloseNeedsArm is returned when a close naming NO arm is
 	// attempted on a HELD card — an item that is `open` with `answered_at` set,
