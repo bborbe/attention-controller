@@ -17,6 +17,7 @@ import (
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
 )
 
 // ManagerTierAnswerGrace is how long a `permission` card the routine policy
@@ -67,7 +68,23 @@ func managerTierAnswerGraceRefused(
 	if item.AskedAt != nil {
 		base = *item.AskedAt
 	}
-	return now.Sub(base) < libtime.Duration(ManagerTierAnswerGrace)
+	elapsed := now.Sub(base)
+	if elapsed >= libtime.Duration(ManagerTierAnswerGrace) {
+		return false
+	}
+	// The refusal is the measurement the fix exists to produce, so it carries the
+	// arm and the elapsed seconds rather than only the item: "who was stopped and
+	// how far into the window" is what tells a manager-first answer from an
+	// automated one that merely arrived late.
+	glog.V(2).Infof(
+		"job=attention-store action=manager_tier_answer_grace_refused item=%s arm=%q "+
+			"elapsed_s=%.1f grace_s=%.0f",
+		item.ItemID,
+		answeredBy,
+		elapsed.Duration().Seconds(),
+		ManagerTierAnswerGrace.Seconds(),
+	)
+	return true
 }
 
 // managerArm reports whether arm is one a manager answers a gate through. The
