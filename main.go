@@ -34,15 +34,11 @@ import (
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
-	"github.com/bborbe/attention-controller/pkg/version"
 )
 
 func main() {
-	if version.PrintIfRequested(os.Stdout, os.Args[1:]) {
-		return
-	}
 	app := &application{}
-	os.Exit(service.Main(context.Background(), app, &app.SentryDSN, &app.SentryProxy))
+	os.Exit(runMain(context.Background(), app))
 }
 
 type application struct {
