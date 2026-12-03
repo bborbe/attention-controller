@@ -17,6 +17,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -108,7 +109,7 @@ func (c *checker) compare(payload string, seed map[string]string) error {
 	}
 	// The sentinel is the one error the binary reports; parity compares the
 	// store, not the exit code.
-	_ = app.Handle(strings.NewReader(payload))
+	_ = app.Handle(context.Background(), strings.NewReader(payload))
 
 	//nolint:gosec // the reference path is a harness flag, not untrusted input.
 	command := exec.Command("python3", c.reference)

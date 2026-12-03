@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a `pick` closer from a session with no pane is no longer published as a card it cannot answer.** `pkg/attnlog/stop.go` mints every mintable closer as a `question` item and the ingest stamps it `provenance_class: hook`; `pkg/menu-answer.go`'s `MenuQuestionsOf` then claims it as a keystroke menu, while `gate-answer-check.py` refuses it as a hook menu — so a headless producer's card was answerable through neither channel and stayed `open` after a manager had already answered by `SendMessage`. Measured 2026-12-03: of 272 `pick` cards in store history, 11 have a producer whose ledger row is `mode: headless` with an empty `pane_id`, 10 of them `provenance_class: hook`. The Stop branch now reads the asking session's ledger row (`SessionPaneReader`, `pane_id` empty) and, for a `pick` closer only, records a suppression (`reason: "producer has no pane"`) instead of minting. A missing row, an unreadable board or a nil reader keeps the card — an unprovable pane is kept rather than stripped. Task: 9e0899eb-43a4-44f6-b1ab-a2b591a8381f
+
 ## v0.119.1
 
 - fix: **the grace-window refusal exempted any non-empty `resolved_by`, so `attention-watch-auto` still answered inside the window.** `attention-answer.py` stamps `resolved_by` from `CLAUDE_CODE_SESSION_ID` on every answer it posts, and the watcher inherits a manager's id — so the exemption meant for the delivery arm's release write also covered the watcher's first answer. Measured 2026-12-02 on item `49f33144…`: refused at 6.4 s without `resolved_by`, answered at 30.9 s when the watcher's own request carried it. The exemption is now scoped to a SECOND write (`answered_at != nil`), which is the delivery arm's release and never an automated arm's first attempt. Spec 025's Desired Behavior table, constraints and acceptance criteria are corrected in the same change. Task: 738c0179-224b-43f7-a1e4-86ba345f0960

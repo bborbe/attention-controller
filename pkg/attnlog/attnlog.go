@@ -14,6 +14,7 @@
 package attnlog
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,6 +44,10 @@ type App struct {
 	// consulted only on an item-opening event; nil leaves ownership unprovable
 	// and keeps the recorded pane.
 	Panes PaneLister
+	// Ledger reports whether the asking session occupies a pane. It is consulted
+	// only for a `pick` closer, and nil — or a reader that cannot resolve the
+	// session — leaves the pane unprovable and keeps the card.
+	Ledger SessionPaneReader
 	// Hostname returns the machine name the open item records. It defaults to
 	// os.Hostname.
 	Hostname func() string
@@ -124,7 +129,7 @@ type payload struct {
 // ⚠️ It never returns an error for malformed or absent input: the hook always
 // exits 0 so a bad payload can never block a tool call. Every event is handled;
 // there is no unsupported-event sentinel.
-func (a *App) Handle(reader io.Reader) error {
+func (a *App) Handle(ctx context.Context, reader io.Reader) error {
 	raw, err := io.ReadAll(reader)
 	if err != nil {
 		glog.V(3).Infof("attention-log: read stdin failed: %v", err)
@@ -170,7 +175,7 @@ func (a *App) Handle(reader io.Reader) error {
 		a.notification(stateDir, event)
 		return nil
 	case "Stop":
-		a.stop(stateDir, event)
+		a.stop(ctx, stateDir, event)
 		return nil
 	case "UserPromptSubmit":
 		// closeOpen already ran; the envelope branch is part of it, and a

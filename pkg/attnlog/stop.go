@@ -5,6 +5,7 @@
 package attnlog
 
 import (
+	"context"
 	"regexp"
 	"strings"
 )
@@ -56,7 +57,7 @@ var (
 // ⚠️ An already-open item blocks the write. A Stop must never supersede a gate
 // the session is still waiting on — the closer walker runs after the turn, and
 // overwriting a live permission gate with an idle row would erase the question.
-func (a *App) stop(stateDir string, event payload) {
+func (a *App) stop(ctx context.Context, stateDir string, event payload) {
 	if a.stopSlotBlocks(stateDir, event.SessionID) {
 		return
 	}
@@ -70,6 +71,11 @@ func (a *App) stop(stateDir string, event payload) {
 		a.echoesPostedCard(stateDir, event.SessionID, ask) ||
 		managerSettleable(ask)) {
 		a.suppressCloser(stateDir, event.SessionID, ask)
+		a.openIdle(stateDir, event, ask)
+		return
+	}
+	if ask != "" && pickCloserPattern.MatchString(ask) && a.paneLessProducer(ctx, event.SessionID) {
+		a.suppressCloserReason(stateDir, event.SessionID, ask, paneLessReason)
 		a.openIdle(stateDir, event, ask)
 		return
 	}
@@ -292,6 +298,12 @@ func (a *App) openIdle(stateDir string, event payload, detail string) {
 // suppressCloser records a deliberate non-ask so the unforwarded-closer
 // diagnostic does not read this turn's idle row as a lost card.
 func (a *App) suppressCloser(stateDir, sessionID, closer string) {
+	a.suppressCloserReason(stateDir, sessionID, closer, "")
+}
+
+// suppressCloserReason is suppressCloser with the cause recorded, so a reader
+// can tell a pane-less suppression from an exempt or already-posted closer.
+func (a *App) suppressCloserReason(stateDir, sessionID, closer, reason string) {
 	record := map[string]any{
 		"session_id": sessionID,
 		"ts":         a.now(),
@@ -299,7 +311,34 @@ func (a *App) suppressCloser(stateDir, sessionID, closer string) {
 	if closer != "" {
 		record["closer"] = closer
 	}
+	if reason != "" {
+		record["reason"] = reason
+	}
 	appendStateLine(stateDir, suppressedClosersFile, record)
+}
+
+// paneLessReason is the suppression record's reason for a `pick` closer whose
+// producer has no pane to answer it in.
+const paneLessReason = "producer has no pane"
+
+// paneLessProducer reports whether the asking session occupies no WezTerm pane.
+//
+// ⚠️ A `pick` card is answered by a keystroke in the asking session's pane, so
+// a session with no pane has no channel that card offers — while the store path
+// refuses the same card as a hook menu. The card is therefore unanswerable, and
+// publishing it only leaves the operator a live decision that has already been
+// settled by another channel.
+//
+// ⚠️ The answer is `true` only on POSITIVE evidence: a ledger row that exists
+// and carries an empty `pane_id`. A missing row, an unreadable board or a nil
+// reader all keep the card, matching the owned-pane rule — an unprovable pane
+// is kept rather than stripped.
+func (a *App) paneLessProducer(ctx context.Context, sessionID string) bool {
+	if a.Ledger == nil || sessionID == "" {
+		return false
+	}
+	pane, known := a.Ledger.PaneOf(ctx, sessionID)
+	return known && pane == ""
 }
 
 // echoesPostedCard reports whether the closer is the one this session already
