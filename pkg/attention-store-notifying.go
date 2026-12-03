@@ -422,3 +422,43 @@ func (n *notifyingAttentionStore) SweepAnswered(
 func (n *notifyingAttentionStore) RenewLive(ctx context.Context) (int, error) {
 	return n.store.RenewLive(ctx)
 }
+
+// AppendWakeEvent delegates and never signals: it is wake bookkeeping, not item
+// state, so no live view would render a difference.
+func (n *notifyingAttentionStore) AppendWakeEvent(
+	ctx context.Context,
+	event WakeEvent,
+) error {
+	return n.store.AppendWakeEvent(ctx, event)
+}
+
+// WakeEvents delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) WakeEvents(
+	ctx context.Context,
+	itemID ItemID,
+) ([]WakeEvent, error) {
+	return n.store.WakeEvents(ctx, itemID)
+}
+
+// WakeDeliveredSince delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) WakeDeliveredSince(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+	since libtime.DateTime,
+) (bool, error) {
+	return n.store.WakeDeliveredSince(ctx, itemID, managerSession, since)
+}
+
+// ReserveWake delegates and never signals: it is wake bookkeeping, not item
+// state.
+func (n *notifyingAttentionStore) ReserveWake(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+	carrier string,
+	stateAtEmission string,
+	now libtime.DateTime,
+) (bool, error) {
+	return n.store.ReserveWake(ctx, itemID, managerSession, carrier, stateAtEmission, now)
+}

@@ -180,3 +180,175 @@ var _ = Describe("manager wake job pending record", func() {
 		Expect(drained[0].ItemID).To(Equal(item.ItemID))
 	})
 })
+
+// newWakeSpecStore builds the one-manager/one-worker store the two defect specs
+// share: an item pushed by w-1 resolves to `goal:Goal mgr-1`, so it is kept for
+// mgr-1 and a wake would be typed for it.
+func newWakeSpecStore(ctx context.Context) (AttentionStore, SessionLedgerStore) {
+	ledger := &fakeLedger{entries: SessionLedgerEntries{
+		{SessionID: "mgr-1", Role: "manager"},
+		{SessionID: "w-1", Role: "agent", SpawnerSessionID: "mgr-1"},
+	}}
+	db, err := libboltkv.OpenTemp(ctx)
+	Expect(err).To(BeNil())
+	DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+	store := NewAttentionStore(
+		db, NewItemIDGenerator(), fakeLiveness{},
+		libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
+		WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{})),
+	)
+	return store, ledger
+}
+
+func newWakeSpecItem(ctx context.Context, store AttentionStore) *Item {
+	item, err := store.Push(ctx, PushRequest{
+		ProducerID: "w-1", ProducerKind: SessionProducerKind,
+		LivenessRef: "session:w-1", DedupKey: "gate-1",
+		InterruptClass: "permission", Payload: "Bash: deploy prod?",
+		AnswerMechanism: PermissionAnswerMechanism,
+	})
+	Expect(err).To(BeNil())
+	return item
+}
+
+// SC5 (defect 1): a held card — open with `answered_at` set — is neither kept
+// (so no wake is typed) nor returned by the store drain.
+var _ = Describe("manager wake job held card", func() {
+	It("emits nothing and drains nothing for a card answered but not delivered", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, store)
+
+		_, err := store.Answer(ctx, item.ItemID, "operator", "", "", nil, nil, nil)
+		Expect(err).To(BeNil())
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(heldCard(*held)).To(BeTrue())
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier := &fakeCarrier{verdict: DeliveryOK}
+		sink := &fakeSink{}
+		job := NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
+		)
+
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		Expect(sink.emissions).To(BeEmpty())
+
+		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		drained, err := store.DrainPendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(drained).To(BeEmpty())
+	})
+})
+
+// SC5 (defect 2): a wake the store has drained is delivered. The in-memory batch
+// must not write the record again, or the next turn boundary returns the same
+// item a second time.
+var _ = Describe("manager wake job repeated drain", func() {
+	It("does not return a wake the store has already drained", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, store)
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier := &fakeCarrier{verdict: DeliveryRetry}
+		sink := &fakeSink{}
+		job := NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
+		)
+
+		// Pass 1 enqueues; the window has not closed, so nothing is attempted.
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		// Pass 2 attempts, is deferred, and persists the pending record.
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+
+		first, err := store.DrainPendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(first).To(HaveLen(1))
+		Expect(first[0].ItemID).To(Equal(item.ItemID))
+
+		// Pass 3 re-attempts the still-deferred batch. It must NOT re-persist the
+		// record the drain just delivered, so the second drain is empty.
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+
+		second, err := store.DrainPendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(second).To(BeEmpty())
+	})
+})
+
+// SC2 (closed half): a card closed between its entry and the next emission
+// wakes nobody, on either carrier.
+var _ = Describe("manager wake job closed card", func() {
+	It("emits nothing and drains nothing for a card closed before emission", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, store)
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier := &fakeCarrier{verdict: DeliveryOK}
+		sink := &fakeSink{}
+		job := NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
+		)
+
+		// Entry, then close before the window closes.
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		_, err := store.Close(ctx, item.ItemID, "", nil)
+		Expect(err).To(BeNil())
+
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		Expect(sink.emissions).To(BeEmpty())
+
+		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		drained, err := store.DrainPendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(drained).To(BeEmpty())
+	})
+})
+
+// SC3: the cap stops emissions on the typed carrier, across a simulated restart.
+var _ = Describe("manager wake job wake cap", func() {
+	It("stops at the cap on the typed carrier and across a restart", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, store)
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier := &fakeCarrier{verdict: DeliveryOK}
+		sink := &fakeSink{}
+		newJob := func() ManagerWakeJob {
+			return NewManagerWakeJob(
+				store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+				WithManagerWakeGoalScope(fakeSubjectScope{}),
+			)
+		}
+		job := newJob()
+
+		// Each round: move past the re-emit window so the entry is stale, enqueue
+		// it, then close the batch window so it is typed.
+		typeOnce := func() {
+			clock.advance(stdtime.Duration(ManagerWakeReemitAfter + ManagerWakeBatchWindow))
+			Expect(job.WakeOnce(ctx)).To(Succeed())
+			clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+			Expect(job.WakeOnce(ctx)).To(Succeed())
+		}
+		for i := 0; i < WakeBudgetCap+2; i++ {
+			typeOnce()
+		}
+		Expect(sink.emissions).To(HaveLen(WakeBudgetCap))
+		Expect(sink.emissions[0].ItemIDs).To(ConsistOf(item.ItemID))
+
+		// A restart forgets the in-memory set but not the durable budget.
+		job = newJob()
+		typeOnce()
+		Expect(sink.emissions).To(HaveLen(WakeBudgetCap))
+	})
+})

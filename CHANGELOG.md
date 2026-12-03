@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a manager is no longer woken for a closed or held card, and the wakes one open card sends to one target are capped at 3 per rolling 24 h, reserved before the send.** `keeps` and `DrainPendingWakes` exclude a held card (open with `answered_at` set) and the drain excludes a closed one; a new append-only wake record (`pkg/attention-store-wake-events.go`, `WakeBudgetCap` / `WakeBudgetWindow`) carries one timestamped event per reservation, release, delivery and uncertain send, and both carriers reserve their allowance atomically before emitting. The in-memory batch now drops a card the drain has already delivered, so the same item is no longer returned at successive turn boundaries — measured 2026-12-03: one item drained three times in 3.5 minutes. `docs/manager-wake.md` states the 5 s batch window (the code's `ManagerWakeInterval / 2`, not the 60 s the page claimed) and the budget rules. Task: 15ec3bea-e131-4546-b5a3-1823a1b3d5f6
+
 ## v0.120.1
 
 - fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e

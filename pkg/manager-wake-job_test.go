@@ -153,6 +153,11 @@ var _ = Describe("manager wake job", func() {
 		store.IsSessionLiveCalls(func(_ context.Context, sessionID string) bool {
 			return live[sessionID]
 		})
+		// The wake budget: grant by default, so a spec about ownership or batching
+		// is not silently silenced by an unstubbed reservation. The cap's own specs
+		// stub the refusal; the delivery-record read defaults to "not delivered".
+		store.ReserveWakeReturns(true, nil)
+		store.WakeDeliveredSinceReturns(false, nil)
 		now = stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC)
 		clock = libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
 			return libtime.DateTime(now)

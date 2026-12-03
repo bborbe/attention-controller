@@ -1,0 +1,271 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync/atomic"
+	stdtime "time"
+
+	"github.com/bborbe/errors"
+	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+)
+
+// WakeBudgetCap is the named constant: the most wakes one open card may send to
+// one target inside WakeBudgetWindow, across both carriers and across restarts.
+//
+// ⚠️ It bounds the hourly re-emit and the repeated store drain, not the first
+// wake. A card that climbs goal → topic → fleet is owed a first wake at each
+// tier, and each tier has its own budget, so the per-item total a day is at most
+// this constant times the targets on the card's path. The value is deliberately
+// below both baselines measured 2026-12-03 (a typed wake repeats at most twice a
+// day; the store drain returned one item up to 29 times).
+const WakeBudgetCap = 3
+
+// WakeBudgetWindow is the rolling window the cap is counted over.
+const WakeBudgetWindow = 24 * stdtime.Hour
+
+// WakeEventKind names one event in the wake record.
+type WakeEventKind string
+
+const (
+	// WakeReserved is an allowance taken before a send. It counts toward the cap
+	// from the moment it is written.
+	WakeReserved WakeEventKind = "reserved"
+	// WakeReleased returns an allowance the carrier proved was never typed.
+	WakeReleased WakeEventKind = "released"
+	// WakeDelivered is an emission the carrier (or the store drain) proved.
+	WakeDelivered WakeEventKind = "delivered"
+	// WakeUncertain is a send that may or may not have reached the manager. Its
+	// reservation stays spent — never refunded, never retyped as if unsent.
+	WakeUncertain WakeEventKind = "uncertain"
+)
+
+// WakeCarrier names the arm that emitted.
+const (
+	// WakeCarrierTypedLine is the in-process pass that types into a pane.
+	WakeCarrierTypedLine = "typed_line"
+	// WakeCarrierStoreDrain is the turn-boundary drain of the pending record.
+	WakeCarrierStoreDrain = "store_drain"
+)
+
+// WakeEvent is one timestamped event in the append-only wake record.
+//
+// ⚠️ Raw events first, aggregates second. Every count of wakes is derived from
+// this record, never from the item's own timestamps: a reopen rewrites those,
+// and a count rebuilt from them would disagree with what was actually sent.
+type WakeEvent struct {
+	// ItemID is the card the event is about.
+	ItemID ItemID `json:"item_id"`
+	// ManagerSession is the target the wake was addressed to.
+	ManagerSession string `json:"manager_session"`
+	// Carrier is the arm that emitted: typed_line or store_drain.
+	Carrier string `json:"carrier"`
+	// Kind is reserved, released, delivered or uncertain.
+	Kind WakeEventKind `json:"kind"`
+	// StateAtEmission is the card's state when the event was written: open,
+	// answered-and-held or closed. It is what makes "a wake for a card that was
+	// not open" a countable fact.
+	StateAtEmission string `json:"state_at_emission,omitempty"`
+	// At is the clock reading the event was written at.
+	At libtime.DateTime `json:"at"`
+}
+
+// wakeEventBucketName is the append-only wake record.
+var wakeEventBucketName = libkv.NewBucketName("attention-wake-events")
+
+// wakeStateAtEmission names a card's state for the wake record. A held card is
+// open with an answer recorded, so it reads as its own class rather than as
+// open: the count of wakes for a card that was not open is the point.
+func wakeStateAtEmission(item Item) string {
+	switch {
+	case item.State == OpenState && item.AnsweredAt != nil:
+		return "answered-and-held"
+	case item.State == OpenState:
+		return "open"
+	default:
+		return string(item.State)
+	}
+}
+
+// wakeEventSeq disambiguates two events written inside the same nanosecond —
+// which a spec with a fixed clock does on every reservation.
+var wakeEventSeq uint64
+
+// wakeEventKey orders by item, then target, then time. The counter sits after
+// the timestamp so keys stay chronological and two events at one instant never
+// overwrite each other.
+func wakeEventKey(event WakeEvent) string {
+	return fmt.Sprintf(
+		"%s/%s/%019d/%012d/%s",
+		event.ItemID,
+		event.ManagerSession,
+		stdtime.Time(event.At).UnixNano(),
+		atomic.AddUint64(&wakeEventSeq, 1),
+		event.Kind,
+	)
+}
+
+// AppendWakeEvent writes one event to the append-only record.
+func (a *attentionStore) AppendWakeEvent(ctx context.Context, event WakeEvent) error {
+	if event.ItemID == "" {
+		return errors.Errorf(ctx, "wake event item id is empty")
+	}
+	if strings.TrimSpace(event.ManagerSession) == "" {
+		return errors.Wrapf(
+			ctx, ErrManagerSessionRequired, "item %s: manager session is empty", event.ItemID,
+		)
+	}
+	return a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.wakeEvents.Add(ctx, tx, wakeEventKey(event), event)
+	})
+}
+
+// WakeEvents returns one item's record, oldest first.
+func (a *attentionStore) WakeEvents(ctx context.Context, itemID ItemID) ([]WakeEvent, error) {
+	var events []WakeEvent
+	prefix := itemID.String() + "/"
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.wakeEvents.Map(
+			ctx, tx,
+			func(ctx context.Context, key string, event WakeEvent) error {
+				if strings.HasPrefix(key, prefix) {
+					events = append(events, event)
+				}
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "read wake events failed")
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].At.Before(events[j].At) })
+	return events, nil
+}
+
+// WakeDeliveredSince reports whether the record shows a delivery for this card
+// and target at or after since.
+//
+// ⚠️ It is what stops the in-memory batch writing a pending record the drain has
+// already delivered: a drained wake is a delivered wake, and re-persisting it
+// would return the same item at the next turn boundary.
+func (a *attentionStore) WakeDeliveredSince(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+	since libtime.DateTime,
+) (bool, error) {
+	delivered := false
+	prefix := itemID.String() + "/" + managerSession + "/"
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.wakeEvents.Map(
+			ctx, tx,
+			func(ctx context.Context, key string, event WakeEvent) error {
+				if strings.HasPrefix(key, prefix) &&
+					event.Kind == WakeDelivered &&
+					!event.At.Before(since) {
+					delivered = true
+				}
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read wake deliveries failed")
+	}
+	return delivered, nil
+}
+
+// ReserveWake takes one allowance for a card and target, or refuses at the cap.
+//
+// ⚠️ The reservation is ATOMIC with the count: the read and the write share one
+// transaction, so of a typed send and a store drain racing at the last allowance
+// exactly one is granted. Counting after the send would let both read "one left"
+// and both spend it.
+//
+// ⚠️ Reserved BEFORE the send, never counted after it: a crash between send and
+// record then leaves a reservation with no outcome, which stays spent. The bound
+// is "at most the cap", never "at least".
+func (a *attentionStore) ReserveWake(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+	carrier string,
+	stateAtEmission string,
+	now libtime.DateTime,
+) (bool, error) {
+	if strings.TrimSpace(managerSession) == "" {
+		return false, errors.Wrapf(
+			ctx, ErrManagerSessionRequired, "item %s: manager session is empty", itemID,
+		)
+	}
+	granted := false
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		count, err := a.wakeAllowanceUsed(ctx, tx, itemID, managerSession, now)
+		if err != nil {
+			return err
+		}
+		if count >= WakeBudgetCap {
+			return nil
+		}
+		granted = true
+		return a.wakeEvents.Add(ctx, tx, wakeEventKey(WakeEvent{
+			ItemID:          itemID,
+			ManagerSession:  managerSession,
+			Carrier:         carrier,
+			Kind:            WakeReserved,
+			StateAtEmission: stateAtEmission,
+			At:              now,
+		}), WakeEvent{
+			ItemID:          itemID,
+			ManagerSession:  managerSession,
+			Carrier:         carrier,
+			Kind:            WakeReserved,
+			StateAtEmission: stateAtEmission,
+			At:              now,
+		})
+	})
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "reserve wake failed")
+	}
+	return granted, nil
+}
+
+// wakeAllowanceUsed counts the reservations still spent inside the window:
+// reserved minus released.
+func (a *attentionStore) wakeAllowanceUsed(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	managerSession string,
+	now libtime.DateTime,
+) (int, error) {
+	used := 0
+	prefix := itemID.String() + "/" + managerSession + "/"
+	cutoff := now.Add(libtime.Duration(-WakeBudgetWindow))
+	err := a.wakeEvents.Map(
+		ctx, tx,
+		func(ctx context.Context, key string, event WakeEvent) error {
+			if !strings.HasPrefix(key, prefix) || event.At.Before(cutoff) {
+				return nil
+			}
+			switch event.Kind {
+			case WakeReserved:
+				used++
+			case WakeReleased:
+				used--
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "count wake allowances failed")
+	}
+	return used, nil
+}
