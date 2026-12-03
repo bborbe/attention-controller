@@ -585,19 +585,22 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent).To(BeEmpty(), "no second copy, no Enter")
 		})
 
-		It("does not retype when the composer is empty and the transcript has not confirmed", func() {
-			line := "Operator answer, via attention board: allow [" + storeID + "]"
-			delivery.PendingLine = line
-			delivery.PendingAt = 50
-			delivery.HasPendingAt = true
-			// The Enter may have been accepted and the transcript simply not
-			// flushed yet. Retyping here is the second-submission defect.
-			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("delivery uncertain"))
-			Expect(writer.sent).To(BeEmpty(), "no second copy")
-			Expect(delivery.PendingLine).NotTo(BeEmpty())
-		})
+		It(
+			"does not retype when the composer is empty and the transcript has not confirmed",
+			func() {
+				line := "Operator answer, via attention board: allow [" + storeID + "]"
+				delivery.PendingLine = line
+				delivery.PendingAt = 50
+				delivery.HasPendingAt = true
+				// The Enter may have been accepted and the transcript simply not
+				// flushed yet. Retyping here is the second-submission defect.
+				verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+				Expect(verdict).To(Equal(DeliveryRetry))
+				Expect(reason).To(ContainSubstring("delivery uncertain"))
+				Expect(writer.sent).To(BeEmpty(), "no second copy")
+				Expect(delivery.PendingLine).NotTo(BeEmpty())
+			},
+		)
 
 		It("refuses Enter when the composer holds our line plus one edge space", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
