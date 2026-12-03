@@ -7,6 +7,8 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -69,6 +71,49 @@ type eventIngestStore interface {
 type StoreEventSink struct {
 	store       eventIngestStore
 	resolveKind EventIngestProducerKindResolver
+	ledger      eventIngestSessionLedger
+	stateDir    string
+}
+
+// eventIngestSessionLedger is the slice of the session ledger this sink reads
+// to decide whether a question card can be answered by keystroke.
+//
+// ⚠️ It reads the ledger, NOT the event payload. The payload's `pane` comes
+// from WEZTERM_PANE, which a headless worker inherits from its spawner; the
+// ledger's `pane_id` is written for the session itself and is empty for a
+// headless one.
+type eventIngestSessionLedger interface {
+	Get(ctx context.Context, sessionID string) (SessionLedgerEntry, bool, error)
+}
+
+// StoreEventSinkOption configures an optional collaborator on the sink.
+//
+// It exists so NewStoreEventSink can grow collaborators without a positional
+// parameter that every call site has to be edited to pass nil through.
+type StoreEventSinkOption interface {
+	applyStoreEventSinkOption(*StoreEventSink)
+}
+
+// WithEventIngestSessionLedger attaches the ledger the sink reads before it
+// publishes a question card, and the state directory its suppression record is
+// written to. A nil ledger leaves every card published.
+func WithEventIngestSessionLedger(
+	ledger SessionLedgerStore,
+	stateDir string,
+) StoreEventSinkOption {
+	return eventIngestLedgerOption{ledger: ledger, stateDir: stateDir}
+}
+
+type eventIngestLedgerOption struct {
+	ledger   SessionLedgerStore
+	stateDir string
+}
+
+func (o eventIngestLedgerOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.ledger == nil && o.ledger != nil {
+		sink.ledger = o.ledger
+		sink.stateDir = o.stateDir
+	}
 }
 
 // NewStoreEventSink creates the sink over the store.
@@ -79,17 +124,51 @@ type StoreEventSink struct {
 func NewStoreEventSink(
 	store eventIngestStore,
 	resolveKind EventIngestProducerKindResolver,
+	options ...StoreEventSinkOption,
 ) EventIngestSink {
 	if resolveKind == nil {
 		resolveKind = func(context.Context, string) ProducerKind {
 			return SessionProducerKind
 		}
 	}
-	return &StoreEventSink{store: store, resolveKind: resolveKind}
+	sink := &StoreEventSink{store: store, resolveKind: resolveKind}
+	for _, option := range options {
+		if option != nil {
+			option.applyStoreEventSinkOption(sink)
+		}
+	}
+	return sink
+}
+
+// NewEventIngestSink builds the sink the ingest job and the hold-release arm
+// share, with the session ledger attached.
+//
+// ⚠️ The ledger is what keeps a question card from being published for a
+// session that has no pane: the card is answered by a keystroke in the asking
+// session's pane, so such a session has no channel the card offers. A missing
+// ledger row keeps the card — an unprovable pane is kept rather than stripped.
+func NewEventIngestSink(
+	store AttentionStore,
+	ledger SessionLedgerStore,
+	stateDir string,
+) EventIngestSink {
+	return NewStoreEventSink(
+		store, nil, WithEventIngestSessionLedger(ledger, stateDir),
+	)
 }
 
 // Open forwards one open record as a push.
+//
+// ⚠️ A `question` card whose producer has no pane is not published. That card
+// is answered by a keystroke in the asking session's pane (`MenuQuestionsOf`),
+// so a session with no pane has no channel the card offers — while the store's
+// answer path refuses the same card as a hook menu. Publishing it leaves the
+// operator a live decision that was already settled by another channel.
 func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) error {
+	if s.paneLessQuestion(ctx, record) {
+		s.recordPaneLessSuppression(record)
+		return nil
+	}
 	request := s.pushRequest(ctx, record)
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
@@ -100,6 +179,90 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 		record.Kind,
 	)
 	return nil
+}
+
+// paneLessReason is the suppression record's reason for a question card whose
+// producer has no pane to answer it in.
+const paneLessReason = "producer has no pane"
+
+// paneLessQuestion reports whether the record is a question card whose producer
+// has no pane.
+//
+// ⚠️ It answers true only on POSITIVE evidence — a ledger row that exists and
+// carries an empty `pane_id`. A missing row, an unreadable ledger or a nil
+// reader keeps the card, matching the owned-pane rule: an unprovable pane is
+// kept rather than stripped.
+func (s *StoreEventSink) paneLessQuestion(
+	ctx context.Context,
+	record EventIngestRecord,
+) bool {
+	if record.Kind != "question" || s.ledger == nil || record.SessionID == "" {
+		return false
+	}
+	entry, found, err := s.ledger.Get(ctx, record.SessionID)
+	if err != nil || !found {
+		return false
+	}
+	return entry.PaneID == ""
+}
+
+// recordPaneLessSuppression appends the suppression to the state directory's
+// `suppressed.jsonl` — the same file the Stop branch writes — so the
+// unforwarded-closer diagnostic can see a deliberate non-publication.
+//
+// Best effort: the card is already not published, so a failed record must not
+// fail the ingest and re-queue the batch.
+func (s *StoreEventSink) recordPaneLessSuppression(record EventIngestRecord) {
+	if s.stateDir == "" {
+		glog.V(2).Infof(
+			"job=attention-watcher action=suppress item=%s reason=%s (no state dir)",
+			record.ItemID,
+			paneLessReason,
+		)
+		return
+	}
+	line, err := json.Marshal(map[string]any{
+		"session_id": record.SessionID,
+		"closer":     record.Detail,
+		"reason":     paneLessReason,
+		"ts":         float64(libtime.NewCurrentDateTime().Now().Time().Unix()),
+	})
+	if err != nil {
+		glog.V(2).Infof(
+			"job=attention-watcher action=suppress item=%s marshal failed: %v",
+			record.ItemID,
+			err,
+		)
+		return
+	}
+	file, err := os.OpenFile(
+		filepath.Join(s.stateDir, "suppressed.jsonl"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY,
+		0o600,
+	)
+	if err != nil {
+		glog.V(2).Infof(
+			"job=attention-watcher action=suppress item=%s open failed: %v",
+			record.ItemID,
+			err,
+		)
+		return
+	}
+	defer file.Close()
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		glog.V(2).Infof(
+			"job=attention-watcher action=suppress item=%s write failed: %v",
+			record.ItemID,
+			err,
+		)
+		return
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=suppress item=%s kind=%s reason=%s",
+		record.ItemID,
+		record.Kind,
+		paneLessReason,
+	)
 }
 
 // Close closes the open item the record's dedup key names.
