@@ -1,0 +1,181 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package handler_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+
+	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+	"github.com/gorilla/mux"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/mocks"
+	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/handler"
+)
+
+// A board answer on a permission card is admitted only while a hook invocation
+// holds a live claim. Without one there is no prompt to release it to, and
+// recording it would manufacture an answer the operator is told landed — the
+// defect measured on card 049c338e (2026-12-03).
+var _ = Describe("AttentionClaimHandler", func() {
+	var ctx context.Context
+	var db libkv.DB
+	var store pkg.AttentionStore
+	var claims pkg.ClaimStore
+	var answerHandler http.Handler
+	var claimHandler http.Handler
+	var releaseHandler http.Handler
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		// Real boltkv and a real store: the assertion is on what the store
+		// recorded, not on the call shape.
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+
+		store = pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		claims = pkg.NewClaimStore(db, libtime.NewCurrentDateTime())
+		answerHandler = handler.NewAttentionAnswerHandlerWithClaims(store, claims)
+		claimHandler = handler.NewAttentionClaimHandler(claims)
+		releaseHandler = handler.NewAttentionClaimReleaseHandler(claims)
+	})
+
+	AfterEach(func() {
+		Expect(db.Close()).To(BeNil())
+	})
+
+	pushParkedGate := func() *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "gate-1",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	answer := func(itemID pkg.ItemID, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/1.0/attention/"+itemID.String()+"/answer",
+			strings.NewReader(body),
+		)
+		req = mux.SetURLVars(req, map[string]string{"itemID": itemID.String()})
+		rec := httptest.NewRecorder()
+		answerHandler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	claim := func(itemID pkg.ItemID, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/1.0/attention/"+itemID.String()+"/claim",
+			strings.NewReader(body),
+		)
+		req = mux.SetURLVars(req, map[string]string{"itemID": itemID.String()})
+		rec := httptest.NewRecorder()
+		claimHandler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	release := func(itemID pkg.ItemID, invocationID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/1.0/attention/"+itemID.String()+"/claim?invocation_id="+invocationID,
+			nil,
+		)
+		req = mux.SetURLVars(req, map[string]string{"itemID": itemID.String()})
+		rec := httptest.NewRecorder()
+		releaseHandler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	It("refuses a board answer with no live invocation", func() {
+		item := pushParkedGate()
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		// Nothing recorded: the card stays answerable in the pane.
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.Decision).To(BeEmpty())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
+	It("admits a board answer for a live claim and derives resolved_by", func() {
+		item := pushParkedGate()
+
+		rec := claim(item.ItemID, `{"invocation_id":"abc123","producer_id":"session-a"}`)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		rec = answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.Decision).To(Equal(pkg.AllowDecision))
+		// Derived by the store from the claim, never posted by the page.
+		Expect(got.ResolvedBy).To(Equal("invocation:abc123"))
+		Expect(got.AnsweredAt).NotTo(BeNil())
+	})
+
+	It("still admits an arm answer that names its own session", func() {
+		item := pushParkedGate()
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"telegram","resolved_by":"manager-1","decision":"deny"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.ResolvedBy).To(Equal("manager-1"))
+	})
+
+	It("refuses a second live claim on the same item", func() {
+		item := pushParkedGate()
+
+		Expect(claim(item.ItemID, `{"invocation_id":"first"}`).Code).To(Equal(http.StatusOK))
+		Expect(claim(item.ItemID, `{"invocation_id":"second"}`).Code).To(Equal(http.StatusConflict))
+	})
+
+	It("releases the claim so the board is refused again", func() {
+		item := pushParkedGate()
+		Expect(claim(item.ItemID, `{"invocation_id":"abc123"}`).Code).To(Equal(http.StatusOK))
+
+		Expect(release(item.ItemID, "abc123").Code).To(Equal(http.StatusNoContent))
+
+		live, err := claims.LiveClaim(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(live).To(BeNil())
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+	})
+})

@@ -1133,7 +1133,14 @@ func (a *application) createHTTPServer(
 		}
 
 		// Business routes live under /api/1.0/, never in the admin block above.
-		registerAttentionAPIRoutes(router, store, a.TTSURL)
+		// The claim store rides alongside the item store: it is what tells a
+		// board answer whether a hook invocation is still waiting for it.
+		registerAttentionAPIRoutes(
+			router,
+			store,
+			pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			a.TTSURL,
+		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
 		// The watcher's cycle-duration ingest.
@@ -1230,7 +1237,9 @@ func (a *application) createHTTPServer(
 		if err := a.addLegacyJumpListener(ctx, runner, jumpTokens, activator); err != nil {
 			return err
 		}
-		if err := a.addAttentionStoreAPIListener(ctx, runner, store); err != nil {
+		if err := a.addAttentionStoreAPIListener(
+			ctx, runner, store, pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+		); err != nil {
 			return err
 		}
 		runner.Add(ctx, watcher.Run)
@@ -1772,114 +1781,6 @@ func runExpiryRenewal(store pkg.AttentionStore, interval time.Duration) run.Func
 	}
 }
 
-// registerAttentionAPIRoutes wires the JSON business endpoints under
-// /api/1.0/attention. The push entry point takes a producer's declaration;
-// nothing scrapes a pane, a hook event or a rendered closer line.
-//
-// They are registered in one place because gorilla mux matches in registration
-// order and the literal paths must precede the /{itemID} routes: registered
-// after them, `/api/1.0/attention/history` would resolve as an item whose id is
-// literally `history`. Keeping the block whole is what makes that ordering
-// visible; scattering the calls across the caller is how it gets broken
-// silently, and the failure is a 404 on a working endpoint rather than a
-// compile error.
-func registerAttentionAPIRoutes(
-	router *mux.Router,
-	store pkg.AttentionStore,
-	ttsURL string,
-) {
-	router.Path("/api/1.0/attention").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionPushHandler(store))
-	router.Path("/api/1.0/attention").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionReadHandler(store))
-	// Every item regardless of state, for counting what resolved and what
-	// escalated. Registered before /{itemID} so "history" is never read as
-	// an item id.
-	router.Path("/api/1.0/attention/history").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionHistoryHandler(store))
-	// The weekly per-producer misroute count — the reader the item schema names
-	// for a flag. Registered before /{itemID} for the same reason "history" is:
-	// after it, "misroutes" would resolve as an item whose id is literally
-	// `misroutes`, and the endpoint would 404 while looking correctly wired.
-	router.Path("/api/1.0/attention/misroutes").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionMisroutesHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/answer").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandler(store))
-	// Escalation is not a transition: the item stays open, and this route
-	// records which session is carrying it. First to stamp wins; the loser
-	// reads the item back rather than stamping over it.
-	router.Path("/api/1.0/attention/{itemID}/escalate").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionEscalateHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/close").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionCloseHandler(store))
-	// A flag is a field write on an open item, not a transition and not an
-	// answer: the item stays open and answerable. Unflag clears both fields and
-	// is reversible, unlike `closed`.
-	router.Path("/api/1.0/attention/{itemID}/flag").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionFlagHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/unflag").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionUnflagHandler(store))
-	// A rating is a measurement on any item state, not a transition, not an
-	// answer and not a flag: it writes rating/rated_at and nothing else.
-	router.Path("/api/1.0/attention/{itemID}/rate").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionRateHandler(store))
-	// The seen write records that the board painted a card. The store stamps
-	// displayed_at from its own clock, first write wins, and the call is LOCAL —
-	// it is not forwarded upstream, unlike every other per-item write above.
-	router.Path("/api/1.0/attention/{itemID}/seen").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionSeenHandler(store))
-	// The delivery trail. The GET is the one query that answers "did this
-	// item's answer reach the session?"; the POST is called by the arm that
-	// ATTEMPTS delivery — never by the arm that records the answer, which
-	// resolves a target and delivers nothing.
-	router.Path("/api/1.0/attention/{itemID}/attempt").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionAttemptGetHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/attempt").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAttemptRecordHandler(store))
-	// Read-aloud is routed only when a tts server is configured, and the page
-	// renders its control on the same condition. A control that renders while
-	// its endpoint is unrouted is a value presented as working that is not.
-	if ttsURL != "" {
-		router.Path("/api/1.0/attention/{itemID}/speak").
-			Methods(http.MethodPost).
-			Handler(factory.CreateAttentionSpeakHandler(store, ttsURL))
-		// The stop half of the same control, on the same condition: a
-		// toggle whose stop endpoint is unrouted is a control that looks
-		// like it can be stopped and cannot.
-		router.Path("/api/1.0/attention/{itemID}/cancel").
-			Methods(http.MethodPost).
-			Handler(factory.CreateAttentionCancelHandler(ttsURL))
-	}
-	// Single-item read, distinct from the render path above: an arm reads
-	// open items, but a caller checking a transition's outcome (or the
-	// loser of an answer or escalation race reading back) needs the item
-	// whatever state it is in.
-	router.Path("/api/1.0/attention/{itemID}").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionGetHandler(store))
-}
-
-// registerAdminRoutes wires the board router's admin and diagnostics endpoints.
-//
-// ⚠️ Extracted from createHTTPServer for length alone — nothing here is new, and
-// the grouping is the repo's own: `/healthz`, `/readiness`, `/metrics`, the
-// store's reset routes, the log-level switch, `/gc` and the two probe handlers
-// are operational surfaces rather than business ones. Keeping them out of the
-// business-route block below is what makes the two kinds of route tellable
-// apart at a glance, and it is why `/api/1.0/...` starts where it does.
 func registerAdminRoutes(
 	ctx context.Context,
 	router *mux.Router,
@@ -1953,13 +1854,14 @@ func (a *application) addLegacyJumpListener(
 // this listener advertised a board it does not serve.
 func (a *application) createAttentionStoreAPIHandler(
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	token string,
 ) http.Handler {
 	router := mux.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return factory.CreateBearerTokenHandler(next, token)
 	})
-	registerAttentionAPIRoutes(router, store, a.TTSURL)
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL)
 	return router
 }
 
@@ -1980,6 +1882,7 @@ func (a *application) addAttentionStoreAPIListener(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 ) error {
 	if a.AttentionStoreListen == "" {
 		glog.Warningf("attention store api listener disabled (attention-store-listen is empty)")
@@ -1992,7 +1895,7 @@ func (a *application) addAttentionStoreAPIListener(
 	glog.V(2).Infof("starting attention store api server listen on %s", a.AttentionStoreListen)
 	runner.Add(ctx, libhttp.NewServer(
 		a.AttentionStoreListen,
-		a.createAttentionStoreAPIHandler(store, a.AttentionStoreToken),
+		a.createAttentionStoreAPIHandler(store, claims, a.AttentionStoreToken),
 	).Run)
 	return nil
 }

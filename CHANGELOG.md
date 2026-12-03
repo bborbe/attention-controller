@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **a board answer releases a tab session's permission prompt, and only while the hook invocation is live.** `POST /api/1.0/attention/{itemID}/claim` registers one hook invocation against an item — a minted UUID, never the session, the pane or the tool call's text, which a replacement prompt shares — and `DELETE` releases it. The answer route admits a `permission` decision that carries no `resolved_by` only while a live claim exists, and then derives `resolved_by=invocation:<id>` itself; with no claim it refuses `409 no live invocation: answer in the pane` and records nothing. The hook registers its claim before it waits, accepts the HELD card the store keeps open until a delivered attempt is on record (previously it refused on `state`), and refuses an answer minted for a previous invocation. Contract: `docs/permission-answer-path.md`. Measured on card `049c338e` (2026-12-03), whose board answer was closed `undeliverable` while the prompt stayed open. Task: 82419028-f391-44f0-b2da-d00906d91b53
+
 ## v0.120.1
 
 - fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e

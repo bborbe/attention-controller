@@ -54,11 +54,48 @@ type recordingClient struct {
 	attemptCalls   int
 	subscribeCalls int
 	attempts       []recordedAttempt
+	// claimErr, when set, makes Claim fail — the fail-open path.
+	claimErr error
+	// claims and releases record the invocation ids this client was given, so a
+	// spec asserts the claim was registered and released rather than inferring it.
+	claims   []string
+	releases []string
+	// resolveOnClaim makes Claim answer the item for this invocation, which is
+	// what the store does on the board path: resolved_by is derived from the live
+	// claim, never posted by the page.
+	resolveOnClaim bool
 	// trace is the shared ordering trace. RecordAttempt appends "attempt" to it
 	// and the stdout wrapper appends "stdout", so a spec asserts that the answer
 	// reached stdout BEFORE the record was posted instead of inferring it from
 	// call counts — counts are identical whichever order they happened in.
 	trace *[]string
+}
+
+// Claim records the invocation id and honours claimErr.
+func (c *recordingClient) Claim(
+	_ context.Context,
+	_ pkg.ItemID,
+	invocationID string,
+	_ string,
+) error {
+	if c.claimErr != nil {
+		return c.claimErr
+	}
+	c.claims = append(c.claims, invocationID)
+	if c.resolveOnClaim && c.item != nil {
+		c.item.ResolvedBy = "invocation:" + invocationID
+	}
+	return nil
+}
+
+// ReleaseClaim records the release.
+func (c *recordingClient) ReleaseClaim(
+	_ context.Context,
+	_ pkg.ItemID,
+	invocationID string,
+) error {
+	c.releases = append(c.releases, invocationID)
+	return nil
 }
 
 // traceStdout is the marker the stdout wrapper records.
@@ -366,7 +403,7 @@ var _ = Describe("TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy", 
 	DescribeTable(
 		"TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy checks the three conditions in order",
 		func(c verdictCase) {
-			decision, reason := permissionVerdict(c.item)
+			decision, reason := permissionVerdict(c.item, "")
 			Expect(decision).To(Equal(c.decision))
 			if c.wantReason == "" {
 				Expect(reason).To(BeEmpty())
@@ -407,12 +444,106 @@ var _ = Describe("TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy", 
 	)
 })
 
+// TestPermissionVerdictReleasesABoardAnswer is the release path (SC8). The board
+// posts decision + answered_by: attention-board and never a resolved_by, and the
+// store holds a permission card OPEN with AnsweredAt set until an arm observes
+// delivery (pkg/answer-hold_test.go) — card 049c338e's stored shape, read from
+// GET /api/1.0/attention/history on 2026-12-03. The store now derives
+// resolved_by from the live claim, so the hook sees its own invocation's resolver
+// on a held card and must emit the verdict.
+//
+// The pre-fix build wrote no decision here (state was not answered); the
+// baseline run is recorded in the task's # Progress.
+var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
+	answeredAt := libtime.NewDateTime(2026, 12, 3, 18, 27, 56, 869010000, time.UTC)
+	boardAnswered := func(decision pkg.Decision, resolver string) *pkg.Item {
+		return &pkg.Item{
+			ItemID:          "049c338e705754f4fd0f80d533475cf1",
+			ProducerID:      "65ead3cf-a6aa-4366-a8fb-f5313dae89ea",
+			ProducerKind:    pkg.SessionProducerKind,
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			// Held open until an arm observes delivery.
+			State:      pkg.OpenState,
+			AnsweredAt: &answeredAt,
+			AnsweredBy: "attention-board",
+			Decision:   decision,
+			ResolvedBy: resolver,
+		}
+	}
+
+	DescribeTable(
+		"TestPermissionVerdictReleasesABoardAnswer emits the decision for a held card answered on the board",
+		func(decision pkg.Decision) {
+			got, reason := permissionVerdict(
+				boardAnswered(decision, "invocation:abc123"), "invocation:abc123",
+			)
+			Expect(got).To(Equal(decision))
+			Expect(reason).To(BeEmpty())
+		},
+		Entry("allow", pkg.AllowDecision),
+		Entry("deny", pkg.DenyDecision),
+	)
+
+	It(
+		"TestPermissionVerdictReleasesABoardAnswer refuses an answer recorded for another invocation",
+		func() {
+			got, reason := permissionVerdict(
+				boardAnswered(pkg.AllowDecision, "invocation:previous"), "invocation:mine",
+			)
+			Expect(got).To(BeEmpty())
+			Expect(reason).To(ContainSubstring("not this invocation"))
+		},
+	)
+
+	It("TestPermissionVerdictReleasesABoardAnswer refuses a held card with no answer", func() {
+		item := boardAnswered(pkg.AllowDecision, "invocation:mine")
+		item.AnsweredAt = nil
+		got, reason := permissionVerdict(item, "invocation:mine")
+		Expect(got).To(BeEmpty())
+		Expect(reason).To(ContainSubstring("state"))
+	})
+})
+
+// TestHookClaimsTheLiveInvocation drives the whole release path (SC8): the hook
+// registers a claim for the invocation, the store answers the card for that
+// claim, the hook emits the decision, records exactly one delivered attempt and
+// releases the claim.
+var _ = Describe("TestHookClaimsTheLiveInvocation", func() {
+	It("registers a claim and releases it when the decision is emitted", func() {
+		answeredAt := libtime.DateTime(selectionNotBefore.Add(time.Second))
+		held := newItemFixture(func(i *pkg.Item) {
+			i.AnsweredAt = &answeredAt
+			i.AnsweredBy = "attention-board"
+			i.Decision = pkg.AllowDecision
+		})
+		client := &recordingClient{
+			items:          pkg.Items{held},
+			item:           &held,
+			resolveOnClaim: true,
+		}
+		dir := GinkgoT().TempDir()
+		opts, stdout, _ := newHookOptions(
+			nil,
+			`{"session_id":"session-1","tool_name":"Write","tool_input":{"file_path":"/tmp/w.txt"}}`,
+			map[string]string{"ATTENTION_STATE_DIR": dir},
+			client,
+		)
+		opts.Deadline = 2 * time.Second
+
+		Expect(runWithin(2*time.Second, opts)).To(Succeed())
+		Expect(stdout.String()).To(ContainSubstring("allow"))
+		Expect(client.claims).To(HaveLen(1))
+		Expect(client.releases).To(Equal(client.claims))
+		Expect(client.attemptCalls).To(Equal(1))
+	})
+})
+
 var _ = Describe("TestDenyNeverInferred", func() {
 	It("TestDenyNeverInferred returns no decision for an empty decision", func() {
 		decision, reason := permissionVerdict(&pkg.Item{
 			State:      pkg.AnsweredState,
 			ResolvedBy: "session-1",
-		})
+		}, "")
 		Expect(decision).To(BeEmpty())
 		Expect(decision).ToNot(Equal(pkg.DenyDecision))
 		Expect(reason).To(ContainSubstring("decision"))
@@ -423,7 +554,7 @@ var _ = Describe("TestDenyNeverInferred", func() {
 			State:      pkg.AnsweredState,
 			Decision:   pkg.Decision("maybe"),
 			ResolvedBy: "session-1",
-		})
+		}, "")
 		Expect(decision).To(BeEmpty())
 		Expect(decision).ToNot(Equal(pkg.DenyDecision))
 	})
@@ -778,7 +909,7 @@ func startSettle(
 	started time.Time,
 ) <-chan settleResult {
 	done := make(chan settleResult, 1)
-	go func() { done <- settle(ctx, opts, item, started) }()
+	go func() { done <- settle(ctx, opts, item, started, "") }()
 	return done
 }
 
@@ -796,6 +927,7 @@ var _ = Describe("TestOneSubscriptionNoListRepoll", func() {
 			fixture.opts,
 			newItemFixture(nil),
 			fixture.clock.Now(),
+			"",
 		)
 		Expect(result.Decision).To(Equal(pkg.AllowDecision))
 		Expect(result.ItemID).To(Equal(pkg.ItemID("item-1")))
@@ -859,6 +991,7 @@ var _ = Describe("TestCatchUpReadDecidesWhenAnswerLandedInBaselineGap", func() {
 				fixture.opts,
 				newItemFixture(nil),
 				fixture.clock.Now(),
+				"",
 			)
 			// The OUTCOME, not a call count: a discarded read would pass a counter.
 			Expect(result.Decision).To(Equal(pkg.AllowDecision))

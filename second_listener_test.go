@@ -83,7 +83,11 @@ var _ = Describe("second listener", func() {
 		// ⚠️ TTSURL empty so the read-aloud routes are NOT registered; the route
 		// table this file pins is then the whole of what the second listener
 		// serves.
-		httpHandler = (&application{}).createAttentionStoreAPIHandler(store, secondListenerToken)
+		httpHandler = (&application{}).createAttentionStoreAPIHandler(
+			store,
+			pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			secondListenerToken,
+		)
 
 		// do runs one request through the listener's handler. authorization is
 		// set on the request only when non-empty, so a caller can probe the
@@ -162,7 +166,7 @@ var _ = Describe("second listener", func() {
 			http.MethodPost,
 			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
 			"Bearer "+secondListenerToken,
-			`{"answered_by":"telegram","decision":"allow"}`,
+			`{"answered_by":"telegram","resolved_by":"manager-1","decision":"allow"}`,
 		)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})

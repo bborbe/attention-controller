@@ -1,0 +1,75 @@
+# The live permission invocation
+
+A board answer on a `permission` card may release a prompt in a tab session's pane
+only while the hook invocation that raised it is live. This page is the contract the
+store, the hook and the board implement. Card `049c338e705754f4fd0f80d533475cf1`
+(2026-12-03) is the measurement it exists for: the board accepted `decision: allow`
+for a tab-session `git push` prompt at 18:27:56Z, the card was closed `undeliverable`
+at 18:30:08Z, and the prompt was still open in the pane 25 minutes later.
+
+## Identify: one live invocation
+
+An invocation is identified by a **claim** the hook writes before it waits:
+
+```
+POST /api/1.0/attention/<item_id>/claim
+{ "invocation_id": "<uuid>", "producer_id": "<session>",
+  "expect_digest": "<sha256>", "expires_at": "<RFC3339>" }
+```
+
+- `invocation_id` — a UUID the hook generates at start. **Never** the session id, the
+  pane id, or the tool call's text: a replacement prompt in the same session or pane
+  shares all three, so any of them would let a stale answer reach a new prompt.
+- `item_id` — the one card `selectItem` resolved. The claim binds the invocation to
+  that card and to no other.
+- `expect_digest` — sha256 of the payload prefix the invocation matched. A card
+  re-pushed with different content carries a different digest, so a claim cannot be
+  replayed onto it.
+- `expires_at` — `started_at + HookDeadline + ResolveGrace + FeedGrace`
+  (540 s + 10 s + 10 s = 560 s). The claim is released explicitly on every exit path;
+  expiry is the backstop for a killed hook.
+
+The store keeps at most one live claim per item. A second claim on the same item is
+refused with `409` — two hooks cannot answer one prompt.
+
+## Admit: a board answer for a live invocation
+
+`POST /api/1.0/attention/<id>/answer` with `decision: allow|deny` is accepted for a
+`permission` item **only** when a live claim exists for it. On acceptance the store
+derives `resolved_by = "invocation:" + invocation_id` — never from the caller — and
+stamps `answered_at` in the same write.
+
+With no live claim the route returns `409` with the reason `no live invocation:
+answer in the pane`, and the item stays `open`. That refusal is the same condition
+the board's row view exposes as "the board cannot release this prompt": such a card
+renders no decision control and carries a jump link to the session's own pane.
+
+## Settle: who writes what, on what evidence
+
+1. The hook reads the item, sees `answered` with a `resolved_by` naming **its own**
+   `invocation_id`, and writes the decision to stdout. Stdout is the release; it
+   happens exactly once.
+2. The hook then records exactly one `delivered` attempt and exits.
+3. The store settles the card to `answered` on that attempt.
+4. If the attempt write fails after stdout, the card stays held; when the claim
+   expires the store settles it to `answered` carrying a `failed` marker. There is no
+   second delivery and no pane typing.
+
+## Invariants the tests assert
+
+- An answer whose `answered_at` predates this invocation's `started_at` is refused:
+  a replacement prompt (same session, same pane, identical tool input) never inherits
+  it.
+- A claim that expired before the answer, or between the answer and the hook's read,
+  delivers nothing.
+- Pane typing is not a delivery path for any permission answer — not while the hook
+  is live, not after it expired, not after the human answered in the pane.
+- A failed `delivered` receipt after stdout changes nothing about the release and is
+  recorded, never retried.
+
+## Why the claim and not the item's state
+
+The store cannot infer liveness from a card: an answered-but-held card looks the same
+whether a hook is waiting on it or the hook died an hour ago. Binding the answer to a
+claim is what makes "the board released this prompt" a statement about an invocation
+rather than about a record — the distinction the 2026-12-03 measurement turned on.
