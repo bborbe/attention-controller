@@ -68,9 +68,15 @@ func managerTierAnswerGraceRefused(
 	if resolvedBy != "" && item.AnsweredAt != nil {
 		return false
 	}
+	// ⚠️ The hold is read from the durable marker, never from the top-level
+	// Carrier/Outcome. Those are last-write-wins on a single mutable slot, so any
+	// other arm's attempt write erased the evidence that the settle job held the
+	// gate — measured 2026-12-03 on item 4864d5f1, where `claude-wrapper`'s failed
+	// attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s
+	// into the 120 s grace with no refusal line.
 	if attempt == nil ||
-		attempt.EffectiveOutcome() != HeldOutcome ||
-		attempt.EffectiveCarrier() != routineBashRuleTierManager {
+		attempt.Held == nil ||
+		attempt.Held.Carrier != routineBashRuleTierManager {
 		return false
 	}
 	if operatorArm(answeredBy) || managerArm(answeredBy) {

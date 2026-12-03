@@ -73,6 +73,7 @@ func (a *attentionStore) RecordAttempt(
 			return errors.Wrap(ctx, getErr, "get delivery attempt failed")
 		}
 		carrySettlement(existing, &attempt, outcome)
+		carryHold(existing, &attempt, outcome)
 		// The incident's own shape: a redundant carrier reporting a non-delivery
 		// against a gate that already delivered. Log it so the next occurrence is
 		// diagnosable from the log, not only by reading the record.
@@ -264,6 +265,28 @@ func carrySettlement(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcom
 	}
 	if attempt.Settled == nil && outcome == DeliveredOutcome {
 		attempt.Settled = &DeliverySettlement{
+			Carrier:       attempt.Carrier,
+			AttemptedAt:   attempt.AttemptedAt,
+			TargetSession: attempt.TargetSession,
+		}
+	}
+}
+
+// carryHold sets attempt.Held to the hold this write must keep.
+//
+// A hold is first-write-wins against every non-hold write. The attempt record is
+// one mutable slot per item, and the hold is the only evidence that a gate was
+// declined for a manager — letting a later carrier's `failed`/`retried` write
+// erase it is the escape measured 2026-12-03 on item 4864d5f1.
+//
+// A later HOLD still replaces an earlier one: a policy that starts declining for
+// a different rule must be able to say so, exactly as holdRecorded allows.
+func carryHold(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcome DeliveryOutcome) {
+	if existing != nil && existing.Held != nil {
+		attempt.Held = existing.Held
+	}
+	if outcome == HeldOutcome {
+		attempt.Held = &DeliveryHold{
 			Carrier:       attempt.Carrier,
 			AttemptedAt:   attempt.AttemptedAt,
 			TargetSession: attempt.TargetSession,
