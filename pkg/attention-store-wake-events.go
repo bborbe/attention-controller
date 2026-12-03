@@ -207,6 +207,17 @@ func (a *attentionStore) ReserveWake(
 	}
 	granted := false
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		// ⚠️ The card is validated against the LIVE item inside this transaction,
+		// never against the pass's snapshot. An answer or a close committed after
+		// the snapshot and before the reservation would otherwise still be woken,
+		// recorded as `open`. The drain does the same check on its own read.
+		item, err := a.loadPendingItem(ctx, tx, itemID)
+		if err != nil {
+			return err
+		}
+		if item == nil || item.State != OpenState || heldCard(*item) {
+			return nil
+		}
 		count, err := a.wakeAllowanceUsed(ctx, tx, itemID, managerSession, now)
 		if err != nil {
 			return err
@@ -215,6 +226,9 @@ func (a *attentionStore) ReserveWake(
 			return nil
 		}
 		granted = true
+		// The recorded state is the live one, so the record can never claim a
+		// card was open at emission when it had already been answered.
+		stateAtEmission = wakeStateAtEmission(*item)
 		return a.wakeEvents.Add(ctx, tx, wakeEventKey(WakeEvent{
 			ItemID:          itemID,
 			ManagerSession:  managerSession,

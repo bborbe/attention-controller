@@ -669,49 +669,9 @@ func (p *wakePass) flushPending(
 	}
 	sort.Strings(producers)
 	for _, producer := range producers {
-		batch := byProducer[producer]
-		// A batch that was deferred waits out the window before another probe: a
-		// zero deferredAt makes this difference enormous, so an undeferred batch
-		// never takes it.
-		if p.now.Sub(batch.deferredAt) < libtime.Duration(ManagerWakeBatchWindow) {
-			continue
+		if p.processBatch(manager, producer, byProducer, kept, delivered) {
+			break
 		}
-		// A batch closes when the producer has gone quiet — a pass later than the
-		// last arrival, so no card joined this time — or when it has stayed open
-		// for the whole window. The quiet test is what lets a signal-driven pass
-		// inside the window type a lone card in milliseconds; the window alone
-		// would hold it until it elapsed. A batch that keeps growing closes on the
-		// window.
-		quiet := p.now.Sub(batch.lastSeen) > 0
-		if !quiet && p.now.Sub(batch.firstSeen) < libtime.Duration(ManagerWakeBatchWindow) {
-			continue
-		}
-		typed, parked, reason := p.typeBatch(manager, batch, kept)
-		if parked {
-			p.job.parks[manager] = reason
-			return delivered
-		}
-		if !typed {
-			if p.deferBatch(manager, batch, delivered) {
-				delete(byProducer, producer)
-			}
-			continue
-		}
-		if batch.queued {
-			glog.V(2).Infof(
-				"job=manager-wake action=wake_drained manager=%s items=%v",
-				manager, batchItemIDs(batch),
-			)
-		}
-		// ⚠️ Clear the persisted record too. A record written on an earlier
-		// deferral would otherwise outlive this delivery, and the turn-boundary
-		// drain would return the still-open item a second time — exactly-once
-		// would hold within each path but not across them.
-		p.clearDeliveredWakes(manager, batch)
-		for _, item := range batch.items {
-			delivered[item.ItemID] = struct{}{}
-		}
-		delete(byProducer, producer)
 	}
 	if len(byProducer) == 0 {
 		delete(p.job.pending, manager)
@@ -719,27 +679,74 @@ func (p *wakePass) flushPending(
 	return delivered
 }
 
-// deferBatch handles one deferred delivery attempt: it drops the items the store
-// drain has already delivered, records the remaining wake durably, and starts
-// the window the next probe waits out. It reports whether the batch is now empty.
-func (p *wakePass) deferBatch(
+// processBatch runs one producer's batch: it waits out the window, drops a card
+// the drain already delivered, types what the budget grants and records the
+// outcome. It reports a park, which stops the pass.
+func (p *wakePass) processBatch(
+	manager string,
+	producer string,
+	byProducer map[string]*managerWakeBatch,
+	kept map[ItemID]Item,
+	delivered map[ItemID]struct{},
+) bool {
+	batch := byProducer[producer]
+	// A batch that was deferred waits out the window before another probe.
+	if p.now.Sub(batch.deferredAt) < libtime.Duration(ManagerWakeBatchWindow) {
+		return false
+	}
+	// A batch closes when the producer has gone quiet, or when it has stayed open
+	// for the whole window.
+	quiet := p.now.Sub(batch.lastSeen) > 0
+	if !quiet && p.now.Sub(batch.firstSeen) < libtime.Duration(ManagerWakeBatchWindow) {
+		return false
+	}
+	if p.dropDelivered(manager, batch, delivered) {
+		delete(byProducer, producer)
+		return false
+	}
+	typed, parked, reason := p.typeBatch(manager, batch, kept)
+	if parked {
+		p.job.parks[manager] = reason
+		return true
+	}
+	if !typed {
+		if p.deferBatch(manager, batch) {
+			delete(byProducer, producer)
+		}
+		return false
+	}
+	if batch.queued {
+		glog.V(2).Infof(
+			"job=manager-wake action=wake_drained manager=%s items=%v",
+			manager, batchItemIDs(batch),
+		)
+	}
+	p.clearDeliveredWakes(manager, batch)
+	for _, item := range batch.items {
+		delivered[item.ItemID] = struct{}{}
+	}
+	delete(byProducer, producer)
+	return false
+}
+
+// dropDelivered drops the batch's already-delivered items and counts them. It
+// reports whether the batch is now empty.
+func (p *wakePass) dropDelivered(
 	manager string,
 	batch *managerWakeBatch,
 	delivered map[ItemID]struct{},
 ) bool {
-	// ⚠️ A wake the store drain has delivered IS delivered. Drop it from the
-	// batch and count it as an emission; otherwise the next deferral writes the
-	// pending record again and the next turn boundary returns the same item a
-	// second time — the repeated drain measured 2026-12-03 (one item returned by
-	// three paths inside three minutes).
-	if drained := p.dropDrainedItems(manager, batch); len(drained) > 0 {
-		for id := range drained {
-			delivered[id] = struct{}{}
-		}
-		if len(batch.items) == 0 {
-			return true
-		}
+	drained := p.dropDrainedItems(manager, batch)
+	for id := range drained {
+		delivered[id] = struct{}{}
 	}
+	return len(drained) > 0 && len(batch.items) == 0
+}
+
+// deferBatch handles one deferred delivery attempt: it records the wake durably
+// and starts the window the next probe waits out. It reports whether the batch is
+// now empty.
+func (p *wakePass) deferBatch(manager string, batch *managerWakeBatch) bool {
 	// Deferred: nothing was typed and nothing failed. Log the queued state so the
 	// retention is observable (a later wake_drained names the same ids), then
 	// record it so the next probe waits out the window instead of firing on the
