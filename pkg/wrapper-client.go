@@ -65,6 +65,14 @@ type WrapperSession struct {
 	State string `json:"state"`
 	// Question is the pending question, or nil when none is pending.
 	Question *WrapperQuestion `json:"question"`
+	// QuestionUnreadable marks a record whose `question` field was present but
+	// could not be decoded.
+	//
+	// ⚠️ It exists so a malformed question cannot masquerade as "no question
+	// pending": the two read identically through `Question == nil`, and a release
+	// check that treated a decode failure as an empty park would confirm a gate
+	// nobody observed closing.
+	QuestionUnreadable bool `json:"-"`
 }
 
 // ClaudeWrapperClient talks to the claude-wrapper that owns a headless child's
@@ -217,6 +225,10 @@ func (c *claudeWrapperClient) Probe(
 		if err := json.Unmarshal(envelope.Question, &question); err == nil {
 			question.Raw = envelope.Question
 			session.Question = &question
+		} else {
+			// Present but undecodable: NOT "no question pending". See
+			// WrapperSession.QuestionUnreadable.
+			session.QuestionUnreadable = true
 		}
 	}
 	return WrapperProbeOK, session
@@ -342,7 +354,7 @@ func (c *claudeWrapperClient) AwaitRelease(
 	deadline := time.Now().Add(releaseConfirmBound)
 	for {
 		state, session := c.Probe(ctx, sessionID)
-		if state == WrapperProbeOK && session != nil &&
+		if state == WrapperProbeOK && session != nil && !session.QuestionUnreadable &&
 			(session.Question == nil || session.Question.RequestID != requestID) {
 			return true
 		}
