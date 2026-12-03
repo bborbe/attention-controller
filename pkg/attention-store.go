@@ -240,6 +240,29 @@ type AttentionStore interface {
 	// evidence; this method does not re-check the attempt trail.
 	SettleAnswer(ctx context.Context, itemID ItemID) (*Item, error)
 
+	// ReopenAfterFailedDelivery returns a card to the answerable set when its
+	// delivery ended undelivered while the question was still open.
+	//
+	// It moves `answered` -> `open`, and a held card (`open` + `answered_at`)
+	// back to `open` with its answer cleared. It keeps the failed answer's
+	// value, answerer and time and the id of the attempt that failed in
+	// FailedAnswer, sets AnswerDelivery to `failed_returned`, clears
+	// `answered_at` so the card is answerable again, and clears the attempt
+	// count and any delivery park so a second answer starts fresh.
+	//
+	// ⚠️ It is a no-op on an item that carries no answer (nothing to reopen) and
+	// on an item that is not `answered` or held. It never touches a `closed`
+	// item — a close is terminal. attemptID and reason are recorded, never
+	// invented: an unknown attempt id stays empty.
+	//
+	// See [[Attention Item Schema]] § Delivery attempts → The reopen contract.
+	ReopenAfterFailedDelivery(
+		ctx context.Context,
+		itemID ItemID,
+		attemptID string,
+		reason string,
+	) (*Item, error)
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read

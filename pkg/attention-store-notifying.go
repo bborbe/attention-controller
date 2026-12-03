@@ -389,6 +389,22 @@ func (n *notifyingAttentionStore) SettleAnswer(ctx context.Context, itemID ItemI
 	return item, nil
 }
 
+// ReopenAfterFailedDelivery delegates and signals on success: a card returning
+// to the answerable set is a board-visible change.
+func (n *notifyingAttentionStore) ReopenAfterFailedDelivery(
+	ctx context.Context,
+	itemID ItemID,
+	attemptID string,
+	reason string,
+) (*Item, error) {
+	item, err := n.store.ReopenAfterFailedDelivery(ctx, itemID, attemptID, reason)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
 // SweepAnswered delegates and signals ONLY when it closed something.
 //
 // ⚠️ The conditional is the point, not a micro-optimisation. Every other write

@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **an answer whose delivery fails while its question is still open reopens the card instead of settling it as answered, so the operator can answer again.** `closeOverdueHeld` and the retry bound now call a new `ReopenAfterFailedDelivery`, which moves `answered → open` (or returns a held card to `open` with its answer cleared), preserves the failed answer's value, answerer and time and the attempt id in `Item.FailedAnswer`, sets the new `answer_delivery` field to `failed_returned`, and clears the attempt count and park so a second answer starts fresh. The reopened card's stale answered-index entry is removed, or the board would suppress it as a redundant re-raise of its own answered record. Measured 2026-12-03 on card `049c338e…`: answered on the board, one `retry`, then settled `closed` with the undeliverable marker while the prompt was still open in the pane. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
+
 ## v0.120.1
 
 - fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e

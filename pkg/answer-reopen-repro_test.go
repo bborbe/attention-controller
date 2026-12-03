@@ -4,20 +4,19 @@
 
 package pkg_test
 
-// This file pins the defect that
-// [[A Board Answer That Cannot Be Delivered Closes Its Card as Undeliverable, So
-// the Operator Never Learns the Answer Was Lost]] removes. It reproduces live
-// card 049c338e705754f4fd0f80d533475cf1 on the 2026-12-03 board: a held
-// `permission` card, one `retry` attempt, then an arm-named close 2 m 12 s after
-// the answer. On origin/master (v0.120.1, e6fd1cc) the close settles the card
-// `closed` and writes the undeliverable marker, so the answer is lost while the
-// question is still open in the pane.
+// This file records the 049c338e705754f4fd0f80d533475cf1 path as the SC6
+// reproduction, and pins the half of it that the reopen fix KEEPS.
 //
-// ⚠️ This spec asserts the DEFECTIVE behaviour on purpose. It is the
-// reproduction SC6 requires, and it fails on the fix. When the reopen
-// transition lands it must be REWRITTEN to assert `open` + answerable + the
-// failure reason on the row, never deleted — a deleted reproduction loses the
-// evidence that the defect existed.
+// The live card was a held `permission` card, one `retry` attempt, then an
+// ARM-NAMED close 2 m 12 s after the answer. That close is the operator's own
+// corner X on a dimmed card, and the 2026-11-21 ruling keeps it: it still closes
+// the card and writes the undeliverable marker. The reopen fix does NOT change
+// this path — it changes the DELIVERY BOUND, which is a different closer (see
+// answer-reopen_test.go and the bound specs in attention-watcher-job_test.go).
+//
+// ⚠️ So this spec is deliberately still green after the fix, and that is the
+// point: it proves the arm-close path was not disturbed while the bound path
+// changed. Deleting it would lose the evidence that the two closers are distinct.
 //
 // The suite setup is repeated rather than shared, for the reason
 // attention-store-close_test.go gives: each file's Describe owns its own store.
