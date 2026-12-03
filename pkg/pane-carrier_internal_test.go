@@ -530,12 +530,13 @@ var _ = Describe("pane carrier", func() {
 		Expect(writer.sent[0].text).To(Equal("/vault-cli:prepare-compact"))
 	})
 
-	It("retries when send-text fails and clears the pending marker", func() {
+	It("keeps the marker when send-text fails, because nothing is proven", func() {
 		writer.sendErr = errors.New("pane gone")
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("send-text"))
-		Expect(delivery.PendingLine).To(BeEmpty())
+		Expect(reason).To(ContainSubstring("delivery uncertain"))
+		Expect(delivery.PendingLine).NotTo(BeEmpty(),
+			"a subprocess error does not prove nothing reached WezTerm")
 	})
 
 	// ⚠️ SC7/SC2 — the swallowed Enter. The TUI drops the `\r`, so the answer is
@@ -559,7 +560,9 @@ var _ = Describe("pane carrier", func() {
 				"the marker stays so the next pass recognises its own line")
 			Expect(writer.composer[7]).To(Equal(ComposerBusy),
 				"the text is preserved, never erased")
-			Expect(writer.composerLine[7]).To(ContainSubstring("allow"))
+			Expect(writer.composerLine[7]).To(Equal(
+				"Operator answer, via attention board: allow ["+storeID+"]"),
+				"the composer holds the carrier's line byte-for-byte")
 		})
 
 		It("sends no keystroke after the last Enter", func() {
@@ -580,6 +583,34 @@ var _ = Describe("pane carrier", func() {
 			Expect(reason).To(ContainSubstring("holds this answer unsubmitted"))
 			Expect(reason).To(ContainSubstring("delivery uncertain"))
 			Expect(writer.sent).To(BeEmpty(), "no second copy, no Enter")
+		})
+
+		It("does not retype when the composer is empty and the transcript has not confirmed", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			// The Enter may have been accepted and the transcript simply not
+			// flushed yet. Retyping here is the second-submission defect.
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sent).To(BeEmpty(), "no second copy")
+			Expect(delivery.PendingLine).NotTo(BeEmpty())
+		})
+
+		It("refuses Enter when the composer holds our line plus one edge space", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line + " "
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("did not type"),
+				"an edge-space edit is a human's, not ours")
+			Expect(writer.sent).To(BeEmpty())
 		})
 	})
 
@@ -617,6 +648,12 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.events[i-1]).To(Equal("obs"),
 				"keystroke %d was sent on an older read", i)
 		}
+		// The retype guard, the typed-line guard, the draw poll and the Enter
+		// guard are FOUR reads. Removing the Enter guard collapses this sequence
+		// to five events and the loop above would still pass — which is why the
+		// sequence itself is pinned.
+		Expect(writer.events).To(Equal(
+			[]string{"obs", "obs", "send", "obs", "obs", "send"}))
 	})
 
 	// ⚠️ SC10 — a pane that changes between the observation and the mutation.

@@ -206,24 +206,66 @@ func (w *weztermPaneTextWriter) ObserveComposer(
 	if !ok {
 		return ComposerObservation{State: ComposerUnknown}
 	}
-	if strings.Contains(text, menuMark) {
+	return observeComposerText(text)
+}
+
+// observeComposerText classifies one captured pane text.
+//
+// ⚠️ It is a pure function so the parser is exercised against captured pane text
+// rather than against an injected state — the injection let a parser defect and
+// a test both pass.
+func observeComposerText(text string) ComposerObservation {
+	lines := strings.Split(text, "\n")
+	composerAt := -1
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-composerScanLines; i-- {
+		if strings.HasPrefix(lines[i], composerPromptGlyph) {
+			composerAt = i
+			break
+		}
+	}
+	if composerAt < 0 {
+		// No composer near the bottom. ⚠️ An older echoed prompt higher up is NOT
+		// the input line: accepting one would type into a pane whose real input
+		// was never seen.
+		return ComposerObservation{State: ComposerUnknown}
+	}
+	if hasDialogFooter(lines, composerAt) {
 		return ComposerObservation{State: ComposerDialog}
 	}
-	lines := strings.Split(text, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if !strings.HasPrefix(lines[i], composerPromptGlyph) {
-			continue
-		}
-		content := strings.TrimSpace(strings.TrimPrefix(lines[i], composerPromptGlyph))
-		if content == "" {
-			return ComposerObservation{State: ComposerEmpty}
-		}
-		if isMenuRow(content, lines) {
-			return ComposerObservation{State: ComposerDialog}
-		}
-		return ComposerObservation{State: ComposerBusy, Line: content}
+	content := composerContent(lines[composerAt])
+	if content == "" {
+		return ComposerObservation{State: ComposerEmpty}
 	}
-	return ComposerObservation{State: ComposerUnknown}
+	if isMenuRow(content, lines) {
+		return ComposerObservation{State: ComposerDialog}
+	}
+	return ComposerObservation{State: ComposerBusy, Line: content}
+}
+
+// composerContent strips the prompt glyph and the single padding space it draws.
+//
+// ⚠️ Exactly ONE space. An empty composer renders `❯ `, so a human's space-only
+// draft renders `❯  ` and must read as busy, never as empty — trimming all
+// whitespace would let the carrier type into a draft it cannot see.
+func composerContent(line string) string {
+	content := strings.TrimPrefix(line, composerPromptGlyph)
+	return strings.TrimPrefix(content, " ")
+}
+
+// hasDialogFooter reports whether a dialog footer is drawn BELOW the composer
+// line.
+//
+// ⚠️ Searching the whole viewport was wrong: an answer whose own text contains
+// "Enter to select" made its composer read as a dialog and blocked its own
+// submission. The footer a menu draws sits under the options, i.e. below the
+// selected row that carries the glyph.
+func hasDialogFooter(lines []string, composerAt int) bool {
+	for i := composerAt + 1; i < len(lines) && i <= composerAt+menuScanLines; i++ {
+		if strings.Contains(lines[i], menuMark) {
+			return true
+		}
+	}
+	return false
 }
 
 // isMenuRow reports whether the composer line is a dialog's selected row rather
@@ -253,6 +295,11 @@ var menuRowPattern = regexp.MustCompile(`^\d+\.\s`)
 // A dialog is drawn at the bottom, so a numbered line in the scrollback must not
 // turn a typed answer into a dialog.
 const menuScanLines = 12
+
+// composerScanLines bounds how far up the pane the composer is looked for. The
+// input is drawn near the bottom, under the transcript and above the status
+// line; an older echoed prompt higher up is not the input line.
+const composerScanLines = 8
 
 // Text returns the pane's visible text.
 func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {

@@ -341,10 +341,18 @@ func (c *paneCarrier) retypeGuard(
 	if verdict, why := composerGuard(pane, state, pending); verdict != "" {
 		return verdict, why
 	}
-	// Empty composer and nothing in the transcript. That is NOT yet proof the
-	// copy was swallowed: the harness writes the transcript asynchronously, so
-	// a delivery that has already started a turn can be absent for tens of
-	// seconds. Retype only once the file has demonstrably moved past the mark.
+	// The composer no longer holds the line and the transcript does not show it.
+	//
+	// ⚠️ For a board answer this is UNCERTAIN, never a licence to type again. The
+	// Enter may have been accepted with the transcript still flushing, and
+	// PendingLine is the only record of what was typed — a second copy is worse
+	// than a late confirmation. Bare sends (manager wakes, the compact trio) keep
+	// the retype path: their delivery has no transcript proof at all.
+	if !bare {
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+			" no longer holds the typed line and the transcript does not show it — " +
+			"delivery uncertain"
+	}
 	if nowAt, ok := c.transcripts.Offset(delivery.SessionID); ok &&
 		delivery.HasPendingAt && nowAt-delivery.PendingAt < transcriptLagBytes {
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
@@ -374,7 +382,7 @@ func composerGuard(
 	case ComposerUnknown:
 		return DeliveryRetry, "pane " + n + " composer is unreadable"
 	case ComposerBusy:
-		if ownLine != "" && sameComposerLine(obs.Line, ownLine) {
+		if ownLine != "" && composerHoldsLine(obs.Line, ownLine) {
 			return DeliveryRetry, "pane " + n +
 				" holds this answer unsubmitted — delivery uncertain, no keystroke sent"
 		}
@@ -384,11 +392,25 @@ func composerGuard(
 	return DeliveryRetry, "pane " + n + " composer is " + string(obs.State)
 }
 
-// sameComposerLine reports whether the composer holds exactly the line this
-// delivery typed. The pane trims trailing spaces, so the comparison does too.
-func sameComposerLine(got, want string) bool {
-	return strings.TrimSpace(got) == strings.TrimSpace(want)
+// composerHoldsLine reports whether the composer's visible line is the line this
+// delivery typed.
+//
+// ⚠️ Exact equality first, and NO whitespace trimming: a human's edge-space edit
+// must not authorise Enter. A longer typed line wraps, so the composer's LAST row
+// holds only its tail — that tail is accepted only when it is a suffix of what
+// was typed and long enough to be a tail rather than a coincidence.
+func composerHoldsLine(got, want string) bool {
+	if got == want {
+		return true
+	}
+	if len(got) >= composerTailBytes && len(got) < len(want) {
+		return strings.HasSuffix(want, got)
+	}
+	return false
 }
+
+// composerTailBytes is the shortest visible tail accepted as a wrapped line.
+const composerTailBytes = 24
 
 // describeComposer names what the composer holds, for a reason string.
 func describeComposer(obs ComposerObservation) string {
@@ -428,8 +450,10 @@ func (c *paneCarrier) send(
 		return verdict, why
 	}
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
-		delivery.clearPending()
-		return DeliveryRetry, "send-text into pane " + strconv.Itoa(pane) + " failed"
+		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
+		// WezTerm, and a later retype would then deliver a second copy.
+		return DeliveryRetry, "send-text into pane " + strconv.Itoa(pane) +
+			" failed — delivery uncertain"
 	}
 	if !c.waitForDrawn(ctx, pane) {
 		// Never retype HERE: the text may yet land, and a second copy is worse.
@@ -439,11 +463,11 @@ func (c *paneCarrier) send(
 		return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
 			", but the text never showed in the composer (" +
 			describeComposer(c.writer.ObserveComposer(ctx, pane)) +
-			") — submit not sent"
+			") — submit not sent, delivery uncertain"
 	}
 	for attempt := 1; attempt <= c.submitAttempts; attempt++ {
 		obs := c.writer.ObserveComposer(ctx, pane)
-		if obs.State != ComposerBusy || !sameComposerLine(obs.Line, line) {
+		if obs.State != ComposerBusy || !composerHoldsLine(obs.Line, line) {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 				") — no Enter sent, delivery uncertain"
@@ -464,7 +488,7 @@ func (c *paneCarrier) send(
 	// arrive, and the composer may hold the text. `PendingLine` stays set, so the
 	// caller's retry re-checks the transcript and never types a second copy.
 	obs := c.writer.ObserveComposer(ctx, pane)
-	if obs.State == ComposerBusy && sameComposerLine(obs.Line, line) {
+	if obs.State == ComposerBusy && composerHoldsLine(obs.Line, line) {
 		return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
 			", but the answer did not submit after " + strconv.Itoa(c.submitAttempts) +
 			" Enters — delivery uncertain"
