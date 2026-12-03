@@ -5,6 +5,7 @@
 package attnlog_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 
@@ -243,5 +244,74 @@ var _ = Describe("UserPromptSubmit system envelope", func() {
 		line := readEventLines(filepath.Join(stateDir, "s1.events.jsonl"))[0]
 		Expect(line["answerer_session"]).To(Equal(""))
 		Expect(line["answerer_kind"]).To(Equal("no_answerer"))
+	})
+})
+
+// fakePaneReader answers the ledger lookup from a fixed row, so a spec can
+// drive the pane-less branch without a board.
+type fakePaneReader struct {
+	pane  string
+	known bool
+}
+
+func (f fakePaneReader) PaneOf(context.Context, string) (string, bool) {
+	return f.pane, f.known
+}
+
+var _ = Describe("Stop pane-less pick suppression", func() {
+	var stateDir string
+
+	BeforeEach(func() {
+		stateDir = GinkgoT().TempDir()
+	})
+
+	It("suppresses a pick closer whose producer has no pane", func() {
+		app := newApp(stateDir)
+		app.Ledger = fakePaneReader{pane: "", known: true}
+
+		Expect(handle(app, stopBody("👤 You: pick — 1. Postgres · 2. SQLite"))).To(BeNil())
+
+		Expect(readJSONFile(filepath.Join(stateDir, "s1.open.json"))["kind"]).To(Equal("idle"))
+		lines := readEventLines(filepath.Join(stateDir, "suppressed.jsonl"))
+		Expect(lines).To(HaveLen(1))
+		Expect(lines[0]["session_id"]).To(Equal("s1"))
+		Expect(lines[0]["closer"]).To(Equal("pick — 1. Postgres · 2. SQLite"))
+		Expect(lines[0]["reason"]).To(Equal("producer has no pane"))
+	})
+
+	It("mints the pick closer when the producer has a pane", func() {
+		app := newApp(stateDir)
+		app.Ledger = fakePaneReader{pane: "42", known: true}
+
+		Expect(handle(app, stopBody("👤 You: pick — 1. Postgres · 2. SQLite"))).To(BeNil())
+
+		Expect(readJSONFile(filepath.Join(stateDir, "s1.open.json"))["kind"]).To(Equal("question"))
+		Expect(filepath.Join(stateDir, "suppressed.jsonl")).NotTo(BeAnExistingFile())
+	})
+
+	It("mints the pick closer when the session has no ledger row", func() {
+		app := newApp(stateDir)
+		app.Ledger = fakePaneReader{known: false}
+
+		Expect(handle(app, stopBody("👤 You: pick — 1. Postgres · 2. SQLite"))).To(BeNil())
+
+		Expect(readJSONFile(filepath.Join(stateDir, "s1.open.json"))["kind"]).To(Equal("question"))
+	})
+
+	It("mints the pick closer when no ledger reader is wired", func() {
+		Expect(
+			handle(newApp(stateDir), stopBody("👤 You: pick — 1. Postgres · 2. SQLite")),
+		).To(BeNil())
+
+		Expect(readJSONFile(filepath.Join(stateDir, "s1.open.json"))["kind"]).To(Equal("question"))
+	})
+
+	It("leaves a pane-less approve closer alone", func() {
+		app := newApp(stateDir)
+		app.Ledger = fakePaneReader{pane: "", known: true}
+
+		Expect(handle(app, stopBody("👤 You: approve: run it"))).To(BeNil())
+
+		Expect(readJSONFile(filepath.Join(stateDir, "s1.open.json"))["kind"]).To(Equal("question"))
 	})
 })

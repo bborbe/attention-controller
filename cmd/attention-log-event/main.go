@@ -28,5 +28,9 @@ func main() {
 func run() error {
 	app := attnlog.NewApp()
 	app.Panes = attnlogpanes.New()
+	// The Stop branch asks the ledger whether a `pick` closer's producer has a
+	// pane, so a card no keystroke can answer is never published. A board that
+	// cannot be read leaves the pane unprovable and the card is kept.
+	app.Ledger = attnlog.NewHTTPSessionPaneReader("")
 	return app.Handle(os.Stdin)
 }

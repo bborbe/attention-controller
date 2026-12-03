@@ -43,6 +43,10 @@ type App struct {
 	// consulted only on an item-opening event; nil leaves ownership unprovable
 	// and keeps the recorded pane.
 	Panes PaneLister
+	// Ledger reports whether the asking session occupies a pane. It is consulted
+	// only for a `pick` closer, and nil — or a reader that cannot resolve the
+	// session — leaves the pane unprovable and keeps the card.
+	Ledger SessionPaneReader
 	// Hostname returns the machine name the open item records. It defaults to
 	// os.Hostname.
 	Hostname func() string
