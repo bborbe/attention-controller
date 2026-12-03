@@ -48,13 +48,75 @@ const ownerTierMaxDepth = 8
 // calls it once per push, which is exactly when the freshest spawn edge
 // matters; a cached copy would resolve a card against the ledger as it stood
 // when the process booted.
-func NewOwnerTier(ledger SessionLedgerStore, scope GoalScope) OwnerTier {
-	return &ownerTier{ledger: ledger, scope: scope}
+func NewOwnerTier(
+	ledger SessionLedgerStore,
+	scope GoalScope,
+	fleets ...FleetManagerRegistry,
+) OwnerTier {
+	var fleet FleetManagerRegistry
+	if len(fleets) > 0 {
+		fleet = fleets[0]
+	}
+	return &ownerTier{ledger: ledger, scope: scope, fleet: fleet}
+}
+
+// TierManager answers whether a session is ITSELF the manager of a target tier,
+// as opposed to a worker whose work belongs to that tier.
+//
+// ⚠️ It is a separate, optional interface rather than a GoalScope method: the
+// question is "is this session the manager", which only the vault's page stamps
+// can answer, and adding it to GoalScope would break every existing fake for a
+// method most of them never need.
+type TierManager interface {
+	IsManagerOf(session string, target Target) bool
 }
 
 type ownerTier struct {
 	ledger SessionLedgerStore
 	scope  GoalScope
+	fleet  FleetManagerRegistry
+}
+
+// NextTier returns the rung above target when sessionID is itself the manager
+// of target, and false otherwise.
+//
+// ⚠️ This is the own-tier guard's input. The store's structural resolution
+// returns the producer's OWN subject (a goal manager resolves to its own goal),
+// which is correct for a worker but leaves a manager's card on a tier nobody can
+// answer. `ownerTierOf` must not change — the wake job's `ownsTier` reads it —
+// so the lift happens here, on the push path only.
+func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Target) (Target, bool) {
+	if sessionID == "" || target.IsOperator() {
+		return "", false
+	}
+	if target == FleetTarget {
+		if !o.isFleetManager(ctx, sessionID) {
+			return "", false
+		}
+		return nextTarget(target, o.scope)
+	}
+	manager, ok := o.scope.(TierManager)
+	if !ok || !manager.IsManagerOf(sessionID, target) {
+		return "", false
+	}
+	return nextTarget(target, o.scope)
+}
+
+// isFleetManager reports whether sessionID is registered as a Fleet Manager.
+//
+// ⚠️ Any registration counts, not only the newest live one: this is the
+// STRUCTURAL half (the store never reads liveness), and the wake job's
+// newest-live selection is a routing concern.
+func (o *ownerTier) isFleetManager(ctx context.Context, sessionID string) bool {
+	if o.fleet == nil || sessionID == "" {
+		return false
+	}
+	for _, registration := range o.fleet.Registrations(ctx) {
+		if registration.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // OwnerTier implements OwnerTier.

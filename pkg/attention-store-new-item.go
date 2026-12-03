@@ -49,6 +49,18 @@ func (a *attentionStore) resolveTarget(
 	if !ok || target.IsOperator() {
 		return UndeterminedTarget, nil
 	}
+	// ⚠️ A card produced BY the manager of the tier it resolved to has no
+	// answerer there: a manager cannot answer its own question, and the wake
+	// pass drops a card for the session that produced it (`wakePass.keeps`).
+	// Lift it one rung, on the push path only — `ownerTierOf` is shared with the
+	// wake job's `ownsTier` and must keep returning a manager's own tier.
+	if lifter, lifts := a.ownerTier.(interface {
+		NextTier(context.Context, string, Target) (Target, bool)
+	}); lifts {
+		if next, lifted := lifter.NextTier(ctx, ownerTierSessionID(request), target); lifted {
+			target = next
+		}
+	}
 	after, escalates := target.EscalateAfter()
 	if !escalates {
 		return target, nil
