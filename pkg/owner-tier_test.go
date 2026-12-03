@@ -254,3 +254,345 @@ var _ = Describe("Push computes target and escalate_at", func() {
 		Expect(items[0].EscalateAt).ToNot(BeNil())
 	})
 })
+
+// managerScope is the vault for the own-tier specs: `stubGoalScope` answers the
+// structural subject, and `IsManagerOf` answers whether the session IS the
+// tier's manager — the distinction the lift needs.
+type managerScope struct {
+	*stubGoalScope
+	managers map[string][]pkg.Target
+	topics   map[string]string
+}
+
+func (s *managerScope) IsManagerOf(session string, target pkg.Target) bool {
+	for _, candidate := range s.managers[session] {
+		if candidate == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *managerScope) TopicOf(goal string) (string, bool) {
+	topic, ok := s.topics[goal]
+	return topic, ok
+}
+
+// fleetRegistry is the Fleet Manager registration list, scripted.
+type fleetRegistry struct{ sessions []string }
+
+func (f fleetRegistry) Registrations(context.Context) []pkg.FleetManagerRegistration {
+	out := make([]pkg.FleetManagerRegistration, 0, len(f.sessions))
+	for _, id := range f.sessions {
+		out = append(out, pkg.FleetManagerRegistration{SessionID: id})
+	}
+	return out
+}
+
+// The own-tier defect: a card produced BY a manager must never be stored on that
+// manager's own tier — nobody can answer it there, and the wake pass drops a
+// card for the session that produced it (`wakePass.keeps`). The store's
+// structural resolution returns the producer's OWN subject, so the lift has to
+// happen on the push path.
+var _ = Describe("Push lifts a manager's own card off its own tier", func() {
+	var (
+		ctx context.Context
+		db  libboltkv.DB
+		now libtime.DateTime
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+		now = libtime.NewCurrentDateTime().Now()
+	})
+
+	build := func(
+		entries pkg.SessionLedgerEntries,
+		scope pkg.GoalScope,
+		fleet pkg.FleetManagerRegistry,
+	) pkg.AttentionStore {
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now })
+		ledger := &mocks.SessionLedgerStore{}
+		ledger.ListReturns(entries, nil)
+		return pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			&mocks.SessionLivenessChecker{},
+			clock,
+			libtime.Duration(15*60*1e9),
+			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, scope, fleet)),
+		)
+	}
+
+	// push is a PERMISSION gate: `operatorTier()` returns true for approve, so an
+	// approve push targets the operator before ownership is consulted and the
+	// routing specs would assert nothing.
+	push := func(producer string, kind pkg.ProducerKind, dedup string) pkg.PushRequest {
+		return pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(producer),
+			ProducerKind:    kind,
+			LivenessRef:     pkg.LivenessRef("session:" + producer),
+			DedupKey:        pkg.DedupKey(dedup),
+			InterruptClass:  "permission",
+			Payload:         "which file should the batch write to?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		}
+	}
+
+	It("lifts a goal manager's card to its declaring topic", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		item, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("topic:T")),
+			"a goal manager's own card must not land on its own goal tier")
+		Expect(item.EscalateAt).ToNot(BeNil())
+		Expect(item.EscalateAt.Time()).To(Equal(now.Time().Add(pkg.TopicTierWindow)))
+	})
+
+	It("lifts a goal manager's card raised under a worker's liveness ref", func() {
+		// ⚠️ The lift keys on the PRODUCER, not the liveness subject. The wake
+		// pass drops a self-produced card by `item.ProducerID`; keying the lift on
+		// the liveness session let a manager raise a card under a worker's ref and
+		// still land on its own tier.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"worker-1": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{
+				{SessionID: "goal-mgr", Role: "manager"},
+				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
+			},
+			scope, nil,
+		)
+
+		raised := push("goal-mgr", pkg.SessionProducerKind, "d1")
+		raised.LivenessRef = "session:worker-1"
+
+		item, err := store.Push(ctx, raised)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("topic:T")))
+	})
+
+	It("keeps a scanner's card about a manager on that manager's tier", func() {
+		// ⚠️ The inverse case: the scanner is the producer, the manager is the
+		// liveness subject. The manager CAN answer it, so it must not be lifted —
+		// the unforwarded-closer scanner has exactly this shape in production.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		scanner := push("unforwarded-closers", pkg.SessionProducerKind, "d1")
+		scanner.LivenessRef = "session:goal-mgr"
+
+		item, err := store.Push(ctx, scanner)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("goal:G")))
+	})
+
+	It("lifts a goal manager's card straight to the fleet when no topic declares the goal", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		item, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.FleetTarget))
+		Expect(item.EscalateAt.Time()).To(Equal(now.Time().Add(pkg.FleetTierWindow)))
+	})
+
+	It("lifts a topic manager's card to the fleet", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"topic-mgr": {topic: "T", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"topic-mgr": {pkg.Target("topic:T")}},
+			topics:   map[string]string{},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "topic-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		item, err := store.Push(ctx, push("topic-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.FleetTarget))
+		Expect(item.EscalateAt.Time()).To(Equal(now.Time().Add(pkg.FleetTierWindow)))
+	})
+
+	It("lifts a fleet manager's card to the operator", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{}},
+			managers:      map[string][]pkg.Target{},
+			topics:        map[string]string{},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "fleet-mgr", Role: "manager"}},
+			scope, fleetRegistry{sessions: []string{"fleet-mgr"}},
+		)
+
+		item, err := store.Push(ctx, push("fleet-mgr", pkg.ManagerProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.OperatorTarget))
+		Expect(item.EscalateAt).To(BeNil(), "the operator is terminal")
+	})
+
+	It("does not lower a manager's lifted card on a re-push", func() {
+		// ⚠️ Pins today's re-push behaviour for the next change to
+		// `pkg/attention-store-repush.go`: the recomputed target is the lift
+		// (topic:T), but the stored card has already escalated to the fleet, and
+		// the raise-only guard must keep it there. A re-push also rewrites
+		// `CreatedAt` — pre-existing, and the reason SC1/SC3 treat a re-pushed
+		// card's first target as unknown unless the escalation log proves it.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		first, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(first.Target).To(Equal(pkg.Target("topic:T")))
+
+		moved, err := store.AdvanceTarget(
+			ctx, first.ItemID, pkg.Target("topic:T"), pkg.FleetTarget, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(moved).To(BeTrue())
+
+		updated, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(updated.ItemID).To(Equal(first.ItemID))
+		Expect(updated.Target).To(Equal(pkg.FleetTarget), "a re-push must not descend")
+	})
+
+	It("keeps a worker's card on its goal tier", func() {
+		// CONTROL: the lift must not touch a worker. Its card belongs to the goal
+		// manager, and sending it up a rung would starve the manager it is for.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"worker-1": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{
+				{SessionID: "goal-mgr", Role: "manager"},
+				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
+			},
+			scope, nil,
+		)
+
+		item, err := store.Push(ctx, push("worker-1", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("goal:G")))
+		Expect(item.EscalateAt.Time()).To(Equal(now.Time().Add(pkg.GoalTierWindow)))
+	})
+
+	It("leaves the manager's own structural tier unchanged for the wake pass", func() {
+		// CONTROL: `ownerTierOf` is shared with the wake job's `ownsTier`, which
+		// compares a manager's own OwnerTier with a card's target. Changing it
+		// would stop every manager owning any card.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		ledger := &mocks.SessionLedgerStore{}
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "goal-mgr", Role: "manager"},
+		}, nil)
+
+		target, ok := pkg.NewOwnerTier(ledger, scope).OwnerTier(ctx, "goal-mgr")
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:G")))
+	})
+
+	It("falls back to the fleet for an ordinary worker with no goal or topic", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{}},
+			managers:      map[string][]pkg.Target{},
+			topics:        map[string]string{},
+		}
+		store := build(pkg.SessionLedgerEntries{}, scope, nil)
+
+		item, err := store.Push(ctx, push("worker-2", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.FleetTarget))
+	})
+
+	It("keeps a manager's closer pick on the operator", func() {
+		// The operator-tier rule wins over the next rung: a manager's `pick` is
+		// operator-tier before ownership is ever consulted.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		closer := push("goal-mgr", pkg.ManagerProducerKind, "d1")
+		closer.InterruptClass = "pick"
+		closer.AnswerMechanism = pkg.MessageAnswerMechanism
+		// ⚠️ Options are load-bearing: `normalizeInterruptClass` downgrades an
+		// optionless pick to `ack`, which is not operator-tier, and the spec would
+		// then assert the lift instead of the operator rule.
+		closer.Options = pkg.AnswerOptions{
+			{Label: "take it"},
+			{Label: "leave it"},
+		}
+
+		item, err := store.Push(ctx, closer)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.OperatorTarget))
+		Expect(item.EscalateAt).To(BeNil())
+	})
+})
