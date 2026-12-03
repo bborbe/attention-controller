@@ -72,11 +72,28 @@ type boardRow struct {
 // for an unanswered item too, so a predicate on the status alone would mark
 // every open card.
 func (r boardRow) Undeliverable() bool {
+	// ⚠️ A REOPENED card is `open` with no answered_at, but its answer DID fail to
+	// arrive — AnswerDelivery carries that fact. Without this branch the reopened
+	// row would hide the failure marker exactly when the operator most needs to
+	// see why their answer did not land.
+	if r.Item.AnswerDelivery == pkg.FailedReturnedAnswerDelivery {
+		return true
+	}
 	if r.AnsweredAt == nil {
 		return false
 	}
 	return r.DeliveryStatus == pkg.FailedStatus ||
 		r.DeliveryStatus == pkg.NeverAttemptedStatus
+}
+
+// FailedReason is why a reopened card's answer failed to reach its session, as
+// the delivery arm reported it. Empty when the card was not reopened, so a
+// template renders nothing rather than a blank line.
+func (r boardRow) FailedReason() string {
+	if r.Item.FailedAnswer == nil {
+		return ""
+	}
+	return r.Item.FailedAnswer.Reason
 }
 
 // newBoardRow pairs an item with what could be resolved about its origin and

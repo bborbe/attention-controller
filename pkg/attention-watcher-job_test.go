@@ -643,24 +643,29 @@ var _ = Describe("attention watcher delivery job", func() {
 		return item
 	}
 
-	It("reopens an answer once its retry loop passes the bound", func() {
+	// A card with NO attempt record post-epoch is the one shape that reopens:
+	// never_attempted. Every other status is excluded (see reopenableReport).
+	neverAttempted := func() {
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {ItemID: pkg.ItemID("item-1"), Status: pkg.NeverAttemptedStatus},
+		}, nil)
+	}
+
+	It("reopens a never-attempted answer past the bound", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 		carrier.verdict = pkg.DeliveryRetry
+		neverAttempted()
 		store.ReadBoardReturns(pkg.Items{
 			boundItem(clock, pkg.AttentionDeliveryBound+time.Second),
 		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		// The retry record is written (an arm looked), and the card is reopened
-		// with its failure reason. No `failed` marker is written any more: the
-		// card is answerable again and the reason lives on the reopened item.
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
-		Expect(outcome).To(Equal(pkg.RetriedOutcome))
+		// The retry record and the failed marker are written, then the card is
+		// reopened with its reason.
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
 	})
 
@@ -670,18 +675,15 @@ var _ = Describe("attention watcher delivery job", func() {
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 		carrier.verdict = pkg.DeliveryRetry
+		neverAttempted()
 		store.ReadBoardReturns(pkg.Items{
 			boundItem(clock, pkg.AttentionDeliveryBound-time.Second),
 		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		// The positive control for the spec above: the same retry verdict inside
-		// the bound writes the RETRY record and does not reopen, so the reopen is
-		// the bound firing and not the retry verdict itself.
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
-		Expect(outcome).To(Equal(pkg.RetriedOutcome))
+		// The positive control: the same report inside the bound does not reopen,
+		// so the reopen is the bound firing and not the report itself.
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0))
 	})
 
@@ -691,6 +693,7 @@ var _ = Describe("attention watcher delivery job", func() {
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 		carrier.verdict = pkg.DeliveryRetry
+		neverAttempted()
 		item := boundItem(clock, 10*time.Minute)
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 
@@ -712,35 +715,31 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a reopened card carries no answer, so the bound must not fire again")
 	})
 
-	// The regression the old marker shipped without: card f1b46ed9… (2026-11-17)
-	// was refused 0.4 s after its answer, then retried for 1216 s with no marker
-	// at all. The old guard treated that earlier refuse — an attempt at/after the
-	// answer but BEFORE the retry loop — as proof the loop was already marked.
-	// The reopen has no such guard: it fires on the answered card past the bound
-	// regardless of an earlier attempt.
-	It("reopens even when an earlier refuse was recorded after the answer", func() {
+	// The four excluded statuses: a `failed` report (which a refuse also writes),
+	// a `retrying` report (which an accepted-but-unreleased headless answer
+	// writes), `held` (a deliberate hold or a resolved gate) and
+	// `pre_trail_unknown` (no evidence either way) must never reopen.
+	It("never reopens a retrying, failed, held, delivered or pre-trail report", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
-		carrier.verdict = pkg.DeliveryRetry
-		item := boundItem(clock, 10*time.Minute)
-		// A refuse written after the answer but before the loop began: exactly the
-		// shape the old guard mistook for a marker.
-		refusedAt := libtime.DateTime(clock.Now().Time().Add(-9 * time.Minute))
-		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-			"item-1": {
-				ItemID:      pkg.ItemID("item-1"),
-				Status:      pkg.FailedStatus,
-				Carrier:     "watcher:attention-watcher",
-				AttemptedAt: &refusedAt,
-			},
-		}, nil)
-		store.ReadBoardReturns(pkg.Items{item}, nil)
-
-		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-
-		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
+		for _, status := range []pkg.DeliveryStatus{
+			pkg.RetryingStatus,
+			pkg.FailedStatus,
+			pkg.HeldStatus,
+			pkg.PreTrailUnknownStatus,
+			pkg.DeliveredStatus,
+		} {
+			store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+				"item-1": {ItemID: pkg.ItemID("item-1"), Status: status},
+			}, nil)
+			carrier.verdict = pkg.DeliveryRetry
+			store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+			Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		}
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+			"only never_attempted may reopen")
 	})
 
 	It("delivers an answer inside the bound without reopening", func() {

@@ -15,6 +15,7 @@ package pkg_test
 
 import (
 	"context"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -70,9 +71,13 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		// Settle it so the starting state is `answered`, not held.
 		_, err = store.SettleAnswer(ctx, item.ItemID)
 		Expect(err).To(BeNil())
+		answered, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(answered.AnsweredAt).NotTo(BeNil())
+		Expect(answered.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
 
 		reopened, err := store.ReopenAfterFailedDelivery(
-			ctx, item.ItemID, "attempt-1", "pane 693 composer is unknown",
+			ctx, item.ItemID, "attempt-1", "pane 693 composer is unknown", answered.AnsweredAt,
 		)
 		Expect(err).To(BeNil())
 
@@ -108,7 +113,7 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		Expect(held.AnsweredAt).NotTo(BeNil())
 
 		reopened, err := store.ReopenAfterFailedDelivery(
-			ctx, item.ItemID, "attempt-2", "delivery bound exceeded",
+			ctx, item.ItemID, "attempt-2", "delivery bound exceeded", held.AnsweredAt,
 		)
 		Expect(err).To(BeNil())
 		Expect(reopened.State).To(Equal(pkg.OpenState))
@@ -124,7 +129,11 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
 		)
 		Expect(err).To(BeNil())
-		_, err = store.ReopenAfterFailedDelivery(ctx, item.ItemID, "attempt-3", "retry bound")
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "attempt-3", "retry bound", held.AnsweredAt,
+		)
 		Expect(err).To(BeNil())
 
 		// A second answer starts a fresh delivery: a new answered_at.
@@ -137,9 +146,31 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		Expect(answered.Decision).To(Equal(pkg.DenyDecision))
 	})
 
+	It("refuses to clear an answer when the observed answered_at does not match", func() {
+		item := pushPermission("gate-stale")
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(held.AnsweredAt).NotTo(BeNil())
+
+		// A stale snapshot carries an OLDER answered_at than the stored one — the
+		// shape a delivery cycle that raced a fresher answer would pass.
+		stale := libtime.DateTime(held.AnsweredAt.Time().Add(-time.Minute))
+		result, err := store.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "attempt-stale", "stale", &stale,
+		)
+		Expect(err).To(BeNil())
+		Expect(result.State).To(Equal(pkg.OpenState))
+		Expect(result.AnsweredAt).NotTo(BeNil(), "the fresher answer must survive a stale reopen")
+		Expect(result.Decision).To(Equal(pkg.AllowDecision))
+	})
+
 	It("is a no-op on an open card that carries no answer", func() {
 		item := pushPermission("gate-unanswered")
-		result, err := store.ReopenAfterFailedDelivery(ctx, item.ItemID, "", "noop")
+		result, err := store.ReopenAfterFailedDelivery(ctx, item.ItemID, "", "noop", nil)
 		Expect(err).To(BeNil())
 		Expect(result.State).To(Equal(pkg.OpenState))
 		Expect(result.AnsweredAt).To(BeNil())
@@ -152,7 +183,7 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		_, err := store.Close(ctx, item.ItemID, "", nil)
 		Expect(err).To(BeNil())
 
-		result, err := store.ReopenAfterFailedDelivery(ctx, item.ItemID, "", "noop")
+		result, err := store.ReopenAfterFailedDelivery(ctx, item.ItemID, "", "noop", nil)
 		Expect(err).To(BeNil())
 		Expect(result.State).To(Equal(pkg.ClosedState))
 		Expect(result.AnswerDelivery).To(BeEmpty())

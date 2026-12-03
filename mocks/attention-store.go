@@ -450,13 +450,14 @@ type AttentionStore struct {
 		result1 int
 		result2 error
 	}
-	ReopenAfterFailedDeliveryStub        func(context.Context, pkg.ItemID, string, string) (*pkg.Item, error)
+	ReopenAfterFailedDeliveryStub        func(context.Context, pkg.ItemID, string, string, *time.DateTime) (*pkg.Item, error)
 	reopenAfterFailedDeliveryMutex       sync.RWMutex
 	reopenAfterFailedDeliveryArgsForCall []struct {
 		arg1 context.Context
 		arg2 pkg.ItemID
 		arg3 string
 		arg4 string
+		arg5 *time.DateTime
 	}
 	reopenAfterFailedDeliveryReturns struct {
 		result1 *pkg.Item
@@ -2531,7 +2532,7 @@ func (fake *AttentionStore) RenewLiveReturnsOnCall(i int, result1 int, result2 e
 	}{result1, result2}
 }
 
-func (fake *AttentionStore) ReopenAfterFailedDelivery(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 string) (*pkg.Item, error) {
+func (fake *AttentionStore) ReopenAfterFailedDelivery(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 string, arg5 *time.DateTime) (*pkg.Item, error) {
 	fake.reopenAfterFailedDeliveryMutex.Lock()
 	ret, specificReturn := fake.reopenAfterFailedDeliveryReturnsOnCall[len(fake.reopenAfterFailedDeliveryArgsForCall)]
 	fake.reopenAfterFailedDeliveryArgsForCall = append(fake.reopenAfterFailedDeliveryArgsForCall, struct {
@@ -2539,13 +2540,14 @@ func (fake *AttentionStore) ReopenAfterFailedDelivery(arg1 context.Context, arg2
 		arg2 pkg.ItemID
 		arg3 string
 		arg4 string
-	}{arg1, arg2, arg3, arg4})
+		arg5 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5})
 	stub := fake.ReopenAfterFailedDeliveryStub
 	fakeReturns := fake.reopenAfterFailedDeliveryReturns
-	fake.recordInvocation("ReopenAfterFailedDelivery", []interface{}{arg1, arg2, arg3, arg4})
+	fake.recordInvocation("ReopenAfterFailedDelivery", []interface{}{arg1, arg2, arg3, arg4, arg5})
 	fake.reopenAfterFailedDeliveryMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2, arg3, arg4)
+		return stub(arg1, arg2, arg3, arg4, arg5)
 	}
 	if specificReturn {
 		return ret.result1, ret.result2
@@ -2559,17 +2561,17 @@ func (fake *AttentionStore) ReopenAfterFailedDeliveryCallCount() int {
 	return len(fake.reopenAfterFailedDeliveryArgsForCall)
 }
 
-func (fake *AttentionStore) ReopenAfterFailedDeliveryCalls(stub func(context.Context, pkg.ItemID, string, string) (*pkg.Item, error)) {
+func (fake *AttentionStore) ReopenAfterFailedDeliveryCalls(stub func(context.Context, pkg.ItemID, string, string, *time.DateTime) (*pkg.Item, error)) {
 	fake.reopenAfterFailedDeliveryMutex.Lock()
 	defer fake.reopenAfterFailedDeliveryMutex.Unlock()
 	fake.ReopenAfterFailedDeliveryStub = stub
 }
 
-func (fake *AttentionStore) ReopenAfterFailedDeliveryArgsForCall(i int) (context.Context, pkg.ItemID, string, string) {
+func (fake *AttentionStore) ReopenAfterFailedDeliveryArgsForCall(i int) (context.Context, pkg.ItemID, string, string, *time.DateTime) {
 	fake.reopenAfterFailedDeliveryMutex.RLock()
 	defer fake.reopenAfterFailedDeliveryMutex.RUnlock()
 	argsForCall := fake.reopenAfterFailedDeliveryArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
 }
 
 func (fake *AttentionStore) ReopenAfterFailedDeliveryReturns(result1 *pkg.Item, result2 error) {

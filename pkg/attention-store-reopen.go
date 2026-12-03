@@ -13,6 +13,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 // ReopenAfterFailedDelivery returns a card to the answerable set when its
@@ -40,6 +41,7 @@ func (a *attentionStore) ReopenAfterFailedDelivery(
 	itemID ItemID,
 	attemptID string,
 	reason string,
+	expectedAnsweredAt *libtime.DateTime,
 ) (*Item, error) {
 	defer a.historyPage.invalidate()
 	var result *Item
@@ -51,7 +53,7 @@ func (a *attentionStore) ReopenAfterFailedDelivery(
 			}
 			return errors.Wrap(ctx, err, "get item failed")
 		}
-		reopened, err := reopenItem(ctx, item, attemptID, reason)
+		reopened, err := reopenItem(ctx, item, attemptID, reason, expectedAnsweredAt)
 		if err != nil {
 			return err
 		}
@@ -102,8 +104,16 @@ func reopenItem(
 	item *Item,
 	attemptID string,
 	reason string,
+	expectedAnsweredAt *libtime.DateTime,
 ) (*Item, error) {
 	if item.AnsweredAt == nil {
+		return nil, nil
+	}
+	// ⚠️ Compare-and-set: a delivery cycle that observed an OLDER answer must not
+	// clear a fresher one. The caller passes the answered_at it saw; if the
+	// stored value differs, a second answer arrived in between and this call is
+	// a no-op.
+	if expectedAnsweredAt != nil && !item.AnsweredAt.Time().Equal(expectedAnsweredAt.Time()) {
 		return nil, nil
 	}
 	if item.State != AnsweredState && item.State != OpenState {
