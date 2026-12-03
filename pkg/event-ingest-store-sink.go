@@ -73,6 +73,19 @@ type StoreEventSink struct {
 	resolveKind EventIngestProducerKindResolver
 	ledger      eventIngestSessionLedger
 	stateDir    string
+	prober      eventIngestGateProber
+}
+
+// eventIngestGateProber resolves the wrapper's pending request id for a session,
+// so a permission card carries the gate it is about from the moment it is
+// created.
+//
+// ⚠️ The hook event line has no request id — the id is minted inside the
+// wrapper's child-facing permission tool, which the hook cannot see. Reading it
+// at creation is the only binding available without changing the producer, and
+// binding at DELIVERY time is the defect this field removes (gap row R19).
+type eventIngestGateProber interface {
+	Probe(ctx context.Context, sessionID string) (WrapperProbeState, *WrapperSession)
 }
 
 // eventIngestSessionLedger is the slice of the session ledger this sink reads
@@ -140,20 +153,46 @@ func NewStoreEventSink(
 	return sink
 }
 
+// WithEventIngestGateProber attaches the wrapper probe that binds a permission
+// card to the request it is about at creation. A nil prober leaves the card with
+// no gate id — the delivery arm then fails closed rather than landing the answer
+// on whatever the session has parked by the time it delivers.
+func WithEventIngestGateProber(prober eventIngestGateProber) StoreEventSinkOption {
+	return eventIngestProberOption{prober: prober}
+}
+
+type eventIngestProberOption struct {
+	prober eventIngestGateProber
+}
+
+func (o eventIngestProberOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.prober == nil && o.prober != nil {
+		sink.prober = o.prober
+	}
+}
+
 // NewEventIngestSink builds the sink the ingest job and the hold-release arm
-// share, with the session ledger attached.
+// share, with the session ledger and the wrapper gate probe attached.
 //
 // ⚠️ The ledger is what keeps a question card from being published for a
 // session that has no pane: the card is answered by a keystroke in the asking
 // session's pane, so such a session has no channel the card offers. A missing
 // ledger row keeps the card — an unprovable pane is kept rather than stripped.
+//
+// ⚠️ The prober is what gives a permission card its gate request id at
+// creation. A nil prober is legal (a host with no wrapper) and leaves permission
+// cards unbound, which the delivery arm treats as undeliverable rather than
+// guessing.
 func NewEventIngestSink(
 	store AttentionStore,
 	ledger SessionLedgerStore,
 	stateDir string,
+	prober eventIngestGateProber,
 ) EventIngestSink {
 	return NewStoreEventSink(
-		store, nil, WithEventIngestSessionLedger(ledger, stateDir),
+		store, nil,
+		WithEventIngestSessionLedger(ledger, stateDir),
+		WithEventIngestGateProber(prober),
 	)
 }
 
@@ -341,7 +380,33 @@ func (s *StoreEventSink) pushRequest(
 		request.AskedAt = &askedAt
 	}
 	s.applyCarriedFields(record, &request)
+	s.bindGateRequestID(ctx, record, &request)
 	return request
+}
+
+// bindGateRequestID stamps the wrapper's pending-request id on a permission
+// card at creation.
+//
+// ⚠️ Without this the card carries no gate id, and the delivery arm — which
+// refuses to land an answer on an unbound card — could never release a
+// headless permission prompt. The probe is best-effort by design: a wrapper
+// that is unreachable, holds no record, or reports no pending question leaves
+// the card unbound, and the arm fails closed on it. That is the honest
+// outcome; the alternative is delivering to whatever the session has parked at
+// delivery time, which is the mis-delivery this binding exists to prevent.
+func (s *StoreEventSink) bindGateRequestID(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) {
+	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
+		return
+	}
+	state, session := s.prober.Probe(ctx, record.SessionID)
+	if state != WrapperProbeOK || session == nil || session.Question == nil {
+		return
+	}
+	request.RequestID = session.Question.RequestID
 }
 
 // applyCarriedFields forwards the fields the hook built and this port must not

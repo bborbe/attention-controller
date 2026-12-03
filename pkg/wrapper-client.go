@@ -91,6 +91,10 @@ type ClaudeWrapperClient interface {
 		expectRequestID *string,
 	) (DeliveryVerdict, string)
 
+	// AwaitRelease reports whether the wrapper stopped reporting requestID as the
+	// session's pending question. An accepted answer is not a release.
+	AwaitRelease(ctx context.Context, sessionID string, requestID string) bool
+
 	// WrapperMessageDeliverer is the turn-writing half: it carries a finished
 	// answer into a session that has already ended its turn.
 	//
@@ -293,8 +297,62 @@ func (c *claudeWrapperClient) AnswerViaWrapper(
 	}
 }
 
-// DeliverMessage writes one answer turn into a headless session.
+// releaseConfirmBound bounds how long the arm waits for the wrapper to stop
+// reporting a request it has accepted an answer for.
 //
+// ⚠️ Short on purpose. The wrapper clears the session's pending question inside
+// the answer call, so a healthy wrapper reports the release on the FIRST probe;
+// a long bound would only delay the retry on a wrapper that never will.
+const releaseConfirmBound = 5 * time.Second
+
+// releaseConfirmInterval is the gap between probes while confirming a release.
+// It matches the child-facing tool's own 250 ms poll, so the arm cannot observe
+// the release later than the child consumes the answer.
+const releaseConfirmInterval = 250 * time.Millisecond
+
+// AwaitRelease reports whether the wrapper stopped reporting requestID as the
+// session's pending question, within releaseConfirmBound.
+//
+// ⚠️ An accepted write is not a release. `AnswerViaWrapper`'s 2xx means the
+// wrapper RECORDED the answer; the gate is closed only when the wrapper no
+// longer names that request as what the session is parked on. Settling on the
+// 2xx alone is what let a card read answered while its worker stayed parked.
+//
+// A wrapper that holds no record at all (`none`) has nothing pending, so the
+// request cannot still be open — reported as released. An unreachable wrapper
+// establishes nothing and is NOT a release; the bound expires and the card is
+// retried rather than settled.
+func (c *claudeWrapperClient) AwaitRelease(
+	ctx context.Context,
+	sessionID string,
+	requestID string,
+) bool {
+	if requestID == "" {
+		return false
+	}
+	deadline := time.Now().Add(releaseConfirmBound)
+	for {
+		state, session := c.Probe(ctx, sessionID)
+		switch state {
+		case WrapperProbeNone:
+			return true
+		case WrapperProbeOK:
+			if session == nil || session.Question == nil ||
+				session.Question.RequestID != requestID {
+				return true
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(releaseConfirmInterval):
+		}
+	}
+}
+
 // ⚠️ The message route is tried FIRST, and the resume only when the wrapper says
 // the session is gone (404 `ErrSessionNotFound`) or exited (410
 // `ErrSessionExited`). Resuming first would restart a child that was still

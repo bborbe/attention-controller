@@ -55,6 +55,19 @@ func (s *recordingIngestStore) Close(
 	return &pkg.Item{ItemID: itemID}, nil
 }
 
+// fakeGateProber is a scripted wrapper probe.
+type fakeGateProber struct {
+	state   pkg.WrapperProbeState
+	session *pkg.WrapperSession
+}
+
+func (p fakeGateProber) Probe(
+	_ context.Context,
+	_ string,
+) (pkg.WrapperProbeState, *pkg.WrapperSession) {
+	return p.state, p.session
+}
+
 var _ = Describe("StoreEventSink", func() {
 	var ctx context.Context
 	var store *recordingIngestStore
@@ -93,6 +106,33 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(request.AnswerMechanism).To(Equal(pkg.AnswerMechanism("permission")))
 		Expect(request.Payload).To(Equal(pkg.Payload("run rm -rf")))
 		Expect(request.AskedAt).NotTo(BeNil())
+	})
+
+	It("binds a permission card to the wrapper's pending request at creation", func() {
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestGateProber(fakeGateProber{
+				state:   pkg.WrapperProbeOK,
+				session: &pkg.WrapperSession{Question: &pkg.WrapperQuestion{RequestID: "req-42"}},
+			}),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "run rm -rf", `{}`))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-42"),
+			"the card must carry the gate it is about from creation, not from delivery")
+	})
+
+	It("leaves a permission card unbound when the wrapper holds no pending question", func() {
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK}),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "run rm -rf", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].RequestID).To(BeEmpty())
 	})
 
 	It("maps a question record to the message mechanism", func() {

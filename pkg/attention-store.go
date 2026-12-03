@@ -584,6 +584,15 @@ type PushRequest struct {
 	// store at all: the body carries it, Item has a place to put it, and nothing
 	// joins the two — the same silent drop `Risk` documents.
 	AskedAt *libtime.DateTime `json:"asked_at,omitempty"`
+	// RequestID is the wrapper's pending-request id this card is ABOUT, fixed when
+	// the card is created for a `permission` gate.
+	//
+	// ⚠️ It is not the answer's own field. The board posts no request id, so a
+	// card that carried one only after being answered could not bind the answer
+	// to the gate it was decided for: the delivery arm would resolve whatever the
+	// session has parked at delivery time. Writing it at creation is what makes
+	// `expectRequestID` a check rather than a guess.
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // Validate returns an error when the declaration violates the schema's rules

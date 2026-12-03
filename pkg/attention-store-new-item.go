@@ -90,6 +90,7 @@ func (a *attentionStore) newItem(
 		Options:           request.Options,
 		AnswerCardinality: request.AnswerCardinality,
 		Questions:         request.Questions,
+		RequestID:         request.RequestID,
 		State:             OpenState,
 		CreatedAt:         createdAt,
 		AskedAt:           askedAtOrNil(request.AskedAt),
