@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.120.1
 
 - fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e
 
