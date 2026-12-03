@@ -151,9 +151,10 @@ func NewEventIngestSink(
 	store AttentionStore,
 	ledger SessionLedgerStore,
 	stateDir string,
+	resolveKind EventIngestProducerKindResolver,
 ) EventIngestSink {
 	return NewStoreEventSink(
-		store, nil, WithEventIngestSessionLedger(ledger, stateDir),
+		store, resolveKind, WithEventIngestSessionLedger(ledger, stateDir),
 	)
 }
 

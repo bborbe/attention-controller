@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a hook-born closer card from a manager session is filed as the manager's own, so it targets the operator from creation instead of a manager tier.** The ingest sink was wired with a nil producer-kind resolver (`main.go:1463` → `pkg/event-ingest-store-sink.go:156`), so every hook card was stamped `producer_kind: session` and a manager's `pick` reached `operatorTier()` as a worker's — measured 2026-12-03 on `9c0a85b7…` and `feec4f2e…`, both goal-manager closers stored as `session` and answered by the Fleet Manager only after climbing to `fleet`. `pkg/session-producer-kind-resolver.go` reads the session-ledger `role` by exact session id and answers `manager` only for a current `role: manager` row (absent, unreadable, ended or stopped → `session`); `pkg/factory`'s `CreateEventIngestSink` wires it for `main.go` and the specs alike, and the context-crossing sink shares it. Worker cards still route by goal, and a manager's closer stores `target: operator` with no escalation. Task: 2d7a5dbb-46a4-41d4-9e61-2a3d72d6ed14
+
 ## v0.120.1
 
 - fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e

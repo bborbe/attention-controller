@@ -15,6 +15,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/factory"
 )
 
 // managerWakeFleetOption builds the wake job's Fleet Manager registry option.
@@ -115,13 +116,14 @@ func (a *application) addContextCrossingJob(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
+	sessionLedger pkg.SessionLedgerStore,
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
 	contextDir string,
 ) {
 	runner.Add(ctx, pkg.NewContextCrossingJob(
 		contextDir,
-		pkg.NewStoreContextCrossingSink(store, nil),
+		factory.CreateContextCrossingSink(store, sessionLedger),
 		liveness,
 		pkg.ContextCrossingTokens,
 		pkg.ContextCrossingInterval,
