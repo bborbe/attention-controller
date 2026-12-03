@@ -5,6 +5,7 @@
 package attnlog_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func newApp(stateDir string) *attnlog.App {
 }
 
 func handle(app *attnlog.App, body string) error {
-	return app.Handle(strings.NewReader(body))
+	return app.Handle(context.Background(), strings.NewReader(body))
 }
 
 func readJSONFile(path string) map[string]any {

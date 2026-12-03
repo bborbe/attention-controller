@@ -11,6 +11,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -32,5 +33,5 @@ func run() error {
 	// pane, so a card no keystroke can answer is never published. A board that
 	// cannot be read leaves the pane unprovable and the card is kept.
 	app.Ledger = attnlog.NewHTTPSessionPaneReader("")
-	return app.Handle(os.Stdin)
+	return app.Handle(context.Background(), os.Stdin)
 }

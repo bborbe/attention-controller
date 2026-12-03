@@ -57,7 +57,7 @@ var (
 // ⚠️ An already-open item blocks the write. A Stop must never supersede a gate
 // the session is still waiting on — the closer walker runs after the turn, and
 // overwriting a live permission gate with an idle row would erase the question.
-func (a *App) stop(stateDir string, event payload) {
+func (a *App) stop(ctx context.Context, stateDir string, event payload) {
 	if a.stopSlotBlocks(stateDir, event.SessionID) {
 		return
 	}
@@ -74,7 +74,7 @@ func (a *App) stop(stateDir string, event payload) {
 		a.openIdle(stateDir, event, ask)
 		return
 	}
-	if ask != "" && pickCloserPattern.MatchString(ask) && a.paneLessProducer(event.SessionID) {
+	if ask != "" && pickCloserPattern.MatchString(ask) && a.paneLessProducer(ctx, event.SessionID) {
 		a.suppressCloserReason(stateDir, event.SessionID, ask, paneLessReason)
 		a.openIdle(stateDir, event, ask)
 		return
@@ -333,11 +333,11 @@ const paneLessReason = "producer has no pane"
 // and carries an empty `pane_id`. A missing row, an unreadable board or a nil
 // reader all keep the card, matching the owned-pane rule — an unprovable pane
 // is kept rather than stripped.
-func (a *App) paneLessProducer(sessionID string) bool {
+func (a *App) paneLessProducer(ctx context.Context, sessionID string) bool {
 	if a.Ledger == nil || sessionID == "" {
 		return false
 	}
-	pane, known := a.Ledger.PaneOf(context.Background(), sessionID)
+	pane, known := a.Ledger.PaneOf(ctx, sessionID)
 	return known && pane == ""
 }
 
