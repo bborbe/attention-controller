@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.119.2
 
 - fix: **a `pick` closer from a session with no pane is no longer published as a card it cannot answer.** `pkg/attnlog/stop.go` mints every mintable closer as a `question` item and the ingest stamps it `provenance_class: hook`; `pkg/menu-answer.go`'s `MenuQuestionsOf` then claims it as a keystroke menu, while `gate-answer-check.py` refuses it as a hook menu — so a headless producer's card was answerable through neither channel and stayed `open` after a manager had already answered by `SendMessage`. Measured 2026-12-03: of 272 `pick` cards in store history, 11 have a producer whose ledger row is `mode: headless` with an empty `pane_id`, 10 of them `provenance_class: hook`. The Stop branch now reads the asking session's ledger row (`SessionPaneReader`, `pane_id` empty) and, for a `pick` closer only, records a suppression (`reason: "producer has no pane"`) instead of minting. A missing row, an unreadable board or a nil reader keeps the card — an unprovable pane is kept rather than stripped. Task: 9e0899eb-43a4-44f6-b1ab-a2b591a8381f
 
