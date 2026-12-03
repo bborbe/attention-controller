@@ -225,7 +225,7 @@ func (s *StoreEventSink) recordPaneLessSuppression(record EventIngestRecord) {
 		"session_id": record.SessionID,
 		"closer":     record.Detail,
 		"reason":     paneLessReason,
-		"ts":         float64(time.Now().Unix()),
+		"ts":         float64(libtime.NewCurrentDateTime().Now().Time().Unix()),
 	})
 	if err != nil {
 		glog.V(2).Infof(
