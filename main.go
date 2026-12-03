@@ -1458,7 +1458,9 @@ func (a *application) addAttentionWatcherJobs(
 	// One store sink, two consumers: the ingest job forwards hook events and the
 	// hold-release arm posts an expired gate. A second sink would be a second
 	// mapping from the same event onto the same schema.
-	sink := pkg.NewStoreEventSink(store, nil)
+	// A question card is answered by a keystroke in the asking session's pane,
+	// so a pane-less producer gets no card; a missing row keeps it.
+	sink := pkg.NewEventIngestSink(store, sessionLedger, stateDir)
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,

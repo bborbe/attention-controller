@@ -6,7 +6,10 @@ package pkg_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
 )
 
@@ -178,5 +182,105 @@ var _ = Describe("StoreEventSink", func() {
 		sink := pkg.NewStoreEventSink(store, nil)
 
 		Expect(sink.Open(ctx, record("permission", "d", `{}`))).NotTo(Succeed())
+	})
+})
+
+var _ = Describe("StoreEventSink pane-less question suppression", func() {
+	var ctx context.Context
+	var store *recordingIngestStore
+	var ledger *mocks.SessionLedgerStore
+	var stateDir string
+
+	question := func(sessionID string) pkg.EventIngestRecord {
+		ts := float64(1700000000)
+		return pkg.EventIngestRecord{
+			ItemID:    "iid-1",
+			SessionID: sessionID,
+			Kind:      "question",
+			TS:        &ts,
+			Open:      true,
+			Detail:    "pick — 1. Postgres · 2. SQLite",
+			Raw:       []byte(`{}`),
+		}
+	}
+
+	readLines := func(path string) []map[string]any {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		lines := []map[string]any{}
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if line == "" {
+				continue
+			}
+			var value map[string]any
+			Expect(json.Unmarshal([]byte(line), &value)).To(Succeed())
+			lines = append(lines, value)
+		}
+		return lines
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		store = &recordingIngestStore{}
+		ledger = &mocks.SessionLedgerStore{}
+		stateDir = GinkgoT().TempDir()
+	})
+
+	It("does not publish a question card for a producer with no pane", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil, pkg.WithEventIngestSessionLedger(ledger, stateDir),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(BeEmpty())
+		lines := readLines(filepath.Join(stateDir, "suppressed.jsonl"))
+		Expect(lines).To(HaveLen(1))
+		Expect(lines[0]["session_id"]).To(Equal("sid-1"))
+		Expect(lines[0]["closer"]).To(Equal("pick — 1. Postgres · 2. SQLite"))
+		Expect(lines[0]["reason"]).To(Equal("producer has no pane"))
+	})
+
+	It("publishes the question card when the producer has a pane", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: "42"}, true, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil, pkg.WithEventIngestSessionLedger(ledger, stateDir),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].InterruptClass).To(Equal(pkg.InterruptClass("pick")))
+		Expect(filepath.Join(stateDir, "suppressed.jsonl")).NotTo(BeAnExistingFile())
+	})
+
+	It("publishes the question card when the session has no ledger row", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{}, false, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil, pkg.WithEventIngestSessionLedger(ledger, stateDir),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+	})
+
+	It("publishes a permission card for a pane-less producer", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil, pkg.WithEventIngestSessionLedger(ledger, stateDir),
+		)
+		ts := float64(1700000000)
+		permission := pkg.EventIngestRecord{
+			ItemID: "iid-2", SessionID: "sid-1", Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls", Raw: []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, permission)).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
 	})
 })
