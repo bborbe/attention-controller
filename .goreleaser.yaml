@@ -1,0 +1,136 @@
+version: 2
+
+# The four board binaries this repo ships. Everything else with a func main()
+# (cmd/deploy, cmd/import-spawn-ledger, hack/attnlog-parity) is internal tooling
+# and is deliberately not built here.
+#
+# All four are built from the same tag and installed by one cask, so the board,
+# its approval client, its permission hook and its log writer can never drift
+# onto different versions again.
+project_name: attention-controller
+
+builds:
+  - id: attention-controller
+    binary: attention-controller
+    main: .
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+
+  - id: approve-run
+    binary: attention-controller-approve-run
+    main: ./cmd/approve-run
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+
+  - id: permission-answer-hook
+    binary: attention-controller-permission-answer-hook
+    main: ./cmd/permission-answer-hook
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+
+  - id: attention-log-event
+    binary: attention-log-event
+    main: ./cmd/attention-log-event
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+
+# ONE archive per os/arch carrying all four binaries. The cask format has a
+# single url/sha256 per platform, so a cask installing four binaries can only
+# work when they all live in the same archive — separate archives would give the
+# cask four urls and no way to pick.
+archives:
+  - id: attention-controller
+    ids:
+      - attention-controller
+      - approve-run
+      - permission-answer-hook
+      - attention-log-event
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  github:
+    owner: bborbe
+    name: attention-controller
+
+  # `mode` governs the release NOTES only. This workflow is triggered by
+  # `release: published`, so the Release already exists with notes from the
+  # auto-release step. Keep them; `append` would stack goreleaser's generated
+  # commit list underneath on every run.
+  mode: keep-existing
+
+  # Retry safety. Assets upload before the cask step, so a run that fails at the
+  # cask leaves them behind and the next attempt dies with
+  # `422 Validation Failed [Code:already_exists]` until they are deleted by hand.
+  # This makes goreleaser delete and re-upload on 422.
+  replace_existing_artifacts: true
+
+homebrew_casks:
+  - name: attention-controller
+    description: "The attention board service and its three client binaries"
+    homepage: "https://github.com/bborbe/attention-controller"
+    repository:
+      owner: bborbe
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: goreleaser-bot
+      email: goreleaser@benjamin-borbe.de
+    # The board and its three clients, all from the one archive above. `binaries`
+    # is the multi-binary key: every name listed is installed into the cask's bin
+    # directory from the same release.
+    binaries:
+      - attention-controller
+      - attention-controller-approve-run
+      - attention-controller-permission-answer-hook
+      - attention-log-event
+    # The binaries are unsigned; strip the download quarantine so they run
+    # without a Gatekeeper "unidentified developer" prompt on first use.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller"], must_succeed: false
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller-approve-run"], must_succeed: false
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller-permission-answer-hook"], must_succeed: false
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-log-event"], must_succeed: false
+          end

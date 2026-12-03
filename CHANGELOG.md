@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the four board binaries ship from one GoReleaser pipeline and one Homebrew cask.** `.goreleaser.yaml` builds `attention-controller`, `attention-controller-approve-run`, `attention-controller-permission-answer-hook` and `attention-log-event` at a single tag, packs them into one archive per platform and generates a multi-binary cask into `bborbe/homebrew-tap`; `.github/workflows/release.yml` runs it on `release: published`, after building the frontend the board embeds. Each binary now answers `--version` with that tag (`pkg/version`, injected via ldflags), so the four can be proven to be one release — the defect this replaces was `attention-controller-approve-run` sitting 54 tagged releases behind the controller it drives. `cmd/deploy`, `cmd/import-spawn-ledger` and `hack/attnlog-parity` stay internal tooling and are deliberately not built or casked. Task: 5cf62f34-5e3d-4a16-a923-9696e0707c49
+
 ## v0.119.3
 
 - fix: **the board stops publishing a question card for a session with no pane, in the live ingest path.** `pkg/event-ingest-store-sink.go` now reads the producer's session-ledger row before pushing a `question` card and, when the row exists with an empty `pane_id`, records `reason: "producer has no pane"` in `suppressed.jsonl` instead of publishing. The card is answered by a keystroke in the asking session's pane, so a pane-less producer has no channel the card offers, while the store's answer path refuses the same card as a hook menu — together they left it unanswerable and `open` after a manager had answered by `SendMessage`. A missing row, an unreadable ledger or a nil ledger keeps the card: an unprovable pane is kept rather than stripped. Measured 2026-12-03: of 272 `pick` cards in history, 11 have a headless producer (empty `pane_id`), 10 of them `provenance_class: hook`. Task: 9e0899eb-43a4-44f6-b1ab-a2b591a8381f

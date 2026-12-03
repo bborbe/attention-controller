@@ -68,6 +68,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/version"
 )
 
 const (
@@ -900,6 +901,9 @@ func stateDir() string {
 
 // main parses flags and runs one invocation.
 func main() {
+	if version.PrintIfRequested(os.Stdout, os.Args[1:]) {
+		return
+	}
 	flags := flag.NewFlagSet("approve-run", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	cmd := flags.String("cmd", "", "the exact shell command to run")

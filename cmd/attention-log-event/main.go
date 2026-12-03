@@ -17,9 +17,13 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg/attnlog"
 	"github.com/bborbe/attention-controller/pkg/attnlogpanes"
+	"github.com/bborbe/attention-controller/pkg/version"
 )
 
 func main() {
+	if version.PrintIfRequested(os.Stdout, os.Args[1:]) {
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "attention-log-event: %v\n", err)
 		os.Exit(1)

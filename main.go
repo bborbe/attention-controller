@@ -38,7 +38,7 @@ import (
 
 func main() {
 	app := &application{}
-	os.Exit(service.Main(context.Background(), app, &app.SentryDSN, &app.SentryProxy))
+	os.Exit(runMain(context.Background(), app))
 }
 
 type application struct {

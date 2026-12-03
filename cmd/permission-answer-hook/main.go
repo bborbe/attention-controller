@@ -34,6 +34,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/version"
 )
 
 // HookDeadline bounds one hook invocation end to end.
@@ -1007,6 +1008,9 @@ func writeSettleReason(opts hookOptions, result settleResult) {
 // main runs the hook and always exits 0: a non-zero exit would block the tool
 // call the gate is holding.
 func main() {
+	if version.PrintIfRequested(os.Stdout, os.Args[1:]) {
+		return
+	}
 	baseURL := os.Getenv(boardURLEnv)
 	if baseURL == "" {
 		baseURL = defaultBoardURL
