@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the attention store no longer targets a card at its producer's own tier.** `resolveTarget` (`pkg/attention-store-new-item.go`) now asks the resolver for the next rung when the producer session is itself the manager of the tier it resolved to — a goal manager's card climbs to its declaring topic (or the fleet when no topic declares the goal), a topic manager's to the fleet, a fleet manager's to the operator — and stores that rung's `escalate_at`. `ownerTierOf` is unchanged, because the wake job's `ownsTier` reads it; the lift is a push-path guard. Measured 2026-12-03: cards `8f62721f…`, `ee7a9561…` and `352a58bb…` all began on their producer's own tier, where the wake pass drops a card for the session that produced it, and sat unseen for the whole escalation window. Task: 798ad11f-ed7d-4f72-b244-0ec70a7037ac
+
 ## v0.120.1
 
 - fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e
