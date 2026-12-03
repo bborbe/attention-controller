@@ -9,7 +9,7 @@ branch: fix/manager-tier-answer-grace
 - A gate the routine policy holds for a manager (`rule=tier-manager`) is answered by an **automated arm** seconds later, before the manager's wake pass has had its second tick.
 - Measured 2026-12-01 over a 24.7 h window: of **98** undelivered agent-session tier-manager gates, **80 were answered by an automated arm** — `attention-watch-auto` 54 (`Python-urllib`), `supervisor` 26 (`Go-http-client`) — against 14 by the operator's board and 4 by none. Median card lifetime **46 s**; a lone wake needs **two 10 s ticks** to be typed; the escalation rung is **120 s**.
 - The answer path has no tier check for this class: `operatorTier()` returns false for every `permission` card by construction, so a permission card the routine policy declined for a manager is answerable by any caller that declares an arm.
-- Add a **120 s grace window**: a `permission` card whose latest delivery attempt is `held` under `tier-manager` refuses an answer from an arm that is neither the operator's nor a manager's, for 120 s from `asked_at` (falling back to `created_at`). After the window every arm answers exactly as today.
+- Add a **120 s grace window**: a `permission` card whose attempt record carries a `held` sub-record under `tier-manager` refuses an answer from an arm that is neither the operator's nor a manager's, for 120 s from `asked_at` (falling back to `created_at`). The sub-record is first-write-wins, so another arm's `failed`/`retried` write cannot erase it. After the window every arm answers exactly as today.
 - 120 s clears the wake's two-tick minimum (~20 s) and the measured answer latency (median 46 s), and bounds the worst case to a **120 s delay** rather than the card's 24 h expiry.
 
 ## Problem
@@ -76,7 +76,7 @@ The behavioural probe is the four-fixture comparison in the Acceptance Criteria:
 
 ## Desired Behavior
 
-For a `permission` item whose latest delivery attempt is `outcome: held` with `carrier: tier-manager`, and whose age from `asked_at` (or `created_at`) is under `ManagerTierAnswerGrace`:
+For a `permission` item whose attempt record carries a `held` sub-record with `carrier: tier-manager` (or, on a record written before that sub-record shipped, a top-level `outcome: held` with `carrier: tier-manager`), and whose age from `asked_at` (or `created_at`) is under `ManagerTierAnswerGrace`:
 
 | arm | verdict |
 |---|---|
