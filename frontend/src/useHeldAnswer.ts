@@ -5,11 +5,16 @@ import type { Item } from "./types";
 export interface HeldAnswer {
   itemID: string;
   decision: "allow" | "deny";
+  // invocationID is the hook invocation the card was showing when the operator
+  // clicked. It rides the answer so a delayed click releases the prompt it was
+  // made on: the server refuses a decision naming an invocation that no longer
+  // holds the card, rather than binding it to a replacement prompt.
+  invocationID: string;
 }
 
 export interface HeldAnswerApi {
   held: HeldAnswer | null;
-  decide: (itemID: string, decision: "allow" | "deny") => void;
+  decide: (itemID: string, decision: "allow" | "deny", invocationID?: string) => void;
   undo: () => void;
   cancelIfAnswered: (items: Item[]) => void;
 }
@@ -47,7 +52,11 @@ export function useHeldAnswer(
       clearTimer();
       heldRef.current = null;
       setHeld(null);
-      void answer(pending.itemID, { ...boardClient(), decision: pending.decision })
+      void answer(pending.itemID, {
+        ...boardClient(),
+        decision: pending.decision,
+        invocation_id: pending.invocationID,
+      })
         .then(async (response) => {
           if (!response.ok) {
             onFailed(pending.itemID, response.status, await response.text());
@@ -63,7 +72,7 @@ export function useHeldAnswer(
   );
 
   const decide = useCallback(
-    (itemID: string, decision: "allow" | "deny") => {
+    (itemID: string, decision: "allow" | "deny", invocationID = "") => {
       const now = Date.now();
       if (now - lastDecisionRef.current < SUPPRESS_MS) {
         return;
@@ -73,7 +82,7 @@ export function useHeldAnswer(
       if (previous && previous.itemID !== itemID) {
         deliver(previous);
       }
-      const next: HeldAnswer = { itemID, decision };
+      const next: HeldAnswer = { itemID, decision, invocationID };
       heldRef.current = next;
       setHeld(next);
       clearTimer();
@@ -134,7 +143,11 @@ export function useHeldAnswer(
     const onHide = () => {
       const current = heldRef.current;
       if (current) {
-        answerKeepalive(current.itemID, { ...boardClient(), decision: current.decision });
+        answerKeepalive(current.itemID, {
+          ...boardClient(),
+          decision: current.decision,
+          invocation_id: current.invocationID,
+        });
         heldRef.current = null;
         // The hold timer must not survive the page: a back/forward-cache restore
         // would fire it and POST the answer a second time.

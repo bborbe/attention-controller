@@ -537,7 +537,18 @@ func truncateRunes(text string, limit int) string {
 // tool input included) is never inherited. An empty value keeps the older,
 // looser rule, which is the fail-open path for a board that does not serve the
 // claim route yet.
-func permissionVerdict(item *pkg.Item, expectedResolver string) (pkg.Decision, string) {
+//
+// started is when this invocation began. ⚠️ An answer stamped before it belongs
+// to an earlier gate — the card is REUSED on a dedup re-push, which refreshes
+// CreatedAt, so the answer's own clock is the only thing that tells the two
+// apart. This holds on the fail-open path too, where there is no resolver to
+// compare: without it a hook that could not claim would consume whatever verdict
+// was already on the card.
+func permissionVerdict(
+	item *pkg.Item,
+	expectedResolver string,
+	started time.Time,
+) (pkg.Decision, string) {
 	if item == nil {
 		return "", "item is nil: no state"
 	}
@@ -549,6 +560,10 @@ func permissionVerdict(item *pkg.Item, expectedResolver string) (pkg.Decision, s
 	}
 	if item.ResolvedBy == "" {
 		return "", "item resolved_by is empty"
+	}
+	if item.AnsweredAt != nil &&
+		item.AnsweredAt.Time().Before(started.Add(-notBeforeTolerance)) {
+		return "", "item answer predates this invocation"
 	}
 	// ⚠️ Only an invocation-minted resolver is matched against this invocation.
 	// An arm-supplied one (a session id) is provenance the board's JavaScript
@@ -806,10 +821,25 @@ func settle(
 		events:           sub.Events(),
 		expectedResolver: expectedResolver,
 	}
+	run.baseline()
 	if result, done := run.catchUp(deadlineCtx); done {
 		return result
 	}
 	return run.wait(deadlineCtx)
+}
+
+// baseline records the gate's state at the moment the wait begins, so a close
+// that lands before the first tick is still read as a close.
+//
+// ⚠️ Without it `seenOpen` stays false until a tick observes the file, and an
+// answer arriving in that window is emitted into a prompt that has already
+// closed — the local-close guard is skipped precisely when the operator answered
+// in the pane fastest.
+func (r *settleRun) baseline() {
+	state := readGateState(r.stateDir, r.item.ProducerID.String())
+	if state.Ok && state.Present {
+		r.seenOpen = true
+	}
 }
 
 // settleRun is one settle loop's mutable state, split out of settle so each step
@@ -892,7 +922,7 @@ func (r *settleRun) handleEvent(ctx context.Context, event StreamEvent) (settleR
 // verdict runs the permission verdict and decides, or records the reason and
 // keeps waiting.
 func (r *settleRun) verdict(read *pkg.Item) (settleResult, bool) {
-	decision, reason := permissionVerdict(read, r.expectedResolver)
+	decision, reason := permissionVerdict(read, r.expectedResolver, r.started)
 	if decision == "" {
 		r.lastReason = reason
 		return settleResult{}, false

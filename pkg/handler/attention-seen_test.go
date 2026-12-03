@@ -61,7 +61,7 @@ var _ = Describe("Attention seen handler", func() {
 		)
 		seenHandler = handler.NewAttentionSeenHandler(store)
 		boardHandler = handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			&mocks.ProvenanceResolver{},
 			false,
 			"",

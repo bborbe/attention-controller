@@ -34,11 +34,12 @@ func CreateAttentionReadHandler(store pkg.AttentionStore) http.Handler {
 // derive a card from the same inputs.
 func CreateAttentionBoardReadHandler(
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
 ) http.Handler {
-	return handler.NewAttentionBoardReadHandler(store, provenance, speakEnabled, vaultDir)
+	return handler.NewAttentionBoardReadHandler(store, claims, provenance, speakEnabled, vaultDir)
 }
 
 // CreateWhoNeedsMeHandler creates the handler that returns who-needs-me's answer
@@ -235,6 +236,7 @@ func CreateAttentionReactPageHandler(
 // be a second registration of the same collector.
 func CreateAttentionStreamHandler(
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	notifier pkg.AttentionChangeNotifier,
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
@@ -243,6 +245,7 @@ func CreateAttentionStreamHandler(
 ) http.Handler {
 	return handler.NewAttentionStreamHandler(
 		store,
+		claims,
 		notifier,
 		provenance,
 		speakEnabled,

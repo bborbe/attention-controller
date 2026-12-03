@@ -58,10 +58,19 @@ type Claim struct {
 	ExpiresAt libtime.DateTime `json:"expires_at"`
 }
 
+// InvocationResolverPrefix marks a resolved_by value that names a hook
+// invocation rather than an arm.
+//
+// ⚠️ It is the discriminator the store and the hook both use: an
+// invocation-prefixed resolver must match a live claim, while any other
+// resolver (a session id, a manager relay) keeps the older, looser rule. See
+// docs/permission-answer-path.md.
+const InvocationResolverPrefix = "invocation:"
+
 // Resolver is the resolved_by value an answer admitted for this claim carries.
 // The store derives it; a caller never supplies it.
 func (c Claim) Resolver() string {
-	return "invocation:" + c.InvocationID
+	return InvocationResolverPrefix + c.InvocationID
 }
 
 // ClaimStore tracks which permission-answer invocations are live.

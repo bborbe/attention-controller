@@ -895,6 +895,19 @@ export interface BoardView {
    * (BlastRadiusOf). Empty for a routine card.
    */
   blast_radius: string;
+  /**
+   * CanRelease reports that this card's answer can be delivered by the board:
+   * it is an open `permission` card whose hook invocation is live. When it is
+   * false the card offers no Allow/Deny control, because a decision taken there
+   * could not reach the prompt in the pane.
+   */
+  can_release: boolean;
+  /**
+   * InvocationID is the live hook invocation holding this card. The board sends
+   * it back with a decision, so a delayed click releases the prompt it was made
+   * on and never its replacement. Empty when no claim is live.
+   */
+  invocation_id: string;
 }
 /**
  * BoardProvenance is the subset of a resolved Provenance the board renders.

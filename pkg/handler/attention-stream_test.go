@@ -90,7 +90,7 @@ var _ = Describe("AttentionStreamHandler", func() {
 		registry := prometheus.NewRegistry()
 		metrics := boardmetrics.NewMetrics(registry)
 		server = httptest.NewServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			provenance,
 			false,
@@ -312,7 +312,7 @@ var _ = Describe("AttentionStreamHandler under a write deadline", func() {
 		registry := prometheus.NewRegistry()
 		metrics := boardmetrics.NewMetrics(registry)
 		server = httptest.NewUnstartedServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,
@@ -468,7 +468,7 @@ var _ = Describe("AttentionStreamHandler render fan-out", func() {
 		registry = prometheus.NewRegistry()
 		metrics := boardmetrics.NewMetrics(registry)
 		server = httptest.NewServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,
@@ -668,7 +668,7 @@ var _ = Describe("AttentionStreamHandler render counters", func() {
 		registry = prometheus.NewRegistry()
 		metrics = boardmetrics.NewMetrics(registry)
 		server = httptest.NewServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,
@@ -786,7 +786,7 @@ var _ = Describe("AttentionStreamHandler render counters", func() {
 		// baseline render fails, so the response arrives only after the render
 		// has already failed — and it is not a text/event-stream response.
 		failingServer := httptest.NewServer(handler.NewAttentionStreamHandler(
-			&failingReadBoardStore{AttentionStore: store},
+			&failingReadBoardStore{AttentionStore: store}, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,

@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -23,11 +24,13 @@ import (
 //
 // Three cases, in order:
 //
-//  1. No live claim — TODAY'S BEHAVIOUR, admitted unchanged. A permission card
-//     with no hook waiting (a headless worker's prompt) has no claim to check
-//     against, and refusing it would break that release path. This is a KNOWN
-//     RESIDUAL, closed only when a stored worker mode lets the store tell a
-//     headless card from a tab card; see the task's # Progress.
+//  1. No live claim — TODAY'S BEHAVIOUR, admitted unchanged, EXCEPT for an
+//     invocation-prefixed resolver: that names a hook which has stopped waiting,
+//     so it is refused rather than recorded. A permission card with no hook
+//     waiting (a headless worker's prompt) has no claim to check against, and
+//     refusing its session-supplied resolver would break that release path.
+//     This is a KNOWN RESIDUAL, closed only when a stored worker mode lets the
+//     store tell a headless card from a tab card; see the task's # Progress.
 //  2. Live claim and no resolver supplied (the board's shape) — the store
 //     derives `invocation:<id>` itself. A page never supplies one.
 //  3. Live claim and a resolver supplied — it must EQUAL that claim. A mismatch
@@ -46,12 +49,12 @@ func (a *attentionStore) permissionClaimResolver(
 	claim, err := a.claims.Get(ctx, tx, item.ItemID.String())
 	if err != nil {
 		if isNotFound(err) {
-			return resolvedBy, nil
+			return a.claimlessResolver(ctx, item, resolvedBy)
 		}
 		return "", errors.Wrap(ctx, err, "read claim failed")
 	}
 	if claim == nil || !now.Time().Before(claim.ExpiresAt.Time()) {
-		return resolvedBy, nil
+		return a.claimlessResolver(ctx, item, resolvedBy)
 	}
 	if resolvedBy == "" {
 		return claim.Resolver(), nil
@@ -63,6 +66,31 @@ func (a *attentionStore) permissionClaimResolver(
 			"item %s is held by %s, not %s",
 			item.ItemID,
 			claim.Resolver(),
+			resolvedBy,
+		)
+	}
+	return resolvedBy, nil
+}
+
+// claimlessResolver decides an answer for a permission card with no live claim.
+//
+// ⚠️ An invocation-prefixed resolver names a hook that is no longer waiting.
+// Admitting it would record a verdict for a prompt whose hook has already given
+// up, and a replacement prompt could inherit it — exactly the delayed-click race
+// this guard exists to close. Any other resolver (a session id, a manager relay)
+// keeps the claimless behaviour: a headless card has no hook to claim it, and
+// refusing its resolver would break that release path.
+func (a *attentionStore) claimlessResolver(
+	ctx context.Context,
+	item *Item,
+	resolvedBy string,
+) (string, error) {
+	if strings.HasPrefix(resolvedBy, InvocationResolverPrefix) {
+		return "", errors.Wrapf(
+			ctx,
+			ErrClaimMismatch,
+			"item %s has no live invocation for %s",
+			item.ItemID,
 			resolvedBy,
 		)
 	}

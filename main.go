@@ -411,6 +411,11 @@ type storeDeps struct {
 	boardMetrics    pkg.Metrics
 	livenessChecker pkg.SessionLivenessChecker
 	tasks           pkg.TaskIndex
+	// claims is the ONE live-invocation store this process hands to every
+	// reader and writer of a claim: the claim routes, the board's row render and
+	// the watcher's hold sweep. It shares the process's db handle, so it reads
+	// the same bucket the attention store's own guard writes through.
+	claims pkg.ClaimStore
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -481,6 +486,7 @@ func (a *application) createStoreDeps(
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
 		livenessChecker: livenessChecker,
+		claims:          pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
 		// ⚠️ Carried into the deps, not only into the store. The task-index
 		// watcher reads deps.tasks (main.go:1071) and panics on the first vault
 		// write when it is the zero value — the store got the index, the struct
@@ -1135,12 +1141,7 @@ func (a *application) createHTTPServer(
 		// Business routes live under /api/1.0/, never in the admin block above.
 		// The claim store rides alongside the item store: it is what tells a
 		// board answer whether a hook invocation is still waiting for it.
-		registerAttentionAPIRoutes(
-			router,
-			store,
-			pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
-			a.TTSURL,
-		)
+		registerAttentionAPIRoutes(router, store, deps.claims, a.TTSURL)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
 		// The watcher's cycle-duration ingest.
@@ -1237,15 +1238,13 @@ func (a *application) createHTTPServer(
 		if err := a.addLegacyJumpListener(ctx, runner, jumpTokens, activator); err != nil {
 			return err
 		}
-		if err := a.addAttentionStoreAPIListener(
-			ctx, runner, store, pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
-		); err != nil {
+		if err := a.addAttentionStoreAPIListener(ctx, runner, store, deps.claims); err != nil {
 			return err
 		}
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, sessionHeartbeatStore, tasks); err != nil {
+			sessionLedger, notifier, sessionHeartbeatStore, tasks, deps.claims); err != nil {
 			return err
 		}
 
@@ -1291,6 +1290,7 @@ func (a *application) addMaintenanceJobs(
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
 	tasks pkg.TaskIndex,
+	claims pkg.ClaimStore,
 ) error {
 	if err := a.addAnsweredSweep(ctx, runner, store); err != nil {
 		return err
@@ -1304,7 +1304,7 @@ func (a *application) addMaintenanceJobs(
 	runner.Add(ctx, sessionHeartbeatStore.Run)
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
-		sessionHeartbeatStore, tasks,
+		sessionHeartbeatStore, tasks, claims,
 	)
 }
 
@@ -1364,6 +1364,7 @@ func (a *application) addInProcessJobs(
 	notifier pkg.AttentionChangeNotifier,
 	heartbeats pkg.SessionHeartbeatStore,
 	tasks pkg.TaskIndex,
+	claims pkg.ClaimStore,
 ) error {
 	runner.Add(ctx, pkg.NewMetricsPushJob(
 		prometheus.DefaultGatherer,
@@ -1427,8 +1428,34 @@ func (a *application) addInProcessJobs(
 	// linter's length bound, and each job's rationale belongs beside the job.
 	return a.addAttentionWatcherJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
-		heartbeats, tasks,
+		heartbeats, tasks, claims,
 	)
+}
+
+// addAttentionWatcherDeliveryJob registers the answer-delivery arm: the one job
+// that carries an answered card toward its session.
+//
+// ⚠️ It is a function rather than an inline call because addAttentionWatcherJobs
+// sits at the linter's length bound, and the registration's argument list is the
+// part that grows.
+func addAttentionWatcherDeliveryJob(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.AttentionStore,
+	carrier pkg.PaneCarrier,
+	headless pkg.HeadlessAnswerDeliverer,
+	signaller pkg.AnsweredSignaller,
+	claims pkg.ClaimStore,
+) {
+	runner.Add(ctx, pkg.NewAttentionWatcherJob(
+		store,
+		carrier,
+		headless,
+		pkg.AttentionWatcherDeliveryInterval,
+		libtime.NewCurrentDateTime(),
+		pkg.WithAttentionWatcherSignaller(signaller),
+		pkg.WithAttentionWatcherClaims(claims),
+	).Run)
 }
 
 // addAttentionWatcherJobs registers the jobs ported from the Python
@@ -1453,6 +1480,7 @@ func (a *application) addAttentionWatcherJobs(
 	notifier pkg.AttentionChangeNotifier,
 	heartbeats pkg.SessionHeartbeatStore,
 	tasks pkg.TaskIndex,
+	claims pkg.ClaimStore,
 ) error {
 	stateDir, contextDir, transcriptRoot, err := a.attentionWatcherDirs(ctx)
 	if err != nil {
@@ -1506,14 +1534,7 @@ func (a *application) addAttentionWatcherJobs(
 		libtime.NewCurrentDateTime(),
 		pkg.WithHeadlessAnswerSignaller(signaller),
 	)
-	runner.Add(ctx, pkg.NewAttentionWatcherJob(
-		store,
-		carrier,
-		headless,
-		pkg.AttentionWatcherDeliveryInterval,
-		libtime.NewCurrentDateTime(),
-		pkg.WithAttentionWatcherSignaller(signaller),
-	).Run)
+	addAttentionWatcherDeliveryJob(ctx, runner, store, carrier, headless, signaller, claims)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
 		carrier,

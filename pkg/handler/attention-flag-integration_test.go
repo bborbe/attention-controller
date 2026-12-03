@@ -82,7 +82,7 @@ var _ = Describe("Attention flag round trip", func() {
 		provenance.ResolveReturns(pkg.Provenances{})
 
 		boardHandler = handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			provenance,
 			false,
 			filepath.Join(GinkgoT().TempDir(), "Personal"),

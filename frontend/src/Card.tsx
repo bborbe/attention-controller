@@ -17,7 +17,7 @@ import {
 interface Props {
   item: BoardItem;
   onChanged: () => void;
-  onDecide: (itemID: string, decision: "allow" | "deny") => void;
+  onDecide: (itemID: string, decision: "allow" | "deny", invocationID?: string) => void;
   // A close note outlives its card (the row leaves the board on the stream
   // echo), so it is shown at the board level.
   onClosed: (text: string, isError: boolean) => void;
@@ -234,7 +234,12 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       return;
     }
     if (permission) {
-      onDecide(itemID, "deny");
+      // No live invocation, no release: the corner X is inert rather than
+      // sending a Deny the server would refuse. The card says so in words.
+      if (!view.can_release) {
+        return;
+      }
+      onDecide(itemID, "deny", view.invocation_id);
       return;
     }
     if (ack) {
@@ -668,14 +673,33 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && permission ? (
+      {!dimmed && permission && view.can_release ? (
         <div className="actions">
-          <button type="button" className="dismiss" data-decision="deny" onClick={() => onDecide(itemID, "deny")}>
+          <button
+            type="button"
+            className="dismiss"
+            data-decision="deny"
+            onClick={() => onDecide(itemID, "deny", view.invocation_id)}
+          >
             ✕ Deny
           </button>
-          <button type="button" className="next" data-decision="allow" onClick={() => onDecide(itemID, "allow")}>
+          <button
+            type="button"
+            className="next"
+            data-decision="allow"
+            onClick={() => onDecide(itemID, "allow", view.invocation_id)}
+          >
             ✓ Allow
           </button>
+        </div>
+      ) : null}
+
+      {/* No live invocation: the board cannot release this prompt, so it offers
+          no answer control at all and says where the answer belongs. The jump
+          control below carries the link. */}
+      {!dimmed && permission && !view.can_release ? (
+        <div className="pane-answer" data-pane-answer>
+          This prompt can only be answered in the pane.
         </div>
       ) : null}
 

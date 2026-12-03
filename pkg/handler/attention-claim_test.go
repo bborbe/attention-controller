@@ -195,4 +195,70 @@ var _ = Describe("AttentionClaimHandler", func() {
 		Expect(got.AnsweredAt).To(BeNil())
 		Expect(got.ResolvedBy).To(BeEmpty())
 	})
+
+	// ⚠️ Must-Fix 1. A dedup re-push reuses the row, so a click queued for prompt
+	// A can arrive while prompt B holds the card. The click carries the invocation
+	// it was made on; the store refuses it rather than binding A's verdict to B.
+	It("refuses a click naming an invocation that no longer holds the card", func() {
+		item := pushParkedGate()
+		Expect(claim(item.ItemID, `{"invocation_id":"new-prompt"}`).Code).To(Equal(http.StatusOK))
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"attention-board","invocation_id":"old-prompt","decision":"allow"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.ResolvedBy).To(BeEmpty())
+	})
+
+	// ⚠️ The same refusal when the hook has already given up: an invocation-named
+	// answer with no live claim is a verdict for a prompt nobody is waiting on.
+	It("refuses an invocation-named click with no live claim", func() {
+		item := pushParkedGate()
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"attention-board","invocation_id":"old-prompt","decision":"allow"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+	})
+
+	It("admits a click naming the live invocation and derives resolved_by", func() {
+		item := pushParkedGate()
+		Expect(claim(item.ItemID, `{"invocation_id":"abc123"}`).Code).To(Equal(http.StatusOK))
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"attention-board","invocation_id":"abc123","decision":"deny"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.Decision).To(Equal(pkg.DenyDecision))
+		Expect(got.ResolvedBy).To(Equal("invocation:abc123"))
+	})
+
+	It("rejects a body whose resolved_by and invocation_id disagree", func() {
+		item := pushParkedGate()
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"attention-board","resolved_by":"invocation:a",`+
+				`"invocation_id":"b","decision":"allow"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+	})
 })

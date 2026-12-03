@@ -403,7 +403,7 @@ var _ = Describe("TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy", 
 	DescribeTable(
 		"TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy checks the three conditions in order",
 		func(c verdictCase) {
-			decision, reason := permissionVerdict(c.item, "")
+			decision, reason := permissionVerdict(c.item, "", time.Now())
 			Expect(decision).To(Equal(c.decision))
 			if c.wantReason == "" {
 				Expect(reason).To(BeEmpty())
@@ -456,6 +456,10 @@ var _ = Describe("TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy", 
 // baseline run is recorded in the task's # Progress.
 var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 	answeredAt := libtime.NewDateTime(2026, 12, 3, 18, 27, 56, 869010000, time.UTC)
+	// invocationStart is one second before the fixture's answer, so the answer is
+	// this invocation's by the temporal rule. ⚠️ Not time.Now(): the fixture is a
+	// fixed instant, and a start after it would (correctly) read the answer as stale.
+	invocationStart := answeredAt.Time().Add(-time.Second)
 	boardAnswered := func(decision pkg.Decision, resolver string) *pkg.Item {
 		return &pkg.Item{
 			ItemID:          "049c338e705754f4fd0f80d533475cf1",
@@ -475,7 +479,7 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 		"TestPermissionVerdictReleasesABoardAnswer emits the decision for a held card answered on the board",
 		func(decision pkg.Decision) {
 			got, reason := permissionVerdict(
-				boardAnswered(decision, "invocation:abc123"), "invocation:abc123",
+				boardAnswered(decision, "invocation:abc123"), "invocation:abc123", invocationStart,
 			)
 			Expect(got).To(Equal(decision))
 			Expect(reason).To(BeEmpty())
@@ -488,7 +492,12 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 		"TestPermissionVerdictReleasesABoardAnswer refuses an answer recorded for another invocation",
 		func() {
 			got, reason := permissionVerdict(
-				boardAnswered(pkg.AllowDecision, "invocation:previous"), "invocation:mine",
+				boardAnswered(
+					pkg.AllowDecision,
+					"invocation:previous",
+				),
+				"invocation:mine",
+				invocationStart,
 			)
 			Expect(got).To(BeEmpty())
 			Expect(reason).To(ContainSubstring("not this invocation"))
@@ -498,9 +507,59 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 	It("TestPermissionVerdictReleasesABoardAnswer refuses a held card with no answer", func() {
 		item := boardAnswered(pkg.AllowDecision, "invocation:mine")
 		item.AnsweredAt = nil
-		got, reason := permissionVerdict(item, "invocation:mine")
+		got, reason := permissionVerdict(item, "invocation:mine", invocationStart)
 		Expect(got).To(BeEmpty())
 		Expect(reason).To(ContainSubstring("state"))
+	})
+
+	// ⚠️ Must-Fix 2. A dedup re-push REUSES the card and refreshes CreatedAt, so
+	// the answer's own clock is the only thing that distinguishes the two
+	// prompts. This holds on the fail-open path too, where there is no resolver
+	// to compare: without it a hook that could not claim inherits a stale verdict.
+	It(
+		"TestPermissionVerdictReleasesABoardAnswer refuses an answer older than the invocation",
+		func() {
+			started := answeredAt.Time().Add(time.Minute)
+			item := boardAnswered(pkg.AllowDecision, "session-1")
+			got, reason := permissionVerdict(item, "", started)
+			Expect(got).To(BeEmpty())
+			Expect(reason).To(ContainSubstring("predates"))
+		},
+	)
+
+	It(
+		"TestPermissionVerdictReleasesABoardAnswer admits an answer stamped after the invocation",
+		func() {
+			item := boardAnswered(pkg.AllowDecision, "session-1")
+			got, reason := permissionVerdict(item, "", invocationStart)
+			Expect(got).To(Equal(pkg.AllowDecision))
+			Expect(reason).To(BeEmpty())
+		},
+	)
+})
+
+// ⚠️ Must-Fix 2. `seenOpen` used to be set only by a tick, so a close landing
+// before the first tick was invisible: an answer arriving in that window was
+// emitted into a prompt that had already closed. The baseline records the gate
+// at the moment the wait begins.
+var _ = Describe("TestSettleBaselineSeesTheGateAtStart", func() {
+	It("records an open gate before the first tick", func() {
+		dir := GinkgoT().TempDir()
+		writeOpenMarker(dir, "session-1", `{"item_id":"item-1"}`)
+
+		run := &settleRun{stateDir: dir, item: newItemFixture(nil)}
+		run.baseline()
+
+		Expect(run.seenOpen).To(BeTrue())
+	})
+
+	It("leaves the gate unseen when no marker exists at start", func() {
+		dir := GinkgoT().TempDir()
+
+		run := &settleRun{stateDir: dir, item: newItemFixture(nil)}
+		run.baseline()
+
+		Expect(run.seenOpen).To(BeFalse())
 	})
 })
 
@@ -543,7 +602,7 @@ var _ = Describe("TestDenyNeverInferred", func() {
 		decision, reason := permissionVerdict(&pkg.Item{
 			State:      pkg.AnsweredState,
 			ResolvedBy: "session-1",
-		}, "")
+		}, "", time.Now())
 		Expect(decision).To(BeEmpty())
 		Expect(decision).ToNot(Equal(pkg.DenyDecision))
 		Expect(reason).To(ContainSubstring("decision"))
@@ -554,7 +613,7 @@ var _ = Describe("TestDenyNeverInferred", func() {
 			State:      pkg.AnsweredState,
 			Decision:   pkg.Decision("maybe"),
 			ResolvedBy: "session-1",
-		}, "")
+		}, "", time.Now())
 		Expect(decision).To(BeEmpty())
 		Expect(decision).ToNot(Equal(pkg.DenyDecision))
 	})

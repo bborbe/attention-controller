@@ -37,6 +37,24 @@ func (c *recordingCarrier) TypeIntoPane(
 	return c.verdict, "scripted"
 }
 
+// fakeClaimStore is a scripted ClaimStore: LiveClaim answers the map, and the
+// write halves are unused by the watcher specs.
+type fakeClaimStore struct {
+	live map[pkg.ItemID]*pkg.Claim
+}
+
+func (f *fakeClaimStore) Claim(_ context.Context, claim pkg.Claim) (*pkg.Claim, error) {
+	return &claim, nil
+}
+
+func (f *fakeClaimStore) LiveClaim(_ context.Context, itemID pkg.ItemID) (*pkg.Claim, error) {
+	return f.live[itemID], nil
+}
+
+func (f *fakeClaimStore) Release(_ context.Context, _ pkg.ItemID, _ string) error {
+	return nil
+}
+
 // answeredItem builds an answered card for a session.
 func answeredItem(id string, answeredBy string, decision pkg.Decision) pkg.Item {
 	answeredAt := libtime.NewCurrentDateTime().Now()
@@ -453,6 +471,63 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(carrier.calls).To(ConsistOf("item-1=allow"))
 		Expect(headless.calls).To(BeEmpty())
+	})
+
+	// ⚠️ Must-Fix 4. A `permission` card's answer is released by the asking
+	// session's own hook. Typing it into the pane submits a prose line into a
+	// prompt that may already have been replaced, so this arm must never do it —
+	// only the headless deliverer may carry such a card, because it writes to the
+	// wrapper's stdin rather than the pane.
+	It("never types a permission card into the pane", func() {
+		headless := &fakeHeadlessDeliverer{terminal: true}
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, headless, time.Hour, libtime.NewCurrentDateTime(),
+		)
+		gate := answeredItem("item-1", "attention-board", pkg.Decision("allow"))
+		gate.AnswerMechanism = pkg.PermissionAnswerMechanism
+		// HELD, not answered: the card stays open until an arm observes delivery,
+		// which is the state the headless arm settles.
+		gate.State = pkg.OpenState
+		store.ReadBoardReturns(pkg.Items{gate}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(carrier.calls).To(BeEmpty(),
+			"a permission answer must never be typed into a pane")
+		Expect(headless.calls).To(Equal([]pkg.ItemID{"item-1"}))
+		Expect(store.SettleAnswerCallCount()).To(Equal(1))
+	})
+
+	// ⚠️ Must-Fix 4, the settle half. The delivery bound measures THIS arm's
+	// attempts, and this arm never attempts a permission card — so while a hook
+	// still holds a live claim the age of the answer is not evidence that it went
+	// nowhere. Settling here would mark a prompt the hook is about to release as
+	// undeliverable.
+	It("does not settle an overdue permission card while a hook still holds it", func() {
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, libtime.NewCurrentDateTime(),
+			pkg.WithAttentionWatcherClaims(&fakeClaimStore{
+				live: map[pkg.ItemID]*pkg.Claim{
+					"item-1": {ItemID: "item-1", InvocationID: "abc123"},
+				},
+			}),
+		)
+		gate := answeredItem("item-1", "attention-board", pkg.Decision("allow"))
+		gate.AnswerMechanism = pkg.PermissionAnswerMechanism
+		gate.State = pkg.OpenState
+		gate.LivenessRef = ""
+		old := libtime.DateTime(time.Now().Add(-10 * time.Minute))
+		gate.AnsweredAt = &old
+		store.ReadBoardReturns(pkg.Items{gate}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			ItemID: pkg.ItemID("item-1"), Status: pkg.NeverAttemptedStatus,
+		}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(store.SettleAnswerCallCount()).To(Equal(0),
+			"a live claim owns the delivery; the age bound does not apply")
 	})
 
 	It("resumes an exited session through the headless arm when the pane refuses", func() {

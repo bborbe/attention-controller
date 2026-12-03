@@ -63,7 +63,7 @@ var _ = Describe("the board JSON's per-card data", func() {
 		)
 		provenance = &mocks.ProvenanceResolver{}
 		vaultDir = filepath.Join(GinkgoT().TempDir(), "Personal")
-		httpHandler = handler.NewAttentionBoardReadHandler(store, provenance, false, vaultDir)
+		httpHandler = handler.NewAttentionBoardReadHandler(store, nil, provenance, false, vaultDir)
 	})
 
 	AfterEach(func() {
@@ -630,7 +630,7 @@ var _ = Describe("the board JSON's per-card data", func() {
 				paneLister.ListReturns(nil, errors.New(ctx, "wezterm not found"))
 
 				httpHandler = handler.NewAttentionBoardReadHandler(
-					store,
+					store, nil,
 					pkg.NewProvenanceResolver(
 						pkg.NewEventLogReader(stateDir),
 						sessionsDir,
@@ -667,7 +667,7 @@ var _ = Describe("the board JSON's per-card data", func() {
 				}
 
 				enabled := readBoardByID(
-					handler.NewAttentionBoardReadHandler(store, provenance, true, vaultDir),
+					handler.NewAttentionBoardReadHandler(store, nil, provenance, true, vaultDir),
 				)
 				Expect(enabled[first.ItemID].Board.SpeakEnabled).To(BeTrue())
 				Expect(enabled[second.ItemID].Board.SpeakEnabled).To(BeTrue())

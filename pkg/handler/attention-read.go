@@ -55,8 +55,13 @@ func NewAttentionReadHandler(store pkg.AttentionStore) http.Handler {
 // boardItemsOf from the same row builder the page and the stream use. The
 // provenance resolver, the speak flag and the vault directory are the page
 // handler's own parameters, for the same reason.
+//
+// claims is the live-invocation store. It is what lets a permission card offer
+// Allow/Deny only while a hook is actually waiting for the answer, so the board
+// never shows a decision that cannot reach the pane.
 func NewAttentionBoardReadHandler(
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
@@ -73,7 +78,15 @@ func NewAttentionBoardReadHandler(
 						http.StatusInternalServerError,
 					)
 				}
-				board := boardItemsOf(ctx, store, provenance, items, speakEnabled, vaultName)
+				board := boardItemsOf(
+					ctx,
+					store,
+					claims,
+					provenance,
+					items,
+					speakEnabled,
+					vaultName,
+				)
 				if err := libhttp.SendJSONResponse(ctx, resp, board, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
 				}
