@@ -104,16 +104,6 @@ func CreateAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionAnswerHandler(store)
 }
 
-// CreateAttentionAnswerHandlerWithClaims creates the answer handler with the
-// live-invocation gate attached, so a `permission` answer from the board is
-// admitted only while a hook invocation is waiting on the item.
-func CreateAttentionAnswerHandlerWithClaims(
-	store pkg.AttentionStore,
-	claims pkg.ClaimStore,
-) http.Handler {
-	return handler.NewAttentionAnswerHandlerWithClaims(store, claims)
-}
-
 // CreateAttentionClaimHandler creates the handler a hook calls to register its
 // live invocation against an item.
 func CreateAttentionClaimHandler(claims pkg.ClaimStore) http.Handler {

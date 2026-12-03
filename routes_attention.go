@@ -51,7 +51,7 @@ func registerAttentionAPIRoutes(
 		Handler(factory.CreateAttentionMisroutesHandler(store))
 	router.Path("/api/1.0/attention/{itemID}/answer").
 		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandlerWithClaims(store, claims))
+		Handler(factory.CreateAttentionAnswerHandler(store))
 	// The live-invocation claim. A hook registers here before it waits, so the
 	// answer route can tell a board answer with a waiting prompt from one
 	// without — the condition behind "the board cannot release this prompt".

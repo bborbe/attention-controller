@@ -24,26 +24,10 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
-	return NewAttentionAnswerHandlerWithClaims(store, nil)
-}
-
-// NewAttentionAnswerHandlerWithClaims creates the answer handler with the
-// live-invocation gate attached.
-//
-// ⚠️ With a ClaimStore, a `permission` answer that carries no `resolved_by` is
-// admitted only while a live invocation holds the item, and the store derives
-// `resolved_by` from that claim. An answer that DOES carry a `resolved_by` (the
-// arm path) is admitted as before: the arm names its own session, which is the
-// provenance the hook already requires, and gating it here would refuse the
-// headless release path this task must keep working.
-func NewAttentionAnswerHandlerWithClaims(
-	store pkg.AttentionStore,
-	claims pkg.ClaimStore,
-) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store, claims)
+				return handleAttentionAnswer(ctx, resp, req, store)
 			},
 		),
 	)
@@ -54,7 +38,6 @@ func handleAttentionAnswer(
 	resp http.ResponseWriter,
 	req *http.Request,
 	store pkg.AttentionStore,
-	claims pkg.ClaimStore,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -126,10 +109,7 @@ func handleAttentionAnswer(
 	if err := validateAnswerRequest(ctx, request.Decision, request.Answer, request.Answers); err != nil {
 		return err
 	}
-	resolvedBy, err := admitPermissionAnswer(ctx, store, claims, itemID, request.ResolvedBy)
-	if err != nil {
-		return err
-	}
+	resolvedBy := request.ResolvedBy
 	item, err := store.Answer(
 		ctx,
 		itemID,
@@ -203,50 +183,6 @@ func validateAnswerRequest(
 	return nil
 }
 
-// admitPermissionAnswer decides whether a `permission` answer may be recorded,
-// and returns the `resolved_by` the store writes.
-//
-// A caller-supplied `resolved_by` is the arm path and passes unchanged. A
-// `permission` answer with none is the board's, and it is admitted only while a
-// live invocation holds the item — otherwise there is no prompt to release it
-// to, and recording it would manufacture an answer the operator would be told
-// had landed. That refusal is the server half of "the board cannot release this
-// prompt": the board renders no decision control on the same condition.
-func admitPermissionAnswer(
-	ctx context.Context,
-	store pkg.AttentionStore,
-	claims pkg.ClaimStore,
-	itemID pkg.ItemID,
-	requested string,
-) (string, error) {
-	if claims == nil || requested != "" {
-		return requested, nil
-	}
-	item, err := store.Get(ctx, itemID)
-	if err != nil {
-		return "", errors.Wrap(ctx, err, "read item failed")
-	}
-	if item.AnswerMechanism != pkg.PermissionAnswerMechanism {
-		return "", nil
-	}
-	claim, err := claims.LiveClaim(ctx, itemID)
-	if err != nil {
-		return "", errors.Wrap(ctx, err, "read claim failed")
-	}
-	if claim == nil {
-		return "", libhttp.WrapWithDetails(
-			errors.New(ctx, "no live invocation for this item"),
-			libhttp.ErrorCodeValidation,
-			http.StatusConflict,
-			map[string]any{
-				"reason":  "no live invocation: answer in the pane",
-				"item_id": itemID.String(),
-			},
-		)
-	}
-	return claim.Resolver(), nil
-}
-
 // wrapAnswerError maps the store's four distinct answer failures onto four
 // distinct responses, so a caller can tell a lost race from an item that left
 // the queue from a missing item from a request the store refused.
@@ -270,6 +206,20 @@ func wrapAnswerError(
 			pkg.ErrorCodeAlreadyAnswered,
 			http.StatusConflict,
 			map[string]any{"item_id": itemID.String()},
+		)
+	case errors.Is(err, pkg.ErrClaimMismatch):
+		// The card is held by a different invocation than the resolver names. A
+		// retry with the same body cannot succeed, and recording it would rebind
+		// a verdict already given for another prompt — so it is refused, not
+		// corrected.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			libhttp.ErrorCodeValidation,
+			http.StatusConflict,
+			map[string]any{
+				"reason":  "answer resolver does not match the live claim",
+				"item_id": itemID.String(),
+			},
 		)
 	case errors.Is(err, pkg.ErrIllegalTransition):
 		return wrapItemClosedError(ctx, err, itemID, store)

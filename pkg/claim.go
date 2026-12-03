@@ -27,6 +27,13 @@ var ErrClaimHeld = stderrors.New("claim already held for this item")
 // ErrNoLiveClaim refuses an answer that has no live invocation to deliver it to.
 var ErrNoLiveClaim = stderrors.New("no live invocation for this item")
 
+// ErrClaimMismatch refuses an answer whose resolver names a different
+// invocation than the one holding the item.
+//
+// ⚠️ This is what stops a held verdict being rebound: a second caller cannot
+// attach its own resolver to a decision recorded for another invocation.
+var ErrClaimMismatch = stderrors.New("answer resolver does not match the live claim")
+
 // Claim is one live permission-answer invocation.
 //
 // ⚠️ The identity is the INVOCATION, never the session, the pane or the tool
