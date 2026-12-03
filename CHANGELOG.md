@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.120.0
 
 - feat: **the four board binaries ship from one GoReleaser pipeline and one Homebrew cask.** `.goreleaser.yaml` builds `attention-controller`, `attention-controller-approve-run`, `attention-controller-permission-answer-hook` and `attention-log-event` at a single tag, packs them into one archive per platform and generates a multi-binary cask into `bborbe/homebrew-tap`; `.github/workflows/release.yml` runs it on `release: published`, after building the frontend the board embeds. Each binary now answers `--version` with that tag (`pkg/version`, injected via ldflags), so the four can be proven to be one release — the defect this replaces was `attention-controller-approve-run` sitting 54 tagged releases behind the controller it drives. `cmd/deploy`, `cmd/import-spawn-ledger` and `hack/attnlog-parity` stay internal tooling and are deliberately not built or casked. Task: 5cf62f34-5e3d-4a16-a923-9696e0707c49
 
