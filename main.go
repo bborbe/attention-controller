@@ -549,9 +549,7 @@ func (a *application) createAttentionStore(
 	// decides owns it cannot disagree. A vault-less host still gets the seam:
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
-	options = append(options, pkg.WithOwnerTier(
-		pkg.NewOwnerTier(sessionLedger, pkg.NewGoalScope(a.VaultDir, tasks)),
-	))
+	options = append(options, ownerTierStoreOption(sessionLedger, a.VaultDir, tasks))
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),

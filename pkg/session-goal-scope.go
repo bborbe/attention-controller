@@ -228,6 +228,27 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 	return "", false
 }
 
+// IsManagerOf reports whether session is ITSELF the manager of target's tier —
+// the session stamped on the goal page for a goal, or on the topic page for a
+// topic. A worker whose work merely belongs to that tier is not its manager, and
+// that is the distinction the store's own-tier guard needs.
+//
+// ⚠️ The goal rung reads `managerOfGoal`, not `GoalOwner`: the manager is the
+// session stamped on the goal page, whether or not it also anchors a task.
+func (s *goalScope) IsManagerOf(session string, target Target) bool {
+	if s.vaultDir == "" || session == "" {
+		return false
+	}
+	value := string(target)
+	switch {
+	case strings.HasPrefix(value, GoalTargetPrefix):
+		return s.managerOfGoal(strings.TrimPrefix(value, GoalTargetPrefix)) == session
+	case strings.HasPrefix(value, TopicTargetPrefix):
+		return s.topicOf(session) == strings.TrimPrefix(value, TopicTargetPrefix)
+	}
+	return false
+}
+
 // managerOfGoal returns the session stamped on the goal's own page, or "".
 //
 // ⚠️ It is the reverse of `goalOf` (session → goal): here the goal NAME is known

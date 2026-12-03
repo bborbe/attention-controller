@@ -88,3 +88,13 @@ hash so a drift is auditable:
   (the colon is followed by a space, not a word character) and the token never matches. The store
   bounds `approve:` on the left only, so it matches `approve: repair` — the form the cards
   actually carry.
+
+## A card is never targeted at its producer's own tier
+
+The store resolves a card's first target from the producer's structural owner, and a
+manager's owner is its own goal or topic — a tier the producer itself serves, where the
+wake pass drops the card and nobody can answer it. `resolveTarget` therefore lifts such a
+card one rung at push time (`nextTarget`: goal → its declaring topic or the fleet, topic →
+the fleet, fleet → the operator) and stores that rung's `escalate_at`. `ownerTierOf` keeps
+returning the manager's own tier, because the wake pass's `ownsTier` reads it; only the
+stored target moves.
