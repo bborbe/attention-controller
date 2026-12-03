@@ -9,7 +9,7 @@ branch: fix/manager-tier-answer-grace
 - A gate the routine policy holds for a manager (`rule=tier-manager`) is answered by an **automated arm** seconds later, before the manager's wake pass has had its second tick.
 - Measured 2026-12-01 over a 24.7 h window: of **98** undelivered agent-session tier-manager gates, **80 were answered by an automated arm** — `attention-watch-auto` 54 (`Python-urllib`), `supervisor` 26 (`Go-http-client`) — against 14 by the operator's board and 4 by none. Median card lifetime **46 s**; a lone wake needs **two 10 s ticks** to be typed; the escalation rung is **120 s**.
 - The answer path has no tier check for this class: `operatorTier()` returns false for every `permission` card by construction, so a permission card the routine policy declined for a manager is answerable by any caller that declares an arm.
-- Add a **120 s grace window**: a `permission` card whose latest delivery attempt is `held` under `tier-manager` refuses an answer from an arm that is neither the operator's nor a manager's, for 120 s from `asked_at` (falling back to `created_at`). After the window every arm answers exactly as today.
+- Add a **120 s grace window**: a `permission` card whose attempt record carries a `held` sub-record under `tier-manager` refuses an answer from an arm that is neither the operator's nor a manager's, for 120 s from `asked_at` (falling back to `created_at`). The sub-record is first-write-wins, so another arm's `failed`/`retried` write cannot erase it. After the window every arm answers exactly as today.
 - 120 s clears the wake's two-tick minimum (~20 s) and the measured answer latency (median 46 s), and bounds the worst case to a **120 s delay** rather than the card's 24 h expiry.
 
 ## Problem
@@ -76,7 +76,7 @@ The behavioural probe is the four-fixture comparison in the Acceptance Criteria:
 
 ## Desired Behavior
 
-For a `permission` item whose latest delivery attempt is `outcome: held` with `carrier: tier-manager`, and whose age from `asked_at` (or `created_at`) is under `ManagerTierAnswerGrace`:
+For a `permission` item whose attempt record carries a `held` sub-record with `carrier: tier-manager` (or, on a record written before that sub-record shipped, a top-level `outcome: held` with `carrier: tier-manager`), and whose age from `asked_at` (or `created_at`) is under `ManagerTierAnswerGrace`:
 
 | arm | verdict |
 |---|---|
@@ -98,14 +98,15 @@ At 120 s or older, every arm is allowed. Every other item is unaffected.
 - The grace is **independent of the escalation clock**. `GoalTierWindow` is also 120 s, so the two fire at roughly the same moment; they are not coupled. The rule keys on the attempt carrier, not on `target`, so a card that escalated to `topic:`/`fleet:` while still carrying a `tier-manager` hold inside its window is still governed — which is correct, because the manager's chance does not end when the card climbs.
 - The clock is the store's (`a.currentDateTimeGetter.Now()`), never a caller's.
 - The refusal is a distinct sentinel in `pkg/errors.go`, wrapped with `github.com/bborbe/errors`, never `fmt.Errorf`.
-- No schema change: the rule is read from the existing attempt record, not added to the item.
+- No item schema change: the hold is read from the existing attempt record, never added to the item. The attempt record gains a `held` sub-record so the hold survives a later arm's last-write-wins overwrite — 2026-12-03, item `4864d5f1`: `claude-wrapper`'s `failed` write erased `tier-manager`/`held` and a `supervisor` answer landed 30 s into the window with no refusal line.
 
 ## Failure Modes
 
 | Trigger | Expected | Recovery |
 |---|---|---|
 | No attempt record (`attempt == nil`) | Not refused — a gate that never reached the settle arm is not this rule's population | None needed; re-read the attempt |
-| A settled delivery overwriting the hold | `RecordAttempt` keeps a settled `delivered` first-write-wins, so a later `held` cannot erase a delivery | None needed; the guard reads the stored attempt as it stands |
+| A settled delivery overwriting the hold | `carryHold` clears the `held` sub-record on a `delivered` write, so a delivered card is never refused | None needed; the guard reads `attempt.Held` |
+| Another arm's `failed`/`retried` write overwriting the hold | `carryHold` carries the `held` sub-record forward first-write-wins, so the guard still refuses | None needed — the escape measured 2026-12-03 on item `4864d5f1` |
 | The delivery arm's release write refused (`resolved_by != ""` on a second write) | Exempt, so the card settles | Covered by the release-write AC; a guard without the exemption leaves every held card open |
 | An automated arm sends `resolved_by` on its FIRST write | Refused — a first write is not a release write | Covered by the first-write AC; exempting any non-empty `resolved_by` lets `attention-watch-auto` answer inside the window (measured 2026-12-02) |
 | A manager that never answers | After 120 s the automated arms resume | Delay bounded at 120 s, never the 24 h expiry |

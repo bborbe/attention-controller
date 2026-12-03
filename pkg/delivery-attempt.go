@@ -195,6 +195,18 @@ type DeliveryAttempt struct {
 	// working: the first arm to reach the session is the one whose outcome the
 	// reader needs, and a failed-then-delivered sequence is a real recovery.
 	Settled *DeliverySettlement `json:"settled,omitempty"`
+
+	// Held is the hold that made this gate a manager's to answer, kept beside
+	// the last write rather than replaced by it.
+	//
+	// ⚠️ The top-level Carrier/Outcome are last-write-wins, so a later arm's
+	// `failed`/`retried` write erases the evidence that the settle job held the
+	// gate — and the manager-tier grace reads exactly that evidence. Measured
+	// 2026-12-03 on item 4864d5f1: `claude-wrapper`'s failed attempt overwrote
+	// the `tier-manager`/`held` record, and a `supervisor` answer landed 30 s
+	// into a 120 s grace with no refusal line. A hold is therefore first-write-
+	// wins against every non-hold write, exactly as Settled is.
+	Held *DeliveryHold `json:"held,omitempty"`
 }
 
 // DeliverySettlement is the attempt that reached the asking session — kept
@@ -209,7 +221,18 @@ type DeliverySettlement struct {
 	TargetSession string `json:"target_session,omitempty"`
 }
 
-// EffectiveOutcome is the outcome a reader should act on: the settled delivery
+// DeliveryHold is the hold that made a gate a manager's to answer — kept beside
+// the last write rather than replacing it, so a later carrier's failure cannot
+// erase the evidence the manager-tier grace reads.
+type DeliveryHold struct {
+	Carrier     string           `json:"carrier"`
+	AttemptedAt libtime.DateTime `json:"attempted_at"`
+	// TargetSession is the session the holding arm resolved, carried so a hold
+	// report names the arm that declined rather than the target of a later,
+	// redundant write.
+	TargetSession string `json:"target_session,omitempty"`
+}
+
 // when one exists, otherwise the last write.
 //
 // ⚠️ Every reader that asks "did this answer reach the session?" must use this

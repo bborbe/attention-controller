@@ -100,6 +100,41 @@ var _ = Describe("Manager-tier answer grace", func() {
 		Expect(got.AnsweredAt).To(BeNil())
 	})
 
+	// ⚠️ The escape this fix closes. The attempt record is one mutable slot, so a
+	// later arm's failed write erased the `tier-manager`/`held` marker and the
+	// grace never fired. Measured 2026-12-03 on item 4864d5f1: the supervisor
+	// answered 30 s into a 120 s grace with no refusal line.
+	It("refuses an automated arm when a later failed attempt overwrote the hold", func() {
+		item := pushPermission("grace-hold-overwritten", nil)
+		holdForManager(item)
+		_, err := store.RecordAttempt(
+			ctx, item.ItemID, "claude-wrapper:board:park-gone", pkg.FailedOutcome, "",
+		)
+		Expect(err).To(BeNil())
+		advance(30 * time.Second)
+
+		_, err = answer(item, "supervisor")
+		Expect(errors.Is(err, pkg.ErrManagerTierAnswerGrace)).To(BeTrue())
+
+		got, getErr := store.Get(ctx, item.ItemID)
+		Expect(getErr).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+	})
+
+	// The paired control: a card that was never held must not be refused, however
+	// many failed attempts are written against it.
+	It("leaves a card with only a failed attempt untouched", func() {
+		item := pushPermission("grace-failed-only", nil)
+		_, err := store.RecordAttempt(
+			ctx, item.ItemID, "claude-wrapper:board:park-gone", pkg.FailedOutcome, "",
+		)
+		Expect(err).To(BeNil())
+		advance(30 * time.Second)
+
+		_, err = answer(item, "supervisor")
+		Expect(err).To(BeNil())
+	})
+
 	// ⚠️ `attention-answer.py` stamps resolved_by from the caller's session on
 	// EVERY answer, so the automated watcher sends one too. A non-empty
 	// resolved_by on a FIRST write is not a release write and must not be exempt.

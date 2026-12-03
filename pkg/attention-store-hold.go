@@ -68,9 +68,28 @@ func managerTierAnswerGraceRefused(
 	if resolvedBy != "" && item.AnsweredAt != nil {
 		return false
 	}
-	if attempt == nil ||
-		attempt.EffectiveOutcome() != HeldOutcome ||
-		attempt.EffectiveCarrier() != routineBashRuleTierManager {
+	// ⚠️ The hold is read from the durable marker, never from the top-level
+	// Carrier/Outcome. Those are last-write-wins on a single mutable slot, so any
+	// other arm's attempt write erased the evidence that the settle job held the
+	// gate — measured 2026-12-03 on item 4864d5f1, where `claude-wrapper`'s failed
+	// attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s
+	// into the 120 s grace with no refusal line.
+	//
+	// ⚠️ The top-level fallback covers a record written before the Held sub-record
+	// shipped: the upgrade happens inside carryHold, which runs only on an attempt
+	// write, and an answer can land before any such write. It is safe because every
+	// new-code write populates Held, so the fallback only ever reads legacy data;
+	// Settled == nil keeps a delivered record from being read as held.
+	if attempt == nil {
+		return false
+	}
+	heldCarrier := ""
+	if attempt.Held != nil {
+		heldCarrier = attempt.Held.Carrier
+	} else if attempt.Settled == nil && attempt.Outcome == HeldOutcome {
+		heldCarrier = attempt.Carrier
+	}
+	if heldCarrier != routineBashRuleTierManager {
 		return false
 	}
 	if operatorArm(answeredBy) || managerArm(answeredBy) {

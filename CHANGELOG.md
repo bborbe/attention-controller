@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a tier-manager hold survives a later arm's attempt write, so the manager-tier answer grace cannot be bypassed.** `pkg/delivery-attempt.go` gains `Held *DeliveryHold`, written when an arm records `held` and carried forward by `carryHold` across every later non-hold write, exactly as `Settled` already was; `managerTierAnswerGraceRefused` now reads that durable marker instead of the last-write-wins `Outcome`/`Carrier`. The attempt record is one mutable slot per item, so any other arm's `failed`/`retried` write erased the evidence the grace keys on — measured 2026-12-03 on item `4864d5f1`, where `claude-wrapper`'s failed attempt overwrote `tier-manager`/`held` and a `supervisor` answer landed 30 s into the 120 s grace with no refusal line. Task: a96e41a4-6644-43c6-a65a-95685e42a77e
+
 ## v0.120.0
 
 - feat: **the four board binaries ship from one GoReleaser pipeline and one Homebrew cask.** `.goreleaser.yaml` builds `attention-controller`, `attention-controller-approve-run`, `attention-controller-permission-answer-hook` and `attention-log-event` at a single tag, packs them into one archive per platform and generates a multi-binary cask into `bborbe/homebrew-tap`; `.github/workflows/release.yml` runs it on `release: published`, after building the frontend the board embeds. Each binary now answers `--version` with that tag (`pkg/version`, injected via ldflags), so the four can be proven to be one release — the defect this replaces was `attention-controller-approve-run` sitting 54 tagged releases behind the controller it drives. `cmd/deploy`, `cmd/import-spawn-ledger` and `hack/attnlog-parity` stay internal tooling and are deliberately not built or casked. Task: 5cf62f34-5e3d-4a16-a923-9696e0707c49
