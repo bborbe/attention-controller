@@ -409,12 +409,13 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a delivered-but-open card must settle, not be skipped forever")
 	})
 
-	It("closes an overdue undelivered held card and writes the failed marker", func() {
+	It("marks an overdue undelivered held card failed and leaves it UNSETTLED", func() {
 		// Job-level coverage for closeOverdueHeld: an open answered card past the
-		// bound with no delivered attempt must get the failed marker and be SETTLED
-		// to answered (leaving the open set, keeping the answer deliverable), not
-		// closed. LivenessRef is cleared so the deliver path skips it and only the
-		// overdue fallback acts.
+		// bound with no delivered attempt must get the failed marker and stay
+		// visible. ⚠️ It is deliberately NOT settled: settling records the card as
+		// answered after the bound expires, which is the harm this goal removes —
+		// the operator's verdict left the board while the worker was never released.
+		// Only a CONFIRMED delivery settles (the DeliveredStatus branch above).
 		held := answeredItem("item-1", "operator", pkg.Decision("allow"))
 		held.State = pkg.OpenState
 		held.LivenessRef = ""
@@ -436,8 +437,8 @@ var _ = Describe("attention watcher delivery job", func() {
 			}
 		}
 		Expect(wroteFailed).To(BeTrue(), "the visible failed marker must be written")
-		Expect(store.SettleAnswerCallCount()).To(Equal(1),
-			"the overdue undelivered card must be settled to answered, not closed")
+		Expect(store.SettleAnswerCallCount()).To(Equal(0),
+			"an unconfirmed delivery must never be settled as answered")
 	})
 
 	It("keeps the pane path for a tab session", func() {

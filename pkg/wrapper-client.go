@@ -292,6 +292,12 @@ func (c *claudeWrapperClient) AnswerViaWrapper(
 		return DeliveryOK, "answered " + decision + " for request " + shortID(requestID)
 	case status == http.StatusConflict:
 		return DeliveryRefuse, "wrapper refused the answer (unsupported)"
+	case status == http.StatusForbidden:
+		// The wrapper's tier guard refuses a park the answering arm may not settle
+		// (an operator-tier gate, or a manager-tier one). That is a PERMANENT
+		// refusal — retrying cannot change the tier — so treating it as retry would
+		// re-POST a refused answer every cycle forever.
+		return DeliveryRefuse, "wrapper refused the answer (tier)"
 	default:
 		return DeliveryRetry, "wrapper answered " + itoa(status)
 	}
@@ -318,10 +324,13 @@ const releaseConfirmInterval = 250 * time.Millisecond
 // longer names that request as what the session is parked on. Settling on the
 // 2xx alone is what let a card read answered while its worker stayed parked.
 //
-// A wrapper that holds no record at all (`none`) has nothing pending, so the
-// request cannot still be open — reported as released. An unreachable wrapper
-// establishes nothing and is NOT a release; the bound expires and the card is
-// retried rather than settled.
+// A wrapper that holds no record at all (`none`) establishes NOTHING about the
+// request: a 404, an empty body and malformed JSON all read as `none`, and any
+// of them can be a transient read rather than a session that is gone. Treating
+// absence of evidence as a release would write `delivered` for a gate nobody
+// confirmed — the exact defect this method exists to remove. It is therefore
+// NOT a release; the caller retries, and a genuinely gone session surfaces as a
+// refusal on the next answer attempt.
 func (c *claudeWrapperClient) AwaitRelease(
 	ctx context.Context,
 	sessionID string,
@@ -333,14 +342,9 @@ func (c *claudeWrapperClient) AwaitRelease(
 	deadline := time.Now().Add(releaseConfirmBound)
 	for {
 		state, session := c.Probe(ctx, sessionID)
-		switch state {
-		case WrapperProbeNone:
+		if state == WrapperProbeOK && session != nil &&
+			(session.Question == nil || session.Question.RequestID != requestID) {
 			return true
-		case WrapperProbeOK:
-			if session == nil || session.Question == nil ||
-				session.Question.RequestID != requestID {
-				return true
-			}
 		}
 		if !time.Now().Before(deadline) {
 			return false

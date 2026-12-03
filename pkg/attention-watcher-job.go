@@ -327,9 +327,13 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			continue
 		}
 		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
-		// Settle to answered (not close): leaves the open set, renders the failed
-		// marker, and keeps the card deliverable for a late retry.
-		j.settleAnswer(ctx, item)
+		// ⚠️ NOT settled. Settling here records the card as answered after the
+		// bound expires, which is exactly the harm this goal exists to remove: the
+		// operator's verdict left the board while the worker was never released,
+		// and nothing re-asks. Only a CONFIRMED delivery settles (the branch above);
+		// an overdue card is marked undeliverable and stays visible. What happens to
+		// a failed delivery afterwards (return to `open`, attempt ownership) belongs
+		// to the reopen contract, not to this arm.
 	}
 }
 
