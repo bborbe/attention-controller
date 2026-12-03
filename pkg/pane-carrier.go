@@ -327,9 +327,9 @@ func (c *paneCarrier) retypeGuard(
 		if !bare && c.transcripts.HoldsLine(delivery.SessionID, line, since) {
 			return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 		}
-		state := c.writer.ComposerState(ctx, pane)
-		if state != ComposerEmpty {
-			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " composer is " + string(state)
+		state := c.writer.ObserveComposer(ctx, pane)
+		if verdict, why := composerGuard(pane, state, ""); verdict != "" {
+			return verdict, why
 		}
 		return "", ""
 	}
@@ -337,14 +337,9 @@ func (c *paneCarrier) retypeGuard(
 		delivery.clearPending()
 		return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 	}
-	state := c.writer.ComposerState(ctx, pane)
-	if state == ComposerBusy {
-		// Never press Enter here: the composer may hold the operator's own
-		// half-typed input, and Enter would submit it.
-		return DeliveryRetry, "pane " + strconv.Itoa(pane) + " composer is busy"
-	}
-	if state == ComposerUnknown {
-		return DeliveryRetry, "pane " + strconv.Itoa(pane) + " composer is unreadable"
+	state := c.writer.ObserveComposer(ctx, pane)
+	if verdict, why := composerGuard(pane, state, pending); verdict != "" {
+		return verdict, why
 	}
 	// Empty composer and nothing in the transcript. That is NOT yet proof the
 	// copy was swallowed: the harness writes the transcript asynchronously, so
@@ -359,7 +354,56 @@ func (c *paneCarrier) retypeGuard(
 	return "", ""
 }
 
+// composerGuard decides whether a keystroke may be sent into the pane, given the
+// observation taken immediately before it.
+//
+// ownLine is the line this delivery already typed, or "" when nothing has been
+// typed yet. A composer holding exactly ownLine is the carrier's own leftover; any
+// other text belongs to a human and is never typed over or submitted.
+func composerGuard(
+	pane int,
+	obs ComposerObservation,
+	ownLine string,
+) (DeliveryVerdict, string) {
+	n := strconv.Itoa(pane)
+	switch obs.State {
+	case ComposerEmpty:
+		return "", ""
+	case ComposerDialog:
+		return DeliveryRetry, "pane " + n + " shows a dialog — no keystroke sent"
+	case ComposerUnknown:
+		return DeliveryRetry, "pane " + n + " composer is unreadable"
+	case ComposerBusy:
+		if ownLine != "" && sameComposerLine(obs.Line, ownLine) {
+			return DeliveryRetry, "pane " + n +
+				" holds this answer unsubmitted — delivery uncertain, no keystroke sent"
+		}
+		return DeliveryRetry, "pane " + n +
+			" composer holds text this delivery did not type — no keystroke sent"
+	}
+	return DeliveryRetry, "pane " + n + " composer is " + string(obs.State)
+}
+
+// sameComposerLine reports whether the composer holds exactly the line this
+// delivery typed. The pane trims trailing spaces, so the comparison does too.
+func sameComposerLine(got, want string) bool {
+	return strings.TrimSpace(got) == strings.TrimSpace(want)
+}
+
+// describeComposer names what the composer holds, for a reason string.
+func describeComposer(obs ComposerObservation) string {
+	if obs.State == ComposerBusy {
+		return "composer holds other text"
+	}
+	return "composer is " + string(obs.State)
+}
+
 // send types the line, waits for it to be drawn, then submits it.
+//
+// ⚠️ EVERY mutation is preceded by its own read (SC9). A check taken at the start
+// of the attempt authorises nothing later in it: between the read and the key the
+// operator can type into the composer or open a dialog, and Enter into a dialog
+// selects an option nobody chose.
 func (c *paneCarrier) send(
 	ctx context.Context,
 	delivery *PaneDelivery,
@@ -374,6 +418,15 @@ func (c *paneCarrier) send(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	// Guard the typed line: the composer must still be empty at THIS read.
+	if verdict, why := composerGuard(
+		pane,
+		c.writer.ObserveComposer(ctx, pane),
+		"",
+	); verdict != "" {
+		delivery.clearPending()
+		return verdict, why
+	}
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		delivery.clearPending()
 		return DeliveryRetry, "send-text into pane " + strconv.Itoa(pane) + " failed"
@@ -384,9 +437,17 @@ func (c *paneCarrier) send(
 		// would record `delivered` and drop the entry, losing the answer while
 		// its gate stays open.
 		return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
-			", but the text never showed in the composer — submit not sent"
+			", but the text never showed in the composer (" +
+			describeComposer(c.writer.ObserveComposer(ctx, pane)) +
+			") — submit not sent"
 	}
 	for attempt := 1; attempt <= c.submitAttempts; attempt++ {
+		obs := c.writer.ObserveComposer(ctx, pane)
+		if obs.State != ComposerBusy || !sameComposerLine(obs.Line, line) {
+			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
+				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
+				") — no Enter sent, delivery uncertain"
+		}
 		if err := c.writer.SendText(ctx, pane, "\r"); err != nil {
 			glog.V(2).Infof("send Enter into pane %d failed: %v", pane, err)
 		}
@@ -398,11 +459,19 @@ func (c *paneCarrier) send(
 		}
 	}
 	// Every Enter is spent and there is still no proof of a submit. `ok` here
-	// was the 2026-10-14 defect; `PendingLine` stays set, so the caller's retry
-	// re-checks the transcript and never types a second copy while one may still
-	// be in the pane.
+	// was the 2026-10-14 defect. The reason says the delivery is UNCERTAIN rather
+	// than "still unsubmitted": the carrier cannot prove the answer did not
+	// arrive, and the composer may hold the text. `PendingLine` stays set, so the
+	// caller's retry re-checks the transcript and never types a second copy.
+	obs := c.writer.ObserveComposer(ctx, pane)
+	if obs.State == ComposerBusy && sameComposerLine(obs.Line, line) {
+		return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
+			", but the answer did not submit after " + strconv.Itoa(c.submitAttempts) +
+			" Enters — delivery uncertain"
+	}
 	return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
-		", but it is still unsubmitted after " + strconv.Itoa(c.submitAttempts) + " Enters"
+		", but the composer changed after " + strconv.Itoa(c.submitAttempts) +
+		" Enters (" + describeComposer(obs) + ") — delivery uncertain"
 }
 
 // waitForDrawn polls until the composer holds the typed text.

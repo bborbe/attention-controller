@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +36,29 @@ const (
 	// unreadable composer as empty is what types into a pane whose state was
 	// never seen.
 	ComposerUnknown ComposerState = "unknown"
+	// ComposerDialog is a pane showing a dialog — a menu, a permission prompt, or
+	// any other modal that owns the next keystroke.
+	//
+	// ⚠️ A dialog is NOT a busy composer. A menu row `❯ 1.` reads as `busy` under
+	// the plain composer parse, and Enter into a dialog selects an option the
+	// operator never chose. Every keystroke of a delivery — the typed line, each
+	// Enter — is refused while this state is showing.
+	ComposerDialog ComposerState = "dialog"
 )
+
+// ComposerObservation is one read of a pane's input line: the state, plus the
+// line's own content when it holds text.
+//
+// ⚠️ The content is what lets the carrier tell its OWN leftover line from text a
+// human typed. Both read `busy`; only the content separates them, and the
+// difference decides whether the text may ever be cleaned up.
+type ComposerObservation struct {
+	// State is the composer's classified state.
+	State ComposerState
+	// Line is the composer's content after the prompt glyph, trimmed. It is set
+	// only when State is ComposerBusy.
+	Line string
+}
 
 // composerPromptGlyph is the prompt marker that opens the composer line.
 //
@@ -71,6 +94,14 @@ type PaneTextWriter interface {
 
 	// ComposerState reports what the pane's input line holds.
 	ComposerState(ctx context.Context, pane int) ComposerState
+
+	// ObserveComposer reads the pane once and reports both the state and the
+	// line's own content.
+	//
+	// ⚠️ ONE read. The carrier takes this observation immediately before every
+	// keystroke it sends, so a second read inside this call would widen the gap
+	// between what was observed and what the keystroke assumes.
+	ObserveComposer(ctx context.Context, pane int) ComposerObservation
 
 	// Text returns the pane's visible text, and whether it could be read.
 	Text(ctx context.Context, pane int) (string, bool)
@@ -158,22 +189,70 @@ func (w *weztermPaneTextWriter) SendText(ctx context.Context, pane int, text str
 
 // ComposerState reads the pane's input line.
 func (w *weztermPaneTextWriter) ComposerState(ctx context.Context, pane int) ComposerState {
+	return w.ObserveComposer(ctx, pane).State
+}
+
+// ObserveComposer reads the pane once and classifies its input line.
+//
+// ⚠️ A dialog is classified BEFORE the composer line is trusted. An open menu
+// carries the `❯` glyph on its selected row (`❯ 1. Yes`), so the plain composer
+// parse reports `busy` and Enter would select an option instead of submitting
+// anything.
+func (w *weztermPaneTextWriter) ObserveComposer(
+	ctx context.Context,
+	pane int,
+) ComposerObservation {
 	text, ok := w.Text(ctx, pane)
 	if !ok {
-		return ComposerUnknown
+		return ComposerObservation{State: ComposerUnknown}
+	}
+	if strings.Contains(text, menuMark) {
+		return ComposerObservation{State: ComposerDialog}
 	}
 	lines := strings.Split(text, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if !strings.HasPrefix(lines[i], composerPromptGlyph) {
 			continue
 		}
-		if strings.TrimSpace(strings.TrimPrefix(lines[i], composerPromptGlyph)) == "" {
-			return ComposerEmpty
+		content := strings.TrimSpace(strings.TrimPrefix(lines[i], composerPromptGlyph))
+		if content == "" {
+			return ComposerObservation{State: ComposerEmpty}
 		}
-		return ComposerBusy
+		if isMenuRow(content, lines) {
+			return ComposerObservation{State: ComposerDialog}
+		}
+		return ComposerObservation{State: ComposerBusy, Line: content}
 	}
-	return ComposerUnknown
+	return ComposerObservation{State: ComposerUnknown}
 }
+
+// isMenuRow reports whether the composer line is a dialog's selected row rather
+// than typed text.
+//
+// ⚠️ A numbered line alone is NOT enough: an operator's answer legitimately
+// reads `1. Rebase`. The row counts only when the same pane also draws a second
+// numbered row nearby — which is what a menu does and a typed answer never does.
+func isMenuRow(content string, lines []string) bool {
+	if !menuRowPattern.MatchString(content) {
+		return false
+	}
+	rows := 0
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-menuScanLines; i-- {
+		line := strings.TrimSpace(strings.TrimPrefix(lines[i], composerPromptGlyph))
+		if menuRowPattern.MatchString(line) {
+			rows++
+		}
+	}
+	return rows >= 2
+}
+
+// menuRowPattern matches one numbered row of an open dialog.
+var menuRowPattern = regexp.MustCompile(`^\d+\.\s`)
+
+// menuScanLines bounds how far up the pane a second numbered row is looked for.
+// A dialog is drawn at the bottom, so a numbered line in the scrollback must not
+// turn a typed answer into a dialog.
+const menuScanLines = 12
 
 // Text returns the pane's visible text.
 func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {
