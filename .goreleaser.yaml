@@ -2,7 +2,7 @@ version: 2
 
 # The four board binaries this repo ships. Everything else with a func main()
 # (cmd/deploy, cmd/import-spawn-ledger, hack/attnlog-parity) is internal tooling
-# and is deliberately not built here — see the task that introduced this file.
+# and is deliberately not built here.
 #
 # All four are built from the same tag and installed by one cask, so the board,
 # its approval client, its permission hook and its log writer can never drift

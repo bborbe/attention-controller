@@ -20,9 +20,10 @@ var _ = Describe("PrintIfRequested", func() {
 		stdout = &bytes.Buffer{}
 	})
 
-	// The released binaries are compared by SC1 through exactly this output,
-	// so the assertion is on the exact line rather than a substring: a stray
-	// prefix would make four tags look different from one another.
+	// The four released binaries are compared against each other through
+	// exactly this output, so the assertion is on the exact line rather than a
+	// substring: a stray prefix would make four tags look different from one
+	// another.
 	DescribeTable("answers the version for a recognised spelling",
 		func(arg string) {
 			Expect(version.PrintIfRequested(stdout, []string{arg})).To(BeTrue())
