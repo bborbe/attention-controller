@@ -351,12 +351,13 @@ func CreateEventIngestSink(
 	store pkg.AttentionStore,
 	ledger pkg.SessionLedgerStore,
 	stateDir string,
+	fleet pkg.FleetManagerRegistry,
 ) pkg.EventIngestSink {
 	return pkg.NewEventIngestSink(
 		store,
 		ledger,
 		stateDir,
-		pkg.NewSessionProducerKindResolver(ledger),
+		pkg.NewSessionProducerKindResolver(ledger, fleet),
 	)
 }
 
@@ -368,9 +369,10 @@ func CreateEventIngestSink(
 func CreateContextCrossingSink(
 	store pkg.AttentionStore,
 	ledger pkg.SessionLedgerStore,
+	fleet pkg.FleetManagerRegistry,
 ) pkg.ContextCrossingSink {
 	return pkg.NewStoreContextCrossingSink(
 		store,
-		pkg.NewSessionProducerKindResolver(ledger),
+		pkg.NewSessionProducerKindResolver(ledger, fleet),
 	)
 }
