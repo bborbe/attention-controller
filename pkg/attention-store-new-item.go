@@ -49,15 +49,14 @@ func (a *attentionStore) resolveTarget(
 	if !ok || target.IsOperator() {
 		return UndeterminedTarget, nil
 	}
-	// ⚠️ A card produced BY the manager of the tier it resolved to has no
-	// answerer there: a manager cannot answer its own question, and the wake
-	// pass drops a card for the session that produced it (`wakePass.keeps`).
-	// Lift it one rung, on the push path only — `ownerTierOf` is shared with the
-	// wake job's `ownsTier` and must keep returning a manager's own tier.
+	// ⚠️ The lift keys on the PRODUCER session, not the liveness subject: the
+	// wake pass drops a self-produced card by `item.ProducerID`, so a manager
+	// that raises a card under a worker's liveness ref would otherwise still
+	// land on its own tier. Ownership resolution above stays liveness-based.
 	if lifter, lifts := a.ownerTier.(interface {
 		NextTier(context.Context, string, Target) (Target, bool)
 	}); lifts {
-		if next, lifted := lifter.NextTier(ctx, ownerTierSessionID(request), target); lifted {
+		if next, lifted := lifter.NextTier(ctx, producerSessionID(request), target); lifted {
 			target = next
 		}
 	}

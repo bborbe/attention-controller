@@ -197,5 +197,18 @@ func ownerTierSessionID(request PushRequest) string {
 	if id := sessionIDFromRef(string(request.LivenessRef)); id != "" {
 		return id
 	}
+	return producerSessionID(request)
+}
+
+// producerSessionID is the session the request names as its PRODUCER, without
+// the `session:` prefix.
+//
+// ⚠️ It is NOT `ownerTierSessionID`: a liveness ref may name a different
+// session than the producer (a scanner card is produced by the scanner and
+// carries the finding's session as its liveness). The wake pass's
+// self-produced exclusion compares the item's `ProducerID` against the manager,
+// so the own-tier lift must use the same identity or a manager could raise a
+// card under a worker's liveness ref and still land on its own tier.
+func producerSessionID(request PushRequest) string {
 	return strings.TrimPrefix(string(request.ProducerID), sessionProducerPrefix)
 }

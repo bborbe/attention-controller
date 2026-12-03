@@ -364,6 +364,58 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		Expect(item.EscalateAt.Time()).To(Equal(now.Time().Add(pkg.TopicTierWindow)))
 	})
 
+	It("lifts a goal manager's card raised under a worker's liveness ref", func() {
+		// ⚠️ The lift keys on the PRODUCER, not the liveness subject. The wake
+		// pass drops a self-produced card by `item.ProducerID`; keying the lift on
+		// the liveness session let a manager raise a card under a worker's ref and
+		// still land on its own tier.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"worker-1": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{
+				{SessionID: "goal-mgr", Role: "manager"},
+				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
+			},
+			scope, nil,
+		)
+
+		raised := push("goal-mgr", pkg.SessionProducerKind, "d1")
+		raised.LivenessRef = "session:worker-1"
+
+		item, err := store.Push(ctx, raised)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("topic:T")))
+	})
+
+	It("keeps a scanner's card about a manager on that manager's tier", func() {
+		// ⚠️ The inverse case: the scanner is the producer, the manager is the
+		// liveness subject. The manager CAN answer it, so it must not be lifted —
+		// the unforwarded-closer scanner has exactly this shape in production.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		scanner := push("unforwarded-closers", pkg.SessionProducerKind, "d1")
+		scanner.LivenessRef = "session:goal-mgr"
+
+		item, err := store.Push(ctx, scanner)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("goal:G")))
+	})
+
 	It("lifts a goal manager's card straight to the fleet when no topic declares the goal", func() {
 		scope := &managerScope{
 			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
@@ -417,6 +469,41 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		Expect(err).To(BeNil())
 		Expect(item.Target).To(Equal(pkg.OperatorTarget))
 		Expect(item.EscalateAt).To(BeNil(), "the operator is terminal")
+	})
+
+	It("does not lower a manager's lifted card on a re-push", func() {
+		// ⚠️ Pins today's re-push behaviour for the next change to
+		// `pkg/attention-store-repush.go`: the recomputed target is the lift
+		// (topic:T), but the stored card has already escalated to the fleet, and
+		// the raise-only guard must keep it there. A re-push also rewrites
+		// `CreatedAt` — pre-existing, and the reason SC1/SC3 treat a re-pushed
+		// card's first target as unknown unless the escalation log proves it.
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		first, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(first.Target).To(Equal(pkg.Target("topic:T")))
+
+		moved, err := store.AdvanceTarget(
+			ctx, first.ItemID, pkg.Target("topic:T"), pkg.FleetTarget, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(moved).To(BeTrue())
+
+		updated, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(updated.ItemID).To(Equal(first.ItemID))
+		Expect(updated.Target).To(Equal(pkg.FleetTarget), "a re-push must not descend")
 	})
 
 	It("keeps a worker's card on its goal tier", func() {
