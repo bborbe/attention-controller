@@ -24,3 +24,5 @@ gha-creds-*.json
 /frontend/test-results
 /frontend/playwright-report
 /.build-scripts
+# GoReleaser's working directory (archives, cask draft, metadata). Never committed.
+/dist
