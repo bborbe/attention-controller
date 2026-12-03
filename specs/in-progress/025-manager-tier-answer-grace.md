@@ -98,14 +98,15 @@ At 120 s or older, every arm is allowed. Every other item is unaffected.
 - The grace is **independent of the escalation clock**. `GoalTierWindow` is also 120 s, so the two fire at roughly the same moment; they are not coupled. The rule keys on the attempt carrier, not on `target`, so a card that escalated to `topic:`/`fleet:` while still carrying a `tier-manager` hold inside its window is still governed — which is correct, because the manager's chance does not end when the card climbs.
 - The clock is the store's (`a.currentDateTimeGetter.Now()`), never a caller's.
 - The refusal is a distinct sentinel in `pkg/errors.go`, wrapped with `github.com/bborbe/errors`, never `fmt.Errorf`.
-- No schema change: the rule is read from the existing attempt record, not added to the item.
+- No item schema change: the hold is read from the existing attempt record, never added to the item. The attempt record gains a `held` sub-record so the hold survives a later arm's last-write-wins overwrite — 2026-12-03, item `4864d5f1`: `claude-wrapper`'s `failed` write erased `tier-manager`/`held` and a `supervisor` answer landed 30 s into the window with no refusal line.
 
 ## Failure Modes
 
 | Trigger | Expected | Recovery |
 |---|---|---|
 | No attempt record (`attempt == nil`) | Not refused — a gate that never reached the settle arm is not this rule's population | None needed; re-read the attempt |
-| A settled delivery overwriting the hold | `RecordAttempt` keeps a settled `delivered` first-write-wins, so a later `held` cannot erase a delivery | None needed; the guard reads the stored attempt as it stands |
+| A settled delivery overwriting the hold | `carryHold` clears the `held` sub-record on a `delivered` write, so a delivered card is never refused | None needed; the guard reads `attempt.Held` |
+| Another arm's `failed`/`retried` write overwriting the hold | `carryHold` carries the `held` sub-record forward first-write-wins, so the guard still refuses | None needed — the escape measured 2026-12-03 on item `4864d5f1` |
 | The delivery arm's release write refused (`resolved_by != ""` on a second write) | Exempt, so the card settles | Covered by the release-write AC; a guard without the exemption leaves every held card open |
 | An automated arm sends `resolved_by` on its FIRST write | Refused — a first write is not a release write | Covered by the first-write AC; exempting any non-empty `resolved_by` lets `attention-watch-auto` answer inside the window (measured 2026-12-02) |
 | A manager that never answers | After 120 s the automated arms resume | Delay bounded at 120 s, never the 24 h expiry |

@@ -25,11 +25,15 @@ import (
 // read back — a write that can never be observed is a bug wearing a success.
 //
 // A re-attempt overwrites the previous record's carrier, outcome and
-// attempted_at — but a settled `delivered` is first-write-wins: the settlement
-// is carried forward untouched, so a redundant carrier arriving after the gate
-// was already settled cannot erase a real delivery. The record still answers
-// "what happened to this item's answer"; the last arm to try keeps the top-level
-// fields, and the settlement keeps the one fact a later write must not lose.
+// attempted_at — but two facts are first-write-wins. A settled `delivered`
+// carries its settlement forward untouched, so a redundant carrier arriving
+// after the gate was already settled cannot erase a real delivery. A `held`
+// carries its hold forward the same way, so another arm's `failed`/`retried`
+// write cannot erase the evidence that the gate was declined for a manager — a
+// delivered write clears it, because a gate that reached the session has nothing
+// left to protect. The record still answers "what happened to this item's
+// answer"; the last arm to try keeps the top-level fields, and the settlement
+// and the hold keep the two facts a later write must not lose.
 func (a *attentionStore) RecordAttempt(
 	ctx context.Context,
 	itemID ItemID,
@@ -280,10 +284,28 @@ func carrySettlement(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcom
 // erase it is the escape measured 2026-12-03 on item 4864d5f1.
 //
 // A later HOLD still replaces an earlier one: a policy that starts declining for
-// a different rule must be able to say so, exactly as holdRecorded allows.
+// a different rule must be able to say so, exactly as holdRecorded allows. A
+// `delivered` write clears it, because a gate that reached the session has
+// nothing left for the grace to protect.
 func carryHold(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcome DeliveryOutcome) {
+	if outcome == DeliveredOutcome {
+		attempt.Held = nil
+		return
+	}
 	if existing != nil && existing.Held != nil {
 		attempt.Held = existing.Held
+	}
+	// ⚠️ Legacy upgrade. A record written before the Held field shipped carries
+	// the hold only in its top-level outcome/carrier. Without this branch the
+	// guard reads Held == nil and lets the escape through for every card held at
+	// deploy time — the exact bypass this change closes — and the next non-hold
+	// write could never recover it.
+	if attempt.Held == nil && existing != nil && existing.Outcome == HeldOutcome {
+		attempt.Held = &DeliveryHold{
+			Carrier:       existing.Carrier,
+			AttemptedAt:   existing.AttemptedAt,
+			TargetSession: existing.TargetSession,
+		}
 	}
 	if outcome == HeldOutcome {
 		attempt.Held = &DeliveryHold{
