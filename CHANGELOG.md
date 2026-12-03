@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.119.3
 
 - fix: **the board stops publishing a question card for a session with no pane, in the live ingest path.** `pkg/event-ingest-store-sink.go` now reads the producer's session-ledger row before pushing a `question` card and, when the row exists with an empty `pane_id`, records `reason: "producer has no pane"` in `suppressed.jsonl` instead of publishing. The card is answered by a keystroke in the asking session's pane, so a pane-less producer has no channel the card offers, while the store's answer path refuses the same card as a hook menu — together they left it unanswerable and `open` after a manager had answered by `SendMessage`. A missing row, an unreadable ledger or a nil ledger keeps the card: an unprovable pane is kept rather than stripped. Measured 2026-12-03: of 272 `pick` cards in history, 11 have a headless producer (empty `pane_id`), 10 of them `provenance_class: hook`. Task: 9e0899eb-43a4-44f6-b1ab-a2b591a8381f
 
