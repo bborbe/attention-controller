@@ -58,6 +58,15 @@ type ComposerObservation struct {
 	// Line is the composer's content after the prompt glyph, trimmed. It is set
 	// only when State is ComposerBusy.
 	Line string
+	// Live reports that the line was drawn at the bottom of the pane, within
+	// liveComposerRows of its last non-blank row.
+	//
+	// ⚠️ The state scan is deliberately wider than this, so a pane whose input
+	// sits under a tall status panel is still classified. But a KEYSTROKE must
+	// only be sent into a LIVE composer: an echoed copy of the carrier's own line
+	// further up the transcript would otherwise authorise Enter after the real
+	// input stopped being drawn.
+	Live bool
 }
 
 // composerPromptGlyph is the prompt marker that opens the composer line.
@@ -233,13 +242,31 @@ func observeComposerText(text string) ComposerObservation {
 		return ComposerObservation{State: ComposerDialog}
 	}
 	content := composerContent(lines[composerAt])
+	live := composerIsLive(lines, composerAt)
 	if content == "" {
-		return ComposerObservation{State: ComposerEmpty}
+		return ComposerObservation{State: ComposerEmpty, Live: live}
 	}
 	if isMenuRow(content, lines) {
-		return ComposerObservation{State: ComposerDialog}
+		return ComposerObservation{State: ComposerDialog, Live: live}
 	}
-	return ComposerObservation{State: ComposerBusy, Line: content}
+	return ComposerObservation{State: ComposerBusy, Line: content, Live: live}
+}
+
+// composerIsLive reports whether the composer line is drawn at the bottom of the
+// pane: at most liveComposerRows non-blank rows sit below it.
+//
+// ⚠️ The status panel under the input is six rows in the observed layout and
+// grows with the task list, so this bound is not zero. It is still far tighter
+// than composerScanLines, which exists to CLASSIFY a pane, not to authorise a
+// keystroke.
+func composerIsLive(lines []string, composerAt int) bool {
+	below := 0
+	for i := composerAt + 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "" {
+			below++
+		}
+	}
+	return below <= liveComposerRows
 }
 
 // composerContent strips the prompt glyph and the single padding character it
@@ -253,8 +280,8 @@ func observeComposerText(text string) ComposerObservation {
 // a space, so it still reads busy rather than empty.
 func composerContent(line string) string {
 	content := strings.TrimPrefix(line, composerPromptGlyph)
-	if strings.HasPrefix(content, " ") {
-		return strings.TrimPrefix(content, " ")
+	if strings.HasPrefix(content, "\u00a0") {
+		return strings.TrimPrefix(content, "\u00a0")
 	}
 	return strings.TrimPrefix(content, " ")
 }
@@ -296,21 +323,34 @@ func isMenuRow(content string, lines []string) bool {
 }
 
 // menuRowPattern matches one numbered row of an open dialog.
-var menuRowPattern = regexp.MustCompile(`^\d+\.\s`)
+//
+// ⚠️ `\s` in RE2 is ASCII-only, so a row drawn as `1.` + U+00A0 would read as
+// typed text rather than a dialog row. The NBSP class is explicit for that.
+var menuRowPattern = regexp.MustCompile(`^\d+\.[\s\x{00a0}]`)
 
 // menuScanLines bounds how far up the pane a second numbered row is looked for.
 // A dialog is drawn at the bottom, so a numbered line in the scrollback must not
 // turn a typed answer into a dialog.
 const menuScanLines = 12
 
-// composerScanLines bounds how far up the pane the composer is looked for.
+// composerScanLines bounds how far up the pane the composer is looked for when
+// CLASSIFYING a pane.
 //
 // ⚠️ Generous on purpose. The input sits above a status panel that is routinely
 // six lines tall (model, mode, background tasks, the task list) and grows with
 // the task list; an eight-line bound missed the composer on live panes and
-// returned `unknown`, which blocks every delivery to them. Forty rows still
-// rejects an echoed prompt buried in the scrollback.
+// returned `unknown`, which blocks every delivery to them. `get-text` returns the
+// viewport, so this bound is most of a pane — what protects a keystroke is
+// composerIsLive and the fact that `busy` never types, not this number.
 const composerScanLines = 40
+
+// liveComposerRows is how many non-blank rows may sit below a composer line for
+// a KEYSTROKE to be sent into it.
+//
+// ⚠️ Much tighter than composerScanLines. The observed status panel is six rows,
+// so eight leaves headroom; an echoed copy of the carrier's own line further up
+// the transcript is then not mistaken for the live input.
+const liveComposerRows = 8
 
 // Text returns the pane's visible text.
 func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {

@@ -133,3 +133,41 @@ func TestObserveComposerText(t *testing.T) {
 		})
 	}
 }
+
+// TestObserveComposerLiveBound pins the keystroke gate. The state scan reaches 40
+// rows, so a classification alone cannot authorise Enter: an echo of the
+// carrier's own line further up the transcript would otherwise look like the
+// live composer.
+func TestObserveComposerLiveBound(t *testing.T) {
+	panel := "─────────────────────────────\n" +
+		"  model ████\n" +
+		"  auto mode on · 5 background tasks\n" +
+		"  ✻ main\n" +
+		"  ◯ task one\n" +
+		"  ◯ task two\n"
+
+	t.Run("a composer above a six-row panel is live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel)
+		if !obs.Live {
+			t.Fatalf("live = false, want true")
+		}
+	})
+
+	t.Run("a composer with nine rows below is not live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel + "  ◯ t3\n  ◯ t4\n  ◯ t5\n")
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+
+	t.Run("an echo of our own line twenty rows up is not live", func(t *testing.T) {
+		echo := "output\n❯ Operator answer, via attention board: allow [abcdef]\n"
+		obs := observeComposerText(echo + strings.Repeat("  transcript row\n", 20))
+		if obs.State != ComposerBusy {
+			t.Fatalf("state = %q, want busy", obs.State)
+		}
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+}

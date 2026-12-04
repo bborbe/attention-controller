@@ -27,6 +27,9 @@ type fakePaneWriter struct {
 	// swallowEnter models the TUI dropping the `\r`: the composer keeps the
 	// typed line instead of submitting it.
 	swallowEnter bool
+	// notLive models a composer line that is not drawn at the bottom of the pane
+	// — an echoed copy of the carrier's own line further up the transcript.
+	notLive bool
 	// flipAfterSends, when > 0, changes the composer right after that many sends,
 	// modelling a pane that changes between the carrier's typed line and the
 	// Enter that relies on it.
@@ -96,7 +99,7 @@ func (f *fakePaneWriter) ComposerState(_ context.Context, pane int) ComposerStat
 func (f *fakePaneWriter) ObserveComposer(_ context.Context, pane int) ComposerObservation {
 	f.observations++
 	f.events = append(f.events, "obs")
-	obs := ComposerObservation{State: f.composer[pane]}
+	obs := ComposerObservation{State: f.composer[pane], Live: !f.notLive}
 	if obs.State == ComposerBusy {
 		obs.Line = f.composerLine[pane]
 	}
@@ -613,6 +616,22 @@ var _ = Describe("pane carrier", func() {
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("did not type"),
 				"an edge-space edit is a human's, not ours")
+			Expect(writer.sent).To(BeEmpty())
+		})
+
+		It("does not Enter into an echo of its own line that is not the live composer", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			// The line is drawn, but 10–39 rows up the transcript: the live input
+			// is not drawn at the bottom, so Enter would land on whatever is.
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.notLive = true
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("not drawn at the bottom"))
 			Expect(writer.sent).To(BeEmpty())
 		})
 	})
