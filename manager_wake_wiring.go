@@ -15,6 +15,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/factory"
 )
 
 // managerWakeFleetOption builds the wake job's Fleet Manager registry option.
@@ -30,6 +31,40 @@ import (
 //
 // ⚠️ An unresolvable home returns the nil-resolver option, which keeps the
 // pre-change behaviour: every manager keeps the unowned class.
+// fleetManagerRegistryOrNil builds the Fleet Manager registry the ingest sink
+// shares with the wake job. A plain-tab Fleet Manager writes no ledger row, so
+// the registry is the only evidence the sink has for it; a nil registry simply
+// drops that fallback and leaves the ledger as the sole source.
+func fleetManagerRegistryOrNil() pkg.FleetManagerRegistry {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		glog.Warningf("resolve home dir for fleet registry failed: %v", err)
+		return nil
+	}
+	return pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home))
+}
+
+// attentionSink builds the ingest sink both consumers share and registers the
+// context-crossing job with the same producer-kind resolver. It lives here, not
+// in main.go, so main.go's line budget (the revive file-length-limit of 2000)
+// does not carry the resolver wiring.
+func (a *application) attentionSink(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.AttentionStore,
+	sessionLedger pkg.SessionLedgerStore,
+	liveness pkg.SessionLivenessChecker,
+	stateDir string,
+	contextDir string,
+) pkg.EventIngestSink {
+	fleet := fleetManagerRegistryOrNil()
+	sink := factory.CreateEventIngestSink(store, sessionLedger, stateDir, fleet)
+	a.addContextCrossingJob(
+		ctx, runner, store, sessionLedger, fleet, liveness, stateDir, contextDir,
+	)
+	return sink
+}
+
 func managerWakeFleetOption() pkg.ManagerWakeOption {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -115,13 +150,15 @@ func (a *application) addContextCrossingJob(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
+	sessionLedger pkg.SessionLedgerStore,
+	fleet pkg.FleetManagerRegistry,
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
 	contextDir string,
 ) {
 	runner.Add(ctx, pkg.NewContextCrossingJob(
 		contextDir,
-		pkg.NewStoreContextCrossingSink(store, nil),
+		factory.CreateContextCrossingSink(store, sessionLedger, fleet),
 		liveness,
 		pkg.ContextCrossingTokens,
 		pkg.ContextCrossingInterval,
