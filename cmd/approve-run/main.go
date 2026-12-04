@@ -903,32 +903,8 @@ func runCommand(
 		return exitDeclined
 	}
 
-	// ⚠️ A key whose answer was already consumed must not post a fresh card. The
-	// store keeps a durable answered index, and closeRedundantReraises closes any
-	// later open item under the same dedup key and payload as a
-	// redundant_reraise — out of this helper's sight. Posting would therefore
-	// park the caller on a card the operator is never shown, for the whole poll
-	// timeout (measured 2026-12-04 on card e5658a38).
-	//
-	// ⚠️ The comparison is against the CARD's own payload, read back from the
-	// store — not against a locally re-derived identity. The payload is what the
-	// store pairs with the dedup key, and it embeds --reason, so a re-run whose
-	// reason changed is a new ask the store leaves open and renders. A card the
-	// store no longer holds, or an unreachable store, falls through to Post,
-	// which reports its own failure.
-	if record.UsedAt != "" && record.ItemID != "" {
-		cited, err := opts.Store.Get(ctx, pkg.ItemID(record.ItemID))
-		if err == nil && string(cited.Payload) == renderPayload(cmd, cwd, opts.Reason) {
-			fmt.Fprintf(
-				opts.Stdout,
-				"REFUSED: %s already ran this exact command at %s; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
-				record.ItemID,
-				record.UsedAt,
-				record.ItemID,
-				approveLabel,
-			)
-			return exitRefused
-		}
+	if rc, stop := refuseConsumedReRun(ctx, opts, cmd, cwd, record); stop {
+		return rc
 	}
 
 	if record.UsedAt == "" && record.ItemID != "" {
@@ -973,6 +949,57 @@ func runCommand(
 		recordDecline(ctx, opts.StateDir, key, itemID)
 	}
 	return rc
+}
+
+// refuseConsumedReRun refuses a re-run whose key's answer was already consumed
+// for this exact payload. It returns the exit code and true when the caller must
+// stop.
+//
+// ⚠️ A key whose answer was already consumed must not post a fresh card. The
+// store keeps a durable answered index, and closeRedundantReraises closes any
+// later open item under the same dedup key and payload as a redundant_reraise —
+// out of this helper's sight. Posting would therefore park the caller on a card
+// the operator is never shown, for the whole poll timeout (measured 2026-12-04
+// on card e5658a38).
+//
+// ⚠️ The comparison is against the CARD's own payload, read back from the store —
+// not against a locally re-derived identity. The payload is what the store pairs
+// with the dedup key, and it embeds --reason, so a re-run whose reason changed is
+// a new ask the store leaves open and renders.
+//
+// ⚠️ A store ERROR fails closed, as runResume does: posting after a failed read
+// could still succeed and would re-open exactly the stranding this removes. Only
+// a card the store no longer holds falls through.
+func refuseConsumedReRun(
+	ctx context.Context,
+	opts options,
+	cmd, cwd string,
+	record state,
+) (int, bool) {
+	if record.UsedAt == "" || record.ItemID == "" {
+		return 0, false
+	}
+	cited, getErr := opts.Store.Get(ctx, pkg.ItemID(record.ItemID))
+	if getErr != nil && !errors.Is(getErr, pkg.ErrItemNotFound) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"FAILED: store returned an error for %s; nothing ran\n",
+			record.ItemID,
+		)
+		return exitStoreFailure, true
+	}
+	if getErr != nil || string(cited.Payload) != renderPayload(cmd, cwd, opts.Reason) {
+		return 0, false
+	}
+	fmt.Fprintf(
+		opts.Stdout,
+		"REFUSED: %s was already consumed at %s (the approved command ran or was started); re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
+		record.ItemID,
+		record.UsedAt,
+		record.ItemID,
+		approveLabel,
+	)
+	return exitRefused, true
 }
 
 // withinDeclineCooldown reports whether a key's last decline is still inside the

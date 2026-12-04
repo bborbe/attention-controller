@@ -140,7 +140,8 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 		rc := run(ctx, rerun)
 		elapsed := time.Since(start)
 
-		Expect(rc).NotTo(Equal(0), "a re-run after execution must exit non-zero")
+		Expect(rc).To(Equal(exitRefused),
+			"a re-run after execution must refuse, not fail on the store")
 		Expect(elapsed).To(BeNumerically("<", 5*time.Second),
 			"a re-run must not wait out the poll timeout")
 		Expect(out.String()).To(ContainSubstring("-resume "+item.ItemID.String()),
