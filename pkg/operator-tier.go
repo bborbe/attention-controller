@@ -129,6 +129,15 @@ func operatorTier(item *Item) bool {
 // arm is not an operator arm — the callers decide separately whether a no-arm
 // write is allowed, because a producer withdrawal and an armless answer mean
 // different things.
+// IsOperatorArm reports whether an arm is one the operator tier accepts.
+//
+// Exported for the answerer-identity check: a claimed operator arm must be
+// proven through the operator's own channel, and that decision needs the same
+// arm set the tier decision uses, not a second copy that could drift.
+func IsOperatorArm(arm string) bool {
+	return operatorArm(arm)
+}
+
 func operatorArm(arm string) bool {
 	for _, candidate := range OperatorTierArms {
 		switch candidate.Kind {
