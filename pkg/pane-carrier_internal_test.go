@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,7 +22,23 @@ type fakePaneWriter struct {
 	panes      map[int]Pane
 	listErr    error
 	composer   map[int]ComposerState
-	sent       []sentText
+	// composerLine is the text the composer holds when it is busy.
+	composerLine map[int]string
+	// swallowEnter models the TUI dropping the `\r`: the composer keeps the
+	// typed line instead of submitting it.
+	swallowEnter bool
+	// flipAfterSends, when > 0, changes the composer right after that many sends,
+	// modelling a pane that changes between the carrier's typed line and the
+	// Enter that relies on it.
+	flipAfterSends int
+	flipState      ComposerState
+	flipLine       string
+	sends          int
+	observations   int
+	// events records the interleaving of reads and keystrokes, so a spec can
+	// assert every keystroke is preceded by its own read.
+	events []string
+	sent   []sentText
 	// sendErr, when set, makes every SendText fail.
 	sendErr error
 }
@@ -37,19 +54,53 @@ func (f *fakePaneWriter) SendText(_ context.Context, pane int, text string) erro
 	if f.sendErr != nil {
 		return f.sendErr
 	}
-	f.sent = append(f.sent, sentText{pane: pane, text: text})
-	// The real TUI draws the typed text into the composer, so a non-Enter send
-	// turns an empty composer busy; Enter submits and clears it.
-	if text == "\r" {
-		f.composer[pane] = ComposerEmpty
-	} else {
-		f.composer[pane] = ComposerBusy
+	if f.composerLine == nil {
+		f.composerLine = map[int]string{}
 	}
+	f.sent = append(f.sent, sentText{pane: pane, text: text})
+	f.events = append(f.events, "send")
+	f.sends++
+	// The real TUI draws the typed text into the composer, so a non-Enter send
+	// turns an empty composer busy; Enter submits and clears it — unless the TUI
+	// swallowed the Enter, which is the defect this file pins.
+	if text == "\r" {
+		if f.swallowEnter {
+			f.applyFlip()
+			return nil
+		}
+		f.composer[pane] = ComposerEmpty
+		f.composerLine[pane] = ""
+		f.applyFlip()
+		return nil
+	}
+	f.composer[pane] = ComposerBusy
+	f.composerLine[pane] = text
+	f.applyFlip()
 	return nil
 }
 
+// applyFlip changes the composer once the configured number of sends has gone
+// out, so the next read sees a pane the carrier did not type into.
+func (f *fakePaneWriter) applyFlip() {
+	if f.flipAfterSends == 0 || f.sends != f.flipAfterSends {
+		return
+	}
+	f.composer[7] = f.flipState
+	f.composerLine[7] = f.flipLine
+}
+
 func (f *fakePaneWriter) ComposerState(_ context.Context, pane int) ComposerState {
-	return f.composer[pane]
+	return f.ObserveComposer(context.Background(), pane).State
+}
+
+func (f *fakePaneWriter) ObserveComposer(_ context.Context, pane int) ComposerObservation {
+	f.observations++
+	f.events = append(f.events, "obs")
+	obs := ComposerObservation{State: f.composer[pane]}
+	if obs.State == ComposerBusy {
+		obs.Line = f.composerLine[pane]
+	}
+	return obs
 }
 
 func (f *fakePaneWriter) Text(_ context.Context, _ int) (string, bool) { return "", false }
@@ -208,7 +259,8 @@ var _ = Describe("pane carrier", func() {
 			panes: map[int]Pane{
 				7: {PaneID: 7, TTYName: tty},
 			},
-			composer: map[int]ComposerState{7: ComposerEmpty},
+			composer:     map[int]ComposerState{7: ComposerEmpty},
+			composerLine: map[int]string{},
 		}
 		transcript = &fakeTranscriptReader{
 			offsets:   map[string]int64{sessionID: 100},
@@ -278,11 +330,12 @@ var _ = Describe("pane carrier", func() {
 			"the stamp belongs to the answer, so two arrivals of one answer render identically")
 	})
 
-	It("refuses to type into a busy composer", func() {
+	It("refuses to type into a busy composer holding text it did not write", func() {
 		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = "half-typed operator draft"
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("busy"))
+		Expect(reason).To(ContainSubstring("did not type"))
 		Expect(writer.sent).To(BeEmpty())
 	})
 
@@ -315,7 +368,7 @@ var _ = Describe("pane carrier", func() {
 		transcript.holds[sessionID] = false
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("unsubmitted"))
+		Expect(reason).To(ContainSubstring("delivery uncertain"))
 		Expect(delivery.PendingLine).NotTo(BeEmpty())
 	})
 
@@ -477,11 +530,194 @@ var _ = Describe("pane carrier", func() {
 		Expect(writer.sent[0].text).To(Equal("/vault-cli:prepare-compact"))
 	})
 
-	It("retries when send-text fails and clears the pending marker", func() {
+	It("keeps the marker when send-text fails, because nothing is proven", func() {
 		writer.sendErr = errors.New("pane gone")
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("send-text"))
-		Expect(delivery.PendingLine).To(BeEmpty())
+		Expect(reason).To(ContainSubstring("delivery uncertain"))
+		Expect(delivery.PendingLine).NotTo(BeEmpty(),
+			"a subprocess error does not prove nothing reached WezTerm")
+	})
+
+	// ⚠️ SC7/SC2 — the swallowed Enter. The TUI drops the `\r`, so the answer is
+	// typed and never submitted. Before this change the carrier returned a plain
+	// `retry` saying "still unsubmitted", left the text in the composer, and had
+	// no way to tell its own leftover from a human's draft.
+	Describe("a typed-but-unsubmitted answer", func() {
+		BeforeEach(func() {
+			writer.swallowEnter = true
+			transcript.holds[sessionID] = false
+		})
+
+		It("reports the delivery uncertain and leaves the text exactly as it is", func() {
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(reason).NotTo(ContainSubstring("still unsubmitted"),
+				"the zero the live window counts must not be emptied by a rename alone — "+
+					"the reason says what the carrier knows, and the specs pin the string")
+			Expect(delivery.PendingLine).NotTo(BeEmpty(),
+				"the marker stays so the next pass recognises its own line")
+			Expect(writer.composer[7]).To(Equal(ComposerBusy),
+				"the text is preserved, never erased")
+			Expect(writer.composerLine[7]).To(Equal(
+				"Operator answer, via attention board: allow ["+storeID+"]"),
+				"the composer holds the carrier's line byte-for-byte")
+		})
+
+		It("sends no keystroke after the last Enter", func() {
+			carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(writer.sent).To(HaveLen(1 + carrier.submitAttempts))
+			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
+		})
+
+		It("recognises its own leftover on the next pass and types nothing", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("holds this answer unsubmitted"))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sent).To(BeEmpty(), "no second copy, no Enter")
+		})
+
+		It(
+			"does not retype when the composer is empty and the transcript has not confirmed",
+			func() {
+				line := "Operator answer, via attention board: allow [" + storeID + "]"
+				delivery.PendingLine = line
+				delivery.PendingAt = 50
+				delivery.HasPendingAt = true
+				// The Enter may have been accepted and the transcript simply not
+				// flushed yet. Retyping here is the second-submission defect.
+				verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+				Expect(verdict).To(Equal(DeliveryRetry))
+				Expect(reason).To(ContainSubstring("delivery uncertain"))
+				Expect(writer.sent).To(BeEmpty(), "no second copy")
+				Expect(delivery.PendingLine).NotTo(BeEmpty())
+			},
+		)
+
+		It("refuses Enter when the composer holds our line plus one edge space", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line + " "
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("did not type"),
+				"an edge-space edit is a human's, not ours")
+			Expect(writer.sent).To(BeEmpty())
+		})
+	})
+
+	// ⚠️ SC3 — the composer holds something the delivery did not write.
+	Describe("a composer this delivery did not fill", func() {
+		It("does not type over a human's half-typed text", func() {
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = "half-typed operator draft"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("composer holds text this delivery did not type"))
+			Expect(writer.sent).To(BeEmpty())
+		})
+
+		It("sends no keystroke while a dialog is showing", func() {
+			writer.composer[7] = ComposerDialog
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("shows a dialog — no keystroke sent"))
+			Expect(writer.sent).To(BeEmpty())
+		})
+	})
+
+	// ⚠️ SC9 — every mutation is preceded by its own read.
+	It("takes a fresh read immediately before every keystroke", func() {
+		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(writer.events).NotTo(BeEmpty())
+		Expect(writer.events[0]).To(Equal("obs"), "the typed line is guarded")
+		for i, event := range writer.events {
+			if event != "send" {
+				continue
+			}
+			Expect(i).To(BeNumerically(">", 0))
+			Expect(writer.events[i-1]).To(Equal("obs"),
+				"keystroke %d was sent on an older read", i)
+		}
+		// The retype guard, the typed-line guard, the draw poll and the Enter
+		// guard are FOUR reads. Removing the Enter guard collapses this sequence
+		// to five events and the loop above would still pass — which is why the
+		// sequence itself is pinned.
+		Expect(writer.events).To(Equal(
+			[]string{"obs", "obs", "send", "obs", "obs", "send"}))
+	})
+
+	// ⚠️ SC10 — a pane that changes between the observation and the mutation.
+	Describe("a pane that changes mid-attempt", func() {
+		It("keeps a human's text byte-identical when it appears before the Enter", func() {
+			transcript.holds[sessionID] = false
+			writer.flipAfterSends = 1
+			writer.flipState = ComposerBusy
+			writer.flipLine = "human typed this"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("changed before Enter 1"))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sent).To(HaveLen(1), "only the typed line; no Enter")
+			Expect(writer.composerLine[7]).To(Equal("human typed this"),
+				"the human's text is untouched")
+		})
+
+		It("sends no Enter when a dialog opens before it", func() {
+			transcript.holds[sessionID] = false
+			writer.flipAfterSends = 1
+			writer.flipState = ComposerDialog
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("dialog"))
+			Expect(writer.sent).To(HaveLen(1), "only the typed line; no Enter")
+		})
+	})
+
+	// ⚠️ SC11 — a late transcript confirmation must not cause a second submission.
+	It("reports already delivered when the transcript confirms after the attempt", func() {
+		transcript.holds[sessionID] = false
+		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		sentBefore := len(writer.sent)
+		transcript.holds[sessionID] = true
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("already delivered"))
+		Expect(writer.sent).To(HaveLen(sentBefore), "nothing typed on the second pass")
+	})
+
+	// ⚠️ SC6 — the live commands grep these reason strings. Renaming one empties
+	// the zero without changing behaviour, so the strings are pinned here.
+	It("pins the reason strings the live verdict table greps for", func() {
+		writer.swallowEnter = true
+		transcript.holds[sessionID] = false
+		_, uncertain := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(uncertain).To(ContainSubstring(
+			"the answer did not submit after " + strconv.Itoa(carrier.submitAttempts) +
+				" Enters — delivery uncertain"))
+
+		writer.swallowEnter = false
+		writer.composer[7] = ComposerDialog
+		_, dialog := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(dialog).To(ContainSubstring("shows a dialog — no keystroke sent"))
+
+		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = "someone else's text"
+		_, foreign := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(foreign).To(ContainSubstring(
+			"composer holds text this delivery did not type — no keystroke sent"))
 	})
 })
