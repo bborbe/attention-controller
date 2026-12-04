@@ -39,7 +39,14 @@ func (a *attentionStore) updateExistingIfLive(
 	// still answerable through the old routing. A re-push reflects the latest
 	// declaration, so every mutable field the create path sets from the request
 	// is refreshed here too. See applyDecisionRecordRule.
-	existing.ProducerKind = request.ProducerKind
+	// ⚠️ The producer kind is RAISE-ONLY, for the same reason the target below
+	// is: a manager's closer is the operator's to settle, and a later re-push —
+	// a replay, or a ledger read that failed — must not demote it back to
+	// `session`, because Answer and Close reclassify from the stored kind and a
+	// lower arm could then settle a card the operator owns.
+	if existing.ProducerKind != ManagerProducerKind || request.ProducerKind == ManagerProducerKind {
+		existing.ProducerKind = request.ProducerKind
+	}
 	existing.Risk = request.Risk
 	existing.AnswerMechanism = request.AnswerMechanism
 	existing.AnswerCardinality = request.AnswerCardinality

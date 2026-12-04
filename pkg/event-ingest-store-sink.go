@@ -188,12 +188,16 @@ func NewEventIngestSink(
 	store AttentionStore,
 	ledger SessionLedgerStore,
 	stateDir string,
-	prober eventIngestGateProber,
+	resolveKind EventIngestProducerKindResolver,
+	options ...StoreEventSinkOption,
 ) EventIngestSink {
 	return NewStoreEventSink(
-		store, nil,
-		WithEventIngestSessionLedger(ledger, stateDir),
-		WithEventIngestGateProber(prober),
+		store,
+		resolveKind,
+		append(
+			[]StoreEventSinkOption{WithEventIngestSessionLedger(ledger, stateDir)},
+			options...,
+		)...,
 	)
 }
 
@@ -360,9 +364,18 @@ func (s *StoreEventSink) pushRequest(
 	ctx context.Context,
 	record EventIngestRecord,
 ) PushRequest {
+	// ⚠️ The manager kind applies to CLOSER questions only. A permission gate is
+	// tiered by the permission-tier classifier, and relabelling a manager's
+	// permission card `manager` would change the board's manager-kind view for a
+	// class this change does not own. A permission record stays `session`, which
+	// is exactly what it was before.
+	producerKind := SessionProducerKind
+	if record.Kind == "question" {
+		producerKind = s.resolveKind(ctx, record.SessionID)
+	}
 	request := PushRequest{
 		ProducerID:      ProducerID(record.SessionID),
-		ProducerKind:    s.resolveKind(ctx, record.SessionID),
+		ProducerKind:    producerKind,
 		ProvenanceClass: "hook",
 		// The store's own liveness model, not the Python's heartbeat file: the
 		// Go store probes the session registry, so `session:<id>` is the ref it

@@ -1464,7 +1464,9 @@ func (a *application) addAttentionWatcherJobs(
 	// URL, and two clients would be two timeout policies and two places for the
 	// URL to be read differently.
 	wrapper := pkg.NewClaudeWrapperClient(a.AttentionWrapperURL)
-	sink := pkg.NewEventIngestSink(store, sessionLedger, stateDir, wrapper)
+	sink := a.attentionSink(
+		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
+	)
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,
@@ -1534,7 +1536,6 @@ func (a *application) addAttentionWatcherJobs(
 	// a window.
 	//
 	a.addEscalationJob(ctx, runner, store, tasks)
-	a.addContextCrossingJob(ctx, runner, store, liveness, stateDir, contextDir)
 	// The wake job is the second writer on the same books (the pane carrier the
 	// delivery arm already types through), so it is registered HERE and not on the
 	// cluster listener, where panes, the registry and the ledger do not exist.

@@ -338,3 +338,43 @@ func CreateStartupGate(liveness http.Handler, metrics http.Handler) handler.Star
 func CreateBearerTokenHandler(next http.Handler, token string) http.Handler {
 	return handler.NewBearerTokenHandler(next, token)
 }
+
+// CreateEventIngestSink builds the sink the attention watcher runs for hook
+// events. It exists so `main.go` and the specs build the SAME sink: a resolver
+// the tests inject would let production stay nil and pass a test that proves
+// nothing.
+//
+// The resolver is derived from the session ledger, which is the authoritative
+// answer to "is this session a manager" — see
+// pkg.NewSessionProducerKindResolver.
+func CreateEventIngestSink(
+	store pkg.AttentionStore,
+	ledger pkg.SessionLedgerStore,
+	stateDir string,
+	fleet pkg.FleetManagerRegistry,
+	options ...pkg.StoreEventSinkOption,
+) pkg.EventIngestSink {
+	return pkg.NewEventIngestSink(
+		store,
+		ledger,
+		stateDir,
+		pkg.NewSessionProducerKindResolver(ledger, fleet),
+		options...,
+	)
+}
+
+// CreateContextCrossingSink builds the context-crossing sink with the same
+// resolver as the ingest sink. A crossing card is an `ack`, so its producer
+// kind does not change its routing today; wiring the same resolver keeps one
+// answer to "who produced this" across both sinks rather than two that can
+// drift.
+func CreateContextCrossingSink(
+	store pkg.AttentionStore,
+	ledger pkg.SessionLedgerStore,
+	fleet pkg.FleetManagerRegistry,
+) pkg.ContextCrossingSink {
+	return pkg.NewStoreContextCrossingSink(
+		store,
+		pkg.NewSessionProducerKindResolver(ledger, fleet),
+	)
+}
