@@ -94,6 +94,51 @@ Every pane write appends one emission record to `ManagerWakeEmissionLogPath`. A 
 `raised_at → woken_at` measurement can read. A transcript wake names no card and carries neither
 field.
 
+## The line's fields
+
+A batched line reads:
+
+```
+attention gate: <item_id> (<session>)? target="<target>" class="<class>": <payload>; …
+```
+
+The `(<session>)`, the `: <payload>` and any segment after the first are each optional; the two
+quoted fields are not.
+
+- **`<item_id>`** — the store item the card names. It is what a manager polls.
+- **`(<session>)`** — the producer's session name, when one resolves. Absent otherwise.
+- **`target="<target>"`** — the tier that must answer the card: `operator`, `fleet`, `goal:<slug>` or
+  `topic:<slug>`. ⚠️ **Quoted, because a goal/topic target is a vault title** and carries spaces and
+  colons (`target="goal:Trading: Deploy to Prod"`); unquoted, the first `: ` inside the slug would
+  read as the payload boundary. ⚠️ An **empty** target renders as `operator`, which is the schema's
+  fail-open default and the same reading `IsOperator()` gives it.
+- **`class="<class>"`** — the producer's `interrupt_class` (`approve` / `pick` / `ack`, or `decision`
+  where the mint path declares it). ⚠️ An empty class renders as `unknown` rather than being
+  omitted: a missing token reads as "not applicable", which would let a card with no declared rung
+  look like one that has none.
+- **`<payload>`** — the operator-facing text, flattened and bounded to `managerWakeLabelMax` runes.
+  Omitted, with the trailing `: `, when the card carries no payload.
+
+⚠️ **The fields are on every SEGMENT, never on the line's header.** A batch can carry a card at
+another tier — a goal manager's own card that escalated, or an operator-tier card whose liveness
+subject is the manager itself — so one header for the batch would state a tier the batch does not
+have. Measured 2026-12-03: a manager woken under a header that said *handle them now, before the
+operator answers* answered six cards inside their escalation window, two of them task approvals
+whose own text said the approval was the operator's alone.
+
+⚠️ **This covers the store arm's batched line only.** The transcript arm shares the
+`attention gate:` prefix but types `<sid8> (<label>): <detail>` — its record carries no item id, so
+it has no target to name.
+
+The busy-composer **drain hook** (`scripts/pending-wake-drain.py` in `bborbe/claude-supervisor`)
+renders the same fields from the same item and adds a per-card instruction: its header states only
+that the composer was busy, and each card's line carries `RELAY` for an operator-targeted card — or
+for a tier other than the receiver's when `ATTENTION_MANAGER_TARGET` names the receiver's own
+subject — and the unchanged *handle it now* otherwise. That half ships with
+`bborbe/claude-supervisor#1181`; until it is released, the installed hook still prints one
+unconditional *handle them now* header.
+
+
 ## The wake budget
 
 One named constant, `WakeBudgetCap` (3), bounds the wakes one **open** card sends to one **target**
