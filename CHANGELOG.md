@@ -11,6 +11,9 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: **a headless permission answer is released through the wrapper's park-answer route, bound to the request the card was created for, and the card settles only on the confirmed release.** `DeliverHeadless` now branches on `answer_mechanism: permission` and sends the verdict through `AnswerViaWrapper` with the card's `request_id` as `expectRequestID`, instead of rendering it as a `/message` user turn that cannot release a park; `request_id` is stamped at card creation by the event-ingest sink probing the wrapper's pending question (`PushRequest.RequestID`), so the answer is bound to the gate the operator saw; `AwaitRelease` confirms the wrapper stopped reporting that request as pending before the card settles, so an accepted write is `delivering` rather than `delivered`; and a terminal failure returns a distinct `HeadlessDeliveryResult` (`Outcome`), so the watcher settles only a `DeliveredOutcome` instead of closing a card whose worker was never released. Task: cd17c514-a4fd-4d49-b69f-57d678908f6b
+## v0.120.2
+
+- fix: **the attention store no longer targets a card at its producer's own tier.** `resolveTarget` (`pkg/attention-store-new-item.go`) now asks the resolver for the next rung when the producer session is itself the manager of the tier it resolved to — a goal manager's card climbs to its declaring topic (or the fleet when no topic declares the goal), a topic manager's to the fleet, a fleet manager's to the operator — and stores that rung's `escalate_at`. `ownerTierOf` is unchanged, because the wake job's `ownsTier` reads it; the lift is a push-path guard. Measured 2026-12-03: cards `8f62721f…`, `ee7a9561…` and `352a58bb…` all began on their producer's own tier, where the wake pass drops a card for the session that produced it, and sat unseen for the whole escalation window. Task: 798ad11f-ed7d-4f72-b244-0ec70a7037ac
 
 ## v0.120.1
 
