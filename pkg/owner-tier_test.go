@@ -325,6 +325,10 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 			clock,
 			libtime.Duration(15*60*1e9),
 			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, scope, fleet)),
+			// ⚠️ A permission card reaches its structural owner only on a
+			// manager-tier verdict; without this the store sends it to the
+			// operator and every lift below asserts nothing.
+			pkg.WithPermissionTier(managerTier()),
 		)
 	}
 

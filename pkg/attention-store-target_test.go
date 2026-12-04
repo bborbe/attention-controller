@@ -44,6 +44,10 @@ var _ = Describe("AttentionStore target routing", func() {
 	) pkg.AttentionStore {
 		checker := &mocks.SessionLivenessChecker{}
 		checker.IsLiveReturns(true)
+		// ⚠️ A permission card reaches its structural owner only on a
+		// manager-tier verdict, so every routing spec below needs one; the
+		// operator-tier and undetermined probes attach their own.
+		opts = append(opts, pkg.WithPermissionTier(managerTier()))
 		return pkg.NewAttentionStore(
 			db,
 			pkg.NewItemIDGenerator(),

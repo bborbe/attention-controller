@@ -564,6 +564,7 @@ func (a *application) createAttentionStore(
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
 	options = append(options, ownerTierStoreOption(sessionLedger, a.VaultDir, tasks))
+	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),
