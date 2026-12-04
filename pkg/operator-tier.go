@@ -113,7 +113,15 @@ func operatorTier(item *Item) bool {
 		return false
 	}
 	switch item.InterruptClass {
-	case ApproveInterruptClass, InterruptClass("decision"):
+	case ApproveInterruptClass:
+		// ⚠️ An `approve` card is NOT unconditionally operator-tier any more: it is
+		// tiered by the command it carries, in `resolveTarget`'s approve branch,
+		// and its answer gate reads the stored `Item.Target`. This arm is the
+		// fallback for any caller that asks about an approve item without going
+		// through that branch — it keeps the pre-classifier answer, which is the
+		// safe one.
+		return true
+	case InterruptClass("decision"):
 		return true
 	case PickInterruptClass:
 		if item.ProducerKind == ManagerProducerKind {
@@ -165,8 +173,25 @@ func operatorArm(arm string) bool {
 // names no arm and answers nothing — and false on the answer route, where an
 // armless answer names no operator and is therefore refused.
 func operatorTierLowerArmRefused(item *Item, arm string, allowEmptyArm bool) bool {
-	if arm == "" {
-		return !allowEmptyArm && operatorTier(item)
+	operator := operatorTier(item)
+	// ⚠️ An `approve` card's tier is decided at PUSH time from the command the
+	// card carries (`resolveTarget` → `approveCommandIsManager`) and stored on
+	// the item. Re-deriving it here would need the classifier, and a failed call
+	// would fail closed to `operator` — silently re-blocking the manager answer
+	// this card was routed for. So read the decision the store already made.
+	//
+	// ⚠️ The `permission` mechanism is excluded: a permission gate is also
+	// `approve`-class, and its refusals come from `ManagerTierAnswerGrace`, not
+	// from this gate. Its own tiering is untouched by this change.
+	//
+	// An empty target reads as the operator, so a card stored before the field
+	// existed stays refused to a lower arm: the fail-closed direction.
+	if item.InterruptClass == ApproveInterruptClass &&
+		item.AnswerMechanism != PermissionAnswerMechanism {
+		operator = item.Target.IsOperator()
 	}
-	return operatorTier(item) && !operatorArm(arm)
+	if arm == "" {
+		return !allowEmptyArm && operator
+	}
+	return operator && !operatorArm(arm)
 }

@@ -42,8 +42,33 @@ func (a *attentionStore) resolveTarget(
 	if request.ProducerID == "" && request.ProducerKind == "" {
 		return OperatorTarget, nil
 	}
-	// Operator-tier forms target the operator even when a manager owns the session.
-	if requestIsOperatorTier(request) {
+	// ⚠️ An `approve` card is tiered by the command it CARRIES, exactly as a
+	// `permission` card is tiered by its payload — not by the interrupt class
+	// alone. The class used to be operator-tier unconditionally, so every card
+	// the approve-run helper posted for a routine command went to the operator
+	// even when a manager owned the session and was allowed to answer it.
+	//
+	// ⚠️ The `permission` mechanism is EXCLUDED here, not an oversight: a
+	// permission gate is also `approve`-class and must keep its own tiering path
+	// below (`permissionTierIsManager`, which reads the `Tool: text` payload).
+	// Catching it here would rate a permission card by a fenced command it does
+	// not carry and send every held gate to the operator.
+	//
+	// The command read here is the one `ParseApprovePayload` extracts from the
+	// payload, and that payload is what the helper later executes, so the string
+	// tiered and the string run are the same string. A manager- or allowlist-tier
+	// verdict falls through to the structural owner below; anything else — an
+	// operator verdict, no classifier, a failed call, or a payload carrying no
+	// command — keeps the card with the operator, which is the fail-open
+	// direction the rest of this function uses.
+	if request.InterruptClass == ApproveInterruptClass &&
+		request.AnswerMechanism != PermissionAnswerMechanism {
+		if !a.approveCommandIsManager(ctx, request.Payload) {
+			return OperatorTarget, nil
+		}
+	} else if requestIsOperatorTier(request) {
+		// Operator-tier forms target the operator even when a manager owns the
+		// session.
 		return OperatorTarget, nil
 	}
 	// ⚠️ A `permission` card is tiered by the classifier, never by ownership
@@ -101,6 +126,42 @@ func (a *attentionStore) permissionTierIsManager(ctx context.Context, payload Pa
 	tier, err := a.permissionTier.ClassifyPayload(ctx, payload.String())
 	if err != nil {
 		glog.Warningf("action=permission_tier_unresolved error=%v", err)
+		return false
+	}
+	return tier == RoutineBashTierManager || tier == RoutineBashTierAllowlist
+}
+
+// approveCommandIsManager reports whether the classifier placed the command an
+// approve card carries at or below the manager tier, so ownership may decide the
+// card.
+//
+// False is the operator direction, for every way the tier can be unknown: no
+// classifier attached, a payload carrying no fenced command, a failed or
+// timed-out call, an operator verdict, and a tier this store does not recognise.
+// That is the same fail-open direction `permissionTierIsManager` uses, and it is
+// what keeps a routine card with the operator when the classifier cannot answer.
+//
+// ⚠️ The command comes from `ParseApprovePayload`, the same parser the helper
+// renders from and executes, so there is no second copy to drift. It is handed
+// to the classifier in the `Bash: <command>` form — the documented `Tool: text`
+// shape `ClassifyPayload` splits — because an approve card carries a Bash
+// command and nothing else. That reuses the permission-card route rather than
+// widening `PermissionTierer` with a second method for one caller.
+//
+// ⚠️ The call is logged by failure class only — neither the payload nor the
+// command is logged, because the payload is the operator's card text and the
+// command is a command.
+func (a *attentionStore) approveCommandIsManager(ctx context.Context, payload Payload) bool {
+	if a.permissionTier == nil {
+		return false
+	}
+	command, _, ok := ParseApprovePayload(payload)
+	if !ok {
+		return false
+	}
+	tier, err := a.permissionTier.ClassifyPayload(ctx, "Bash: "+command)
+	if err != nil {
+		glog.Warningf("action=approve_command_tier_unresolved error=%v", err)
 		return false
 	}
 	return tier == RoutineBashTierManager || tier == RoutineBashTierAllowlist
