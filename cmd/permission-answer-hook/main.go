@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -1103,7 +1102,7 @@ func run(ctx context.Context, opts hookOptions) error {
 		ctx,
 		item.ItemID,
 		invocationID,
-		digestOf(input.Expect),
+		pkg.PayloadDigest(item.Payload),
 	); claimErr != nil {
 		fmt.Fprintln(opts.Stderr, "permission-answer-hook: claim failed: "+claimErr.Error())
 	} else {
@@ -1153,12 +1152,6 @@ func newInvocationID() string {
 		return fmt.Sprintf("t%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buf[:])
-}
-
-// digestOf returns a stable digest of the selection prefix a claim is bound to.
-func digestOf(expect string) string {
-	sum := sha256.Sum256([]byte(expect))
-	return hex.EncodeToString(sum[:])
 }
 
 // writeSettleReason prints why no decision was produced: the terminal deadline

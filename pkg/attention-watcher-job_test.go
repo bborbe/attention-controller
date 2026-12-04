@@ -468,7 +468,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(headless.calls).To(BeEmpty())
 	})
 
-	// ⚠️ Must-Fix 4. A `permission` card's answer is released by the asking
+	// ⚠️ A `permission` card's answer is released by the asking
 	// session's own hook. Typing it into the pane submits a prose line into a
 	// prompt that may already have been replaced, so this arm must never do it —
 	// only the headless deliverer may carry such a card, because it writes to the
@@ -493,7 +493,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(store.SettleAnswerCallCount()).To(Equal(1))
 	})
 
-	// ⚠️ Must-Fix 4, the settle half. The delivery bound measures THIS arm's
+	// ⚠️ The settle half. The delivery bound measures THIS arm's
 	// attempts, and this arm never attempts a permission card — so while a hook
 	// still holds a live claim the age of the answer is not evidence that it went
 	// nowhere. Settling here would mark a prompt the hook is about to release as

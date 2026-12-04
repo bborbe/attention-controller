@@ -32,7 +32,9 @@ func (a *application) registerBoardRoutes(
 	provenance pkg.ProvenanceResolver,
 	buildIdentity buildidentity.Identity,
 ) error {
-	store, notifier, boardMetrics := deps.store, deps.notifier, deps.boardMetrics // The attention page sits at / rather than under /api/1.0/ because it
+	store, notifier, boardMetrics := deps.store, deps.notifier, deps.boardMetrics
+
+	// The attention page sits at / rather than under /api/1.0/ because it
 	// renders HTML for a human rather than JSON for an API client — it is
 	// the store's operator-facing surface, not a business endpoint. It is
 	// read-only, so GET and HEAD are the only methods routed here; without

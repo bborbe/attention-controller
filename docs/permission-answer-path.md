@@ -37,12 +37,23 @@ refused with `409` — two hooks cannot answer one prompt.
 `POST /api/1.0/attention/<id>/answer` with `decision: allow|deny` is accepted for a
 `permission` item **only** when a live claim exists for it. On acceptance the store
 derives `resolved_by = "invocation:" + invocation_id` — never from the caller — and
-stamps `answered_at` in the same write.
+stamps `answered_at` in the same write. The claim also records the card's payload
+digest, and the guard compares it with the item's current payload: a card re-pushed
+with different content under the same item id cannot inherit the claim.
 
-With no live claim the route returns `409` with the reason `no live invocation:
-answer in the pane`, and the item stays `open`. That refusal is the same condition
-the board's row view exposes as "the board cannot release this prompt": such a card
-renders no decision control and carries a jump link to the session's own pane.
+Three refusals, all `409` with nothing recorded:
+
+- a supplied `resolved_by` that does not equal the live claim's resolver;
+- an `invocation:`-prefixed `resolved_by` when **no** claim is live (a hook that has
+  already given up, or a click queued for a prompt that has been replaced);
+- a live claim whose `expect_digest` does not match the item's current payload.
+
+**Known residual:** an answer carrying **no** resolver and no invocation id is still
+admitted with no claim, exactly as before this path existed. No stored field records
+whether a card came from a headless worker or a tab session, so refusing it would
+break the headless release path; closing it needs a push-time `worker_mode`. The
+board never produces that shape — it sends the `invocation_id` its row carried — so
+the residual is reachable only by an arm that already answers cards directly.
 
 ## Settle: who writes what, on what evidence
 

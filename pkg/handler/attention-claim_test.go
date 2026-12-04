@@ -196,7 +196,7 @@ var _ = Describe("AttentionClaimHandler", func() {
 		Expect(got.ResolvedBy).To(BeEmpty())
 	})
 
-	// ⚠️ Must-Fix 1. A dedup re-push reuses the row, so a click queued for prompt
+	// ⚠️ A dedup re-push reuses the row, so a click queued for prompt
 	// A can arrive while prompt B holds the card. The click carries the invocation
 	// it was made on; the store refuses it rather than binding A's verdict to B.
 	It("refuses a click naming an invocation that no longer holds the card", func() {
@@ -260,5 +260,36 @@ var _ = Describe("AttentionClaimHandler", func() {
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(got.AnsweredAt).To(BeNil())
+	})
+
+	// ⚠️ The claim records the card it was made on by payload digest, and the
+	// answer guard compares it with the item's CURRENT payload. This is what makes
+	// the digest a guard: a dedup re-push reuses the item id, so without the
+	// comparison a claim for one prompt would still be live for its replacement.
+	It("admits an answer while the claimed payload is unchanged", func() {
+		item := pushParkedGate()
+		body := `{"invocation_id":"abc123","expect_digest":"` +
+			pkg.PayloadDigest(item.Payload) + `"}`
+		Expect(claim(item.ItemID, body).Code).To(Equal(http.StatusOK))
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+	})
+
+	It("refuses an answer when the card's payload changed under the claim", func() {
+		item := pushParkedGate()
+		// A digest of a payload this item does not carry is exactly what a claim
+		// made on the PREVIOUS prompt looks like after a re-push replaced the card.
+		body := `{"invocation_id":"abc123","expect_digest":"` +
+			pkg.PayloadDigest(pkg.Payload("an earlier prompt")) + `"}`
+		Expect(claim(item.ItemID, body).Code).To(Equal(http.StatusOK))
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.ResolvedBy).To(BeEmpty())
 	})
 })

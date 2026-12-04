@@ -444,7 +444,7 @@ var _ = Describe("TestPermissionAnswerRequiresAnsweredStateDecisionResolvedBy", 
 	)
 })
 
-// TestPermissionVerdictReleasesABoardAnswer is the release path (SC8). The board
+// TestPermissionVerdictReleasesABoardAnswer is the release path: the board
 // posts decision + answered_by: attention-board and never a resolved_by, and the
 // store holds a permission card OPEN with AnsweredAt set until an arm observes
 // delivery (pkg/answer-hold_test.go) — card 049c338e's stored shape, read from
@@ -512,7 +512,7 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 		Expect(reason).To(ContainSubstring("state"))
 	})
 
-	// ⚠️ Must-Fix 2. A dedup re-push REUSES the card and refreshes CreatedAt, so
+	// ⚠️ A dedup re-push REUSES the card and refreshes CreatedAt, so
 	// the answer's own clock is the only thing that distinguishes the two
 	// prompts. This holds on the fail-open path too, where there is no resolver
 	// to compare: without it a hook that could not claim inherits a stale verdict.
@@ -538,7 +538,7 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 	)
 })
 
-// ⚠️ Must-Fix 2. `seenOpen` used to be set only by a tick, so a close landing
+// ⚠️ `seenOpen` used to be set only by a tick, so a close landing
 // before the first tick was invisible: an answer arriving in that window was
 // emitted into a prompt that had already closed. The baseline records the gate
 // at the moment the wait begins.
@@ -563,7 +563,7 @@ var _ = Describe("TestSettleBaselineSeesTheGateAtStart", func() {
 	})
 })
 
-// TestHookClaimsTheLiveInvocation drives the whole release path (SC8): the hook
+// TestHookClaimsTheLiveInvocation drives the whole release path: the hook
 // registers a claim for the invocation, the store answers the card for that
 // claim, the hook emits the decision, records exactly one delivered attempt and
 // releases the claim.

@@ -174,7 +174,7 @@ describe("Card body text", () => {
   });
 });
 
-// ⚠️ Must-Fix 5. The board must offer Allow/Deny only where the answer can reach
+// ⚠️ The board must offer Allow/Deny only where the answer can reach
 // the prompt. A permission card with no live invocation gets no answer control
 // and says where the answer belongs instead.
 function permissionItem(itemID: string, canRelease: boolean, invocationID: string): BoardItem {

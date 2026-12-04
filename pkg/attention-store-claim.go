@@ -56,6 +56,19 @@ func (a *attentionStore) permissionClaimResolver(
 	if claim == nil || !now.Time().Before(claim.ExpiresAt.Time()) {
 		return a.claimlessResolver(ctx, item, resolvedBy)
 	}
+	// ⚠️ The claim names the card by its payload digest, and this is where that
+	// becomes a guard: a dedup re-push reuses the item id, so a claim registered
+	// for one prompt would otherwise still be live for its replacement. Compared
+	// here, in the answer's own transaction, so it cannot be overtaken.
+	if claim.ExpectDigest != "" && PayloadDigest(item.Payload) != claim.ExpectDigest {
+		return "", errors.Wrapf(
+			ctx,
+			ErrClaimMismatch,
+			"item %s payload changed since invocation %s claimed it",
+			item.ItemID,
+			claim.InvocationID,
+		)
+	}
 	if resolvedBy == "" {
 		return claim.Resolver(), nil
 	}

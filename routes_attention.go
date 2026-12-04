@@ -123,12 +123,3 @@ func registerAttentionAPIRoutes(
 		Methods(http.MethodGet).
 		Handler(factory.CreateAttentionGetHandler(store))
 }
-
-// registerAdminRoutes wires the board router's admin and diagnostics endpoints.
-//
-// ⚠️ Extracted from createHTTPServer for length alone — nothing here is new, and
-// the grouping is the repo's own: `/healthz`, `/readiness`, `/metrics`, the
-// store's reset routes, the log-level switch, `/gc` and the two probe handlers
-// are operational surfaces rather than business ones. Keeping them out of the
-// business-route block below is what makes the two kinds of route tellable
-// apart at a glance, and it is why `/api/1.0/...` starts where it does.

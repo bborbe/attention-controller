@@ -17,10 +17,9 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
-// ⚠️ Must-Fix 5. The board must offer Allow/Deny only where the answer can
+// ⚠️ The board must offer Allow/Deny only where the answer can
 // actually reach the prompt: an open `permission` card whose hook invocation is
-// live. Without this the page shows a control the server refuses, which is the
-// defect SC2 names.
+// live. Without this the page shows a control the server refuses.
 var _ = Describe("board can_release", func() {
 	var ctx context.Context
 	var db libkv.DB

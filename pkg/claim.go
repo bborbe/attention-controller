@@ -6,11 +6,14 @@ package pkg
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	stderrors "errors"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
 )
 
 // claimBucketName holds one claim per item — the live hook invocation that is
@@ -48,8 +51,11 @@ type Claim struct {
 	InvocationID string `json:"invocation_id"`
 	// ProducerID is the session the prompt was raised in.
 	ProducerID ProducerID `json:"producer_id"`
-	// ExpectDigest is a digest of the payload prefix the invocation matched, so a
-	// card re-pushed with different content cannot inherit this claim.
+	// ExpectDigest is PayloadDigest of the card the invocation claimed. The answer
+	// guard compares it with the item's CURRENT payload, so a card re-pushed with
+	// different content cannot inherit this claim: the digest differs and the
+	// answer is refused. Empty is treated as "not recorded" and skips the check,
+	// which is what a caller that does not compute one gets.
 	ExpectDigest string `json:"expect_digest,omitempty"`
 	// StartedAt is when the invocation began; an answer dated before it belongs
 	// to an earlier gate.
@@ -67,6 +73,19 @@ type Claim struct {
 // docs/permission-answer-path.md.
 const InvocationResolverPrefix = "invocation:"
 
+// PayloadDigest is the digest a claim records for the card it was made on, and
+// the value the answer guard compares against the item's CURRENT payload.
+//
+// ⚠️ It is what makes `ExpectDigest` a guard rather than a note: a dedup re-push
+// reuses the item id, so without this comparison a claim registered for one
+// prompt would still be live for its replacement. Both sides compute it through
+// this one function — the hook when it claims, the store when it answers — so the
+// two cannot drift.
+func PayloadDigest(payload Payload) string {
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
 // Resolver is the resolved_by value an answer admitted for this claim carries.
 // The store derives it; a caller never supplies it.
 func (c Claim) Resolver() string {
@@ -74,6 +93,8 @@ func (c Claim) Resolver() string {
 }
 
 // ClaimStore tracks which permission-answer invocations are live.
+//
+//counterfeiter:generate -o ../mocks/claim-store.go --fake-name ClaimStore . ClaimStore
 type ClaimStore interface {
 	// Claim registers one invocation against an item. It returns ErrClaimHeld
 	// when a live claim already exists for that item.
@@ -122,9 +143,17 @@ func (c *claimStore) Claim(ctx context.Context, claim Claim) (*Claim, error) {
 }
 
 // LiveClaim implements ClaimStore.
+//
+// ⚠️ The read runs in a READ transaction: the board render calls this once per
+// open permission card, and a write lock there would serialise every board read
+// against every answer. The expired-claim cleanup is the only write, it is
+// best-effort, and it is not required for correctness — Claim overwrites an
+// expired claim and Release is idempotent, so a failed cleanup leaves the item
+// exactly as it was.
 func (c *claimStore) LiveClaim(ctx context.Context, itemID ItemID) (*Claim, error) {
 	var live *Claim
-	err := c.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	expired := false
+	err := c.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		claim, err := c.store.Get(ctx, tx, itemID.String())
 		if err != nil {
 			if isNotFound(err) {
@@ -132,12 +161,11 @@ func (c *claimStore) LiveClaim(ctx context.Context, itemID ItemID) (*Claim, erro
 			}
 			return errors.Wrap(ctx, err, "read claim failed")
 		}
-		if claim == nil || c.expired(claim) {
-			if claim != nil {
-				if err := c.store.Remove(ctx, tx, itemID.String()); err != nil {
-					return errors.Wrap(ctx, err, "remove expired claim failed")
-				}
-			}
+		if claim == nil {
+			return nil
+		}
+		if c.expired(claim) {
+			expired = true
 			return nil
 		}
 		live = claim
@@ -146,7 +174,20 @@ func (c *claimStore) LiveClaim(ctx context.Context, itemID ItemID) (*Claim, erro
 	if err != nil {
 		return nil, err
 	}
+	if expired {
+		c.removeExpired(ctx, itemID)
+	}
 	return live, nil
+}
+
+// removeExpired drops an expired claim, and swallows the failure: see LiveClaim.
+func (c *claimStore) removeExpired(ctx context.Context, itemID ItemID) {
+	err := c.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return c.store.Remove(ctx, tx, itemID.String())
+	})
+	if err != nil {
+		glog.V(2).Infof("job=claim-store action=remove_expired item=%s error=%v", itemID, err)
+	}
 }
 
 // Release implements ClaimStore.
