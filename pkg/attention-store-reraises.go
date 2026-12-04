@@ -155,7 +155,7 @@ func (a *attentionStore) closeOpenItem(
 	// the row left; it does not say which closer moved it, and for a card the
 	// operator never answered that is the only question worth recording.
 	item.CloseReason = RedundantReraiseCloseReason
-	if err := a.closeItem(ctx, tx, item); err != nil {
+	if err := a.closeItem(ctx, tx, item, ""); err != nil {
 		return false, errors.Wrapf(ctx, err, "close open item %s failed", key)
 	}
 	return true, nil

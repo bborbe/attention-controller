@@ -669,68 +669,124 @@ func (p *wakePass) flushPending(
 	}
 	sort.Strings(producers)
 	for _, producer := range producers {
-		batch := byProducer[producer]
-		// A batch that was deferred waits out the window before another probe: a
-		// zero deferredAt makes this difference enormous, so an undeferred batch
-		// never takes it.
-		if p.now.Sub(batch.deferredAt) < libtime.Duration(ManagerWakeBatchWindow) {
-			continue
+		if p.processBatch(manager, producer, byProducer, kept, delivered) {
+			break
 		}
-		// A batch closes when the producer has gone quiet — a pass later than the
-		// last arrival, so no card joined this time — or when it has stayed open
-		// for the whole window. The quiet test is what lets a signal-driven pass
-		// inside the window type a lone card in milliseconds; the window alone
-		// would hold it until it elapsed. A batch that keeps growing closes on the
-		// window.
-		quiet := p.now.Sub(batch.lastSeen) > 0
-		if !quiet && p.now.Sub(batch.firstSeen) < libtime.Duration(ManagerWakeBatchWindow) {
-			continue
-		}
-		typed, parked, reason := p.typeBatch(manager, batch, kept)
-		if parked {
-			p.job.parks[manager] = reason
-			return delivered
-		}
-		if !typed {
-			// Deferred: nothing was typed and nothing failed. Log the queued state so
-			// the retention is observable (a later wake_drained names the same ids),
-			// then record it so the next probe waits out the window instead of firing
-			// on the next signal.
-			if !batch.queued {
-				batch.queued = true
-				glog.V(2).Infof(
-					"job=manager-wake action=wake_queued manager=%s items=%v",
-					manager, batchItemIDs(batch),
-				)
-			}
-			// Persist the deferral so the wake survives this process and can be
-			// drained at the manager's own turn boundary. The in-memory batch is
-			// the only carrier today: a restart forgets the wake, and a manager
-			// continuously busy past every pass never frees at one.
-			p.persistDeferredWakes(manager, batch)
-			batch.deferredAt = p.now
-			continue
-		}
-		if batch.queued {
-			glog.V(2).Infof(
-				"job=manager-wake action=wake_drained manager=%s items=%v",
-				manager, batchItemIDs(batch),
-			)
-		}
-		// ⚠️ Clear the persisted record too. A record written on an earlier
-		// deferral would otherwise outlive this delivery, and the turn-boundary
-		// drain would return the still-open item a second time — exactly-once
-		// would hold within each path but not across them.
-		p.clearDeliveredWakes(manager, batch)
-		for _, item := range batch.items {
-			delivered[item.ItemID] = struct{}{}
-		}
-		delete(byProducer, producer)
 	}
 	if len(byProducer) == 0 {
 		delete(p.job.pending, manager)
 	}
 	return delivered
+}
+
+// processBatch runs one producer's batch: it waits out the window, drops a card
+// the drain already delivered, types what the budget grants and records the
+// outcome. It reports a park, which stops the pass.
+func (p *wakePass) processBatch(
+	manager string,
+	producer string,
+	byProducer map[string]*managerWakeBatch,
+	kept map[ItemID]Item,
+	delivered map[ItemID]struct{},
+) bool {
+	batch := byProducer[producer]
+	// A batch that was deferred waits out the window before another probe.
+	if p.now.Sub(batch.deferredAt) < libtime.Duration(ManagerWakeBatchWindow) {
+		return false
+	}
+	// A batch closes when the producer has gone quiet, or when it has stayed open
+	// for the whole window.
+	quiet := p.now.Sub(batch.lastSeen) > 0
+	if !quiet && p.now.Sub(batch.firstSeen) < libtime.Duration(ManagerWakeBatchWindow) {
+		return false
+	}
+	if p.dropDelivered(manager, batch, delivered) {
+		delete(byProducer, producer)
+		return false
+	}
+	typed, parked, reason := p.typeBatch(manager, batch, kept)
+	if parked {
+		p.job.parks[manager] = reason
+		return true
+	}
+	if len(typed) == 0 {
+		if p.deferBatch(manager, batch) {
+			delete(byProducer, producer)
+		}
+		return false
+	}
+	if batch.queued {
+		glog.V(2).Infof(
+			"job=manager-wake action=wake_drained manager=%s items=%v",
+			manager, batchItemIDs(batch),
+		)
+	}
+	// ⚠️ Only the cards the carrier actually typed are cleared and advanced. A
+	// card the budget refused, or whose reservation failed, was never in the line:
+	// clearing its pending row would mark an unsent card delivered and silence it
+	// for another re-emit interval.
+	p.clearDeliveredWakes(manager, typed)
+	for _, item := range typed {
+		delivered[item.ItemID] = struct{}{}
+	}
+	removeTyped(batch, typed)
+	if len(batch.items) == 0 {
+		delete(byProducer, producer)
+	}
+	return false
+}
+
+// removeTyped drops the items the carrier typed from the batch, leaving the ones
+// it did not — a cap refusal, a failed reservation — for the next window.
+func removeTyped(batch *managerWakeBatch, typed []Item) {
+	sent := make(map[ItemID]struct{}, len(typed))
+	for _, item := range typed {
+		sent[item.ItemID] = struct{}{}
+	}
+	kept := batch.items[:0]
+	for _, item := range batch.items {
+		if _, ok := sent[item.ItemID]; ok {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	batch.items = kept
+}
+
+// dropDelivered drops the batch's already-delivered items and counts them. It
+// reports whether the batch is now empty.
+func (p *wakePass) dropDelivered(
+	manager string,
+	batch *managerWakeBatch,
+	delivered map[ItemID]struct{},
+) bool {
+	drained := p.dropDrainedItems(manager, batch)
+	for id := range drained {
+		delivered[id] = struct{}{}
+	}
+	return len(drained) > 0 && len(batch.items) == 0
+}
+
+// deferBatch handles one deferred delivery attempt: it records the wake durably
+// and starts the window the next probe waits out. It reports whether the batch is
+// now empty.
+func (p *wakePass) deferBatch(manager string, batch *managerWakeBatch) bool {
+	// Deferred: nothing was typed and nothing failed. Log the queued state so the
+	// retention is observable (a later wake_drained names the same ids), then
+	// record it so the next probe waits out the window instead of firing on the
+	// next signal.
+	if !batch.queued {
+		batch.queued = true
+		glog.V(2).Infof(
+			"job=manager-wake action=wake_queued manager=%s items=%v",
+			manager, batchItemIDs(batch),
+		)
+	}
+	// Persist the deferral so the wake survives this process and can be drained
+	// at the manager's own turn boundary.
+	p.persistDeferredWakes(manager, batch)
+	batch.deferredAt = p.now
+	return false
 }
 
 // persistDeferredWakes writes a deferred batch's items to the store, so the
@@ -743,7 +799,9 @@ func (p *wakePass) flushPending(
 // and the deferral proceeds.
 func (p *wakePass) persistDeferredWakes(manager string, batch *managerWakeBatch) {
 	for _, item := range batch.items {
-		if err := p.job.store.PutPendingWake(p.ctx, manager, item.ItemID); err != nil {
+		if err := p.job.store.PutPendingWake(
+			p.ctx, manager, item.ItemID, batch.firstSeen,
+		); err != nil {
 			glog.V(2).Infof(
 				"job=manager-wake action=pending_wake_write_failed manager=%s item=%s err=%v",
 				manager, item.ItemID, err,
@@ -752,14 +810,49 @@ func (p *wakePass) persistDeferredWakes(manager string, batch *managerWakeBatch)
 	}
 }
 
+// dropDrainedItems removes the batch's items the store drain has already
+// delivered since the batch first entered, and returns them so the pass counts
+// them as emissions.
+//
+// ⚠️ Fail-open on a read error: the item stays in the batch and is persisted
+// again, which costs at most a duplicate drain — bounded by the cap — rather
+// than a lost wake.
+func (p *wakePass) dropDrainedItems(
+	manager string,
+	batch *managerWakeBatch,
+) map[ItemID]struct{} {
+	delivered := map[ItemID]struct{}{}
+	kept := batch.items[:0]
+	for _, item := range batch.items {
+		drained, err := p.job.store.WakeDeliveredSince(
+			p.ctx, item.ItemID, manager, batch.firstSeen,
+		)
+		if err != nil {
+			glog.V(2).Infof(
+				"job=manager-wake action=wake_delivery_read_failed manager=%s item=%s err=%v",
+				manager, item.ItemID, err,
+			)
+			kept = append(kept, item)
+			continue
+		}
+		if drained {
+			delivered[item.ItemID] = struct{}{}
+			continue
+		}
+		kept = append(kept, item)
+	}
+	batch.items = kept
+	return delivered
+}
+
 // clearDeliveredWakes removes the persisted records for a batch this pass has
 // just delivered, so the turn-boundary drain cannot re-deliver them.
 //
 // ⚠️ A failed clear is logged, not fatal: the drain re-reads the live item, so
 // the worst case is one redundant delivery attempt, never a lost wake.
-func (p *wakePass) clearDeliveredWakes(manager string, batch *managerWakeBatch) {
-	itemIDs := make([]ItemID, 0, len(batch.items))
-	for _, item := range batch.items {
+func (p *wakePass) clearDeliveredWakes(manager string, items []Item) {
+	itemIDs := make([]ItemID, 0, len(items))
+	for _, item := range items {
 		itemIDs = append(itemIDs, item.ItemID)
 	}
 	if err := p.job.store.ClearPendingWakes(p.ctx, manager, itemIDs); err != nil {
@@ -1072,6 +1165,14 @@ func (p *wakePass) keeps(manager string, item Item) bool {
 	if strings.TrimPrefix(string(item.ProducerID), sessionProducerPrefix) == manager {
 		return false
 	}
+	// ⚠️ A HELD card — open with `answered_at` set — never emits. The store has
+	// recorded the answer and only its delivery is outstanding, so a wake would
+	// ask the manager to handle a gate it has already handled. A CLOSED card is
+	// excluded by the population itself: `store.Read` returns only open items, and
+	// the drain checks the state before it returns one.
+	if heldCard(item) {
+		return false
+	}
 	// ⚠️ An empty session is NOT dropped here: a producer with no session (a cron
 	// job, a dark-factory run, a k8s agent) is unowned work, and the structural
 	// walk below resolves it to the fleet.
@@ -1163,46 +1264,195 @@ func vaultNameOf(cwd string) string {
 
 // typeBatch types one producer session's batch as one line and records one
 // emission naming every item it carried.
+//
+// It returns the items the carrier actually typed — the granted ones — so the
+// caller advances and clears only what was sent.
 func (p *wakePass) typeBatch(
 	manager string,
 	batch *managerWakeBatch,
 	kept map[ItemID]Item,
-) (bool, bool, string) {
+) ([]Item, bool, string) {
 	items := batchItems(batch, kept)
 	if len(items) == 0 {
-		return false, false, ""
+		return nil, false, ""
 	}
-	delivery := &PaneDelivery{SessionID: manager}
-	if len(items) == 1 {
-		delivery.StoreItemID = string(items[0].ItemID)
+	// ⚠️ Reserve each card's allowance BEFORE the send. A card the budget refuses
+	// is not typed and stays in the batch, so the cap bounds emissions without
+	// dropping the card from the kept set. A reservation that cannot be persisted
+	// sends nothing: an unaccounted wake could exceed the bound.
+	granted := make([]Item, 0, len(items))
+	for _, item := range items {
+		ok, err := p.job.store.ReserveWake(
+			p.ctx, item.ItemID, manager, WakeCarrierTypedLine,
+			wakeStateAtEmission(item), p.now,
+		)
+		if err != nil {
+			glog.Warningf(
+				"job=manager-wake action=wake_reserve_failed manager=%s item=%s err=%v",
+				manager, item.ItemID, err,
+			)
+			continue
+		}
+		if ok {
+			granted = append(granted, item)
+		}
 	}
-	verdict, reason := p.job.carrier.TypeIntoPane(
-		p.ctx, delivery, managerWakeBatchLine(items, p.provenance), true,
-	)
+	if len(granted) == 0 {
+		glog.V(2).Infof(
+			"job=manager-wake action=wake_budget_spent manager=%s items=%v",
+			manager, batchItemIDs(batch),
+		)
+		return nil, false, ""
+	}
+	line := managerWakeBatchLine(granted, p.provenance)
+	// ⚠️ The delivery is built from the record as it stood BEFORE this attempt,
+	// then the attempt is recorded, then the text goes in. Building it after the
+	// write would make every attempt read its own line back as a pending marker.
+	delivery := p.newBatchDelivery(manager, granted)
+	p.recordWakeAttempt(manager, granted, line)
+	verdict, reason := p.job.carrier.TypeIntoPane(p.ctx, delivery, line, true)
 	switch verdict {
 	case DeliveryOK:
-		p.recordBatch(manager, items)
+		p.recordWakeOutcome(manager, granted, WakeDelivered, line)
+		p.recordBatch(manager, granted)
 		glog.V(2).Infof(
-			"job=manager-wake action=wake items=%d manager=%s", len(items), manager,
+			"job=manager-wake action=wake items=%d manager=%s", len(granted), manager,
 		)
-		return true, false, ""
+		return granted, false, ""
 	case DeliveryNoPane:
+		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(2).Infof("job=manager-wake action=no-pane manager=%s reason=%q", manager, reason)
-		return false, true, "no-pane: " + reason
+		return nil, true, "no-pane: " + reason
 	case DeliveryRefuse:
+		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(2).Infof("job=manager-wake action=refuse manager=%s reason=%q", manager, reason)
-		return false, true, "refuse: " + reason
-	default:
-		// `retry` / `resolved`: nothing typed and nothing failed, so the batch
-		// keeps its place and the next pass tries again.
+		return nil, true, "refuse: " + reason
+	case DeliveryResolved:
+		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(3).Infof(
 			"job=manager-wake action=deferred items=%d manager=%s verdict=%s reason=%q",
-			len(items),
+			len(granted), manager, verdict, reason,
+		)
+		return nil, false, ""
+	default:
+		// ⚠️ `retry` is the carrier's AMBIGUOUS answer: it covers both "nothing
+		// was typed" and "typed, but the submit could not be proven". The
+		// reservation is not refunded — an uncertain send keeps its allowance —
+		// so a typed-but-unsubmitted line is never counted as if it had never
+		// happened. The batch keeps its place and the pending record still lets
+		// the turn-boundary drain deliver it. The line is recorded on the outcome
+		// so the next attempt can prove whether it already landed.
+		p.recordWakeOutcome(manager, granted, WakeUncertain, line)
+		glog.V(3).Infof(
+			"job=manager-wake action=deferred items=%d manager=%s verdict=%s reason=%q",
+			len(granted),
 			manager,
 			verdict,
 			reason,
 		)
-		return false, false, ""
+		return nil, false, ""
+	}
+}
+
+// newBatchDelivery builds the delivery for one batch and rebuilds its pending
+// marker from the wake record.
+//
+// ⚠️ The marker is the replay guard. Every attempt builds a FRESH delivery, so
+// without it a wake the carrier typed but could not prove — or one a crash left
+// with no outcome — is typed again on the next pass with another allowance. A
+// BARE send is the dangerous case: with no marker the carrier skips its
+// transcript check entirely, so the marker is the only thing that can prove the
+// line already landed.
+func (p *wakePass) newBatchDelivery(
+	manager string,
+	items []Item,
+) *PaneDelivery {
+	delivery := &PaneDelivery{SessionID: manager}
+	if len(items) == 1 {
+		delivery.StoreItemID = string(items[0].ItemID)
+	}
+	if pending := p.replayLine(manager, items); pending != "" {
+		delivery.PendingLine = pending
+		// A durable record, not an in-process marker: the copy may sit further
+		// back than the narrow tail after a restart.
+		delivery.PriorAttempt = true
+	}
+	return delivery
+}
+
+// replayLine returns the line an unsettled attempt already put into the pane for
+// any card in this batch, or "".
+//
+// The carrier compares it with the line about to be typed and clears the marker
+// on a mismatch, so a batch that grew since the attempt types its new line while
+// a batch that did not is proven against the transcript instead.
+func (p *wakePass) replayLine(manager string, items []Item) string {
+	for _, item := range items {
+		line, ok, err := p.job.store.WakeReplayLine(p.ctx, item.ItemID, manager)
+		if err != nil {
+			glog.Warningf(
+				"job=manager-wake action=wake_replay_read_failed manager=%s item=%s err=%v",
+				manager, item.ItemID, err,
+			)
+			continue
+		}
+		if ok && line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// recordWakeAttempt writes the line about to be typed, once per card it carries.
+//
+// ⚠️ An `attempted` event is NOT an allowance: the reservation already counted.
+// A failed append is logged and never stops the wake — the reservation still
+// bounds it, and the loss costs one replay guard, not a lost wake.
+func (p *wakePass) recordWakeAttempt(manager string, items []Item, line string) {
+	for _, item := range items {
+		event := WakeEvent{
+			ItemID:          item.ItemID,
+			ManagerSession:  manager,
+			Carrier:         WakeCarrierTypedLine,
+			Kind:            WakeAttempted,
+			StateAtEmission: wakeStateAtEmission(item),
+			Line:            line,
+			At:              p.now,
+		}
+		if err := p.job.store.AppendWakeEvent(p.ctx, event); err != nil {
+			glog.Warningf(
+				"job=manager-wake action=wake_event_error manager=%s item=%s kind=%s err=%v",
+				manager, item.ItemID, WakeAttempted, err,
+			)
+		}
+	}
+}
+
+// recordWakeOutcome appends one outcome event per item. A failed append is
+// logged and never stops the wake: the reservation stays spent, which is the
+// fail-safe direction for the cap.
+func (p *wakePass) recordWakeOutcome(
+	manager string,
+	items []Item,
+	kind WakeEventKind,
+	line string,
+) {
+	for _, item := range items {
+		event := WakeEvent{
+			ItemID:          item.ItemID,
+			ManagerSession:  manager,
+			Carrier:         WakeCarrierTypedLine,
+			Kind:            kind,
+			StateAtEmission: wakeStateAtEmission(item),
+			Line:            line,
+			At:              p.now,
+		}
+		if err := p.job.store.AppendWakeEvent(p.ctx, event); err != nil {
+			glog.Warningf(
+				"job=manager-wake action=wake_event_error manager=%s item=%s kind=%s err=%v",
+				manager, item.ItemID, kind, err,
+			)
+		}
 	}
 }
 

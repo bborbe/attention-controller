@@ -47,6 +47,9 @@ type BoardView struct {
 	// Undeliverable reports that the card's answer failed to reach, or was never
 	// attempted toward, the asking session.
 	Undeliverable bool `json:"undeliverable"`
+	// FailedReason is why a reopened card's answer failed to reach its session.
+	// Empty unless the card was reopened, so the renderer shows nothing.
+	FailedReason string `json:"failed_reason"`
 	// SpeakEnabled reports whether a tts server is configured.
 	SpeakEnabled bool `json:"speak_enabled"`
 	// Risk is the derived risk class (RiskOf): the declared level, raised and

@@ -75,9 +75,9 @@ burst bounded by the open set, once per restart.
 
 An entering entry is **buffered**, not typed immediately. Each manager keeps a pending buffer per
 producer session, stamped with the time its first item entered, and the buffer is typed as **one
-batched wake line** once `ManagerWakeBatchWindow` (60 s) has elapsed since that first item. Every
-card the line carries is named in it, so a burst from one producer session costs the manager one
-turn instead of one turn per card.
+batched wake line** once `ManagerWakeBatchWindow` (`ManagerWakeInterval / 2`, 5 s) has elapsed since
+that first item. Every card the line carries is named in it, so a burst from one producer session
+costs the manager one turn instead of one turn per card.
 
 - A later arrival joins the open buffer: the window runs from the **first** item, never from the
   latest one.
@@ -93,6 +93,40 @@ Every pane write appends one emission record to `ManagerWakeEmissionLogPath`. A 
 **one** emission carrying every item id it named (`item_ids`), so a wake still has a producer a
 `raised_at → woken_at` measurement can read. A transcript wake names no card and carries neither
 field.
+
+## The wake budget
+
+One named constant, `WakeBudgetCap` (3), bounds the wakes one **open** card sends to one **target**
+inside a rolling `WakeBudgetWindow` (24 h), across both carriers and across restarts. It bounds the
+hourly re-emit and the repeated store drain, not the first wake.
+
+- **Per card and target, not per card.** A card that climbs goal → topic → fleet is owed a first wake
+  at each tier. An escalation opens a fresh budget for the new target, and the old target's spent
+  budget stays spent, so the per-item total a day is at most the constant times the targets on the
+  card's path.
+- **Reserved before the send, not counted after it.** Both carriers take an allowance from the
+  append-only wake record in one atomic store write before they emit. Of a typed send and a store
+  drain racing at the last allowance, exactly one wins and the other emits nothing.
+- **A reservation with no recorded outcome stays spent.** After a crash, or after a typed line the
+  carrier cannot prove was submitted, the allowance is not refunded. The bound is "at most the cap",
+  never "at least". An allowance is returned only when the carrier proves nothing was typed
+  (`no-pane`, `refuse`, `resolved`).
+- **Raw events first, aggregates second.** Every reservation, release, delivery and uncertain send is
+  one timestamped event — card, target, carrier, time, outcome, and the card's state at emission — in
+  an append-only record that survives a restart. Every count is derived from it, and no aggregation
+  discards the events it summarises.
+- **A held or closed card never emits.** A held card is open with `answered_at` set: the answer is
+  recorded and only its delivery is outstanding. A closed card is terminal. Neither is kept, and the
+  store drain returns neither.
+- **The reopen rule.** A card reopened after a failed answer delivery is a fresh open card, so it is
+  kept and woken again — subject to the same per-(card,target) budget as any other card. A reopen
+  records no separate exempt allowance: the cap is one rule, counted from the wake record alone, and
+  a card whose budget is spent stays silent until the window rolls rather than gaining a fifth wake
+  by being reopened.
+- **The ambiguous-send rule.** An uncertain send through the pane carrier keeps its reservation: it
+  counts as one wake, is not refunded, and is not retyped as if it had never been sent. The exact
+  line goes on the wake record before the text enters the pane, so the next attempt — on this process
+  or after a restart — proves whether that line already landed instead of typing it a second time.
 
 ## Failure directions
 

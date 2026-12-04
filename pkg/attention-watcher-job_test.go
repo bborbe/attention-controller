@@ -409,12 +409,13 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a delivered-but-open card must settle, not be skipped forever")
 	})
 
-	It("closes an overdue undelivered held card and writes the failed marker", func() {
+	It("reopens an overdue undelivered held card instead of settling it", func() {
 		// Job-level coverage for closeOverdueHeld: an open answered card past the
-		// bound with no delivered attempt must get the failed marker and be SETTLED
-		// to answered (leaving the open set, keeping the answer deliverable), not
-		// closed. LivenessRef is cleared so the deliver path skips it and only the
-		// overdue fallback acts.
+		// bound with no delivered attempt must be REOPENED to the answerable set
+		// with its failure reason — not settled to answered and not closed. This
+		// is the 2026-12-03 reversal: the old behaviour marked and settled, so
+		// the operator could not answer again. LivenessRef is cleared so the
+		// deliver path skips it and only the overdue fallback acts.
 		held := answeredItem("item-1", "operator", pkg.Decision("allow"))
 		held.State = pkg.OpenState
 		held.LivenessRef = ""
@@ -428,16 +429,10 @@ var _ = Describe("attention watcher delivery job", func() {
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		wroteFailed := false
-		for i := 0; i < store.RecordAttemptCallCount(); i++ {
-			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(i)
-			if outcome == pkg.FailedOutcome {
-				wroteFailed = true
-			}
-		}
-		Expect(wroteFailed).To(BeTrue(), "the visible failed marker must be written")
-		Expect(store.SettleAnswerCallCount()).To(Equal(1),
-			"the overdue undelivered card must be settled to answered, not closed")
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1),
+			"the overdue undelivered card must be reopened to the answerable set")
+		Expect(store.SettleAnswerCallCount()).To(Equal(0),
+			"an undelivered card must not be settled as answered")
 	})
 
 	It("keeps the pane path for a tab session", func() {
@@ -648,154 +643,129 @@ var _ = Describe("attention watcher delivery job", func() {
 		return item
 	}
 
-	It("marks an answer undeliverable once its retry loop passes the bound", func() {
+	// A card with NO attempt record post-epoch is the one shape that reopens:
+	// never_attempted. Every other status is excluded (see reopenableReport).
+	neverAttempted := func() {
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {ItemID: pkg.ItemID("item-1"), Status: pkg.NeverAttemptedStatus},
+		}, nil)
+	}
+
+	It("reopens a never-attempted answer past the bound", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 		carrier.verdict = pkg.DeliveryRetry
+		neverAttempted()
 		store.ReadBoardReturns(pkg.Items{
 			boundItem(clock, pkg.AttentionDeliveryBound+time.Second),
 		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		// Two records, in this order: the retry (an arm looked) and the marker
-		// (it has waited past the bound). The first is the fix for the
-		// never_attempted defect; the second is the operator's cue to look.
-		Expect(store.RecordAttemptCallCount()).To(Equal(2))
-		_, _, _, first, _ := store.RecordAttemptArgsForCall(0)
-		Expect(first).To(Equal(pkg.RetriedOutcome))
-		_, _, markerCarrier, outcome, _ := store.RecordAttemptArgsForCall(1)
-		Expect(outcome).To(Equal(pkg.FailedOutcome))
-		Expect(markerCarrier).NotTo(Equal("watcher:gate-resolved"))
+		// The retry record and the failed marker are written, then the card is
+		// reopened with its reason.
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
 	})
 
-	It("does not mark an answer undeliverable before the bound", func() {
+	It("does not reopen an answer before the bound", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 		carrier.verdict = pkg.DeliveryRetry
+		neverAttempted()
 		store.ReadBoardReturns(pkg.Items{
 			boundItem(clock, pkg.AttentionDeliveryBound-time.Second),
 		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		// The positive control for the spec above: the same retry verdict inside
-		// the bound writes the RETRY record and nothing else, so the marker is the
-		// bound firing and not the retry verdict itself.
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
-		Expect(outcome).To(Equal(pkg.RetriedOutcome))
+		// The positive control: the same report inside the bound does not reopen,
+		// so the reopen is the bound firing and not the report itself.
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0))
 	})
 
-	It("writes the undeliverable marker exactly once across retries", func() {
+	It("reopens exactly once, because the reopen clears the answer", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 		carrier.verdict = pkg.DeliveryRetry
+		neverAttempted()
 		item := boundItem(clock, 10*time.Minute)
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 
-		// First tick past the bound writes the retry record and the marker.
+		// First tick past the bound reopens the card.
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(2))
-		_, _, markerCarrier, outcome, _ := store.RecordAttemptArgsForCall(1)
-		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
 
-		// A later tick, once the backoff has passed, must not re-write either. The
-		// record carries the marker's own carrier, so it IS this answer's marker —
-		// that, and not the mere presence of an attempt, is what suppresses.
-		markedAt := libtime.DateTime(clock.Now().Time())
-		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-			"item-1": {
-				ItemID:      pkg.ItemID("item-1"),
-				Status:      pkg.FailedStatus,
-				Carrier:     markerCarrier,
-				AttemptedAt: &markedAt,
-			},
-		}, nil)
+		// The store's reopen cleared answered_at, so the next read is a plain
+		// open card carrying no answer — the bound must not fire again.
+		reopened := item
+		reopened.AnsweredAt = nil
+		store.ReadBoardReturns(pkg.Items{reopened}, nil)
 		clock.SetNow(
 			clock.Now().Add(libtime.Duration(pkg.AttentionDeliveryRetryBackoff + time.Second)),
 		)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(2))
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1),
+			"a reopened card carries no answer, so the bound must not fire again")
 	})
 
-	// The regression this bound shipped without: card f1b46ed9… (2026-11-17) was
-	// refused 0.4 s after its answer, then retried for 1216 s with no marker at
-	// all. The guard treated that earlier refuse — an attempt at/after the answer
-	// but BEFORE the retry loop — as proof the loop was already marked.
-	It("marks the loop even when an earlier refuse was recorded after the answer", func() {
+	// The four excluded statuses: a `failed` report (which a refuse also writes),
+	// a `retrying` report (which an accepted-but-unreleased headless answer
+	// writes), `held` (a deliberate hold or a resolved gate) and
+	// `pre_trail_unknown` (no evidence either way) must never reopen.
+	It("never reopens a retrying, failed, held, delivered or pre-trail report", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
-		carrier.verdict = pkg.DeliveryRetry
-		item := boundItem(clock, 10*time.Minute)
-		// A refuse written after the answer but before the loop began: exactly the
-		// shape the old guard mistook for a marker.
-		refusedAt := libtime.DateTime(clock.Now().Time().Add(-9 * time.Minute))
-		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-			"item-1": {
-				ItemID:      pkg.ItemID("item-1"),
-				Status:      pkg.FailedStatus,
-				Carrier:     "watcher:attention-watcher",
-				AttemptedAt: &refusedAt,
-			},
-		}, nil)
-		store.ReadBoardReturns(pkg.Items{item}, nil)
-
-		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, writtenCarrier, outcome, _ := store.RecordAttemptArgsForCall(0)
-		Expect(outcome).To(Equal(pkg.FailedOutcome))
-		Expect(writtenCarrier).NotTo(Equal("watcher:attention-watcher"),
-			"the marker must be distinguishable from an ordinary attempt")
+		for _, status := range []pkg.DeliveryStatus{
+			pkg.RetryingStatus,
+			pkg.FailedStatus,
+			pkg.HeldStatus,
+			pkg.PreTrailUnknownStatus,
+			pkg.DeliveredStatus,
+		} {
+			store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+				"item-1": {ItemID: pkg.ItemID("item-1"), Status: status},
+			}, nil)
+			carrier.verdict = pkg.DeliveryRetry
+			store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+			Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		}
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+			"only never_attempted may reopen")
 	})
 
-	It("keeps retrying after the marker so a later delivery settles delivered", func() {
+	It("delivers an answer inside the bound without reopening", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
-		)
-		carrier.verdict = pkg.DeliveryRetry
-		store.ReadBoardReturns(pkg.Items{
-			boundItem(clock, pkg.AttentionDeliveryBound+time.Second),
-		}, nil)
-
-		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(2))
-
-		// The store now carries the marker; the arm retries once the backoff has
-		// passed, and a successful attempt settles the record as delivered. The
-		// bound must never be satisfied by dropping the answer.
-		markedAt := libtime.DateTime(clock.Now().Time())
-		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-			"item-1": {
-				ItemID:      pkg.ItemID("item-1"),
-				Status:      pkg.FailedStatus,
-				Carrier:     "watcher:attention-watcher:undeliverable",
-				AttemptedAt: &markedAt,
-			},
-		}, nil)
-		clock.SetNow(
-			clock.Now().Add(libtime.Duration(pkg.AttentionDeliveryRetryBackoff + time.Second)),
 		)
 		carrier.verdict = pkg.DeliveryOK
+		store.ReadBoardReturns(pkg.Items{
+			boundItem(clock, pkg.AttentionDeliveryBound-time.Second),
+		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		// Neither the retry record nor the marker is rewritten: the marker's
-		// carrier is this answer's own, so only the delivery is added.
-		Expect(store.RecordAttemptCallCount()).To(Equal(3))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(2)
-		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+		// A delivered answer records the delivered outcome and must never be
+		// reopened. This is the kept half of the old behaviour: delivery success
+		// is unchanged.
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0))
+		wroteDelivered := false
+		for i := 0; i < store.RecordAttemptCallCount(); i++ {
+			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(i)
+			if outcome == pkg.DeliveredOutcome {
+				wroteDelivered = true
+			}
+		}
+		Expect(wroteDelivered).To(BeTrue(), "a delivered answer must record its outcome")
 	})
 
 	// SC3's pin, adapted to the port: the Python watcher had a booked and an
