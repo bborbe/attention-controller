@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.121.3
 
 - fix: **the frontend build is repaired by regenerating `types.ts` from the Go types the board renders, so the release can build again.** tygo's `include_files` did not list `answer-delivery.go` or `worker-mode.go`, so `types.ts` referenced `AnswerDelivery`, `FailedAnswer` and `WorkerMode` without defining them; and `attention-target.go` (included) carried `time.Duration` constants tygo renders as `120 * any`, which is not valid TS. The three tier windows moved to `tier-windows.go`, outside the generator's file list; both new files were added to it. `make frontend` now builds. CI gains a `make frontend` step so a stale generated file fails CI rather than the release. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
 
