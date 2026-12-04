@@ -82,6 +82,14 @@ var observeComposerCases = []observeComposerCase{
 		text:  "just some output\n",
 		state: ComposerUnknown,
 	},
+	// ⚠️ Captured 2026-12-04 on pane 729: a busy session shows this hint while a
+	// message is queued. It is a PLACEHOLDER, not a draft — reading it as text made
+	// every delivery to that pane refuse with "did not type".
+	{
+		name:  "the queued-message placeholder is not a draft",
+		text:  "output\n❯" + nbsp + "Press up to edit queued messages\n",
+		state: ComposerEmpty,
+	},
 	// ⚠️ The live padding is a NON-BREAKING SPACE. Measured 2026-12-04 on a
 	// deployed board: the composer line's bytes are `e2 9d af c2 a0 0a`.
 	{

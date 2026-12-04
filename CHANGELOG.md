@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the queued-message hint is not a draft, so a delivery to a busy session is no longer refused as foreign text.** A busy session queues a typed message and replaces the composer's draft with `Press up to edit queued messages`; `pkg/pane-text-writer.go` classified that hint as a `busy` composer holding text, so every delivery to such a pane refused with `composer holds text this delivery did not type` — 529 lines in one afternoon, plus 177 `changed before Enter 2 (composer holds other text)`. The hint is now a captured placeholder and reads as an EMPTY composer. Captured 2026-12-04 on pane 729: `e2 9d af c2 a0` + `Press up to edit queued messages`. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
+
 ## v0.121.9
 
 - fix: **an approve-run card the helper already ran is no longer re-delivered as a fresh `run it`.** `cmd/approve-run` ran the approved command in the asking session's own process but wrote no delivery record, so the delivery arm saw only its own failed pane attempts, treated the answer as undelivered past `AttentionDeliveryBound`, and reopened the card — re-offering an already-run command on the board and typing the operator's next click into the session as a fresh "run it". The helper now records a `delivered` attempt (carrier `approve-run:client`) before it runs, so the card is neither re-delivered nor reopened. Measured 2026-12-04 on card `2eda8418`: answered and run at 13:07 (helper `used_at` 13:07:31), reopened at 13:12 and 13:22, re-answered at 13:23:09, and delivered as "run it" at 13:28 for a command that had already run. Task: 7c1e5a2b-3f4d-4e8a-9b6c-0d2e1f3a4b5c
