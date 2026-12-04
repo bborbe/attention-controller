@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 // recordedAttempt is one RecordAttempt the fake client saw.
@@ -877,7 +879,7 @@ type settleFixture struct {
 // newSettleFixture builds options for a spec that drives the settle loop: a
 // temp ATTENTION_STATE_DIR (without one the feed-grace branch exits before the
 // store can settle), a fake clock and a short real deadline so a spec that never
-// settles fails in seconds instead of at the hook's real 540s.
+// settles fails in seconds instead of at the hook's real deadline.
 func newSettleFixture(client *recordingClient) settleFixture {
 	dir := GinkgoT().TempDir()
 	opts, stdout, stderr := newHookOptions(nil, "", map[string]string{
@@ -1301,9 +1303,14 @@ var _ = Describe("TestFailOpenOnErrorMalformedDeadline", func() {
 			To(ContainSubstring("permission-answer-hook: deadline after"))
 	})
 
-	It("TestFailOpenOnErrorMalformedDeadline renders 540s in seconds, not minutes", func() {
+	It("TestFailOpenOnErrorMalformedDeadline renders the deadline in seconds, not minutes", func() {
+		// ⚠️ Reads the DEFINITION, never a literal: the rendered value must track
+		// windows.Default.TabHook(), or this test pins the number that drifted.
 		Expect(deadlineLine(HookDeadline, "no answer")).
-			To(Equal("permission-answer-hook: deadline after 540s — last: no answer"))
+			To(Equal(fmt.Sprintf(
+				"permission-answer-hook: deadline after %ds — last: no answer",
+				int64(windows.Default.TabHook()/time.Second),
+			)))
 	})
 
 	It(
