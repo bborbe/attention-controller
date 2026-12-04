@@ -1131,7 +1131,7 @@ func (a *application) createHTTPServer(
 		}
 
 		// Business routes live under /api/1.0/, never in the admin block above.
-		registerAttentionAPIRoutes(router, store, a.TTSURL)
+		registerAttentionAPIRoutes(router, store, a.TTSURL, deps.livenessChecker)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
 		// The watcher's cycle-duration ingest.
@@ -1785,7 +1785,14 @@ func registerAttentionAPIRoutes(
 	router *mux.Router,
 	store pkg.AttentionStore,
 	ttsURL string,
+	liveness pkg.SessionLivenessChecker,
 ) {
+	// One verifier for the answer route. A nil liveness disables the
+	// manager-tier half (the bearer-gated store listener is already gated), and
+	// an empty board token disables the operator half until release 2 injects it
+	// into the served page. Release 1 observes: the derivation is recorded and
+	// nothing is refused.
+	answererVerifier := &handler.BoardTokenVerifier{Liveness: liveness}
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionPushHandler(store))
@@ -1807,7 +1814,7 @@ func registerAttentionAPIRoutes(
 		Handler(factory.CreateAttentionMisroutesHandler(store))
 	router.Path("/api/1.0/attention/{itemID}/answer").
 		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandler(store))
+		Handler(factory.CreateAttentionAnswerHandlerWithVerifier(store, answererVerifier))
 	// Escalation is not a transition: the item stays open, and this route
 	// records which session is carrying it. First to stamp wins; the loser
 	// reads the item back rather than stamping over it.
@@ -1957,7 +1964,10 @@ func (a *application) createAttentionStoreAPIHandler(
 	router.Use(func(next http.Handler) http.Handler {
 		return factory.CreateBearerTokenHandler(next, token)
 	})
-	registerAttentionAPIRoutes(router, store, a.TTSURL)
+	// The second listener is already behind a bearer token, so the answerer
+	// derivation has nothing to add here; nil keeps that explicit rather than
+	// silently applying the board listener's rules to a gated surface.
+	registerAttentionAPIRoutes(router, store, a.TTSURL, nil)
 	return router
 }
 

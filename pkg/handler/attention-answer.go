@@ -24,10 +24,23 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
+	return NewAttentionAnswerHandlerWithVerifier(store, nil)
+}
+
+// NewAttentionAnswerHandlerWithVerifier creates the answer handler with an
+// identity verifier attached.
+//
+// A nil verifier is the historical behaviour — the answerer is whoever the body
+// declared — and is kept for the tests that exercise the transition rather than
+// the identity. The serving build passes a BoardTokenVerifier.
+func NewAttentionAnswerHandlerWithVerifier(
+	store pkg.AttentionStore,
+	verifier AnswererVerifier,
+) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store)
+				return handleAttentionAnswer(ctx, resp, req, store, verifier)
 			},
 		),
 	)
@@ -38,6 +51,7 @@ func handleAttentionAnswer(
 	resp http.ResponseWriter,
 	req *http.Request,
 	store pkg.AttentionStore,
+	verifier AnswererVerifier,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -108,6 +122,14 @@ func handleAttentionAnswer(
 	}
 	if err := validateAnswerRequest(ctx, request.Decision, request.Answer, request.Answers); err != nil {
 		return err
+	}
+	// Observe the answerer's identity before the transition, so a write that
+	// the store then refuses is still attributable in the log. Release 1
+	// observes only — nothing here refuses; the enforcing build turns the same
+	// derivation into a refusal.
+	if verifier != nil {
+		identity := verifier.Verify(req, request.AnsweredBy, request.ResolvedBy)
+		ObserveAnswererIdentity(ctx, itemID, request.AnsweredBy, identity)
 	}
 	item, err := store.Answer(
 		ctx,

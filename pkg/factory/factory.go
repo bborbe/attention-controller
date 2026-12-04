@@ -104,6 +104,15 @@ func CreateAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionAnswerHandler(store)
 }
 
+// CreateAttentionAnswerHandlerWithVerifier creates the answer handler with an
+// identity verifier attached, so the answerer is derived rather than declared.
+func CreateAttentionAnswerHandlerWithVerifier(
+	store pkg.AttentionStore,
+	verifier handler.AnswererVerifier,
+) http.Handler {
+	return handler.NewAttentionAnswerHandlerWithVerifier(store, verifier)
+}
+
 // CreateAttentionEscalateHandler creates the handler that records which
 // session is carrying an item, as an atomic compare-and-set.
 func CreateAttentionEscalateHandler(store pkg.AttentionStore) http.Handler {

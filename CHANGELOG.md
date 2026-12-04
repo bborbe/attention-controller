@@ -10,6 +10,8 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+- Derive the answerer's identity on the answer route and log every write whose declared identity could not be verified. Release 1 of the answerer-verification rollout: observe only, nothing is refused.
+
 - fix: **the attention store no longer targets a card at its producer's own tier.** `resolveTarget` (`pkg/attention-store-new-item.go`) now asks the resolver for the next rung when the producer session is itself the manager of the tier it resolved to — a goal manager's card climbs to its declaring topic (or the fleet when no topic declares the goal), a topic manager's to the fleet, a fleet manager's to the operator — and stores that rung's `escalate_at`. `ownerTierOf` is unchanged, because the wake job's `ownsTier` reads it; the lift is a push-path guard. Measured 2026-12-03: cards `8f62721f…`, `ee7a9561…` and `352a58bb…` all began on their producer's own tier, where the wake pass drops a card for the session that produced it, and sat unseen for the whole escalation window. Task: 798ad11f-ed7d-4f72-b244-0ec70a7037ac
 
 ## v0.120.1
