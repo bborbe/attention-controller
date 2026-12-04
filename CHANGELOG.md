@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.121.0
 
 - feat: **the answer route derives the answerer's identity and logs every write whose declared identity it could not verify.** `pkg/handler/answerer-identity.go` adds a `BoardTokenVerifier`: the operator channel is a token minted at start and held by the board page (`X-Board-Token`, compared with `subtle.ConstantTimeCompare`), and a manager-tier answer is verified by resolving its `resolved_by` against the session registry. The declared arm is never trusted — the arm recorded is the one a check proved. Release 1 of a three-release rollout and **observe only**: it refuses nothing, and the unverified lines it writes are the caller inventory's check before enforcement ships. The board token is not yet injected into the page (release 2), so board answers currently log as unverified by design. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
 
