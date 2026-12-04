@@ -308,6 +308,11 @@ func (a *attentionStore) SettleAnswer(
 			return err
 		}
 		item.State = AnsweredState
+		// ⚠️ A settle only ever happens on a CONFIRMED delivery (the caller passes
+		// a `delivered` attempt), so this is the one production writer of
+		// `delivered`. Without it `answer_delivery` would only ever read
+		// `failed_returned` and a reader could not tell the good case apart.
+		item.AnswerDelivery = DeliveredAnswerDelivery
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
