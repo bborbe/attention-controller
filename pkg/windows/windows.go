@@ -113,41 +113,48 @@ func (d Definition) MaxRouteSum() time.Duration {
 // here would make this service refuse to start over a number it does not
 // enforce.
 func (d Definition) Validate(ctx context.Context) error {
-	for _, value := range []struct {
-		name  string
-		value int64
-	}{
-		{name: "goal_seconds", value: d.GoalSeconds},
-		{name: "topic_seconds", value: d.TopicSeconds},
-		{name: "fleet_seconds", value: d.FleetSeconds},
-		{name: "tab_hook_seconds", value: d.TabHookSeconds},
-		{name: "worker_question_seconds", value: d.WorkerQuestionSeconds},
-		{name: "headless_park_seconds", value: d.HeadlessParkSeconds},
-	} {
-		if value.value <= 0 {
-			return errors.Wrapf(ctx, validation.Error, "%s must be positive", value.name)
-		}
+	floor := d.MaxRouteSum()
+	checks := validation.All{
+		validation.Name("goal_seconds", positive(d.GoalSeconds)),
+		validation.Name("topic_seconds", positive(d.TopicSeconds)),
+		validation.Name("fleet_seconds", positive(d.FleetSeconds)),
+		validation.Name("tab_hook_seconds", positive(d.TabHookSeconds)),
+		validation.Name("worker_question_seconds", positive(d.WorkerQuestionSeconds)),
+		validation.Name("headless_park_seconds", positive(d.HeadlessParkSeconds)),
+		validation.Name("tab_hook", atLeast("tab_hook", d.TabHook(), floor)),
+		validation.Name("headless_park", atLeast("headless_park", d.HeadlessPark(), floor)),
 	}
-	maxRoute := d.MaxRouteSum()
-	for _, window := range []struct {
-		name  string
-		value time.Duration
-	}{
-		{name: "tab_hook", value: d.TabHook()},
-		{name: "headless_park", value: d.HeadlessPark()},
-	} {
-		if window.value < maxRoute {
+	if err := checks.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate windows")
+	}
+	return nil
+}
+
+// positive reports whether value is greater than zero.
+func positive(value int64) validation.HasValidation {
+	return validation.HasValidationFunc(func(ctx context.Context) error {
+		if value <= 0 {
+			return errors.Wrapf(ctx, validation.Error, "must be positive, got %d", value)
+		}
+		return nil
+	})
+}
+
+// atLeast reports whether a channel's window outlasts the longest route.
+func atLeast(name string, window, floor time.Duration) validation.HasValidation {
+	return validation.HasValidationFunc(func(ctx context.Context) error {
+		if window < floor {
 			return errors.Wrapf(
 				ctx,
 				validation.Error,
 				"window %s is %s, shorter than the longest route %s",
-				window.name,
-				window.value,
-				maxRoute,
+				name,
+				window,
+				floor,
 			)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // Default is the definition every consumer reads.
@@ -156,7 +163,10 @@ var Default = mustLoad()
 func mustLoad() Definition {
 	var definition Definition
 	if err := json.Unmarshal(definitionJSON, &definition); err != nil {
-		panic(errors.Wrap(context.Background(), err, "unmarshal embedded windows definition"))
+		// Embedded at build time: a malformed definition is a build defect, not a
+		// runtime condition, so there is no context to thread and no caller to
+		// return to.
+		panic(err)
 	}
 	return definition
 }
