@@ -380,7 +380,18 @@ type wakePass struct {
 	managers     []string
 	fleetManager string
 	live         map[string]bool
-	now          libtime.DateTime
+	// tierCache memoises OwnerTier for the pass. ⚠️ `keeps()` asks it once per
+	// (manager, item) pair, and for a manager whose subject is only on a goal
+	// page the answer walks `ReadDir` plus the goal pages until the stamp
+	// matches. Without this, one pass costs items × managers × goal pages.
+	tierCache map[string]tierResolution
+	now       libtime.DateTime
+}
+
+// tierResolution is one memoised OwnerTier answer.
+type tierResolution struct {
+	target Target
+	ok     bool
 }
 
 // ledgerBySession indexes the ledger by session id.
@@ -1282,7 +1293,15 @@ func (p *wakePass) ownsTier(manager string, target Target) bool {
 // OwnerTier resolves one session to its structural owner from this pass's
 // ledger snapshot and the job's goal scope.
 func (p *wakePass) OwnerTier(sessionID string) (Target, bool) {
-	return ownerTierOf(sessionID, p.owners, p.job.goalScope)
+	if resolved, ok := p.tierCache[sessionID]; ok {
+		return resolved.target, resolved.ok
+	}
+	target, ok := ownerTierOf(sessionID, p.owners, p.job.goalScope)
+	if p.tierCache == nil {
+		p.tierCache = make(map[string]tierResolution, len(p.owners)+1)
+	}
+	p.tierCache[sessionID] = tierResolution{target: target, ok: ok}
+	return target, ok
 }
 
 // sameVaultDir reports whether two cwds resolve to the same Obsidian vault.
