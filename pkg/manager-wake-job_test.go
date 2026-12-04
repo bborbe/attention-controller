@@ -1005,7 +1005,8 @@ var _ = Describe("manager wake job", func() {
 		Expect(job.WakeOnce(context.Background())).To(Succeed())
 		Expect(carrier.recorded()).To(HaveLen(1))
 		Expect(carrier.recorded()[0].session).To(Equal("mgr-1"))
-		Expect(carrier.recorded()[0].text).To(Equal("attention gate: item-1: gate item-1"))
+		Expect(carrier.recorded()[0].text).
+			To(Equal(`attention gate: item-1 target="operator" class="unknown": gate item-1`))
 		Expect(carrier.recorded()[0].bare).To(BeTrue())
 	})
 
