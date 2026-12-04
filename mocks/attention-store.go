@@ -310,6 +310,19 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	NoteAttemptReasonStub        func(context.Context, pkg.ItemID, string) error
+	noteAttemptReasonMutex       sync.RWMutex
+	noteAttemptReasonArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+	}
+	noteAttemptReasonReturns struct {
+		result1 error
+	}
+	noteAttemptReasonReturnsOnCall map[int]struct {
+		result1 error
+	}
 	ParkDeliveryStub        func(context.Context, pkg.DeliveryPark) error
 	parkDeliveryMutex       sync.RWMutex
 	parkDeliveryArgsForCall []struct {
@@ -404,6 +417,24 @@ type AttentionStore struct {
 		result1 pkg.Items
 		result2 error
 	}
+	RecordAcceptanceStub        func(context.Context, pkg.ItemID, string, string, string, string) (*pkg.DeliveryAttempt, error)
+	recordAcceptanceMutex       sync.RWMutex
+	recordAcceptanceArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 string
+		arg5 string
+		arg6 string
+	}
+	recordAcceptanceReturns struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
+	recordAcceptanceReturnsOnCall map[int]struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
 	RecordAttemptStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string) (*pkg.DeliveryAttempt, error)
 	recordAttemptMutex       sync.RWMutex
 	recordAttemptArgsForCall []struct {
@@ -435,6 +466,24 @@ type AttentionStore struct {
 	}
 	recordAttemptCountReturnsOnCall map[int]struct {
 		result1 int
+		result2 error
+	}
+	RecordAttemptWithReasonStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) (*pkg.DeliveryAttempt, error)
+	recordAttemptWithReasonMutex       sync.RWMutex
+	recordAttemptWithReasonArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+	}
+	recordAttemptWithReasonReturns struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
+	recordAttemptWithReasonReturnsOnCall map[int]struct {
+		result1 *pkg.DeliveryAttempt
 		result2 error
 	}
 	RenewLiveStub        func(context.Context) (int, error)
@@ -1867,6 +1916,69 @@ func (fake *AttentionStore) MarkSeenReturnsOnCall(i int, result1 *pkg.Item, resu
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) NoteAttemptReason(arg1 context.Context, arg2 pkg.ItemID, arg3 string) error {
+	fake.noteAttemptReasonMutex.Lock()
+	ret, specificReturn := fake.noteAttemptReasonReturnsOnCall[len(fake.noteAttemptReasonArgsForCall)]
+	fake.noteAttemptReasonArgsForCall = append(fake.noteAttemptReasonArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.NoteAttemptReasonStub
+	fakeReturns := fake.noteAttemptReasonReturns
+	fake.recordInvocation("NoteAttemptReason", []interface{}{arg1, arg2, arg3})
+	fake.noteAttemptReasonMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) NoteAttemptReasonCallCount() int {
+	fake.noteAttemptReasonMutex.RLock()
+	defer fake.noteAttemptReasonMutex.RUnlock()
+	return len(fake.noteAttemptReasonArgsForCall)
+}
+
+func (fake *AttentionStore) NoteAttemptReasonCalls(stub func(context.Context, pkg.ItemID, string) error) {
+	fake.noteAttemptReasonMutex.Lock()
+	defer fake.noteAttemptReasonMutex.Unlock()
+	fake.NoteAttemptReasonStub = stub
+}
+
+func (fake *AttentionStore) NoteAttemptReasonArgsForCall(i int) (context.Context, pkg.ItemID, string) {
+	fake.noteAttemptReasonMutex.RLock()
+	defer fake.noteAttemptReasonMutex.RUnlock()
+	argsForCall := fake.noteAttemptReasonArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) NoteAttemptReasonReturns(result1 error) {
+	fake.noteAttemptReasonMutex.Lock()
+	defer fake.noteAttemptReasonMutex.Unlock()
+	fake.NoteAttemptReasonStub = nil
+	fake.noteAttemptReasonReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) NoteAttemptReasonReturnsOnCall(i int, result1 error) {
+	fake.noteAttemptReasonMutex.Lock()
+	defer fake.noteAttemptReasonMutex.Unlock()
+	fake.NoteAttemptReasonStub = nil
+	if fake.noteAttemptReasonReturnsOnCall == nil {
+		fake.noteAttemptReasonReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.noteAttemptReasonReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *AttentionStore) ParkDelivery(arg1 context.Context, arg2 pkg.DeliveryPark) error {
 	fake.parkDeliveryMutex.Lock()
 	ret, specificReturn := fake.parkDeliveryReturnsOnCall[len(fake.parkDeliveryArgsForCall)]
@@ -2316,6 +2428,75 @@ func (fake *AttentionStore) ReadBoardReturnsOnCall(i int, result1 pkg.Items, res
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) RecordAcceptance(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 string, arg5 string, arg6 string) (*pkg.DeliveryAttempt, error) {
+	fake.recordAcceptanceMutex.Lock()
+	ret, specificReturn := fake.recordAcceptanceReturnsOnCall[len(fake.recordAcceptanceArgsForCall)]
+	fake.recordAcceptanceArgsForCall = append(fake.recordAcceptanceArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 string
+		arg5 string
+		arg6 string
+	}{arg1, arg2, arg3, arg4, arg5, arg6})
+	stub := fake.RecordAcceptanceStub
+	fakeReturns := fake.recordAcceptanceReturns
+	fake.recordInvocation("RecordAcceptance", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6})
+	fake.recordAcceptanceMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) RecordAcceptanceCallCount() int {
+	fake.recordAcceptanceMutex.RLock()
+	defer fake.recordAcceptanceMutex.RUnlock()
+	return len(fake.recordAcceptanceArgsForCall)
+}
+
+func (fake *AttentionStore) RecordAcceptanceCalls(stub func(context.Context, pkg.ItemID, string, string, string, string) (*pkg.DeliveryAttempt, error)) {
+	fake.recordAcceptanceMutex.Lock()
+	defer fake.recordAcceptanceMutex.Unlock()
+	fake.RecordAcceptanceStub = stub
+}
+
+func (fake *AttentionStore) RecordAcceptanceArgsForCall(i int) (context.Context, pkg.ItemID, string, string, string, string) {
+	fake.recordAcceptanceMutex.RLock()
+	defer fake.recordAcceptanceMutex.RUnlock()
+	argsForCall := fake.recordAcceptanceArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6
+}
+
+func (fake *AttentionStore) RecordAcceptanceReturns(result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAcceptanceMutex.Lock()
+	defer fake.recordAcceptanceMutex.Unlock()
+	fake.RecordAcceptanceStub = nil
+	fake.recordAcceptanceReturns = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAcceptanceReturnsOnCall(i int, result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAcceptanceMutex.Lock()
+	defer fake.recordAcceptanceMutex.Unlock()
+	fake.RecordAcceptanceStub = nil
+	if fake.recordAcceptanceReturnsOnCall == nil {
+		fake.recordAcceptanceReturnsOnCall = make(map[int]struct {
+			result1 *pkg.DeliveryAttempt
+			result2 error
+		})
+	}
+	fake.recordAcceptanceReturnsOnCall[i] = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) RecordAttempt(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string) (*pkg.DeliveryAttempt, error) {
 	fake.recordAttemptMutex.Lock()
 	ret, specificReturn := fake.recordAttemptReturnsOnCall[len(fake.recordAttemptArgsForCall)]
@@ -2447,6 +2628,75 @@ func (fake *AttentionStore) RecordAttemptCountReturnsOnCall(i int, result1 int, 
 	}
 	fake.recordAttemptCountReturnsOnCall[i] = struct {
 		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptWithReason(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string) (*pkg.DeliveryAttempt, error) {
+	fake.recordAttemptWithReasonMutex.Lock()
+	ret, specificReturn := fake.recordAttemptWithReasonReturnsOnCall[len(fake.recordAttemptWithReasonArgsForCall)]
+	fake.recordAttemptWithReasonArgsForCall = append(fake.recordAttemptWithReasonArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+	}{arg1, arg2, arg3, arg4, arg5, arg6})
+	stub := fake.RecordAttemptWithReasonStub
+	fakeReturns := fake.recordAttemptWithReasonReturns
+	fake.recordInvocation("RecordAttemptWithReason", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6})
+	fake.recordAttemptWithReasonMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) RecordAttemptWithReasonCallCount() int {
+	fake.recordAttemptWithReasonMutex.RLock()
+	defer fake.recordAttemptWithReasonMutex.RUnlock()
+	return len(fake.recordAttemptWithReasonArgsForCall)
+}
+
+func (fake *AttentionStore) RecordAttemptWithReasonCalls(stub func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) (*pkg.DeliveryAttempt, error)) {
+	fake.recordAttemptWithReasonMutex.Lock()
+	defer fake.recordAttemptWithReasonMutex.Unlock()
+	fake.RecordAttemptWithReasonStub = stub
+}
+
+func (fake *AttentionStore) RecordAttemptWithReasonArgsForCall(i int) (context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) {
+	fake.recordAttemptWithReasonMutex.RLock()
+	defer fake.recordAttemptWithReasonMutex.RUnlock()
+	argsForCall := fake.recordAttemptWithReasonArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6
+}
+
+func (fake *AttentionStore) RecordAttemptWithReasonReturns(result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptWithReasonMutex.Lock()
+	defer fake.recordAttemptWithReasonMutex.Unlock()
+	fake.RecordAttemptWithReasonStub = nil
+	fake.recordAttemptWithReasonReturns = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptWithReasonReturnsOnCall(i int, result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptWithReasonMutex.Lock()
+	defer fake.recordAttemptWithReasonMutex.Unlock()
+	fake.RecordAttemptWithReasonStub = nil
+	if fake.recordAttemptWithReasonReturnsOnCall == nil {
+		fake.recordAttemptWithReasonReturnsOnCall = make(map[int]struct {
+			result1 *pkg.DeliveryAttempt
+			result2 error
+		})
+	}
+	fake.recordAttemptWithReasonReturnsOnCall[i] = struct {
+		result1 *pkg.DeliveryAttempt
 		result2 error
 	}{result1, result2}
 }

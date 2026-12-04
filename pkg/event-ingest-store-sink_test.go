@@ -135,6 +135,121 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(store.requests[0].RequestID).To(BeEmpty())
 	})
 
+	// The ask time every binding spec is written against. A park is legitimate
+	// only when it was registered around it.
+	const askUnix = 1700000000
+
+	permissionAt := func(toolUseID string, detail string) pkg.EventIngestRecord {
+		ts := float64(askUnix)
+		return pkg.EventIngestRecord{
+			ItemID:    "iid-1",
+			SessionID: "sid-1",
+			Kind:      "permission",
+			TS:        &ts,
+			Open:      true,
+			Detail:    detail,
+			ToolUseID: toolUseID,
+			Raw:       []byte(`{}`),
+		}
+	}
+
+	parked := func(requestID string, toolName string, toolUseID string, offset time.Duration) pkg.WrapperSession {
+		return pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   requestID,
+			ToolName:    toolName,
+			ToolUseID:   toolUseID,
+			RequestedAt: time.Unix(askUnix, 0).Add(offset),
+		}}
+	}
+
+	bind := func(rec pkg.EventIngestRecord, session pkg.WrapperSession) pkg.PushRequest {
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestGateProber(fakeGateProber{
+				state:   pkg.WrapperProbeOK,
+				session: &session,
+			}),
+		)
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+		Expect(store.requests).To(HaveLen(1))
+		return store.requests[0]
+	}
+
+	It("binds when the event and the park name the SAME tool call", func() {
+		req := bind(
+			permissionAt("tu-1", "Bash: ls"),
+			parked("req-42", "Bash", "tu-1", time.Second),
+		)
+		Expect(req.RequestID).To(Equal("req-42"))
+	})
+
+	It("leaves the card unbound when the wrapper holds a DIFFERENT tool call", func() {
+		req := bind(
+			permissionAt("tu-1", "Bash: ls"),
+			parked("req-42", "Bash", "tu-2", time.Second),
+		)
+		Expect(req.RequestID).To(BeEmpty(),
+			"a mismatched tool_use_id is a definite mismatch — never bind to the current park")
+	})
+
+	It("leaves the card unbound when the park was registered for a LATER gate", func() {
+		// The late-consumed-event race: event A is read while gate B is parked.
+		// Binding A's card to B is the mis-delivery the creation-time binding
+		// exists to prevent.
+		req := bind(
+			permissionAt("", "Bash: ls"),
+			parked("req-42", "Bash", "", 2*time.Minute),
+		)
+		Expect(req.RequestID).To(BeEmpty())
+	})
+
+	It("leaves the card unbound when the park predates the ask", func() {
+		req := bind(
+			permissionAt("", "Bash: ls"),
+			parked("req-42", "Bash", "", -2*time.Minute),
+		)
+		Expect(req.RequestID).To(BeEmpty())
+	})
+
+	It("leaves the card unbound when the park is about another tool", func() {
+		req := bind(
+			permissionAt("", "Bash: ls"),
+			parked("req-42", "Read", "", time.Second),
+		)
+		Expect(req.RequestID).To(BeEmpty())
+	})
+
+	It("binds on the ask-time window when the line carries no tool_use_id", func() {
+		req := bind(
+			permissionAt("", "Bash: ls"),
+			parked("req-42", "Bash", "", time.Second),
+		)
+		Expect(req.RequestID).To(Equal("req-42"),
+			"a hook that does not forward tool_use_id must still bind its own ask")
+	})
+
+	It("leaves the card unbound when the event carries no ask time", func() {
+		rec := permissionAt("tu-1", "Bash: ls")
+		rec.TS = nil
+		req := bind(rec, parked("req-42", "Bash", "tu-1", time.Second))
+		Expect(req.RequestID).To(BeEmpty())
+	})
+
+	It("stamps the wrapper's own statement of the session mode", func() {
+		session := parked("req-42", "Bash", "", time.Second)
+		session.Mode = "headless"
+		req := bind(permissionAt("", "Bash: ls"), session)
+		Expect(req.WorkerMode).To(Equal(pkg.HeadlessWorkerMode),
+			"the mode is a declaration, not a guess from the pane")
+	})
+
+	It("leaves the mode undeclared when the wrapper reports a value the store does not know", func() {
+		session := parked("req-42", "Bash", "", time.Second)
+		session.Mode = "something-new"
+		req := bind(permissionAt("", "Bash: ls"), session)
+		Expect(req.WorkerMode).To(BeEmpty())
+	})
+
 	It("maps a question record to the message mechanism", func() {
 		sink := pkg.NewStoreEventSink(store, nil)
 

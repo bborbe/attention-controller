@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -384,6 +385,28 @@ func (s *StoreEventSink) pushRequest(
 	return request
 }
 
+// gateAskSkew is how far a park may PREDATE the event's own ask time and still
+// be the ask that event describes.
+//
+// The two timestamps are written by different processes on the same host, so an
+// exact ordering cannot be asserted. The window is small on purpose: it exists
+// to reject a park registered for an EARLIER gate, which is the direction the
+// wrapper's own board reader already guards (`FreshnessSkew` in
+// claude-wrapper/pkg/board.go).
+const gateAskSkew = 5 * time.Second
+
+// gateAskLag is how long after its ask a park may still be registered and still
+// be that ask.
+//
+// ⚠️ This is the half that closes the binding race. The child calls the
+// wrapper's permission tool only after the harness has emitted the event, so a
+// legitimate park trails its ask by milliseconds — the wrapper's own register
+// retry tops out at 2 s. A park trailing by more than this belongs to a LATER
+// gate, and copying its request id onto an earlier event's card is exactly the
+// mis-delivery this join prevents: the card would display ask A while
+// `/answer` released park B.
+const gateAskLag = 30 * time.Second
+
 // bindGateRequestID stamps the wrapper's pending-request id on a permission
 // card at creation.
 //
@@ -394,6 +417,13 @@ func (s *StoreEventSink) pushRequest(
 // the card unbound, and the arm fails closed on it. That is the honest
 // outcome; the alternative is delivering to whatever the session has parked at
 // delivery time, which is the mis-delivery this binding exists to prevent.
+//
+// ⚠️ The probe alone is NOT enough. A late event A consumed while gate B is
+// parked would copy B's id onto A's card — the card shows A and the answer
+// releases B. Two independent checks reject that: the exact `tool_use_id` when
+// the producer wrote one, and the ask-time window (a park must not predate the
+// ask by more than gateAskSkew nor trail it by more than gateAskLag). A card
+// that fails either check is left UNBOUND, never bound to "the current park".
 func (s *StoreEventSink) bindGateRequestID(
 	ctx context.Context,
 	record EventIngestRecord,
@@ -403,10 +433,98 @@ func (s *StoreEventSink) bindGateRequestID(
 		return
 	}
 	state, session := s.prober.Probe(ctx, record.SessionID)
-	if state != WrapperProbeOK || session == nil || session.Question == nil {
+	if state != WrapperProbeOK || session == nil {
 		return
 	}
-	request.RequestID = session.Question.RequestID
+	// The wrapper's own statement about the session is a declaration, not a
+	// guess: stamp it whenever the wrapper knows the session at all, so the
+	// claimless-answer predicate has a value to read even for a card that
+	// cannot be bound.
+	s.stampWorkerMode(session, request)
+	if record.TS == nil {
+		// No ask time: the park cannot be proven to be this ask, and guessing
+		// is the defect. Leave it unbound; the arm fails closed.
+		return
+	}
+	if session.Question == nil {
+		return
+	}
+	question := session.Question
+	if question.RequestID == "" || question.RequestID == request.RequestID {
+		return
+	}
+	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
+		return
+	}
+	if !gateToolNameMatches(record.Detail, question.ToolName) {
+		return
+	}
+	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
+		return
+	}
+	request.RequestID = question.RequestID
+}
+
+// stampWorkerMode records the wrapper's own statement about the session.
+//
+// An unrecognised mode is left undeclared rather than stored: the field is read
+// by the claimless-answer predicate, and an unknown value would be treated as a
+// declaration the store does not understand.
+func (s *StoreEventSink) stampWorkerMode(session *WrapperSession, request *PushRequest) {
+	mode := WorkerMode(session.Mode)
+	if mode == HeadlessWorkerMode || mode == InteractiveWorkerMode {
+		request.WorkerMode = mode
+	}
+}
+
+// gateToolUseIDMatches reports whether the event and the park name the same
+// tool call.
+//
+// ⚠️ An ABSENT id on either side is not a mismatch: the hook line carries the
+// field only when its producer forwards it, and treating absence as a failure
+// would leave every card from such a hook unbound and therefore undeliverable.
+// The ask-time window covers those lines. A PRESENT id that differs is a
+// definite mismatch and the card is left unbound.
+func gateToolUseIDMatches(recordID string, questionID string) bool {
+	if recordID == "" || questionID == "" {
+		return true
+	}
+	return recordID == questionID
+}
+
+// gateToolNameMatches reports whether the event's detail names the tool the
+// park is about.
+//
+// The hook writes a permission detail as `"<tool>: <detail>"`; the Notification
+// arm writes the harness's prompt text instead, which carries no tool prefix and
+// is skipped rather than failed. A park with no tool name is likewise skipped.
+func gateToolNameMatches(detail string, toolName string) bool {
+	if toolName == "" {
+		return true
+	}
+	if !strings.HasPrefix(detail, toolName+": ") {
+		// A detail that names a DIFFERENT tool is a definite mismatch. One that
+		// names no tool at all is the Notification shape, not a contradiction.
+		return !strings.Contains(detail, ": ")
+	}
+	return true
+}
+
+// gateAskTimeMatches reports whether the park was registered around the event's
+// own ask time.
+//
+// ⚠️ The upper bound is the load-bearing one. A park registered long AFTER the
+// ask belongs to a later gate: the event was consumed late, and its card must
+// not inherit that gate's request id.
+func gateAskTimeMatches(askUnix float64, requestedAt time.Time) bool {
+	if requestedAt.IsZero() {
+		// The wrapper reports no registration time: nothing to compare, and the
+		// tool-use-id and tool-name checks above have already run.
+		return true
+	}
+	ask := time.Unix(int64(askUnix), 0)
+	return !requestedAt.Before(ask.Add(-gateAskSkew)) &&
+		!requestedAt.After(ask.Add(gateAskLag))
 }
 
 // applyCarriedFields forwards the fields the hook built and this port must not

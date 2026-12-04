@@ -601,7 +601,7 @@ func (j *attentionWatcherJob) deliver(
 		// A busy or unreadable composer has not failed yet, so it is not marked
 		// as a failure — but it must not retry UNRECORDED either. Past
 		// AttentionDeliveryBound the operator is told, and the retry continues.
-		j.recordRetry(ctx, item, report)
+		j.recordRetry(ctx, item, report, reason)
 		j.markUndeliverableIfOverdue(ctx, item, report, reason)
 		j.maybePark(ctx, item, count, verdict, reason)
 	default:
@@ -819,6 +819,7 @@ func (j *attentionWatcherJob) recordRetry(
 	ctx context.Context,
 	item Item,
 	report *DeliveryReport,
+	reason string,
 ) {
 	if report != nil && report.AttemptedAt != nil &&
 		(item.AnsweredAt == nil ||
@@ -832,7 +833,10 @@ func (j *attentionWatcherJob) recordRetry(
 		item.ItemID,
 	)
 	retryTarget, _ := itemSessionID(ctx, item)
-	j.recordAttemptAs(ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget)
+	j.recordAttemptAs(
+		ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget,
+	)
+	j.noteAttemptReason(ctx, item, reason)
 }
 
 // markUndeliverableIfOverdue records a terminal `failed` attempt for an answer
@@ -871,6 +875,13 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
+	// ⚠️ An ACCEPTED answer is not lost. The session's own process took it and
+	// only the release confirmation is outstanding, so painting this card
+	// undeliverable would report a failure over a verdict that landed — and it
+	// would feed the reopen contract a card that must never be re-asked.
+	if report != nil && report.Accepted != nil {
+		return
+	}
 	answeredAt := item.AnsweredAt.Time()
 	if j.currentDateTimeGetter.Now().Time().Before(answeredAt.Add(AttentionDeliveryBound)) {
 		return
@@ -894,6 +905,7 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 		FailedOutcome,
 		undeliverableTarget,
 	)
+	j.noteAttemptReason(ctx, item, reason)
 }
 
 // recordAttempt writes the trail entry, logging rather than failing: the
@@ -913,7 +925,8 @@ func (j *attentionWatcherJob) recordAttempt(
 //
 // The carrier is a parameter because the undeliverable marker must be
 // distinguishable from an ordinary attempt: see
-// attentionWatcherUndeliverableCarrier.
+// attentionWatcherUndeliverableCarrier. The reason is the arm's own words, so a
+// card that reads `undeliverable` can say why.
 func (j *attentionWatcherJob) recordAttemptAs(
 	ctx context.Context,
 	item Item,
@@ -921,11 +934,33 @@ func (j *attentionWatcherJob) recordAttemptAs(
 	outcome DeliveryOutcome,
 	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(ctx, item.ItemID, carrier, outcome, targetSession); err != nil {
+	if _, err := j.store.RecordAttempt(
+		ctx, item.ItemID, carrier, outcome, targetSession,
+	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=attempt_error item=%s outcome=%s error=%v",
 			item.ItemID,
 			outcome,
+			err,
+		)
+	}
+}
+
+// noteAttemptReason annotates the attempt-count record with the reason the arm
+// discovered, without incrementing the count.
+//
+// ⚠️ The attempt record is written by the verdict path and cannot carry a text
+// the arm only learns afterwards; the count record can, and the delivery report
+// falls back to it. A failed annotation is logged, never fatal: it changes what
+// a card explains, not whether the answer was delivered.
+func (j *attentionWatcherJob) noteAttemptReason(ctx context.Context, item Item, reason string) {
+	if reason == "" {
+		return
+	}
+	if err := j.store.NoteAttemptReason(ctx, item.ItemID, reason); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reason_note_error item=%s error=%v",
+			item.ItemID,
 			err,
 		)
 	}

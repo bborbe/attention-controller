@@ -141,6 +141,50 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.delivered).To(BeEmpty())
 		Expect(wrapper.answers).To(HaveLen(1),
 			"the arm may probe the gate, but the answer must not land")
+		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.RetriedOutcome),
+			"the attempt record must not claim a delivery for a gate it never released")
+	})
+
+	// SC2's other verdict: deny takes the same route as allow. A spec that only
+	// exercises allow cannot tell a correct arm from one that hardcodes it.
+	It("sends a deny verdict through the park-answer route", func() {
+		item := parkedPermissionItem("item-deny", gateRequestID)
+		item.Decision = pkg.DenyDecision
+
+		Expect(delivery.DeliverHeadless(context.Background(), item).Delivered()).To(BeTrue())
+
+		Expect(wrapper.delivered).To(BeEmpty())
+		Expect(wrapper.answers).To(HaveLen(1))
+		Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|deny|" + gateRequestID))
+	})
+
+	// The accepted phase is durable, so a later cycle resumes CONFIRMATION
+	// instead of posting the answer a second time. A re-post comes back
+	// `request already answered` (409), which the client reads as a permanent
+	// refusal — the card would settle failed over a verdict that did land.
+	It("resumes confirmation of an accepted answer instead of posting it again", func() {
+		wrapper.released = false
+		item := parkedPermissionItem("item-perm", gateRequestID)
+		store.RecordAcceptanceReturns(&pkg.DeliveryAttempt{}, nil)
+
+		first := delivery.DeliverHeadless(context.Background(), item)
+		Expect(first.Delivered()).To(BeFalse())
+		Expect(wrapper.answers).To(HaveLen(1))
+		Expect(store.RecordAcceptanceCallCount()).To(Equal(1),
+			"the acceptance must be durable BEFORE the release is confirmed")
+
+		// The next cycle reads the durable acceptance and the wrapper now
+		// reports the gate released.
+		wrapper.released = true
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			Accepted: &pkg.DeliveryAcceptance{RequestID: gateRequestID},
+		}, nil)
+
+		second := delivery.DeliverHeadless(context.Background(), item)
+		Expect(second.Delivered()).To(BeTrue())
+		Expect(wrapper.answers).To(HaveLen(1),
+			"an accepted answer must never be posted a second time")
 	})
 
 	// SC4: the accepted write is not the release. A wrapper that accepts the

@@ -358,6 +358,20 @@ func (d *headlessAnswerDelivery) deliverPermission(
 			sessionID)
 		return d.result(item.ItemID)
 	}
+	// ⚠️ Never re-post an answer the wrapper already accepted. The acceptance is
+	// durable (RecordAcceptance), so it survives a restart; without this check
+	// the next cycle re-sends, the wrapper answers `request already answered`
+	// (409), and the client's permanent-refusal mapping settles a delivered
+	// verdict as failed. Only the CONFIRMATION is resumed.
+	if d.acceptedGate(ctx, item) == gate {
+		if d.wrapper.AwaitRelease(ctx, sessionID, gate) {
+			d.settle(ctx, item, DeliveredOutcome,
+				"release confirmed after an earlier acceptance", sessionID)
+			return d.result(item.ItemID)
+		}
+		d.retry(ctx, item, "answer accepted earlier, release still not confirmed", sessionID)
+		return HeadlessDeliveryResult{}
+	}
 	verdict, reason := d.wrapper.AnswerViaWrapper(
 		ctx, sessionID, item.Decision.String(), &gate,
 	)
@@ -366,6 +380,20 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		// ⚠️ An accepted write is NOT a release. The wrapper records the answer
 		// against the request; the card settles only once the wrapper stops
 		// reporting that request as the session's pending question.
+		//
+		// The acceptance is recorded BEFORE the confirmation, so a cycle that
+		// dies between the two — or a controller restart — resumes confirming
+		// instead of re-posting. A failed acceptance write is logged, not fatal:
+		// the answer has already landed, and re-posting it next cycle is the
+		// worse outcome, so the in-process retry guard still holds this cycle.
+		if _, err := d.store.RecordAcceptance(
+			ctx, item.ItemID, attentionWatcherCarrier, gate, reason, sessionID,
+		); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=acceptance_record_error item=%s error=%v",
+				item.ItemID, err,
+			)
+		}
 		if d.wrapper.AwaitRelease(ctx, sessionID, gate) {
 			d.settle(ctx, item, DeliveredOutcome, reason, sessionID)
 			return d.result(item.ItemID)
@@ -385,6 +413,23 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		d.retry(ctx, item, reason, sessionID)
 		return HeadlessDeliveryResult{}
 	}
+}
+
+// acceptedGate returns the request id an earlier cycle got accepted for this
+// card, or "" when the answer has not been accepted yet.
+//
+// ⚠️ It reads the DURABLE record, never the in-process map: the map is empty
+// after a restart, and the whole point of the acceptance is that the answer must
+// not be posted twice across one.
+func (d *headlessAnswerDelivery) acceptedGate(ctx context.Context, item Item) string {
+	if d.store == nil {
+		return ""
+	}
+	report, err := d.store.Delivery(ctx, item.ItemID)
+	if err != nil || report == nil || report.Accepted == nil {
+		return ""
+	}
+	return report.Accepted.RequestID
 }
 
 // expired reports whether the producer's own deadline has passed. An absent
@@ -430,6 +475,7 @@ func (d *headlessAnswerDelivery) settle(
 			err,
 		)
 	}
+	d.noteReason(ctx, item, reason)
 	// Signal only for a delivered card, and only after the delivered outcome is
 	// on record. Failed and held outcomes never signal.
 	if outcome == DeliveredOutcome && d.signaller != nil {
@@ -492,6 +538,27 @@ func (d *headlessAnswerDelivery) retry(
 		d.mu.Unlock()
 		glog.Warningf(
 			"job=attention-watcher action=headless_retry_record_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+	}
+	d.noteReason(ctx, item, reason)
+}
+
+// noteReason records the arm's own explanation on the attempt-count record,
+// which the delivery report falls back to.
+//
+// ⚠️ It runs on EVERY retry, not once per card: the reason changes as the arm
+// learns more (a busy composer, then a tier refusal), and the operator should
+// read the latest one. It is a single small write, unlike the attempt record,
+// which is why the reason lives here rather than there.
+func (d *headlessAnswerDelivery) noteReason(ctx context.Context, item Item, reason string) {
+	if reason == "" || d.store == nil {
+		return
+	}
+	if err := d.store.NoteAttemptReason(ctx, item.ItemID, reason); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reason_note_error item=%s error=%v",
 			item.ItemID,
 			err,
 		)

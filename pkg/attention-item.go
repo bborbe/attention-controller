@@ -305,6 +305,19 @@ type Item struct {
 	// headless delivery arm refuses an unbound permission card rather than
 	// guessing which gate to release.
 	RequestID string `json:"request_id,omitempty"`
+	// WorkerMode is the kind of worker the asking session is, as the wrapper
+	// resolved it at spawn: `headless` or `interactive`.
+	//
+	// ⚠️ It is a push-time declaration, written once and never rewritten — the
+	// mode is a property of how the session was started, so a later re-push that
+	// disagrees is ignored rather than allowed to relabel the card.
+	//
+	// Its one consumer is the claimless-answer predicate: an answer that arrives
+	// through a channel that names no claim is admitted only for a `headless`
+	// worker. An ABSENT value is not a refusal — it is a card created before the
+	// field existed (or a producer that does not declare it), and those are
+	// admitted and counted as legacy rather than silently dropped.
+	WorkerMode WorkerMode `json:"worker_mode,omitempty"`
 	// Policy is the rule that decided this answer, named by the arm that applied
 	// it — `routine-tool:Read`, or `no-routine-rule` on a gate that arm declined
 	// to settle. It is what separates a record produced by a policy from one

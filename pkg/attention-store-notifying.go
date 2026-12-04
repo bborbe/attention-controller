@@ -248,6 +248,46 @@ func (n *notifyingAttentionStore) RecordAttempt(
 	return attempt, nil
 }
 
+// RecordAttemptWithReason delegates and signals on success, for the same reason
+// RecordAttempt does.
+func (n *notifyingAttentionStore) RecordAttemptWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+) (*DeliveryAttempt, error) {
+	attempt, err := n.store.RecordAttemptWithReason(
+		ctx, itemID, carrier, outcome, reason, targetSession,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return attempt, nil
+}
+
+// RecordAcceptance delegates and signals on success: a card whose status moved
+// to `accepted` is exactly the change a watching board must see promptly.
+func (n *notifyingAttentionStore) RecordAcceptance(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	requestID string,
+	reason string,
+	targetSession string,
+) (*DeliveryAttempt, error) {
+	attempt, err := n.store.RecordAcceptance(
+		ctx, itemID, carrier, requestID, reason, targetSession,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return attempt, nil
+}
+
 // RecordAttemptCount delegates and signals on success, for the same reason
 // RecordAttempt does: it is a write, and a board showing how often an item has
 // been tried should not wait for the next unrelated change to see it.
@@ -263,6 +303,20 @@ func (n *notifyingAttentionStore) RecordAttemptCount(
 	}
 	n.notifier.Notify()
 	return count, nil
+}
+
+// NoteAttemptReason delegates and signals on success: it changes what the card
+// renders as the reason, which is a visible board change.
+func (n *notifyingAttentionStore) NoteAttemptReason(
+	ctx context.Context,
+	itemID ItemID,
+	reason string,
+) error {
+	if err := n.store.NoteAttemptReason(ctx, itemID, reason); err != nil {
+		return err
+	}
+	n.notifier.Notify()
+	return nil
 }
 
 // DeliveryAttemptCounts delegates and never signals: it is a read.

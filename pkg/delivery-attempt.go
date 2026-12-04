@@ -135,6 +135,17 @@ const (
 	// running, and the undeliverable marker must not fire on a busy composer that
 	// clears a moment later.
 	RetryingStatus DeliveryStatus = "retrying"
+	// AcceptedStatus is an attempt record whose arm handed the answer to the
+	// session's own process and saw it ACCEPTED, but has not yet confirmed that
+	// the gate was released.
+	//
+	// ⚠️ It is not RetryingStatus. A retry means the answer has not landed
+	// anywhere; an accepted answer is inside the wrapper and only the release
+	// confirmation is outstanding. Reporting it as `retrying` hides the one fact
+	// that must survive a restart: the answer must never be posted a second
+	// time. Reporting it as `failed` would be worse still — nothing failed, and
+	// the operator's verdict is held by the process that owns the gate.
+	AcceptedStatus DeliveryStatus = "accepted"
 )
 
 // DeliveryTrailEpoch is the instant the delivery-attempt record first shipped.
@@ -207,6 +218,39 @@ type DeliveryAttempt struct {
 	// into a 120 s grace with no refusal line. A hold is therefore first-write-
 	// wins against every non-hold write, exactly as Settled is.
 	Held *DeliveryHold `json:"held,omitempty"`
+
+	// Accepted is the first write that handed the answer to the session's own
+	// process and had it accepted — before the release was confirmed.
+	//
+	// ⚠️ It is first-write-wins for the same reason Settled is, and it exists so
+	// an accepted answer is never posted twice. A permission answer that the
+	// wrapper accepted is INSIDE the wrapper; a later cycle that re-posts it gets
+	// `request already answered` back (409), which the client reads as a refusal
+	// and the card settles `failed` — a delivered verdict recorded as a failure.
+	// The record is what lets the next cycle resume CONFIRMATION instead of
+	// re-sending the answer, across cycles and across a restart.
+	Accepted *DeliveryAcceptance `json:"accepted,omitempty"`
+
+	// Reason is why the attempt ended as it did, in the arm's own words.
+	//
+	// ⚠️ Last-write-wins, beside Carrier/Outcome: it describes the LAST attempt,
+	// which is the one the operator is looking at. It is free text and is
+	// rendered as-is, so an arm must write something an operator can act on
+	// ("wrapper refused the answer (tier)"), never an internal identifier.
+	Reason string `json:"reason,omitempty"`
+}
+
+// DeliveryAcceptance is the attempt that got the answer accepted by the
+// session's own process, kept beside the last write rather than replaced by it.
+type DeliveryAcceptance struct {
+	// RequestID is the gate the accepted answer was bound to. Confirmation is
+	// only resumable while the wrapper still reports THIS request as the
+	// session's pending question; a different one means the accepted answer was
+	// for a gate that has since been replaced, and it must not be re-posted.
+	RequestID     string           `json:"request_id"`
+	Carrier       string           `json:"carrier"`
+	AttemptedAt   libtime.DateTime `json:"attempted_at"`
+	TargetSession string           `json:"target_session,omitempty"`
 }
 
 // DeliverySettlement is the attempt that reached the asking session — kept
@@ -298,6 +342,14 @@ type DeliveryReport struct {
 	// TargetSession is the session the effective attempt resolved and typed
 	// into, so a reader can compare it with the session that asked.
 	TargetSession string `json:"target_session,omitempty"`
+	// Reason is why the effective attempt ended as it did, in the arm's own
+	// words. It is what turns a card reading `undeliverable` into one that says
+	// WHY, and it is empty when the arm wrote none.
+	Reason string `json:"reason,omitempty"`
+	// Accepted is the acceptance record, when an arm got the answer accepted and
+	// has not yet seen the release confirmed. Its presence is what tells the
+	// undeliverable marker and the retry loop not to treat this card as lost.
+	Accepted *DeliveryAcceptance `json:"accepted,omitempty"`
 }
 
 // deliveryAttemptBucketName is the bucket attempt records live in. It is a

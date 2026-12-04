@@ -41,10 +41,27 @@ func (a *attentionStore) RecordAttempt(
 	outcome DeliveryOutcome,
 	targetSession string,
 ) (*DeliveryAttempt, error) {
+	return a.RecordAttemptWithReason(ctx, itemID, carrier, outcome, "", targetSession)
+}
+
+// RecordAttemptWithReason is RecordAttempt carrying the arm's own explanation.
+//
+// ⚠️ The reason is a separate method rather than a new parameter on every call
+// site: most attempts have nothing to add, and a signature change would touch
+// every fake and every spec for a field only the failure paths populate.
+func (a *attentionStore) RecordAttemptWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+) (*DeliveryAttempt, error) {
 	attempt := DeliveryAttempt{
 		ItemID:        itemID,
 		Carrier:       carrier,
 		Outcome:       outcome,
+		Reason:        reason,
 		TargetSession: targetSession,
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
@@ -78,6 +95,7 @@ func (a *attentionStore) RecordAttempt(
 		}
 		carrySettlement(existing, &attempt, outcome)
 		carryHold(existing, &attempt, outcome)
+		carryAcceptance(existing, &attempt)
 		// The incident's own shape: a redundant carrier reporting a non-delivery
 		// against a gate that already delivered. Log it so the next occurrence is
 		// diagnosable from the log, not only by reading the record.
@@ -96,6 +114,101 @@ func (a *attentionStore) RecordAttempt(
 		return nil, errors.Wrap(ctx, err, "record attempt failed")
 	}
 	return &attempt, nil
+}
+
+// RecordAcceptance stores that the session's own process ACCEPTED the answer,
+// before the release was confirmed.
+//
+// ⚠️ It is first-write-wins: a second acceptance is a no-op, because the only
+// question the record answers is "has this answer already been handed over?".
+// Writing it before the release confirmation is what lets the next cycle resume
+// confirmation instead of re-posting an answer the wrapper already holds — a
+// re-post comes back `request already answered` (409), which reads as a refusal
+// and would settle a delivered verdict as failed.
+//
+// It writes the acceptance and, when the item has no attempt record yet, creates
+// one with a `retried` outcome so the card reads as in progress rather than
+// never-attempted. The derived status is overridden to `accepted` while the
+// acceptance stands; see DeliveryStatus.
+func (a *attentionStore) RecordAcceptance(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	requestID string,
+	reason string,
+	targetSession string,
+) (*DeliveryAttempt, error) {
+	if requestID == "" {
+		return nil, errors.Wrapf(
+			ctx, ErrItemNotFound, "acceptance for item %s carries no request id", itemID,
+		)
+	}
+	var accepted *DeliveryAttempt
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
+			if isNotFound(err) {
+				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
+			}
+			return errors.Wrap(ctx, err, "get item failed")
+		}
+		var existing *DeliveryAttempt
+		previous, getErr := a.attempts.Get(ctx, tx, itemID.String())
+		if getErr == nil {
+			existing = previous
+		} else if !isNotFound(getErr) {
+			return errors.Wrap(ctx, getErr, "get delivery attempt failed")
+		}
+		if existing != nil && existing.Accepted != nil {
+			// Already accepted: keep the first write, which names the gate the
+			// answer was actually bound to.
+			accepted = existing
+			return nil
+		}
+		attempt := DeliveryAttempt{
+			ItemID:        itemID,
+			Carrier:       carrier,
+			Outcome:       RetriedOutcome,
+			Reason:        reason,
+			TargetSession: targetSession,
+		}
+		if existing != nil {
+			attempt = *existing
+			attempt.Reason = reason
+			if attempt.Outcome == "" {
+				attempt.Outcome = RetriedOutcome
+			}
+		}
+		attempt.AttemptedAt = a.currentDateTimeGetter.Now()
+		attempt.Accepted = &DeliveryAcceptance{
+			RequestID:     requestID,
+			Carrier:       carrier,
+			AttemptedAt:   attempt.AttemptedAt,
+			TargetSession: targetSession,
+		}
+		if err := attempt.Validate(ctx); err != nil {
+			return errors.Wrap(ctx, err, "validate delivery attempt failed")
+		}
+		if err := a.attempts.Add(ctx, tx, itemID.String(), attempt); err != nil {
+			return errors.Wrap(ctx, err, "add delivery attempt failed")
+		}
+		accepted = &attempt
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "record acceptance failed")
+	}
+	return accepted, nil
+}
+
+// carryAcceptance keeps the first acceptance across later writes.
+//
+// Unlike Settled, an acceptance is not cleared by anything: it records that the
+// answer left this process and entered the session's own, and that fact does not
+// stop being true when the release is later confirmed.
+func carryAcceptance(existing *DeliveryAttempt, attempt *DeliveryAttempt) {
+	if existing != nil && existing.Accepted != nil {
+		attempt.Accepted = existing.Accepted
+	}
 }
 
 // RecordAttemptCount increments how many times one item's answer has been
@@ -148,6 +261,43 @@ func (a *attentionStore) RecordAttemptCount(
 		return 0, errors.Wrap(ctx, err, "record attempt count failed")
 	}
 	return count, nil
+}
+
+// NoteAttemptReason replaces the count record's last reason without touching the
+// count or the timestamp.
+//
+// ⚠️ It exists because the reason an operator needs is often produced AFTER the
+// attempt was counted: the watcher counts the pane verdict, then the headless
+// arm discovers the wrapper's own refusal reason. Incrementing again would
+// distort the park threshold the count exists to enforce, so this annotates the
+// existing record instead. An item with no count record is a no-op — there is
+// nothing to annotate, and creating one would fabricate an attempt.
+func (a *attentionStore) NoteAttemptReason(
+	ctx context.Context,
+	itemID ItemID,
+	reason string,
+) error {
+	if reason == "" {
+		return nil
+	}
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		existing, getErr := a.attemptCounts.Get(ctx, tx, itemID.String())
+		if getErr != nil {
+			if isNotFound(getErr) {
+				return nil
+			}
+			return errors.Wrap(ctx, getErr, "get delivery attempt count failed")
+		}
+		existing.LastReason = reason
+		if err := a.attemptCounts.Add(ctx, tx, itemID.String(), *existing); err != nil {
+			return errors.Wrap(ctx, err, "add delivery attempt count failed")
+		}
+		return nil
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "note attempt reason failed")
+	}
+	return nil
 }
 
 // DeliveryAttemptCounts returns every recorded attempt count, keyed by item id.
@@ -354,6 +504,13 @@ func (a *attentionStore) Delivery(
 		default:
 			return errors.Wrap(ctx, err, "get delivery attempt failed")
 		}
+		// The count record carries the reason the arm discovered after the
+		// attempt was written (the headless arm's own refusal text). The attempt
+		// record wins when it has one; the count is the fallback, never a
+		// replacement.
+		if count, countErr := a.attemptCounts.Get(ctx, tx, itemID.String()); countErr == nil {
+			applyCountReason(report, count)
+		}
 		return nil
 	})
 	if err != nil {
@@ -421,6 +578,11 @@ func (a *attentionStore) DeliveryReports(
 			default:
 				return err
 			}
+			if count, countErr := a.attemptCounts.Get(
+				ctx, tx, item.ItemID.String(),
+			); countErr == nil {
+				applyCountReason(reports[item.ItemID], count)
+			}
 		}
 		return nil
 	})
@@ -428,6 +590,20 @@ func (a *attentionStore) DeliveryReports(
 		return nil, errors.Wrap(ctx, err, "delivery reports failed")
 	}
 	return reports, nil
+}
+
+// applyCountReason fills a report's reason from the attempt-count record when
+// the attempt record itself carries none.
+//
+// ⚠️ Fallback only. The attempt record's own reason describes the write that
+// produced the effective outcome; the count's LastReason describes the last arm
+// that LOOKED, which is often the more specific text (the headless arm's
+// refusal) but is not attached to the same write.
+func applyCountReason(report *DeliveryReport, count *DeliveryAttemptCount) {
+	if report == nil || count == nil || report.Reason != "" {
+		return
+	}
+	report.Reason = count.LastReason
 }
 
 // deriveDeliveryReport answers one item's delivery status from the item and its
@@ -476,6 +652,8 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	attemptedAt := attempt.EffectiveAttemptedAt()
 	report.Carrier = attempt.EffectiveCarrier()
 	report.AttemptedAt = &attemptedAt
+	report.Reason = attempt.Reason
+	report.Accepted = attempt.Accepted
 	// The record's own target, never one recomputed from the item's current
 	// liveness reference: a derived value cannot disagree with the item, so it
 	// could never expose the wrong-pane delivery this field exists to show.
@@ -495,6 +673,14 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 		report.Status = RetryingStatus
 	default:
 		report.Status = FailedStatus
+	}
+	// ⚠️ An acceptance overrides every non-delivered status. The answer is
+	// inside the wrapper and only the release confirmation is outstanding, so
+	// neither `retrying` (it did land somewhere) nor `failed` (nothing failed)
+	// is the truth. A delivered write still wins: the settlement is the answer
+	// the operator asked for.
+	if attempt.Accepted != nil && report.Status != DeliveredStatus {
+		report.Status = AcceptedStatus
 	}
 	return report
 }

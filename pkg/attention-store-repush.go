@@ -51,6 +51,13 @@ func (a *attentionStore) updateExistingIfLive(
 	// previous push).
 	existing.AskedAt = askedAtOrNil(request.AskedAt)
 	existing.CreatedAt = createdAt
+	// ⚠️ FIRST-WRITE-WINS. The worker mode is fixed when the session was spawned,
+	// so a re-push that disagrees is not a newer fact — it is a producer that
+	// lost the resolution. Overwriting would relabel a headless card as
+	// interactive and change which answers it admits.
+	if existing.WorkerMode == "" {
+		existing.WorkerMode = request.WorkerMode
+	}
 	// ⚠️ ROUTING IS REFRESHED HERE TOO, and the raise-only guard is the point.
 	// A dedup re-push reflects the latest declaration, so `operator_only` set on
 	// a later push must move the card to the operator — before this, it was

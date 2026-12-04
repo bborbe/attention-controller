@@ -49,6 +49,20 @@ type WrapperQuestion struct {
 	// race is closed: the caller decided against one gate, and the answer must
 	// land on that same gate.
 	RequestID string `json:"request_id"`
+	// ToolName is the tool the gate is about (`Bash`, `Monitor`, …). It is the
+	// cheap half of the creation-time join: a card whose event names one tool
+	// must never be bound to a park for another.
+	ToolName string `json:"tool_name"`
+	// ToolUseID is the harness's own id for the gated tool call — the same
+	// value the hook line carries when its producer forwards it. It is the
+	// exact join; the ask-time window below is the fallback for lines that do
+	// not carry it.
+	ToolUseID string `json:"tool_use_id"`
+	// RequestedAt is when the wrapper registered this park. The ask-time join
+	// compares it against the event's own `ts`: a park registered long after an
+	// event was asked belongs to a LATER gate, and binding the card to it is
+	// the mis-delivery the creation-time binding exists to prevent.
+	RequestedAt time.Time `json:"requested_at"`
 	// Input is the tool call's own input — `{"command": ...}` for a Bash gate —
 	// which the routine policy evaluates beside the tool name.
 	Input json.RawMessage `json:"input"`
@@ -65,6 +79,11 @@ type WrapperSession struct {
 	State string `json:"state"`
 	// Question is the pending question, or nil when none is pending.
 	Question *WrapperQuestion `json:"question"`
+	// Mode is how the wrapper started the child — `headless` or `interactive`.
+	// It is the producer's own statement about the session, which is what makes
+	// it usable as the card's `worker_mode` declaration rather than a guess made
+	// from the presence of a pane.
+	Mode string `json:"mode"`
 	// QuestionUnreadable marks a record whose `question` field was present but
 	// could not be decoded.
 	//

@@ -43,6 +43,10 @@ type boardRow struct {
 	// DeliveryAttemptedAt is when the attempting arm recorded its outcome. Nil
 	// when no attempt record exists — the honest absence, never a zero instant.
 	DeliveryAttemptedAt *libtime.DateTime
+	// DeliveryReason is why the last attempt ended as it did, in the arm's own
+	// words. Empty when the arm wrote none, which renders no reason line rather
+	// than a placeholder.
+	DeliveryReason string
 	// Jump is the copyable command handing a non-`message` item back to the
 	// session that raised it. Empty when no pane resolved, and for a `message`
 	// item.
@@ -110,6 +114,7 @@ func newBoardRow(
 	if delivery != nil {
 		row.DeliveryStatus = delivery.Status
 		row.DeliveryAttemptedAt = delivery.AttemptedAt
+		row.DeliveryReason = delivery.Reason
 	}
 	// Each distinct navigation value renders once: a session name equal to the
 	// task title is cleared, because the task link already carries it.

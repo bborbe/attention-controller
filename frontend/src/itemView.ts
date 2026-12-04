@@ -56,6 +56,7 @@ const EMPTY_VIEW: BoardView = {
   delivery_status: "",
   delivery_outcome: "",
   undeliverable: false,
+  delivery_reason: "",
   speak_enabled: false,
   risk: "",
   blast_radius: "",
