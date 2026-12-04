@@ -15,6 +15,18 @@ var (
 	// ErrItemNotFound is returned when no item carries the requested id.
 	ErrItemNotFound = stderrors.New("item not found")
 
+	// ErrAnswerSuperseded is returned when a delivery receipt names an answer the
+	// item no longer carries — the card was reopened (its answer cleared) between
+	// the receipt's reader observing the answer and the receipt committing.
+	//
+	// ⚠️ It exists so a receipt for a STALE answer cannot settle a card the
+	// delivery arm has since reopened. The arm that runs an approved command reads
+	// the answer, then writes a `delivered` receipt; a reopen in between clears
+	// `answered_at`, and an unbound receipt would then mark the reopened card
+	// delivered and suppress the operator's fresh answer. The caller must treat it
+	// as "do not act on the answer you read" — not as a transient to retry.
+	ErrAnswerSuperseded = stderrors.New("answer superseded")
+
 	// ErrManagerSessionRequired refuses a pending-wake write or drain with no
 	// manager session. The session is the record's key half: without it a wake
 	// could be queued for nobody and would never be drained.

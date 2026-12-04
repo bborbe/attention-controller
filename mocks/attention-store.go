@@ -481,6 +481,25 @@ type AttentionStore struct {
 		result1 int
 		result2 error
 	}
+	RecordAttemptForAnswerStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)
+	recordAttemptForAnswerMutex       sync.RWMutex
+	recordAttemptForAnswerArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 *time.DateTime
+	}
+	recordAttemptForAnswerReturns struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
+	recordAttemptForAnswerReturnsOnCall map[int]struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
 	RecordAttemptWithReasonStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) (*pkg.DeliveryAttempt, error)
 	recordAttemptWithReasonMutex       sync.RWMutex
 	recordAttemptWithReasonArgsForCall []struct {
@@ -2786,6 +2805,76 @@ func (fake *AttentionStore) RecordAttemptCountReturnsOnCall(i int, result1 int, 
 	}
 	fake.recordAttemptCountReturnsOnCall[i] = struct {
 		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswer(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string, arg7 *time.DateTime) (*pkg.DeliveryAttempt, error) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	ret, specificReturn := fake.recordAttemptForAnswerReturnsOnCall[len(fake.recordAttemptForAnswerArgsForCall)]
+	fake.recordAttemptForAnswerArgsForCall = append(fake.recordAttemptForAnswerArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5, arg6, arg7})
+	stub := fake.RecordAttemptForAnswerStub
+	fakeReturns := fake.recordAttemptForAnswerReturns
+	fake.recordInvocation("RecordAttemptForAnswer", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6, arg7})
+	fake.recordAttemptForAnswerMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6, arg7)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerCallCount() int {
+	fake.recordAttemptForAnswerMutex.RLock()
+	defer fake.recordAttemptForAnswerMutex.RUnlock()
+	return len(fake.recordAttemptForAnswerArgsForCall)
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerCalls(stub func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	defer fake.recordAttemptForAnswerMutex.Unlock()
+	fake.RecordAttemptForAnswerStub = stub
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerArgsForCall(i int) (context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, *time.DateTime) {
+	fake.recordAttemptForAnswerMutex.RLock()
+	defer fake.recordAttemptForAnswerMutex.RUnlock()
+	argsForCall := fake.recordAttemptForAnswerArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6, argsForCall.arg7
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerReturns(result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	defer fake.recordAttemptForAnswerMutex.Unlock()
+	fake.RecordAttemptForAnswerStub = nil
+	fake.recordAttemptForAnswerReturns = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerReturnsOnCall(i int, result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	defer fake.recordAttemptForAnswerMutex.Unlock()
+	fake.RecordAttemptForAnswerStub = nil
+	if fake.recordAttemptForAnswerReturnsOnCall == nil {
+		fake.recordAttemptForAnswerReturnsOnCall = make(map[int]struct {
+			result1 *pkg.DeliveryAttempt
+			result2 error
+		})
+	}
+	fake.recordAttemptForAnswerReturnsOnCall[i] = struct {
+		result1 *pkg.DeliveryAttempt
 		result2 error
 	}{result1, result2}
 }
