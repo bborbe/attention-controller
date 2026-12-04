@@ -1562,7 +1562,19 @@ func (a *attentionStore) Close(
 		if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
 			return err
 		}
-		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient); err != nil {
+		// ⚠️ A permission gate is closeable only when its claim is GONE. A live
+		// claim means the prompt can still be released (the board offers Deny); no
+		// claim means the park is gone and dismissing it is the operator's only
+		// control. Measured 2026-12-04: a permission card whose 15-minute park was
+		// long gone could not be dismissed — the frontend X was inert and the server
+		// refused the close.
+		claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
+		if claimErr != nil && !isNotFound(claimErr) {
+			return errors.Wrap(ctx, claimErr, "get claim failed")
+		}
+		hasClaim := claimErr == nil && claim != nil &&
+			a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
+		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim); err != nil {
 			return err
 		}
 		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {

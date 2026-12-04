@@ -150,15 +150,19 @@ func stampCloseArm(
 	itemID ItemID,
 	answeredBy string,
 	answeredClient *AnsweredClient,
+	hasClaim bool,
 ) error {
 	if item.State != OpenState || item.AnsweredAt != nil {
 		return nil
 	}
 	// A `permission` item leaves `open` only through a write that records a
-	// decision. This route's arm-caused body carries no decision field at all,
-	// so an arm-caused close of an open gate is not an answer to it — and
-	// `closed` is terminal, so accepting it would consume the gate.
-	if item.AnswerMechanism == PermissionAnswerMechanism && answeredBy != "" {
+	// decision — WHILE its claim is live. A live claim means the prompt can still
+	// be released (the board offers Deny, which does carry a decision), so an
+	// arm-caused close here is not an answer and `closed` is terminal: accepting
+	// it would consume the gate. ⚠️ With NO claim the park is gone and the prompt
+	// can never be released; dismissing it is the operator's only control, so the
+	// close is allowed.
+	if item.AnswerMechanism == PermissionAnswerMechanism && answeredBy != "" && hasClaim {
 		return errors.Wrapf(
 			ctx,
 			ErrPermissionCloseWithoutDecision,

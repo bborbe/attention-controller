@@ -11,9 +11,11 @@ package pkg_test
 
 import (
 	"context"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	"github.com/bborbe/errors"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -25,27 +27,45 @@ import (
 var _ = Describe("AttentionStore Close", func() {
 	var ctx context.Context
 	var store pkg.AttentionStore
+	var db libkv.DB
+	var clock libtime.CurrentDateTime
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		var err error
 		// boltkv, not memorykv: see attention-store_test.go for why the
 		// compare-and-set this suite proves needs the real backend.
-		db, err := libboltkv.OpenTemp(ctx)
+		db, err = libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
 		DeferCleanup(func() {
 			Expect(db.Close()).To(BeNil())
 		})
+		clock = libtime.NewCurrentDateTime()
 		sessionLivenessChecker := &mocks.SessionLivenessChecker{}
 		sessionLivenessChecker.IsLiveReturns(true)
 		store = pkg.NewAttentionStore(
 			db,
 			pkg.NewItemIDGenerator(),
 			sessionLivenessChecker,
-			libtime.NewCurrentDateTime(),
+			clock,
 			libtime.Duration(15*60*1e9),
 		)
 	})
+
+	// liveClaim registers a LIVE claim for the card. A decision-less arm close is
+	// refused only while a claim is live; with none (or an expired one) the park
+	// is gone and the close is the operator's dismissal.
+	liveClaim := func(itemID pkg.ItemID) {
+		claims := pkg.NewClaimStore(db, clock)
+		_, err := claims.Claim(ctx, pkg.Claim{
+			ItemID:       itemID,
+			InvocationID: "inv-live",
+			ProducerID:   "session-a",
+			StartedAt:    clock.Now(),
+			ExpiresAt:    libtime.DateTime(clock.Now().Time().Add(time.Minute)),
+		})
+		Expect(err).To(BeNil())
+	}
 
 	// pushRequest is the same builder attention-store_test.go carries; it is
 	// repeated here for the reason the setup is.
@@ -108,6 +128,7 @@ var _ = Describe("AttentionStore Close", func() {
 
 		It("refuses an arm-caused close and leaves the gate open", func() {
 			item := pushPermission("gate-permission-1")
+			liveClaim(item.ItemID)
 
 			_, err := store.Close(ctx, item.ItemID, "attention-board", nil)
 			Expect(errors.Is(err, pkg.ErrPermissionCloseWithoutDecision)).To(BeTrue())
@@ -128,6 +149,7 @@ var _ = Describe("AttentionStore Close", func() {
 
 		It("still answers a permission item that carries a decision", func() {
 			item := pushPermission("gate-permission-2")
+			liveClaim(item.ItemID)
 
 			_, err := store.Close(ctx, item.ItemID, "attention-board", nil)
 			Expect(errors.Is(err, pkg.ErrPermissionCloseWithoutDecision)).To(BeTrue())
