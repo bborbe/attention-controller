@@ -829,7 +829,7 @@ func (j *menuAnswerJob) deliverHeadless(
 		j.settleQuietly(item, progress, DeliveryNoPane, reason)
 		return
 	}
-	if j.headless.DeliverHeadless(ctx, item) {
+	if j.headless.DeliverHeadless(ctx, item).Terminal {
 		progress.done = true
 	}
 }

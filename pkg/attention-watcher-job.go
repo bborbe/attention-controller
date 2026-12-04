@@ -329,6 +329,11 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		// overdue card is marked failed and left visible. Reopening is the extra
 		// step, taken only for a genuine `never_attempted` non-delivery.
 		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
+		// ⚠️ NOT settled. Settling here records the card as answered after the
+		// bound expires, which is exactly the harm this goal exists to remove: the
+		// operator's verdict left the board while the worker was never released,
+		// and nothing re-asks. Only a CONFIRMED delivery settles (the branch above);
+		// an overdue card is marked undeliverable and stays visible.
 		if reopenableReport(report) {
 			j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
 		}
@@ -588,7 +593,7 @@ func (j *attentionWatcherJob) deliver(
 		// shape for every headless `sdk-cli` worker, which has no pane by
 		// construction. Recording nothing here is what dropped the operator's
 		// answer; the wrapper owns that child's stdin, so the turn goes there.
-		if j.headless != nil && j.headless.DeliverHeadless(ctx, item) {
+		if j.headless != nil && j.headless.DeliverHeadless(ctx, item).Delivered() {
 			// ⚠️ Settle on a successful headless delivery too: the hold keeps a
 			// permission card open until delivery, and the headless arm is the one
 			// that reaches a pane-less worker. Without this the held card would stay
@@ -598,12 +603,14 @@ func (j *attentionWatcherJob) deliver(
 	case DeliveryRetry:
 		// A busy or unreadable composer has not failed yet, so it is not marked
 		// as a failure — but it must not retry UNRECORDED either. Past
-		// AttentionDeliveryBound the card is returned to the answerable set
-		// instead of being marked and settled.
-		j.recordRetry(ctx, item, report)
+		// AttentionDeliveryBound the operator is told: the failed marker is
+		// written, and a genuine non-delivery is additionally returned to the
+		// answerable set rather than being settled.
+		j.recordRetry(ctx, item, report, reason)
 		if j.reopenIfOverdue(ctx, item, report, reason) {
 			return
 		}
+		j.markUndeliverableIfOverdue(ctx, item, report, reason)
 		j.maybePark(ctx, item, count, verdict, reason)
 	default:
 		// `resolved`: the gate was already gone — nothing left to deliver. It is
@@ -644,7 +651,7 @@ func (j *attentionWatcherJob) refuse(
 	reason string,
 ) {
 	if j.headless != nil && j.headless.CanResume(ctx, sessionID) {
-		if j.headless.DeliverHeadless(ctx, item) {
+		if j.headless.DeliverHeadless(ctx, item).Delivered() {
 			// Settle on a successful resume-delivery, for the same reason the
 			// DeliveryNoPane branch does: a held permission card must leave the open
 			// set once the headless arm carried it.
@@ -820,6 +827,7 @@ func (j *attentionWatcherJob) recordRetry(
 	ctx context.Context,
 	item Item,
 	report *DeliveryReport,
+	reason string,
 ) {
 	if report != nil && report.AttemptedAt != nil &&
 		(item.AnsweredAt == nil ||
@@ -833,7 +841,10 @@ func (j *attentionWatcherJob) recordRetry(
 		item.ItemID,
 	)
 	retryTarget, _ := itemSessionID(ctx, item)
-	j.recordAttemptAs(ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget)
+	j.recordAttemptAs(
+		ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget,
+	)
+	j.noteAttemptReason(ctx, item, reason)
 }
 
 // reopenableReport reports whether a delivery report describes a genuine
@@ -877,6 +888,13 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
+	// ⚠️ An ACCEPTED answer is not lost. The session's own process took it and
+	// only the release confirmation is outstanding, so painting this card
+	// undeliverable would report a failure over a verdict that landed — and it
+	// would feed the reopen contract a card that must never be re-asked.
+	if report != nil && report.Accepted != nil {
+		return
+	}
 	answeredAt := item.AnsweredAt.Time()
 	if j.currentDateTimeGetter.Now().Time().Before(answeredAt.Add(AttentionDeliveryBound)) {
 		return
@@ -905,6 +923,7 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 		FailedOutcome,
 		undeliverableTarget,
 	)
+	j.noteAttemptReason(ctx, item, reason)
 }
 
 // reopenIfOverdue marks a still-undelivered answer past the bound and then
@@ -992,7 +1011,8 @@ func (j *attentionWatcherJob) recordAttempt(
 //
 // The carrier is a parameter because the undeliverable marker must be
 // distinguishable from an ordinary attempt: see
-// attentionWatcherUndeliverableCarrier.
+// attentionWatcherUndeliverableCarrier. The reason is the arm's own words, so a
+// card that reads `undeliverable` can say why.
 func (j *attentionWatcherJob) recordAttemptAs(
 	ctx context.Context,
 	item Item,
@@ -1000,11 +1020,33 @@ func (j *attentionWatcherJob) recordAttemptAs(
 	outcome DeliveryOutcome,
 	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(ctx, item.ItemID, carrier, outcome, targetSession); err != nil {
+	if _, err := j.store.RecordAttempt(
+		ctx, item.ItemID, carrier, outcome, targetSession,
+	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=attempt_error item=%s outcome=%s error=%v",
 			item.ItemID,
 			outcome,
+			err,
+		)
+	}
+}
+
+// noteAttemptReason annotates the attempt-count record with the reason the arm
+// discovered, without incrementing the count.
+//
+// ⚠️ The attempt record is written by the verdict path and cannot carry a text
+// the arm only learns afterwards; the count record can, and the delivery report
+// falls back to it. A failed annotation is logged, never fatal: it changes what
+// a card explains, not whether the answer was delivered.
+func (j *attentionWatcherJob) noteAttemptReason(ctx context.Context, item Item, reason string) {
+	if reason == "" {
+		return
+	}
+	if err := j.store.NoteAttemptReason(ctx, item.ItemID, reason); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reason_note_error item=%s error=%v",
+			item.ItemID,
 			err,
 		)
 	}

@@ -288,16 +288,36 @@ type Item struct {
 	// message- or ack-class item reads as and what every item answered before
 	// this field existed reads as.
 	Decision Decision `json:"decision,omitempty"`
-	// RequestID is the permission gate this answer settled — the wrapper's own
+	// RequestID is the permission gate this card is ABOUT — the wrapper's own
 	// request id, not the store's item id. They are different identifiers for
 	// different things: the item id names the card, the request id names the
-	// pending question inside the process that can answer it, so an answer
-	// recording only the card cannot be audited against the gate it moved.
+	// pending question inside the process that can answer it.
 	//
-	// A caller's declaration, exactly as AnsweredBy and ResolvedBy are. Empty
-	// means absent, which is what every item answered before this field existed
-	// reads as.
+	// ⚠️ It is fixed when the card is CREATED, not when it is answered. An
+	// answer that carried it only at settle time could not bind the verdict to
+	// the gate it was decided for: the delivery arm would resolve whatever the
+	// session had parked by then, which is the mis-delivery this field removes.
+	// The answer may restate it; `stampAnswerRoute` is present-only, so a board
+	// answer that posts none cannot blank the creation-time value.
+	//
+	// Empty means absent — a card created before this field existed, or a
+	// permission card whose producer could not resolve a pending request. The
+	// headless delivery arm refuses an unbound permission card rather than
+	// guessing which gate to release.
 	RequestID string `json:"request_id,omitempty"`
+	// WorkerMode is the kind of worker the asking session is, as the wrapper
+	// resolved it at spawn: `headless` or `interactive`.
+	//
+	// ⚠️ It is a push-time declaration, written once and never rewritten — the
+	// mode is a property of how the session was started, so a later re-push that
+	// disagrees is ignored rather than allowed to relabel the card.
+	//
+	// Its one consumer is the claimless-answer predicate: an answer that arrives
+	// through a channel that names no claim is admitted only for a `headless`
+	// worker. An ABSENT value is not a refusal — it is a card created before the
+	// field existed (or a producer that does not declare it), and those are
+	// admitted and counted as legacy rather than silently dropped.
+	WorkerMode WorkerMode `json:"worker_mode,omitempty"`
 	// Policy is the rule that decided this answer, named by the arm that applied
 	// it — `routine-tool:Read`, or `no-routine-rule` on a gate that arm declined
 	// to settle. It is what separates a record produced by a policy from one

@@ -1458,7 +1458,11 @@ func (a *application) addAttentionWatcherJobs(
 	// mapping from the same event onto the same schema.
 	// A question card is answered by a keystroke in the asking session's pane,
 	// so a pane-less producer gets no card; a missing row keeps it.
-	sink := a.attentionSink(ctx, runner, store, sessionLedger, liveness, stateDir, contextDir)
+	// ⚠️ ONE wrapper client, three consumers — see attentionWrapperClient.
+	wrapper := a.attentionWrapperClient()
+	sink := a.attentionSink(
+		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
+	)
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,
@@ -1475,11 +1479,6 @@ func (a *application) addAttentionWatcherJobs(
 		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(a.VaultDir)),
 		pkg.EventIngestInterval,
 	).Run)
-	// ⚠️ ONE wrapper client, two arms. The settle arm answers an open gate and
-	// the delivery arms carry a finished answer, and both reach the same wrapper
-	// over the same base URL — two clients would be two timeout policies and two
-	// places for the URL to be read differently.
-	wrapper := pkg.NewClaudeWrapperClient(a.AttentionWrapperURL)
 	// The ANSWERED line goes to the process's own stdout because that is where
 	// the Python watcher's `ANSWERED <id>` line came from. ONE signaller serves
 	// all four arms, so the vocabulary and the in-process dedupe map are shared.

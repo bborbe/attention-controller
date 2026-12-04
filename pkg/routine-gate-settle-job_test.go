@@ -62,6 +62,12 @@ func (f *fakeWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
 	return "", false
 }
 
+// AwaitRelease is part of the client surface this arm never routes through; the
+// settle arm answers an open gate rather than confirming a delivery.
+func (f *fakeWrapper) AwaitRelease(_ context.Context, _ string, _ string) bool {
+	return true
+}
+
 // fakePolicy is a scripted RoutinePolicy.
 type fakePolicy struct {
 	rule    string

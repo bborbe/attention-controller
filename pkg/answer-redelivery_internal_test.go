@@ -21,7 +21,9 @@ import (
 // the job's constructor.
 type nopHeadless struct{}
 
-func (nopHeadless) DeliverHeadless(context.Context, Item) bool { return false }
+func (nopHeadless) DeliverHeadless(context.Context, Item) HeadlessDeliveryResult {
+	return HeadlessDeliveryResult{}
+}
 
 func (nopHeadless) CanResume(context.Context, string) bool { return false }
 

@@ -88,6 +88,14 @@ type EventIngestRecord struct {
 	Event string
 	// Detail is the human-readable detail the class-3 filter reads.
 	Detail string
+	// ToolUseID is the harness's own id for the tool call the event is about,
+	// when the producer wrote one. It is the only identifier that names the
+	// SAME call on both sides of the join: the hook line and the wrapper's
+	// pending question carry the same value for one ask, so an equality test on
+	// it cannot bind a card to a different park. Empty on every line written by
+	// a hook that does not forward the field, which is why the binding falls
+	// back to the ask-time window rather than treating absence as a mismatch.
+	ToolUseID string
 	// Forward is the hook's own declaration. False means "cleared locally,
 	// do not post a close" — a closer panel read while the session keeps
 	// running proves nothing about an answer.
@@ -530,6 +538,7 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		Type      string   `json:"type"`
 		Event     string   `json:"event"`
 		Detail    string   `json:"detail"`
+		ToolUseID string   `json:"tool_use_id"`
 		Forward   *bool    `json:"forward"`
 	}
 	if err := json.Unmarshal(stripped, &raw); err != nil {
@@ -550,6 +559,7 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		Open:      raw.Type == "open",
 		Event:     raw.Event,
 		Detail:    raw.Detail,
+		ToolUseID: raw.ToolUseID,
 		Forward:   forward,
 		Raw:       append(json.RawMessage(nil), stripped...),
 	}, true
