@@ -34,6 +34,11 @@ type fakeGateWrapper struct {
 	released  bool
 	verdict   pkg.DeliveryVerdict
 	reason    string
+	// pending is the request the wrapper CURRENTLY holds. Empty means "whatever
+	// the card expects" — the happy path. Setting it to a different id is how a
+	// spec performs a real request-id swap instead of scripting the verdict the
+	// arm is supposed to derive from one.
+	pending string
 }
 
 func (f *fakeGateWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
@@ -67,6 +72,13 @@ func (f *fakeGateWrapper) AnswerViaWrapper(
 		expected = *expectRequestID
 	}
 	f.answers = append(f.answers, sessionID+"|"+decision+"|"+expected)
+	// A real swap: the wrapper holds a DIFFERENT request now, so the answer must
+	// not land. This is derived from the ids, not scripted, so a spec cannot
+	// pass by asserting a verdict it supplied itself.
+	if f.pending != "" && expected != f.pending {
+		return pkg.DeliveryRetry, "gate changed under the decision (expected " +
+			expected + ", wrapper holds " + f.pending + ")"
+	}
 	if f.verdict == "" {
 		return pkg.DeliveryOK, "answered " + decision + " for request " + expected
 	}
@@ -129,10 +141,11 @@ var _ = Describe("headless permission answer delivery", func() {
 
 	// SC3: an answer is never delivered into a different request. The wrapper's
 	// pending gate has changed since the card was answered, so nothing may land
-	// and the card must not settle.
+	// and the card must not settle. The fake performs a REAL swap — it derives
+	// the verdict from the mismatched ids — so this spec cannot pass on a
+	// scripted verdict that asserts itself.
 	It("does not deliver when the wrapper holds a different request", func() {
-		wrapper.verdict = pkg.DeliveryRetry
-		wrapper.reason = "gate changed under the decision"
+		wrapper.pending = "a-later-request"
 		item := parkedPermissionItem("item-perm", gateRequestID)
 
 		result := delivery.DeliverHeadless(context.Background(), item)
@@ -141,6 +154,9 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.delivered).To(BeEmpty())
 		Expect(wrapper.answers).To(HaveLen(1),
 			"the arm may probe the gate, but the answer must not land")
+		Expect(wrapper.answers[0]).To(Equal(
+			gateSessionID+"|allow|"+gateRequestID),
+			"the arm asked for the card's own gate, not the one now parked")
 		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome),
 			"the attempt record must not claim a delivery for a gate it never released")
@@ -185,6 +201,37 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(second.Delivered()).To(BeTrue())
 		Expect(wrapper.answers).To(HaveLen(1),
 			"an accepted answer must never be posted a second time")
+	})
+
+	// The watcher-level shape the review asked for: the real headless arm is
+	// wired into the real watcher job, the pane carrier reports `no-pane`, and
+	// the card is an OPEN held card — not an answered one handed straight to
+	// DeliverHeadless. The settle is observed on the store, not on the arm's
+	// return value.
+	It("settles a held card only once the watcher observes the release", func() {
+		held := parkedPermissionItem("item-held", gateRequestID)
+		held.State = pkg.OpenState
+		store.ReadBoardReturns(pkg.Items{held}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
+		store.SettleAnswerReturns(&pkg.Item{}, nil)
+		store.RecordAcceptanceReturns(&pkg.DeliveryAttempt{}, nil)
+		wrapper.released = false
+		job := pkg.NewAttentionWatcherJob(
+			store,
+			&recordingCarrier{verdict: pkg.DeliveryNoPane},
+			delivery,
+			time.Hour,
+			libtime.NewCurrentDateTime(),
+		)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.SettleAnswerCallCount()).To(Equal(0),
+			"an accepted-but-unconfirmed answer must leave the card open")
+
+		wrapper.released = true
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.SettleAnswerCallCount()).To(Equal(1),
+			"the confirmed release is what settles the held card")
 	})
 
 	// SC4: the accepted write is not the release. A wrapper that accepts the
