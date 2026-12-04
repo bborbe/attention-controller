@@ -268,6 +268,25 @@ func (n *notifyingAttentionStore) RecordAttemptWithReason(
 	return attempt, nil
 }
 
+func (n *notifyingAttentionStore) RecordAttemptForAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*DeliveryAttempt, error) {
+	attempt, err := n.store.RecordAttemptForAnswer(
+		ctx, itemID, carrier, outcome, reason, targetSession, expectedAnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return attempt, nil
+}
+
 // RecordAcceptance delegates and signals on success: a card whose status moved
 // to `accepted` is exactly the change a watching board must see promptly.
 func (n *notifyingAttentionStore) RecordAcceptance(

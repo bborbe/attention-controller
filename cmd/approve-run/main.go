@@ -93,6 +93,19 @@ const (
 	declineLabel = "no"
 	// storeItemIDLen is the hex length of a store item id (128-bit, hex).
 	storeItemIDLen = 32
+	// consumedCarrier names this client in the delivery trail once it commits
+	// to running the approved command.
+	//
+	// ⚠️ It is what stops an answered card being carried TWICE. The command
+	// runs here, in the asking session's own process, so the answer has reached
+	// its consumer even though nothing was typed into the pane. Without this
+	// record the delivery arm sees only its own failed pane attempts, treats the
+	// answer as undelivered past AttentionDeliveryBound, and REOPENS the card —
+	// which re-offers an already-run command on the board and re-delivers the
+	// operator's next click into the session. Measured 2026-12-04 on card
+	// 2eda8418: answered and run at 13:07, reopened at 13:12 and 13:22, then
+	// delivered as "run it" at 13:28 for a command that had already run.
+	consumedCarrier = "approve-run:client"
 )
 
 // Exit codes, read by callers and by the specs.
@@ -144,6 +157,19 @@ type parsedPayload struct {
 type storeClient interface {
 	Post(ctx context.Context, request pkg.PushRequest) (pkg.Item, error)
 	Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error)
+	// RecordAttempt writes this client's own delivery observation. It is how a
+	// run that happened in the session's process is recorded as the answer
+	// having arrived, so the controller neither re-delivers it into a pane nor
+	// reopens the card as undelivered.
+	RecordAttempt(
+		ctx context.Context,
+		itemID pkg.ItemID,
+		carrier string,
+		outcome pkg.DeliveryOutcome,
+		reason string,
+		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) error
 }
 
 // httpStoreClient is the loopback HTTP implementation of storeClient.
@@ -248,6 +274,74 @@ func (c *httpStoreClient) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item
 		return nil, berrors.Wrap(ctx, err, "decode item failed")
 	}
 	return &item, nil
+}
+
+// RecordAttempt posts this client's delivery observation to the attempt route.
+//
+// ⚠️ The route rejects an empty carrier and an unknown outcome, so a caller
+// learns its write was refused from the response rather than from a record it
+// cannot read back. A non-2xx is returned as an error so the caller can log it
+// and continue: the command has already been committed to, and a missing
+// record only costs the duplicate-delivery guard, never the run itself.
+func (c *httpStoreClient) RecordAttempt(
+	ctx context.Context,
+	itemID pkg.ItemID,
+	carrier string,
+	outcome pkg.DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) error {
+	payload, err := json.Marshal(struct {
+		Carrier            string              `json:"carrier"`
+		Outcome            pkg.DeliveryOutcome `json:"outcome"`
+		Reason             string              `json:"reason"`
+		TargetSession      string              `json:"target_session"`
+		ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
+	}{carrier, outcome, reason, targetSession, expectedAnsweredAt})
+	if err != nil {
+		return berrors.Wrap(ctx, err, "encode attempt request failed")
+	}
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.baseURL+"/api/1.0/attention/"+url.PathEscape(itemID.String())+"/attempt",
+		strings.NewReader(string(payload)),
+	)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "build attempt request failed")
+	}
+	for key, value := range c.headers() {
+		req.Header.Set(key, value)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "record attempt failed")
+	}
+	defer resp.Body.Close()
+	// ⚠️ 409 is ErrAnswerSuperseded: the card was reopened since this approval was
+	// read, so the receipt must not settle it and the caller must not run the
+	// command. It is not a transient — retrying would post the same stale receipt.
+	if resp.StatusCode == http.StatusConflict {
+		return errAnswerSuperseded
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return berrors.Wrapf(
+			ctx,
+			errors.New("unexpected status"),
+			"attempt returned %d",
+			resp.StatusCode,
+		)
+	}
+	// ⚠️ A conditional receipt must be CONFIRMED by the board. An older board
+	// ignores expected_answered_at and returns a plain 200 without this header;
+	// treating that as success would let it settle a reopened card by item ID.
+	if expectedAnsweredAt != nil &&
+		resp.Header.Get(pkg.ConditionalReceiptHeader) != pkg.ConditionalReceiptHonored {
+		return errConditionalUnconfirmed
+	}
+	return nil
 }
 
 // decode reads a bounded response body into target.
@@ -656,6 +750,29 @@ func handleApproved(
 	if onApprove != nil {
 		onApprove()
 	}
+	// ⚠️ Record the answer as CONSUMED before the command runs, matching
+	// markUsed's "before it runs" semantics: the answer has reached the session's
+	// own process the moment this client commits to executing it, and a
+	// long-running command must never be mistaken for an unconsumed card. See
+	// consumedCarrier for the duplicate delivery this record prevents.
+	if err := recordConsumed(ctx, opts, item, itemID, sessionID); err != nil {
+		if errors.Is(err, errAnswerSuperseded) {
+			fmt.Fprintf(
+				opts.Stdout,
+				"REFUSED: the card was reopened since this approval was read; nothing ran\n",
+			)
+			return exitRefused
+		}
+		// ⚠️ FAIL CLOSED. The command may only run once the board has CONFIRMED the
+		// answer was consumed; running without that confirmation risks the very
+		// double-run this receipt exists to prevent.
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: could not confirm the answer was consumed (%v); nothing ran\n",
+			err,
+		)
+		return exitStoreFailure
+	}
 	rc, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {
 		fmt.Fprintf(opts.Stdout, "FAILED: %v\n", runErr)
@@ -663,6 +780,50 @@ func handleApproved(
 	}
 	fmt.Fprintf(opts.Stdout, "EXIT: %d\n", rc)
 	return rc
+}
+
+// errAnswerSuperseded is the client's view of the store's ErrAnswerSuperseded:
+// the card was reopened (its answer cleared) since this approval was read.
+var errAnswerSuperseded = errors.New("answer superseded")
+
+// errConditionalUnconfirmed means the board answered 2xx but did not confirm it
+// honoured the conditional receipt — the shape an older board returns when it
+// silently ignores `expected_answered_at`. Running on it would let that board
+// settle a reopened card by item ID, so the helper fails closed.
+var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
+
+// recordConsumed writes a `delivered` attempt under consumedCarrier, bound to
+// the answer this invocation read, so the delivery trail says the answer reached
+// the asking session even though this client typed nothing into a pane.
+//
+// ⚠️ The caller must NOT run the command on ANY error: errAnswerSuperseded means
+// the card was reopened, and any other error means the consumption was not
+// confirmed. Running without that confirmation risks the double-run this record
+// prevents.
+func recordConsumed(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID string,
+	sessionID string,
+) error {
+	target := strings.TrimSpace(sessionID)
+	if target == "" && item != nil {
+		target = item.ProducerID.String()
+	}
+	var expected *libtime.DateTime
+	if item != nil {
+		expected = item.AnsweredAt
+	}
+	return opts.Store.RecordAttempt(
+		ctx,
+		pkg.ItemID(itemID),
+		consumedCarrier,
+		pkg.DeliveredOutcome,
+		"approved on the board; the command was handed to this session",
+		target,
+		expected,
+	)
 }
 
 // isDir reports whether path is an existing directory.

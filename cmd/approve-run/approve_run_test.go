@@ -7,12 +7,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -37,10 +41,46 @@ func (c *fakeClock) Timer(time.Duration) <-chan time.Time {
 
 // fakeStore is a recording storeClient.
 type fakeStore struct {
-	getFunc  func(context.Context, pkg.ItemID) (*pkg.Item, error)
-	postFunc func(context.Context, pkg.PushRequest) (pkg.Item, error)
-	posts    []pkg.PushRequest
-	gets     []pkg.ItemID
+	getFunc   func(context.Context, pkg.ItemID) (*pkg.Item, error)
+	postFunc  func(context.Context, pkg.PushRequest) (pkg.Item, error)
+	posts     []pkg.PushRequest
+	gets      []pkg.ItemID
+	attempts  []attemptCall
+	recordErr error
+}
+
+// attemptCall is one RecordAttempt invocation, kept so a spec can prove the
+// client told the store the answer was consumed.
+type attemptCall struct {
+	ItemID             pkg.ItemID
+	Carrier            string
+	Outcome            pkg.DeliveryOutcome
+	Reason             string
+	TargetSession      string
+	ExpectedAnsweredAt *libtime.DateTime
+}
+
+func (s *fakeStore) RecordAttempt(
+	_ context.Context,
+	itemID pkg.ItemID,
+	carrier string,
+	outcome pkg.DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) error {
+	if s.recordErr != nil {
+		return s.recordErr
+	}
+	s.attempts = append(s.attempts, attemptCall{
+		ItemID:             itemID,
+		Carrier:            carrier,
+		Outcome:            outcome,
+		Reason:             reason,
+		TargetSession:      targetSession,
+		ExpectedAnsweredAt: expectedAnsweredAt,
+	})
+	return nil
 }
 
 func (s *fakeStore) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
@@ -151,6 +191,50 @@ var _ = Describe("approve-run", func() {
 			Expect(stdoutOf(opts)).To(ContainSubstring("APPROVED: " + testItemID))
 			Expect(stdoutOf(opts)).To(ContainSubstring("EXIT: 7"))
 			Expect(run_.calls).To(Equal([]string{"echo hi"}))
+		})
+
+		It("records the answer as delivered before running, so it is not re-delivered", func() {
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return answeredCard("echo hi", dir, approveLabel), nil
+			}
+
+			opts := newOptions("echo hi")
+			// ⚠️ Assert the receipt EXISTS at the moment the command starts, not only
+			// after run() returns: a record moved to after execution would still pass
+			// a post-run length check while leaving the duplicate-delivery window open.
+			run_.onRun = func() {
+				Expect(store.attempts).To(HaveLen(1))
+			}
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(0))
+			Expect(store.attempts).To(HaveLen(1))
+			Expect(store.attempts[0].ItemID).To(Equal(pkg.ItemID(testItemID)))
+			Expect(store.attempts[0].Carrier).To(Equal(consumedCarrier))
+			Expect(store.attempts[0].Outcome).To(Equal(pkg.DeliveredOutcome))
+			Expect(store.attempts[0].TargetSession).To(Equal("session-1"))
+		})
+
+		It("refuses to run when the card was reopened since the approval was read", func() {
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return answeredCard("echo hi", dir, approveLabel), nil
+			}
+			// The store refused the receipt because the answer was superseded: the
+			// command must not run against a stale answer.
+			store.recordErr = errAnswerSuperseded
+
+			opts := newOptions("echo hi")
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(exitRefused))
+			Expect(stdoutOf(opts)).To(ContainSubstring("reopened"))
+			Expect(run_.calls).To(BeEmpty())
 		})
 
 		It("declines without running", func() {
@@ -406,5 +490,49 @@ var _ = Describe("approve-run", func() {
 			Expect(stdoutOf(opts)).To(ContainSubstring("Secret/ConfigMap"))
 			Expect(store.posts).To(BeEmpty())
 		})
+	})
+})
+
+var _ = Describe("httpStoreClient.RecordAttempt", func() {
+	It("posts the delivery record to the attempt route", func() {
+		type captured struct {
+			method string
+			path   string
+			body   map[string]any
+		}
+		// The handler runs on its own goroutine; hand the request over a channel
+		// so the assertions have a happens-before edge rather than reading shared
+		// variables unsynchronized.
+		capturedCh := make(chan captured, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			capturedCh <- captured{method: r.Method, path: r.URL.Path, body: body}
+			// The client requires this header when it sent expected_answered_at;
+			// without it the receipt reads as unconfirmed and the helper refuses.
+			w.Header().Set(pkg.ConditionalReceiptHeader, pkg.ConditionalReceiptHonored)
+			w.WriteHeader(http.StatusOK)
+		}))
+		DeferCleanup(server.Close)
+
+		client := newHTTPStoreClient(server.URL, "")
+		expected := libtime.NewCurrentDateTime().Now()
+		err := client.RecordAttempt(
+			context.Background(),
+			pkg.ItemID(testItemID),
+			consumedCarrier,
+			pkg.DeliveredOutcome,
+			"approved",
+			"session-1",
+			&expected,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		got := <-capturedCh
+		Expect(got.method).To(Equal(http.MethodPost))
+		Expect(got.path).To(Equal("/api/1.0/attention/" + testItemID + "/attempt"))
+		Expect(got.body).To(HaveKeyWithValue("carrier", consumedCarrier))
+		Expect(got.body).To(HaveKeyWithValue("outcome", string(pkg.DeliveredOutcome)))
+		Expect(got.body).To(HaveKeyWithValue("target_session", "session-1"))
+		Expect(got.body).To(HaveKey("expected_answered_at"))
 	})
 })
