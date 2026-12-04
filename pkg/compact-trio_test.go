@@ -60,6 +60,10 @@ func (w *trioWriter) ComposerState(_ context.Context, _ int) pkg.ComposerState {
 	return w.composer
 }
 
+func (w *trioWriter) ObserveComposer(_ context.Context, _ int) pkg.ComposerObservation {
+	return pkg.ComposerObservation{State: w.composer}
+}
+
 func (w *trioWriter) Text(_ context.Context, _ int) (string, bool) { return "", false }
 
 func (w *trioWriter) PaneTTY(_ context.Context, _ int) string { return "" }

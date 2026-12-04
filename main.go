@@ -1495,7 +1495,7 @@ func (a *application) addAttentionWatcherJobs(
 	// mapping from the same event onto the same schema.
 	// A question card is answered by a keystroke in the asking session's pane,
 	// so a pane-less producer gets no card; a missing row keeps it.
-	sink := pkg.NewEventIngestSink(store, sessionLedger, stateDir)
+	sink := a.attentionSink(ctx, runner, store, sessionLedger, liveness, stateDir, contextDir)
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,
@@ -1563,7 +1563,6 @@ func (a *application) addAttentionWatcherJobs(
 	// a window.
 	//
 	a.addEscalationJob(ctx, runner, store, tasks)
-	a.addContextCrossingJob(ctx, runner, store, liveness, stateDir, contextDir)
 	// The wake job is the second writer on the same books (the pane carrier the
 	// delivery arm already types through), so it is registered HERE and not on the
 	// cluster listener, where panes, the registry and the ledger do not exist.
