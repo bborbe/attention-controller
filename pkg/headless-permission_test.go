@@ -46,7 +46,7 @@ func (f *fakeGateWrapper) SessionMode(_ context.Context, _ string) (string, bool
 }
 
 // AwaitRelease reports the scripted release state, so a spec can hold the
-// wrapper on the accepted-but-still-pending case SC4 names.
+// wrapper on the accepted-but-still-pending case.
 func (f *fakeGateWrapper) AwaitRelease(_ context.Context, _ string, _ string) bool {
 	return f.released
 }
@@ -124,10 +124,10 @@ var _ = Describe("headless permission answer delivery", func() {
 		delivery = pkg.NewHeadlessAnswerDelivery(store, wrapper, contexts, fakeClock(now))
 	})
 
-	// SC2: the verdict reaches the wrapper ONLY through the park-answer route,
-	// bound to the request the card was created for. A message turn is a user
-	// message to a child blocked in its permission tool call — it cannot release
-	// the park, so it must never be the channel a permission verdict takes.
+	// The verdict reaches the wrapper ONLY through the park-answer route, bound
+	// to the request the card was created for. A message turn is a user message
+	// to a child blocked in its permission tool call — it cannot release the
+	// park, so it must never be the channel a permission verdict takes.
 	It("releases a parked permission prompt through the park-answer route", func() {
 		item := parkedPermissionItem("item-perm", gateRequestID)
 
@@ -139,7 +139,7 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|allow|" + gateRequestID))
 	})
 
-	// SC3: an answer is never delivered into a different request. The wrapper's
+	// An answer is never delivered into a different request. The wrapper's
 	// pending gate has changed since the card was answered, so nothing may land
 	// and the card must not settle. The fake performs a REAL swap — it derives
 	// the verdict from the mismatched ids — so this spec cannot pass on a
@@ -162,8 +162,9 @@ var _ = Describe("headless permission answer delivery", func() {
 			"the attempt record must not claim a delivery for a gate it never released")
 	})
 
-	// SC2's other verdict: deny takes the same route as allow. A spec that only
-	// exercises allow cannot tell a correct arm from one that hardcodes it.
+	// The other verdict takes the same route: deny goes through the park-answer
+	// call as allow does. A spec that only exercises allow cannot tell a correct
+	// arm from one that hardcodes it.
 	It("sends a deny verdict through the park-answer route", func() {
 		item := parkedPermissionItem("item-deny", gateRequestID)
 		item.Decision = pkg.DenyDecision
@@ -234,9 +235,9 @@ var _ = Describe("headless permission answer delivery", func() {
 			"the confirmed release is what settles the held card")
 	})
 
-	// SC4: the accepted write is not the release. A wrapper that accepts the
-	// answer while still reporting the same request pending leaves the card
-	// unsettled and the attempt in delivery.
+	// The accepted write is not the release. A wrapper that accepts the answer
+	// while still reporting the same request pending leaves the card unsettled
+	// and the attempt in delivery.
 	It("does not settle while the wrapper still reports the request pending", func() {
 		wrapper.released = false
 		item := parkedPermissionItem("item-perm", gateRequestID)
@@ -250,8 +251,8 @@ var _ = Describe("headless permission answer delivery", func() {
 			"an accepted-but-unconfirmed answer is in delivery, not failed")
 	})
 
-	// SC5: a terminal delivery failure is recorded as a failure and never
-	// reported as delivered, so the caller cannot settle the card on it.
+	// A terminal delivery failure is recorded as a failure and never reported as
+	// delivered, so the caller cannot settle the card on it.
 	It("records a failure, never a delivery, for the three terminal cases", func() {
 		cases := []struct {
 			name  string

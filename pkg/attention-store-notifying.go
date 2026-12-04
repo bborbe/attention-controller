@@ -337,8 +337,9 @@ func (n *notifyingAttentionStore) PutPendingWake(
 	ctx context.Context,
 	managerSession string,
 	itemID ItemID,
+	since libtime.DateTime,
 ) error {
-	return n.store.PutPendingWake(ctx, managerSession, itemID)
+	return n.store.PutPendingWake(ctx, managerSession, itemID, since)
 }
 
 // DrainPendingWakes delegates and never signals, for the same reason
@@ -443,6 +444,29 @@ func (n *notifyingAttentionStore) SettleAnswer(ctx context.Context, itemID ItemI
 	return item, nil
 }
 
+// ReopenAfterFailedDelivery delegates and signals on success: a card returning
+// to the answerable set is a board-visible change.
+func (n *notifyingAttentionStore) ReopenAfterFailedDelivery(
+	ctx context.Context,
+	itemID ItemID,
+	attemptID string,
+	reason string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	item, err := n.store.ReopenAfterFailedDelivery(
+		ctx,
+		itemID,
+		attemptID,
+		reason,
+		expectedAnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
 // SweepAnswered delegates and signals ONLY when it closed something.
 //
 // ⚠️ The conditional is the point, not a micro-optimisation. Every other write
@@ -475,4 +499,53 @@ func (n *notifyingAttentionStore) SweepAnswered(
 // renewal happens whenever a defaulted deadline crosses the threshold.
 func (n *notifyingAttentionStore) RenewLive(ctx context.Context) (int, error) {
 	return n.store.RenewLive(ctx)
+}
+
+// AppendWakeEvent delegates and never signals: it is wake bookkeeping, not item
+// state, so no live view would render a difference.
+func (n *notifyingAttentionStore) AppendWakeEvent(
+	ctx context.Context,
+	event WakeEvent,
+) error {
+	return n.store.AppendWakeEvent(ctx, event)
+}
+
+// WakeEvents delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) WakeEvents(
+	ctx context.Context,
+	itemID ItemID,
+) ([]WakeEvent, error) {
+	return n.store.WakeEvents(ctx, itemID)
+}
+
+// WakeDeliveredSince delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) WakeDeliveredSince(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+	since libtime.DateTime,
+) (bool, error) {
+	return n.store.WakeDeliveredSince(ctx, itemID, managerSession, since)
+}
+
+// WakeReplayLine delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) WakeReplayLine(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+) (string, bool, error) {
+	return n.store.WakeReplayLine(ctx, itemID, managerSession)
+}
+
+// ReserveWake delegates and never signals: it is wake bookkeeping, not item
+// state.
+func (n *notifyingAttentionStore) ReserveWake(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+	carrier string,
+	stateAtEmission string,
+	now libtime.DateTime,
+) (bool, error) {
+	return n.store.ReserveWake(ctx, itemID, managerSession, carrier, stateAtEmission, now)
 }

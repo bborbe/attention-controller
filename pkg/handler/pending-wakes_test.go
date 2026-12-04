@@ -94,7 +94,9 @@ var _ = Describe("PendingWakesHandler", func() {
 
 	It("returns the owed items and empties the record", func() {
 		item := push("gate-1")
-		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		Expect(
+			store.PutPendingWake(ctx, "mgr-1", item.ItemID, libtime.NewCurrentDateTime().Now()),
+		).To(Succeed())
 
 		Expect(drain("mgr-1")).To(ConsistOf(item.ItemID.String()))
 
@@ -105,7 +107,9 @@ var _ = Describe("PendingWakesHandler", func() {
 
 	It("returns nothing on a second call, so a replayed hook cannot double-deliver", func() {
 		item := push("gate-1")
-		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		Expect(
+			store.PutPendingWake(ctx, "mgr-1", item.ItemID, libtime.NewCurrentDateTime().Now()),
+		).To(Succeed())
 
 		Expect(drain("mgr-1")).To(HaveLen(1))
 		Expect(drain("mgr-1")).To(BeEmpty())
@@ -113,7 +117,9 @@ var _ = Describe("PendingWakesHandler", func() {
 
 	It("drops an item answered since it was queued, and still deletes its record", func() {
 		item := push("gate-1")
-		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		Expect(
+			store.PutPendingWake(ctx, "mgr-1", item.ItemID, libtime.NewCurrentDateTime().Now()),
+		).To(Succeed())
 		_, err := store.Close(ctx, item.ItemID, "", nil)
 		Expect(err).To(BeNil())
 
@@ -126,8 +132,12 @@ var _ = Describe("PendingWakesHandler", func() {
 
 	It("drains only the named session", func() {
 		item := push("gate-1")
-		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
-		Expect(store.PutPendingWake(ctx, "mgr-2", item.ItemID)).To(Succeed())
+		Expect(
+			store.PutPendingWake(ctx, "mgr-1", item.ItemID, libtime.NewCurrentDateTime().Now()),
+		).To(Succeed())
+		Expect(
+			store.PutPendingWake(ctx, "mgr-2", item.ItemID, libtime.NewCurrentDateTime().Now()),
+		).To(Succeed())
 
 		Expect(drain("mgr-1")).To(HaveLen(1))
 

@@ -47,6 +47,10 @@ type boardRow struct {
 	// words. Empty when the arm wrote none, which renders no reason line rather
 	// than a placeholder.
 	DeliveryReason string
+	// FailedReason is why a reopened card's answer failed to reach its session,
+	// as the delivery arm reported it. Empty unless the card was reopened, so the
+	// renderer shows nothing rather than a blank line.
+	FailedReason string
 	// Jump is the copyable command handing a non-`message` item back to the
 	// session that raised it. Empty when no pane resolved, and for a `message`
 	// item.
@@ -76,6 +80,13 @@ type boardRow struct {
 // for an unanswered item too, so a predicate on the status alone would mark
 // every open card.
 func (r boardRow) Undeliverable() bool {
+	// ⚠️ A REOPENED card is `open` with no answered_at, but its answer DID fail to
+	// arrive — AnswerDelivery carries that fact. Without this branch the reopened
+	// row would hide the failure marker exactly when the operator most needs to
+	// see why their answer did not land.
+	if r.Item.AnswerDelivery == pkg.FailedReturnedAnswerDelivery {
+		return true
+	}
 	if r.AnsweredAt == nil {
 		return false
 	}
@@ -115,6 +126,9 @@ func newBoardRow(
 		row.DeliveryStatus = delivery.Status
 		row.DeliveryAttemptedAt = delivery.AttemptedAt
 		row.DeliveryReason = delivery.Reason
+	}
+	if item.FailedAnswer != nil {
+		row.FailedReason = item.FailedAnswer.Reason
 	}
 	// Each distinct navigation value renders once: a session name equal to the
 	// task title is cleared, because the task link already carries it.

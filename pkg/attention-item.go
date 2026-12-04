@@ -345,6 +345,15 @@ type Item struct {
 	// two places the operator's content could be and no rule for which wins,
 	// which validateAnswers rejects rather than leaving to convention.
 	Answers Answers `json:"answers,omitempty"`
+	// AnswerDelivery is the fate of the answer at the delivery layer — see
+	// AnswerDelivery and [[Attention Item Schema]] § Delivery attempts → The
+	// reopen contract. Empty when the item has no answer or predates the field.
+	AnswerDelivery AnswerDelivery `json:"answer_delivery,omitempty"`
+	// FailedAnswer preserves the answer a failed delivery could not carry, so a
+	// reopened card keeps the failed answer's value, answerer and time and the id
+	// of the attempt that failed. Absent unless the delivery layer reopened the
+	// card — see FailedAnswer.
+	FailedAnswer *FailedAnswer `json:"failed_answer,omitempty"`
 	// ClosedAt is when the item left the queue. Absent while open or answered.
 	ClosedAt *libtime.DateTime `json:"closed_at,omitempty"`
 	// CloseReason is why the item left the queue without an answer — the path
@@ -419,6 +428,7 @@ func (i Item) Validate(ctx context.Context) error {
 		validation.Name("CreatedAt", i.CreatedAt),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(i.validateExpiresAt)),
 		validation.Name("CloseReason", i.CloseReason),
+		validation.Name("AnswerDelivery", i.AnswerDelivery),
 	}.Validate(ctx)
 }
 

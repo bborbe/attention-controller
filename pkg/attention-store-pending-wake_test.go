@@ -62,7 +62,14 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
 
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
 
 			owed, err := store.PendingWakes(ctx, "manager-1")
 			Expect(err).To(BeNil())
@@ -74,8 +81,22 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
 
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
 
 			owed, err := store.PendingWakes(ctx, "manager-1")
 			Expect(err).To(BeNil())
@@ -86,8 +107,22 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
 
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
-			Expect(store.PutPendingWake(ctx, "manager-2", item.ItemID)).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-2",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
 
 			drained, err := store.DrainPendingWakes(ctx, "manager-1")
 			Expect(err).To(BeNil())
@@ -102,13 +137,18 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
 
-			err = store.PutPendingWake(ctx, "  ", item.ItemID)
+			err = store.PutPendingWake(ctx, "  ", item.ItemID, libtime.NewCurrentDateTime().Now())
 			Expect(err).NotTo(BeNil())
 			Expect(errors.Is(err, pkg.ErrManagerSessionRequired)).To(BeTrue())
 		})
 
 		It("refuses an unknown item rather than writing an orphan record", func() {
-			err := store.PutPendingWake(ctx, "manager-1", pkg.ItemID("does-not-exist"))
+			err := store.PutPendingWake(
+				ctx,
+				"manager-1",
+				pkg.ItemID("does-not-exist"),
+				libtime.NewCurrentDateTime().Now(),
+			)
 			Expect(err).NotTo(BeNil())
 			Expect(errors.Is(err, pkg.ErrItemNotFound)).To(BeTrue())
 		})
@@ -118,7 +158,14 @@ var _ = Describe("AttentionStore pending wakes", func() {
 		It("returns the owed items and empties the record in one call", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
 
 			drained, err := store.DrainPendingWakes(ctx, "manager-1")
 			Expect(err).To(BeNil())
@@ -136,7 +183,14 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			// rather than a second delivery.
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
 
 			first, err := store.DrainPendingWakes(ctx, "manager-1")
 			Expect(err).To(BeNil())
@@ -150,7 +204,14 @@ var _ = Describe("AttentionStore pending wakes", func() {
 		It("drops a wake whose item is no longer open, and still deletes its record", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
-			Expect(store.PutPendingWake(ctx, "manager-1", item.ItemID)).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
 
 			_, err = store.Close(ctx, item.ItemID, "", nil)
 			Expect(err).To(BeNil())

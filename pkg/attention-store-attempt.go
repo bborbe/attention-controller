@@ -65,11 +65,29 @@ func (a *attentionStore) RecordAttemptWithReason(
 		TargetSession: targetSession,
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
+		item, err := a.store.Get(ctx, tx, itemID.String())
+		if err != nil {
 			if isNotFound(err) {
 				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
 			}
 			return errors.Wrap(ctx, err, "get item failed")
+		}
+		// ⚠️ A card that has already LEFT the queue must not have its attempt
+		// marker rewritten by the WATCHER's stale bound write. The watcher reads a
+		// held-card snapshot, then writes its marker in a LATER transaction; the
+		// operator can close the card in between, and without this guard the
+		// watcher overwrites the operator's `operator:board:dismissed` with its own
+		// carrier on an already-closed card.
+		// ⚠️ Scoped to the WATCHER's marker only. A `held`/`retried` record written
+		// after a close is the delivery arm saying it LOOKED, which the lost-answer
+		// counter depends on (it re-reads the trail after the grace); blocking those
+		// would turn a looked-at answer into a lost one.
+		if item.State == ClosedState && carrier == attentionWatcherUndeliverableCarrier {
+			glog.V(2).Infof(
+				"ignoring undeliverable marker on closed item %s from %s",
+				itemID, carrier,
+			)
+			return nil
 		}
 		// Stamped from the store's own clock inside the write, exactly as
 		// escalated_at is: a fact the store already holds is not one to accept

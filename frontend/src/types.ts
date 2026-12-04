@@ -714,6 +714,19 @@ export interface Item {
    */
   answers?: Answers;
   /**
+   * AnswerDelivery is the fate of the answer at the delivery layer — see
+   * AnswerDelivery and [[Attention Item Schema]] § Delivery attempts → The
+   * reopen contract. Empty when the item has no answer or predates the field.
+   */
+  answer_delivery?: AnswerDelivery;
+  /**
+   * FailedAnswer preserves the answer a failed delivery could not carry, so a
+   * reopened card keeps the failed answer's value, answerer and time and the id
+   * of the attempt that failed. Absent unless the delivery layer reopened the
+   * card — see FailedAnswer.
+   */
+  failed_answer?: FailedAnswer;
+  /**
    * ClosedAt is when the item left the queue. Absent while open or answered.
    */
   closed_at?: any /* libtime.DateTime */;
@@ -934,6 +947,11 @@ export interface BoardView {
    * arm's own words. Empty when the arm wrote none.
    */
   delivery_reason: string;
+  /**
+   * FailedReason is why a reopened card's answer failed to reach its session.
+   * Empty unless the card was reopened, so the renderer shows nothing.
+   */
+  failed_reason: string;
   /**
    * SpeakEnabled reports whether a tts server is configured.
    */

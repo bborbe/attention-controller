@@ -352,7 +352,7 @@ func (a *attentionStore) retireDeadTarget(
 	if err := ValidateTransition(ctx, AwaitingEvidenceState, ClosedState); err != nil {
 		return false, errors.Wrap(ctx, err, "validate retire transition failed")
 	}
-	if err := a.closeItem(ctx, tx, item); err != nil {
+	if err := a.closeItem(ctx, tx, item, ""); err != nil {
 		return false, errors.Wrap(ctx, err, "retire dead-target item failed")
 	}
 	return true, nil
