@@ -688,7 +688,7 @@ func waitAndRun(
 		if !opts.Clock.Now().Before(deadline) {
 			fmt.Fprintf(
 				opts.Stdout,
-				"PENDING: %s -- unanswered after %gs; the card is still on the board and re-running this exact command resumes it\n",
+				"PENDING: %s -- unanswered after %gs; the card is still on the board and re-running this exact command resumes it while it is unanswered\n",
 				itemID,
 				wait.Seconds(),
 			)
@@ -901,6 +901,24 @@ func runCommand(
 			int(declineCooldown.Hours()),
 		)
 		return exitDeclined
+	}
+
+	// ⚠️ A key whose answer was already consumed must not post a fresh card. The
+	// store keeps a durable answered index, and closeRedundantReraises closes any
+	// later open item under the same dedup key and payload as a
+	// redundant_reraise — out of this helper's sight. Posting would therefore
+	// park the caller on a card the operator is never shown, for the whole poll
+	// timeout (measured 2026-12-04 on card e5658a38).
+	if record.UsedAt != "" && record.ItemID != "" {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: %s already ran this exact command at %s; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'\n",
+			record.ItemID,
+			record.UsedAt,
+			record.ItemID,
+			approveLabel,
+		)
+		return exitRefused
 	}
 
 	if record.UsedAt == "" && record.ItemID != "" {

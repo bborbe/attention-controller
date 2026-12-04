@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+// This file is the SC2/SC3/SC4 reproduction: a re-run of an identical command
+// whose card was already answered AND executed must refuse immediately, naming
+// the -resume form. It must not post a second card.
+//
+// ⚠️ It drives the REAL helper against a REAL store, so the duplicate is the one
+// the store would close as `redundant_reraise` (measured 2026-12-04: card
+// 70dfe4c9 was answered and run at 17:06:03Z; the identical re-run at 17:07:06Z
+// posted e5658a38, which the store closed redundant_reraise at 17:08:12Z, and
+// the helper then waited out its 300 s timeout on the closed twin).
+//
+// ⚠️ The discriminator is the Post COUNT, not the elapsed time: on the broken
+// build the re-run posts (the store's durable answered index closes the twin
+// later, out of the helper's sight), so `posts == 0` fails immediately. The 5 s
+// wall-clock bound only catches a fix that still waits.
+
+import (
+	"bytes"
+	"context"
+	"time"
+
+	libboltkv "github.com/bborbe/boltkv"
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/mocks"
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+// countingStore records how many cards a helper invocation posts.
+type countingStore struct {
+	realStoreClient
+	posts int
+}
+
+func (c *countingStore) Post(ctx context.Context, req pkg.PushRequest) (pkg.Item, error) {
+	c.posts++
+	return c.realStoreClient.Post(ctx, req)
+}
+
+var _ = Describe("a re-run after the approved command already ran", func() {
+	It("refuses within the bound, runs nothing again, and posts no duplicate", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = db.Close() })
+
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		store := pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+
+		dir := GinkgoT().TempDir()
+		cmd := "brew upgrade --cask attention-controller"
+		session := "session-1"
+		key := stateKey(cmd, dir)
+
+		// The card an earlier invocation posted, answered on the board.
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(session),
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("owner:" + session),
+			DedupKey:        pkg.DedupKey("command-approval:" + key),
+			InterruptClass:  "approve",
+			Risk:            pkg.ElevatedRisk,
+			Payload:         pkg.Payload(renderPayload(cmd, dir, "")),
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: approveLabel, Recommended: true},
+				{Label: declineLabel},
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		automation := false
+		_, err = store.Answer(
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: approveLabel},
+			nil,
+			&pkg.AnsweredClient{
+				UserAgent:  "board",
+				RemoteAddr: "127.0.0.1",
+				Automation: &automation,
+			},
+		)
+		Expect(err).NotTo(HaveOccurred())
+
+		// The earlier invocation left its key pointing at that card.
+		Expect(saveState(ctx, dir, key, state{
+			ItemID: item.ItemID.String(),
+			Cmd:    cmd,
+			Cwd:    dir,
+		})).To(Succeed())
+
+		storeClient := &countingStore{realStoreClient: realStoreClient{store: store}}
+		runner := &fakeRunner{}
+		base := options{
+			Cmd:       cmd,
+			Cwd:       dir,
+			Wait:      0,
+			Interval:  minInterval,
+			SessionID: session,
+			StateDir:  dir,
+			Stdout:    &bytes.Buffer{},
+			Stderr:    &bytes.Buffer{},
+			Store:     storeClient,
+			Runner:    runner,
+			Clock:     realClock{},
+		}
+
+		// First run resumes the answered card and executes it exactly once.
+		Expect(run(ctx, base)).To(Equal(0))
+		Expect(runner.calls).To(Equal([]string{cmd}))
+		Expect(storeClient.posts).To(Equal(0), "resuming an answered card must not post")
+
+		// Second run, identical: the answer was already consumed.
+		out := &bytes.Buffer{}
+		rerun := base
+		rerun.Stdout = out
+		rerun.Wait = 300 * time.Millisecond
+		start := time.Now()
+		rc := run(ctx, rerun)
+		elapsed := time.Since(start)
+
+		Expect(rc).NotTo(Equal(0), "a re-run after execution must exit non-zero")
+		Expect(elapsed).To(BeNumerically("<", 5*time.Second),
+			"a re-run must not wait out the poll timeout")
+		Expect(out.String()).To(ContainSubstring("-resume "+item.ItemID.String()),
+			"the refusal must name the -resume form and the card")
+		Expect(out.String()).To(ContainSubstring("-expect-option"),
+			"the refusal must name the expected option")
+		Expect(runner.calls).To(Equal([]string{cmd}),
+			"the approved command must run exactly once for one answer")
+		Expect(storeClient.posts).To(Equal(0),
+			"a re-run must add no store item under the answered key")
+	})
+})
