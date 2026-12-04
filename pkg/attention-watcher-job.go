@@ -881,7 +881,12 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if j.currentDateTimeGetter.Now().Time().Before(answeredAt.Add(AttentionDeliveryBound)) {
 		return
 	}
-	if report != nil && report.Carrier == attentionWatcherUndeliverableCarrier &&
+	// ⚠️ An OPERATOR dismissal is "already marked" too. Without it, a stale held
+	// snapshot lets this marker overwrite the operator's `operator:board:dismissed`
+	// with the watcher's carrier on a card the operator already closed.
+	if report != nil &&
+		(report.Carrier == attentionWatcherUndeliverableCarrier ||
+			report.Carrier == operatorDismissedCarrier) &&
 		report.AttemptedAt != nil &&
 		!report.AttemptedAt.Time().Before(answeredAt) {
 		return

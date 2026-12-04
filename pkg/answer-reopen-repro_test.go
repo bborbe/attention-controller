@@ -98,13 +98,15 @@ var _ = Describe("A board answer that cannot be delivered (049c338e reproduction
 		Expect(closed.State).To(Equal(pkg.ClosedState))
 		Expect(closed.ClosedAt).NotTo(BeNil())
 
-		// DEFECT 2: the retry attempt is overwritten with the undeliverable
-		// marker, and its attempted_at becomes the close time rather than the
-		// delivery attempt's (measured: 18:30:08.212Z, not 18:27:58Z).
+		// The retry attempt is overwritten with a terminal marker, and its
+		// attempted_at becomes the close time rather than the delivery attempt's
+		// (measured: 18:30:08.212Z, not 18:27:58Z). An ARM-caused close now carries
+		// its own truthful carrier — the operator dismissing the card — not the
+		// watcher's "gave up" carrier.
 		report, err := store.Delivery(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(report.Status).To(Equal(pkg.FailedStatus))
-		Expect(report.Carrier).To(Equal("watcher:attention-watcher:undeliverable"))
+		Expect(report.Carrier).To(Equal("operator:board:dismissed"))
 
 		// DEFECT 3: the card is absent from the open view, so nothing re-asks and
 		// the operator's answer reads as handled.
