@@ -92,8 +92,15 @@ var _ = Describe("reopen across two ticks on a real store", func() {
 	// failed+undeliverable and reopens a card the wrapper will refuse again.
 	It("does not reopen a refused verdict across two ticks", func() {
 		item := heldCard("refuse-gate")
+		// A refuse writes a `failed` record under the PLAIN carrier. Pre-record it
+		// rather than scripting a pane verdict: #391 routes a permission card's
+		// delivery through the headless arm, so the report — not the pane carrier's
+		// verdict — is what the bound reads.
+		_, err := store.RecordAttempt(
+			ctx, item.ItemID, pkg.AttentionWatcherCarrier, pkg.FailedOutcome, "",
+		)
+		Expect(err).To(BeNil())
 		job := jobAt(pastBound(item))
-		carrier.verdict = pkg.DeliveryRefuse
 
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 		afterOne, err := store.Get(ctx, item.ItemID)
