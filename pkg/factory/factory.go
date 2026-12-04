@@ -113,6 +113,23 @@ func CreateAttentionAnswerHandlerWithVerifier(
 	return handler.NewAttentionAnswerHandlerWithVerifier(store, verifier)
 }
 
+// CreateAttentionAnswerHandlerWithLiveness creates the answer handler with the
+// answerer derivation wired to the session registry.
+//
+// It builds the verifier here rather than in main.go because main.go sits at
+// the repo's 2000-line ceiling and the wiring is not what that file is for. A
+// nil liveness disables the manager-tier half; the board-token half is added by
+// release 2 when the token is injected into the served page.
+func CreateAttentionAnswerHandlerWithLiveness(
+	store pkg.AttentionStore,
+	liveness pkg.SessionLivenessChecker,
+) http.Handler {
+	return handler.NewAttentionAnswerHandlerWithVerifier(
+		store,
+		&handler.BoardTokenVerifier{Liveness: liveness},
+	)
+}
+
 // CreateAttentionEscalateHandler creates the handler that records which
 // session is carrying an item, as an atomic compare-and-set.
 func CreateAttentionEscalateHandler(store pkg.AttentionStore) http.Handler {

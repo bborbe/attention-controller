@@ -18,7 +18,7 @@ import (
 // token is minted by the controller at start and injected into the page it
 // serves, so holding it is evidence the request came from a page the controller
 // handed out — not from a caller that chose a header.
-const BoardTokenHeader = "X-Board-Token"
+const BoardTokenHeader = "X-Board-Token" //nolint:gosec // a header name, not a credential
 
 // AnswererIdentity is who the controller could prove sent a request, as
 // distinct from who the body claimed. Arm is what the controller is willing to

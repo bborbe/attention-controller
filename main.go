@@ -1786,12 +1786,6 @@ func registerAttentionAPIRoutes(
 	ttsURL string,
 	liveness pkg.SessionLivenessChecker,
 ) {
-	// One verifier for the answer route. A nil liveness disables the
-	// manager-tier half (the bearer-gated store listener is already gated), and
-	// an empty board token disables the operator half until release 2 injects it
-	// into the served page. Release 1 observes: the derivation is recorded and
-	// nothing is refused.
-	answererVerifier := &handler.BoardTokenVerifier{Liveness: liveness}
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionPushHandler(store))
@@ -1813,7 +1807,7 @@ func registerAttentionAPIRoutes(
 		Handler(factory.CreateAttentionMisroutesHandler(store))
 	router.Path("/api/1.0/attention/{itemID}/answer").
 		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandlerWithVerifier(store, answererVerifier))
+		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness))
 	// Escalation is not a transition: the item stays open, and this route
 	// records which session is carrying it. First to stamp wins; the loser
 	// reads the item back rather than stamping over it.
