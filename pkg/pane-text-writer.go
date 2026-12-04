@@ -242,13 +242,20 @@ func observeComposerText(text string) ComposerObservation {
 	return ComposerObservation{State: ComposerBusy, Line: content}
 }
 
-// composerContent strips the prompt glyph and the single padding space it draws.
+// composerContent strips the prompt glyph and the single padding character it
+// draws.
 //
-// ⚠️ Exactly ONE space. An empty composer renders `❯ `, so a human's space-only
-// draft renders `❯  ` and must read as busy, never as empty — trimming all
-// whitespace would let the carrier type into a draft it cannot see.
+// ⚠️ Exactly ONE padding character, and it may be a NON-BREAKING SPACE. Live
+// panes draw `❯` + U+00A0 (bytes `e2 9d af c2 a0 0a`), while a scratch shell
+// draws `❯` + an ASCII space; stripping only the ASCII space made a genuinely
+// empty composer read `busy` with a line of U+00A0 on every real pane, and the
+// carrier then refused to type. A human's space-only draft is `❯` + padding +
+// a space, so it still reads busy rather than empty.
 func composerContent(line string) string {
 	content := strings.TrimPrefix(line, composerPromptGlyph)
+	if strings.HasPrefix(content, " ") {
+		return strings.TrimPrefix(content, " ")
+	}
 	return strings.TrimPrefix(content, " ")
 }
 
@@ -296,10 +303,14 @@ var menuRowPattern = regexp.MustCompile(`^\d+\.\s`)
 // turn a typed answer into a dialog.
 const menuScanLines = 12
 
-// composerScanLines bounds how far up the pane the composer is looked for. The
-// input is drawn near the bottom, under the transcript and above the status
-// line; an older echoed prompt higher up is not the input line.
-const composerScanLines = 8
+// composerScanLines bounds how far up the pane the composer is looked for.
+//
+// ⚠️ Generous on purpose. The input sits above a status panel that is routinely
+// six lines tall (model, mode, background tasks, the task list) and grows with
+// the task list; an eight-line bound missed the composer on live panes and
+// returned `unknown`, which blocks every delivery to them. Forty rows still
+// rejects an echoed prompt buried in the scrollback.
+const composerScanLines = 40
 
 // Text returns the pane's visible text.
 func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {

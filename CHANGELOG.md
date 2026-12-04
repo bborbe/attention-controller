@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the composer parser reads the live non-breaking-space padding, so an empty composer is empty again.** Live panes draw `❯` + U+00A0 (the line's bytes are `e2 9d af c2 a0 0a`); `composerContent` stripped only an ASCII space, so a genuinely empty composer read `busy` with a line of U+00A0 on every real pane. `composerScanLines` also rises from 8 to 40: the input sits above a status panel that is routinely six lines tall and grows with the task list, and the eight-line bound returned `unknown` on live panes, which blocks every delivery to them. Measured 2026-12-04 on the deployed `v0.121.0`: panes 530 and 700 read `composer is unreadable` 10 carrier lines each within four minutes of the restart. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
+
 ## v0.121.0
 
 - feat: **the answer route derives the answerer's identity and logs every write whose declared identity it could not verify.** `pkg/handler/answerer-identity.go` adds a `BoardTokenVerifier`: the operator channel is a token minted at start and held by the board page (`X-Board-Token`, compared with `subtle.ConstantTimeCompare`), and a manager-tier answer is verified by resolving its `resolved_by` against the session registry. The declared arm is never trusted — the arm recorded is the one a check proved. Release 1 of a three-release rollout and **observe only**: it refuses nothing, and the unverified lines it writes are the caller inventory's check before enforcement ships. The board token is not yet injected into the page (release 2), so board answers currently log as unverified by design. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
