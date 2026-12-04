@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.121.2
 
 - fix: **a `retrying` answer the wrapper did not accept, and a `failed` answer the watcher's bound marked, now reopen the card with the failure reason shown.** `reopenableReport` extends the reopen beyond `never_attempted`: a `retrying` report whose attempt carries no acceptance reopens (a genuine pane retry), while one the wrapper ACCEPTED does not (re-asking hits the already-answered guard); a `failed` report reopens only under the watcher's own undeliverable carrier, never a refuse's, so a refused verdict is not re-asked forever. The bound marker is scoped to the reopen predicate, so it no longer relabels a refuse or a hold with the undeliverable carrier. `Card.tsx` renders `failed_reason` on the reopened row. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
 - fix: **the composer parser reads the live non-breaking-space padding, so an empty composer is empty again.** Live panes draw `❯` + U+00A0 (the line's bytes are `e2 9d af c2 a0 0a`); `composerContent` stripped only an ASCII space, so a genuinely empty composer read `busy` with a line of U+00A0 on every real pane. `composerScanLines` also rises from 8 to 40: the input sits above a status panel that is routinely six lines tall and grows with the task list, and the eight-line bound returned `unknown` on live panes, which blocks every delivery to them. Measured 2026-12-04 on the deployed `v0.121.0`: panes 530 and 700 read `composer is unreadable` 10 carrier lines each within four minutes of the restart. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
