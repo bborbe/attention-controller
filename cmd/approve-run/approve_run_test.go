@@ -41,6 +41,35 @@ type fakeStore struct {
 	postFunc func(context.Context, pkg.PushRequest) (pkg.Item, error)
 	posts    []pkg.PushRequest
 	gets     []pkg.ItemID
+	attempts []attemptCall
+}
+
+// attemptCall is one RecordAttempt invocation, kept so a spec can prove the
+// client told the store the answer was consumed.
+type attemptCall struct {
+	ItemID        pkg.ItemID
+	Carrier       string
+	Outcome       pkg.DeliveryOutcome
+	Reason        string
+	TargetSession string
+}
+
+func (s *fakeStore) RecordAttempt(
+	_ context.Context,
+	itemID pkg.ItemID,
+	carrier string,
+	outcome pkg.DeliveryOutcome,
+	reason string,
+	targetSession string,
+) error {
+	s.attempts = append(s.attempts, attemptCall{
+		ItemID:        itemID,
+		Carrier:       carrier,
+		Outcome:       outcome,
+		Reason:        reason,
+		TargetSession: targetSession,
+	})
+	return nil
 }
 
 func (s *fakeStore) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
@@ -151,6 +180,25 @@ var _ = Describe("approve-run", func() {
 			Expect(stdoutOf(opts)).To(ContainSubstring("APPROVED: " + testItemID))
 			Expect(stdoutOf(opts)).To(ContainSubstring("EXIT: 7"))
 			Expect(run_.calls).To(Equal([]string{"echo hi"}))
+		})
+
+		It("records the answer as delivered before running, so it is not re-delivered", func() {
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return answeredCard("echo hi", dir, approveLabel), nil
+			}
+
+			opts := newOptions("echo hi")
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(0))
+			Expect(store.attempts).To(HaveLen(1))
+			Expect(store.attempts[0].ItemID).To(Equal(pkg.ItemID(testItemID)))
+			Expect(store.attempts[0].Carrier).To(Equal(consumedCarrier))
+			Expect(store.attempts[0].Outcome).To(Equal(pkg.DeliveredOutcome))
+			Expect(store.attempts[0].TargetSession).To(Equal("session-1"))
 		})
 
 		It("declines without running", func() {
