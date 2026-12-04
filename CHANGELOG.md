@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.121.4
 
 - fix: **the wrapper probe decodes the session's `mode`, so a card's `worker_mode` is the wrapper's own declaration instead of always empty.** `Probe`'s envelope decoded only `state` and `question`, so `WrapperSession.Mode` was never populated and `stampWorkerMode` had nothing to write: every permission card stored an empty `worker_mode` while the wrapper reported `mode: "headless"` for the same session. Measured 2026-12-04 on the deployed v0.121.3 board: 8 of 8 post-deploy permission cards read `worker_mode: null` while the wrapper record for the same session carried `mode: "headless"`. The spec that covered the stamping drove `fakeGateWrapper.SessionMode`, which returns a mode directly, so it never exercised `Probe` — two new `Probe`-level specs now cover it (mode decoded, and a record with no mode left empty so an absent declaration stays distinguishable). Task: cd17c514-a4fd-4d49-b69f-57d678908f6b
 
