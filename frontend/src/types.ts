@@ -29,6 +29,78 @@ export const MultipleAnswerCardinality: AnswerCardinality = "multiple";
 export type AnswerCardinalities = AnswerCardinality[];
 
 //////////
+// source: answer-delivery.go
+
+/**
+ * AnswerDelivery is the fate of an item's answer at the delivery layer.
+ * ⚠️ It is NOT the attempt outcome (`delivered` / `failed` / `held` /
+ * `retried`). An attempt record says what one arm observed on one try; this
+ * field says what happened to the ANSWER once the delivery layer finished with
+ * it, and it is the value the board reads to decide whether to show a failure
+ * reason on the card. [[Attention Item Schema]] § Delivery attempts → The reopen
+ * contract defines the three values.
+ * Empty means the item has no answer, or an answer written before this field
+ * existed — never a fourth value. A reader must treat empty as "unknown", not
+ * as delivered.
+ */
+export type AnswerDelivery = string;
+/**
+ * DeliveredAnswerDelivery means the answer reached the asking session.
+ */
+export const DeliveredAnswerDelivery: AnswerDelivery = "delivered";
+/**
+ * FailedReturnedAnswerDelivery means the delivery ended undelivered while
+ * the question was still open, and the card was reopened with the failure
+ * reason on its row. See FailedAnswer for the answer it preserves.
+ */
+export const FailedReturnedAnswerDelivery: AnswerDelivery = "failed_returned";
+/**
+ * SentUnrecordedAnswerDelivery means the attempt typed (and may have
+ * submitted) but no outcome was recorded — the answer may have arrived.
+ * ⚠️ It is AMBIGUOUS, not failed: nothing may resend it before
+ * reconciliation, and a surface must not flag it as a failure.
+ */
+export const SentUnrecordedAnswerDelivery: AnswerDelivery = "sent_unrecorded";
+/**
+ * AnswerDeliveries is a collection of AnswerDelivery.
+ */
+export type AnswerDeliveries = AnswerDelivery[];
+/**
+ * FailedAnswer preserves the answer a failed delivery could not carry, so a
+ * reopened card never loses what the operator said.
+ * ⚠️ It exists because the reopen CLEARS the live answer fields (answered_at,
+ * answered_by, decision, answer, answers) to make the card answerable again. The
+ * schema requires the returned card to keep the failed answer's value, answerer
+ * and time, and the id of the attempt that failed ([[Attention Item Schema]]
+ * § Delivery attempts → The reopen contract). Folding that into the live fields
+ * instead would leave the card looking answered.
+ */
+export interface FailedAnswer {
+  /**
+   * Value is the answer's human-readable content — the decision for a
+   * `permission` card, the text or option label otherwise.
+   */
+  value?: string;
+  /**
+   * AnsweredBy is the arm that supplied the answer.
+   */
+  answered_by?: string;
+  /**
+   * AnsweredAt is when the answer arrived.
+   */
+  answered_at?: any /* libtime.DateTime */;
+  /**
+   * AttemptID names the delivery attempt that failed. ⚠️ Empty when the
+   * attempt id could not be determined; it is recorded, never invented.
+   */
+  attempt_id?: string;
+  /**
+   * Reason is why the delivery failed, as the carrier reported it.
+   */
+  reason?: string;
+}
+
+//////////
 // source: answer-kind.go
 
 /**
@@ -851,18 +923,6 @@ export const TopicTargetPrefix = "topic:";
  */
 export const FleetTarget: Target = "fleet";
 /**
- * GoalTierWindow is a goal manager's answer window.
- */
-export const GoalTierWindow = 120 * any /* time.Second */;
-/**
- * TopicTierWindow is a topic manager's answer window.
- */
-export const TopicTierWindow = 300 * any /* time.Second */;
-/**
- * FleetTierWindow is the fleet manager's answer window.
- */
-export const FleetTierWindow = 600 * any /* time.Second */;
-/**
  * UndeterminedTarget is the target a card falls to when no tier can be
  * determined. It is OperatorTarget by the schema's fail-open direction: an
  * unresolvable card is the operator's, never nobody's.
@@ -971,14 +1031,14 @@ export interface BoardView {
   /**
    * CanRelease reports that this card's answer can be delivered by the board:
    * it is an open `permission` card whose hook invocation is live. When it is
-   * false the card offers no Allow/Deny control, because a decision taken there
-   * could not reach the prompt in the pane.
+   * false the card offers no Allow/Deny control at all, because a decision
+   * taken there could not reach the prompt in the pane.
    */
   can_release: boolean;
   /**
-   * InvocationID is the live hook invocation holding this card. The board sends
-   * it back with a decision, so a delayed click releases the prompt it was made
-   * on and never its replacement. Empty when no claim is live.
+   * InvocationID is the live hook invocation holding this card, and it is what
+   * the board sends back with a decision so a delayed click releases the prompt
+   * it was made on and never its replacement. Empty when no claim is live.
    */
   invocation_id: string;
 }
@@ -1262,3 +1322,31 @@ export const ElevatedRisk: Risk = "risk";
  * Risks is a collection of Risk.
  */
 export type Risks = Risk[];
+
+//////////
+// source: worker-mode.go
+
+/**
+ * WorkerMode is the kind of worker a session is, as its own supervisor resolved
+ * it at spawn.
+ * ⚠️ It is declared by the producer and stored unchanged. The store never derives
+ * it: a tab session and a headless one differ in something the store cannot
+ * observe from a card, and a derived value would silently disagree with the
+ * process that actually holds the gate.
+ */
+export type WorkerMode = string;
+/**
+ * HeadlessWorkerMode is a session with no pane, whose stdin is owned by its
+ * supervisor. It cannot receive a keystroke, so a claimless answer is the
+ * only channel it has.
+ */
+export const HeadlessWorkerMode: WorkerMode = "headless";
+/**
+ * InteractiveWorkerMode is a session with a pane and an operator at the
+ * keyboard.
+ */
+export const InteractiveWorkerMode: WorkerMode = "interactive";
+/**
+ * WorkerModes is a collection of WorkerMode.
+ */
+export type WorkerModes = WorkerMode[];
