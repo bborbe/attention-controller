@@ -247,7 +247,7 @@ func observeComposerText(text string) ComposerObservation {
 	}
 	content := composerDraft(lines, composerAt)
 	live := composerIsLive(lines, composerAt)
-	if content == "" {
+	if content == "" || isComposerPlaceholder(content) {
 		return ComposerObservation{State: ComposerEmpty, Live: live}
 	}
 	if isMenuRow(composerContent(lines[composerAt]), lines) {
@@ -292,6 +292,32 @@ func composerRows(lines []string, composerAt int) []string {
 // composerDraft returns the composer's whole draft as one string, for logging.
 func composerDraft(lines []string, composerAt int) string {
 	return strings.Join(composerRows(lines, composerAt), "")
+}
+
+// composerPlaceholders are the hints the TUI draws INSIDE the composer when it
+// holds no draft.
+//
+// ⚠️ They are not text. A busy session queues a typed message and replaces the
+// draft with `Press up to edit queued messages`; reading that hint as a draft
+// made every delivery to the pane refuse with "composer holds text this delivery
+// did not type" — 529 lines in one afternoon, captured 2026-12-04 on pane 729
+// (`e2 9d af c2 a0` + `Press up to edit queued messages`).
+//
+// The list is evidence-driven: add a string only after capturing it from a live
+// pane, never from memory.
+var composerPlaceholders = []string{
+	"Press up to edit queued messages",
+}
+
+// isComposerPlaceholder reports whether the composer's content is one of the
+// TUI's own hints rather than a draft.
+func isComposerPlaceholder(content string) bool {
+	for _, placeholder := range composerPlaceholders {
+		if content == placeholder {
+			return true
+		}
+	}
+	return false
 }
 
 // isSeparatorRow reports whether a row is the horizontal rule the TUI draws under

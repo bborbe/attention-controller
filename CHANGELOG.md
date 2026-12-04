@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the queued-message hint is not a draft, so a delivery to a busy session is no longer refused as foreign text.** A busy session queues a typed message and replaces the composer's draft with `Press up to edit queued messages`; `pkg/pane-text-writer.go` classified that hint as a `busy` composer holding text, so every delivery to such a pane refused with `composer holds text this delivery did not type` — 529 lines in one afternoon, plus 177 `changed before Enter 2 (composer holds other text)`. The hint is now a captured placeholder and reads as an EMPTY composer. Captured 2026-12-04 on pane 729: `e2 9d af c2 a0` + `Press up to edit queued messages`. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
+
 ## v0.122.0
 
 - feat: **the escalation delays and channel windows are one definition, and a violating configuration fails start.** `pkg/windows` is the single definition (`windows.json`, embedded): goal 120 s, topic 300 s, fleet 600 s, tab hook 1020 s, worker-question 1020 s, headless park 1020 s. `EscalateAfter`, the tab permission hook's `HookDeadline`, the claim TTL and the start-time check all read it; none keeps a literal. Rule R17 — a channel's window must outlast the card's route to its last answerer — is enforced at start: `Validate` refuses a definition whose tab hook or headless park is below the longest route (goal → topic → fleet → operator, 1020 s). The tab hook deadline moves 540 → 1020 s, which is inert until the hook's manifest `timeout` in `claude-supervisor` is raised past it. Task: c70d4c79-3976-4280-a06a-4c9c425f1f38
