@@ -304,16 +304,15 @@ func (j *attentionWatcherJob) prunePending(items Items) {
 }
 
 // closeOverdueHeld is the hold's bounded fallback: an open, answered card whose
-// delivery never succeeded must leave the open set past AttentionDeliveryBound.
+// delivery never succeeded must stop being carried past AttentionDeliveryBound.
 //
-// ⚠️ It SETTLES the card to answered, it does not CLOSE it. Settling satisfies
-// both constraints at once: the card leaves the open set (SC4) and the `failed`
-// marker renders on the dimmed answered record — a CLOSED card is not on the board
-// at all, so closing here would hide the very marker SC4 requires. Settling also
-// keeps the answer DELIVERABLE: an answered card is still carried by the retry
-// loop, so a late delivery lands and the answer is not dropped while the worker's
-// gate is still open — which is what closing would do, contradicting
-// AttentionDeliveryBound's own "retry past the bound" contract.
+// ⚠️ AMENDED 2026-12-03 — it REOPENS the card, it does not settle or close it.
+// Where this used to settle an undelivered held card to `answered` (leaving the
+// open set with a dimmed failed marker), it now returns the card to `open` with
+// its failure reason on the row, so the operator can see the answer did not
+// arrive and answer again. The settle survives only for the delivered-but-still-
+// open case, where the answer DID land and the card only needs to leave the open
+// set. See [[Attention Item Schema]] § Delivery attempts → The reopen contract.
 func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items) {
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
@@ -348,10 +347,13 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.settleAnswer(ctx, item)
 			continue
 		}
+		// Mark first, for EVERY non-delivered report: #395's rule is that an
+		// overdue card is marked failed and left visible. Reopening is the extra
+		// step, taken only for a genuine `never_attempted` non-delivery.
 		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
-		// Settle to answered (not close): leaves the open set, renders the failed
-		// marker, and keeps the card deliverable for a late retry.
-		j.settleAnswer(ctx, item)
+		if reopenableReport(report) {
+			j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
+		}
 	}
 }
 
@@ -661,9 +663,12 @@ func (j *attentionWatcherJob) deliver(
 	case DeliveryRetry:
 		// A busy or unreadable composer has not failed yet, so it is not marked
 		// as a failure — but it must not retry UNRECORDED either. Past
-		// AttentionDeliveryBound the operator is told, and the retry continues.
+		// AttentionDeliveryBound the card is returned to the answerable set
+		// instead of being marked and settled.
 		j.recordRetry(ctx, item, report)
-		j.markUndeliverableIfOverdue(ctx, item, report, reason)
+		if j.reopenIfOverdue(ctx, item, report, reason) {
+			return
+		}
 		j.maybePark(ctx, item, count, verdict, reason)
 	default:
 		// `resolved`: the gate was already gone — nothing left to deliver. It is
@@ -896,33 +901,38 @@ func (j *attentionWatcherJob) recordRetry(
 	j.recordAttemptAs(ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget)
 }
 
-// markUndeliverableIfOverdue records a terminal `failed` attempt for an answer
-// that has sat in a retry loop past AttentionDeliveryBound, so the operator is
-// told instead of waiting blind.
+// reopenableReport reports whether a delivery report describes a genuine
+// non-delivery, which is the only shape that may be reopened.
 //
-// ⚠️ It MARKS, it does not stop. The `failed` record is not terminal for the
-// arm: `retryDue` spaces the next attempt by AttentionDeliveryRetryBackoff, and
-// a later DeliveryOK overwrites the record with a settled `delivered`
-// (RecordAttempt is first-write-wins on the settlement). Dropping the entry here
-// would lose the answer while its gate stays open — the 2026-10-04 age-gate
-// lesson.
+// ⚠️ ONLY `never_attempted` reopens, and the narrowness is deliberate. Agreed
+// 2026-12-04 with the headless-answer task (#395), which corrected four
+// over-broad cases:
+//   - `retrying` is ambiguous: `deliverPermission` returns `retry` when the
+//     wrapper ACCEPTED the answer and `AwaitRelease` timed out. Reopening that
+//     re-asks a verdict the wrapper already holds and the second post hits the
+//     already-answered guard (409), which then settles the card `failed` — a
+//     delivered verdict recorded as a failure. Excluded until #395's accepted
+//     phase lands on the attempt record.
+//   - `failed` is not one cause: a `DeliveryRefuse` also writes `FailedOutcome`,
+//     and reopening re-asks a verdict the wrapper refuses again forever.
+//   - `pre_trail_unknown` proves nothing (no record before the epoch), so
+//     reopening it would re-ask every pre-trail card on the first tick.
+//   - `held` is a deliberate hold or the carrier's `resolved` verdict (a gate
+//     already gone).
 //
-// ⚠️ Exactly ONE marker per answer, and "already marked" is answered by the
-// marker's OWN carrier — not by the presence of any attempt at or after the
-// answer. A `refuse` records a FailedOutcome under the plain carrier before a
-// retry loop starts, so the earlier rule suppressed the marker for every card
-// that was refused once and then looped (measured 2026-11-17 on f1b46ed9…:
-// 1216 s of retries, zero markers). Without the per-answer guard the marker
-// would be re-written every backoff window for the life of the card.
+// A nil report (the read failed) is also excluded: a failed read is not evidence
+// of a non-delivery.
+func reopenableReport(report *DeliveryReport) bool {
+	return report != nil && report.Status == NeverAttemptedStatus
+}
+
+// markUndeliverableIfOverdue records the terminal `failed` marker for an answer
+// that has sat in a retry loop past AttentionDeliveryBound.
 //
-// ⚠️ The attempt bucket holds ONE record per item, so this marker's carrier
-// survives only until another arm writes that record (a refuse, a headless
-// settle). A card that alternates refuse/retry after the bound therefore writes
-// one extra marker per alternation — bounded, not a loop, and the same property
-// the pre-fix code had. The retry loop writes its own record under
-// attentionWatcherRetryCarrier — a different carrier, so it neither satisfies
-// nor suppresses this guard — which is what makes this carrier a reliable
-// "already marked" for the loop it bounds.
+// ⚠️ It MARKS, it does not stop and it does not settle. This is the marker half
+// of the bound, kept exactly as #395 landed it: an overdue card is marked failed
+// and left visible. The REOPEN half (return the card to `open`) is the next
+// step and belongs to the reopen contract, not to this marker.
 func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	ctx context.Context,
 	item Item,
@@ -936,7 +946,12 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if j.currentDateTimeGetter.Now().Time().Before(answeredAt.Add(AttentionDeliveryBound)) {
 		return
 	}
-	if report != nil && report.Carrier == attentionWatcherUndeliverableCarrier &&
+	// ⚠️ An OPERATOR dismissal is "already marked" too. Without it, a stale held
+	// snapshot lets this marker overwrite the operator's `operator:board:dismissed`
+	// with the watcher's carrier on a card the operator already closed.
+	if report != nil &&
+		(report.Carrier == attentionWatcherUndeliverableCarrier ||
+			report.Carrier == operatorDismissedCarrier) &&
 		report.AttemptedAt != nil &&
 		!report.AttemptedAt.Time().Before(answeredAt) {
 		return
@@ -954,6 +969,74 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
 		undeliverableTarget,
+	)
+}
+
+// reopenIfOverdue marks a still-undelivered answer past the bound and then
+// returns its card to the answerable set, and reports whether it did.
+//
+// ⚠️ The order is #395's rule plus the reopen contract: MARK first (the failed
+// attempt is recorded), then REOPEN (the card becomes answerable again). Never
+// settle — settling records the card as answered while the worker was never
+// released, which is the harm the goal exists to remove.
+//
+// ⚠️ It is self-limiting: the reopen clears `answered_at`, so the next cycle
+// sees a plain open card and does not re-trigger.
+func (j *attentionWatcherJob) reopenIfOverdue(
+	ctx context.Context,
+	item Item,
+	report *DeliveryReport,
+	reason string,
+) bool {
+	if item.AnsweredAt == nil {
+		return false
+	}
+	answeredAt := item.AnsweredAt.Time()
+	if j.currentDateTimeGetter.Now().Time().Before(answeredAt.Add(AttentionDeliveryBound)) {
+		return false
+	}
+	if !reopenableReport(report) {
+		return false
+	}
+	j.markUndeliverableIfOverdue(ctx, item, report, reason)
+	j.reopenAfterFailedDelivery(ctx, item, reason)
+	return true
+}
+
+// reopenAfterFailedDelivery returns a held card to the answerable set when its
+// delivery ended undelivered while the question is still open.
+//
+// ⚠️ Order matters: the store reconciles and reopens in one write, then the
+// in-process `pending` entry is forgotten. `forget` alone is NOT the quiesce —
+// it drops only the marker and cannot stop an attempt already running — so it
+// runs AFTER the reopen, never instead of it.
+//
+// ⚠️ The answered_at observed on this snapshot is passed as a compare-and-set:
+// if a second answer arrived since the snapshot was taken, the reopen is a
+// no-op and the fresher answer survives.
+func (j *attentionWatcherJob) reopenAfterFailedDelivery(
+	ctx context.Context,
+	item Item,
+	reason string,
+) {
+	// ⚠️ The attempt id is empty: the store's attempt record carries no id yet
+	// (see the task's attempt-identity work). It is recorded as absent, never
+	// invented.
+	if _, err := j.store.ReopenAfterFailedDelivery(
+		ctx, item.ItemID, "", reason, item.AnsweredAt,
+	); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reopen_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return
+	}
+	j.forget(item.ItemID)
+	glog.V(2).Infof(
+		"job=attention-watcher action=reopened item=%s reason=%q",
+		item.ItemID,
+		reason,
 	)
 }
 

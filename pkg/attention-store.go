@@ -240,6 +240,36 @@ type AttentionStore interface {
 	// evidence; this method does not re-check the attempt trail.
 	SettleAnswer(ctx context.Context, itemID ItemID) (*Item, error)
 
+	// ReopenAfterFailedDelivery returns a card to the answerable set when its
+	// delivery ended undelivered while the question was still open.
+	//
+	// It moves `answered` -> `open`, and a held card (`open` + `answered_at`)
+	// back to `open` with its answer cleared. It keeps the failed answer's
+	// value, answerer and time and the id of the attempt that failed in
+	// FailedAnswer, sets AnswerDelivery to `failed_returned`, clears
+	// `answered_at` so the card is answerable again, and clears the attempt
+	// count and any delivery park so a second answer starts fresh.
+	//
+	// ⚠️ expectedAnsweredAt is a COMPARE-AND-SET, not advice. The caller passes
+	// the answered_at it observed; if the stored item's answered_at differs (a
+	// second answer arrived since that observation) the call is a no-op, so a
+	// stale delivery cycle can never clear a fresher answer. Pass the item's
+	// AnsweredAt as read; nil means "any" and is for tests only.
+	//
+	// ⚠️ It is a no-op on an item that carries no answer (nothing to reopen) and
+	// on an item that is not `answered` or held. It never touches a `closed`
+	// item — a close is terminal. attemptID and reason are recorded, never
+	// invented: an unknown attempt id stays empty.
+	//
+	// See [[Attention Item Schema]] § Delivery attempts → The reopen contract.
+	ReopenAfterFailedDelivery(
+		ctx context.Context,
+		itemID ItemID,
+		attemptID string,
+		reason string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read
@@ -422,10 +452,16 @@ type AttentionStore interface {
 	// items it drains and a record with nothing to return could never be read.
 	// An empty manager session is ErrManagerSessionRequired — the session is the
 	// key half, and a wake queued for nobody is never drained.
+	//
+	// ⚠️ The write is refused when the wake record already shows a delivery for
+	// this card and target at or after `since`, and the check shares the write's
+	// transaction. `since` is the instant the deferral is about — the batch's own
+	// start — so a delivery that predates it never suppresses the record.
 	PutPendingWake(
 		ctx context.Context,
 		managerSession string,
 		itemID ItemID,
+		since libtime.DateTime,
 	) error
 
 	// DrainPendingWakes returns the wakes owed to managerSession and deletes
@@ -455,6 +491,49 @@ type AttentionStore interface {
 	// second time — exactly-once would hold within each path but not across
 	// them. An unknown key is not an error.
 	ClearPendingWakes(ctx context.Context, managerSession string, itemIDs []ItemID) error
+
+	// AppendWakeEvent writes one timestamped event to the append-only wake
+	// record: a reservation, a release, a delivery or an uncertain send.
+	AppendWakeEvent(ctx context.Context, event WakeEvent) error
+
+	// WakeEvents returns one card's wake record, oldest first.
+	WakeEvents(ctx context.Context, itemID ItemID) ([]WakeEvent, error)
+
+	// WakeDeliveredSince reports whether the record shows a delivery for this
+	// card and target at or after since.
+	WakeDeliveredSince(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+		since libtime.DateTime,
+	) (bool, error)
+
+	// WakeReplayLine returns the line the most recent attempt put into the pane
+	// for this card and target, when that attempt has no recorded outcome — the
+	// last event is `attempted` or `uncertain`.
+	//
+	// ⚠️ It is the replay guard: the caller rebuilds the delivery's PendingLine
+	// from it, so the carrier's at-most-once check runs even for a bare send,
+	// which skips the transcript check when no marker is present. A settled
+	// attempt returns no line.
+	WakeReplayLine(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+	) (string, bool, error)
+
+	// ReserveWake takes one allowance for a card and target inside a rolling
+	// WakeBudgetWindow, or refuses at WakeBudgetCap. The read and the write share
+	// one transaction, so a typed send and a store drain racing at the last
+	// allowance cannot both be granted.
+	ReserveWake(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+		carrier string,
+		stateAtEmission string,
+		now libtime.DateTime,
+	) (bool, error)
 
 	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
 	// one read transaction — the deliver arm consults it for every item on every

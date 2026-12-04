@@ -56,6 +56,9 @@ func NewAttentionStore(
 		pendingWakes: libkv.NewStoreTx[string, Item](
 			pendingWakeBucketName,
 		),
+		wakeEvents: libkv.NewStoreTx[string, WakeEvent](
+			wakeEventBucketName,
+		),
 		db:                     db,
 		itemIDGenerator:        itemIDGenerator,
 		sessionLivenessChecker: sessionLivenessChecker,
@@ -200,6 +203,7 @@ type attentionStore struct {
 	parks                  libkv.StoreTx[string, DeliveryPark]
 	pendingWakes           libkv.StoreTx[string, Item]
 	claims                 libkv.StoreTx[string, Claim]
+	wakeEvents             libkv.StoreTx[string, WakeEvent]
 	db                     libkv.DB
 	itemIDGenerator        ItemIDGenerator
 	sessionLivenessChecker SessionLivenessChecker
@@ -1337,6 +1341,13 @@ func (a *attentionStore) Answer(
 			item.State = AnsweredState
 		}
 		item.AnsweredBy = answeredBy
+		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
+		// answered again, so it is no longer `failed_returned` and the previous
+		// failure's reason no longer describes it. Without this a re-answered
+		// reopened card renders permanently undeliverable with a stale reason —
+		// the board row's Undeliverable() keys on AnswerDelivery == failed_returned.
+		item.AnswerDelivery = ""
+		item.FailedAnswer = nil
 		// Stamped from the caller's declaration, never derived and never
 		// authenticated. An empty value is written as empty rather than
 		// backfilled from answeredBy: the arm is not an identity, so copying it
@@ -1528,7 +1539,7 @@ func (a *attentionStore) Close(
 		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient); err != nil {
 			return err
 		}
-		if err := a.closeItem(ctx, tx, item); err != nil {
+		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
 		result = item
@@ -1861,7 +1872,7 @@ func (a *attentionStore) closeAnsweredItem(
 	// answeredBy is deliberately NOT written: this is the answered -> closed
 	// row, and that field already names the arm that answered. Overwriting it
 	// here would replace the answerer with the sweeper.
-	if err := a.closeItem(ctx, tx, item); err != nil {
+	if err := a.closeItem(ctx, tx, item, ""); err != nil {
 		return false, errors.Wrapf(ctx, err, "close answered item %s failed", key)
 	}
 	return true, nil

@@ -111,6 +111,7 @@ func newBoardView(row boardRow) pkg.BoardView {
 		DeliveryStatus:  string(row.DeliveryStatus),
 		DeliveryOutcome: row.DeliveryOutcome(),
 		Undeliverable:   row.Undeliverable(),
+		FailedReason:    row.FailedReason,
 		SpeakEnabled:    row.Speak,
 		Risk:            row.Risk,
 		BlastRadius:     row.BlastRadius,
