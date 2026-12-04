@@ -25,29 +25,31 @@ func TestManagerWakeSegmentCarriesTargetAndClass(t *testing.T) {
 			item: Item{
 				ItemID:         "abc123",
 				Target:         OperatorTarget,
-				InterruptClass: InterruptClass("approve"),
+				InterruptClass: ApproveInterruptClass,
 				Payload:        "Approve the deploy",
 			},
-			want: "abc123 target=operator class=approve: Approve the deploy",
+			want: `abc123 target="operator" class="approve": Approve the deploy`,
 		},
 		{
-			name: "goal target and pick class",
+			// A goal slug is a vault title, so it carries spaces and a colon.
+			// The quotes are what keep the field tokenizable.
+			name: "goal target with a spaced slug and pick class",
 			item: Item{
 				ItemID:         "def456",
-				Target:         Target(GoalTargetPrefix + "Some Goal"),
-				InterruptClass: InterruptClass("pick"),
+				Target:         Target(GoalTargetPrefix + "Trading: Deploy to Prod"),
+				InterruptClass: PickInterruptClass,
 				Payload:        "Pick one",
 			},
-			want: "def456 target=goal:Some Goal class=pick: Pick one",
+			want: `def456 target="goal:Trading: Deploy to Prod" class="pick": Pick one`,
 		},
 		{
 			name: "empty target reads as operator",
 			item: Item{
 				ItemID:         "ghi789",
-				InterruptClass: InterruptClass("ack"),
+				InterruptClass: AckInterruptClass,
 				Payload:        "Acknowledged",
 			},
-			want: "ghi789 target=operator class=ack: Acknowledged",
+			want: `ghi789 target="operator" class="ack": Acknowledged`,
 		},
 		{
 			name: "empty class reads as unknown",
@@ -55,18 +57,18 @@ func TestManagerWakeSegmentCarriesTargetAndClass(t *testing.T) {
 				ItemID: "jkl012",
 				Target: FleetTarget,
 			},
-			want: "jkl012 target=fleet class=unknown",
+			want: `jkl012 target="fleet" class="unknown"`,
 		},
 		{
 			name: "session name sits between id and the fields",
 			item: Item{
 				ItemID:         "mno345",
 				Target:         OperatorTarget,
-				InterruptClass: InterruptClass("routine"),
+				InterruptClass: ApproveInterruptClass,
 				Payload:        "FYI",
 			},
 			provenance: Provenance{SessionName: "Fleet Manager"},
-			want:       "mno345 (Fleet Manager) target=operator class=routine: FYI",
+			want:       `mno345 (Fleet Manager) target="operator" class="approve": FYI`,
 		},
 	}
 	for _, test := range tests {
@@ -87,19 +89,19 @@ func TestManagerWakeBatchLineKeepsEachItemsFields(t *testing.T) {
 		{
 			ItemID:         "aaa",
 			Target:         OperatorTarget,
-			InterruptClass: InterruptClass("approve"),
+			InterruptClass: ApproveInterruptClass,
 			Payload:        "First",
 		},
 		{
 			ItemID:         "bbb",
 			Target:         Target(GoalTargetPrefix + "Some Goal"),
-			InterruptClass: InterruptClass("pick"),
+			InterruptClass: PickInterruptClass,
 			Payload:        "Second",
 		},
 	}
 	got := managerWakeBatchLine(items, nil)
-	want := "attention gate: aaa target=operator class=approve: First; " +
-		"bbb target=goal:Some Goal class=pick: Second"
+	want := `attention gate: aaa target="operator" class="approve": First; ` +
+		`bbb target="goal:Some Goal" class="pick": Second`
 	if got != want {
 		t.Errorf("managerWakeBatchLine() = %q, want %q", got, want)
 	}

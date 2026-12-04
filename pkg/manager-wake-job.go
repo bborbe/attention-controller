@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1532,8 +1533,8 @@ func managerWakeSegment(item Item, provenance Provenance) string {
 	if provenance.SessionName != "" {
 		segment += " (" + provenance.SessionName + ")"
 	}
-	segment += " target=" + wakeTargetLabel(item.Target) +
-		" class=" + wakeClassLabel(item.InterruptClass)
+	segment += " target=" + strconv.Quote(wakeTargetLabel(item.Target)) +
+		" class=" + strconv.Quote(wakeClassLabel(item.InterruptClass))
 	if label := managerWakeLabel(item.Payload); label != "" {
 		segment += ": " + label
 	}
@@ -1542,15 +1543,20 @@ func managerWakeSegment(item Item, provenance Provenance) string {
 
 // wakeTargetLabel renders an item's target for a wake line.
 //
+// ⚠️ The caller QUOTES this value, and that is load-bearing: a goal/topic
+// target carries a vault title (`goal:Trading: Deploy to Prod`), so an
+// unquoted `target=<value>` would put a `: ` inside the field and the reader
+// could not tell where the target ends and the payload begins.
+//
 // ⚠️ An empty target reads as the operator: the schema's fail-open default, and
 // the same reading IsOperator() gives it. Rendering it blank would leave a
 // pre-migration card looking like a tier the reader could not name, which is
 // exactly the ambiguity the line exists to remove.
 func wakeTargetLabel(target Target) string {
 	if target == "" {
-		return string(OperatorTarget)
+		return OperatorTarget.String()
 	}
-	return string(target)
+	return target.String()
 }
 
 // wakeClassLabel renders an item's interrupt class for a wake line.
@@ -1562,7 +1568,7 @@ func wakeClassLabel(class InterruptClass) string {
 	if class == "" {
 		return "unknown"
 	}
-	return string(class)
+	return class.String()
 }
 
 // managerWakeLabel flattens an item's payload to one bounded line.

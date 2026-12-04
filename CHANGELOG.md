@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: **every manager wake line names the card's target and interrupt class, so a manager can tell whether a card is its own to answer.** `managerWakeSegment` (`pkg/manager-wake-job.go`) now renders `<item_id> (<session>) target=<value> class=<class>: <payload>` for each card, on every segment rather than once for the batch — a batch can mix tiers, and one header would state a tier the batch does not have. An empty target reads as `operator` (the schema's fail-open default, the same reading `IsOperator()` gives it); an empty class reads as `unknown` rather than being omitted, because a missing token reads as "not applicable". Task: e7321644-3781-4625-8d1c-71d2aefbce7c
+- fix: **every batched manager wake line names the card's target and interrupt class, so a manager can tell whether a card is its own to answer.** `managerWakeSegment` (`pkg/manager-wake-job.go`) now renders `<item_id> (<session>) target="<value>" class="<class>": <payload>` for each card, on every segment rather than once for the batch — a batch can mix tiers, and one header would state a tier the batch does not have. Both values are quoted: a goal/topic target is a vault title and carries spaces and colons, so an unquoted field would not be tokenizable. An empty target reads as `operator` (the schema's fail-open default, the same reading `IsOperator()` gives it); an empty class reads as `unknown` rather than being omitted, because a missing token reads as "not applicable". The transcript arm's line is unchanged — its record carries no item id. Task: e7321644-3781-4625-8d1c-71d2aefbce7c
 
 ## v0.121.7
 
