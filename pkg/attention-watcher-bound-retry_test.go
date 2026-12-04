@@ -6,10 +6,10 @@ package pkg_test
 
 // ⚠️ The unbounded-retry defect measured 2026-12-04 lived on the HEADLESS path:
 // two `answered` cards re-attempted every ~2 s after a resume 404 (79→91
-// attempts in 25 s). `headlessAnswerDelivery.retry` has no backoff and a 404 is
-// never terminal, so the loop ran until the process ended. These specs drive
-// that real path — a wrapper answering `retry` — over several ticks, and pin
-// the sticky-park clause on the watcher arm.
+// attempts in 25 s). `headlessAnswerDelivery.retry` has no backoff, so the loop
+// ran until the process ended. The cap is a TIME floor — AttentionDeliveryBound —
+// not a cycle count, so a wrapper that is briefly down or mid-turn is not marked
+// lost after ~16 s. These specs drive the real path and the sticky-park clause.
 
 import (
 	"context"
@@ -27,6 +27,7 @@ var _ = Describe("the headless attempt cap", func() {
 	var (
 		store    *mocks.AttentionStore
 		wrapper  *fakeMessageWrapper
+		clock    libtime.CurrentDateTime
 		delivery pkg.HeadlessAnswerDeliverer
 		item     pkg.Item
 	)
@@ -37,27 +38,27 @@ var _ = Describe("the headless attempt cap", func() {
 		// A resume 404: DeliverMessage returns retry, never terminal.
 		wrapper = &fakeMessageWrapper{verdicts: []pkg.DeliveryVerdict{pkg.DeliveryRetry}}
 		contexts := &fakeAnswerContext{context: pkg.AnswerContext{Cwd: "/workspace"}}
-		delivery = pkg.NewHeadlessAnswerDelivery(
-			store, wrapper, contexts,
-			fakeClock(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)),
-		)
+		clock = libtime.NewCurrentDateTime()
+		delivery = pkg.NewHeadlessAnswerDelivery(store, wrapper, contexts, clock)
 		item = headlessItem("item-1")
 	})
 
-	It("stops at the cap and marks the answer lost with its reason", func() {
-		// Below the cap: every tick retries and is not terminal.
-		for i := 0; i < pkg.HeadlessDeliveryRetryCap-1; i++ {
-			Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
-		}
-		// The cap tick is terminal.
+	It("keeps retrying inside the bound, then marks the answer lost with its reason", func() {
+		// Inside the delivery bound a transient keeps retrying — not lost.
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
+
+		// Past the bound the answer is lost: terminal, under the undeliverable
+		// carrier, with the arm's reason.
+		clock.SetNow(libtime.DateTime(
+			item.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
+		))
 		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 
-		// No further attempt after terminal.
 		before := len(wrapper.delivered)
 		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered).To(HaveLen(before), "a terminal card must not be re-attempted")
 
-		// The card is marked lost under the undeliverable carrier.
 		found := false
 		for i := 0; i < store.RecordAttemptCallCount(); i++ {
 			_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(i)
@@ -66,10 +67,46 @@ var _ = Describe("the headless attempt cap", func() {
 				found = true
 			}
 		}
-		Expect(found).To(BeTrue(), "the answer must be marked lost at the cap")
+		Expect(found).To(BeTrue(), "the answer must be marked lost at the bound")
+		Expect(store.NoteAttemptReasonCallCount()).To(BeNumerically(">=", 1),
+			"the arm's reason must be on the record, not a bare marker")
+	})
 
-		// ...and the arm's reason is on the record, not a bare marker.
-		Expect(store.NoteAttemptReasonCallCount()).To(BeNumerically(">=", 1))
+	It("delivers when the wrapper recovers inside the bound", func() {
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
+		wrapper.verdicts = []pkg.DeliveryVerdict{pkg.DeliveryOK}
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+
+		foundDelivered := false
+		foundUndeliverable := false
+		for i := 0; i < store.RecordAttemptCallCount(); i++ {
+			_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(i)
+			if outcome == pkg.DeliveredOutcome {
+				foundDelivered = true
+			}
+			if carrier == pkg.AttentionWatcherUndeliverableCarrier {
+				foundUndeliverable = true
+			}
+		}
+		Expect(foundDelivered).To(BeTrue())
+		Expect(foundUndeliverable).To(BeFalse(), "a recovery must never be marked lost")
+	})
+
+	It("resets the cap when the card is answered again", func() {
+		clock.SetNow(libtime.DateTime(
+			item.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
+		))
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+
+		// A NEW answer (a later answered_at) must be DELIVERED, not blocked by the
+		// old terminal outcome.
+		newAt := libtime.DateTime(item.AnsweredAt.Time().Add(2 * pkg.AttentionDeliveryBound))
+		reanswered := item
+		reanswered.AnsweredAt = &newAt
+		wrapper.verdicts = []pkg.DeliveryVerdict{pkg.DeliveryOK}
+		Expect(delivery.DeliverHeadless(context.Background(), reanswered).Terminal).To(BeTrue())
+		Expect(wrapper.delivered).To(HaveLen(2),
+			"the new answer must actually be sent, not blocked by the old cap")
 	})
 })
 

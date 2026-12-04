@@ -36,16 +36,6 @@ const (
 	// marker (the headless attempt cap), it stays parked, because a session can be
 	// live and still refuse the answer. See DeliveryPark.
 	DeliveryAttemptParkThreshold = 8
-
-	// HeadlessDeliveryRetryCap is the number of headless delivery attempts after
-	// which a card is marked undeliverable and the arm stops.
-	//
-	// ⚠️ The headless loop has no backoff of its own: a resume 404 is never
-	// terminal, so without a cap a card re-attempts every cycle for the life of
-	// the process — measured 2026-12-04, 79→91 attempts in 25 s on two `answered`
-	// cards. At the cap the arm writes the undeliverable marker and reports
-	// terminal, so the caller stops.
-	HeadlessDeliveryRetryCap = 8
 )
 
 // deliveryParkBucketName is the bucket park records live in. It is a STORAGE
