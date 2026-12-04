@@ -144,6 +144,10 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		Expect(answered.State).To(Equal(pkg.OpenState))
 		Expect(answered.AnsweredAt).NotTo(BeNil())
 		Expect(answered.Decision).To(Equal(pkg.DenyDecision))
+		// The reopen's failure record is CLEARED by the fresh answer, so the card
+		// does not stay flagged undeliverable with a stale reason.
+		Expect(answered.AnswerDelivery).To(BeEmpty())
+		Expect(answered.FailedAnswer).To(BeNil())
 	})
 
 	It("refuses to clear an answer when the observed answered_at does not match", func() {

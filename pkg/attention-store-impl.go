@@ -1333,6 +1333,13 @@ func (a *attentionStore) Answer(
 			item.State = AnsweredState
 		}
 		item.AnsweredBy = answeredBy
+		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
+		// answered again, so it is no longer `failed_returned` and the previous
+		// failure's reason no longer describes it. Without this a re-answered
+		// reopened card renders permanently undeliverable with a stale reason —
+		// the board row's Undeliverable() keys on AnswerDelivery == failed_returned.
+		item.AnswerDelivery = ""
+		item.FailedAnswer = nil
 		// Stamped from the caller's declaration, never derived and never
 		// authenticated. An empty value is written as empty rather than
 		// backfilled from answeredBy: the arm is not an identity, so copying it

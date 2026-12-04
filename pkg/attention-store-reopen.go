@@ -10,6 +10,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -192,6 +193,18 @@ func (a *attentionStore) clearOwnAnsweredRecord(
 func failedAnswerValue(item Item) string {
 	if text, ok := answerText(item); ok {
 		return text
+	}
+	// Multi-question items carry their content in Answers, which answerText does
+	// not read. Join the non-empty values so a multi-question failure is not
+	// preserved as a blank.
+	parts := make([]string, 0, len(item.Answers))
+	for _, qa := range item.Answers {
+		if qa.Value != "" {
+			parts = append(parts, qa.Value)
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, " | ")
 	}
 	if item.Decision != "" {
 		return string(item.Decision)
