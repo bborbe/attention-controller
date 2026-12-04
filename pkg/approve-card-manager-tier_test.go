@@ -388,4 +388,56 @@ var _ = Describe("approve card tiering by its fenced command", func() {
 		Expect(item.Target.IsOperator()).To(BeTrue())
 		Expect(item.EscalateAt).To(BeNil())
 	})
+
+	// SC3, the pre-change reading as the expected value — the REAL classifier,
+	// per operator-only form it names. The census of 2026-12-04T15:10Z rated
+	// every `command-approval:` card before the approve-tier change and all 471
+	// targeted `operator`; this table re-rates one representative command per
+	// form and asserts the store still sends each to the operator, with the
+	// manager's answer refused.
+	//
+	// ⚠️ Skipped when the claude-supervisor classifier is absent (a CI runner has
+	// no marketplace clone). The scripted table above is the CI-runnable
+	// structural pin; this one is the classifier-named evidence.
+	DescribeTable(
+		"SC3 an operator-only command stays with the operator (real classifier)",
+		func(command, form string) {
+			tierer := pkg.NewDefaultPermissionTierer("")
+			if tierer == nil {
+				Skip(
+					"claude-supervisor permission classifier absent; cannot drive the per-form carve-out",
+				)
+			}
+			// The pre-change reading: this command is operator-tier.
+			tier, err := tierer.ClassifyPayload(ctx, "Bash: "+command)
+			Expect(err).To(BeNil())
+			Expect(tier).To(Equal(pkg.RoutineBashTierOperator),
+				"pre-change reading for form %s", form)
+
+			store := buildStore(liveGoalOwner(), tierer)
+			item := pushApprove(store, command, "", pkg.DedupKey("approve-real-"+form))
+
+			// After the change the target is unchanged: the operator.
+			Expect(item.Target).To(Equal(pkg.OperatorTarget),
+				"form %s: an operator-only command must not reach the manager", form)
+			Expect(item.Target.IsOperator()).To(BeTrue())
+			Expect(item.EscalateAt).To(BeNil(), "the operator is terminal")
+
+			_, answerErr := store.Answer(ctx, item.ItemID, "manager", "", "", nil, nil, nil)
+			Expect(errors.Is(answerErr, pkg.ErrOperatorTierLowerArm)).To(BeTrue(),
+				"form %s: a manager must not answer an operator-only card", form)
+		},
+		Entry("prod deploy / make apply", "make apply", "prod"),
+		Entry("admin merge", "gh pr merge 12 --admin", "merge-to-protected"),
+		Entry("secret-touching", "teamvault show my-secret", "secret"),
+		Entry("force push", "git push --force origin master", "force-push/ref-delete"),
+		Entry("cluster mutation", "kubectl delete pod worker-1", "cluster-unknown-env"),
+		Entry(
+			"service restart",
+			"launchctl kickstart -k gui/501/com.bborbe.attention-controller",
+			"service-restart",
+		),
+		Entry("publish", "docker push bborbe/x:1.0", "publish"),
+		Entry("remote host", "ssh prod-host uptime", "remote-host"),
+	)
 })
