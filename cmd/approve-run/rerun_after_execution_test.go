@@ -4,9 +4,10 @@
 
 package main
 
-// This file is the SC2/SC3/SC4 reproduction: a re-run of an identical command
-// whose card was already answered AND executed must refuse immediately, naming
-// the -resume form. It must not post a second card.
+// This file covers a re-run of an identical command whose card was already
+// answered AND executed: it must refuse immediately, naming the -resume form,
+// and must not post a second card. A re-run whose --reason changed is a NEW ask
+// the store leaves open, so it must still post.
 //
 // ⚠️ It drives the REAL helper against a REAL store, so the duplicate is the one
 // the store would close as `redundant_reraise` (measured 2026-12-04: card
@@ -102,9 +103,10 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 
 		// The earlier invocation left its key pointing at that card.
 		Expect(saveState(ctx, dir, key, state{
-			ItemID: item.ItemID.String(),
-			Cmd:    cmd,
-			Cwd:    dir,
+			ItemID:  item.ItemID.String(),
+			Cmd:     cmd,
+			Cwd:     dir,
+			Payload: payloadKey(cmd, dir, ""),
 		})).To(Succeed())
 
 		storeClient := &countingStore{realStoreClient: realStoreClient{store: store}}
@@ -148,5 +150,19 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 			"the approved command must run exactly once for one answer")
 		Expect(storeClient.posts).To(Equal(0),
 			"a re-run must add no store item under the answered key")
+
+		// A different --reason changes the payload, which is part of the store's
+		// re-raise identity: that is a NEW ask it leaves open, so the helper must
+		// post rather than refuse.
+		posted := &bytes.Buffer{}
+		changed := base
+		changed.Stdout = posted
+		changed.Reason = "a different reason"
+		changed.Wait = 0
+		Expect(run(ctx, changed)).NotTo(Equal(0), "an unanswered new ask exits PENDING")
+		Expect(storeClient.posts).To(Equal(1),
+			"a changed reason is a new ask and must still post")
+		Expect(posted.String()).To(ContainSubstring("CARD: "),
+			"a changed reason must post a card, not refuse")
 	})
 })
