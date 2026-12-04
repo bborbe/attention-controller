@@ -37,6 +37,24 @@ func (c *recordingCarrier) TypeIntoPane(
 	return c.verdict, "scripted"
 }
 
+// fakeClaimStore is a scripted ClaimStore: LiveClaim answers the map, and the
+// write halves are unused by the watcher specs.
+type fakeClaimStore struct {
+	live map[pkg.ItemID]*pkg.Claim
+}
+
+func (f *fakeClaimStore) Claim(_ context.Context, claim pkg.Claim) (*pkg.Claim, error) {
+	return &claim, nil
+}
+
+func (f *fakeClaimStore) LiveClaim(_ context.Context, itemID pkg.ItemID) (*pkg.Claim, error) {
+	return f.live[itemID], nil
+}
+
+func (f *fakeClaimStore) Release(_ context.Context, _ pkg.ItemID, _ string) error {
+	return nil
+}
+
 // answeredItem builds an answered card for a session.
 func answeredItem(id string, answeredBy string, decision pkg.Decision) pkg.Item {
 	answeredAt := libtime.NewCurrentDateTime().Now()
@@ -409,13 +427,15 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a delivered-but-open card must settle, not be skipped forever")
 	})
 
-	It("reopens an overdue undelivered held card instead of settling it", func() {
+	It("marks an overdue undelivered held card failed and reopens it, never settling", func() {
 		// Job-level coverage for closeOverdueHeld: an open answered card past the
-		// bound with no delivered attempt must be REOPENED to the answerable set
-		// with its failure reason — not settled to answered and not closed. This
-		// is the 2026-12-03 reversal: the old behaviour marked and settled, so
-		// the operator could not answer again. LivenessRef is cleared so the
-		// deliver path skips it and only the overdue fallback acts.
+		// bound with no delivered attempt must get the visible failed marker AND be
+		// REOPENED to the answerable set with its failure reason. ⚠️ It is
+		// deliberately NOT settled: settling records the card as answered after the
+		// bound expires, which is the harm this goal removes — the operator's verdict
+		// left the board while the worker was never released. Only a CONFIRMED
+		// delivery settles (the DeliveredStatus branch above). LivenessRef is cleared
+		// so the deliver path skips it and only the overdue fallback acts.
 		held := answeredItem("item-1", "operator", pkg.Decision("allow"))
 		held.State = pkg.OpenState
 		held.LivenessRef = ""
@@ -429,10 +449,18 @@ var _ = Describe("attention watcher delivery job", func() {
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
+		wroteFailed := false
+		for i := 0; i < store.RecordAttemptCallCount(); i++ {
+			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(i)
+			if outcome == pkg.FailedOutcome {
+				wroteFailed = true
+			}
+		}
+		Expect(wroteFailed).To(BeTrue(), "the visible failed marker must be written")
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1),
 			"the overdue undelivered card must be reopened to the answerable set")
 		Expect(store.SettleAnswerCallCount()).To(Equal(0),
-			"an undelivered card must not be settled as answered")
+			"an undelivered card must never be settled as answered")
 	})
 
 	It("keeps the pane path for a tab session", func() {
@@ -448,6 +476,63 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(carrier.calls).To(ConsistOf("item-1=allow"))
 		Expect(headless.calls).To(BeEmpty())
+	})
+
+	// ⚠️ A `permission` card's answer is released by the asking
+	// session's own hook. Typing it into the pane submits a prose line into a
+	// prompt that may already have been replaced, so this arm must never do it —
+	// only the headless deliverer may carry such a card, because it writes to the
+	// wrapper's stdin rather than the pane.
+	It("never types a permission card into the pane", func() {
+		headless := &fakeHeadlessDeliverer{terminal: true}
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, headless, time.Hour, libtime.NewCurrentDateTime(),
+		)
+		gate := answeredItem("item-1", "attention-board", pkg.Decision("allow"))
+		gate.AnswerMechanism = pkg.PermissionAnswerMechanism
+		// HELD, not answered: the card stays open until an arm observes delivery,
+		// which is the state the headless arm settles.
+		gate.State = pkg.OpenState
+		store.ReadBoardReturns(pkg.Items{gate}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(carrier.calls).To(BeEmpty(),
+			"a permission answer must never be typed into a pane")
+		Expect(headless.calls).To(Equal([]pkg.ItemID{"item-1"}))
+		Expect(store.SettleAnswerCallCount()).To(Equal(1))
+	})
+
+	// ⚠️ The settle half. The delivery bound measures THIS arm's
+	// attempts, and this arm never attempts a permission card — so while a hook
+	// still holds a live claim the age of the answer is not evidence that it went
+	// nowhere. Settling here would mark a prompt the hook is about to release as
+	// undeliverable.
+	It("does not settle an overdue permission card while a hook still holds it", func() {
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, libtime.NewCurrentDateTime(),
+			pkg.WithAttentionWatcherClaims(&fakeClaimStore{
+				live: map[pkg.ItemID]*pkg.Claim{
+					"item-1": {ItemID: "item-1", InvocationID: "abc123"},
+				},
+			}),
+		)
+		gate := answeredItem("item-1", "attention-board", pkg.Decision("allow"))
+		gate.AnswerMechanism = pkg.PermissionAnswerMechanism
+		gate.State = pkg.OpenState
+		gate.LivenessRef = ""
+		old := libtime.DateTime(time.Now().Add(-10 * time.Minute))
+		gate.AnsweredAt = &old
+		store.ReadBoardReturns(pkg.Items{gate}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			ItemID: pkg.ItemID("item-1"), Status: pkg.NeverAttemptedStatus,
+		}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(store.SettleAnswerCallCount()).To(Equal(0),
+			"a live claim owns the delivery; the age bound does not apply")
 	})
 
 	It("resumes an exited session through the headless arm when the pane refuses", func() {
@@ -715,31 +800,89 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a reopened card carries no answer, so the bound must not fire again")
 	})
 
-	// The four excluded statuses: a `failed` report (which a refuse also writes),
-	// a `retrying` report (which an accepted-but-unreleased headless answer
-	// writes), `held` (a deliberate hold or a resolved gate) and
-	// `pre_trail_unknown` (no evidence either way) must never reopen.
-	It("never reopens a retrying, failed, held, delivered or pre-trail report", func() {
+	// A retrying answer the wrapper did NOT accept is a genuine pane retry and
+	// reopens; one it ACCEPTED is inside the wrapper and must not.
+	It("reopens a retrying answer the wrapper did not accept", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
-		for _, status := range []pkg.DeliveryStatus{
-			pkg.RetryingStatus,
-			pkg.FailedStatus,
-			pkg.HeldStatus,
-			pkg.PreTrailUnknownStatus,
-			pkg.DeliveredStatus,
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {ItemID: pkg.ItemID("item-1"), Status: pkg.RetryingStatus},
+		}, nil)
+		carrier.verdict = pkg.DeliveryRetry
+		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
+	})
+
+	It("never reopens an accepted answer", func() {
+		clock := libtime.NewCurrentDateTime()
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
+		)
+		// A store-derived report for an accepted attempt is `accepted`, never
+		// `retrying` (deriveDeliveryReport), so this is the shape the store can
+		// actually produce for a wrapper-accepted answer.
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:   pkg.ItemID("item-1"),
+				Status:   pkg.AcceptedStatus,
+				Accepted: &pkg.DeliveryAcceptance{},
+			},
+		}, nil)
+		carrier.verdict = pkg.DeliveryRetry
+		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+			"an accepted answer is inside the wrapper; re-asking hits the 409 guard")
+	})
+
+	// A `failed` the watcher's bound wrote reopens; a `failed` a REFUSE wrote must
+	// not re-ask a verdict the wrapper refuses again.
+	It("reopens a failed answer the watcher's bound marked", func() {
+		clock := libtime.NewCurrentDateTime()
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
+		)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:  pkg.ItemID("item-1"),
+				Status:  pkg.FailedStatus,
+				Carrier: pkg.AttentionWatcherUndeliverableCarrier,
+			},
+		}, nil)
+		carrier.verdict = pkg.DeliveryRetry
+		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
+	})
+
+	It("never reopens a refused, held, delivered or pre-trail report", func() {
+		clock := libtime.NewCurrentDateTime()
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
+		)
+		refused := pkg.DeliveryReport{
+			ItemID:  pkg.ItemID("item-1"),
+			Status:  pkg.FailedStatus,
+			Carrier: pkg.AttentionWatcherCarrier,
+		}
+		for _, report := range []pkg.DeliveryReport{
+			refused,
+			{ItemID: pkg.ItemID("item-1"), Status: pkg.HeldStatus},
+			{ItemID: pkg.ItemID("item-1"), Status: pkg.DeliveredStatus},
+			{ItemID: pkg.ItemID("item-1"), Status: pkg.PreTrailUnknownStatus},
 		} {
 			store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-				"item-1": {ItemID: pkg.ItemID("item-1"), Status: status},
+				"item-1": &report,
 			}, nil)
 			carrier.verdict = pkg.DeliveryRetry
 			store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		}
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
-			"only never_attempted may reopen")
+			"a refuse, a hold, a delivery and a pre-trail record never reopen")
 	})
 
 	It("delivers an answer inside the bound without reopening", func() {

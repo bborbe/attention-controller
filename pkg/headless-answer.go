@@ -66,6 +66,28 @@ func (r *provenanceAnswerContext) AnswerContext(
 	return AnswerContext{Cwd: provenance.Cwd, TaskName: provenance.TaskName}
 }
 
+// HeadlessDeliveryResult is what one delivery attempt established.
+//
+// ⚠️ The two fields answer DIFFERENT questions and neither implies the other.
+// `Terminal` says this arm will not look at the card again — delivered, failed
+// for good, or expired. `Outcome` says WHAT it recorded. A caller that settles
+// the card on `Terminal` alone settles a card whose delivery FAILED: the
+// operator's answer leaves the board as answered while the worker was never
+// released, and nothing re-asks. Settlement is therefore gated on
+// `Outcome == DeliveredOutcome`, never on `Terminal`.
+type HeadlessDeliveryResult struct {
+	// Terminal reports that the card is finished for this arm.
+	Terminal bool
+	// Outcome is the delivery outcome recorded for the card, or "" when nothing
+	// was recorded (still pending).
+	Outcome DeliveryOutcome
+}
+
+// Delivered reports whether the attempt both finished and delivered.
+func (r HeadlessDeliveryResult) Delivered() bool {
+	return r.Terminal && r.Outcome == DeliveredOutcome
+}
+
 // HeadlessAnswerDeliverer carries an answered card into a session that has no
 // pane.
 //
@@ -76,10 +98,11 @@ func (r *provenanceAnswerContext) AnswerContext(
 type HeadlessAnswerDeliverer interface {
 	// DeliverHeadless attempts one delivery of an answered card.
 	//
-	// It returns true when the card is TERMINAL for this arm — delivered, failed
-	// for good, or expired — and false when the answer is still pending, which
-	// is what makes the next watcher cycle retry it.
-	DeliverHeadless(ctx context.Context, item Item) bool
+	// The result is terminal when this arm will not look at the card again, and
+	// carries the outcome it recorded. A caller settles the card only on a
+	// DELIVERED outcome; a terminal failure is recorded and the card stays
+	// visible.
+	DeliverHeadless(ctx context.Context, item Item) HeadlessDeliveryResult
 
 	// CanResume reports whether the wrapper holds a record for this session AND
 	// that record says the session ran headless.
@@ -105,23 +128,45 @@ func WithHeadlessAnswerSignaller(
 	}
 }
 
+// HeadlessWrapperDeliverer is the wrapper surface the headless arm needs.
+//
+// ⚠️ A permission card and a message card take DIFFERENT routes: a verdict must
+// go through the park-answer route (`AnswerViaWrapper`), bound to the request it
+// was decided for, while a prose answer is a user turn (`DeliverMessage`). The
+// arm depends on both, so the interface carries both; a wrapper that offered
+// only the turn route could not release a parked prompt at all.
+type HeadlessWrapperDeliverer interface {
+	WrapperMessageDeliverer
+	// AnswerViaWrapper delivers an existing verdict to the parked request.
+	AnswerViaWrapper(
+		ctx context.Context,
+		sessionID string,
+		decision string,
+		expectRequestID *string,
+	) (DeliveryVerdict, string)
+	// AwaitRelease reports whether the wrapper has stopped reporting requestID as
+	// the session's pending question, within the arm's delivery bound. An accepted
+	// write is not a release: the answer must be observed to have closed the gate.
+	AwaitRelease(ctx context.Context, sessionID string, requestID string) bool
+}
+
 // NewHeadlessAnswerDelivery creates the headless delivery arm.
 func NewHeadlessAnswerDelivery(
 	store AttentionStore,
-	wrapper WrapperMessageDeliverer,
+	wrapper HeadlessWrapperDeliverer,
 	contexts AnswerContextResolver,
 	now libtime.CurrentDateTimeGetter,
 	options ...HeadlessAnswerDeliveryOption,
 ) HeadlessAnswerDeliverer {
 	delivery := &headlessAnswerDelivery{
-		store:     store,
-		wrapper:   wrapper,
-		contexts:  contexts,
-		now:       now,
-		delivered: map[ItemID]bool{},
-		attempts:  map[ItemID]int{},
-		inFlight:  map[ItemID]bool{},
-		retried:   map[ItemID]bool{},
+		store:    store,
+		wrapper:  wrapper,
+		contexts: contexts,
+		now:      now,
+		outcomes: map[ItemID]DeliveryOutcome{},
+		attempts: map[ItemID]int{},
+		inFlight: map[ItemID]bool{},
+		retried:  map[ItemID]bool{},
 	}
 	for _, option := range options {
 		option(delivery)
@@ -131,7 +176,7 @@ func NewHeadlessAnswerDelivery(
 
 type headlessAnswerDelivery struct {
 	store     AttentionStore
-	wrapper   WrapperMessageDeliverer
+	wrapper   HeadlessWrapperDeliverer
 	contexts  AnswerContextResolver
 	now       libtime.CurrentDateTimeGetter
 	signaller AnsweredSignaller
@@ -140,10 +185,12 @@ type headlessAnswerDelivery struct {
 	// `run.NewConcurrentRunner`; a concurrent map read/write is an unrecoverable
 	// fatal error, so an unsynchronised map here crashes the controller.
 	mu sync.Mutex
-	// delivered is the at-most-once guard: the store's `delivered` attempt record
-	// is the durable half, but a delivery whose record write failed would be
-	// re-sent next cycle — a second instruction to a worker that already acted.
-	delivered map[ItemID]bool
+	// outcomes is the at-most-once guard AND the record of what this arm
+	// established: the store's attempt record is the durable half, but a delivery
+	// whose record write failed would be re-sent next cycle — a second instruction
+	// to a worker that already acted. A failed outcome is terminal here too, so a
+	// card is not retried forever; it is simply never reported as delivered.
+	outcomes map[ItemID]DeliveryOutcome
 	// attempts counts the retries logged for one card, for the "failing N cycles"
 	// count the operator reads.
 	attempts map[ItemID]int
@@ -160,13 +207,13 @@ type headlessAnswerDelivery struct {
 	retried map[ItemID]bool
 }
 
-// begin reserves a card for this cycle: terminal=true when it is already
-// settled, reserved=false when another cycle holds it — a non-terminal skip,
-// because the owning cycle still reports the outcome.
+// begin reserves a card for this cycle: terminal=true when it already reached a
+// terminal outcome, reserved=false when another cycle holds it — a non-terminal
+// skip, because the owning cycle still reports the outcome.
 func (d *headlessAnswerDelivery) begin(id ItemID) (terminal bool, reserved bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.delivered[id] {
+	if _, settled := d.outcomes[id]; settled {
 		return true, false
 	}
 	if d.inFlight[id] {
@@ -174,6 +221,17 @@ func (d *headlessAnswerDelivery) begin(id ItemID) (terminal bool, reserved bool)
 	}
 	d.inFlight[id] = true
 	return false, true
+}
+
+// result renders this arm's standing for one card.
+func (d *headlessAnswerDelivery) result(id ItemID) HeadlessDeliveryResult {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	outcome, ok := d.outcomes[id]
+	if !ok {
+		return HeadlessDeliveryResult{}
+	}
+	return HeadlessDeliveryResult{Terminal: true, Outcome: outcome}
 }
 
 // release clears the in-flight mark for a card this cycle reserved.
@@ -196,21 +254,24 @@ func (d *headlessAnswerDelivery) CanResume(ctx context.Context, sessionID string
 
 // DeliverHeadless attempts one delivery, retrying until delivered once or the
 // item's own deadline passes.
-func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item) bool {
+func (d *headlessAnswerDelivery) DeliverHeadless(
+	ctx context.Context,
+	item Item,
+) HeadlessDeliveryResult {
 	if ctx.Err() != nil {
 		// The cycle was cancelled before it could act — a shutdown, or a runner
 		// draining. The card stays pending: nothing was attempted, so nothing may
 		// be recorded, and the next cycle owns it.
-		return false
+		return HeadlessDeliveryResult{}
 	}
 	terminal, reserved := d.begin(item.ItemID)
 	if terminal {
-		return true
+		return d.result(item.ItemID)
 	}
 	if !reserved {
 		// A concurrent cycle owns this card. Not terminal — that cycle still has
 		// to report the outcome — so this cycle reports "not done" and moves on.
-		return false
+		return HeadlessDeliveryResult{}
 	}
 	defer d.release(item.ItemID)
 	// Resolved once, before any settle: the target is the session the wrapper is
@@ -220,7 +281,7 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 	if d.expired(item) {
 		d.settle(ctx, item, FailedOutcome,
 			"answer expired before it could be delivered ("+d.attemptsOf(item)+")", targetSession)
-		return true
+		return d.result(item.ItemID)
 	}
 	if d.wrapper == nil {
 		// Nothing can deliver on this host. Left pending rather than failed: an
@@ -228,13 +289,16 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 		// bounds, and recording `failed` here would report a delivery attempt
 		// that never happened.
 		d.retry(ctx, item, "no wrapper configured", targetSession)
-		return false
+		return HeadlessDeliveryResult{}
 	}
 	sessionID, ok := targetSession, targetOK
 	if !ok {
 		d.settle(ctx, item, FailedOutcome,
 			"no wrapper-keyable session id for item "+string(item.ItemID), "")
-		return true
+		return d.result(item.ItemID)
+	}
+	if item.AnswerMechanism == PermissionAnswerMechanism {
+		return d.deliverPermission(ctx, item, sessionID)
 	}
 	answerContext := AnswerContext{}
 	if d.contexts != nil {
@@ -243,20 +307,129 @@ func (d *headlessAnswerDelivery) DeliverHeadless(ctx context.Context, item Item)
 	text, ok := AnswerTurnText(ctx, item, answerContext)
 	if !ok {
 		d.settle(ctx, item, FailedOutcome, "the card carries no answer to deliver", sessionID)
-		return true
+		return d.result(item.ItemID)
 	}
 	verdict, reason := d.wrapper.DeliverMessage(ctx, sessionID, answerContext.Cwd, text)
 	switch verdict {
 	case DeliveryOK:
 		d.settle(ctx, item, DeliveredOutcome, reason, sessionID)
-		return true
+		return d.result(item.ItemID)
 	case DeliveryRefuse:
 		d.settle(ctx, item, FailedOutcome, reason, sessionID)
-		return true
+		return d.result(item.ItemID)
 	default:
 		d.retry(ctx, item, reason, sessionID)
-		return false
+		return HeadlessDeliveryResult{}
 	}
+}
+
+// deliverPermission releases a parked permission prompt through the wrapper's
+// park-answer route.
+//
+// ⚠️ The verdict must NOT be rendered as a turn. A `/message` write is a user
+// message to a child blocked in its permission tool call: the child queues it,
+// the park stays open, and the gate auto-denies at its own timeout while the
+// card reads answered. The park is released only by an answer naming the
+// request, which is what `AnswerViaWrapper` posts.
+//
+// ⚠️ Two identifiers are load-bearing and neither may be guessed. `item.RequestID`
+// is the gate the card was created for — it is passed as `expectRequestID`, so a
+// wrapper now holding a DIFFERENT question refuses the answer instead of landing
+// it on a gate the operator never saw. `item.Decision` is the verdict; an empty
+// or unrecognised one is a failed delivery, never a default.
+func (d *headlessAnswerDelivery) deliverPermission(
+	ctx context.Context,
+	item Item,
+	sessionID string,
+) HeadlessDeliveryResult {
+	if !AvailableDecisions.Contains(item.Decision) {
+		d.settle(ctx, item, FailedOutcome,
+			"the card carries no permission verdict (decision "+item.Decision.String()+")",
+			sessionID)
+		return d.result(item.ItemID)
+	}
+	gate := strings.TrimSpace(item.RequestID)
+	if gate == "" {
+		// Fail closed. Without the gate id the answer cannot be bound to the
+		// request it was decided for, and delivering it to whatever is parked now
+		// is the exact mis-delivery this arm exists to prevent.
+		d.settle(ctx, item, FailedOutcome,
+			"the card carries no gate request id, so the answer cannot be bound to its request",
+			sessionID)
+		return d.result(item.ItemID)
+	}
+	// ⚠️ Never re-post an answer the wrapper already accepted. The acceptance is
+	// durable (RecordAcceptance), so it survives a restart; without this check
+	// the next cycle re-sends, the wrapper answers `request already answered`
+	// (409), and the client's permanent-refusal mapping settles a delivered
+	// verdict as failed. Only the CONFIRMATION is resumed.
+	if d.acceptedGate(ctx, item) == gate {
+		if d.wrapper.AwaitRelease(ctx, sessionID, gate) {
+			d.settle(ctx, item, DeliveredOutcome,
+				"release confirmed after an earlier acceptance", sessionID)
+			return d.result(item.ItemID)
+		}
+		d.retry(ctx, item, "answer accepted earlier, release still not confirmed", sessionID)
+		return HeadlessDeliveryResult{}
+	}
+	verdict, reason := d.wrapper.AnswerViaWrapper(
+		ctx, sessionID, item.Decision.String(), &gate,
+	)
+	switch verdict {
+	case DeliveryOK:
+		// ⚠️ An accepted write is NOT a release. The wrapper records the answer
+		// against the request; the card settles only once the wrapper stops
+		// reporting that request as the session's pending question.
+		//
+		// The acceptance is recorded BEFORE the confirmation, so a cycle that
+		// dies between the two — or a controller restart — resumes confirming
+		// instead of re-posting. A failed acceptance write is logged, not fatal:
+		// the answer has already landed, and re-posting it next cycle is the
+		// worse outcome, so the in-process retry guard still holds this cycle.
+		if _, err := d.store.RecordAcceptance(
+			ctx, item.ItemID, attentionWatcherCarrier, gate, reason, sessionID,
+		); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=acceptance_record_error item=%s error=%v",
+				item.ItemID, err,
+			)
+		}
+		if d.wrapper.AwaitRelease(ctx, sessionID, gate) {
+			d.settle(ctx, item, DeliveredOutcome, reason, sessionID)
+			return d.result(item.ItemID)
+		}
+		d.retry(ctx, item, "answer accepted, release not confirmed: "+reason, sessionID)
+		return HeadlessDeliveryResult{}
+	case DeliveryRefuse:
+		d.settle(ctx, item, FailedOutcome, reason, sessionID)
+		return d.result(item.ItemID)
+	case DeliveryResolved:
+		// The gate is gone before the answer landed — nothing to release and
+		// nothing went wrong. Recorded as held, so the card is not reported as a
+		// delivered answer no worker ever consumed.
+		d.settle(ctx, item, HeldOutcome, reason, sessionID)
+		return d.result(item.ItemID)
+	default:
+		d.retry(ctx, item, reason, sessionID)
+		return HeadlessDeliveryResult{}
+	}
+}
+
+// acceptedGate returns the request id an earlier cycle got accepted for this
+// card, or "" when the answer has not been accepted yet.
+//
+// ⚠️ It reads the DURABLE record, never the in-process map: the map is empty
+// after a restart, and the whole point of the acceptance is that the answer must
+// not be posted twice across one.
+func (d *headlessAnswerDelivery) acceptedGate(ctx context.Context, item Item) string {
+	if d.store == nil {
+		return ""
+	}
+	report, err := d.store.Delivery(ctx, item.ItemID)
+	if err != nil || report == nil || report.Accepted == nil {
+		return ""
+	}
+	return report.Accepted.RequestID
 }
 
 // expired reports whether the producer's own deadline has passed. An absent
@@ -278,7 +451,7 @@ func (d *headlessAnswerDelivery) settle(
 	targetSession string,
 ) {
 	d.mu.Lock()
-	d.delivered[item.ItemID] = true
+	d.outcomes[item.ItemID] = outcome
 	attempts := d.attempts[item.ItemID]
 	d.mu.Unlock()
 	glog.V(2).Infof(
@@ -302,6 +475,7 @@ func (d *headlessAnswerDelivery) settle(
 			err,
 		)
 	}
+	d.noteReason(ctx, item, reason)
 	// Signal only for a delivered card, and only after the delivered outcome is
 	// on record. Failed and held outcomes never signal.
 	if outcome == DeliveredOutcome && d.signaller != nil {
@@ -364,6 +538,27 @@ func (d *headlessAnswerDelivery) retry(
 		d.mu.Unlock()
 		glog.Warningf(
 			"job=attention-watcher action=headless_retry_record_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+	}
+	d.noteReason(ctx, item, reason)
+}
+
+// noteReason records the arm's own explanation on the attempt-count record,
+// which the delivery report falls back to.
+//
+// ⚠️ It runs on EVERY retry, not once per card: the reason changes as the arm
+// learns more (a busy composer, then a tier refusal), and the operator should
+// read the latest one. It is a single small write, unlike the attempt record,
+// which is why the reason lives here rather than there.
+func (d *headlessAnswerDelivery) noteReason(ctx context.Context, item Item, reason string) {
+	if reason == "" || d.store == nil {
+		return
+	}
+	if err := d.store.NoteAttemptReason(ctx, item.ItemID, reason); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reason_note_error item=%s error=%v",
 			item.ItemID,
 			err,
 		)

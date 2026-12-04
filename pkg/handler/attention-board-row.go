@@ -43,6 +43,10 @@ type boardRow struct {
 	// DeliveryAttemptedAt is when the attempting arm recorded its outcome. Nil
 	// when no attempt record exists — the honest absence, never a zero instant.
 	DeliveryAttemptedAt *libtime.DateTime
+	// DeliveryReason is why the last attempt ended as it did, in the arm's own
+	// words. Empty when the arm wrote none, which renders no reason line rather
+	// than a placeholder.
+	DeliveryReason string
 	// FailedReason is why a reopened card's answer failed to reach its session,
 	// as the delivery arm reported it. Empty unless the card was reopened, so the
 	// renderer shows nothing rather than a blank line.
@@ -65,6 +69,23 @@ type boardRow struct {
 	TaskURL  string
 	GoalURL  string
 	TopicURL string
+	// Claim is the live hook invocation holding this card, or nil when no
+	// invocation is waiting. It is what lets the board offer a decision only
+	// where the decision can actually be released.
+	Claim *pkg.Claim
+}
+
+// CanRelease reports whether the board may offer a decision for this row: an
+// open, unanswered `permission` card whose hook invocation is live.
+//
+// ⚠️ The AnsweredAt guard is load-bearing. A HELD card (open, answered_at set,
+// delivery not yet observed) already carries its verdict; offering a second
+// decision there would overwrite a binding the asking prompt is still waiting on.
+func (r boardRow) CanRelease() bool {
+	return r.Claim != nil &&
+		r.Item.AnswerMechanism == pkg.PermissionAnswerMechanism &&
+		r.Item.State == pkg.OpenState &&
+		r.Item.AnsweredAt == nil
 }
 
 // Undeliverable reports whether this card's answer failed to reach the asking
@@ -96,11 +117,13 @@ func (r boardRow) Undeliverable() bool {
 // vaultName is the vault's own name, derived once per request by
 // vaultNameFromDir. delivery is the store's delivery report for this item, read
 // by the caller for the whole board in one transaction; nil when that read
-// failed, which renders no delivery stage and no outcome line.
+// failed, which renders no delivery stage and no outcome line. claim is the
+// item's live hook invocation, or nil when none is waiting.
 func newBoardRow(
 	item pkg.Item,
 	provenance pkg.Provenance,
 	delivery *pkg.DeliveryReport,
+	claim *pkg.Claim,
 	speak bool,
 	vaultName string,
 ) boardRow {
@@ -117,10 +140,12 @@ func newBoardRow(
 		AnsweredAt:  item.AnsweredAt,
 		Risk:        pkg.RiskOf(item, provenance.ProductionTouching),
 		BlastRadius: pkg.BlastRadiusOf(item),
+		Claim:       claim,
 	}
 	if delivery != nil {
 		row.DeliveryStatus = delivery.Status
 		row.DeliveryAttemptedAt = delivery.AttemptedAt
+		row.DeliveryReason = delivery.Reason
 	}
 	if item.FailedAnswer != nil {
 		row.FailedReason = item.FailedAnswer.Reason

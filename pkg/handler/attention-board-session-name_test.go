@@ -182,7 +182,7 @@ var _ = Describe("the session name in the board JSON", func() {
 	// before the case wrote its files would see an empty vault.
 	buildPage := func() http.Handler {
 		return handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			pkg.NewProvenanceResolver(
 				pkg.NewEventLogReader(stateDir),
 				sessionsDir,

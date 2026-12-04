@@ -139,7 +139,7 @@ var _ = Describe("Attention jump handover", func() {
 		var boardHandler http.Handler
 
 		BeforeEach(func() {
-			boardHandler = handler.NewAttentionBoardReadHandler(store, provenance, false, "")
+			boardHandler = handler.NewAttentionBoardReadHandler(store, nil, provenance, false, "")
 		})
 
 		viewOf := func(itemID pkg.ItemID) pkg.BoardView {

@@ -17,6 +17,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -125,6 +127,11 @@ type storeClient interface {
 		targetSession string,
 	) error
 	Subscribe(ctx context.Context) (Subscription, error)
+	// Claim registers this invocation against the item it selected, so the store
+	// can admit a board answer for it. See docs/permission-answer-path.md.
+	Claim(ctx context.Context, itemID pkg.ItemID, invocationID, expectDigest string) error
+	// ReleaseClaim ends the claim. It is owner-checked and idempotent.
+	ReleaseClaim(ctx context.Context, itemID pkg.ItemID, invocationID string) error
 }
 
 // StreamEvent is one change the board's stream reported. The stream is a
@@ -222,6 +229,35 @@ func (c *httpStoreClient) RecordAttempt(
 	}
 	path := "/api/1.0/attention/" + url.PathEscape(itemID.String()) + "/attempt"
 	return c.do(ctx, http.MethodPost, path, bytes.NewReader(payload), nil)
+}
+
+// Claim registers this invocation against the item it selected.
+func (c *httpStoreClient) Claim(
+	ctx context.Context,
+	itemID pkg.ItemID,
+	invocationID string,
+	expectDigest string,
+) error {
+	payload, err := json.Marshal(map[string]string{
+		"invocation_id": invocationID,
+		"expect_digest": expectDigest,
+	})
+	if err != nil {
+		return errors.Wrapf(ctx, err, "encode claim for %s failed", itemID)
+	}
+	path := "/api/1.0/attention/" + url.PathEscape(itemID.String()) + "/claim"
+	return c.do(ctx, http.MethodPost, path, bytes.NewReader(payload), nil)
+}
+
+// ReleaseClaim ends this invocation's claim.
+func (c *httpStoreClient) ReleaseClaim(
+	ctx context.Context,
+	itemID pkg.ItemID,
+	invocationID string,
+) error {
+	path := "/api/1.0/attention/" + url.PathEscape(itemID.String()) +
+		"/claim?invocation_id=" + url.QueryEscape(invocationID)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 // Subscribe opens the board's change feed.
@@ -493,11 +529,29 @@ func truncateRunes(text string, limit int) string {
 // ⚠️ deny is never inferred: an absent or unknown decision yields no decision,
 // never pkg.DenyDecision — a default would turn "no verdict recorded" into a
 // refusal of the operator's tool call.
-func permissionVerdict(item *pkg.Item) (pkg.Decision, string) {
+//
+// expectedResolver is this invocation's own resolved_by value. A non-empty value
+// is required to match exactly, so an answer recorded for a PREVIOUS invocation
+// on the same card (a replacement prompt in the same session or pane, identical
+// tool input included) is never inherited. An empty value keeps the older,
+// looser rule, which is the fail-open path for a board that does not serve the
+// claim route yet.
+//
+// started is when this invocation began. ⚠️ An answer stamped before it belongs
+// to an earlier gate — the card is REUSED on a dedup re-push, which refreshes
+// CreatedAt, so the answer's own clock is the only thing that tells the two
+// apart. This holds on the fail-open path too, where there is no resolver to
+// compare: without it a hook that could not claim would consume whatever verdict
+// was already on the card.
+func permissionVerdict(
+	item *pkg.Item,
+	expectedResolver string,
+	started time.Time,
+) (pkg.Decision, string) {
 	if item == nil {
 		return "", "item is nil: no state"
 	}
-	if item.State != pkg.AnsweredState {
+	if !answeredOrHeld(item) {
 		return "", "item state is " + item.State.String() + ", not answered"
 	}
 	if item.Decision == "" || !pkg.AvailableDecisions.Contains(item.Decision) {
@@ -506,7 +560,34 @@ func permissionVerdict(item *pkg.Item) (pkg.Decision, string) {
 	if item.ResolvedBy == "" {
 		return "", "item resolved_by is empty"
 	}
+	if item.AnsweredAt != nil &&
+		item.AnsweredAt.Time().Before(started.Add(-notBeforeTolerance)) {
+		return "", "item answer predates this invocation"
+	}
+	// ⚠️ Only an invocation-minted resolver is matched against this invocation.
+	// An arm-supplied one (a session id) is provenance the board's JavaScript
+	// cannot produce, and it is how a manager relays an answer to a tab prompt —
+	// refusing it here would break that path. A stale BOARD answer always carries
+	// `invocation:<old id>`, which is exactly what this comparison rejects.
+	if strings.HasPrefix(item.ResolvedBy, invocationResolverPrefix) &&
+		item.ResolvedBy != expectedResolver {
+		return "", "item resolved_by is " + item.ResolvedBy + ", not this invocation"
+	}
 	return item.Decision, ""
+}
+
+// answeredOrHeld reports whether the card carries an answer.
+//
+// A permission card is HELD: the store keeps it `open` with answered_at set until
+// a delivered attempt is on record, so that an answer whose delivery never landed
+// cannot make the board show a parked worker as unblocked. Reading only the
+// answered state would therefore refuse every board answer for the two minutes
+// the hold lasts — which is the defect this function exists to close.
+func answeredOrHeld(item *pkg.Item) bool {
+	if item.State == pkg.AnsweredState {
+		return true
+	}
+	return item.State == pkg.OpenState && item.AnsweredAt != nil
 }
 
 // selectItem returns the one card this hook invocation answers, or a zero item
@@ -712,7 +793,13 @@ type settleResult struct {
 // advancing cannot trip a context deadline, so a spec that needs it sets a short
 // real opts.Deadline and waits. It is the one place this package uses real time
 // besides the process clock itself.
-func settle(ctx context.Context, opts hookOptions, item pkg.Item, started time.Time) settleResult {
+func settle(
+	ctx context.Context,
+	opts hookOptions,
+	item pkg.Item,
+	started time.Time,
+	expectedResolver string,
+) settleResult {
 	deadlineCtx, cancel := context.WithTimeout(ctx, opts.Deadline)
 	defer cancel()
 
@@ -726,16 +813,32 @@ func settle(ctx context.Context, opts hookOptions, item pkg.Item, started time.T
 	defer sub.Close()
 
 	run := &settleRun{
-		opts:     opts,
-		item:     item,
-		started:  started,
-		stateDir: stateDirFrom(opts.Getenv),
-		events:   sub.Events(),
+		opts:             opts,
+		item:             item,
+		started:          started,
+		stateDir:         stateDirFrom(opts.Getenv),
+		events:           sub.Events(),
+		expectedResolver: expectedResolver,
 	}
+	run.baseline()
 	if result, done := run.catchUp(deadlineCtx); done {
 		return result
 	}
 	return run.wait(deadlineCtx)
+}
+
+// baseline records the gate's state at the moment the wait begins, so a close
+// that lands before the first tick is still read as a close.
+//
+// ⚠️ Without it `seenOpen` stays false until a tick observes the file, and an
+// answer arriving in that window is emitted into a prompt that has already
+// closed — the local-close guard is skipped precisely when the operator answered
+// in the pane fastest.
+func (r *settleRun) baseline() {
+	state := readGateState(r.stateDir, r.item.ProducerID.String())
+	if state.Ok && state.Present {
+		r.seenOpen = true
+	}
 }
 
 // settleRun is one settle loop's mutable state, split out of settle so each step
@@ -748,6 +851,9 @@ type settleRun struct {
 	seenOpen   bool
 	lastReason string
 	events     <-chan StreamEvent
+	// expectedResolver is this invocation's own resolved_by value, or "" when the
+	// claim could not be registered (fail-open).
+	expectedResolver string
 }
 
 // catchUp performs the one read taken immediately after the subscription is
@@ -815,7 +921,7 @@ func (r *settleRun) handleEvent(ctx context.Context, event StreamEvent) (settleR
 // verdict runs the permission verdict and decides, or records the reason and
 // keeps waiting.
 func (r *settleRun) verdict(read *pkg.Item) (settleResult, bool) {
-	decision, reason := permissionVerdict(read)
+	decision, reason := permissionVerdict(read, r.expectedResolver, r.started)
 	if decision == "" {
 		r.lastReason = reason
 		return settleResult{}, false
@@ -986,13 +1092,66 @@ func run(ctx context.Context, opts hookOptions) error {
 		fmt.Fprintln(opts.Stderr, "permission-answer-hook: "+resolveReason)
 		return nil
 	}
-	result := settle(ctx, opts, item, started)
+	// The claim is what tells the store a prompt is waiting, so a board answer can
+	// be admitted for it. A board that does not serve the claim route (an older
+	// binary) fails open: the hook keeps waiting and the prompt reaches the human,
+	// which is the same direction every other failure in this program takes.
+	expectedResolver := ""
+	invocationID := newInvocationID()
+	if claimErr := opts.Client.Claim(
+		ctx,
+		item.ItemID,
+		invocationID,
+		pkg.PayloadDigest(item.Payload),
+	); claimErr != nil {
+		fmt.Fprintln(opts.Stderr, "permission-answer-hook: claim failed: "+claimErr.Error())
+	} else {
+		expectedResolver = "invocation:" + invocationID
+		defer func() {
+			// ⚠️ A release context that outlives ctx: the wait's context is often
+			// already cancelled when the decision is written, and a cancelled
+			// release would leave the claim to expire instead of ending it.
+			releaseCtx, cancel := context.WithTimeout(context.Background(), releaseClaimTimeout)
+			defer cancel()
+			if err := opts.Client.ReleaseClaim(
+				releaseCtx, item.ItemID, invocationID,
+			); err != nil {
+				fmt.Fprintln(opts.Stderr, "permission-answer-hook: release claim failed: "+err.Error())
+			}
+		}()
+	}
+	result := settle(ctx, opts, item, started, expectedResolver)
 	if result.Decision != "" {
 		emitDecision(ctx, opts, result, input.SessionID)
 		return nil
 	}
 	writeSettleReason(opts, result)
 	return nil
+}
+
+// releaseClaimTimeout bounds the release call, which runs after the wait's own
+// context is usually already cancelled.
+const releaseClaimTimeout = 5 * time.Second
+
+// invocationResolverPrefix marks a resolved_by the STORE derived from a live
+// claim. It is the only resolver a stale board answer can carry, so it is the
+// only one compared against this invocation's own identity.
+const invocationResolverPrefix = "invocation:"
+
+// newInvocationID mints the per-invocation identity the claim carries.
+//
+// ⚠️ It is minted here and nowhere else: the session id, the pane id and the
+// tool call's text are all shared by a replacement prompt, so any of them would
+// let a stale answer reach a new gate.
+func newInvocationID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		// A random source that fails still needs an identity: a wall-clock value
+		// is unique enough to distinguish two invocations, and refusing to claim
+		// would only weaken the fail-open path.
+		return fmt.Sprintf("t%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf[:])
 }
 
 // writeSettleReason prints why no decision was produced: the terminal deadline

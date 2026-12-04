@@ -27,9 +27,15 @@ type fakeHeadlessDeliverer struct {
 	canResume bool
 }
 
-func (f *fakeHeadlessDeliverer) DeliverHeadless(_ context.Context, item pkg.Item) bool {
+func (f *fakeHeadlessDeliverer) DeliverHeadless(
+	_ context.Context,
+	item pkg.Item,
+) pkg.HeadlessDeliveryResult {
 	f.calls = append(f.calls, item.ItemID)
-	return f.terminal
+	if !f.terminal {
+		return pkg.HeadlessDeliveryResult{}
+	}
+	return pkg.HeadlessDeliveryResult{Terminal: true, Outcome: pkg.DeliveredOutcome}
 }
 
 // CanResume reports the scripted answer, so a spec can drive the menu arm's
@@ -52,6 +58,21 @@ type fakeMessageWrapper struct {
 
 func (f *fakeMessageWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
 	return f.mode, f.mode != ""
+}
+
+// AnswerViaWrapper and AwaitRelease satisfy the arm's wrapper surface. These
+// specs drive message cards, which take the turn route, so neither is called.
+func (f *fakeMessageWrapper) AnswerViaWrapper(
+	_ context.Context,
+	_ string,
+	_ string,
+	_ *string,
+) (pkg.DeliveryVerdict, string) {
+	return pkg.DeliveryOK, "scripted answer"
+}
+
+func (f *fakeMessageWrapper) AwaitRelease(_ context.Context, _ string, _ string) bool {
+	return true
 }
 
 func (f *fakeMessageWrapper) DeliverMessage(
@@ -134,7 +155,7 @@ var _ = Describe("headless answer delivery", func() {
 
 	It("delivers the answer once through the wrapper's message route", func() {
 		item := headlessItem("item-1")
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 
 		Expect(wrapper.delivered).To(HaveLen(1))
 		Expect(wrapper.delivered[0]).To(ContainSubstring(headlessSessionID + "|/workspace/"))
@@ -151,8 +172,8 @@ var _ = Describe("headless answer delivery", func() {
 
 	It("does not deliver a second time on a later pass", func() {
 		item := headlessItem("item-1")
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered).To(HaveLen(1), "a delivered answer must never be re-sent")
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
 	})
@@ -160,7 +181,7 @@ var _ = Describe("headless answer delivery", func() {
 	It("ends the turn with the task command only when the task is known", func() {
 		item := headlessItem("item-1")
 		contexts.context.TaskName = "Migrate Kafka to Per-Env Clusters"
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered[0]).To(HaveSuffix(
 			"/vault-cli:work-on-task 'Migrate Kafka to Per-Env Clusters'\n",
 		))
@@ -168,7 +189,7 @@ var _ = Describe("headless answer delivery", func() {
 
 	It("omits the task command when no task resolved", func() {
 		item := headlessItem("item-1")
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered[0]).NotTo(ContainSubstring("/vault-cli:work-on-task"))
 	})
 
@@ -185,16 +206,16 @@ var _ = Describe("headless answer delivery", func() {
 		wrapper.reasons = []string{"wrapper unreachable", "wrapper unreachable", "delivered"}
 		item := headlessItem("item-1")
 
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeFalse())
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeFalse())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
 		Expect(store.RecordAttemptCallCount()).To(Equal(1),
 			"one record for the retry, not one per cycle")
 		_, _, _, retryOutcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(retryOutcome).To(Equal(pkg.RetriedOutcome))
 
 		// The wrapper recovers and the answer lands exactly once.
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(store.RecordAttemptCallCount()).To(Equal(2))
 		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
@@ -207,7 +228,7 @@ var _ = Describe("headless answer delivery", func() {
 		expired := libtime.DateTime(now.Add(-time.Minute))
 		item.ExpiresAt = &expired
 
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered).To(BeEmpty(), "an expired answer must not be delivered")
 		Expect(store.RecordAttemptCallCount()).To(Equal(1))
 		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
@@ -218,7 +239,7 @@ var _ = Describe("headless answer delivery", func() {
 		item := headlessItem("item-1")
 		item.ProducerID = "session-a"
 		item.LivenessRef = pkg.LivenessRef("owner:session-a")
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered).To(BeEmpty())
 		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
@@ -227,7 +248,7 @@ var _ = Describe("headless answer delivery", func() {
 	It("records a failure when the card carries no answer at all", func() {
 		item := headlessItem("item-1")
 		item.Answer = nil
-		Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered).To(BeEmpty())
 		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
@@ -261,7 +282,7 @@ var _ = Describe("headless answer delivery", func() {
 				TaskName: "A Worker's Ask Reaches an Answerer",
 			}
 			item := headlessItem("item-quote")
-			Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+			Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 
 			Expect(wrapper.delivered).To(HaveLen(1))
 			// Single-quoted with the apostrophe escaped: the shell must see ONE
@@ -276,7 +297,7 @@ var _ = Describe("headless answer delivery", func() {
 		cancel()
 
 		item := headlessItem("item-cancelled")
-		Expect(delivery.DeliverHeadless(ctx, item)).To(BeFalse())
+		Expect(delivery.DeliverHeadless(ctx, item).Terminal).To(BeFalse())
 		Expect(wrapper.delivered).To(BeEmpty(), "nothing was attempted, so nothing may be recorded")
 		Expect(store.RecordAttemptCallCount()).To(Equal(0))
 	})

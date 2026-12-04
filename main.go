@@ -411,6 +411,11 @@ type storeDeps struct {
 	boardMetrics    pkg.Metrics
 	livenessChecker pkg.SessionLivenessChecker
 	tasks           pkg.TaskIndex
+	// claims is the ONE live-invocation store this process hands to every
+	// reader and writer of a claim: the claim routes, the board's row render and
+	// the watcher's hold sweep. It shares the process's db handle, so it reads
+	// the same bucket the attention store's own guard writes through.
+	claims pkg.ClaimStore
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -481,6 +486,15 @@ func (a *application) createStoreDeps(
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
 		livenessChecker: livenessChecker,
+		// ⚠️ The notifier is wired in: a claim changes what the board serves for
+		// the row, and the hook claims after the card's push has already woken the
+		// stream. Without it an open board keeps saying "answer in the pane" for a
+		// prompt that has just become answerable.
+		claims: pkg.NewClaimStore(
+			db,
+			libtime.NewCurrentDateTime(),
+			pkg.WithClaimNotifier(notifier),
+		),
 		// ⚠️ Carried into the deps, not only into the store. The task-index
 		// watcher reads deps.tasks (main.go:1071) and panics on the first vault
 		// write when it is the zero value — the store got the index, the struct
@@ -1132,7 +1146,12 @@ func (a *application) createHTTPServer(
 		}
 
 		// Business routes live under /api/1.0/, never in the admin block above.
-		registerAttentionAPIRoutes(router, store, a.TTSURL, deps.livenessChecker)
+		// The claim store rides alongside the item store: it is what tells a
+		// board answer whether a hook invocation is still waiting for it. The
+		// liveness checker is what the answerer observation derives from.
+		registerAttentionAPIRoutes(
+			router, store, deps.claims, a.TTSURL, deps.livenessChecker,
+		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
 		// The watcher's cycle-duration ingest.
@@ -1229,13 +1248,13 @@ func (a *application) createHTTPServer(
 		if err := a.addLegacyJumpListener(ctx, runner, jumpTokens, activator); err != nil {
 			return err
 		}
-		if err := a.addAttentionStoreAPIListener(ctx, runner, store); err != nil {
+		if err := a.addAttentionStoreAPIListener(ctx, runner, store, deps.claims); err != nil {
 			return err
 		}
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, sessionHeartbeatStore, tasks); err != nil {
+			sessionLedger, notifier, sessionHeartbeatStore, tasks, deps.claims); err != nil {
 			return err
 		}
 
@@ -1281,6 +1300,7 @@ func (a *application) addMaintenanceJobs(
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
 	tasks pkg.TaskIndex,
+	claims pkg.ClaimStore,
 ) error {
 	if err := a.addAnsweredSweep(ctx, runner, store); err != nil {
 		return err
@@ -1294,7 +1314,7 @@ func (a *application) addMaintenanceJobs(
 	runner.Add(ctx, sessionHeartbeatStore.Run)
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
-		sessionHeartbeatStore, tasks,
+		sessionHeartbeatStore, tasks, claims,
 	)
 }
 
@@ -1354,6 +1374,7 @@ func (a *application) addInProcessJobs(
 	notifier pkg.AttentionChangeNotifier,
 	heartbeats pkg.SessionHeartbeatStore,
 	tasks pkg.TaskIndex,
+	claims pkg.ClaimStore,
 ) error {
 	runner.Add(ctx, pkg.NewMetricsPushJob(
 		prometheus.DefaultGatherer,
@@ -1417,8 +1438,34 @@ func (a *application) addInProcessJobs(
 	// linter's length bound, and each job's rationale belongs beside the job.
 	return a.addAttentionWatcherJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
-		heartbeats, tasks,
+		heartbeats, tasks, claims,
 	)
+}
+
+// addAttentionWatcherDeliveryJob registers the answer-delivery arm: the one job
+// that carries an answered card toward its session.
+//
+// ⚠️ It is a function rather than an inline call because addAttentionWatcherJobs
+// sits at the linter's length bound, and the registration's argument list is the
+// part that grows.
+func addAttentionWatcherDeliveryJob(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.AttentionStore,
+	carrier pkg.PaneCarrier,
+	headless pkg.HeadlessAnswerDeliverer,
+	signaller pkg.AnsweredSignaller,
+	claims pkg.ClaimStore,
+) {
+	runner.Add(ctx, pkg.NewAttentionWatcherJob(
+		store,
+		carrier,
+		headless,
+		pkg.AttentionWatcherDeliveryInterval,
+		libtime.NewCurrentDateTime(),
+		pkg.WithAttentionWatcherSignaller(signaller),
+		pkg.WithAttentionWatcherClaims(claims),
+	).Run)
 }
 
 // addAttentionWatcherJobs registers the jobs ported from the Python
@@ -1443,6 +1490,7 @@ func (a *application) addAttentionWatcherJobs(
 	notifier pkg.AttentionChangeNotifier,
 	heartbeats pkg.SessionHeartbeatStore,
 	tasks pkg.TaskIndex,
+	claims pkg.ClaimStore,
 ) error {
 	stateDir, contextDir, transcriptRoot, err := a.attentionWatcherDirs(ctx)
 	if err != nil {
@@ -1459,7 +1507,11 @@ func (a *application) addAttentionWatcherJobs(
 	// mapping from the same event onto the same schema.
 	// A question card is answered by a keystroke in the asking session's pane,
 	// so a pane-less producer gets no card; a missing row keeps it.
-	sink := a.attentionSink(ctx, runner, store, sessionLedger, liveness, stateDir, contextDir)
+	// ⚠️ ONE wrapper client, three consumers — see attentionWrapperClient.
+	wrapper := a.attentionWrapperClient()
+	sink := a.attentionSink(
+		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
+	)
 
 	runner.Add(ctx, pkg.NewEventPruneJob(
 		stateDir,
@@ -1476,11 +1528,6 @@ func (a *application) addAttentionWatcherJobs(
 		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(a.VaultDir)),
 		pkg.EventIngestInterval,
 	).Run)
-	// ⚠️ ONE wrapper client, two arms. The settle arm answers an open gate and
-	// the delivery arms carry a finished answer, and both reach the same wrapper
-	// over the same base URL — two clients would be two timeout policies and two
-	// places for the URL to be read differently.
-	wrapper := pkg.NewClaudeWrapperClient(a.AttentionWrapperURL)
 	// The ANSWERED line goes to the process's own stdout because that is where
 	// the Python watcher's `ANSWERED <id>` line came from. ONE signaller serves
 	// all four arms, so the vocabulary and the in-process dedupe map are shared.
@@ -1496,14 +1543,7 @@ func (a *application) addAttentionWatcherJobs(
 		libtime.NewCurrentDateTime(),
 		pkg.WithHeadlessAnswerSignaller(signaller),
 	)
-	runner.Add(ctx, pkg.NewAttentionWatcherJob(
-		store,
-		carrier,
-		headless,
-		pkg.AttentionWatcherDeliveryInterval,
-		libtime.NewCurrentDateTime(),
-		pkg.WithAttentionWatcherSignaller(signaller),
-	).Run)
+	addAttentionWatcherDeliveryJob(ctx, runner, store, carrier, headless, signaller, claims)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
 		carrier,
@@ -1770,107 +1810,6 @@ func runExpiryRenewal(store pkg.AttentionStore, interval time.Duration) run.Func
 	}
 }
 
-// registerAttentionAPIRoutes wires the JSON business endpoints under
-// /api/1.0/attention. The push entry point takes a producer's declaration;
-// nothing scrapes a pane, a hook event or a rendered closer line.
-//
-// They are registered in one place because gorilla mux matches in registration
-// order and the literal paths must precede the /{itemID} routes: registered
-// after them, `/api/1.0/attention/history` would resolve as an item whose id is
-// literally `history`. Keeping the block whole is what makes that ordering
-// visible; scattering the calls across the caller is how it gets broken
-// silently, and the failure is a 404 on a working endpoint rather than a
-// compile error.
-func registerAttentionAPIRoutes(
-	router *mux.Router,
-	store pkg.AttentionStore,
-	ttsURL string,
-	liveness pkg.SessionLivenessChecker,
-) {
-	router.Path("/api/1.0/attention").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionPushHandler(store))
-	router.Path("/api/1.0/attention").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionReadHandler(store))
-	// Every item regardless of state, for counting what resolved and what
-	// escalated. Registered before /{itemID} so "history" is never read as
-	// an item id.
-	router.Path("/api/1.0/attention/history").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionHistoryHandler(store))
-	// The weekly per-producer misroute count — the reader the item schema names
-	// for a flag. Registered before /{itemID} for the same reason "history" is:
-	// after it, "misroutes" would resolve as an item whose id is literally
-	// `misroutes`, and the endpoint would 404 while looking correctly wired.
-	router.Path("/api/1.0/attention/misroutes").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionMisroutesHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/answer").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness))
-	// Escalation is not a transition: the item stays open, and this route
-	// records which session is carrying it. First to stamp wins; the loser
-	// reads the item back rather than stamping over it.
-	router.Path("/api/1.0/attention/{itemID}/escalate").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionEscalateHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/close").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionCloseHandler(store))
-	// A flag is a field write on an open item, not a transition and not an
-	// answer: the item stays open and answerable. Unflag clears both fields and
-	// is reversible, unlike `closed`.
-	router.Path("/api/1.0/attention/{itemID}/flag").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionFlagHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/unflag").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionUnflagHandler(store))
-	// A rating is a measurement on any item state, not a transition, not an
-	// answer and not a flag: it writes rating/rated_at and nothing else.
-	router.Path("/api/1.0/attention/{itemID}/rate").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionRateHandler(store))
-	// The seen write records that the board painted a card. The store stamps
-	// displayed_at from its own clock, first write wins, and the call is LOCAL —
-	// it is not forwarded upstream, unlike every other per-item write above.
-	router.Path("/api/1.0/attention/{itemID}/seen").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionSeenHandler(store))
-	// The delivery trail. The GET is the one query that answers "did this
-	// item's answer reach the session?"; the POST is called by the arm that
-	// ATTEMPTS delivery — never by the arm that records the answer, which
-	// resolves a target and delivers nothing.
-	router.Path("/api/1.0/attention/{itemID}/attempt").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionAttemptGetHandler(store))
-	router.Path("/api/1.0/attention/{itemID}/attempt").
-		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAttemptRecordHandler(store))
-	// Read-aloud is routed only when a tts server is configured, and the page
-	// renders its control on the same condition. A control that renders while
-	// its endpoint is unrouted is a value presented as working that is not.
-	if ttsURL != "" {
-		router.Path("/api/1.0/attention/{itemID}/speak").
-			Methods(http.MethodPost).
-			Handler(factory.CreateAttentionSpeakHandler(store, ttsURL))
-		// The stop half of the same control, on the same condition: a
-		// toggle whose stop endpoint is unrouted is a control that looks
-		// like it can be stopped and cannot.
-		router.Path("/api/1.0/attention/{itemID}/cancel").
-			Methods(http.MethodPost).
-			Handler(factory.CreateAttentionCancelHandler(ttsURL))
-	}
-	// Single-item read, distinct from the render path above: an arm reads
-	// open items, but a caller checking a transition's outcome (or the
-	// loser of an answer or escalation race reading back) needs the item
-	// whatever state it is in.
-	router.Path("/api/1.0/attention/{itemID}").
-		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionGetHandler(store))
-}
-
 // registerAdminRoutes wires the board router's admin and diagnostics endpoints.
 //
 // ⚠️ Extracted from createHTTPServer for length alone — nothing here is new, and
@@ -1952,6 +1891,7 @@ func (a *application) addLegacyJumpListener(
 // this listener advertised a board it does not serve.
 func (a *application) createAttentionStoreAPIHandler(
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	token string,
 ) http.Handler {
 	router := mux.NewRouter()
@@ -1961,7 +1901,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, a.TTSURL, nil)
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil)
 	return router
 }
 
@@ -1982,6 +1922,7 @@ func (a *application) addAttentionStoreAPIListener(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 ) error {
 	if a.AttentionStoreListen == "" {
 		glog.Warningf("attention store api listener disabled (attention-store-listen is empty)")
@@ -1994,7 +1935,7 @@ func (a *application) addAttentionStoreAPIListener(
 	glog.V(2).Infof("starting attention store api server listen on %s", a.AttentionStoreListen)
 	runner.Add(ctx, libhttp.NewServer(
 		a.AttentionStoreListen,
-		a.createAttentionStoreAPIHandler(store, a.AttentionStoreToken),
+		a.createAttentionStoreAPIHandler(store, claims, a.AttentionStoreToken),
 	).Run)
 	return nil
 }

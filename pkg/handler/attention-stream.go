@@ -58,6 +58,7 @@ type attentionStreamEvent struct {
 // a render happens.
 func NewAttentionStreamHandler(
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	notifier pkg.AttentionChangeNotifier,
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
@@ -66,6 +67,7 @@ func NewAttentionStreamHandler(
 ) http.Handler {
 	handler := &attentionStreamHandler{
 		store:        store,
+		claims:       claims,
 		notifier:     notifier,
 		provenance:   provenance,
 		speakEnabled: speakEnabled,
@@ -82,6 +84,7 @@ func NewAttentionStreamHandler(
 
 type attentionStreamHandler struct {
 	store        pkg.AttentionStore
+	claims       pkg.ClaimStore
 	notifier     pkg.AttentionChangeNotifier
 	provenance   pkg.ProvenanceResolver
 	speakEnabled bool
@@ -116,6 +119,11 @@ type rowInput struct {
 	item       pkg.Item
 	provenance pkg.Provenance
 	report     *pkg.DeliveryReport
+	// claim is the item's live hook invocation. It is an input because
+	// `can_release` and `invocation_id` derive from it: a claim appearing or
+	// ending changes the row's fingerprint, so the stream pushes that change
+	// instead of carrying the previous row over.
+	claim *pkg.Claim
 }
 
 // equal reports whether two inputs would render identically.
@@ -126,7 +134,8 @@ type rowInput struct {
 func (r rowInput) equal(other rowInput) bool {
 	return r.provenance == other.provenance &&
 		reflect.DeepEqual(r.report, other.report) &&
-		reflect.DeepEqual(r.item, other.item)
+		reflect.DeepEqual(r.item, other.item) &&
+		reflect.DeepEqual(r.claim, other.claim)
 }
 
 // renderedBoard is one render's output: every row's fingerprint, the inputs it
@@ -449,6 +458,7 @@ func (a *attentionStreamHandler) render(
 	// Derived for the whole board in one read, not one read per row: this
 	// render runs several times a second over every item the board holds.
 	reports := deliveryReportsOf(ctx, a.store, items)
+	claimsByItem := liveClaimsOf(ctx, a.claims, items)
 	// ⚠️ Only the rows whose INPUTS changed are re-derived. Every other row is
 	// carried over verbatim from the previous snapshot. Measured 2026-11-16: the
 	// board held 536 rows and one full render cost ~0.5 s of CPU, so a batch of
@@ -464,6 +474,7 @@ func (a *attentionStreamHandler) render(
 			item:       item,
 			provenance: provenances[item.ItemID],
 			report:     reports[item.ItemID],
+			claim:      claimsByItem[item.ItemID],
 		}
 		board.inputs[key] = input
 		if previous != nil {
@@ -476,6 +487,7 @@ func (a *attentionStreamHandler) render(
 			item,
 			input.provenance,
 			input.report,
+			input.claim,
 			a.speakEnabled,
 			a.vaultName,
 		)
