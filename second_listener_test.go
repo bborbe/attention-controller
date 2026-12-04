@@ -46,11 +46,18 @@ var businessRoutes = []struct{ method, path string }{
 	{http.MethodPost, "/api/1.0/attention"},
 	{http.MethodGet, "/api/1.0/attention"},
 	{http.MethodGet, "/api/1.0/attention/history"},
+	{http.MethodGet, "/api/1.0/attention/misroutes"},
 	{http.MethodPost, "/api/1.0/attention/item-1/answer"},
+	// The claim pair is part of the inventory: registerAttentionAPIRoutes serves
+	// them on both listeners, so a listener that dropped them would leave the
+	// hook's claim unanswered on the gated surface while this sweep stayed green.
+	{http.MethodPost, "/api/1.0/attention/item-1/claim"},
+	{http.MethodDelete, "/api/1.0/attention/item-1/claim"},
 	{http.MethodPost, "/api/1.0/attention/item-1/escalate"},
 	{http.MethodPost, "/api/1.0/attention/item-1/close"},
 	{http.MethodPost, "/api/1.0/attention/item-1/flag"},
 	{http.MethodPost, "/api/1.0/attention/item-1/unflag"},
+	{http.MethodPost, "/api/1.0/attention/item-1/rate"},
 	{http.MethodPost, "/api/1.0/attention/item-1/seen"},
 	{http.MethodGet, "/api/1.0/attention/item-1/attempt"},
 	{http.MethodPost, "/api/1.0/attention/item-1/attempt"},
@@ -83,7 +90,11 @@ var _ = Describe("second listener", func() {
 		// ⚠️ TTSURL empty so the read-aloud routes are NOT registered; the route
 		// table this file pins is then the whole of what the second listener
 		// serves.
-		httpHandler = (&application{}).createAttentionStoreAPIHandler(store, secondListenerToken)
+		httpHandler = (&application{}).createAttentionStoreAPIHandler(
+			store,
+			pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			secondListenerToken,
+		)
 
 		// do runs one request through the listener's handler. authorization is
 		// set on the request only when non-empty, so a caller can probe the
@@ -162,7 +173,7 @@ var _ = Describe("second listener", func() {
 			http.MethodPost,
 			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
 			"Bearer "+secondListenerToken,
-			`{"answered_by":"telegram","decision":"allow"}`,
+			`{"answered_by":"telegram","resolved_by":"manager-1","decision":"allow"}`,
 		)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})

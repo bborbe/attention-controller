@@ -50,7 +50,7 @@ var _ = Describe("Attention rate handler and board controls", func() {
 		rateHandler = handler.NewAttentionRateHandler(store)
 		provenance = &mocks.ProvenanceResolver{}
 		boardHandler = handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			provenance,
 			false,
 			filepath.Join(GinkgoT().TempDir(), "Personal"),

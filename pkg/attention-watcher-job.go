@@ -159,6 +159,18 @@ func WithAttentionWatcherSignaller(signaller AnsweredSignaller) AttentionWatcher
 	}
 }
 
+// WithAttentionWatcherClaims sets the live-invocation store.
+//
+// ⚠️ It is an option rather than a constructor parameter so a spec that does not
+// care about claims stays unchanged. A nil store reads as "no claim awareness":
+// the held-card sweep then applies as it always did, which is the only safe
+// reading when the process cannot tell whether a hook is still waiting.
+func WithAttentionWatcherClaims(claims ClaimStore) AttentionWatcherOption {
+	return func(job *attentionWatcherJob) {
+		job.claims = claims
+	}
+}
+
 // NewAttentionWatcherJob creates the delivery arm.
 //
 // The headless arm is a constructor parameter rather than an option because a
@@ -196,6 +208,10 @@ type attentionWatcherJob struct {
 	interval              time.Duration
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	signaller             AnsweredSignaller
+	// claims is the live-invocation store, or nil when the process has no claim
+	// awareness. It is consulted by the held-card sweep only: a permission card
+	// whose hook is still waiting is not overdue, whatever its answer's age.
+	claims ClaimStore
 
 	mu sync.Mutex
 	// pending keeps each card's in-flight delivery across cycles.
@@ -311,6 +327,12 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			return
 		}
 		if item.State != OpenState || item.AnsweredAt == nil {
+			continue
+		}
+		// ⚠️ A live hook invocation owns this answer's delivery. The bound below
+		// measures THIS arm's attempts, and this arm never attempts a permission
+		// card — so age alone is not evidence that the answer went nowhere.
+		if j.claimHeld(ctx, item) {
 			continue
 		}
 		if j.currentDateTimeGetter.Now().Time().Before(
@@ -492,6 +514,39 @@ func (j *attentionWatcherJob) deliverable(
 	return ok
 }
 
+// deliverPermissionHeadless is the only carrier this arm gives a permission
+// card: the headless deliverer, which writes the verdict to the wrapper's stdin.
+//
+// A tab session's prompt is released by its own hook, so this arm has nothing to
+// do for it — and must do nothing, because typing the verdict into the pane is
+// the defect this split removes. A card the headless arm cannot carry keeps its
+// hold and is settled by the held-card sweep once the hook's claim is gone.
+func (j *attentionWatcherJob) deliverPermissionHeadless(ctx context.Context, item Item) {
+	if j.headless == nil || !j.headless.DeliverHeadless(ctx, item).Delivered() {
+		return
+	}
+	// ⚠️ Settle on a successful headless delivery: the hold keeps a permission
+	// card open until delivery, and this arm is the one that reached the worker.
+	j.settleAnswer(ctx, item)
+}
+
+// claimHeld reports whether a live hook invocation is still waiting on the card.
+//
+// A nil claim store answers false — the process cannot tell, so the sweep
+// behaves as it always did. A failed read answers TRUE (held): reading it as
+// "not held" would settle a card a live hook is about to deliver and mark it
+// undeliverable, so the failure must leave the card to the next sweep.
+func (j *attentionWatcherJob) claimHeld(ctx context.Context, item Item) bool {
+	if j.claims == nil || item.AnswerMechanism != PermissionAnswerMechanism {
+		return false
+	}
+	claim, err := j.claims.LiveClaim(ctx, item.ItemID)
+	if err != nil {
+		return true
+	}
+	return claim != nil
+}
+
 // deliver carries one answer and records what it observed.
 // deliveryFor returns this card's live delivery entry, creating it once.
 //
@@ -556,6 +611,16 @@ func (j *attentionWatcherJob) deliver(
 	item Item,
 	report *DeliveryReport,
 ) {
+	// ⚠️ A `permission` card's answer is released through the asking session's
+	// own hook — the claim, then the store read — and NEVER typed into a pane.
+	// A permission prompt is not answered by a prose line, and a line typed into
+	// a prompt that has since been replaced submits the wrong verdict. The
+	// headless arm is the only path that may still carry it, because it writes to
+	// the wrapper's stdin rather than to a pane.
+	if item.AnswerMechanism == PermissionAnswerMechanism {
+		j.deliverPermissionHeadless(ctx, item)
+		return
+	}
 	sessionID, ok := itemSessionID(ctx, item)
 	if !ok {
 		return

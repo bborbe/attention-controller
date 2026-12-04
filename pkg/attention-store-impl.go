@@ -50,6 +50,9 @@ func NewAttentionStore(
 		parks: libkv.NewStoreTx[string, DeliveryPark](
 			deliveryParkBucketName,
 		),
+		// The live-invocation claim, read inside the answer's own transaction so
+		// admission and the write cannot be split by a release or an expiry.
+		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
 		pendingWakes: libkv.NewStoreTx[string, Item](
 			pendingWakeBucketName,
 		),
@@ -199,6 +202,7 @@ type attentionStore struct {
 	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
 	parks                  libkv.StoreTx[string, DeliveryPark]
 	pendingWakes           libkv.StoreTx[string, Item]
+	claims                 libkv.StoreTx[string, Claim]
 	wakeEvents             libkv.StoreTx[string, WakeEvent]
 	db                     libkv.DB
 	itemIDGenerator        ItemIDGenerator
@@ -1299,18 +1303,18 @@ func (a *attentionStore) Answer(
 	answerRoute := firstRoute(route)
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, err := a.store.Get(ctx, tx, itemID.String())
+		// The item, the clock and the claim binding, resolved together: the claim
+		// guard belongs to THIS transaction (a separate check can be overtaken by
+		// a release or an expiry), and keeping the three in one helper is what
+		// keeps this function inside the complexity budget.
+		item, now, err := a.answerTarget(ctx, tx, itemID, &resolvedBy)
 		if err != nil {
-			if isNotFound(err) {
-				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
-			}
-			return errors.Wrap(ctx, err, "get item failed")
+			return err
 		}
 		// The state the write arrived on, captured before this path stamps
 		// AnsweredState: parkForEvidence needs it to refuse a move the transition
 		// table does not have (see there).
 		priorState := item.State
-		now := a.currentDateTimeGetter.Now()
 		// The compare-and-set itself. It succeeds from open, and from answered
 		// on a `permission` item only when the write is an ARM answer — see the
 		// AnsweredState arm. The failure modes are distinct and a caller can

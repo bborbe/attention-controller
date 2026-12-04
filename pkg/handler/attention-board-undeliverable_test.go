@@ -56,7 +56,7 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 		)
 
 		httpHandler = handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			&mocks.ProvenanceResolver{},
 			false,
 			GinkgoT().TempDir(),
@@ -134,7 +134,13 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 		provenance.ResolveReturns(pkg.Provenances{})
 
 		entry := boardEntryOf(
-			handler.NewAttentionBoardReadHandler(failing, provenance, false, GinkgoT().TempDir()),
+			handler.NewAttentionBoardReadHandler(
+				failing,
+				nil,
+				provenance,
+				false,
+				GinkgoT().TempDir(),
+			),
 			pkg.ItemID("probe-delivery-error"),
 		)
 		Expect(entry.Payload).To(Equal(pkg.Payload("Which surface?")))

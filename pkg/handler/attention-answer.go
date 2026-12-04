@@ -7,6 +7,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/bborbe/errors"
@@ -70,6 +71,13 @@ func handleAttentionAnswer(
 		// value stores an item with no resolver recorded, which is what every
 		// item answered before this field existed reads as.
 		ResolvedBy string `json:"resolved_by"`
+		// InvocationID is the hook invocation the operator saw when they clicked,
+		// and it is what binds a delayed click to the prompt it was made on.
+		// Optional, and mutually consistent with ResolvedBy: the store derives
+		// `invocation:<id>` from it and refuses the answer when that invocation no
+		// longer holds the card, so a click queued for one prompt can never release
+		// its replacement.
+		InvocationID string `json:"invocation_id"`
 		// Decision is what the answer decided — allow or deny — and it is
 		// distinct from AnsweredBy for the same reason ResolvedBy is: an arm
 		// supplies an allow and a deny alike, so the arm cannot say what was
@@ -134,11 +142,15 @@ func handleAttentionAnswer(
 		request.ResolvedBy,
 		req.Header.Get(BoardTokenHeader),
 	)
+	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
+	if err != nil {
+		return err
+	}
 	item, err := store.Answer(
 		ctx,
 		itemID,
 		request.AnsweredBy,
-		request.ResolvedBy,
+		resolvedBy,
 		request.Decision,
 		request.Answer,
 		request.Answers,
@@ -157,6 +169,42 @@ func handleAttentionAnswer(
 		return errors.Wrap(ctx, err, "send response failed")
 	}
 	return nil
+}
+
+// answerResolver folds the body's two identity members into the one resolver
+// the store records.
+//
+// The board sends `invocation_id` — the invocation it was showing when the
+// operator clicked — and the store then binds the answer to that invocation or
+// refuses it. An arm that already knows the full resolver sends `resolved_by`
+// instead. A body carrying both must have them agree: a disagreement is a
+// caller bug, and resolving it by convention would pick a binding the caller did
+// not ask for.
+func answerResolver(ctx context.Context, resolvedBy, invocationID string) (string, error) {
+	derived := ""
+	if invocationID != "" {
+		derived = pkg.InvocationResolverPrefix + invocationID
+	}
+	switch {
+	case resolvedBy == "":
+		return derived, nil
+	case derived == "" || derived == resolvedBy:
+		return resolvedBy, nil
+	default:
+		return "", libhttp.WrapWithDetails(
+			errors.New(
+				ctx,
+				fmt.Sprintf(
+					"resolved_by %q and invocation_id %q name different invocations",
+					resolvedBy,
+					invocationID,
+				),
+			),
+			libhttp.ErrorCodeValidation,
+			http.StatusBadRequest,
+			map[string]any{"resolved_by": resolvedBy},
+		)
+	}
 }
 
 // validateAnswerRequest rejects a decision or an answer the schema's rules do
@@ -230,6 +278,20 @@ func wrapAnswerError(
 			pkg.ErrorCodeAlreadyAnswered,
 			http.StatusConflict,
 			map[string]any{"item_id": itemID.String()},
+		)
+	case errors.Is(err, pkg.ErrClaimMismatch):
+		// The card is held by a different invocation than the resolver names. A
+		// retry with the same body cannot succeed, and recording it would rebind
+		// a verdict already given for another prompt — so it is refused, not
+		// corrected.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			libhttp.ErrorCodeValidation,
+			http.StatusConflict,
+			map[string]any{
+				"reason":  "answer resolver does not match the live claim",
+				"item_id": itemID.String(),
+			},
 		)
 	case errors.Is(err, pkg.ErrIllegalTransition):
 		return wrapItemClosedError(ctx, err, itemID, store)

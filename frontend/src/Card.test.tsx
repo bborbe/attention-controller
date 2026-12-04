@@ -173,3 +173,48 @@ describe("Card body text", () => {
     expect(anchor.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });
+
+// ⚠️ The board must offer Allow/Deny only where the answer can reach
+// the prompt. A permission card with no live invocation gets no answer control
+// and says where the answer belongs instead.
+function permissionItem(itemID: string, canRelease: boolean, invocationID: string): BoardItem {
+  const base = { item_id: itemID } as BoardItem;
+  return {
+    ...base,
+    producer_id: "e2e",
+    producer_kind: "session",
+    payload: "deploy prod?",
+    state: "open",
+    answer_mechanism: "permission",
+    created_at: "2026-11-28T10:00:00Z",
+    board: { ...boardViewOf(base), can_release: canRelease, invocation_id: invocationID },
+  } as BoardItem;
+}
+
+describe("Card permission release gate", () => {
+  it("offers Allow and Deny while a live invocation holds the card", () => {
+    const { container } = renderCard(permissionItem("gate-live", true, "inv-1"));
+    expect(container.querySelector('[data-decision="allow"]')).not.toBeNull();
+    expect(container.querySelector('[data-decision="deny"]')).not.toBeNull();
+    expect(container.querySelector("[data-pane-answer]")).toBeNull();
+  });
+
+  it("offers no decision and points at the pane when no invocation is live", () => {
+    const { container } = renderCard(permissionItem("gate-idle", false, ""));
+    expect(container.querySelector('[data-decision="allow"]')).toBeNull();
+    expect(container.querySelector('[data-decision="deny"]')).toBeNull();
+    expect(container.querySelector("[data-pane-answer]")).not.toBeNull();
+  });
+
+  it("sends the invocation the operator saw with the decision", () => {
+    const onDecide = vi.fn();
+    const item = permissionItem("gate-live", true, "inv-1");
+    const { container } = render(
+      <ul>
+        <Card item={item} onChanged={() => undefined} onDecide={onDecide} onClosed={() => undefined} />
+      </ul>,
+    );
+    fireEvent.click(container.querySelector('[data-decision="allow"]')!);
+    expect(onDecide).toHaveBeenCalledWith("gate-live", "allow", "inv-1");
+  });
+});
