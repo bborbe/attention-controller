@@ -1,5 +1,6 @@
 // Card unit specs for the server-derived render data the board JSON carries.
 import { fireEvent, render, waitFor } from "@testing-library/react";
+import { vi } from "vitest";
 import Card from "./Card";
 import { boardViewOf } from "./itemView";
 import type { BoardItem } from "./types";
@@ -216,5 +217,34 @@ describe("Card permission release gate", () => {
     );
     fireEvent.click(container.querySelector('[data-decision="allow"]')!);
     expect(onDecide).toHaveBeenCalledWith("gate-live", "allow", "inv-1");
+  });
+
+  it("sends Deny, not a close, when the X is clicked on a live permission card", () => {
+    const onDecide = vi.fn();
+    const item = permissionItem("gate-live", true, "inv-1");
+    const { container } = render(
+      <ul>
+        <Card item={item} onChanged={() => undefined} onDecide={onDecide} onClosed={() => undefined} />
+      </ul>,
+    );
+    fireEvent.click(container.querySelector("[data-corner-x]")!);
+    expect(onDecide).toHaveBeenCalledWith("gate-live", "deny", "inv-1");
+  });
+
+  it("closes a permission card whose park is gone when the X is clicked", async () => {
+    // ⚠️ Measured 2026-12-04: the X on a dead permission card did nothing. It must
+    // send the close, so the operator can always dismiss the card.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("{}", { status: 200 }),
+    );
+    const { container } = renderCard(permissionItem("gate-dead", false, ""));
+    fireEvent.click(container.querySelector("[data-corner-x]")!);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/attention/gate-dead/close"),
+        expect.anything(),
+      );
+    });
+    fetchSpy.mockRestore();
   });
 });

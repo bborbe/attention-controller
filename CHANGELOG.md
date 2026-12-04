@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a permission card whose park is gone is now dismissable, so the operator's corner X always closes it.** Measured 2026-12-04: clicking X on card `92d1eda6` (a headless worker's permission card, no pane, its 15-minute park long gone) did nothing — the frontend X returned early for a permission card with no live invocation, and the server refused an arm-caused close of an open permission card. `cornerX` now closes such a card, and `Close` allows an arm-caused close when the card's claim is absent or EXPIRED (a live claim still refuses it — the board offers Deny there). Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
+
 ## v0.121.5
 
 - fix: **an answered card whose headless delivery keeps failing stops once its answer outlives the delivery bound and shows the operator the answer was lost.** Measured 2026-12-04: two `answered` cards re-attempted every ~2 s after a resume 404 (79→91 attempts in 25 s). The loop was `headlessAnswerDelivery.retry`, which has no backoff of its own and where a 404 is never terminal. It now gives up only once the answer is older than `AttentionDeliveryBound` — a TIME floor, not a cycle count, so a wrapper that is briefly down or mid-turn is not marked lost — writing the undeliverable marker with the arm's reason and reporting terminal so the caller stops. The terminal state and attempt count are keyed to the answer, so a new answer resets them and is delivered rather than blocked. The arm STOPS only when the session is PROVEN GONE (a resume 404/410); a session that is merely transient or resumable is marked late but keeps retrying, so a live session still receives the answer and the park still re-opens (SC2). Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
