@@ -13,12 +13,15 @@ import (
 	"strings"
 	"time"
 
+	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/factory"
 )
 
 // recordingIngestStore is a scripted store that records what the sink asked it
@@ -104,7 +107,21 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(store.requests[0].AnswerMechanism).To(Equal(pkg.AnswerMechanism("message")))
 	})
 
-	It("uses the injected producer-kind resolver", func() {
+	It("uses the injected producer-kind resolver for a closer question", func() {
+		resolve := func(_ context.Context, _ string) pkg.ProducerKind {
+			return pkg.ManagerProducerKind
+		}
+		sink := pkg.NewStoreEventSink(store, resolve)
+
+		Expect(sink.Open(ctx, record("question", "which one?", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].ProducerKind).To(Equal(pkg.ManagerProducerKind))
+	})
+
+	It("keeps a permission record at session kind whatever the resolver says", func() {
+		// ⚠️ Permission gates are tiered by the permission-tier classifier, and
+		// relabelling a manager's gate `manager` would surface it in the board's
+		// manager-only default view — a class this change does not own.
 		resolve := func(_ context.Context, _ string) pkg.ProducerKind {
 			return pkg.ManagerProducerKind
 		}
@@ -112,7 +129,7 @@ var _ = Describe("StoreEventSink", func() {
 
 		Expect(sink.Open(ctx, record("permission", "d", `{}`))).To(Succeed())
 
-		Expect(store.requests[0].ProducerKind).To(Equal(pkg.ManagerProducerKind))
+		Expect(store.requests[0].ProducerKind).To(Equal(pkg.SessionProducerKind))
 	})
 
 	It("truncates an oversized payload", func() {
@@ -282,5 +299,263 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 		Expect(sink.Open(ctx, permission)).To(Succeed())
 
 		Expect(store.requests).To(HaveLen(1))
+	})
+})
+
+// The specs below run the PRODUCTION wiring: a real Bolt-backed store, a real
+// session ledger, and the same factory `main.go` calls. They exist because a
+// manager's closer card was stored as `producer_kind: session` and routed to a
+// manager tier (measured 2026-12-03 on 9c0a85b7… and feec4f2e…), so a resolver
+// the test injects could pass while production stays nil.
+var _ = Describe("manager producer kind through the production ingest wiring", func() {
+	var (
+		ctx      context.Context
+		db       libkv.DB
+		ledger   pkg.SessionLedgerStore
+		store    pkg.AttentionStore
+		sink     pkg.EventIngestSink
+		stateDir string
+	)
+
+	spawnedAt := mustParseDateTime("2026-12-01T10:00:00Z")
+	endedAt := mustParseDateTime("2026-12-03T18:00:00Z")
+
+	// The ledger validates SessionID as a UUID, so the specs use real ones and
+	// name them. prefixWorker shares goalManager's first segment on purpose: the
+	// resolver must decide on the whole id, never a prefix.
+	const (
+		goalManager   = "abcdef01-1111-4111-8111-111111111111"
+		topicManager  = "abcdef02-2222-4222-8222-222222222222"
+		fleetManager  = "abcdef03-3333-4333-8333-333333333333"
+		worker        = "abcdef04-4444-4444-8444-444444444444"
+		prefixWorker  = "abcdef01-9999-4999-8999-999999999999"
+		endedManager  = "abcdef05-5555-4555-8555-555555555555"
+		missingRowSID = "abcdef06-6666-4666-8666-666666666666"
+		// plainFleetManager is a Fleet Manager started in a plain tab: it has NO
+		// ledger row and is known only through the registry.
+		plainFleetManager = "abcdef07-7777-4777-8777-777777777777"
+		// secondManager is a different manager whose work sits on the SAME goal as
+		// the worker: it must still route to the operator, never to the goal.
+		secondManager = "abcdef08-8888-4888-8888-888888888888"
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		stateDir = GinkgoT().TempDir()
+
+		ledger = pkg.NewSessionLedgerStore(db)
+		// A pane id is set on every row: a `question` from a pane-less session is
+		// suppressed by the ingest sink, so without one these specs would assert
+		// nothing.
+		for _, row := range []pkg.SessionLedgerEntry{
+			{
+				SessionID: goalManager, Role: "manager", PaneID: "601",
+				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
+			{
+				SessionID: topicManager, Role: "manager", PaneID: "602",
+				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
+			{
+				SessionID: fleetManager, Role: "manager", PaneID: "603",
+				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
+			{
+				SessionID: worker, Role: "agent", PaneID: "604",
+				SpawnerSessionID: goalManager,
+				Location:         pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
+			{
+				SessionID: prefixWorker, Role: "agent", PaneID: "605",
+				SpawnerSessionID: goalManager,
+				Location:         pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
+			{
+				SessionID: endedManager, Role: "manager", PaneID: "606",
+				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+				EndedAt: &endedAt,
+			},
+			{
+				SessionID: secondManager, Role: "manager", PaneID: "607",
+				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
+		} {
+			Expect(ledger.Post(ctx, row)).To(Succeed())
+		}
+
+		checker := &mocks.SessionLivenessChecker{}
+		checker.IsLiveReturns(true)
+		store = pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			checker,
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, &stubGoalScope{
+				subjects: map[string]stubSubject{
+					worker:        {goal: "Some Goal", ok: true},
+					prefixWorker:  {goal: "Some Goal", ok: true},
+					secondManager: {goal: "Some Goal", ok: true},
+				},
+			})),
+		)
+		sink = factory.CreateEventIngestSink(store, ledger, stateDir, &stubFleetRegistry{
+			registrations: []pkg.FleetManagerRegistration{
+				{SessionID: plainFleetManager},
+			},
+		})
+	})
+
+	AfterEach(func() {
+		Expect(db.Close()).To(BeNil())
+	})
+
+	// closer is the shape a closer line reaches the sink as: a `question` whose
+	// raw payload carries the choices. ⚠️ The options are load-bearing — the
+	// store downgrades a `pick` with nothing to pick to `ack`, which would route
+	// it by ownership and make these specs assert nothing about the producer
+	// kind.
+	closer := func(sessionID, itemID, detail string) pkg.EventIngestRecord {
+		ts := float64(1700000000)
+		return pkg.EventIngestRecord{
+			ItemID: itemID, SessionID: sessionID, Kind: "question",
+			TS: &ts, Open: true, Detail: detail,
+			Raw: []byte(`{"options":[` +
+				`{"label":"Approve","description":"approve it"},` +
+				`{"label":"Leave it","description":"leave it queued"}]}`),
+		}
+	}
+
+	stored := func(dedup string) pkg.Item {
+		items, err := store.ReadBoard(ctx)
+		Expect(err).To(BeNil())
+		for _, item := range items {
+			if item.DedupKey.String() == dedup {
+				return item
+			}
+		}
+		Fail("no stored item with dedup key " + dedup)
+		return pkg.Item{}
+	}
+
+	It("files each manager tier's closer pick as the operator's from creation", func() {
+		for i, sessionID := range []string{goalManager, topicManager, fleetManager} {
+			dedup := fmt.Sprintf("manager-pick-%d", i)
+			Expect(sink.Open(ctx, closer(sessionID, dedup, "Approve the follow-up task?"))).
+				To(Succeed())
+
+			item := stored(dedup)
+			Expect(item.ProducerKind).To(Equal(pkg.ManagerProducerKind), "producer %s", sessionID)
+			Expect(item.Target).To(Equal(pkg.OperatorTarget), "producer %s", sessionID)
+			Expect(item.EscalateAt).To(BeNil(), "producer %s", sessionID)
+		}
+	})
+
+	It("keeps a worker's closer on its goal (the manager-first control)", func() {
+		Expect(sink.Open(ctx, closer(worker, "worker-pick", "Which task should I pick up?"))).
+			To(Succeed())
+
+		item := stored("worker-pick")
+		Expect(item.ProducerKind).To(Equal(pkg.SessionProducerKind))
+		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")))
+		Expect(item.EscalateAt).NotTo(BeNil())
+	})
+
+	It("covers approve and you-run closers from a manager", func() {
+		for _, c := range []struct{ dedup, detail string }{
+			{"manager-approve", "approve: `make apply` — deploy the branch?"},
+			{"manager-yourun", "you run: `git push` — push the branch"},
+		} {
+			Expect(sink.Open(ctx, closer(goalManager, c.dedup, c.detail))).To(Succeed())
+
+			item := stored(c.dedup)
+			Expect(item.InterruptClass).To(Equal(pkg.PickInterruptClass), c.dedup)
+			Expect(item.ProducerKind).To(Equal(pkg.ManagerProducerKind), c.dedup)
+			Expect(item.Target).To(Equal(pkg.OperatorTarget), c.dedup)
+		}
+	})
+
+	It("decides on the exact session id, not a goal or a shared prefix", func() {
+		Expect(
+			sink.Open(ctx, closer(prefixWorker, "prefix-worker", "Which task should I pick up?")),
+		).
+			To(Succeed())
+
+		item := stored("prefix-worker")
+		Expect(item.ProducerKind).To(Equal(pkg.SessionProducerKind))
+		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")))
+	})
+
+	It("keeps a missing ledger row and a stale one at session kind", func() {
+		Expect(
+			sink.Open(ctx, closer(missingRowSID, "missing-row", "Which task should I pick up?")),
+		).
+			To(Succeed())
+		Expect(stored("missing-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
+
+		Expect(sink.Open(ctx, closer(endedManager, "stale-row", "Approve the follow-up task?"))).
+			To(Succeed())
+		Expect(stored("stale-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
+	})
+
+	It("files a plain-tab Fleet Manager with no ledger row as a manager", func() {
+		Expect(
+			sink.Open(ctx, closer(plainFleetManager, "fleet-plain", "Approve the follow-up task?")),
+		).
+			To(Succeed())
+
+		item := stored("fleet-plain")
+		Expect(item.ProducerKind).To(Equal(pkg.ManagerProducerKind))
+		Expect(item.Target).To(Equal(pkg.OperatorTarget))
+		Expect(item.EscalateAt).To(BeNil())
+	})
+
+	It("routes a different manager on the same goal to the operator, not the goal", func() {
+		Expect(
+			sink.Open(ctx, closer(secondManager, "second-manager", "Approve the follow-up task?")),
+		).
+			To(Succeed())
+
+		item := stored("second-manager")
+		Expect(item.ProducerKind).To(Equal(pkg.ManagerProducerKind))
+		Expect(item.Target).To(Equal(pkg.OperatorTarget))
+	})
+
+	It("keeps a manager's permission gate at session kind (out of scope)", func() {
+		ts := float64(1700000000)
+		permission := pkg.EventIngestRecord{
+			ItemID: "manager-permission", SessionID: goalManager, Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls",
+		}
+		Expect(sink.Open(ctx, permission)).To(Succeed())
+
+		Expect(stored("manager-permission").ProducerKind).To(Equal(pkg.SessionProducerKind))
+	})
+
+	It("does not let a re-push demote a manager's card", func() {
+		Expect(
+			sink.Open(ctx, closer(goalManager, "manager-repush", "Approve the follow-up task?")),
+		).
+			To(Succeed())
+		// A later declaration of the same item carries session kind — a replay, or
+		// a ledger read that failed. The stored kind and target must both survive.
+		_, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(goalManager),
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + goalManager),
+			DedupKey:        pkg.DedupKey("manager-repush"),
+			InterruptClass:  pkg.PickInterruptClass,
+			Payload:         "Approve the follow-up task?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options:         pkg.AnswerOptions{{Label: "Approve"}, {Label: "Leave it"}},
+		})
+		Expect(err).To(BeNil())
+
+		item := stored("manager-repush")
+		Expect(item.ProducerKind).To(Equal(pkg.ManagerProducerKind))
+		Expect(item.Target).To(Equal(pkg.OperatorTarget))
 	})
 })
