@@ -508,6 +508,9 @@ var _ = Describe("httpStoreClient.RecordAttempt", func() {
 			body := map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			capturedCh <- captured{method: r.Method, path: r.URL.Path, body: body}
+			// The client requires this header when it sent expected_answered_at;
+			// without it the receipt reads as unconfirmed and the helper refuses.
+			w.Header().Set(pkg.ConditionalReceiptHeader, pkg.ConditionalReceiptHonored)
 			w.WriteHeader(http.StatusOK)
 		}))
 		DeferCleanup(server.Close)

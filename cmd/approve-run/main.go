@@ -338,6 +338,13 @@ func (c *httpStoreClient) RecordAttempt(
 			resp.StatusCode,
 		)
 	}
+	// ⚠️ A conditional receipt must be CONFIRMED by the board. An older board
+	// ignores expected_answered_at and returns a plain 200 without this header;
+	// treating that as success would let it settle a reopened card by item ID.
+	if expectedAnsweredAt != nil &&
+		resp.Header.Get(pkg.ConditionalReceiptHeader) != pkg.ConditionalReceiptHonored {
+		return errConditionalUnconfirmed
+	}
 	return nil
 }
 
@@ -762,7 +769,15 @@ func handleApproved(
 			)
 			return exitRefused
 		}
-		glog.Warningf("approve-run: record delivered attempt for %s failed: %v", itemID, err)
+		// ⚠️ FAIL CLOSED. The command may only run once the board has CONFIRMED the
+		// answer was consumed; running without that confirmation risks the very
+		// double-run this receipt exists to prevent.
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: could not confirm the answer was consumed (%v); nothing ran\n",
+			err,
+		)
+		return exitStoreFailure
 	}
 	rc, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {
@@ -776,6 +791,12 @@ func handleApproved(
 // errAnswerSuperseded is the client's view of the store's ErrAnswerSuperseded:
 // the card was reopened (its answer cleared) since this approval was read.
 var errAnswerSuperseded = errors.New("answer superseded")
+
+// errConditionalUnconfirmed means the board answered 2xx but did not confirm it
+// honoured the conditional receipt — the shape an older board returns when it
+// silently ignores `expected_answered_at`. Running on it would let that board
+// settle a reopened card by item ID, so the helper fails closed.
+var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
 
 // recordConsumed writes a `delivered` attempt under consumedCarrier, bound to
 // the answer this invocation read, so the delivery trail says the answer reached

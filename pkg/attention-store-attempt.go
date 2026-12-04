@@ -13,6 +13,15 @@ import (
 	"github.com/golang/glog"
 )
 
+// ConditionalReceiptHeader and ConditionalReceiptHonored confirm that a receipt
+// was written with the answer compare-and-set ENFORCED. The helper requires the
+// header on a 2xx; a board that predates the compare-and-set returns a plain 200
+// without it, so the helper fails closed rather than trust an unconfirmed write.
+const (
+	ConditionalReceiptHeader  = "X-Attention-Conditional-Receipt"
+	ConditionalReceiptHonored = "honored"
+)
+
 // RecordAttempt stores what an attempting arm observed about one item's answer.
 //
 // ⚠️ It is called by the arm that ATTEMPTS delivery, never by the arm that
