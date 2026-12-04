@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the frontend build is repaired by regenerating `types.ts` from the Go types the board renders, so the release can build again.** tygo's `include_files` did not list `answer-delivery.go` or `worker-mode.go`, so `types.ts` referenced `AnswerDelivery`, `FailedAnswer` and `WorkerMode` without defining them; and `attention-target.go` (included) carried `time.Duration` constants tygo renders as `120 * any`, which is not valid TS. The three tier windows moved to `tier-windows.go`, outside the generator's file list; both new files were added to it. `make frontend` now builds. CI gains a `make frontend` step so a stale generated file fails CI rather than the release. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
+
 ## v0.121.2
 
 - fix: **a `retrying` answer the wrapper did not accept, and a `failed` answer the watcher's bound marked, now reopen the card with the failure reason shown.** `reopenableReport` extends the reopen beyond `never_attempted`: a `retrying` report whose attempt carries no acceptance reopens (a genuine pane retry), while one the wrapper ACCEPTED does not (re-asking hits the already-answered guard); a `failed` report reopens only under the watcher's own undeliverable carrier, never a refuse's, so a refused verdict is not re-asked forever. The bound marker is scoped to the reopen predicate, so it no longer relabels a refuse or a hold with the undeliverable carrier. `Card.tsx` renders `failed_reason` on the reopened row. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
