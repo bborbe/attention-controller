@@ -355,9 +355,10 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.settleAnswer(ctx, item)
 			continue
 		}
-		// Mark first, for EVERY non-delivered report: #395's rule is that an
-		// overdue card is marked failed and left visible. Reopening is the extra
-		// step, taken only for a genuine `never_attempted` non-delivery.
+		// Mark first, but ONLY for a report the reopen predicate accepts: the
+		// marker rewrites the carrier, so marking a refuse or a hold would make the
+		// next tick misread it. #395's rule keeps an overdue card visible; the
+		// reopen below is the extra step for a genuine non-delivery.
 		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
 		// ⚠️ NOT settled. Settling here records the card as answered after the
 		// bound expires, which is exactly the harm this goal exists to remove: the
