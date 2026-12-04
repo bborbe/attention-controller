@@ -101,7 +101,34 @@ var observeComposerCases = []observeComposerCase{
 		state: ComposerBusy,
 		line:  " ",
 	},
-	// ⚠️ The live layout: a status panel of ~6 lines sits under the input.
+	// ⚠️ A row at column 0 is NOT a continuation: the composer's own wrap is
+	// indented, while a suggestion, footer or status row starts at column 0.
+	{
+		name: "a column-0 row below the composer is not part of the draft",
+		text: "output\n❯" + nbsp + "hello world\n" +
+			"some status row\n",
+		state: ComposerBusy,
+		line:  "hello world",
+	},
+	{
+		name: "a column-0 row after a continuation is not part of the draft",
+		text: "output\n❯" + nbsp + "Operator answer, via attention board: allow [abcdef @\n" +
+			"  2026-12-04T10:18:41Z]\n" +
+			"some status row\n",
+		state: ComposerBusy,
+		line:  "Operator answer, via attention board: allow [abcdef @2026-12-04T10:18:41Z]",
+	},
+	{
+		name: "a wrapped draft is read whole, continuation row included",
+		text: "output\n❯" + nbsp +
+			"Operator answer, via attention board: switched — retrigger both [4ced919662cb7bfd89b20c8a70ffec64 @\n" +
+			"  2026-12-04T10:18:41Z]\n" +
+			"─────────────────────────────\n" +
+			"  model ████\n",
+		state: ComposerBusy,
+		line: "Operator answer, via attention board: switched — retrigger both [" +
+			"4ced919662cb7bfd89b20c8a70ffec64 @2026-12-04T10:18:41Z]",
+	},
 	{
 		name: "the composer above a six-line status panel is found",
 		text: "output\n❯" + nbsp + "\n" +

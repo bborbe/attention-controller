@@ -150,22 +150,30 @@ func stampCloseArm(
 	itemID ItemID,
 	answeredBy string,
 	answeredClient *AnsweredClient,
+	hasClaim bool,
 ) error {
 	if item.State != OpenState || item.AnsweredAt != nil {
 		return nil
 	}
 	// A `permission` item leaves `open` only through a write that records a
-	// decision. This route's arm-caused body carries no decision field at all,
-	// so an arm-caused close of an open gate is not an answer to it — and
-	// `closed` is terminal, so accepting it would consume the gate.
+	// decision, EXCEPT the operator's own dismissal of a CLAIMLESS gate. A live
+	// claim means the prompt can still be released (the board offers Deny, which
+	// carries a decision), so an arm-caused close is refused. ⚠️ "No claim" is
+	// NOT "park gone": a headless card is claimless for its whole life, including
+	// its live park, so only the operator's arm (the corner X) may dismiss it —
+	// any other arm still gets the refusal, because closing a live headless gate
+	// consumes its only card-side release path and the worker waits out its
+	// wrapper timeout.
 	if item.AnswerMechanism == PermissionAnswerMechanism && answeredBy != "" {
-		return errors.Wrapf(
-			ctx,
-			ErrPermissionCloseWithoutDecision,
-			"item %s is a permission gate and a close naming arm %q records no decision",
-			itemID,
-			answeredBy,
-		)
+		if hasClaim || !operatorArm(answeredBy) {
+			return errors.Wrapf(
+				ctx,
+				ErrPermissionCloseWithoutDecision,
+				"item %s is a permission gate and a close naming arm %q records no decision",
+				itemID,
+				answeredBy,
+			)
+		}
 	}
 	// An operator-tier message card may not be closed by a lower arm. The empty
 	// arm is allowed here: a producer withdrawing its own card names no actor and
@@ -228,10 +236,13 @@ func (a *attentionStore) recordCloseAttempt(
 	closeArm string,
 ) error {
 	if item.AnsweredAt == nil {
-		// Nothing was answered, so there is no answer whose delivery could be in
-		// question. This is the `open -> closed` clear — a redundant re-raise, an
-		// expired ask, an ack — and the schema reads a close as a clear, never as
-		// an answer.
+		// ⚠️ An OPERATOR dismissal of a claimless permission gate is NOT an ack
+		// clear: the operator's X IS the record, so it must say so, with a reason,
+		// rather than read as a clear that answers nothing. Every other no-answer
+		// close stays a clear (a redundant re-raise, an expired ask, an ack).
+		if item.AnswerMechanism == PermissionAnswerMechanism && operatorArm(closeArm) {
+			return a.recordOperatorDismissal(ctx, tx, item, now)
+		}
 		return nil
 	}
 	existing, err := a.attempts.Get(ctx, tx, item.ItemID.String())
@@ -258,6 +269,53 @@ func (a *attentionStore) recordCloseAttempt(
 		item.ItemID,
 		attempt.Carrier,
 		HeldOutcome,
+	)
+	return nil
+}
+
+// recordOperatorDismissal records the operator's dismissal of a claimless
+// permission gate: the marker, under the operator's own carrier, with a reason.
+//
+// ⚠️ The card was never answered, so there is no answer whose delivery is in
+// question — but the dismissal is a deliberate operator act, and a row that read
+// as an ack clear would lose it. The reason travels on the attempt-count record,
+// which the delivery report falls back to.
+func (a *attentionStore) recordOperatorDismissal(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	now libtime.DateTime,
+) error {
+	attempt := DeliveryAttempt{
+		ItemID:      item.ItemID,
+		Carrier:     operatorDismissedCarrier,
+		Outcome:     FailedOutcome,
+		AttemptedAt: now,
+	}
+	if err := attempt.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate operator dismissal failed")
+	}
+	if err := a.attempts.Add(ctx, tx, item.ItemID.String(), attempt); err != nil {
+		return errors.Wrap(ctx, err, "add operator dismissal failed")
+	}
+	// The reason rides the attempt-count record, the field the delivery report
+	// reads — written in THIS transaction, because NoteAttemptReason opens its own
+	// and bbolt would deadlock against the close's write lock.
+	const reason = "operator dismissed a permission gate whose park was gone"
+	count := DeliveryAttemptCount{ItemID: item.ItemID, LastAttemptedAt: now}
+	if existing, getErr := a.attemptCounts.Get(ctx, tx, item.ItemID.String()); getErr == nil {
+		count = *existing
+	}
+	count.LastReason = reason
+	if err := a.attemptCounts.Add(ctx, tx, item.ItemID.String(), count); err != nil {
+		return errors.Wrap(ctx, err, "add operator dismissal reason failed")
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=close_marker item=%s carrier=%s outcome=%s reason=%q",
+		item.ItemID,
+		operatorDismissedCarrier,
+		FailedOutcome,
+		reason,
 	)
 	return nil
 }

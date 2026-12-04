@@ -107,6 +107,22 @@ var _ = Describe("AttentionStore permission-tier routing", func() {
 		Expect(markerLines(marker)).To(Equal(1), "the classifier must have been consulted")
 	})
 
+	// SC1's verdict-contradiction fixture: the verdict wins over the tool NAME.
+	// A build that calls the classifier and then switches on the tool
+	// (`Bash` → ownership, `Edit`/`Write` → operator) passes every probe above;
+	// this one fails it, because a manager-tier `Edit` must stay on the goal.
+	It("keeps a manager-tier Edit gate on its goal, not on the operator", func() {
+		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
+			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`), timeout))
+
+		item := push(store, "Edit: /Users/example/workspace/settings.json")
+
+		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")),
+			"the classifier's verdict, not the tool name, decides the target")
+		Expect(item.EscalateAt).ToNot(BeNil())
+		Expect(markerLines(marker)).To(Equal(1))
+	})
+
 	// SC2 — an operator-tier non-Bash permission gate targets the operator, through
 	// the real bridge, whose argv carries the record's own `Tool:` prefix.
 	It(
@@ -141,6 +157,22 @@ esac`,
 			Expect(string(argv)).NotTo(ContainSubstring("--tool"))
 		},
 	)
+
+	// SC2's verdict-contradiction fixture: the breach the task exists to stop.
+	// A `Bash` gate the classifier rates operator — a secret or destructive
+	// command — raised from a goal-owned session must reach the operator, and a
+	// tool-name-switching build would leave it on the manager.
+	It("sends an operator-tier Bash gate to the operator despite the goal owner", func() {
+		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
+			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`), timeout))
+
+		item := push(store, "Bash: cat ~/.claude/.credentials.json")
+
+		Expect(item.Target).To(Equal(pkg.OperatorTarget),
+			"an operator-tier Bash gate must not be absorbed by the goal manager")
+		Expect(item.EscalateAt).To(BeNil())
+		Expect(markerLines(marker)).To(Equal(1))
+	})
 
 	It("sends an operator-tier Write gate to the operator", func() {
 		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
