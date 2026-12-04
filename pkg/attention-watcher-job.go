@@ -325,15 +325,13 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.settleAnswer(ctx, item)
 			continue
 		}
-		// A `held` report is a deliberate hold or the carrier's `resolved` verdict
-		// (a gate that is already gone): never reopen those.
-		if !reopenableReport(report) {
-			continue
-		}
-		// Mark first — the failed attempt is recorded and the card is left visible
-		// (#395's rule) — then return it to the answerable set. Never settle.
+		// Mark first, for EVERY non-delivered report: #395's rule is that an
+		// overdue card is marked failed and left visible. Reopening is the extra
+		// step, taken only for a genuine `never_attempted` non-delivery.
 		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
-		j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
+		if reopenableReport(report) {
+			j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
+		}
 	}
 }
 

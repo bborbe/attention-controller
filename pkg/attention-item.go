@@ -408,6 +408,7 @@ func (i Item) Validate(ctx context.Context) error {
 		validation.Name("CreatedAt", i.CreatedAt),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(i.validateExpiresAt)),
 		validation.Name("CloseReason", i.CloseReason),
+		validation.Name("AnswerDelivery", i.AnswerDelivery),
 	}.Validate(ctx)
 }
 

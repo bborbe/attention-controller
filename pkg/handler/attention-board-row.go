@@ -43,6 +43,10 @@ type boardRow struct {
 	// DeliveryAttemptedAt is when the attempting arm recorded its outcome. Nil
 	// when no attempt record exists — the honest absence, never a zero instant.
 	DeliveryAttemptedAt *libtime.DateTime
+	// FailedReason is why a reopened card's answer failed to reach its session,
+	// as the delivery arm reported it. Empty unless the card was reopened, so the
+	// renderer shows nothing rather than a blank line.
+	FailedReason string
 	// Jump is the copyable command handing a non-`message` item back to the
 	// session that raised it. Empty when no pane resolved, and for a `message`
 	// item.
@@ -86,16 +90,6 @@ func (r boardRow) Undeliverable() bool {
 		r.DeliveryStatus == pkg.NeverAttemptedStatus
 }
 
-// FailedReason is why a reopened card's answer failed to reach its session, as
-// the delivery arm reported it. Empty when the card was not reopened, so a
-// template renders nothing rather than a blank line.
-func (r boardRow) FailedReason() string {
-	if r.Item.FailedAnswer == nil {
-		return ""
-	}
-	return r.Item.FailedAnswer.Reason
-}
-
 // newBoardRow pairs an item with what could be resolved about its origin and
 // derives the values the board JSON carries.
 //
@@ -127,6 +121,9 @@ func newBoardRow(
 	if delivery != nil {
 		row.DeliveryStatus = delivery.Status
 		row.DeliveryAttemptedAt = delivery.AttemptedAt
+	}
+	if item.FailedAnswer != nil {
+		row.FailedReason = item.FailedAnswer.Reason
 	}
 	// Each distinct navigation value renders once: a session name equal to the
 	// task title is cleared, because the task link already carries it.
