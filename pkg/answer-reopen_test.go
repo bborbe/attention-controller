@@ -192,4 +192,34 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		Expect(result.State).To(Equal(pkg.ClosedState))
 		Expect(result.AnswerDelivery).To(BeEmpty())
 	})
+
+	It("never reopens a card whose answer already delivered", func() {
+		// The incident: the arm that ran the command records `delivered`, and the
+		// delivery arm's later reopen must not clear the answer and re-offer an
+		// already-run command (measured 2026-12-04 on card 2eda8418).
+		item := pushPermission("gate-delivered")
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(held.AnsweredAt).NotTo(BeNil())
+		_, err = store.RecordAttempt(
+			ctx, item.ItemID, "approve-run:client", pkg.DeliveredOutcome, "",
+		)
+		Expect(err).To(BeNil())
+
+		result, err := store.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "", "delivery bound exceeded", held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		// The card is NOT reopened: it keeps its answer and its hold.
+		Expect(result.State).To(Equal(pkg.OpenState))
+		Expect(
+			result.AnsweredAt,
+		).NotTo(BeNil(), "the delivered answer must survive the reopen attempt")
+		Expect(result.AnswerDelivery).To(BeEmpty())
+		Expect(result.FailedAnswer).To(BeNil())
+	})
 })

@@ -7,7 +7,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,6 +194,12 @@ var _ = Describe("approve-run", func() {
 			}
 
 			opts := newOptions("echo hi")
+			// ⚠️ Assert the receipt EXISTS at the moment the command starts, not only
+			// after run() returns: a record moved to after execution would still pass
+			// a post-run length check while leaving the duplicate-delivery window open.
+			run_.onRun = func() {
+				Expect(store.attempts).To(HaveLen(1))
+			}
 			code := run(ctx, opts)
 
 			Expect(code).To(Equal(0))
@@ -454,5 +463,34 @@ var _ = Describe("approve-run", func() {
 			Expect(stdoutOf(opts)).To(ContainSubstring("Secret/ConfigMap"))
 			Expect(store.posts).To(BeEmpty())
 		})
+	})
+})
+
+var _ = Describe("httpStoreClient.RecordAttempt", func() {
+	It("posts the delivery record to the attempt route", func() {
+		var gotPath, gotMethod string
+		var gotBody map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath, gotMethod = r.URL.Path, r.Method
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			w.WriteHeader(http.StatusOK)
+		}))
+		DeferCleanup(server.Close)
+
+		client := newHTTPStoreClient(server.URL, "")
+		err := client.RecordAttempt(
+			context.Background(),
+			pkg.ItemID(testItemID),
+			consumedCarrier,
+			pkg.DeliveredOutcome,
+			"approved",
+			"session-1",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gotMethod).To(Equal(http.MethodPost))
+		Expect(gotPath).To(Equal("/api/1.0/attention/" + testItemID + "/attempt"))
+		Expect(gotBody).To(HaveKeyWithValue("carrier", consumedCarrier))
+		Expect(gotBody).To(HaveKeyWithValue("outcome", string(pkg.DeliveredOutcome)))
+		Expect(gotBody).To(HaveKeyWithValue("target_session", "session-1"))
 	})
 })

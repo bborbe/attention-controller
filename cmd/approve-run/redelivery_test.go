@@ -156,14 +156,29 @@ var _ = Describe("an answered approve-run card is not delivered twice", func() {
 		Expect(run(ctx, opts)).To(Equal(0))
 		Expect(runner.calls).To(Equal([]string{cmd}))
 
-		// A FRESH delivery arm — a controller restart — must not carry the answer
-		// again: the helper's record says it already reached the session.
+		// A FRESH delivery arm past the bound — the exact shape that reopened the
+		// card in the incident — must neither re-deliver nor reopen it.
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(settled.AnsweredAt).NotTo(BeNil())
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(
+			settled.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
+		))
+
 		carrier := &recordingCarrier{}
 		job := pkg.NewAttentionWatcherJob(
-			store, carrier, nopHeadless{}, time.Hour, libtime.NewCurrentDateTime(),
+			store, carrier, nopHeadless{}, time.Hour, clock,
 		)
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 		Expect(carrier.deliveries).To(Equal(0),
-			"the answer was already consumed by the helper; a restart must not re-deliver it")
+			"the answer was already consumed by the helper; a restart past the bound must not re-deliver it")
+
+		after, err := store.Get(ctx, item.ItemID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after.AnswerDelivery).NotTo(Equal(pkg.FailedReturnedAnswerDelivery),
+			"the card must not be reopened")
+		Expect(after.State).To(Equal(pkg.AnsweredState),
+			"a delivered card past the bound is settled, not reopened")
 	})
 })
