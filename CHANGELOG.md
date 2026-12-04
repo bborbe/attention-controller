@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.120.5
 
 - fix: **the operator's corner-X close of a held card gets its own carrier, so it is not counted as the watcher giving up on delivery.** `markAbandonedRetry` now chooses the carrier from the close arm: an operator arm (`attention-board`) writes `operator:board:dismissed`, every other path keeps `watcher:attention-watcher:undeliverable`. `closeItem` / `recordCloseAttempt` / `markAbandonedRetry` take the close arm through from `Close`. The 2026-11-21 corner-X behaviour is unchanged; a census on the watcher's carrier no longer counts the operator's own dismissals as automatic abandonments. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
 
