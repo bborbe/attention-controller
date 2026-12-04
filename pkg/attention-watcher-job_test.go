@@ -725,31 +725,86 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a reopened card carries no answer, so the bound must not fire again")
 	})
 
-	// The four excluded statuses: a `failed` report (which a refuse also writes),
-	// a `retrying` report (which an accepted-but-unreleased headless answer
-	// writes), `held` (a deliberate hold or a resolved gate) and
-	// `pre_trail_unknown` (no evidence either way) must never reopen.
-	It("never reopens a retrying, failed, held, delivered or pre-trail report", func() {
+	// A retrying answer the wrapper did NOT accept is a genuine pane retry and
+	// reopens; one it ACCEPTED is inside the wrapper and must not.
+	It("reopens a retrying answer the wrapper did not accept", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
-		for _, status := range []pkg.DeliveryStatus{
-			pkg.RetryingStatus,
-			pkg.FailedStatus,
-			pkg.HeldStatus,
-			pkg.PreTrailUnknownStatus,
-			pkg.DeliveredStatus,
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {ItemID: pkg.ItemID("item-1"), Status: pkg.RetryingStatus},
+		}, nil)
+		carrier.verdict = pkg.DeliveryRetry
+		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
+	})
+
+	It("never reopens a retrying answer the wrapper accepted", func() {
+		clock := libtime.NewCurrentDateTime()
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
+		)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:   pkg.ItemID("item-1"),
+				Status:   pkg.RetryingStatus,
+				Accepted: &pkg.DeliveryAcceptance{},
+			},
+		}, nil)
+		carrier.verdict = pkg.DeliveryRetry
+		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+			"an accepted answer is inside the wrapper; re-asking hits the 409 guard")
+	})
+
+	// A `failed` the watcher's bound wrote reopens; a `failed` a REFUSE wrote must
+	// not re-ask a verdict the wrapper refuses again.
+	It("reopens a failed answer the watcher's bound marked", func() {
+		clock := libtime.NewCurrentDateTime()
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
+		)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:  pkg.ItemID("item-1"),
+				Status:  pkg.FailedStatus,
+				Carrier: "watcher:attention-watcher:undeliverable",
+			},
+		}, nil)
+		carrier.verdict = pkg.DeliveryRetry
+		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
+	})
+
+	It("never reopens a refused, held, delivered or pre-trail report", func() {
+		clock := libtime.NewCurrentDateTime()
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
+		)
+		refused := pkg.DeliveryReport{
+			ItemID:  pkg.ItemID("item-1"),
+			Status:  pkg.FailedStatus,
+			Carrier: "watcher:attention-watcher",
+		}
+		for _, report := range []pkg.DeliveryReport{
+			refused,
+			{ItemID: pkg.ItemID("item-1"), Status: pkg.HeldStatus},
+			{ItemID: pkg.ItemID("item-1"), Status: pkg.DeliveredStatus},
+			{ItemID: pkg.ItemID("item-1"), Status: pkg.PreTrailUnknownStatus},
 		} {
 			store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-				"item-1": {ItemID: pkg.ItemID("item-1"), Status: status},
+				"item-1": &report,
 			}, nil)
 			carrier.verdict = pkg.DeliveryRetry
 			store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		}
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
-			"only never_attempted may reopen")
+			"a refuse, a hold, a delivery and a pre-trail record never reopen")
 	})
 
 	It("delivers an answer inside the bound without reopening", func() {

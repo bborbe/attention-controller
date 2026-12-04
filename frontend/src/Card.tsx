@@ -660,7 +660,12 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
 
       {view.undeliverable ? (
         <div className="delivery-undeliverable">
-          undeliverable{view.delivery_reason ? ` — ${view.delivery_reason}` : ""}
+          undeliverable
+          {view.failed_reason
+            ? ` — ${view.failed_reason}`
+            : view.delivery_reason
+              ? ` — ${view.delivery_reason}`
+              : ""}
         </div>
       ) : null}
 

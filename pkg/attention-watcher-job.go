@@ -850,26 +850,44 @@ func (j *attentionWatcherJob) recordRetry(
 // reopenableReport reports whether a delivery report describes a genuine
 // non-delivery, which is the only shape that may be reopened.
 //
-// ⚠️ ONLY `never_attempted` reopens, and the narrowness is deliberate. Agreed
-// 2026-12-04 with the headless-answer task (#395), which corrected four
-// over-broad cases:
-//   - `retrying` is ambiguous: `deliverPermission` returns `retry` when the
-//     wrapper ACCEPTED the answer and `AwaitRelease` timed out. Reopening that
-//     re-asks a verdict the wrapper already holds and the second post hits the
-//     already-answered guard (409), which then settles the card `failed` — a
-//     delivered verdict recorded as a failure. Excluded until #395's accepted
-//     phase lands on the attempt record.
-//   - `failed` is not one cause: a `DeliveryRefuse` also writes `FailedOutcome`,
-//     and reopening re-asks a verdict the wrapper refuses again forever.
-//   - `pre_trail_unknown` proves nothing (no record before the epoch), so
-//     reopening it would re-ask every pre-trail card on the first tick.
-//   - `held` is a deliberate hold or the carrier's `resolved` verdict (a gate
-//     already gone).
+// ⚠️ Three shapes reopen, and each exclusion is a real case:
+//   - `never_attempted` — no arm ever looked, post-epoch. Provable.
+//   - `retrying` whose attempt the wrapper did NOT accept — a genuine pane retry
+//     (busy/unreadable composer). ⚠️ A retrying answer the wrapper ACCEPTED is
+//     inside the wrapper; reopening re-posts it and hits the already-answered
+//     guard (409). #395's accepted phase is what makes this decidable.
+//   - `failed` under the watcher's own undeliverable carrier — the bound's
+//     marker for a genuine non-delivery. ⚠️ A `failed` a `DeliveryRefuse` wrote
+//     is a verdict on the answer (the wrapper refuses it again), so the carrier,
+//     not the status, separates them.
 //
-// A nil report (the read failed) is also excluded: a failed read is not evidence
-// of a non-delivery.
+// `held` (a deliberate hold or the carrier's `resolved` verdict), `delivered`,
+// `accepted` and `pre_trail_unknown` never reopen. A nil report (the read
+// failed) is not evidence of a non-delivery either.
 func reopenableReport(report *DeliveryReport) bool {
-	return report != nil && report.Status == NeverAttemptedStatus
+	if report == nil {
+		return false
+	}
+	switch report.Status {
+	case NeverAttemptedStatus:
+		return true
+	case RetryingStatus:
+		// ⚠️ A retrying answer the wrapper ACCEPTED is inside the wrapper: only
+		// the release confirmation is outstanding. Reopening it re-posts a verdict
+		// the wrapper already holds, and the second post hits the already-answered
+		// guard (409). Only a retry the wrapper did NOT accept is a genuine
+		// non-delivery. #395's accepted phase is what makes this decidable.
+		return report.Accepted == nil
+	case FailedStatus:
+		// ⚠️ A `failed` the watcher's BOUND wrote is a genuine non-delivery and
+		// may reopen. A `failed` a REFUSE wrote is a verdict on the answer — the
+		// wrapper will refuse it again — so it must not re-ask forever. The
+		// carrier is what tells them apart.
+		return report.Carrier == attentionWatcherUndeliverableCarrier
+	default:
+		// held, delivered, accepted, pre_trail_unknown: never reopen.
+		return false
+	}
 }
 
 // markUndeliverableIfOverdue records the terminal `failed` marker for an answer
