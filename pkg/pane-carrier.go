@@ -251,6 +251,20 @@ func (c *paneCarrier) typeIntoPane(
 		return verdict, why
 	}
 	line := c.renderLine(delivery, text, bare)
+	// ⚠️ A previous attempt typed THIS exact line and it is still sitting in the
+	// composer: SUBMIT it. Retyping is forbidden (a second copy), and refusing
+	// leaves the answer stranded — the live defect measured 2026-12-04, where
+	// answers sat unsubmitted while the card retried forever.
+	if delivery.PendingLine == line && !bare {
+		if c.transcripts.HoldsLine(delivery.SessionID, line, delivery.since()) {
+			delivery.clearPending()
+			return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
+		}
+		obs := c.writer.ObserveComposer(ctx, pane)
+		if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs.Line, line) {
+			return c.submit(ctx, delivery, pane, line, bare)
+		}
+	}
 	if verdict, why := c.retypeGuard(ctx, delivery, pane, line, bare); verdict != "" {
 		return verdict, why
 	}
@@ -475,9 +489,26 @@ func (c *paneCarrier) send(
 			describeComposer(c.writer.ObserveComposer(ctx, pane)) +
 			") — submit not sent, delivery uncertain"
 	}
+	return c.submit(ctx, delivery, pane, line, bare)
+}
+
+// submit presses Enter until the transcript proves the line landed.
+//
+// ⚠️ It is separate from send so a line an earlier attempt already typed can be
+// SUBMITTED without being retyped. Measured 2026-12-04 on build `03f7aabf`:
+// attempt 1 typed the answer and its Enter was swallowed, attempt 2 recognised
+// its own text and refused — so the answer sat in the composer forever while the
+// card retried. Recognising its own line must lead to a submit, not a refusal.
+func (c *paneCarrier) submit(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	pane int,
+	line string,
+	bare bool,
+) (DeliveryVerdict, string) {
 	for attempt := 1; attempt <= c.submitAttempts; attempt++ {
 		obs := c.writer.ObserveComposer(ctx, pane)
-		if obs.State != ComposerBusy || !composerHoldsLine(obs.Line, line) {
+		if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs.Line, line) {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 				") — no Enter sent, delivery uncertain"
@@ -496,7 +527,7 @@ func (c *paneCarrier) send(
 	// was the 2026-10-14 defect. The reason says the delivery is UNCERTAIN rather
 	// than "still unsubmitted": the carrier cannot prove the answer did not
 	// arrive, and the composer may hold the text. `PendingLine` stays set, so the
-	// caller's retry re-checks the transcript and never types a second copy.
+	// next attempt submits the same line instead of typing a second copy.
 	obs := c.writer.ObserveComposer(ctx, pane)
 	if obs.State == ComposerBusy && composerHoldsLine(obs.Line, line) {
 		return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +

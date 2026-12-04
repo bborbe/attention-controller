@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a board answer an earlier attempt already typed is submitted, not refused.** When attempt 1 typed the answer and its Enter was swallowed, attempt 2 recognised its own line and returned `delivery uncertain` without pressing Enter — so the answer sat in the composer while the card retried forever. `pkg/pane-carrier.go` now routes that case to a new `submit` (the Enter loop, extracted from `send`) instead of refusing: the line is never retyped, someone else's text is still never touched, and the Enter loop also requires the composer to be live. Measured 2026-12-04 on build `03f7aabf`: items `2c1102be` (pane 530), `97496398` (pane 654) and `4ced9196` (pane 720) looped 20+ times each on "composer holds text this delivery did not type", with 47 `changed before Enter` lines in the same hour. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
+
 ## v0.121.5
 
 - fix: **an answered card whose headless delivery keeps failing stops once its answer outlives the delivery bound and shows the operator the answer was lost.** Measured 2026-12-04: two `answered` cards re-attempted every ~2 s after a resume 404 (79→91 attempts in 25 s). The loop was `headlessAnswerDelivery.retry`, which has no backoff of its own and where a 404 is never terminal. It now gives up only once the answer is older than `AttentionDeliveryBound` — a TIME floor, not a cycle count, so a wrapper that is briefly down or mid-turn is not marked lost — writing the undeliverable marker with the arm's reason and reporting terminal so the caller stops. The terminal state and attempt count are keyed to the answer, so a new answer resets them and is delivered rather than blocked. The arm STOPS only when the session is PROVEN GONE (a resume 404/410); a session that is merely transient or resumable is marked late but keeps retrying, so a live session still receives the answer and the park still re-opens (SC2). Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f

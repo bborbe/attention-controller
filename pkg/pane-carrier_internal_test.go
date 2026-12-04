@@ -30,6 +30,9 @@ type fakePaneWriter struct {
 	// notLive models a composer line that is not drawn at the bottom of the pane
 	// — an echoed copy of the carrier's own line further up the transcript.
 	notLive bool
+	// onEnter, when set, runs after an Enter is sent, so a spec can model the
+	// transcript catching up with the submission.
+	onEnter func()
 	// flipAfterSends, when > 0, changes the composer right after that many sends,
 	// modelling a pane that changes between the carrier's typed line and the
 	// Enter that relies on it.
@@ -67,6 +70,9 @@ func (f *fakePaneWriter) SendText(_ context.Context, pane int, text string) erro
 	// turns an empty composer busy; Enter submits and clears it — unless the TUI
 	// swallowed the Enter, which is the defect this file pins.
 	if text == "\r" {
+		if f.onEnter != nil {
+			f.onEnter()
+		}
 		if f.swallowEnter {
 			f.applyFlip()
 			return nil
@@ -574,18 +580,21 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
 		})
 
-		It("recognises its own leftover on the next pass and types nothing", func() {
+		It("recognises its own leftover and submits it without retyping", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
 			delivery.PendingAt = 50
 			delivery.HasPendingAt = true
 			writer.composer[7] = ComposerBusy
 			writer.composerLine[7] = line
+			writer.swallowEnter = false
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("holds this answer unsubmitted"))
-			Expect(reason).To(ContainSubstring("delivery uncertain"))
-			Expect(writer.sent).To(BeEmpty(), "no second copy, no Enter")
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter — never the text again")
+			Expect(writer.sent[0].text).To(Equal("\r"))
+			Expect(delivery.PendingLine).To(BeEmpty())
 		})
 
 		It(
@@ -633,6 +642,29 @@ var _ = Describe("pane carrier", func() {
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("not drawn at the bottom"))
 			Expect(writer.sent).To(BeEmpty())
+		})
+
+		// ⚠️ The live defect measured 2026-12-04 on build `03f7aabf`: attempt 1
+		// typed the answer and its Enter was swallowed; attempt 2 recognised its
+		// own text and REFUSED, so the answer sat in the composer forever while the
+		// card retried. Recognising its own line must lead to a submit.
+		It("submits its own stranded line on the next attempt instead of refusing", func() {
+			writer.swallowEnter = true
+			transcript.holds[sessionID] = false
+			verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(writer.composer[7]).To(Equal(ComposerBusy))
+			sentBefore := len(writer.sent)
+
+			// The Enter now lands; the composer still holds OUR line.
+			writer.swallowEnter = false
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent[sentBefore:]).To(HaveLen(1), "one Enter, no retype")
+			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
+			Expect(delivery.PendingLine).To(BeEmpty())
 		})
 	})
 
