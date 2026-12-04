@@ -23,6 +23,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -166,5 +167,43 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 			"a changed reason is a new ask and must still post")
 		Expect(posted.String()).To(ContainSubstring("CARD: "),
 			"a changed reason must post a card, not refuse")
+	})
+
+	It("fails closed when the store cannot read the consumed card", func() {
+		ctx := context.Background()
+		dir := GinkgoT().TempDir()
+		cmd := "brew upgrade --cask attention-controller"
+		key := stateKey(cmd, dir)
+		Expect(saveState(ctx, dir, key, state{
+			ItemID: "70dfe4c9ae131048b3cbb092e54761f9",
+			Cmd:    cmd,
+			Cwd:    dir,
+			UsedAt: "2026-12-04T17:06:03Z",
+		})).To(Succeed())
+
+		fake := &fakeStore{
+			getFunc: func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return nil, errors.New("store exploded")
+			},
+		}
+		runner := &fakeRunner{}
+		rc := run(ctx, options{
+			Cmd:       cmd,
+			Cwd:       dir,
+			Wait:      0,
+			Interval:  minInterval,
+			SessionID: "session-1",
+			StateDir:  dir,
+			Stdout:    &bytes.Buffer{},
+			Stderr:    &bytes.Buffer{},
+			Store:     fake,
+			Runner:    runner,
+			Clock:     realClock{},
+		})
+
+		Expect(rc).To(Equal(exitStoreFailure),
+			"a store error must fail closed, not fall through to Post")
+		Expect(fake.posts).To(BeEmpty(), "no card may be posted after a failed read")
+		Expect(runner.calls).To(BeEmpty(), "nothing may run after a failed read")
 	})
 })

@@ -993,7 +993,7 @@ func refuseConsumedReRun(
 	}
 	fmt.Fprintf(
 		opts.Stdout,
-		"REFUSED: %s was already consumed at %s (the approved command ran or was started); re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
+		"REFUSED: %s was already consumed at %s — the approved command ran, or its answer was consumed before it started; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
 		record.ItemID,
 		record.UsedAt,
 		record.ItemID,
