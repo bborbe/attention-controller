@@ -39,6 +39,13 @@ func (w *fakeMenuWriter) ComposerState(_ context.Context, _ int) pkg.ComposerSta
 	return pkg.ComposerUnknown
 }
 
+func (w *fakeMenuWriter) ObserveComposer(
+	_ context.Context,
+	_ int,
+) pkg.ComposerObservation {
+	return pkg.ComposerObservation{State: pkg.ComposerUnknown}
+}
+
 func (w *fakeMenuWriter) Text(_ context.Context, _ int) (string, bool) {
 	if w.unreadableAfter >= 0 && w.index >= w.unreadableAfter {
 		return "", false

@@ -60,9 +60,10 @@ func fillerRecords() string {
 // an empty composer.
 func paneWriterFor(session string) *fakePaneWriter {
 	return &fakePaneWriter{
-		sessionTTY: map[string]string{session: "/dev/ttys001"},
-		panes:      map[int]Pane{1: {TTYName: "/dev/ttys001"}},
-		composer:   map[int]ComposerState{1: ComposerEmpty},
+		sessionTTY:   map[string]string{session: "/dev/ttys001"},
+		panes:        map[int]Pane{1: {TTYName: "/dev/ttys001"}},
+		composer:     map[int]ComposerState{1: ComposerEmpty},
+		composerLine: map[int]string{},
 	}
 }
 
