@@ -4,78 +4,124 @@
 
 package pkg
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// nbsp is the padding character the live composer draws after the glyph.
+// ⚠️ Written as a rune rather than a literal: an invisible U+00A0 in source is
+// the exact defect this file exists to pin.
+var nbsp = string(rune(0x00a0))
+
+type observeComposerCase struct {
+	name  string
+	text  string
+	state ComposerState
+	line  string
+}
+
+var observeComposerCases = []observeComposerCase{
+	{
+		name:  "an empty composer is empty",
+		text:  "some output\n❯ \n",
+		state: ComposerEmpty,
+	},
+	{
+		name:  "a space-only draft is BUSY, not empty",
+		text:  "some output\n❯  \n",
+		state: ComposerBusy,
+		line:  " ",
+	},
+	{
+		name:  "typed text is busy with its own content",
+		text:  "some output\n❯ hello world\n",
+		state: ComposerBusy,
+		line:  "hello world",
+	},
+	{
+		name: "an answer containing the menu footer does not self-block",
+		text: "some output\n❯ Operator answer, via attention board: press Enter to select [" +
+			"abcdef0123456789]\n",
+		state: ComposerBusy,
+		line: "Operator answer, via attention board: press Enter to select [" +
+			"abcdef0123456789]",
+	},
+	{
+		name:  "a permission prompt with numbered rows is a dialog",
+		text:  "Do you want to proceed?\n❯ 1. Yes\n  2. No\n  3. No, and tell Claude what to do differently\n",
+		state: ComposerDialog,
+	},
+	{
+		name:  "a menu with the footer below the selected row is a dialog",
+		text:  "Pick one\n❯ 1. Rebase\n  2. Merge\nEnter to select · Esc to cancel\n",
+		state: ComposerDialog,
+	},
+	{
+		name:  "a numbered answer alone is not a dialog",
+		text:  "some output\n❯ 1. Rebase\n",
+		state: ComposerBusy,
+		line:  "1. Rebase",
+	},
+	{
+		name: "a footer in the scrollback, above the composer, is not a dialog",
+		text: "menu closed\nEnter to select\n" +
+			"output\noutput\noutput\noutput\noutput\noutput\n❯ \n",
+		state: ComposerEmpty,
+	},
+	{
+		// ⚠️ The bound is 40 rows, not 8: a prompt a few rows up is the LIVE
+		// layout (status panel under the input), so only a prompt buried deeper
+		// than the bound is stale.
+		name:  "no composer near the bottom is unknown, never an old prompt",
+		text:  "❯ an old echoed prompt\n" + strings.Repeat("line\n", 45),
+		state: ComposerUnknown,
+	},
+	{
+		name:  "an unreadable pane draws no composer",
+		text:  "just some output\n",
+		state: ComposerUnknown,
+	},
+	// ⚠️ The live padding is a NON-BREAKING SPACE. Measured 2026-12-04 on a
+	// deployed board: the composer line's bytes are `e2 9d af c2 a0 0a`.
+	{
+		name:  "an NBSP-padded empty composer is empty",
+		text:  "some output\n❯" + nbsp + "\n",
+		state: ComposerEmpty,
+	},
+	{
+		name:  "an NBSP-padded typed line is busy with its content",
+		text:  "some output\n❯" + nbsp + "hello world\n",
+		state: ComposerBusy,
+		line:  "hello world",
+	},
+	{
+		name:  "an NBSP-padded space-only draft is busy",
+		text:  "some output\n❯" + nbsp + " \n",
+		state: ComposerBusy,
+		line:  " ",
+	},
+	// ⚠️ The live layout: a status panel of ~6 lines sits under the input.
+	{
+		name: "the composer above a six-line status panel is found",
+		text: "output\n❯" + nbsp + "\n" +
+			"─────────────────────────────\n" +
+			"  deepseek-v4-flash-max[1m] ████\n" +
+			"  ●● auto mode on · 5 background tasks\n" +
+			"  \n" +
+			"  ✻ main\n" +
+			"  ◯ supervisor:fleet-sweep-read… waiting on 1 shell\n" +
+			"  ◯ supervisor:fleet-round 06:49\n",
+		state: ComposerEmpty,
+	},
+}
 
 // TestObserveComposerText drives the parser with captured pane text rather than
 // an injected ComposerState. The injection let a parser defect and its test pass
 // together: the dialog state was asserted by the carrier while the parser that
 // produces it was never exercised.
 func TestObserveComposerText(t *testing.T) {
-	cases := []struct {
-		name  string
-		text  string
-		state ComposerState
-		line  string
-	}{
-		{
-			name:  "an empty composer is empty",
-			text:  "some output\n❯ \n",
-			state: ComposerEmpty,
-		},
-		{
-			name:  "a space-only draft is BUSY, not empty",
-			text:  "some output\n❯  \n",
-			state: ComposerBusy,
-			line:  " ",
-		},
-		{
-			name:  "typed text is busy with its own content",
-			text:  "some output\n❯ hello world\n",
-			state: ComposerBusy,
-			line:  "hello world",
-		},
-		{
-			name: "an answer containing the menu footer does not self-block",
-			text: "some output\n❯ Operator answer, via attention board: press Enter to select [" +
-				"abcdef0123456789]\n",
-			state: ComposerBusy,
-			line: "Operator answer, via attention board: press Enter to select [" +
-				"abcdef0123456789]",
-		},
-		{
-			name:  "a permission prompt with numbered rows is a dialog",
-			text:  "Do you want to proceed?\n❯ 1. Yes\n  2. No\n  3. No, and tell Claude what to do differently\n",
-			state: ComposerDialog,
-		},
-		{
-			name:  "a menu with the footer below the selected row is a dialog",
-			text:  "Pick one\n❯ 1. Rebase\n  2. Merge\nEnter to select · Esc to cancel\n",
-			state: ComposerDialog,
-		},
-		{
-			name:  "a numbered answer alone is not a dialog",
-			text:  "some output\n❯ 1. Rebase\n",
-			state: ComposerBusy,
-			line:  "1. Rebase",
-		},
-		{
-			name: "a footer in the scrollback, above the composer, is not a dialog",
-			text: "menu closed\nEnter to select\n" +
-				"output\noutput\noutput\noutput\noutput\noutput\n❯ \n",
-			state: ComposerEmpty,
-		},
-		{
-			name:  "no composer near the bottom is unknown, never an old prompt",
-			text:  "❯ an old echoed prompt\nline\nline\nline\nline\nline\nline\nline\nline\nline\n",
-			state: ComposerUnknown,
-		},
-		{
-			name:  "an unreadable pane draws no composer",
-			text:  "just some output\n",
-			state: ComposerUnknown,
-		},
-	}
-	for _, tc := range cases {
+	for _, tc := range observeComposerCases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := observeComposerText(tc.text)
 			if got.State != tc.state {
@@ -86,4 +132,42 @@ func TestObserveComposerText(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestObserveComposerLiveBound pins the keystroke gate. The state scan reaches 40
+// rows, so a classification alone cannot authorise Enter: an echo of the
+// carrier's own line further up the transcript would otherwise look like the
+// live composer.
+func TestObserveComposerLiveBound(t *testing.T) {
+	panel := "─────────────────────────────\n" +
+		"  model ████\n" +
+		"  auto mode on · 5 background tasks\n" +
+		"  ✻ main\n" +
+		"  ◯ task one\n" +
+		"  ◯ task two\n"
+
+	t.Run("a composer above a six-row panel is live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel)
+		if !obs.Live {
+			t.Fatalf("live = false, want true")
+		}
+	})
+
+	t.Run("a composer with nine rows below is not live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel + "  ◯ t3\n  ◯ t4\n  ◯ t5\n")
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+
+	t.Run("an echo of our own line twenty rows up is not live", func(t *testing.T) {
+		echo := "output\n❯ Operator answer, via attention board: allow [abcdef]\n"
+		obs := observeComposerText(echo + strings.Repeat("  transcript row\n", 20))
+		if obs.State != ComposerBusy {
+			t.Fatalf("state = %q, want busy", obs.State)
+		}
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
 }

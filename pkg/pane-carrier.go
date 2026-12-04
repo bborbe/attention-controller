@@ -375,12 +375,22 @@ func composerGuard(
 ) (DeliveryVerdict, string) {
 	n := strconv.Itoa(pane)
 	switch obs.State {
-	case ComposerEmpty:
-		return "", ""
-	case ComposerDialog:
-		return DeliveryRetry, "pane " + n + " shows a dialog — no keystroke sent"
 	case ComposerUnknown:
 		return DeliveryRetry, "pane " + n + " composer is unreadable"
+	case ComposerDialog:
+		return DeliveryRetry, "pane " + n + " shows a dialog — no keystroke sent"
+	}
+	// ⚠️ A keystroke goes only into a composer drawn at the bottom. The state scan
+	// reaches 40 rows, which is most of the viewport, so an ECHO of the carrier's
+	// own line higher up would otherwise authorise an Enter after the live input
+	// stopped being drawn.
+	if !obs.Live {
+		return DeliveryRetry, "pane " + n +
+			" composer is not drawn at the bottom of the pane — no keystroke sent"
+	}
+	switch obs.State {
+	case ComposerEmpty:
+		return "", ""
 	case ComposerBusy:
 		if ownLine != "" && composerHoldsLine(obs.Line, ownLine) {
 			return DeliveryRetry, "pane " + n +
