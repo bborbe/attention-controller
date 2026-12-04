@@ -104,6 +104,14 @@ const attentionWatcherAnsweredBy = "attention-watcher"
 // from the presence of any attempt.
 const attentionWatcherUndeliverableCarrier = attentionWatcherCarrier + ":undeliverable"
 
+// AttentionWatcherUndeliverableCarrier is the exported spelling of the bound's
+// marker carrier, so a spec can assert it without a hand-typed literal that a
+// rename would leave silently green.
+const AttentionWatcherUndeliverableCarrier = attentionWatcherUndeliverableCarrier
+
+// AttentionWatcherCarrier is the exported spelling of the plain attempt carrier.
+const AttentionWatcherCarrier = attentionWatcherCarrier
+
 // attentionWatcherRetryCarrier names a retry in the delivery trail — the record
 // that says an arm looked at this answer and could not reach the session yet.
 //
@@ -872,12 +880,11 @@ func reopenableReport(report *DeliveryReport) bool {
 	case NeverAttemptedStatus:
 		return true
 	case RetryingStatus:
-		// ⚠️ A retrying answer the wrapper ACCEPTED is inside the wrapper: only
-		// the release confirmation is outstanding. Reopening it re-posts a verdict
-		// the wrapper already holds, and the second post hits the already-answered
-		// guard (409). Only a retry the wrapper did NOT accept is a genuine
-		// non-delivery. #395's accepted phase is what makes this decidable.
-		return report.Accepted == nil
+		// A store-derived `retrying` report never carries an acceptance: an
+		// accepted attempt reads `accepted` (see deriveDeliveryReport), so a
+		// retrying card is a genuine pane retry. No `Accepted == nil` check is
+		// reachable here.
+		return true
 	case FailedStatus:
 		// ⚠️ A `failed` the watcher's BOUND wrote is a genuine non-delivery and
 		// may reopen. A `failed` a REFUSE wrote is a verdict on the answer — the
@@ -906,11 +913,15 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
-	// ⚠️ An ACCEPTED answer is not lost. The session's own process took it and
-	// only the release confirmation is outstanding, so painting this card
-	// undeliverable would report a failure over a verdict that landed — and it
-	// would feed the reopen contract a card that must never be re-asked.
-	if report != nil && report.Accepted != nil {
+	// ⚠️ THE MARKER MUST NOT OVERWRITE A VERDICT IT CANNOT REPRESENT. The carrier
+	// is the reopen predicate's discriminator, and this marker rewrites the
+	// carrier to `undeliverable`. If it marked a REFUSE (`failed` under the plain
+	// carrier), a `held` card or a `pre_trail_unknown` one, the NEXT tick would
+	// read `failed` + undeliverable and reopen a verdict that must never be
+	// re-asked — measured by the local review on #399 (refuse reopened one tick
+	// after the bound). So the marker is scoped to exactly the reports the reopen
+	// predicate accepts; everything else is left as the arm recorded it.
+	if !reopenableReport(report) {
 		return
 	}
 	answeredAt := item.AnsweredAt.Time()

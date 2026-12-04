@@ -741,15 +741,18 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
 	})
 
-	It("never reopens a retrying answer the wrapper accepted", func() {
+	It("never reopens an accepted answer", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
+		// A store-derived report for an accepted attempt is `accepted`, never
+		// `retrying` (deriveDeliveryReport), so this is the shape the store can
+		// actually produce for a wrapper-accepted answer.
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
 			"item-1": {
 				ItemID:   pkg.ItemID("item-1"),
-				Status:   pkg.RetryingStatus,
+				Status:   pkg.AcceptedStatus,
 				Accepted: &pkg.DeliveryAcceptance{},
 			},
 		}, nil)
@@ -771,7 +774,7 @@ var _ = Describe("attention watcher delivery job", func() {
 			"item-1": {
 				ItemID:  pkg.ItemID("item-1"),
 				Status:  pkg.FailedStatus,
-				Carrier: "watcher:attention-watcher:undeliverable",
+				Carrier: pkg.AttentionWatcherUndeliverableCarrier,
 			},
 		}, nil)
 		carrier.verdict = pkg.DeliveryRetry
@@ -788,7 +791,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		refused := pkg.DeliveryReport{
 			ItemID:  pkg.ItemID("item-1"),
 			Status:  pkg.FailedStatus,
-			Carrier: "watcher:attention-watcher",
+			Carrier: pkg.AttentionWatcherCarrier,
 		}
 		for _, report := range []pkg.DeliveryReport{
 			refused,
