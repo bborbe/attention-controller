@@ -109,18 +109,51 @@ type ClaimStore interface {
 	Release(ctx context.Context, itemID ItemID, invocationID string) error
 }
 
+// ClaimStoreOption customises the claim store.
+type ClaimStoreOption func(*claimStore)
+
+// WithClaimNotifier makes every claim write signal the board's change notifier.
+//
+// ⚠️ Load-bearing, not cosmetic: a claim changes what the board serves for the
+// row (`can_release` and the invocation id), and the hook claims AFTER the
+// card's push has already woken the stream. Without this signal an open board
+// keeps rendering "answer in the pane" for a prompt that has just become
+// answerable, until an unrelated store write happens to wake it.
+func WithClaimNotifier(notifier AttentionChangeNotifier) ClaimStoreOption {
+	return func(c *claimStore) {
+		c.notifier = notifier
+	}
+}
+
 type claimStore struct {
-	store libkv.StoreTx[string, Claim]
-	db    libkv.DB
-	clock libtime.CurrentDateTimeGetter
+	store    libkv.StoreTx[string, Claim]
+	db       libkv.DB
+	clock    libtime.CurrentDateTimeGetter
+	notifier AttentionChangeNotifier
 }
 
 // NewClaimStore creates a ClaimStore backed by a libkv database.
-func NewClaimStore(db libkv.DB, clock libtime.CurrentDateTimeGetter) ClaimStore {
-	return &claimStore{
+func NewClaimStore(
+	db libkv.DB,
+	clock libtime.CurrentDateTimeGetter,
+	options ...ClaimStoreOption,
+) ClaimStore {
+	c := &claimStore{
 		store: libkv.NewStoreTx[string, Claim](claimBucketName),
 		db:    db,
 		clock: clock,
+	}
+	for _, option := range options {
+		option(c)
+	}
+	return c
+}
+
+// notify signals the board after a write that changed what it serves. A nil
+// notifier is the historical behaviour and is what the unit specs use.
+func (c *claimStore) notify() {
+	if c.notifier != nil {
+		c.notifier.Notify()
 	}
 }
 
@@ -139,6 +172,7 @@ func (c *claimStore) Claim(ctx context.Context, claim Claim) (*Claim, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.notify()
 	return &claim, nil
 }
 
@@ -187,12 +221,16 @@ func (c *claimStore) removeExpired(ctx context.Context, itemID ItemID) {
 	})
 	if err != nil {
 		glog.V(2).Infof("job=claim-store action=remove_expired item=%s error=%v", itemID, err)
+		return
 	}
+	// The card's release control changes the moment the claim is gone.
+	c.notify()
 }
 
 // Release implements ClaimStore.
 func (c *claimStore) Release(ctx context.Context, itemID ItemID, invocationID string) error {
-	return c.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	removed := false
+	err := c.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		claim, err := c.store.Get(ctx, tx, itemID.String())
 		if err != nil {
 			if isNotFound(err) {
@@ -208,8 +246,17 @@ func (c *claimStore) Release(ctx context.Context, itemID ItemID, invocationID st
 		if err := c.store.Remove(ctx, tx, itemID.String()); err != nil {
 			return errors.Wrap(ctx, err, "remove claim failed")
 		}
+		removed = true
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if removed {
+		// The row's release control is gone: the board must stop offering it.
+		c.notify()
+	}
+	return nil
 }
 
 func (c *claimStore) expired(claim *Claim) bool {

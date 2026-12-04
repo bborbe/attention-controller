@@ -14,7 +14,7 @@ An invocation is identified by a **claim** the hook writes before it waits:
 ```
 POST /api/1.0/attention/<item_id>/claim
 { "invocation_id": "<uuid>", "producer_id": "<session>",
-  "expect_digest": "<sha256>", "expires_at": "<RFC3339>" }
+  "expect_digest": "<sha256>", "ttl_seconds": 560 }
 ```
 
 - `invocation_id` — a UUID the hook generates at start. **Never** the session id, the
@@ -22,24 +22,28 @@ POST /api/1.0/attention/<item_id>/claim
   shares all three, so any of them would let a stale answer reach a new prompt.
 - `item_id` — the one card `selectItem` resolved. The claim binds the invocation to
   that card and to no other.
-- `expect_digest` — sha256 of the payload prefix the invocation matched. A card
-  re-pushed with different content carries a different digest, so a claim cannot be
-  replayed onto it.
-- `expires_at` — `started_at + HookDeadline + ResolveGrace + FeedGrace`
-  (540 s + 10 s + 10 s = 560 s). The claim is released explicitly on every exit path;
-  expiry is the backstop for a killed hook.
+- `producer_id` — the session the prompt was raised in. Recorded for diagnosis; the
+  guard keys on the invocation, not on this.
+- `expect_digest` — `pkg.PayloadDigest` of the card's **whole** payload. The answer
+  guard compares it with the item's current payload, so a card re-pushed with
+  different content under the same item id cannot inherit the claim.
+- `ttl_seconds` — how long the claim lives. Optional; the hook sends only
+  `invocation_id` and `expect_digest`, so the route's default of 560 s applies
+  (`HookDeadline + ResolveGrace + FeedGrace` = 540 s + 10 s + 10 s). Capped at 1 h.
+  The claim is released explicitly on every exit path; expiry is the backstop for a
+  killed hook.
 
 The store keeps at most one live claim per item. A second claim on the same item is
 refused with `409` — two hooks cannot answer one prompt.
 
 ## Admit: a board answer for a live invocation
 
-`POST /api/1.0/attention/<id>/answer` with `decision: allow|deny` is accepted for a
-`permission` item **only** when a live claim exists for it. On acceptance the store
-derives `resolved_by = "invocation:" + invocation_id` — never from the caller — and
-stamps `answered_at` in the same write. The claim also records the card's payload
-digest, and the guard compares it with the item's current payload: a card re-pushed
-with different content under the same item id cannot inherit the claim.
+`POST /api/1.0/attention/<id>/answer` with `decision: allow|deny` is bound to a live
+claim whenever one exists: the store derives `resolved_by = "invocation:" +
+invocation_id` — never from the caller — and stamps `answered_at` in the same write.
+The claim also records the card's payload digest, and the guard compares it with the
+item's current payload: a card re-pushed with different content under the same item id
+cannot inherit the claim.
 
 Three refusals, all `409` with nothing recorded:
 
@@ -62,9 +66,10 @@ the residual is reachable only by an arm that already answers cards directly.
    happens exactly once.
 2. The hook then records exactly one `delivered` attempt and exits.
 3. The store settles the card to `answered` on that attempt.
-4. If the attempt write fails after stdout, the card stays held; when the claim
-   expires the store settles it to `answered` carrying a `failed` marker. There is no
-   second delivery and no pane typing.
+4. If the attempt write fails after stdout, the card stays held; once no claim is live
+   and the answer is past `AttentionDeliveryBound`, `closeOverdueHeld`
+   (`pkg/attention-watcher-job.go`) settles it to `answered` carrying a `failed`
+   marker. There is no second delivery and no pane typing.
 
 ## Invariants the tests assert
 

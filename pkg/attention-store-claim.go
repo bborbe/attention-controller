@@ -30,7 +30,7 @@ import (
 //     waiting (a headless worker's prompt) has no claim to check against, and
 //     refusing its session-supplied resolver would break that release path.
 //     This is a KNOWN RESIDUAL, closed only when a stored worker mode lets the
-//     store tell a headless card from a tab card; see the task's # Progress.
+//     store tell a headless card from a tab card.
 //  2. Live claim and no resolver supplied (the board's shape) — the store
 //     derives `invocation:<id>` itself. A page never supplies one.
 //  3. Live claim and a resolver supplied — it must EQUAL that claim. A mismatch

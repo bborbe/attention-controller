@@ -29,9 +29,11 @@ const maxClaimTTL = time.Hour
 // NewAttentionClaimHandler creates the handler that registers one live
 // permission-answer invocation against an item.
 //
-// It is the hook's registration, and it is what lets the store admit a board
-// answer at all: without a live claim there is nothing to deliver the answer to,
-// so the answer route refuses (see docs/permission-answer-path.md).
+// It is the hook's registration, and it is what lets the store bind a board
+// answer to the invocation that is waiting: with a live claim the answer carries
+// the claim's resolver, and an invocation-named answer that names no live claim
+// is refused (see docs/permission-answer-path.md, including the claimless
+// residual).
 func NewAttentionClaimHandler(claims pkg.ClaimStore) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(

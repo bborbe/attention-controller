@@ -486,7 +486,15 @@ func (a *application) createStoreDeps(
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
 		livenessChecker: livenessChecker,
-		claims:          pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+		// ⚠️ The notifier is wired in: a claim changes what the board serves for
+		// the row, and the hook claims after the card's push has already woken the
+		// stream. Without it an open board keeps saying "answer in the pane" for a
+		// prompt that has just become answerable.
+		claims: pkg.NewClaimStore(
+			db,
+			libtime.NewCurrentDateTime(),
+			pkg.WithClaimNotifier(notifier),
+		),
 		// ⚠️ Carried into the deps, not only into the store. The task-index
 		// watcher reads deps.tasks (main.go:1071) and panics on the first vault
 		// write when it is the zero value — the store got the index, the struct
@@ -1802,6 +1810,14 @@ func runExpiryRenewal(store pkg.AttentionStore, interval time.Duration) run.Func
 	}
 }
 
+// registerAdminRoutes wires the board router's admin and diagnostics endpoints.
+//
+// ⚠️ Extracted from createHTTPServer for length alone — nothing here is new, and
+// the grouping is the repo's own: `/healthz`, `/readiness`, `/metrics`, the
+// store's reset routes, the log-level switch, `/gc` and the two probe handlers
+// are operational surfaces rather than business ones. Keeping them out of the
+// business-route block below is what makes the two kinds of route tellable
+// apart at a glance, and it is why `/api/1.0/...` starts where it does.
 func registerAdminRoutes(
 	ctx context.Context,
 	router *mux.Router,
