@@ -107,4 +107,28 @@ var _ = Describe("closing a permission card whose park is gone", func() {
 		_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
 		Expect(errors.Is(err, pkg.ErrPermissionCloseWithoutDecision)).To(BeTrue())
 	})
+
+	It("refuses a NON-operator arm on a claimless permission card", func() {
+		item := pushPermission()
+		_, err := store.Close(ctx, item.ItemID, "manager", nil)
+		Expect(errors.Is(err, pkg.ErrPermissionCloseWithoutDecision)).To(BeTrue())
+		// The refusal wrote nothing: the gate is still open and answerable.
+		stored, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.OpenState))
+	})
+
+	It("records the operator dismissal as a marker with a reason", func() {
+		item := pushPermission()
+		_, err := store.Close(ctx, item.ItemID, "attention-board", nil)
+		Expect(err).To(BeNil())
+
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Carrier).To(Equal("operator:board:dismissed"))
+		Expect(report.Status).To(Equal(pkg.FailedStatus))
+		Expect(
+			report.Reason,
+		).NotTo(BeEmpty(), "the dismissal must say why, not read as an ack clear")
+	})
 })
