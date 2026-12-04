@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the operator's corner-X close of a held card gets its own carrier, so it is not counted as the watcher giving up on delivery.** `markAbandonedRetry` now chooses the carrier from the close arm: an operator arm (`attention-board`) writes `operator:board:dismissed`, every other path keeps `watcher:attention-watcher:undeliverable`. `closeItem` / `recordCloseAttempt` / `markAbandonedRetry` take the close arm through from `Close`. The 2026-11-21 corner-X behaviour is unchanged; a census on the watcher's carrier no longer counts the operator's own dismissals as automatic abandonments. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
+
 ## v0.120.4
 
 - fix: **an answer whose delivery fails while its question is still open reopens the card instead of settling it as answered, so the operator can answer again.** `closeOverdueHeld` and the retry bound now call a new `ReopenAfterFailedDelivery`, which moves `answered → open` (or returns a held card to `open` with its answer cleared), preserves the failed answer's value, answerer and time and the attempt id in `Item.FailedAnswer`, sets the new `answer_delivery` field to `failed_returned`, and clears the attempt count and park so a second answer starts fresh. The reopened card's stale answered-index entry is removed, or the board would suppress it as a redundant re-raise of its own answered record. Measured 2026-12-03 on card `049c338e…`: answered on the board, one `retry`, then settled `closed` with the undeliverable marker while the prompt was still open in the pane. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f

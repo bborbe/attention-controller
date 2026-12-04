@@ -279,5 +279,33 @@ var _ = Describe("AttentionStore Close", func() {
 			Expect(err).To(BeNil())
 			Expect(report.Status).To(Equal(pkg.FailedStatus))
 		})
+
+		// ⚠️ Added 2026-12-04 with the carrier split. The watcher's carrier
+		// (`watcher:attention-watcher:undeliverable`) asserts the watcher GAVE UP
+		// on delivery. The operator's corner X is a different act — deliberately
+		// dismissing the card — so it writes its own carrier. Without this a
+		// census on the watcher's carrier counted the operator's own dismissals as
+		// automatic abandonments.
+		It("gives an operator corner-X close its own carrier, not the watcher's", func() {
+			item := pushPermission("gate-operator-dismiss")
+			_, err := store.Answer(
+				ctx, item.ItemID, "attention-watch-auto", "", pkg.AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.RecordAttempt(
+				ctx, item.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+			)
+			Expect(err).To(BeNil())
+
+			closed, err := store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(err).To(BeNil())
+			Expect(closed.State).To(Equal(pkg.ClosedState))
+
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Status).To(Equal(pkg.FailedStatus))
+			Expect(report.Carrier).To(Equal("operator:board:dismissed"),
+				"the operator's close must not be labelled the watcher giving up")
+		})
 	})
 })

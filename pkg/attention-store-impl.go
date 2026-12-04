@@ -1531,7 +1531,7 @@ func (a *attentionStore) Close(
 		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient); err != nil {
 			return err
 		}
-		if err := a.closeItem(ctx, tx, item); err != nil {
+		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
 		result = item
@@ -1864,7 +1864,7 @@ func (a *attentionStore) closeAnsweredItem(
 	// answeredBy is deliberately NOT written: this is the answered -> closed
 	// row, and that field already names the arm that answered. Overwriting it
 	// here would replace the answerer with the sweeper.
-	if err := a.closeItem(ctx, tx, item); err != nil {
+	if err := a.closeItem(ctx, tx, item, ""); err != nil {
 		return false, errors.Wrapf(ctx, err, "close answered item %s failed", key)
 	}
 	return true, nil

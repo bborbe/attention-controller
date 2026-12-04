@@ -58,6 +58,14 @@ const attentionCloseCarrier = "watcher:gate-resolved"
 // way; only the carrier changes.
 const attentionNothingToDeliverCarrier = "watcher:nothing-to-deliver"
 
+// operatorDismissedCarrier names an OPERATOR-initiated close of a held card —
+// the board's corner X. It is deliberately NOT the watcher's undeliverable
+// carrier: that one asserts the watcher GAVE UP on delivery, while a corner X is
+// the operator deliberately dismissing the card (the 2026-11-21 ruling keeps the
+// control). Keeping the two apart lets a census on the watcher's carrier read
+// zero without forbidding the operator's own close.
+const operatorDismissedCarrier = "operator:board:dismissed"
+
 // answerCarriesDelivery reports whether any delivery arm has something to carry
 // for item's answer.
 //
@@ -98,6 +106,7 @@ func (a *attentionStore) closeItem(
 	ctx context.Context,
 	tx libkv.Tx,
 	item *Item,
+	closeArm string,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	item.State = ClosedState
@@ -112,7 +121,7 @@ func (a *attentionStore) closeItem(
 	if err := a.countLostAnswer(ctx, tx, item); err != nil {
 		return err
 	}
-	return a.recordCloseAttempt(ctx, tx, item, now)
+	return a.recordCloseAttempt(ctx, tx, item, now, closeArm)
 }
 
 // stampCloseArm records the arm on the open -> closed row only — that row is
@@ -216,6 +225,7 @@ func (a *attentionStore) recordCloseAttempt(
 	tx libkv.Tx,
 	item *Item,
 	now libtime.DateTime,
+	closeArm string,
 ) error {
 	if item.AnsweredAt == nil {
 		// Nothing was answered, so there is no answer whose delivery could be in
@@ -227,7 +237,7 @@ func (a *attentionStore) recordCloseAttempt(
 	existing, err := a.attempts.Get(ctx, tx, item.ItemID.String())
 	switch {
 	case err == nil:
-		return a.markAbandonedRetry(ctx, tx, item, existing, now)
+		return a.markAbandonedRetry(ctx, tx, item, existing, now, closeArm)
 	case !isNotFound(err):
 		return errors.Wrap(ctx, err, "get delivery attempt failed")
 	}
@@ -270,13 +280,25 @@ func (a *attentionStore) markAbandonedRetry(
 	item *Item,
 	existing *DeliveryAttempt,
 	now libtime.DateTime,
+	closeArm string,
 ) error {
 	if existing.EffectiveOutcome() != RetriedOutcome {
 		return nil
 	}
+	// ⚠️ An OPERATOR-initiated close (the board's corner X, which names an
+	// operator arm) gets its own truthful carrier. `watcher:attention-watcher:
+	// undeliverable` asserts the watcher GAVE UP on delivery; a corner X is the
+	// operator deliberately dismissing the card, and the 2026-11-21 ruling keeps
+	// that control. Sharing the carrier made the two indistinguishable, so a
+	// census on the watcher's carrier counted the operator's own dismissals as
+	// automatic abandonments. See [[Attention Item Schema]] § The corner X.
+	carrier := attentionWatcherUndeliverableCarrier
+	if operatorArm(closeArm) {
+		carrier = operatorDismissedCarrier
+	}
 	attempt := DeliveryAttempt{
 		ItemID:      item.ItemID,
-		Carrier:     attentionWatcherUndeliverableCarrier,
+		Carrier:     carrier,
 		Outcome:     FailedOutcome,
 		AttemptedAt: now,
 	}
@@ -289,7 +311,7 @@ func (a *attentionStore) markAbandonedRetry(
 	glog.V(2).Infof(
 		"job=attention-watcher action=close_marker item=%s carrier=%s outcome=%s",
 		item.ItemID,
-		attempt.Carrier,
+		carrier,
 		FailedOutcome,
 	)
 	return nil
