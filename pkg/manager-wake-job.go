@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1520,15 +1521,54 @@ func managerWakeBatchLine(items []Item, provenance Provenances) string {
 }
 
 // managerWakeSegment renders one item's part of a wake line.
+//
+// ⚠️ The target and the interrupt class are on EVERY segment, not on the line's
+// header. A batch can carry a card at another tier — a goal manager's own card
+// that escalated, or an operator-tier card whose liveness subject is the
+// manager itself — so one header for the whole batch would state a tier the
+// batch does not have. A manager must be able to tell, card by card, whether
+// the card is its own to answer.
 func managerWakeSegment(item Item, provenance Provenance) string {
 	segment := string(item.ItemID)
 	if provenance.SessionName != "" {
 		segment += " (" + provenance.SessionName + ")"
 	}
+	segment += " target=" + strconv.Quote(wakeTargetLabel(item.Target)) +
+		" class=" + strconv.Quote(wakeClassLabel(item.InterruptClass))
 	if label := managerWakeLabel(item.Payload); label != "" {
 		segment += ": " + label
 	}
 	return segment
+}
+
+// wakeTargetLabel renders an item's target for a wake line.
+//
+// ⚠️ The caller QUOTES this value, and that is load-bearing: a goal/topic
+// target carries a vault title (`goal:Trading: Deploy to Prod`), so an
+// unquoted `target=<value>` would put a `: ` inside the field and the reader
+// could not tell where the target ends and the payload begins.
+//
+// ⚠️ An empty target reads as the operator: the schema's fail-open default, and
+// the same reading IsOperator() gives it. Rendering it blank would leave a
+// pre-migration card looking like a tier the reader could not name, which is
+// exactly the ambiguity the line exists to remove.
+func wakeTargetLabel(target Target) string {
+	if target == "" {
+		return OperatorTarget.String()
+	}
+	return target.String()
+}
+
+// wakeClassLabel renders an item's interrupt class for a wake line.
+//
+// An empty class is a pre-field card, and `unknown` is stated rather than
+// omitted: a missing token reads as "not applicable", which would let a card
+// with no declared rung look like one that has none.
+func wakeClassLabel(class InterruptClass) string {
+	if class == "" {
+		return "unknown"
+	}
+	return class.String()
 }
 
 // managerWakeLabel flattens an item's payload to one bounded line.
