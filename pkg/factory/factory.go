@@ -408,12 +408,14 @@ func CreateEventIngestSink(
 	ledger pkg.SessionLedgerStore,
 	stateDir string,
 	fleet pkg.FleetManagerRegistry,
+	options ...pkg.StoreEventSinkOption,
 ) pkg.EventIngestSink {
 	return pkg.NewEventIngestSink(
 		store,
 		ledger,
 		stateDir,
 		pkg.NewSessionProducerKindResolver(ledger, fleet),
+		options...,
 	)
 }
 

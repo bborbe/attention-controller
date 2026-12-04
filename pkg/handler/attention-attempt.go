@@ -69,6 +69,7 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 				var request struct {
 					Carrier       string              `json:"carrier"`
 					Outcome       pkg.DeliveryOutcome `json:"outcome"`
+					Reason        string              `json:"reason"`
 					TargetSession string              `json:"target_session"`
 				}
 				if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
@@ -102,11 +103,12 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 						},
 					)
 				}
-				attempt, err := store.RecordAttempt(
+				attempt, err := store.RecordAttemptWithReason(
 					ctx,
 					itemID,
 					request.Carrier,
 					request.Outcome,
+					request.Reason,
 					request.TargetSession,
 				)
 				if err != nil {

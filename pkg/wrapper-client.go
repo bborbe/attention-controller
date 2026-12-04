@@ -49,6 +49,20 @@ type WrapperQuestion struct {
 	// race is closed: the caller decided against one gate, and the answer must
 	// land on that same gate.
 	RequestID string `json:"request_id"`
+	// ToolName is the tool the gate is about (`Bash`, `Monitor`, …). It is the
+	// cheap half of the creation-time join: a card whose event names one tool
+	// must never be bound to a park for another.
+	ToolName string `json:"tool_name"`
+	// ToolUseID is the harness's own id for the gated tool call — the same
+	// value the hook line carries when its producer forwards it. It is the
+	// exact join; the ask-time window below is the fallback for lines that do
+	// not carry it.
+	ToolUseID string `json:"tool_use_id"`
+	// RequestedAt is when the wrapper registered this park. The ask-time join
+	// compares it against the event's own `ts`: a park registered long after an
+	// event was asked belongs to a LATER gate, and binding the card to it is
+	// the mis-delivery the creation-time binding exists to prevent.
+	RequestedAt time.Time `json:"requested_at"`
 	// Input is the tool call's own input — `{"command": ...}` for a Bash gate —
 	// which the routine policy evaluates beside the tool name.
 	Input json.RawMessage `json:"input"`
@@ -65,6 +79,19 @@ type WrapperSession struct {
 	State string `json:"state"`
 	// Question is the pending question, or nil when none is pending.
 	Question *WrapperQuestion `json:"question"`
+	// Mode is how the wrapper started the child — `headless` or `interactive`.
+	// It is the producer's own statement about the session, which is what makes
+	// it usable as the card's `worker_mode` declaration rather than a guess made
+	// from the presence of a pane.
+	Mode string `json:"mode"`
+	// QuestionUnreadable marks a record whose `question` field was present but
+	// could not be decoded.
+	//
+	// ⚠️ It exists so a malformed question cannot masquerade as "no question
+	// pending": the two read identically through `Question == nil`, and a release
+	// check that treated a decode failure as an empty park would confirm a gate
+	// nobody observed closing.
+	QuestionUnreadable bool `json:"-"`
 }
 
 // ClaudeWrapperClient talks to the claude-wrapper that owns a headless child's
@@ -90,6 +117,10 @@ type ClaudeWrapperClient interface {
 		decision string,
 		expectRequestID *string,
 	) (DeliveryVerdict, string)
+
+	// AwaitRelease reports whether the wrapper stopped reporting requestID as the
+	// session's pending question. An accepted answer is not a release.
+	AwaitRelease(ctx context.Context, sessionID string, requestID string) bool
 
 	// WrapperMessageDeliverer is the turn-writing half: it carries a finished
 	// answer into a session that has already ended its turn.
@@ -213,6 +244,10 @@ func (c *claudeWrapperClient) Probe(
 		if err := json.Unmarshal(envelope.Question, &question); err == nil {
 			question.Raw = envelope.Question
 			session.Question = &question
+		} else {
+			// Present but undecodable: NOT "no question pending". See
+			// WrapperSession.QuestionUnreadable.
+			session.QuestionUnreadable = true
 		}
 	}
 	return WrapperProbeOK, session
@@ -288,13 +323,71 @@ func (c *claudeWrapperClient) AnswerViaWrapper(
 		return DeliveryOK, "answered " + decision + " for request " + shortID(requestID)
 	case status == http.StatusConflict:
 		return DeliveryRefuse, "wrapper refused the answer (unsupported)"
+	case status == http.StatusForbidden:
+		// The wrapper's tier guard refuses a park the answering arm may not settle
+		// (an operator-tier gate, or a manager-tier one). That is a PERMANENT
+		// refusal — retrying cannot change the tier — so treating it as retry would
+		// re-POST a refused answer every cycle forever.
+		return DeliveryRefuse, "wrapper refused the answer (tier)"
 	default:
 		return DeliveryRetry, "wrapper answered " + itoa(status)
 	}
 }
 
-// DeliverMessage writes one answer turn into a headless session.
+// releaseConfirmBound bounds how long the arm waits for the wrapper to stop
+// reporting a request it has accepted an answer for.
 //
+// ⚠️ Short on purpose. The wrapper clears the session's pending question inside
+// the answer call, so a healthy wrapper reports the release on the FIRST probe;
+// a long bound would only delay the retry on a wrapper that never will.
+const releaseConfirmBound = 5 * time.Second
+
+// releaseConfirmInterval is the gap between probes while confirming a release.
+// It matches the child-facing tool's own 250 ms poll, so the arm cannot observe
+// the release later than the child consumes the answer.
+const releaseConfirmInterval = 250 * time.Millisecond
+
+// AwaitRelease reports whether the wrapper stopped reporting requestID as the
+// session's pending question, within releaseConfirmBound.
+//
+// ⚠️ An accepted write is not a release. `AnswerViaWrapper`'s 2xx means the
+// wrapper RECORDED the answer; the gate is closed only when the wrapper no
+// longer names that request as what the session is parked on. Settling on the
+// 2xx alone is what let a card read answered while its worker stayed parked.
+//
+// A wrapper that holds no record at all (`none`) establishes NOTHING about the
+// request: a 404, an empty body and malformed JSON all read as `none`, and any
+// of them can be a transient read rather than a session that is gone. Treating
+// absence of evidence as a release would write `delivered` for a gate nobody
+// confirmed — the exact defect this method exists to remove. It is therefore
+// NOT a release; the caller retries, and a genuinely gone session surfaces as a
+// refusal on the next answer attempt.
+func (c *claudeWrapperClient) AwaitRelease(
+	ctx context.Context,
+	sessionID string,
+	requestID string,
+) bool {
+	if requestID == "" {
+		return false
+	}
+	deadline := time.Now().Add(releaseConfirmBound)
+	for {
+		state, session := c.Probe(ctx, sessionID)
+		if state == WrapperProbeOK && session != nil && !session.QuestionUnreadable &&
+			(session.Question == nil || session.Question.RequestID != requestID) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(releaseConfirmInterval):
+		}
+	}
+}
+
 // ⚠️ The message route is tried FIRST, and the resume only when the wrapper says
 // the session is gone (404 `ErrSessionNotFound`) or exited (410
 // `ErrSessionExited`). Resuming first would restart a child that was still

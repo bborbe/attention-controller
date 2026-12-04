@@ -663,7 +663,11 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </button>
       </div>
 
-      {view.undeliverable ? <div className="delivery-undeliverable">undeliverable</div> : null}
+      {view.undeliverable ? (
+        <div className="delivery-undeliverable">
+          undeliverable{view.delivery_reason ? ` — ${view.delivery_reason}` : ""}
+        </div>
+      ) : null}
 
       {!dimmed && ack ? (
         <div className="actions">

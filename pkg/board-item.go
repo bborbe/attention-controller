@@ -47,6 +47,9 @@ type BoardView struct {
 	// Undeliverable reports that the card's answer failed to reach, or was never
 	// attempted toward, the asking session.
 	Undeliverable bool `json:"undeliverable"`
+	// DeliveryReason is why the last delivery attempt ended as it did, in the
+	// arm's own words. Empty when the arm wrote none.
+	DeliveryReason string `json:"delivery_reason"`
 	// FailedReason is why a reopened card's answer failed to reach its session.
 	// Empty unless the card was reopened, so the renderer shows nothing.
 	FailedReason string `json:"failed_reason"`

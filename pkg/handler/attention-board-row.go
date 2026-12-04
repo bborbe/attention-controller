@@ -43,6 +43,10 @@ type boardRow struct {
 	// DeliveryAttemptedAt is when the attempting arm recorded its outcome. Nil
 	// when no attempt record exists — the honest absence, never a zero instant.
 	DeliveryAttemptedAt *libtime.DateTime
+	// DeliveryReason is why the last attempt ended as it did, in the arm's own
+	// words. Empty when the arm wrote none, which renders no reason line rather
+	// than a placeholder.
+	DeliveryReason string
 	// FailedReason is why a reopened card's answer failed to reach its session,
 	// as the delivery arm reported it. Empty unless the card was reopened, so the
 	// renderer shows nothing rather than a blank line.
@@ -141,6 +145,7 @@ func newBoardRow(
 	if delivery != nil {
 		row.DeliveryStatus = delivery.Status
 		row.DeliveryAttemptedAt = delivery.AttemptedAt
+		row.DeliveryReason = delivery.Reason
 	}
 	if item.FailedAnswer != nil {
 		row.FailedReason = item.FailedAnswer.Reason

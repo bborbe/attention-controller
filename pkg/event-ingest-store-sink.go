@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -73,6 +74,19 @@ type StoreEventSink struct {
 	resolveKind EventIngestProducerKindResolver
 	ledger      eventIngestSessionLedger
 	stateDir    string
+	prober      eventIngestGateProber
+}
+
+// eventIngestGateProber resolves the wrapper's pending request id for a session,
+// so a permission card carries the gate it is about from the moment it is
+// created.
+//
+// ⚠️ The hook event line has no request id — the id is minted inside the
+// wrapper's child-facing permission tool, which the hook cannot see. Reading it
+// at creation is the only binding available without changing the producer, and
+// binding at DELIVERY time is the defect this field removes (gap row R19).
+type eventIngestGateProber interface {
+	Probe(ctx context.Context, sessionID string) (WrapperProbeState, *WrapperSession)
 }
 
 // eventIngestSessionLedger is the slice of the session ledger this sink reads
@@ -140,21 +154,50 @@ func NewStoreEventSink(
 	return sink
 }
 
+// WithEventIngestGateProber attaches the wrapper probe that binds a permission
+// card to the request it is about at creation. A nil prober leaves the card with
+// no gate id — the delivery arm then fails closed rather than landing the answer
+// on whatever the session has parked by the time it delivers.
+func WithEventIngestGateProber(prober eventIngestGateProber) StoreEventSinkOption {
+	return eventIngestProberOption{prober: prober}
+}
+
+type eventIngestProberOption struct {
+	prober eventIngestGateProber
+}
+
+func (o eventIngestProberOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.prober == nil && o.prober != nil {
+		sink.prober = o.prober
+	}
+}
+
 // NewEventIngestSink builds the sink the ingest job and the hold-release arm
-// share, with the session ledger attached.
+// share, with the session ledger and the wrapper gate probe attached.
 //
 // ⚠️ The ledger is what keeps a question card from being published for a
 // session that has no pane: the card is answered by a keystroke in the asking
 // session's pane, so such a session has no channel the card offers. A missing
 // ledger row keeps the card — an unprovable pane is kept rather than stripped.
+//
+// ⚠️ The prober is what gives a permission card its gate request id at
+// creation. A nil prober is legal (a host with no wrapper) and leaves permission
+// cards unbound, which the delivery arm treats as undeliverable rather than
+// guessing.
 func NewEventIngestSink(
 	store AttentionStore,
 	ledger SessionLedgerStore,
 	stateDir string,
 	resolveKind EventIngestProducerKindResolver,
+	options ...StoreEventSinkOption,
 ) EventIngestSink {
 	return NewStoreEventSink(
-		store, resolveKind, WithEventIngestSessionLedger(ledger, stateDir),
+		store,
+		resolveKind,
+		append(
+			[]StoreEventSinkOption{WithEventIngestSessionLedger(ledger, stateDir)},
+			options...,
+		)...,
 	)
 }
 
@@ -351,7 +394,150 @@ func (s *StoreEventSink) pushRequest(
 		request.AskedAt = &askedAt
 	}
 	s.applyCarriedFields(record, &request)
+	s.bindGateRequestID(ctx, record, &request)
 	return request
+}
+
+// gateAskSkew is how far a park may PREDATE the event's own ask time and still
+// be the ask that event describes.
+//
+// The two timestamps are written by different processes on the same host, so an
+// exact ordering cannot be asserted. The window is small on purpose: it exists
+// to reject a park registered for an EARLIER gate, which is the direction the
+// wrapper's own board reader already guards (`FreshnessSkew` in
+// claude-wrapper/pkg/board.go).
+const gateAskSkew = 5 * time.Second
+
+// gateAskLag is how long after its ask a park may still be registered and still
+// be that ask.
+//
+// ⚠️ This is the half that closes the binding race. The child calls the
+// wrapper's permission tool only after the harness has emitted the event, so a
+// legitimate park trails its ask by milliseconds — the wrapper's own register
+// retry tops out at 2 s. A park trailing by more than this belongs to a LATER
+// gate, and copying its request id onto an earlier event's card is exactly the
+// mis-delivery this join prevents: the card would display ask A while
+// `/answer` released park B.
+const gateAskLag = 30 * time.Second
+
+// bindGateRequestID stamps the wrapper's pending-request id on a permission
+// card at creation.
+//
+// ⚠️ Without this the card carries no gate id, and the delivery arm — which
+// refuses to land an answer on an unbound card — could never release a
+// headless permission prompt. The probe is best-effort by design: a wrapper
+// that is unreachable, holds no record, or reports no pending question leaves
+// the card unbound, and the arm fails closed on it. That is the honest
+// outcome; the alternative is delivering to whatever the session has parked at
+// delivery time, which is the mis-delivery this binding exists to prevent.
+//
+// ⚠️ The probe alone is NOT enough. A late event A consumed while gate B is
+// parked would copy B's id onto A's card — the card shows A and the answer
+// releases B. Two independent checks reject that: the exact `tool_use_id` when
+// the producer wrote one, and the ask-time window (a park must not predate the
+// ask by more than gateAskSkew nor trail it by more than gateAskLag). A card
+// that fails either check is left UNBOUND, never bound to "the current park".
+func (s *StoreEventSink) bindGateRequestID(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) {
+	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
+		return
+	}
+	state, session := s.prober.Probe(ctx, record.SessionID)
+	if state != WrapperProbeOK || session == nil {
+		return
+	}
+	// The wrapper's own statement about the session is a declaration, not a
+	// guess: stamp it whenever the wrapper knows the session at all, so the
+	// claimless-answer predicate has a value to read even for a card that
+	// cannot be bound.
+	s.stampWorkerMode(session, request)
+	if record.TS == nil {
+		// No ask time: the park cannot be proven to be this ask, and guessing
+		// is the defect. Leave it unbound; the arm fails closed.
+		return
+	}
+	if session.Question == nil {
+		return
+	}
+	question := session.Question
+	if question.RequestID == "" || question.RequestID == request.RequestID {
+		return
+	}
+	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
+		return
+	}
+	if !gateToolNameMatches(record.Detail, question.ToolName) {
+		return
+	}
+	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
+		return
+	}
+	request.RequestID = question.RequestID
+}
+
+// stampWorkerMode records the wrapper's own statement about the session.
+//
+// An unrecognised mode is left undeclared rather than stored: the field is read
+// by the claimless-answer predicate, and an unknown value would be treated as a
+// declaration the store does not understand.
+func (s *StoreEventSink) stampWorkerMode(session *WrapperSession, request *PushRequest) {
+	mode := WorkerMode(session.Mode)
+	if mode == HeadlessWorkerMode || mode == InteractiveWorkerMode {
+		request.WorkerMode = mode
+	}
+}
+
+// gateToolUseIDMatches reports whether the event and the park name the same
+// tool call.
+//
+// ⚠️ An ABSENT id on either side is not a mismatch: the hook line carries the
+// field only when its producer forwards it, and treating absence as a failure
+// would leave every card from such a hook unbound and therefore undeliverable.
+// The ask-time window covers those lines. A PRESENT id that differs is a
+// definite mismatch and the card is left unbound.
+func gateToolUseIDMatches(recordID string, questionID string) bool {
+	if recordID == "" || questionID == "" {
+		return true
+	}
+	return recordID == questionID
+}
+
+// gateToolNameMatches reports whether the event's detail names the tool the
+// park is about.
+//
+// The hook writes a permission detail as `"<tool>: <detail>"`; the Notification
+// arm writes the harness's prompt text instead, which carries no tool prefix and
+// is skipped rather than failed. A park with no tool name is likewise skipped.
+func gateToolNameMatches(detail string, toolName string) bool {
+	if toolName == "" {
+		return true
+	}
+	if !strings.HasPrefix(detail, toolName+": ") {
+		// A detail that names a DIFFERENT tool is a definite mismatch. One that
+		// names no tool at all is the Notification shape, not a contradiction.
+		return !strings.Contains(detail, ": ")
+	}
+	return true
+}
+
+// gateAskTimeMatches reports whether the park was registered around the event's
+// own ask time.
+//
+// ⚠️ The upper bound is the load-bearing one. A park registered long AFTER the
+// ask belongs to a later gate: the event was consumed late, and its card must
+// not inherit that gate's request id.
+func gateAskTimeMatches(askUnix float64, requestedAt time.Time) bool {
+	if requestedAt.IsZero() {
+		// The wrapper reports no registration time: nothing to compare, and the
+		// tool-use-id and tool-name checks above have already run.
+		return true
+	}
+	ask := time.Unix(int64(askUnix), 0)
+	return !requestedAt.Before(ask.Add(-gateAskSkew)) &&
+		!requestedAt.After(ask.Add(gateAskLag))
 }
 
 // applyCarriedFields forwards the fields the hook built and this port must not
