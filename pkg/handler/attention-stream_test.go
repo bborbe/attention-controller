@@ -247,7 +247,7 @@ var _ = Describe("AttentionStreamHandler", func() {
 			InvocationID: "abc123",
 			ProducerID:   "producer-a",
 			StartedAt:    now,
-			ExpiresAt:    now.Add(libtime.Duration(60 * 1e9)),		})
+			ExpiresAt:    now.Add(libtime.Duration(60 * 1e9))})
 		Expect(err).Should(BeNil())
 
 		event := readEvent(reader)

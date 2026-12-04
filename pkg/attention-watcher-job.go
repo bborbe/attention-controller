@@ -514,7 +514,7 @@ func (j *attentionWatcherJob) deliverable(
 // the defect this split removes. A card the headless arm cannot carry keeps its
 // hold and is settled by the held-card sweep once the hook's claim is gone.
 func (j *attentionWatcherJob) deliverPermissionHeadless(ctx context.Context, item Item) {
-	if j.headless == nil || !j.headless.DeliverHeadless(ctx, item) {
+	if j.headless == nil || !j.headless.DeliverHeadless(ctx, item).Delivered() {
 		return
 	}
 	// ⚠️ Settle on a successful headless delivery: the hold keeps a permission
