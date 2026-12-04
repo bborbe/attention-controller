@@ -24,23 +24,25 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
-	return NewAttentionAnswerHandlerWithVerifier(store, nil)
+	return NewAttentionAnswerHandlerWithObserver(store, nil)
 }
 
-// NewAttentionAnswerHandlerWithVerifier creates the answer handler with an
-// identity verifier attached.
+// NewAttentionAnswerHandlerWithObserver creates the answer handler with an
+// answerer observer attached.
 //
-// A nil verifier is the historical behaviour — the answerer is whoever the body
-// declared — and is kept for the tests that exercise the transition rather than
-// the identity. The serving build passes a BoardTokenVerifier.
-func NewAttentionAnswerHandlerWithVerifier(
+// The observer is consulted with a single non-blocking send and nothing else:
+// verification and logging happen on the observer's own worker, so a slow
+// registry, a blocking log sink or a panicking verifier cannot change which
+// answer wins the compare-and-set. A nil observer is the historical behaviour
+// and is what the transition tests use.
+func NewAttentionAnswerHandlerWithObserver(
 	store pkg.AttentionStore,
-	verifier AnswererVerifier,
+	observer *AnswererObserver,
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store, verifier)
+				return handleAttentionAnswer(ctx, resp, req, store, observer)
 			},
 		),
 	)
@@ -51,7 +53,7 @@ func handleAttentionAnswer(
 	resp http.ResponseWriter,
 	req *http.Request,
 	store pkg.AttentionStore,
-	verifier AnswererVerifier,
+	observer *AnswererObserver,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -123,14 +125,15 @@ func handleAttentionAnswer(
 	if err := validateAnswerRequest(ctx, request.Decision, request.Answer, request.Answers); err != nil {
 		return err
 	}
-	// Observe the answerer's identity before the transition, so a write that
-	// the store then refuses is still attributable in the log. Release 1
-	// observes only — nothing here refuses; the enforcing build turns the same
-	// derivation into a refusal.
-	if verifier != nil {
-		identity := verifier.Verify(req, request.AnsweredBy, request.ResolvedBy)
-		ObserveAnswererIdentity(ctx, itemID, request.AnsweredBy, identity)
-	}
+	// Hand the observation off and do not wait for it. A single non-blocking
+	// send: the queue is bounded and a full queue drops the audit line rather
+	// than delaying the settlement below.
+	observer.Observe(
+		itemID,
+		request.AnsweredBy,
+		request.ResolvedBy,
+		req.Header.Get(BoardTokenHeader),
+	)
 	item, err := store.Answer(
 		ctx,
 		itemID,

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/http"
+	"sync"
 
 	"github.com/golang/glog"
 
@@ -20,110 +21,318 @@ import (
 // handed out — not from a caller that chose a header.
 const BoardTokenHeader = "X-Board-Token" //nolint:gosec // a header name, not a credential
 
+// AnswererOutcome is what the controller could establish about the caller.
+//
+// Unavailable is deliberately its own outcome rather than a flavour of
+// Unverified: "the registry could not be read" is a fact about the controller,
+// and collapsing it into "not a member" would report a broken controller as a
+// hostile caller. Enforcement treats the two the same; the observe log must not.
+type AnswererOutcome int
+
+const (
+	// AnswererVerified means a check passed for the channel the caller claimed.
+	AnswererVerified AnswererOutcome = iota
+	// AnswererUnverified means the controller could read the evidence and it
+	// did not support the claim.
+	AnswererUnverified
+	// AnswererUnavailable means the controller could not read the evidence.
+	AnswererUnavailable
+)
+
+// String renders the outcome for a log line.
+func (o AnswererOutcome) String() string {
+	switch o {
+	case AnswererVerified:
+		return "verified"
+	case AnswererUnavailable:
+		return "unavailable"
+	default:
+		return "unverified"
+	}
+}
+
 // AnswererIdentity is who the controller could prove sent a request, as
-// distinct from who the body claimed. Arm is what the controller is willing to
-// record; Verified says whether a check passed rather than a declaration
-// arrived.
+// distinct from who the body claimed.
 type AnswererIdentity struct {
 	// Arm is the identity the controller derived: "operator" when the board
-	// token matched, the declared arm when a resolved_by proved out, and the
-	// declared arm unverified otherwise.
+	// token matched, otherwise the claimed arm.
 	Arm string
-	// Verified is true only when a check passed. It is the fact the enforcing
-	// build refuses on; the observing build logs it and refuses nothing.
-	Verified bool
+	// Outcome is what the check established. Only AnswererVerified licenses
+	// recording the claimed arm as proven.
+	Outcome AnswererOutcome
 	// Reason names which check passed or why none did, so the observe log is
 	// reconcilable against the caller inventory without reading the request.
 	Reason string
 }
 
 // AnswererVerifier derives the answerer's identity from the request itself.
-//
-// It exists because the answer handler used to take the answerer's word for it:
-// `answered_by` arrived in the body and the operator tier was a string match on
-// it, so any local process could answer an operator-tier card by declaring the
-// arm. A verifier answers the question the body cannot — is the caller who it
-// says it is — and the handler records the result beside the declared value.
 type AnswererVerifier interface {
 	Verify(req *http.Request, declaredAnsweredBy string, resolvedBy string) AnswererIdentity
+	// VerifyValues is Verify over the values already extracted, so the caller
+	// can capture them cheaply on the request path and do the work elsewhere.
+	VerifyValues(presentedToken, declaredAnsweredBy, resolvedBy string) AnswererIdentity
+}
+
+// sessionPresence is the readable-aware listing the registry already offers.
+// It is asserted for rather than added to SessionLivenessChecker so the four
+// existing implementors (including the mocks) keep compiling; a checker that
+// does not implement it falls back to IsLive and reports a miss as unverified
+// rather than unavailable.
+type sessionPresence interface {
+	LiveSessions(ctx context.Context) (pkg.SessionIDs, bool)
 }
 
 // BoardTokenVerifier verifies the two channels that can carry an answer: the
-// operator's board page (a token minted at start and injected into that page)
-// and a manager-tier session (a `resolved_by` that is live in the session
-// registry).
+// operator's board page (a token minted at start) and a session (a `resolved_by`
+// that is a live member of the registry).
 //
-// What it does not do, stated here because the distinction is the whole
-// contract: it does not stop a process that reads the operator's channel — the
-// served page, the controller's memory, or a browser profile. A same-user
-// attacker is outside what a local check can decide, and the threat model says
-// so. It stops a script that declares the arm, and an agent session that calls
-// the API as a convenience.
+// ⚠️ Proof must match the CLAIMED channel. A live session proves a session
+// answered; it proves nothing about an operator claim, because any live worker
+// could otherwise declare `operator` and have the declaration marked verified —
+// which would suppress the very audit entry the observe build exists to write.
 type BoardTokenVerifier struct {
 	// BoardToken is minted per process start. Empty disables the operator
 	// channel check, which is what a build with no page to serve should do.
 	BoardToken string
 	// Liveness resolves a session id against the registry. Nil disables the
-	// manager-tier check.
+	// session channel check.
 	Liveness pkg.SessionLivenessChecker
 }
 
-// Verify derives the identity. It never trusts the declared arm: the arm is
-// returned only once a check has passed, and the reason names which one.
+// Verify derives the identity from the request.
 func (v *BoardTokenVerifier) Verify(
 	req *http.Request,
 	declaredAnsweredBy string,
 	resolvedBy string,
 ) AnswererIdentity {
+	return v.VerifyValues(req.Header.Get(BoardTokenHeader), declaredAnsweredBy, resolvedBy)
+}
+
+// VerifyValues derives the identity from already-extracted values. It never
+// trusts the declared arm: the arm is returned as proven only once a check for
+// that channel has passed.
+func (v *BoardTokenVerifier) VerifyValues(
+	presentedToken string,
+	declaredAnsweredBy string,
+	resolvedBy string,
+) AnswererIdentity {
 	if v == nil {
 		return AnswererIdentity{
-			Arm:      declaredAnsweredBy,
-			Verified: false,
-			Reason:   "no verifier configured",
+			Arm:     declaredAnsweredBy,
+			Outcome: AnswererUnavailable,
+			Reason:  "no verifier configured",
 		}
 	}
-	if v.BoardToken != "" {
-		presented := req.Header.Get(BoardTokenHeader)
-		if subtle.ConstantTimeCompare([]byte(presented), []byte(v.BoardToken)) == 1 {
-			// The board token wins over a declared arm: a page that holds the
-			// token is the operator's channel whatever the body says, and the
-			// controller records the channel rather than the claim.
-			return AnswererIdentity{Arm: "operator", Verified: true, Reason: "board token matched"}
-		}
+
+	// The operator channel is the only proof an operator claim can carry.
+	if pkg.IsOperatorArm(declaredAnsweredBy) {
+		return v.verifyOperatorChannel(presentedToken, declaredAnsweredBy)
 	}
-	if resolvedBy != "" && v.Liveness != nil && v.Liveness.IsLive(req.Context(), resolvedBy) {
+
+	// Every other arm is proven by a live session, never by the board token —
+	// a page cannot speak for a session.
+	if resolvedBy == "" {
 		return AnswererIdentity{
-			Arm:      declaredAnsweredBy,
-			Verified: true,
-			Reason:   "resolved_by is a live session",
+			Arm:     declaredAnsweredBy,
+			Outcome: AnswererUnverified,
+			Reason:  "no resolved_by and the arm is not an operator arm",
+		}
+	}
+	if v.Liveness == nil {
+		return AnswererIdentity{
+			Arm:     declaredAnsweredBy,
+			Outcome: AnswererUnavailable,
+			Reason:  "no session registry configured",
+		}
+	}
+	if presence, ok := v.Liveness.(sessionPresence); ok {
+		ids, readable := presence.LiveSessions(context.Background())
+		if !readable {
+			return AnswererIdentity{
+				Arm:     declaredAnsweredBy,
+				Outcome: AnswererUnavailable,
+				Reason:  "session registry unreadable",
+			}
+		}
+		if ids.Contains(resolvedBy) {
+			return AnswererIdentity{
+				Arm:     declaredAnsweredBy,
+				Outcome: AnswererVerified,
+				Reason:  "resolved_by is a live session",
+			}
+		}
+		return AnswererIdentity{
+			Arm:     declaredAnsweredBy,
+			Outcome: AnswererUnverified,
+			Reason:  "resolved_by is not a member of the session registry",
+		}
+	}
+	// A checker with no readable-aware listing cannot tell "gone" from
+	// "unreadable", so a positive answer is the only one it can support.
+	if v.Liveness.IsLive(context.Background(), resolvedBy) {
+		return AnswererIdentity{
+			Arm:     declaredAnsweredBy,
+			Outcome: AnswererVerified,
+			Reason:  "resolved_by is live",
 		}
 	}
 	return AnswererIdentity{
-		Arm:      declaredAnsweredBy,
-		Verified: false,
-		Reason:   "no board token, and resolved_by is absent or not a live session",
+		Arm:     declaredAnsweredBy,
+		Outcome: AnswererUnavailable,
+		Reason:  "liveness checker cannot distinguish absent from unreadable",
 	}
 }
 
-// ObserveAnswererIdentity records a write whose declared identity could not be
-// verified.
+// verifyOperatorChannel proves an operator claim through the operator's own
+// channel. Nothing else can: a live session proves a session answered.
+func (v *BoardTokenVerifier) verifyOperatorChannel(
+	presentedToken string,
+	declaredAnsweredBy string,
+) AnswererIdentity {
+	if v.BoardToken == "" {
+		return AnswererIdentity{
+			Arm:     declaredAnsweredBy,
+			Outcome: AnswererUnavailable,
+			Reason:  "operator arm claimed but no board token is configured",
+		}
+	}
+	if subtle.ConstantTimeCompare([]byte(presentedToken), []byte(v.BoardToken)) == 1 {
+		return AnswererIdentity{
+			Arm:     "operator",
+			Outcome: AnswererVerified,
+			Reason:  "board token matched",
+		}
+	}
+	return AnswererIdentity{
+		Arm:     declaredAnsweredBy,
+		Outcome: AnswererUnverified,
+		Reason:  "operator arm claimed without a matching board token",
+	}
+}
+
+// answerObservation is what the request path captures: four strings and an id,
+// nothing that requires the request to stay alive.
+type answerObservation struct {
+	itemID     pkg.ItemID
+	declared   string
+	resolvedBy string
+	boardToken string
+}
+
+// AnswererObserver records unverified answers off the settlement path.
 //
-// Release 1 observes only: this logs and refuses nothing. The log line is the
-// inventory's check — a legitimate caller that shows up here is a caller that
-// is not ready for enforcement — so it names the item, the declared arm, the
-// derived arm and the reason, and carries no token or other credential.
+// ⚠️ It exists because observation must never change which answer settles. The
+// verification it defers can take registry locks, scan a directory, or block on
+// a log sink; running that inline let a competing answer win the compare-and-set
+// while the first waited, or let a panicking verifier escape into the handler.
+// So the request path does one non-blocking send, and everything else happens on
+// a single worker that recovers its own panics.
+type AnswererObserver struct {
+	verifier AnswererVerifier
+	queue    chan answerObservation
+	once     sync.Once
+	dropped  uint64
+	mu       sync.Mutex
+}
+
+// NewAnswererObserver creates an observer with a bounded queue. A full queue
+// drops the observation rather than blocking the answer: losing an audit line is
+// recoverable, delaying a settlement is not.
+func NewAnswererObserver(verifier AnswererVerifier, size int) *AnswererObserver {
+	if size <= 0 {
+		size = 1024
+	}
+	return &AnswererObserver{verifier: verifier, queue: make(chan answerObservation, size)}
+}
+
+// Start runs the worker until ctx is done. Calling it twice is a no-op.
+func (o *AnswererObserver) Start(ctx context.Context) {
+	if o == nil {
+		return
+	}
+	o.once.Do(func() {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case obs, ok := <-o.queue:
+					if !ok {
+						return
+					}
+					o.record(obs)
+				}
+			}
+		}()
+	})
+}
+
+// Observe enqueues without blocking. A nil observer, or a full queue, is a
+// silent drop — the answer path must not depend on this succeeding.
+func (o *AnswererObserver) Observe(itemID pkg.ItemID, declared, resolvedBy, boardToken string) {
+	if o == nil {
+		return
+	}
+	select {
+	case o.queue <- answerObservation{
+		itemID:     itemID,
+		declared:   declared,
+		resolvedBy: resolvedBy,
+		boardToken: boardToken,
+	}:
+	default:
+		o.mu.Lock()
+		o.dropped++
+		o.mu.Unlock()
+	}
+}
+
+// record does the verification and the logging, and survives either failing.
+func (o *AnswererObserver) record(obs answerObservation) {
+	defer func() {
+		if r := recover(); r != nil {
+			// A panic here is a bug in the verifier or the sink, not a reason to
+			// take the process down: the answer already settled.
+			o.nonfatalLog("answerer observation panicked: %v", r)
+		}
+	}()
+	identity := o.verifier.VerifyValues(obs.boardToken, obs.declared, obs.resolvedBy)
+	if identity.Outcome == AnswererVerified {
+		return
+	}
+	o.nonfatalLog(
+		"answerer identity %s item=%q declared=%q derived=%q reason=%q",
+		identity.Outcome.String(),
+		obs.itemID.String(),
+		obs.declared,
+		identity.Arm,
+		identity.Reason,
+	)
+}
+
+// nonfatalLog writes a line and swallows a sink failure. glog's own writers can
+// abort the process on an I/O error; an audit line must not be able to do that.
+func (o *AnswererObserver) nonfatalLog(format string, args ...any) {
+	defer func() { _ = recover() }()
+	glog.V(1).Infof(format, args...)
+}
+
+// ObserveAnswererIdentity is the inline fallback used where no observer is
+// wired — the specs and any caller that has not moved to the observer yet. It
+// logs synchronously and is not on the production answer path.
 func ObserveAnswererIdentity(
 	ctx context.Context,
 	itemID pkg.ItemID,
 	declaredAnsweredBy string,
 	identity AnswererIdentity,
 ) {
-	if identity.Verified {
+	if identity.Outcome == AnswererVerified {
 		return
 	}
 	glog.V(1).Infof(
-		"answerer identity unverified item=%s declared=%q derived=%q reason=%q",
-		itemID,
+		"answerer identity %s item=%q declared=%q derived=%q reason=%q",
+		identity.Outcome.String(),
+		itemID.String(),
 		declaredAnsweredBy,
 		identity.Arm,
 		identity.Reason,
