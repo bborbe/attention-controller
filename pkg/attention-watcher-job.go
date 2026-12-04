@@ -275,7 +275,7 @@ func (j *attentionWatcherJob) DeliverOnce(ctx context.Context) error {
 		if !j.deliverable(ctx, item, reports) {
 			continue
 		}
-		if !j.eligible(ctx, item, counts, parks) {
+		if !j.eligible(ctx, item, counts, parks, reports) {
 			continue
 		}
 		j.deliver(ctx, item, reports[item.ItemID])
@@ -385,17 +385,21 @@ func (j *attentionWatcherJob) eligible(
 	item Item,
 	counts map[ItemID]DeliveryAttemptCount,
 	parks map[ItemID]DeliveryPark,
+	reports map[ItemID]*DeliveryReport,
 ) bool {
 	park, parked := parks[item.ItemID]
 	if parked {
-		// ⚠️ A park earned by EXHAUSTING the attempts on an ANSWERED card is
-		// STICKY: a live session alone does not clear it, because a session can be
-		// live and still refuse the answer (a 404 on resume), which made the retry
-		// loop unbounded — measured 2026-12-04, 79→91 attempts in 25 s on two
-		// `answered` cards. It clears only when a NEW answer arrives (AnsweredAt
-		// newer than the park); a reopened card clears the park itself. An OPEN
-		// (held) card keeps the liveness clear, which is SC2.
-		if park.Attempts >= DeliveryAttemptParkThreshold &&
+		// ⚠️ STICKY only when the UNDELIVERABLE MARKER is on record. A park whose
+		// card carries the marker reached the headless attempt cap, so the answer
+		// will not be carried and a live session must not revive it. A park WITHOUT
+		// the marker (a `refuse`/`no-pane` park, or the crash-recovery park) is a
+		// transient failure and keeps the SC2 liveness re-open — without this
+		// condition a resumable headless worker that came back never received its
+		// answer and the operator was never shown the loss.
+		report := reports[item.ItemID]
+		markerOnRecord := report != nil &&
+			report.Carrier == attentionWatcherUndeliverableCarrier
+		if markerOnRecord && park.Attempts >= DeliveryAttemptParkThreshold &&
 			item.State == AnsweredState &&
 			(item.AnsweredAt == nil || !item.AnsweredAt.Time().After(park.ParkedAt.Time())) {
 			return false
@@ -696,17 +700,6 @@ func (j *attentionWatcherJob) deliver(
 		if j.reopenIfOverdue(ctx, item, report, reason) {
 			return
 		}
-		// ⚠️ THE ATTEMPT CAP. A card that has already failed
-		// DeliveryAttemptParkThreshold times will not be carried — a session can
-		// be live and still refuse the answer (a 404 on resume), which left the
-		// retry loop unbounded (measured 2026-12-04: 79→91 attempts in 25 s on
-		// two `answered` cards). Record the loss so the operator sees it, park,
-		// and STOP — do not re-attempt a card that has failed this many times.
-		if count >= DeliveryAttemptParkThreshold {
-			j.recordUndeliverable(ctx, item)
-			j.maybePark(ctx, item, count, verdict, reason)
-			return
-		}
 		j.markUndeliverableIfOverdue(ctx, item, report, reason)
 		j.maybePark(ctx, item, count, verdict, reason)
 	default:
@@ -812,22 +805,6 @@ func (j *attentionWatcherJob) maybePark(
 		LastVerdict: verdict,
 		LastReason:  reason,
 	})
-}
-
-// recordUndeliverable writes the terminal undeliverable marker unconditionally —
-// used when the attempt count is exhausted, before the delivery bound would fire.
-func (j *attentionWatcherJob) recordUndeliverable(
-	ctx context.Context,
-	item Item,
-) {
-	target, _ := itemSessionID(ctx, item)
-	j.recordAttemptAs(
-		ctx,
-		item,
-		attentionWatcherUndeliverableCarrier,
-		FailedOutcome,
-		target,
-	)
 }
 
 // park writes the park record, logging rather than failing: the attempt has

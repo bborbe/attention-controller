@@ -4,11 +4,12 @@
 
 package pkg_test
 
-// ⚠️ The unbounded-retry defect measured 2026-12-04: two `answered` cards sat
-// at `retrying`, re-attempted every ~2 s after a 404, 79→91 attempts in 25 s.
-// A live session can still refuse the answer, so liveness alone cannot bound
-// the loop. This pins the attempt cap: at DeliveryAttemptParkThreshold the card
-// is parked and the answer is marked lost, and no further attempt is made.
+// ⚠️ The unbounded-retry defect measured 2026-12-04 lived on the HEADLESS path:
+// two `answered` cards re-attempted every ~2 s after a resume 404 (79→91
+// attempts in 25 s). `headlessAnswerDelivery.retry` has no backoff and a 404 is
+// never terminal, so the loop ran until the process ended. These specs drive
+// that real path — a wrapper answering `retry` — over several ticks, and pin
+// the sticky-park clause on the watcher arm.
 
 import (
 	"context"
@@ -22,7 +23,57 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
-var _ = Describe("bounding an answered card's retries", func() {
+var _ = Describe("the headless attempt cap", func() {
+	var (
+		store    *mocks.AttentionStore
+		wrapper  *fakeMessageWrapper
+		delivery pkg.HeadlessAnswerDeliverer
+		item     pkg.Item
+	)
+
+	BeforeEach(func() {
+		store = &mocks.AttentionStore{}
+		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		// A resume 404: DeliverMessage returns retry, never terminal.
+		wrapper = &fakeMessageWrapper{verdicts: []pkg.DeliveryVerdict{pkg.DeliveryRetry}}
+		contexts := &fakeAnswerContext{context: pkg.AnswerContext{Cwd: "/workspace"}}
+		delivery = pkg.NewHeadlessAnswerDelivery(
+			store, wrapper, contexts,
+			fakeClock(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)),
+		)
+		item = headlessItem("item-1")
+	})
+
+	It("stops at the cap and marks the answer lost with its reason", func() {
+		// Below the cap: every tick retries and is not terminal.
+		for i := 0; i < pkg.HeadlessDeliveryRetryCap-1; i++ {
+			Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeFalse())
+		}
+		// The cap tick is terminal.
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+
+		// No further attempt after terminal.
+		before := len(wrapper.delivered)
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+		Expect(wrapper.delivered).To(HaveLen(before), "a terminal card must not be re-attempted")
+
+		// The card is marked lost under the undeliverable carrier.
+		found := false
+		for i := 0; i < store.RecordAttemptCallCount(); i++ {
+			_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(i)
+			if carrier == pkg.AttentionWatcherUndeliverableCarrier &&
+				outcome == pkg.FailedOutcome {
+				found = true
+			}
+		}
+		Expect(found).To(BeTrue(), "the answer must be marked lost at the cap")
+
+		// ...and the arm's reason is on the record, not a bare marker.
+		Expect(store.NoteAttemptReasonCallCount()).To(BeNumerically(">=", 1))
+	})
+})
+
+var _ = Describe("the sticky park clause", func() {
 	var (
 		store   *mocks.AttentionStore
 		carrier *recordingCarrier
@@ -31,38 +82,54 @@ var _ = Describe("bounding an answered card's retries", func() {
 
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
-		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
 		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
-		// The attempt count is already at the cap, so this tick is the one that
-		// must stop the loop.
-		store.RecordAttemptCountReturns(pkg.DeliveryAttemptParkThreshold, nil)
-		carrier = &recordingCarrier{verdict: pkg.DeliveryRetry}
+		store.IsSessionLiveReturns(true)
+		store.DeliveryParksReturns(map[pkg.ItemID]pkg.DeliveryPark{
+			"item-1": {
+				ItemID:   "item-1",
+				Attempts: pkg.DeliveryAttemptParkThreshold,
+				// Parked AFTER the answer, so the sticky clause reads it as the
+				// park that ended THIS answer.
+				ParkedAt: libtime.DateTime(time.Now().Add(time.Hour)),
+			},
+		}, nil)
+		store.ReadBoardReturns(pkg.Items{
+			answeredItem("item-1", "attention-board", pkg.AllowDecision),
+		}, nil)
+		carrier = &recordingCarrier{verdict: pkg.DeliveryOK}
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, libtime.NewCurrentDateTime(),
 		)
 	})
 
-	It("caps the retries at the threshold and marks the answer lost", func() {
-		store.ReadBoardReturns(pkg.Items{
-			answeredItem("item-1", "attention-board", pkg.AllowDecision),
+	It("keeps a marker-carrying park sticky on a live session", func() {
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:  pkg.ItemID("item-1"),
+				Status:  pkg.FailedStatus,
+				Carrier: pkg.AttentionWatcherUndeliverableCarrier,
+			},
 		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		// The retries STOP: the card is parked, so the next tick's `eligible`
-		// refuses it.
-		Expect(store.ParkDeliveryCallCount()).To(Equal(1),
-			"a card at the attempt cap must be parked")
+		Expect(carrier.calls).To(BeEmpty(),
+			"a park carrying the undeliverable marker must not revive on a live session")
+	})
 
-		// The operator is shown the answer was lost, under the bound's own marker.
-		found := false
-		for i := 0; i < store.RecordAttemptCallCount(); i++ {
-			_, _, carrierName, outcome, _ := store.RecordAttemptArgsForCall(i)
-			if carrierName == pkg.AttentionWatcherUndeliverableCarrier &&
-				outcome == pkg.FailedOutcome {
-				found = true
-			}
-		}
-		Expect(found).To(BeTrue(), "the answer must be marked lost at the cap")
+	It("re-opens a park without the marker when the session is live", func() {
+		// A transient `refuse`/`no-pane` park: no undeliverable marker on record.
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:  pkg.ItemID("item-1"),
+				Status:  pkg.RetryingStatus,
+				Carrier: pkg.AttentionWatcherCarrier,
+			},
+		}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(carrier.calls).To(HaveLen(1),
+			"a transient park must still re-open on a live session (SC2)")
 	})
 })

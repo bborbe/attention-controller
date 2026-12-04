@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: **an answered card whose delivery keeps failing stops retrying at the attempt cap and shows the operator the answer was lost.** Measured 2026-12-04: two `answered` cards sat at `retrying`, re-attempted every ~2 s after a 404 (79→91 attempts in 25 s). A live session can still refuse the answer, so the park's liveness re-open cleared it every tick and the loop never bounded. `deliver`'s retry branch now stops at `DeliveryAttemptParkThreshold`: it writes the undeliverable marker (the operator sees the loss) and parks; `eligible` keeps a threshold-earned park on an `answered` card sticky until a new answer, while an `open` (held) card keeps the SC2 liveness re-open. Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
+- fix: **an answered card whose headless delivery keeps failing stops at an attempt cap and shows the operator the answer was lost.** Measured 2026-12-04: two `answered` cards re-attempted every ~2 s after a resume 404 (79→91 attempts in 25 s). The loop was `headlessAnswerDelivery.retry`, which has no backoff of its own and where a 404 is never terminal. It now stops at `HeadlessDeliveryRetryCap`, writing the undeliverable marker with the arm's reason and reporting terminal so the caller stops; and the watcher's `eligible` keeps a park that carries the undeliverable marker sticky on a live session for an `answered` card, while a marker-less park still re-opens on a live session (SC2). Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
 
 ## v0.121.3
 

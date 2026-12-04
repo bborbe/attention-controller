@@ -288,7 +288,9 @@ func (d *headlessAnswerDelivery) DeliverHeadless(
 		// unconfigured wrapper is a configuration defect the item's deadline
 		// bounds, and recording `failed` here would report a delivery attempt
 		// that never happened.
-		d.retry(ctx, item, "no wrapper configured", targetSession)
+		if d.retry(ctx, item, "no wrapper configured", targetSession) {
+			return d.result(item.ItemID)
+		}
 		return HeadlessDeliveryResult{}
 	}
 	sessionID, ok := targetSession, targetOK
@@ -318,7 +320,9 @@ func (d *headlessAnswerDelivery) DeliverHeadless(
 		d.settle(ctx, item, FailedOutcome, reason, sessionID)
 		return d.result(item.ItemID)
 	default:
-		d.retry(ctx, item, reason, sessionID)
+		if d.retry(ctx, item, reason, sessionID) {
+			return d.result(item.ItemID)
+		}
 		return HeadlessDeliveryResult{}
 	}
 }
@@ -369,7 +373,9 @@ func (d *headlessAnswerDelivery) deliverPermission(
 				"release confirmed after an earlier acceptance", sessionID)
 			return d.result(item.ItemID)
 		}
-		d.retry(ctx, item, "answer accepted earlier, release still not confirmed", sessionID)
+		if d.retry(ctx, item, "answer accepted earlier, release still not confirmed", sessionID) {
+			return d.result(item.ItemID)
+		}
 		return HeadlessDeliveryResult{}
 	}
 	verdict, reason := d.wrapper.AnswerViaWrapper(
@@ -410,7 +416,9 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		d.settle(ctx, item, HeldOutcome, reason, sessionID)
 		return d.result(item.ItemID)
 	default:
-		d.retry(ctx, item, reason, sessionID)
+		if d.retry(ctx, item, reason, sessionID) {
+			return d.result(item.ItemID)
+		}
 		return HeadlessDeliveryResult{}
 	}
 }
@@ -504,7 +512,7 @@ func (d *headlessAnswerDelivery) retry(
 	item Item,
 	reason string,
 	targetSession string,
-) {
+) bool {
 	d.mu.Lock()
 	d.attempts[item.ItemID]++
 	attempts := d.attempts[item.ItemID]
@@ -520,8 +528,17 @@ func (d *headlessAnswerDelivery) retry(
 		attempts,
 		reason,
 	)
+	// ⚠️ THE ATTEMPT CAP. This loop has no backoff of its own, and a resume 404 is
+	// never terminal, so without a cap a card re-attempts every cycle for the life
+	// of the process — measured 2026-12-04: 79→91 attempts in 25 s on two
+	// `answered` cards. At the cap the answer is marked LOST under the
+	// undeliverable carrier and the arm reports terminal, so the caller stops.
+	if attempts >= HeadlessDeliveryRetryCap {
+		d.settleUndeliverable(ctx, item, reason, targetSession)
+		return true
+	}
 	if !record {
-		return
+		return false
 	}
 	if _, err := d.store.RecordAttempt(
 		ctx,
@@ -538,6 +555,45 @@ func (d *headlessAnswerDelivery) retry(
 		d.mu.Unlock()
 		glog.Warningf(
 			"job=attention-watcher action=headless_retry_record_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+	}
+	d.noteReason(ctx, item, reason)
+	return false
+}
+
+// settleUndeliverable records the answer as LOST under the undeliverable carrier
+// and marks the card terminal for this arm.
+//
+// ⚠️ It is the attempt cap's terminal write: the one point where a retry that
+// never resolves is given up on and the operator is told, with the arm's reason
+// carried onto the record so the card says WHY rather than a bare marker.
+func (d *headlessAnswerDelivery) settleUndeliverable(
+	ctx context.Context,
+	item Item,
+	reason string,
+	targetSession string,
+) {
+	d.mu.Lock()
+	d.outcomes[item.ItemID] = FailedOutcome
+	attempts := d.attempts[item.ItemID]
+	d.mu.Unlock()
+	glog.V(2).Infof(
+		"job=attention-watcher action=headless_undeliverable item=%s attempts=%d reason=%q",
+		item.ItemID,
+		attempts,
+		reason,
+	)
+	if _, err := d.store.RecordAttempt(
+		ctx,
+		item.ItemID,
+		attentionWatcherUndeliverableCarrier,
+		FailedOutcome,
+		targetSession,
+	); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=headless_undeliverable_error item=%s error=%v",
 			item.ItemID,
 			err,
 		)
