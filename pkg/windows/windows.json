@@ -1,0 +1,8 @@
+{
+  "goal_seconds": 120,
+  "topic_seconds": 300,
+  "fleet_seconds": 600,
+  "tab_hook_seconds": 1020,
+  "worker_question_seconds": 1020,
+  "headless_park_seconds": 1020
+}

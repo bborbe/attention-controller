@@ -37,10 +37,18 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/version"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 // HookDeadline bounds one hook invocation end to end.
-const HookDeadline = 540 * time.Second
+//
+// ⚠️ READ from windows.Default, never a literal here. Rule R17 requires this
+// window to be at least the longest route a card can take to the operator
+// (goal -> topic -> fleet -> operator); a second copy of the number is what let
+// it drift below that route in the first place. The hook's manifest `timeout`
+// in claude-supervisor must exceed this value plus the hook's overhead — the
+// manifest is the kill deadline, so a hook cannot outlive it.
+var HookDeadline = windows.Default.TabHook()
 
 // ResolveGrace bounds the pre-subscription wait for the session's card to exist.
 const ResolveGrace = 10 * time.Second

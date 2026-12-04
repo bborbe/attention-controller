@@ -16,12 +16,13 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 // claimTTL is how long a claim stays live without a release. It is the hook's
-// own window — HookDeadline (540 s) plus its two graces (10 s each) — so a claim
-// never outlives the wait it represents.
-const claimTTL = 560 * time.Second
+// own window plus its two graces (10 s each) — DERIVED from windows.Default, so
+// a claim never outlives the wait it represents when the hook's deadline moves.
+var claimTTL = windows.Default.TabHook() + 20*time.Second
 
 // maxClaimTTL bounds a caller-supplied ttl so a claim cannot be parked for days.
 const maxClaimTTL = time.Hour
