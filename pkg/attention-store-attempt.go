@@ -151,12 +151,9 @@ func (a *attentionStore) RecordAcceptance(
 			}
 			return errors.Wrap(ctx, err, "get item failed")
 		}
-		var existing *DeliveryAttempt
-		previous, getErr := a.attempts.Get(ctx, tx, itemID.String())
-		if getErr == nil {
-			existing = previous
-		} else if !isNotFound(getErr) {
-			return errors.Wrap(ctx, getErr, "get delivery attempt failed")
+		existing, err := a.existingAttempt(ctx, tx, itemID)
+		if err != nil {
+			return err
 		}
 		if existing != nil && existing.Accepted != nil {
 			// Already accepted: keep the first write, which names the gate the
@@ -164,27 +161,9 @@ func (a *attentionStore) RecordAcceptance(
 			accepted = existing
 			return nil
 		}
-		attempt := DeliveryAttempt{
-			ItemID:        itemID,
-			Carrier:       carrier,
-			Outcome:       RetriedOutcome,
-			Reason:        reason,
-			TargetSession: targetSession,
-		}
-		if existing != nil {
-			attempt = *existing
-			attempt.Reason = reason
-			if attempt.Outcome == "" {
-				attempt.Outcome = RetriedOutcome
-			}
-		}
+		attempt := acceptedAttempt(existing, itemID, carrier, requestID, reason, targetSession)
 		attempt.AttemptedAt = a.currentDateTimeGetter.Now()
-		attempt.Accepted = &DeliveryAcceptance{
-			RequestID:     requestID,
-			Carrier:       carrier,
-			AttemptedAt:   attempt.AttemptedAt,
-			TargetSession: targetSession,
-		}
+		attempt.Accepted.AttemptedAt = attempt.AttemptedAt
 		if err := attempt.Validate(ctx); err != nil {
 			return errors.Wrap(ctx, err, "validate delivery attempt failed")
 		}
@@ -198,6 +177,60 @@ func (a *attentionStore) RecordAcceptance(
 		return nil, errors.Wrap(ctx, err, "record acceptance failed")
 	}
 	return accepted, nil
+}
+
+// existingAttempt reads the item's attempt record, or nil when none exists.
+//
+// Extracted because two write paths need it and each carried its own
+// not-found branch, which pushed both over the lint's complexity ceiling for a
+// condition neither one owns.
+func (a *attentionStore) existingAttempt(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+) (*DeliveryAttempt, error) {
+	previous, err := a.attempts.Get(ctx, tx, itemID.String())
+	if err == nil {
+		return previous, nil
+	}
+	if isNotFound(err) {
+		return nil, nil
+	}
+	return nil, errors.Wrap(ctx, err, "get delivery attempt failed")
+}
+
+// acceptedAttempt builds the record an acceptance writes: the existing record
+// when there is one (so a settlement and a hold survive), else a fresh one in
+// the `retried` state.
+func acceptedAttempt(
+	existing *DeliveryAttempt,
+	itemID ItemID,
+	carrier string,
+	requestID string,
+	reason string,
+	targetSession string,
+) DeliveryAttempt {
+	attempt := DeliveryAttempt{
+		ItemID:        itemID,
+		Carrier:       carrier,
+		Outcome:       RetriedOutcome,
+		Reason:        reason,
+		TargetSession: targetSession,
+	}
+	if existing != nil {
+		attempt = *existing
+		attempt.Reason = reason
+		if attempt.Outcome == "" {
+			attempt.Outcome = RetriedOutcome
+		}
+	}
+	attempt.Accepted = &DeliveryAcceptance{
+		RequestID:     requestID,
+		Carrier:       carrier,
+		AttemptedAt:   attempt.AttemptedAt,
+		TargetSession: targetSession,
+	}
+	return attempt
 }
 
 // carryAcceptance keeps the first acceptance across later writes.

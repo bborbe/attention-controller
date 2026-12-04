@@ -243,12 +243,15 @@ var _ = Describe("StoreEventSink", func() {
 			"the mode is a declaration, not a guess from the pane")
 	})
 
-	It("leaves the mode undeclared when the wrapper reports a value the store does not know", func() {
-		session := parked("req-42", "Bash", "", time.Second)
-		session.Mode = "something-new"
-		req := bind(permissionAt("", "Bash: ls"), session)
-		Expect(req.WorkerMode).To(BeEmpty())
-	})
+	It(
+		"leaves the mode undeclared when the wrapper reports a value the store does not know",
+		func() {
+			session := parked("req-42", "Bash", "", time.Second)
+			session.Mode = "something-new"
+			req := bind(permissionAt("", "Bash: ls"), session)
+			Expect(req.WorkerMode).To(BeEmpty())
+		},
+	)
 
 	It("maps a question record to the message mechanism", func() {
 		sink := pkg.NewStoreEventSink(store, nil)
