@@ -168,6 +168,7 @@ func NewHeadlessAnswerDelivery(
 		inFlight:   map[ItemID]bool{},
 		retried:    map[ItemID]bool{},
 		answeredAt: map[ItemID]*libtime.DateTime{},
+		marked:     map[ItemID]bool{},
 	}
 	for _, option := range options {
 		option(delivery)
@@ -211,6 +212,11 @@ type headlessAnswerDelivery struct {
 	// so without this a re-answered card would be terminal forever and its new
 	// answer would never be sent.
 	answeredAt map[ItemID]*libtime.DateTime
+	// marked records that this arm already wrote the undeliverable marker for the
+	// CURRENT answer past the bound, so the marker is written once rather than
+	// every cycle. The arm keeps retrying — a live resumable session can still
+	// receive the answer.
+	marked map[ItemID]bool
 }
 
 // begin reserves a card for this cycle: terminal=true when it already reached a
@@ -243,6 +249,7 @@ func (d *headlessAnswerDelivery) resetForNewAnswerLocked(item Item) {
 	delete(d.outcomes, item.ItemID)
 	delete(d.attempts, item.ItemID)
 	delete(d.retried, item.ItemID)
+	delete(d.marked, item.ItemID)
 	if item.AnsweredAt == nil {
 		delete(d.answeredAt, item.ItemID)
 		return
@@ -564,15 +571,20 @@ func (d *headlessAnswerDelivery) retry(
 		attempts,
 		reason,
 	)
-	// ⚠️ THE CAP IS A TIME FLOOR, not a cycle count. The loop ticks every ~2 s, so
-	// a count of 8 would mark a wrapper that was briefly down, busy, mid-turn or
-	// unconfigured LOST after ~16 s. A card is given up on only once its answer is
-	// older than AttentionDeliveryBound — the same 5-minute floor the watcher arm's
-	// own delivery bound uses — so a transient inside the bound keeps retrying.
+	// ⚠️ THE BOUND IS A TIME FLOOR, not a cycle count. Once the answer outlives
+	// AttentionDeliveryBound the operator is TOLD (the undeliverable marker), but
+	// the arm only STOPS when the session is PROVEN GONE (a resume 404/410). A
+	// resumable session keeps retrying at the watcher's spacing and a live session
+	// still gets the answer — the 2 s menu loop stops on the marker, not on a
+	// permanent terminal.
 	if item.AnsweredAt != nil &&
 		!d.now.Now().Time().Before(item.AnsweredAt.Time().Add(AttentionDeliveryBound)) {
-		d.settleUndeliverable(ctx, item, reason, targetSession)
-		return true
+		if isSessionGoneReason(reason) {
+			d.settleUndeliverable(ctx, item, reason, targetSession)
+			return true
+		}
+		d.markLostOnce(ctx, item, reason, targetSession)
+		return false
 	}
 	if !record {
 		return false
@@ -639,6 +651,52 @@ func (d *headlessAnswerDelivery) settleUndeliverable(
 			item.ItemID,
 			err,
 		)
+	}
+	d.noteReason(ctx, item, reason)
+}
+
+// isSessionGoneReason reports whether the arm's own reason PROVES the session is
+// gone — a resume answered 404 (not found) or 410 (exited). Any other non-2xx
+// (a 5xx, a spawn-cap refusal, a session mid-turn) is transient.
+func isSessionGoneReason(reason string) bool {
+	return strings.Contains(reason, "resume refused with 404") ||
+		strings.Contains(reason, "resume refused with 410")
+}
+
+// markLostOnce writes the undeliverable marker ONCE per answer when the answer
+// outlived the bound but the session is NOT proven gone. The operator sees the
+// loss; the arm keeps retrying, so a live session still receives the answer.
+func (d *headlessAnswerDelivery) markLostOnce(
+	ctx context.Context,
+	item Item,
+	reason string,
+	targetSession string,
+) {
+	d.mu.Lock()
+	marked := d.marked[item.ItemID]
+	d.marked[item.ItemID] = true
+	d.mu.Unlock()
+	if marked {
+		return
+	}
+	if _, err := d.store.RecordAttempt(
+		ctx,
+		item.ItemID,
+		attentionWatcherUndeliverableCarrier,
+		FailedOutcome,
+		targetSession,
+	); err != nil {
+		// Cleared on failure so a later cycle writes it: a terminal state with no
+		// marker on record would show the loss nowhere.
+		d.mu.Lock()
+		delete(d.marked, item.ItemID)
+		d.mu.Unlock()
+		glog.Warningf(
+			"job=attention-watcher action=headless_undeliverable_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return
 	}
 	d.noteReason(ctx, item, reason)
 }

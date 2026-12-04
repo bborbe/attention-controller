@@ -30,11 +30,8 @@ const (
 	// first sighting — a degenerate "backoff" that never re-tries a transient
 	// failure and would satisfy an upper bound while breaking delivery.
 	//
-	// ⚠️ A parked item is NOT abandoned: an `open` (held) card is re-opened the
-	// moment its session is observed live, which is the predicate SC2 reads. An
-	// `answered` card is the exception — when its park carries the undeliverable
-	// marker (the headless attempt cap), it stays parked, because a session can be
-	// live and still refuse the answer. See DeliveryPark.
+	// ⚠️ A parked item is NOT abandoned: it is re-opened the moment its session
+	// is observed live, which is the predicate SC2 reads. See DeliveryPark.
 	DeliveryAttemptParkThreshold = 8
 )
 

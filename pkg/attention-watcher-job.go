@@ -275,7 +275,7 @@ func (j *attentionWatcherJob) DeliverOnce(ctx context.Context) error {
 		if !j.deliverable(ctx, item, reports) {
 			continue
 		}
-		if !j.eligible(ctx, item, counts, parks, reports) {
+		if !j.eligible(ctx, item, counts, parks) {
 			continue
 		}
 		j.deliver(ctx, item, reports[item.ItemID])
@@ -385,25 +385,9 @@ func (j *attentionWatcherJob) eligible(
 	item Item,
 	counts map[ItemID]DeliveryAttemptCount,
 	parks map[ItemID]DeliveryPark,
-	reports map[ItemID]*DeliveryReport,
 ) bool {
 	park, parked := parks[item.ItemID]
 	if parked {
-		// ⚠️ STICKY only when the UNDELIVERABLE MARKER is on record. A park whose
-		// card carries the marker reached the headless attempt cap, so the answer
-		// will not be carried and a live session must not revive it. A park WITHOUT
-		// the marker (a `refuse`/`no-pane` park, or the crash-recovery park) is a
-		// transient failure and keeps the SC2 liveness re-open — without this
-		// condition a resumable headless worker that came back never received its
-		// answer and the operator was never shown the loss.
-		report := reports[item.ItemID]
-		markerOnRecord := report != nil &&
-			report.Carrier == attentionWatcherUndeliverableCarrier
-		if markerOnRecord && park.Attempts >= DeliveryAttemptParkThreshold &&
-			item.State == AnsweredState &&
-			(item.AnsweredAt == nil || !item.AnsweredAt.Time().After(park.ParkedAt.Time())) {
-			return false
-		}
 		sessionID, ok := itemSessionID(ctx, item)
 		if !ok || !j.store.IsSessionLive(ctx, sessionID) {
 			return false
