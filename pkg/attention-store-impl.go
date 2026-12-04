@@ -1562,7 +1562,20 @@ func (a *attentionStore) Close(
 		if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
 			return err
 		}
-		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient); err != nil {
+		// ⚠️ A permission gate is closeable by the OPERATOR's arm only. A live
+		// claim means the prompt can still be released (the board offers Deny); a
+		// claimless gate is closed by the operator's own X — a headless card is
+		// claimless for its whole life, so this is the operator dismissing it, and
+		// any other arm is still refused. Measured 2026-12-04: a permission card
+		// whose 15-minute park was long gone could not be dismissed — the frontend
+		// X was inert and the server refused the close.
+		claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
+		if claimErr != nil && !isNotFound(claimErr) {
+			return errors.Wrap(ctx, claimErr, "get claim failed")
+		}
+		hasClaim := claimErr == nil && claim != nil &&
+			a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
+		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim); err != nil {
 			return err
 		}
 		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {

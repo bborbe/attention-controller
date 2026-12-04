@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libkv "github.com/bborbe/kv"
@@ -210,6 +211,20 @@ var _ = Describe("AttentionCloseHandler", func() {
 
 	It("answers the close route's own code for a decision-less permission close", func() {
 		item := pushPermission()
+
+		// ⚠️ A LIVE claim is what makes a decision-less close a refusal. With no
+		// claim (or an expired one) the park is gone and the close is the
+		// operator's dismissal, which the route now allows.
+		claimClock := libtime.NewCurrentDateTime()
+		claims := pkg.NewClaimStore(db, claimClock)
+		_, err := claims.Claim(ctx, pkg.Claim{
+			ItemID:       item.ItemID,
+			InvocationID: "inv-live",
+			ProducerID:   "session-a",
+			StartedAt:    claimClock.Now(),
+			ExpiresAt:    libtime.DateTime(claimClock.Now().Time().Add(time.Minute)),
+		})
+		Expect(err).To(BeNil())
 
 		resp := closeItem(item.ItemID, `{"answered_by":"attention-board"}`)
 
