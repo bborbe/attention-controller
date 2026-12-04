@@ -879,7 +879,7 @@ type settleFixture struct {
 // newSettleFixture builds options for a spec that drives the settle loop: a
 // temp ATTENTION_STATE_DIR (without one the feed-grace branch exits before the
 // store can settle), a fake clock and a short real deadline so a spec that never
-// settles fails in seconds instead of at the hook's real 540s.
+// settles fails in seconds instead of at the hook's real deadline.
 func newSettleFixture(client *recordingClient) settleFixture {
 	dir := GinkgoT().TempDir()
 	opts, stdout, stderr := newHookOptions(nil, "", map[string]string{

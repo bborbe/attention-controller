@@ -973,8 +973,10 @@ func (r *settleRun) handleTick() (settleResult, bool) {
 
 // deadlineLine renders the terminal line a reached deadline prints.
 //
-// ⚠️ The deadline prints in SECONDS: time.Duration.String() renders 540s as
-// `9m0s`, and the required line is `deadline after 540s`.
+// ⚠️ The deadline prints in SECONDS: time.Duration.String() renders a 540-second
+// duration as `9m0s`, and the required line is `deadline after <n>s`. The
+// number is whatever windows.Default.TabHook() is; this comment deliberately
+// does not pin it.
 func deadlineLine(deadline time.Duration, lastReason string) string {
 	return fmt.Sprintf(
 		"permission-answer-hook: deadline after %.0fs — last: %s",
