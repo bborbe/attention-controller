@@ -49,7 +49,7 @@ var _ = Describe("the card's timeline in the board JSON", func() {
 		provenance := &mocks.ProvenanceResolver{}
 		provenance.ResolveReturns(pkg.Provenances{})
 		return boardEntryOf(
-			handler.NewAttentionBoardReadHandler(fake, provenance, false, GinkgoT().TempDir()),
+			handler.NewAttentionBoardReadHandler(fake, nil, provenance, false, GinkgoT().TempDir()),
 			item.ItemID,
 		)
 	}

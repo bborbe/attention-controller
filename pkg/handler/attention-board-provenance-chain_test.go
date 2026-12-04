@@ -109,7 +109,7 @@ var _ = Describe("the provenance chain in the board JSON", func() {
 
 	buildBoardWithLedger := func(ledger pkg.SessionLedgerStore) http.Handler {
 		return handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			pkg.NewProvenanceResolver(
 				pkg.NewEventLogReader(stateDir),
 				sessionsDir,

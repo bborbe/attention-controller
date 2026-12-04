@@ -59,7 +59,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 	// read serves the board once and decodes the JSON into the wire shape.
 	read := func() []pkg.BoardItem {
 		httpHandler := handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			provenance,
 			speakEnabled,
 			vaultDir,
@@ -76,7 +76,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 	It("keeps the item's own fields flat and carries the render data under board", func() {
 		store.ReadBoardReturns(pkg.Items{item("flat", pkg.MessageAnswerMechanism)}, nil)
 
-		httpHandler := handler.NewAttentionBoardReadHandler(store, provenance, false, vaultDir)
+		httpHandler := handler.NewAttentionBoardReadHandler(store, nil, provenance, false, vaultDir)
 		req := httptest.NewRequest(http.MethodGet, "/api/1.0/attention/board", nil)
 		resp := httptest.NewRecorder()
 		httpHandler.ServeHTTP(resp, req)
@@ -290,7 +290,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 
 	It("answers 500 when the board read fails", func() {
 		store.ReadBoardReturns(nil, errors.New(context.Background(), "read failed"))
-		httpHandler := handler.NewAttentionBoardReadHandler(store, provenance, false, vaultDir)
+		httpHandler := handler.NewAttentionBoardReadHandler(store, nil, provenance, false, vaultDir)
 		req := httptest.NewRequest(http.MethodGet, "/api/1.0/attention/board", nil)
 		resp := httptest.NewRecorder()
 		httpHandler.ServeHTTP(resp, req)

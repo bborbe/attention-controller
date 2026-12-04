@@ -145,7 +145,7 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 	// before the case wrote its files would see an empty vault.
 	buildPageWith := func(index pkg.TaskIndex) http.Handler {
 		return handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			pkg.NewProvenanceResolver(
 				pkg.NewEventLogReader(stateDir),
 				sessionsDir,
@@ -330,7 +330,7 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 		// A second handler over the same store, with no vault directory and an
 		// index built from none.
 		page := handler.NewAttentionBoardReadHandler(
-			store,
+			store, nil,
 			pkg.NewProvenanceResolver(
 				pkg.NewEventLogReader(stateDir),
 				sessionsDir,
