@@ -614,20 +614,6 @@ var _ = Describe("pane carrier", func() {
 			},
 		)
 
-		It("refuses Enter when the composer holds our line plus one edge space", func() {
-			line := "Operator answer, via attention board: allow [" + storeID + "]"
-			delivery.PendingLine = line
-			delivery.PendingAt = 50
-			delivery.HasPendingAt = true
-			writer.composer[7] = ComposerBusy
-			writer.composerLine[7] = line + " "
-			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("did not type"),
-				"an edge-space edit is a human's, not ours")
-			Expect(writer.sent).To(BeEmpty())
-		})
-
 		It("does not Enter into an echo of its own line that is not the live composer", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
@@ -666,6 +652,39 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
 			Expect(delivery.PendingLine).To(BeEmpty())
 		})
+
+		// ⚠️ The marker is in-process: a controller restart (three releases on
+		// 2026-12-04) loses it. The rendered line carries the card's own item id,
+		// so a match still proves the line is ours.
+		It("submits its own line after a restart lost the pending marker", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.onEnter = func() { transcript.holdsAny[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
+		})
+
+		It("never presses Enter on a shorter draft that shares the tail", func() {
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = "allow [" + storeID + "]"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("did not type"))
+			Expect(writer.sent).To(BeEmpty())
+		})
+
+		It("does not press Enter twice when the first landed but the transcript lags", func() {
+			transcript.holds[sessionID] = false
+			writer.swallowEnter = false
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("changed before Enter 2"))
+			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter")
+			Expect(writer.sent[1].text).To(Equal("\r"))
+		})
 	})
 
 	// ⚠️ SC3 — the composer holds something the delivery did not write.
@@ -702,12 +721,12 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.events[i-1]).To(Equal("obs"),
 				"keystroke %d was sent on an older read", i)
 		}
-		// The retype guard, the typed-line guard, the draw poll and the Enter
-		// guard are FOUR reads. Removing the Enter guard collapses this sequence
-		// to five events and the loop above would still pass — which is why the
-		// sequence itself is pinned.
+		// The pre-branch read, the retype guard, the typed-line guard, the draw
+		// poll and the Enter guard are FIVE reads. Removing the Enter guard
+		// collapses this sequence and the loop above would still pass — which is
+		// why the sequence itself is pinned.
 		Expect(writer.events).To(Equal(
-			[]string{"obs", "obs", "send", "obs", "obs", "send"}))
+			[]string{"obs", "obs", "obs", "send", "obs", "obs", "send"}))
 	})
 
 	// ⚠️ SC10 — a pane that changes between the observation and the mutation.

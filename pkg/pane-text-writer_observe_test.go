@@ -103,6 +103,17 @@ var observeComposerCases = []observeComposerCase{
 	},
 	// ⚠️ The live layout: a status panel of ~6 lines sits under the input.
 	{
+		name: "a wrapped draft is read whole, continuation row included",
+		text: "output\n❯" + nbsp +
+			"Operator answer, via attention board: switched — retrigger both [4ced919662cb7bfd89b20c8a70ffec64 @\n" +
+			"  2026-12-04T10:18:41Z]\n" +
+			"─────────────────────────────\n" +
+			"  model ████\n",
+		state: ComposerBusy,
+		line: "Operator answer, via attention board: switched — retrigger both [" +
+			"4ced919662cb7bfd89b20c8a70ffec64 @2026-12-04T10:18:41Z]",
+	},
+	{
 		name: "the composer above a six-line status panel is found",
 		text: "output\n❯" + nbsp + "\n" +
 			"─────────────────────────────\n" +

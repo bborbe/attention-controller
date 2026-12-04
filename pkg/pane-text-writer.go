@@ -241,15 +241,48 @@ func observeComposerText(text string) ComposerObservation {
 	if hasDialogFooter(lines, composerAt) {
 		return ComposerObservation{State: ComposerDialog}
 	}
-	content := composerContent(lines[composerAt])
+	content := composerDraft(lines, composerAt)
 	live := composerIsLive(lines, composerAt)
 	if content == "" {
 		return ComposerObservation{State: ComposerEmpty, Live: live}
 	}
-	if isMenuRow(content, lines) {
+	if isMenuRow(composerContent(lines[composerAt]), lines) {
 		return ComposerObservation{State: ComposerDialog, Live: live}
 	}
 	return ComposerObservation{State: ComposerBusy, Line: content, Live: live}
+}
+
+// composerDraft returns the composer's WHOLE draft, continuation rows included.
+//
+// ⚠️ The TUI wraps a long draft across several rows, and only the first carries
+// the glyph. Reading that row alone returned a PREFIX of the typed line, so a
+// rendered board answer — ~95 bytes before its text — never matched and every
+// attempt logged "composer holds text this delivery did not type". Measured
+// 2026-12-04 on pane 720: the glyph row ends at `@` and the timestamp sits on the
+// next row.
+//
+// The continuation runs until a blank row or the separator the TUI draws under
+// the input; each row is trimmed and the parts are concatenated, because the
+// terminal inserts no character at a wrap point and the TUI's own indentation is
+// not part of the draft.
+func composerDraft(lines []string, composerAt int) string {
+	var b strings.Builder
+	b.WriteString(composerContent(lines[composerAt]))
+	for i := composerAt + 1; i < len(lines); i++ {
+		row := strings.TrimSpace(lines[i])
+		if row == "" || isSeparatorRow(row) {
+			break
+		}
+		b.WriteString(row)
+	}
+	return b.String()
+}
+
+// isSeparatorRow reports whether a row is the horizontal rule the TUI draws under
+// the input.
+func isSeparatorRow(row string) bool {
+	trimmed := strings.Trim(row, "─═")
+	return trimmed == "" && row != ""
 }
 
 // composerIsLive reports whether the composer line is drawn at the bottom of the
