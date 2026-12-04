@@ -9,6 +9,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -57,6 +58,39 @@ func (a *attentionStore) RecordAttemptWithReason(
 	reason string,
 	targetSession string,
 ) (*DeliveryAttempt, error) {
+	return a.recordAttempt(ctx, itemID, carrier, outcome, reason, targetSession, nil)
+}
+
+// RecordAttemptForAnswer is RecordAttempt bound to the answer the caller read.
+//
+// ⚠️ A non-nil expectedAnsweredAt makes the write a compare-and-set on the
+// answer: a receipt for an answer the card no longer holds (it was reopened, or
+// re-answered) is refused with ErrAnswerSuperseded rather than settling a card
+// the delivery arm has returned to the answerable set.
+func (a *attentionStore) RecordAttemptForAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*DeliveryAttempt, error) {
+	return a.recordAttempt(
+		ctx, itemID, carrier, outcome, reason, targetSession, expectedAnsweredAt,
+	)
+}
+
+// recordAttempt is the shared body of the two public writers.
+func (a *attentionStore) recordAttempt(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*DeliveryAttempt, error) {
 	attempt := DeliveryAttempt{
 		ItemID:        itemID,
 		Carrier:       carrier,
@@ -82,7 +116,13 @@ func (a *attentionStore) RecordAttemptWithReason(
 		// after a close is the delivery arm saying it LOOKED, which the lost-answer
 		// counter depends on (it re-reads the trail after the grace); blocking those
 		// would turn a looked-at answer into a lost one.
-		if item.State == ClosedState && carrier == attentionWatcherUndeliverableCarrier {
+		// ⚠️ Skip the watcher's marker on a closed card; refuse a receipt bound
+		// to an answer the card no longer carries. See attemptGuard.
+		skip, err := attemptGuard(ctx, item, carrier, expectedAnsweredAt)
+		if err != nil {
+			return err
+		}
+		if skip {
 			glog.V(2).Infof(
 				"ignoring undeliverable marker on closed item %s from %s",
 				itemID, carrier,
@@ -104,25 +144,14 @@ func (a *attentionStore) RecordAttemptWithReason(
 		// where a delivered record read failed 15 seconds later. The later write
 		// is still stored in the top-level fields, so both writes stay visible
 		// with their own writer and timestamp; only the settlement is frozen.
-		var existing *DeliveryAttempt
-		previous, getErr := a.attempts.Get(ctx, tx, itemID.String())
-		if getErr == nil {
-			existing = previous
-		} else if !isNotFound(getErr) {
-			return errors.Wrap(ctx, getErr, "get delivery attempt failed")
+		existing, err := a.existingAttempt(ctx, tx, itemID)
+		if err != nil {
+			return err
 		}
 		carrySettlement(existing, &attempt, outcome)
 		carryHold(existing, &attempt, outcome)
 		carryAcceptance(existing, &attempt)
-		// The incident's own shape: a redundant carrier reporting a non-delivery
-		// against a gate that already delivered. Log it so the next occurrence is
-		// diagnosable from the log, not only by reading the record.
-		if attempt.Settled != nil && outcome != DeliveredOutcome {
-			glog.V(2).Infof(
-				"kept settled delivery for item %s; ignoring %s outcome from %s",
-				itemID, outcome, carrier,
-			)
-		}
+		logSettledKept(itemID, carrier, &attempt, outcome)
 		if err := a.attempts.Add(ctx, tx, itemID.String(), attempt); err != nil {
 			return errors.Wrap(ctx, err, "add delivery attempt failed")
 		}
@@ -132,6 +161,49 @@ func (a *attentionStore) RecordAttemptWithReason(
 		return nil, errors.Wrap(ctx, err, "record attempt failed")
 	}
 	return &attempt, nil
+}
+
+// attemptGuard reports whether this write must be skipped (the watcher's
+// undeliverable marker landing on an already-closed card) or refused (a receipt
+// bound to an answer the card no longer carries).
+//
+// ⚠️ The superseded branch is what stops a receipt for a STALE answer settling a
+// card the delivery arm has reopened: the arm reads the answer, then writes; a
+// reopen in between clears `answered_at`, and an unbound receipt would mark the
+// reopened card delivered and suppress the operator's fresh answer.
+func attemptGuard(
+	ctx context.Context,
+	item *Item,
+	carrier string,
+	expectedAnsweredAt *libtime.DateTime,
+) (bool, error) {
+	if item.State == ClosedState && carrier == attentionWatcherUndeliverableCarrier {
+		return true, nil
+	}
+	if expectedAnsweredAt != nil {
+		if item.AnsweredAt == nil ||
+			!item.AnsweredAt.Time().Equal(expectedAnsweredAt.Time()) {
+			return false, errors.Wrap(ctx, ErrAnswerSuperseded, "attempt names a superseded answer")
+		}
+	}
+	return false, nil
+}
+
+// logSettledKept logs a redundant non-delivery against an already-settled card,
+// so the next occurrence is diagnosable from the log, not only by reading the
+// record.
+func logSettledKept(
+	itemID ItemID,
+	carrier string,
+	attempt *DeliveryAttempt,
+	outcome DeliveryOutcome,
+) {
+	if attempt.Settled != nil && outcome != DeliveredOutcome {
+		glog.V(2).Infof(
+			"kept settled delivery for item %s; ignoring %s outcome from %s",
+			itemID, outcome, carrier,
+		)
+	}
 }
 
 // RecordAcceptance stores that the session's own process ACCEPTED the answer,

@@ -172,6 +172,7 @@ type storeClient interface {
 		outcome pkg.DeliveryOutcome,
 		reason string,
 		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
 	) error
 }
 
@@ -293,13 +294,15 @@ func (c *httpStoreClient) RecordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
 ) error {
 	payload, err := json.Marshal(struct {
-		Carrier       string              `json:"carrier"`
-		Outcome       pkg.DeliveryOutcome `json:"outcome"`
-		Reason        string              `json:"reason"`
-		TargetSession string              `json:"target_session"`
-	}{carrier, outcome, reason, targetSession})
+		Carrier            string              `json:"carrier"`
+		Outcome            pkg.DeliveryOutcome `json:"outcome"`
+		Reason             string              `json:"reason"`
+		TargetSession      string              `json:"target_session"`
+		ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
+	}{carrier, outcome, reason, targetSession, expectedAnsweredAt})
 	if err != nil {
 		return berrors.Wrap(ctx, err, "encode attempt request failed")
 	}
@@ -321,6 +324,12 @@ func (c *httpStoreClient) RecordAttempt(
 		return berrors.Wrap(ctx, err, "record attempt failed")
 	}
 	defer resp.Body.Close()
+	// ⚠️ 409 is ErrAnswerSuperseded: the card was reopened since this approval was
+	// read, so the receipt must not settle it and the caller must not run the
+	// command. It is not a transient — retrying would post the same stale receipt.
+	if resp.StatusCode == http.StatusConflict {
+		return errAnswerSuperseded
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return berrors.Wrapf(
 			ctx,
@@ -745,7 +754,16 @@ func handleApproved(
 	// own process the moment this client commits to executing it, and a
 	// long-running command must never be mistaken for an unconsumed card. See
 	// consumedCarrier for the duplicate delivery this record prevents.
-	recordConsumed(ctx, opts, item, itemID, sessionID)
+	if err := recordConsumed(ctx, opts, item, itemID, sessionID); err != nil {
+		if errors.Is(err, errAnswerSuperseded) {
+			fmt.Fprintf(
+				opts.Stdout,
+				"REFUSED: the card was reopened since this approval was read; nothing ran\n",
+			)
+			return exitRefused
+		}
+		glog.Warningf("approve-run: record delivered attempt for %s failed: %v", itemID, err)
+	}
 	rc, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {
 		fmt.Fprintf(opts.Stdout, "FAILED: %v\n", runErr)
@@ -755,34 +773,42 @@ func handleApproved(
 	return rc
 }
 
-// recordConsumed writes a `delivered` attempt under consumedCarrier, so the
-// delivery trail says the answer reached the asking session even though this
-// client typed nothing into a pane.
+// errAnswerSuperseded is the client's view of the store's ErrAnswerSuperseded:
+// the card was reopened (its answer cleared) since this approval was read.
+var errAnswerSuperseded = errors.New("answer superseded")
+
+// recordConsumed writes a `delivered` attempt under consumedCarrier, bound to
+// the answer this invocation read, so the delivery trail says the answer reached
+// the asking session even though this client typed nothing into a pane.
 //
-// ⚠️ It is best-effort: the answer has already been acted on, and a failed
-// write only leaves the duplicate-delivery guard off for one card. It logs
-// rather than failing, exactly as markUsed does.
+// ⚠️ It returns errAnswerSuperseded when the card was reopened since the answer
+// was read; the caller must then NOT run the command. Any other error is
+// best-effort: the answer has already been acted on, and a failed write only
+// leaves the duplicate-delivery guard off for one card.
 func recordConsumed(
 	ctx context.Context,
 	opts options,
 	item *pkg.Item,
 	itemID string,
 	sessionID string,
-) {
+) error {
 	target := strings.TrimSpace(sessionID)
 	if target == "" && item != nil {
 		target = item.ProducerID.String()
 	}
-	if err := opts.Store.RecordAttempt(
+	var expected *libtime.DateTime
+	if item != nil {
+		expected = item.AnsweredAt
+	}
+	return opts.Store.RecordAttempt(
 		ctx,
 		pkg.ItemID(itemID),
 		consumedCarrier,
 		pkg.DeliveredOutcome,
 		"approved on the board; the command was handed to this session",
 		target,
-	); err != nil {
-		glog.Warningf("approve-run: record delivered attempt for %s failed: %v", itemID, err)
-	}
+		expected,
+	)
 }
 
 // isDir reports whether path is an existing directory.

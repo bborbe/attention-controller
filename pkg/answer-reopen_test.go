@@ -222,4 +222,28 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		Expect(result.AnswerDelivery).To(BeEmpty())
 		Expect(result.FailedAnswer).To(BeNil())
 	})
+
+	It("refuses a receipt bound to an answer the card no longer carries", func() {
+		item := pushPermission("gate-superseded")
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(held.AnsweredAt).NotTo(BeNil())
+
+		// The card is reopened (its answer cleared) before the receipt commits.
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "", "delivery bound exceeded", held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		// A receipt bound to the now-cleared answer must not settle the card.
+		_, err = store.RecordAttemptForAnswer(
+			ctx, item.ItemID, "approve-run:client", pkg.DeliveredOutcome, "", "",
+			held.AnsweredAt,
+		)
+		Expect(err).To(MatchError(pkg.ErrAnswerSuperseded))
+	})
 })

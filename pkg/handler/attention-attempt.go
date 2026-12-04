@@ -11,6 +11,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
+	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -71,6 +72,10 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 					Outcome       pkg.DeliveryOutcome `json:"outcome"`
 					Reason        string              `json:"reason"`
 					TargetSession string              `json:"target_session"`
+					// ExpectedAnsweredAt, when set, binds the receipt to the answer
+					// the caller read. A card reopened since then refuses it with
+					// ErrAnswerSuperseded rather than settling a stale answer.
+					ExpectedAnsweredAt *libtime.DateTime `json:"expected_answered_at"`
 				}
 				if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
 					return libhttp.WrapWithDetails(
@@ -103,14 +108,28 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 						},
 					)
 				}
-				attempt, err := store.RecordAttemptWithReason(
-					ctx,
-					itemID,
-					request.Carrier,
-					request.Outcome,
-					request.Reason,
-					request.TargetSession,
-				)
+				var attempt *pkg.DeliveryAttempt
+				var err error
+				if request.ExpectedAnsweredAt != nil {
+					attempt, err = store.RecordAttemptForAnswer(
+						ctx,
+						itemID,
+						request.Carrier,
+						request.Outcome,
+						request.Reason,
+						request.TargetSession,
+						request.ExpectedAnsweredAt,
+					)
+				} else {
+					attempt, err = store.RecordAttemptWithReason(
+						ctx,
+						itemID,
+						request.Carrier,
+						request.Outcome,
+						request.Reason,
+						request.TargetSession,
+					)
+				}
 				if err != nil {
 					return wrapAttemptError(ctx, err, itemID)
 				}
@@ -131,6 +150,16 @@ func wrapAttemptError(ctx context.Context, err error, itemID pkg.ItemID) error {
 			errors.Wrap(ctx, err, "attempt failed"),
 			libhttp.ErrorCodeNotFound,
 			http.StatusNotFound,
+			map[string]any{"item_id": itemID.String()},
+		)
+	}
+	// ⚠️ A superseded receipt is a CONFLICT, not a malformed body: the caller's
+	// request was well-formed, but the answer it named is gone. It must not retry.
+	if errors.Is(err, pkg.ErrAnswerSuperseded) {
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "attempt failed"),
+			libhttp.ErrorCodeValidation,
+			http.StatusConflict,
 			map[string]any{"item_id": itemID.String()},
 		)
 	}

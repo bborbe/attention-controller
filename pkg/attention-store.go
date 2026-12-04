@@ -428,6 +428,22 @@ type AttentionStore interface {
 		targetSession string,
 	) (*DeliveryAttempt, error)
 
+	// RecordAttemptForAnswer is RecordAttempt bound to the answer the caller
+	// observed. It refuses with ErrAnswerSuperseded when the item's current
+	// `answered_at` differs from expectedAnsweredAt, or when the item carries no
+	// answer — so a receipt for an answer the card no longer holds cannot settle
+	// a card the delivery arm has reopened. Same semantics as
+	// RecordAttemptWithReason otherwise.
+	RecordAttemptForAnswer(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*DeliveryAttempt, error)
+
 	// RecordAcceptance stores that the session's own process ACCEPTED the
 	// answer, before the release was confirmed.
 	//
