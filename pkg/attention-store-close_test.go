@@ -307,5 +307,72 @@ var _ = Describe("AttentionStore Close", func() {
 			Expect(report.Carrier).To(Equal("operator:board:dismissed"),
 				"the operator's close must not be labelled the watcher giving up")
 		})
+
+		// ⚠️ MF2 from the #398 Codex review. The watcher marks a retrying held card
+		// `failed` and leaves it held; when the operator then closes it, the OLD
+		// marker must be superseded by the operator's carrier — otherwise the
+		// dismissal still counts against the criterion.
+		It("supersedes a prior watcher marker with the operator carrier on close", func() {
+			item := pushPermission("gate-operator-supersede")
+			_, err := store.Answer(
+				ctx, item.ItemID, "attention-watch-auto", "", pkg.AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			// The watcher's bound marker: a `failed` record under its own carrier.
+			_, err = store.RecordAttempt(
+				ctx, item.ItemID,
+				"watcher:attention-watcher:undeliverable", pkg.FailedOutcome, "",
+			)
+			Expect(err).To(BeNil())
+
+			_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(err).To(BeNil())
+
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Carrier).To(Equal("operator:board:dismissed"),
+				"the operator's dismissal must supersede the watcher's marker")
+		})
+
+		// The non-operator control: an UNKNOWN arm closing a retrying held card keeps
+		// the watcher carrier. Without it, the operator test above would pass on a
+		// build that gave every close the operator carrier.
+		It("keeps the watcher carrier for a non-operator close", func() {
+			item := pushPermission("gate-unknown-arm")
+			_, err := store.Answer(
+				ctx, item.ItemID, "attention-watch-auto", "", pkg.AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.RecordAttempt(
+				ctx, item.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+			)
+			Expect(err).To(BeNil())
+
+			_, err = store.Close(ctx, item.ItemID, "some-other-arm", nil)
+			Expect(err).To(BeNil())
+
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Carrier).To(Equal("watcher:attention-watcher:undeliverable"))
+		})
+
+		// ⚠️ MF1 from the #398 Codex review. A stale delivery cycle must not rewrite
+		// the marker on a card that has already LEFT the queue.
+		It("refuses to rewrite the attempt marker on a closed card", func() {
+			item := pushPermission("gate-closed-marker")
+			_, err := store.Close(ctx, item.ItemID, "", nil)
+			Expect(err).To(BeNil())
+
+			_, err = store.RecordAttempt(
+				ctx, item.ItemID,
+				"watcher:attention-watcher:undeliverable", pkg.FailedOutcome, "",
+			)
+			Expect(err).To(BeNil())
+
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(report.Carrier).NotTo(Equal("watcher:attention-watcher:undeliverable"),
+				"a closed card must not gain a watcher marker")
+		})
 	})
 })

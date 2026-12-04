@@ -282,18 +282,29 @@ func (a *attentionStore) markAbandonedRetry(
 	now libtime.DateTime,
 	closeArm string,
 ) error {
-	if existing.EffectiveOutcome() != RetriedOutcome {
+	// ⚠️ An operator dismissal is recorded even when a WATCHER marker already sits
+	// on the card — a retrying held card the bound marked `failed` and left held.
+	// Without this the dismissal keeps the watcher's carrier and still counts
+	// against the criterion. A `delivered` record is never downgraded.
+	operator := operatorArm(closeArm)
+	if operator {
+		if existing.EffectiveOutcome() == DeliveredOutcome {
+			return nil
+		}
+	} else if existing.EffectiveOutcome() != RetriedOutcome {
 		return nil
 	}
-	// ⚠️ An OPERATOR-initiated close (the board's corner X, which names an
-	// operator arm) gets its own truthful carrier. `watcher:attention-watcher:
-	// undeliverable` asserts the watcher GAVE UP on delivery; a corner X is the
-	// operator deliberately dismissing the card, and the 2026-11-21 ruling keeps
-	// that control. Sharing the carrier made the two indistinguishable, so a
-	// census on the watcher's carrier counted the operator's own dismissals as
-	// automatic abandonments. See [[Attention Item Schema]] § The corner X.
+	// ⚠️ The attempt bucket holds ONE record per item, so the operator's carrier
+	// becomes the effective one. The earlier watcher attempt is preserved in the
+	// log line below as evidence rather than silently lost.
+	if operator {
+		glog.V(2).Infof(
+			"job=attention-watcher action=close_marker_supersede item=%s prior_carrier=%s prior_outcome=%s",
+			item.ItemID, existing.Carrier, existing.EffectiveOutcome(),
+		)
+	}
 	carrier := attentionWatcherUndeliverableCarrier
-	if operatorArm(closeArm) {
+	if operator {
 		carrier = operatorDismissedCarrier
 	}
 	attempt := DeliveryAttempt{
