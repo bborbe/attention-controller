@@ -388,6 +388,18 @@ func (j *attentionWatcherJob) eligible(
 ) bool {
 	park, parked := parks[item.ItemID]
 	if parked {
+		// ⚠️ A park earned by EXHAUSTING the attempts on an ANSWERED card is
+		// STICKY: a live session alone does not clear it, because a session can be
+		// live and still refuse the answer (a 404 on resume), which made the retry
+		// loop unbounded — measured 2026-12-04, 79→91 attempts in 25 s on two
+		// `answered` cards. It clears only when a NEW answer arrives (AnsweredAt
+		// newer than the park); a reopened card clears the park itself. An OPEN
+		// (held) card keeps the liveness clear, which is SC2.
+		if park.Attempts >= DeliveryAttemptParkThreshold &&
+			item.State == AnsweredState &&
+			(item.AnsweredAt == nil || !item.AnsweredAt.Time().After(park.ParkedAt.Time())) {
+			return false
+		}
 		sessionID, ok := itemSessionID(ctx, item)
 		if !ok || !j.store.IsSessionLive(ctx, sessionID) {
 			return false
@@ -684,6 +696,17 @@ func (j *attentionWatcherJob) deliver(
 		if j.reopenIfOverdue(ctx, item, report, reason) {
 			return
 		}
+		// ⚠️ THE ATTEMPT CAP. A card that has already failed
+		// DeliveryAttemptParkThreshold times will not be carried — a session can
+		// be live and still refuse the answer (a 404 on resume), which left the
+		// retry loop unbounded (measured 2026-12-04: 79→91 attempts in 25 s on
+		// two `answered` cards). Record the loss so the operator sees it, park,
+		// and STOP — do not re-attempt a card that has failed this many times.
+		if count >= DeliveryAttemptParkThreshold {
+			j.recordUndeliverable(ctx, item)
+			j.maybePark(ctx, item, count, verdict, reason)
+			return
+		}
 		j.markUndeliverableIfOverdue(ctx, item, report, reason)
 		j.maybePark(ctx, item, count, verdict, reason)
 	default:
@@ -789,6 +812,22 @@ func (j *attentionWatcherJob) maybePark(
 		LastVerdict: verdict,
 		LastReason:  reason,
 	})
+}
+
+// recordUndeliverable writes the terminal undeliverable marker unconditionally —
+// used when the attempt count is exhausted, before the delivery bound would fire.
+func (j *attentionWatcherJob) recordUndeliverable(
+	ctx context.Context,
+	item Item,
+) {
+	target, _ := itemSessionID(ctx, item)
+	j.recordAttemptAs(
+		ctx,
+		item,
+		attentionWatcherUndeliverableCarrier,
+		FailedOutcome,
+		target,
+	)
 }
 
 // park writes the park record, logging rather than failing: the attempt has
