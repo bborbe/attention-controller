@@ -452,10 +452,16 @@ type AttentionStore interface {
 	// items it drains and a record with nothing to return could never be read.
 	// An empty manager session is ErrManagerSessionRequired — the session is the
 	// key half, and a wake queued for nobody is never drained.
+	//
+	// ⚠️ The write is refused when the wake record already shows a delivery for
+	// this card and target at or after `since`, and the check shares the write's
+	// transaction. `since` is the instant the deferral is about — the batch's own
+	// start — so a delivery that predates it never suppresses the record.
 	PutPendingWake(
 		ctx context.Context,
 		managerSession string,
 		itemID ItemID,
+		since libtime.DateTime,
 	) error
 
 	// DrainPendingWakes returns the wakes owed to managerSession and deletes
@@ -485,6 +491,49 @@ type AttentionStore interface {
 	// second time — exactly-once would hold within each path but not across
 	// them. An unknown key is not an error.
 	ClearPendingWakes(ctx context.Context, managerSession string, itemIDs []ItemID) error
+
+	// AppendWakeEvent writes one timestamped event to the append-only wake
+	// record: a reservation, a release, a delivery or an uncertain send.
+	AppendWakeEvent(ctx context.Context, event WakeEvent) error
+
+	// WakeEvents returns one card's wake record, oldest first.
+	WakeEvents(ctx context.Context, itemID ItemID) ([]WakeEvent, error)
+
+	// WakeDeliveredSince reports whether the record shows a delivery for this
+	// card and target at or after since.
+	WakeDeliveredSince(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+		since libtime.DateTime,
+	) (bool, error)
+
+	// WakeReplayLine returns the line the most recent attempt put into the pane
+	// for this card and target, when that attempt has no recorded outcome — the
+	// last event is `attempted` or `uncertain`.
+	//
+	// ⚠️ It is the replay guard: the caller rebuilds the delivery's PendingLine
+	// from it, so the carrier's at-most-once check runs even for a bare send,
+	// which skips the transcript check when no marker is present. A settled
+	// attempt returns no line.
+	WakeReplayLine(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+	) (string, bool, error)
+
+	// ReserveWake takes one allowance for a card and target inside a rolling
+	// WakeBudgetWindow, or refuses at WakeBudgetCap. The read and the write share
+	// one transaction, so a typed send and a store drain racing at the last
+	// allowance cannot both be granted.
+	ReserveWake(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+		carrier string,
+		stateAtEmission string,
+		now libtime.DateTime,
+	) (bool, error)
 
 	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
 	// one read transaction — the deliver arm consults it for every item on every

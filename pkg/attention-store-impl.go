@@ -53,6 +53,9 @@ func NewAttentionStore(
 		pendingWakes: libkv.NewStoreTx[string, Item](
 			pendingWakeBucketName,
 		),
+		wakeEvents: libkv.NewStoreTx[string, WakeEvent](
+			wakeEventBucketName,
+		),
 		db:                     db,
 		itemIDGenerator:        itemIDGenerator,
 		sessionLivenessChecker: sessionLivenessChecker,
@@ -196,6 +199,7 @@ type attentionStore struct {
 	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
 	parks                  libkv.StoreTx[string, DeliveryPark]
 	pendingWakes           libkv.StoreTx[string, Item]
+	wakeEvents             libkv.StoreTx[string, WakeEvent]
 	db                     libkv.DB
 	itemIDGenerator        ItemIDGenerator
 	sessionLivenessChecker SessionLivenessChecker
