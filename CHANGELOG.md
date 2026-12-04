@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.120.3
 
 - fix: **a hook-born closer card from a manager session is filed as the manager's own, so it targets the operator from creation instead of a manager tier.** The ingest sink was wired with a nil producer-kind resolver (`main.go:1463` → `pkg/event-ingest-store-sink.go:156`), so every hook card was stamped `producer_kind: session` and a manager's `pick` reached `operatorTier()` as a worker's — measured 2026-12-03 on `9c0a85b7…` and `feec4f2e…`, both goal-manager closers stored as `session` and answered by the Fleet Manager only after climbing to `fleet`. `pkg/session-producer-kind-resolver.go` reads the session-ledger `role` by exact session id and answers `manager` only for a current `role: manager` row (absent, unreadable, ended or stopped → `session`), falling back to the Fleet Manager registry for a plain-tab Fleet Manager that writes no ledger row; `pkg/factory`'s `CreateEventIngestSink` wires it for `main.go` and the specs alike, and the context-crossing sink shares it. The manager kind applies to closer `question` records only, so a manager's permission gate keeps its previous `session` kind and board visibility. A dedup re-push is raise-only for the producer kind, so a replay cannot demote a manager's card back to `session` and let a lower arm settle it. Worker cards still route by goal, and a manager's closer stores `target: operator` with no escalation. Task: 2d7a5dbb-46a4-41d4-9e61-2a3d72d6ed14
 
