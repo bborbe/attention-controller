@@ -66,6 +66,18 @@ var AvailableTransitions = Transitions{
 		To:      ClosedState,
 		Trigger: "acknowledgement, or the producer's next read",
 	},
+	{
+		// Added 2026-12-03 with the reopen contract: a delivery that ends
+		// undelivered while the question is still open returns the card to the
+		// answerable set instead of settling it as answered. ⚠️ This is the ONE
+		// row that reverses "reopening is a new item"; it applies only to an
+		// answer whose DELIVERY failed, never to a card closed by an answer or a
+		// clear. See [[Attention Item Schema]] § Delivery attempts → The reopen
+		// contract.
+		From:    AnsweredState,
+		To:      OpenState,
+		Trigger: "a delivery attempt ended undelivered while the question was still open, so the card returns to the answerable set with its failure reason",
+	},
 }
 
 // Find returns the transition between two states, if one is legal.
