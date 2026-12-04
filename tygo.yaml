@@ -10,6 +10,8 @@ packages:
     # tygo cannot map, so the frontend takes the schema files, not the package.
     include_files:
       - attention-item.go
+      - answer-delivery.go
+      - worker-mode.go
       - producer-kind.go
       - provenance-class.go
       - risk.go
