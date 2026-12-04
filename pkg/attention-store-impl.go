@@ -178,6 +178,27 @@ func (o ownerTierOption) applyAttentionStoreOption(store *attentionStore) {
 	}
 }
 
+// WithPermissionTier attaches the classifier that tiers a `permission` card.
+//
+// ⚠️ A nil tierer is a wired-but-off classifier, not "not wired": a permission
+// card then targets the operator, which is the fail-open direction and the
+// setting's own rollback. The pre-change fall-through to ownership is what this
+// option removes — a manager must not absorb a card the classifier reserved for
+// the operator.
+func WithPermissionTier(tierer PermissionTierer) AttentionStoreOption {
+	return permissionTierOption{tierer: tierer}
+}
+
+type permissionTierOption struct {
+	tierer PermissionTierer
+}
+
+func (o permissionTierOption) applyAttentionStoreOption(store *attentionStore) {
+	if store.permissionTier == nil {
+		store.permissionTier = o.tierer
+	}
+}
+
 type decisionRecordWriterOption struct {
 	writer DecisionRecordWriter
 }
@@ -244,6 +265,11 @@ type attentionStore struct {
 	// fail-open direction: an unresolvable owner is never a reason to hide a
 	// card.
 	ownerTier OwnerTier
+	// permissionTier rates a `permission` card's payload. Nil means no verdict —
+	// the classifier is off, missing, or not attached — and a permission card
+	// then targets the operator, which is the fail-open direction and the
+	// setting's own rollback. See WithPermissionTier.
+	permissionTier PermissionTierer
 }
 
 func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, error) {

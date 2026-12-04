@@ -58,6 +58,10 @@ var _ = Describe("AttentionStore no-withhold restart", func() {
 					"worker-1": {goal: "Some Goal", ok: true},
 				}},
 			)),
+			// ⚠️ A permission card reaches its structural owner only on a
+			// manager-tier verdict; without this it targets the operator and the
+			// restart spec asserts nothing.
+			pkg.WithPermissionTier(managerTier()),
 		)
 
 		pushed, err := store.Push(ctx, pkg.PushRequest{

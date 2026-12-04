@@ -9,6 +9,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
 )
 
 // resolveTarget computes the two fields the controller owns and no producer
@@ -45,6 +46,23 @@ func (a *attentionStore) resolveTarget(
 	if requestIsOperatorTier(request) {
 		return OperatorTarget, nil
 	}
+	// ⚠️ A `permission` card is tiered by the classifier, never by ownership
+	// alone: an operator-tier form — a `Bash` command rated secret or
+	// destructive, or a `Write` outside the declared roots — targets the
+	// operator even when a manager owns the session. Only a manager- or
+	// allowlist-tier verdict falls through to the structural owner below, so
+	// the classifier can reserve a card for the operator but can never widen a
+	// manager's reach.
+	//
+	// An absent verdict is the operator direction: no classifier (off, missing
+	// or unattached), a failed call, or an unknown tier all read as
+	// undetermined, which is the schema's fail-open default. It is also the
+	// off switch's meaning — the pre-classifier interim, restored without a
+	// second, silently-`manager` fallback.
+	if request.AnswerMechanism == PermissionAnswerMechanism &&
+		!a.permissionTierIsManager(ctx, request.Payload) {
+		return OperatorTarget, nil
+	}
 	target, ok := a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))
 	if !ok || target.IsOperator() {
 		return UndeterminedTarget, nil
@@ -66,6 +84,26 @@ func (a *attentionStore) resolveTarget(
 	}
 	escalateAt := now.Add(after)
 	return target, &escalateAt
+}
+
+// permissionTierIsManager reports whether the classifier placed this card at or
+// below the manager tier, so ownership may decide it.
+//
+// False is the operator direction, for every way the tier can be unknown: no
+// classifier attached (off, missing, or unwired), a failed or timed-out call, an
+// operator verdict, and a tier this store does not recognise. ⚠️ The call is
+// logged by failure class only — the error text carries neither the payload nor
+// the classifier's output, and the payload is the operator's card text.
+func (a *attentionStore) permissionTierIsManager(ctx context.Context, payload Payload) bool {
+	if a.permissionTier == nil {
+		return false
+	}
+	tier, err := a.permissionTier.ClassifyPayload(ctx, payload.String())
+	if err != nil {
+		glog.Warningf("action=permission_tier_unresolved error=%v", err)
+		return false
+	}
+	return tier == RoutineBashTierManager || tier == RoutineBashTierAllowlist
 }
 
 // newItem builds a fresh item in the open state. The store owns ItemID, State,

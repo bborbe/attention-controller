@@ -71,6 +71,21 @@ type RoutineBashClassifier interface {
 	Classify(ctx context.Context, command string) (string, error)
 }
 
+// PermissionTierer rates a stored attention card by the classifier's tier.
+//
+// ⚠️ It takes the card PAYLOAD, not a command: every permission card carries the
+// `Tool: text` form, and the classifier's `--payload` route splits that into the
+// tool name and the tool's own input — so an `Edit` / `Write` / `mcp__*` card is
+// rated by its own rules instead of the Bash ones. The bridge does not parse the
+// form itself: a second copy of that parser would drift from the script's.
+type PermissionTierer interface {
+	// ClassifyPayload returns the tier the classifier assigned to payload.
+	//
+	// ⚠️ Every failure is an error, never a tier — the same contract as
+	// Classify. The error text never carries the payload or the output.
+	ClassifyPayload(ctx context.Context, payload string) (string, error)
+}
+
 // NewRoutineBashClassifier creates the exec client.
 //
 // The interpreter, its own flags and the script are injected so a spec can
@@ -81,6 +96,17 @@ func NewRoutineBashClassifier(
 	script string,
 	timeout time.Duration,
 ) RoutineBashClassifier {
+	return newRoutineBashClassifier(interpreter, interpreterArgs, script, timeout)
+}
+
+// newRoutineBashClassifier builds the concrete client, so one construction can
+// serve both interfaces the type implements.
+func newRoutineBashClassifier(
+	interpreter string,
+	interpreterArgs []string,
+	script string,
+	timeout time.Duration,
+) *routineBashClassifier {
 	return &routineBashClassifier{
 		interpreter:     interpreter,
 		interpreterArgs: append([]string(nil), interpreterArgs...),
@@ -102,16 +128,40 @@ type routineBashClassifier struct {
 // ⚠️ The command is a headless child's text, so it reaches the classifier only
 // on stdin — never in argv, never through a shell.
 func (c *routineBashClassifier) Classify(ctx context.Context, command string) (string, error) {
+	return c.run(ctx, []string{c.script, "--tool", "Bash", "--input", "-"}, command)
+}
+
+// ClassifyPayload runs `<interpreter> <script> --payload <payload>`.
+//
+// ⚠️ The payload goes on argv, unlike a Bash command: `--payload` has no stdin
+// form, and a card payload is bounded — the classifier itself rates a payload
+// cut at its own cap `operator` — so argv cannot grow without bound. The payload
+// is operator-facing card text that the board already displays; it is not a
+// credential, and `childEnv` still keeps the service's environment out of reach.
+func (c *routineBashClassifier) ClassifyPayload(
+	ctx context.Context,
+	payload string,
+) (string, error) {
+	return c.run(ctx, []string{c.script, "--payload", payload}, "")
+}
+
+// run executes the classifier with argv after the interpreter and its flags,
+// feeding stdin, and reads the one JSON verdict it prints.
+func (c *routineBashClassifier) run(
+	ctx context.Context,
+	argv []string,
+	stdin string,
+) (string, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	argv := make([]string, 0, len(c.interpreterArgs)+5)
-	argv = append(argv, c.interpreterArgs...)
-	argv = append(argv, c.script, "--tool", "Bash", "--input", "-")
+	full := make([]string, 0, len(c.interpreterArgs)+len(argv))
+	full = append(full, c.interpreterArgs...)
+	full = append(full, argv...)
 	// #nosec G204 -- the interpreter and the script are operator configuration;
-	// the gate-supplied command is stdin, never an argv word.
-	cmd := exec.CommandContext(commandCtx, c.interpreter, argv...)
+	// the gate-supplied command is stdin and the payload is stored card text.
+	cmd := exec.CommandContext(commandCtx, c.interpreter, full...)
 	cmd.Env = childEnv()
-	cmd.Stdin = strings.NewReader(command)
+	cmd.Stdin = strings.NewReader(stdin)
 	stdout := &cappedBuffer{limit: routineBashClassifierOutputCap}
 	cmd.Stdout = stdout
 	// ⚠️ Its own process group, killed as a group: a classifier that forked a
@@ -251,5 +301,41 @@ func NewDefaultRoutinePolicy(setting string) RoutinePolicy {
 	)
 }
 
+// NewPermissionTierer creates the payload-classifying client.
+//
+// The interpreter, its own flags and the script are injected so a spec can
+// drive the real exec path — argv included — against a fake classifier.
+func NewPermissionTierer(
+	interpreter string,
+	interpreterArgs []string,
+	script string,
+	timeout time.Duration,
+) PermissionTierer {
+	return newRoutineBashClassifier(interpreter, interpreterArgs, script, timeout)
+}
+
+// NewDefaultPermissionTierer builds the store's permission tierer from the same
+// setting the Bash rule reads: nil when the classifier is off, not absolute, or
+// missing, so a permission gate then targets the operator — the fail-open
+// direction, and the rollback this setting already means for the settle arm.
+//
+// ⚠️ The nil return is a literal nil, not a typed one: a typed-nil interface is
+// non-nil, and the store would then call a nil receiver and panic on every
+// permission push.
+func NewDefaultPermissionTierer(setting string) PermissionTierer {
+	path := ResolveRoutineBashClassifier(setting)
+	if path == "" {
+		return nil
+	}
+	return newRoutineBashClassifier(
+		RoutineBashClassifierInterpreter,
+		[]string{routineBashClassifierIsolated},
+		path,
+		RoutineBashClassifierTimeout,
+	)
+}
+
 // Compile-time guard.
 var _ RoutineBashClassifier = (*routineBashClassifier)(nil)
+
+var _ PermissionTierer = (*routineBashClassifier)(nil)

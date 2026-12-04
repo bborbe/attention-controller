@@ -102,12 +102,11 @@ func targetRank(t Target) int {
 // determined. It is OperatorTarget by the schema's fail-open direction: an
 // unresolvable card is the operator's, never nobody's.
 //
-// ⚠️ It DOCUMENTS the current default; it does not change it. A `permission`
-// item has no tier classifier in the store — `permission-tier.py` is a
-// Bash-only bridge (`routine-bash-classifier.go`), not injected here — so a
-// permission gate resolves by ownership. Wiring the classifier into the store
-// is a separate row; until then this constant names the default so a reader
-// does not change it by accident.
+// ⚠️ A `permission` card's tier comes from the classifier the store carries
+// (WithPermissionTier): an operator-tier verdict targets the operator even when
+// a manager owns the session, and an absent or failed verdict is this constant —
+// never a silent fall-through to the structural owner. A non-permission card
+// still resolves by ownership, as before.
 const UndeterminedTarget Target = OperatorTarget
 
 // requestIsOperatorTier reports whether a push is an operator-only form, so the
