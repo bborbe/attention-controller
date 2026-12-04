@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.121.6
 
 - fix: **a permission card whose park is gone is now dismissable, so the operator's corner X always closes it.** Measured 2026-12-04: clicking X on card `92d1eda6` (a headless worker's permission card, no pane, its 15-minute park long gone) did nothing — the frontend X returned early for a permission card with no live invocation, and the server refused an arm-caused close of an open permission card. `cornerX` now closes such a card, and `Close` allows an arm-caused close when the card's claim is absent or EXPIRED (a live claim still refuses it — the board offers Deny there). Task: 44d9d8cd-c475-400d-9c3d-c584755ac33f
 
