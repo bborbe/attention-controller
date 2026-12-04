@@ -709,7 +709,7 @@ func (p *wakePass) processBatch(
 		p.job.parks[manager] = reason
 		return true
 	}
-	if !typed {
+	if len(typed) == 0 {
 		if p.deferBatch(manager, batch) {
 			delete(byProducer, producer)
 		}
@@ -721,12 +721,36 @@ func (p *wakePass) processBatch(
 			manager, batchItemIDs(batch),
 		)
 	}
-	p.clearDeliveredWakes(manager, batch)
-	for _, item := range batch.items {
+	// ⚠️ Only the cards the carrier actually typed are cleared and advanced. A
+	// card the budget refused, or whose reservation failed, was never in the line:
+	// clearing its pending row would mark an unsent card delivered and silence it
+	// for another re-emit interval.
+	p.clearDeliveredWakes(manager, typed)
+	for _, item := range typed {
 		delivered[item.ItemID] = struct{}{}
 	}
-	delete(byProducer, producer)
+	removeTyped(batch, typed)
+	if len(batch.items) == 0 {
+		delete(byProducer, producer)
+	}
 	return false
+}
+
+// removeTyped drops the items the carrier typed from the batch, leaving the ones
+// it did not — a cap refusal, a failed reservation — for the next window.
+func removeTyped(batch *managerWakeBatch, typed []Item) {
+	sent := make(map[ItemID]struct{}, len(typed))
+	for _, item := range typed {
+		sent[item.ItemID] = struct{}{}
+	}
+	kept := batch.items[:0]
+	for _, item := range batch.items {
+		if _, ok := sent[item.ItemID]; ok {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	batch.items = kept
 }
 
 // dropDelivered drops the batch's already-delivered items and counts them. It
@@ -775,7 +799,9 @@ func (p *wakePass) deferBatch(manager string, batch *managerWakeBatch) bool {
 // and the deferral proceeds.
 func (p *wakePass) persistDeferredWakes(manager string, batch *managerWakeBatch) {
 	for _, item := range batch.items {
-		if err := p.job.store.PutPendingWake(p.ctx, manager, item.ItemID); err != nil {
+		if err := p.job.store.PutPendingWake(
+			p.ctx, manager, item.ItemID, batch.firstSeen,
+		); err != nil {
 			glog.V(2).Infof(
 				"job=manager-wake action=pending_wake_write_failed manager=%s item=%s err=%v",
 				manager, item.ItemID, err,
@@ -824,9 +850,9 @@ func (p *wakePass) dropDrainedItems(
 //
 // ⚠️ A failed clear is logged, not fatal: the drain re-reads the live item, so
 // the worst case is one redundant delivery attempt, never a lost wake.
-func (p *wakePass) clearDeliveredWakes(manager string, batch *managerWakeBatch) {
-	itemIDs := make([]ItemID, 0, len(batch.items))
-	for _, item := range batch.items {
+func (p *wakePass) clearDeliveredWakes(manager string, items []Item) {
+	itemIDs := make([]ItemID, 0, len(items))
+	for _, item := range items {
 		itemIDs = append(itemIDs, item.ItemID)
 	}
 	if err := p.job.store.ClearPendingWakes(p.ctx, manager, itemIDs); err != nil {
@@ -1238,14 +1264,17 @@ func vaultNameOf(cwd string) string {
 
 // typeBatch types one producer session's batch as one line and records one
 // emission naming every item it carried.
+//
+// It returns the items the carrier actually typed — the granted ones — so the
+// caller advances and clears only what was sent.
 func (p *wakePass) typeBatch(
 	manager string,
 	batch *managerWakeBatch,
 	kept map[ItemID]Item,
-) (bool, bool, string) {
+) ([]Item, bool, string) {
 	items := batchItems(batch, kept)
 	if len(items) == 0 {
-		return false, false, ""
+		return nil, false, ""
 	}
 	// ⚠️ Reserve each card's allowance BEFORE the send. A card the budget refuses
 	// is not typed and stays in the batch, so the cap bounds emissions without
@@ -1273,55 +1302,129 @@ func (p *wakePass) typeBatch(
 			"job=manager-wake action=wake_budget_spent manager=%s items=%v",
 			manager, batchItemIDs(batch),
 		)
-		return false, false, ""
+		return nil, false, ""
 	}
-	items = granted
-	delivery := &PaneDelivery{SessionID: manager}
-	if len(items) == 1 {
-		delivery.StoreItemID = string(items[0].ItemID)
-	}
-	verdict, reason := p.job.carrier.TypeIntoPane(
-		p.ctx, delivery, managerWakeBatchLine(items, p.provenance), true,
-	)
+	line := managerWakeBatchLine(granted, p.provenance)
+	// ⚠️ The delivery is built from the record as it stood BEFORE this attempt,
+	// then the attempt is recorded, then the text goes in. Building it after the
+	// write would make every attempt read its own line back as a pending marker.
+	delivery := p.newBatchDelivery(manager, granted)
+	p.recordWakeAttempt(manager, granted, line)
+	verdict, reason := p.job.carrier.TypeIntoPane(p.ctx, delivery, line, true)
 	switch verdict {
 	case DeliveryOK:
-		p.recordWakeOutcome(manager, items, WakeDelivered)
-		p.recordBatch(manager, items)
+		p.recordWakeOutcome(manager, granted, WakeDelivered, line)
+		p.recordBatch(manager, granted)
 		glog.V(2).Infof(
-			"job=manager-wake action=wake items=%d manager=%s", len(items), manager,
+			"job=manager-wake action=wake items=%d manager=%s", len(granted), manager,
 		)
-		return true, false, ""
+		return granted, false, ""
 	case DeliveryNoPane:
-		p.recordWakeOutcome(manager, items, WakeReleased)
+		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(2).Infof("job=manager-wake action=no-pane manager=%s reason=%q", manager, reason)
-		return false, true, "no-pane: " + reason
+		return nil, true, "no-pane: " + reason
 	case DeliveryRefuse:
-		p.recordWakeOutcome(manager, items, WakeReleased)
+		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(2).Infof("job=manager-wake action=refuse manager=%s reason=%q", manager, reason)
-		return false, true, "refuse: " + reason
+		return nil, true, "refuse: " + reason
 	case DeliveryResolved:
-		p.recordWakeOutcome(manager, items, WakeReleased)
+		p.recordWakeOutcome(manager, granted, WakeReleased, "")
 		glog.V(3).Infof(
 			"job=manager-wake action=deferred items=%d manager=%s verdict=%s reason=%q",
-			len(items), manager, verdict, reason,
+			len(granted), manager, verdict, reason,
 		)
-		return false, false, ""
+		return nil, false, ""
 	default:
 		// ⚠️ `retry` is the carrier's AMBIGUOUS answer: it covers both "nothing
 		// was typed" and "typed, but the submit could not be proven". The
 		// reservation is not refunded — an uncertain send keeps its allowance —
 		// so a typed-but-unsubmitted line is never counted as if it had never
 		// happened. The batch keeps its place and the pending record still lets
-		// the turn-boundary drain deliver it.
-		p.recordWakeOutcome(manager, items, WakeUncertain)
+		// the turn-boundary drain deliver it. The line is recorded on the outcome
+		// so the next attempt can prove whether it already landed.
+		p.recordWakeOutcome(manager, granted, WakeUncertain, line)
 		glog.V(3).Infof(
 			"job=manager-wake action=deferred items=%d manager=%s verdict=%s reason=%q",
-			len(items),
+			len(granted),
 			manager,
 			verdict,
 			reason,
 		)
-		return false, false, ""
+		return nil, false, ""
+	}
+}
+
+// newBatchDelivery builds the delivery for one batch and rebuilds its pending
+// marker from the wake record.
+//
+// ⚠️ The marker is the replay guard. Every attempt builds a FRESH delivery, so
+// without it a wake the carrier typed but could not prove — or one a crash left
+// with no outcome — is typed again on the next pass with another allowance. A
+// BARE send is the dangerous case: with no marker the carrier skips its
+// transcript check entirely, so the marker is the only thing that can prove the
+// line already landed.
+func (p *wakePass) newBatchDelivery(
+	manager string,
+	items []Item,
+) *PaneDelivery {
+	delivery := &PaneDelivery{SessionID: manager}
+	if len(items) == 1 {
+		delivery.StoreItemID = string(items[0].ItemID)
+	}
+	if pending := p.replayLine(manager, items); pending != "" {
+		delivery.PendingLine = pending
+		// A durable record, not an in-process marker: the copy may sit further
+		// back than the narrow tail after a restart.
+		delivery.PriorAttempt = true
+	}
+	return delivery
+}
+
+// replayLine returns the line an unsettled attempt already put into the pane for
+// any card in this batch, or "".
+//
+// The carrier compares it with the line about to be typed and clears the marker
+// on a mismatch, so a batch that grew since the attempt types its new line while
+// a batch that did not is proven against the transcript instead.
+func (p *wakePass) replayLine(manager string, items []Item) string {
+	for _, item := range items {
+		line, ok, err := p.job.store.WakeReplayLine(p.ctx, item.ItemID, manager)
+		if err != nil {
+			glog.Warningf(
+				"job=manager-wake action=wake_replay_read_failed manager=%s item=%s err=%v",
+				manager, item.ItemID, err,
+			)
+			continue
+		}
+		if ok && line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// recordWakeAttempt writes the line about to be typed, once per card it carries.
+//
+// ⚠️ An `attempted` event is NOT an allowance: the reservation already counted.
+// A failed append is logged and never stops the wake — the reservation still
+// bounds it, and the loss costs one replay guard, not a lost wake.
+func (p *wakePass) recordWakeAttempt(manager string, items []Item, line string) {
+	for _, item := range items {
+		event := WakeEvent{
+			ItemID:          item.ItemID,
+			ManagerSession:  manager,
+			Carrier:         WakeCarrierTypedLine,
+			Kind:            WakeAttempted,
+			StateAtEmission: wakeStateAtEmission(item),
+			Line:            line,
+			At:              p.now,
+		}
+		if err := p.job.store.AppendWakeEvent(p.ctx, event); err != nil {
+			glog.Warningf(
+				"job=manager-wake action=wake_event_error manager=%s item=%s kind=%s err=%v",
+				manager, item.ItemID, WakeAttempted, err,
+			)
+		}
 	}
 }
 
@@ -1332,6 +1435,7 @@ func (p *wakePass) recordWakeOutcome(
 	manager string,
 	items []Item,
 	kind WakeEventKind,
+	line string,
 ) {
 	for _, item := range items {
 		event := WakeEvent{
@@ -1340,6 +1444,7 @@ func (p *wakePass) recordWakeOutcome(
 			Carrier:         WakeCarrierTypedLine,
 			Kind:            kind,
 			StateAtEmission: wakeStateAtEmission(item),
+			Line:            line,
 			At:              p.now,
 		}
 		if err := p.job.store.AppendWakeEvent(p.ctx, event); err != nil {

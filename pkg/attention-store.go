@@ -422,10 +422,16 @@ type AttentionStore interface {
 	// items it drains and a record with nothing to return could never be read.
 	// An empty manager session is ErrManagerSessionRequired — the session is the
 	// key half, and a wake queued for nobody is never drained.
+	//
+	// ⚠️ The write is refused when the wake record already shows a delivery for
+	// this card and target at or after `since`, and the check shares the write's
+	// transaction. `since` is the instant the deferral is about — the batch's own
+	// start — so a delivery that predates it never suppresses the record.
 	PutPendingWake(
 		ctx context.Context,
 		managerSession string,
 		itemID ItemID,
+		since libtime.DateTime,
 	) error
 
 	// DrainPendingWakes returns the wakes owed to managerSession and deletes
@@ -471,6 +477,20 @@ type AttentionStore interface {
 		managerSession string,
 		since libtime.DateTime,
 	) (bool, error)
+
+	// WakeReplayLine returns the line the most recent attempt put into the pane
+	// for this card and target, when that attempt has no recorded outcome — the
+	// last event is `attempted` or `uncertain`.
+	//
+	// ⚠️ It is the replay guard: the caller rebuilds the delivery's PendingLine
+	// from it, so the carrier's at-most-once check runs even for a bare send,
+	// which skips the transcript check when no marker is present. A settled
+	// attempt returns no line.
+	WakeReplayLine(
+		ctx context.Context,
+		itemID ItemID,
+		managerSession string,
+	) (string, bool, error)
 
 	// ReserveWake takes one allowance for a card and target inside a rolling
 	// WakeBudgetWindow, or refuses at WakeBudgetCap. The read and the write share

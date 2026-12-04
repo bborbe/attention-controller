@@ -99,7 +99,20 @@ func (f *fakeLedger) List(ctx context.Context) (SessionLedgerEntries, error) {
 
 func (f *fakeLedger) ListJSON(ctx context.Context) ([]byte, error) { return nil, nil }
 
-type fakeCarrier struct{ verdict DeliveryVerdict }
+// fakeDelivery is one call the fake carrier received: the line it was asked to
+// type and the pending marker the delivery arrived carrying.
+type fakeDelivery struct {
+	line    string
+	pending string
+}
+
+type fakeCarrier struct {
+	verdict DeliveryVerdict
+	// deliveries is every attempt the job made, in order. It is what proves the
+	// job rebuilt the pending marker from the wake record rather than starting
+	// from a blank delivery.
+	deliveries []fakeDelivery
+}
 
 func (f *fakeCarrier) TypeIntoPane(
 	ctx context.Context,
@@ -107,6 +120,12 @@ func (f *fakeCarrier) TypeIntoPane(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
+	f.deliveries = append(f.deliveries, fakeDelivery{line: text, pending: delivery.PendingLine})
+	// Emulate the real carrier: it records the intent BEFORE the text goes in and
+	// leaves the marker set when the submit cannot be proven.
+	if f.verdict == DeliveryRetry {
+		delivery.PendingLine = text
+	}
 	return f.verdict, "spec"
 }
 
@@ -181,6 +200,41 @@ var _ = Describe("manager wake job pending record", func() {
 	})
 })
 
+// MF3: an uncertain send is not replayed. The attempt's line goes on the wake
+// record, so the next attempt rebuilds the pending marker instead of starting
+// from a blank delivery — which for a bare send is the only thing that can prove
+// the line already landed.
+var _ = Describe("manager wake job uncertain send", func() {
+	It("carries the recorded line into the next attempt", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		_ = newWakeSpecItem(ctx, store)
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier := &fakeCarrier{verdict: DeliveryRetry}
+		sink := &fakeSink{}
+		job := NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
+		)
+
+		// The first pass only opens the batch; the window must elapse before a
+		// pass attempts delivery.
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		Expect(carrier.deliveries).To(HaveLen(1))
+		Expect(carrier.deliveries[0].pending).To(BeEmpty())
+
+		// The retry waits out the window, then attempts again. A fresh delivery is
+		// built every time, so a non-empty marker here can only come from the wake
+		// record.
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		Expect(carrier.deliveries).To(HaveLen(2))
+		Expect(carrier.deliveries[1].pending).To(Equal(carrier.deliveries[0].line))
+	})
+})
+
 // newWakeSpecStore builds the one-manager/one-worker store the two defect specs
 // share: an item pushed by w-1 resolves to `goal:Goal mgr-1`, so it is kept for
 // mgr-1 and a wake would be typed for it.
@@ -236,7 +290,7 @@ var _ = Describe("manager wake job held card", func() {
 		Expect(job.WakeOnce(ctx)).To(Succeed())
 		Expect(sink.emissions).To(BeEmpty())
 
-		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID, clock.Now())).To(Succeed())
 		drained, err := store.DrainPendingWakes(ctx, "mgr-1")
 		Expect(err).To(BeNil())
 		Expect(drained).To(BeEmpty())
@@ -251,6 +305,7 @@ var _ = Describe("manager wake job repeated drain", func() {
 		ctx := context.Background()
 		store, ledger := newWakeSpecStore(ctx)
 		item := newWakeSpecItem(ctx, store)
+		Expect(item.ItemID).NotTo(BeEmpty())
 
 		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
 		carrier := &fakeCarrier{verdict: DeliveryRetry}
@@ -307,7 +362,7 @@ var _ = Describe("manager wake job closed card", func() {
 		Expect(job.WakeOnce(ctx)).To(Succeed())
 		Expect(sink.emissions).To(BeEmpty())
 
-		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID)).To(Succeed())
+		Expect(store.PutPendingWake(ctx, "mgr-1", item.ItemID, clock.Now())).To(Succeed())
 		drained, err := store.DrainPendingWakes(ctx, "mgr-1")
 		Expect(err).To(BeNil())
 		Expect(drained).To(BeEmpty())

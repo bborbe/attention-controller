@@ -710,7 +710,7 @@ var _ = Describe("manager wake job", func() {
 			Expect(job.WakeOnce(context.Background())).To(Succeed())
 
 			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
-			_, managerSession, itemID := store.PutPendingWakeArgsForCall(0)
+			_, managerSession, itemID, _ := store.PutPendingWakeArgsForCall(0)
 			Expect(managerSession).To(Equal("mgr-1"))
 			Expect(itemID).To(Equal(pkg.ItemID("item-1")))
 		},

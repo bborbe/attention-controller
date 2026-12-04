@@ -60,6 +60,16 @@ func (a *attentionStore) AdvanceTarget(
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return err
 		}
+		// ⚠️ The old target's queued wake dies WITH the target change, in this same
+		// transaction. A pending row names its manager in its key, so moving the
+		// card left the old manager's row behind; the drain then re-reads the live
+		// item — open and unheld, both still true — and hands the card to a manager
+		// the routing had already moved it off, with budget to spare or once the old
+		// reservation aged out. Invalidating here is what makes the escalation
+		// observable to the drain rather than only to the next typed pass.
+		if err := a.clearItemPendingWakes(ctx, tx, itemID); err != nil {
+			return err
+		}
 		moved = true
 		return nil
 	})

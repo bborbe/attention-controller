@@ -38,6 +38,12 @@ const (
 	// WakeReserved is an allowance taken before a send. It counts toward the cap
 	// from the moment it is written.
 	WakeReserved WakeEventKind = "reserved"
+	// WakeAttempted is the exact line about to be typed, written before the text
+	// goes into the pane. It does NOT count toward the cap — the reservation
+	// already did — and it exists so a crash between the send and its outcome
+	// leaves the line on record: the next attempt can then prove whether that
+	// line already landed instead of typing it a second time.
+	WakeAttempted WakeEventKind = "attempted"
 	// WakeReleased returns an allowance the carrier proved was never typed.
 	WakeReleased WakeEventKind = "released"
 	// WakeDelivered is an emission the carrier (or the store drain) proved.
@@ -73,6 +79,13 @@ type WakeEvent struct {
 	// answered-and-held or closed. It is what makes "a wake for a card that was
 	// not open" a countable fact.
 	StateAtEmission string `json:"state_at_emission,omitempty"`
+	// Line is the exact text an attempt put into the pane, or "".
+	//
+	// ⚠️ It is what makes a replay PROVABLE rather than merely unlikely. Without
+	// it the next attempt rebuilds a fresh delivery with no pending marker, a bare
+	// send skips the transcript check when the marker is absent, and a wake that
+	// already reached the manager is typed again on the next allowance.
+	Line string `json:"line,omitempty"`
 	// At is the clock reading the event was written at.
 	At libtime.DateTime `json:"at"`
 }
@@ -162,24 +175,96 @@ func (a *attentionStore) WakeDeliveredSince(
 	since libtime.DateTime,
 ) (bool, error) {
 	delivered := false
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		var err error
+		delivered, err = a.wakeDeliveredSinceTx(ctx, tx, itemID, managerSession, since)
+		return err
+	})
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read wake deliveries failed")
+	}
+	return delivered, nil
+}
+
+// wakeDeliveredSinceTx answers the delivery question inside the caller's
+// transaction.
+//
+// ⚠️ The in-transaction form exists so a write that must not resurrect a
+// delivered wake can check and write atomically: a separate read would leave the
+// window a drain slips through.
+func (a *attentionStore) wakeDeliveredSinceTx(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	managerSession string,
+	since libtime.DateTime,
+) (bool, error) {
+	delivered := false
 	prefix := itemID.String() + "/" + managerSession + "/"
+	err := a.wakeEvents.Map(
+		ctx, tx,
+		func(ctx context.Context, key string, event WakeEvent) error {
+			if strings.HasPrefix(key, prefix) &&
+				event.Kind == WakeDelivered &&
+				!event.At.Before(since) {
+				delivered = true
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read wake deliveries failed")
+	}
+	return delivered, nil
+}
+
+// WakeReplayLine returns the line the most recent attempt put into the pane for
+// this card and target, when that attempt has no recorded outcome.
+//
+// ⚠️ It is the replay guard, and it answers only for an attempt that is still
+// open — the last event is `attempted` (a crash between the send and its outcome)
+// or `uncertain` (typed, but the submit was never proven). A last event of
+// `delivered` or `released` means the question is settled, so there is nothing to
+// re-prove and no line is returned.
+//
+// ⚠️ The caller rebuilds the delivery's PendingLine from it, which is what makes
+// the carrier's at-most-once check run for a BARE send: a bare send with no
+// marker skips the transcript check entirely, so the rebuilt marker is the only
+// thing standing between a restart and a duplicate wake.
+func (a *attentionStore) WakeReplayLine(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+) (string, bool, error) {
+	prefix := itemID.String() + "/" + managerSession + "/"
+	// ⚠️ The walk tracks the last ATTEMPT, never simply the last event. The next
+	// attempt's own reservation is written before it asks this question, and it
+	// carries no line — reading "the last event" would answer with that empty
+	// reservation and lose the line it exists to return.
+	line := ""
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.wakeEvents.Map(
 			ctx, tx,
 			func(ctx context.Context, key string, event WakeEvent) error {
-				if strings.HasPrefix(key, prefix) &&
-					event.Kind == WakeDelivered &&
-					!event.At.Before(since) {
-					delivered = true
+				if !strings.HasPrefix(key, prefix) {
+					return nil
+				}
+				switch event.Kind {
+				case WakeAttempted, WakeUncertain:
+					line = event.Line
+				case WakeDelivered, WakeReleased:
+					// A settled attempt is not replayed: there is nothing left to
+					// prove, whatever an older attempt recorded.
+					line = ""
 				}
 				return nil
 			},
 		)
 	})
 	if err != nil {
-		return false, errors.Wrap(ctx, err, "read wake deliveries failed")
+		return "", false, errors.Wrap(ctx, err, "read wake replay line failed")
 	}
-	return delivered, nil
+	return line, line != "", nil
 }
 
 // ReserveWake takes one allowance for a card and target, or refuses at the cap.

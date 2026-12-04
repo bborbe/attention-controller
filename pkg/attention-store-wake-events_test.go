@@ -160,4 +160,61 @@ var _ = Describe("wake budget", func() {
 		Expect(events[0].Kind).To(Equal(WakeReserved))
 		Expect(events[0].StateAtEmission).To(Equal("open"))
 	})
+
+	It("remembers an unsettled attempt's line and forgets it once settled", func() {
+		card := push("replay")
+		const line = "attention gate: abc (producer): a label"
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: card, ManagerSession: "mgr-1", Carrier: WakeCarrierTypedLine,
+			Kind: WakeAttempted, Line: line, At: clock.Now(),
+		})).To(Succeed())
+
+		recorded, ok, err := store.WakeReplayLine(ctx, card, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(recorded).To(Equal(line))
+
+		// An outcome settles the question: there is nothing left to re-prove.
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: card, ManagerSession: "mgr-1", Carrier: WakeCarrierTypedLine,
+			Kind: WakeDelivered, Line: line, At: clock.Now(),
+		})).To(Succeed())
+		_, ok, err = store.WakeReplayLine(ctx, card, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeFalse())
+	})
+
+	It("refuses to re-create a pending row the drain already delivered", func() {
+		card := push("guard")
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: card, ManagerSession: "mgr-1", Carrier: WakeCarrierStoreDrain,
+			Kind: WakeDelivered, At: clock.Now(),
+		})).To(Succeed())
+
+		Expect(store.PutPendingWake(
+			ctx, "mgr-1", card, clock.Now().Add(libtime.Duration(-60*1e9)),
+		)).To(Succeed())
+		owed, err := store.PendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(owed).To(BeEmpty())
+	})
+
+	It("drops the old target's queued wake when the card climbs a tier", func() {
+		// ⚠️ Its own store: a card pushed without an owner resolver stores the
+		// operator target, and the operator is the top tier — nothing climbs off it.
+		climbStore, _ := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, climbStore)
+		Expect(climbStore.PutPendingWake(ctx, "mgr-1", item.ItemID, clock.Now())).To(Succeed())
+
+		moved, err := climbStore.AdvanceTarget(ctx, item.ItemID, item.Target, FleetTarget, nil)
+		Expect(err).To(BeNil())
+		Expect(moved).To(BeTrue())
+
+		owed, err := climbStore.PendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(owed).To(BeEmpty())
+		drained, err := climbStore.DrainPendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(drained).To(BeEmpty())
+	})
 })

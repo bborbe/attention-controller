@@ -283,8 +283,9 @@ func (n *notifyingAttentionStore) PutPendingWake(
 	ctx context.Context,
 	managerSession string,
 	itemID ItemID,
+	since libtime.DateTime,
 ) error {
-	return n.store.PutPendingWake(ctx, managerSession, itemID)
+	return n.store.PutPendingWake(ctx, managerSession, itemID, since)
 }
 
 // DrainPendingWakes delegates and never signals, for the same reason
@@ -448,6 +449,15 @@ func (n *notifyingAttentionStore) WakeDeliveredSince(
 	since libtime.DateTime,
 ) (bool, error) {
 	return n.store.WakeDeliveredSince(ctx, itemID, managerSession, since)
+}
+
+// WakeReplayLine delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) WakeReplayLine(
+	ctx context.Context,
+	itemID ItemID,
+	managerSession string,
+) (string, bool, error) {
+	return n.store.WakeReplayLine(ctx, itemID, managerSession)
 }
 
 // ReserveWake delegates and never signals: it is wake bookkeeping, not item

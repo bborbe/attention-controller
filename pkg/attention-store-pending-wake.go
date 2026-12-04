@@ -51,10 +51,19 @@ func pendingWakeKeyPrefix(managerSession string) string {
 //
 // Re-queuing overwrites the stored item with the current one, so the record
 // always carries the most recent deferral.
+//
+// ⚠️ The write is refused when the wake record already shows a delivery for this
+// card and target at or after `since` — the instant the deferral is about. The
+// read and the write share ONE transaction: checking first and writing after left
+// a window where the turn-boundary drain delivered the card and the write then
+// re-created the row it had just deleted, so the same item came back at the next
+// boundary. `since` is the deferral's own start, never a fresh clock reading, so a
+// delivery that predates the deferral does not suppress it.
 func (a *attentionStore) PutPendingWake(
 	ctx context.Context,
 	managerSession string,
 	itemID ItemID,
+	since libtime.DateTime,
 ) error {
 	if strings.TrimSpace(managerSession) == "" {
 		return errors.Wrapf(
@@ -71,6 +80,15 @@ func (a *attentionStore) PutPendingWake(
 				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
 			}
 			return errors.Wrap(ctx, err, "get item failed")
+		}
+		delivered, err := a.wakeDeliveredSinceTx(ctx, tx, itemID, managerSession, since)
+		if err != nil {
+			return err
+		}
+		if delivered {
+			// The drain already delivered this wake: re-creating the row would
+			// return the same card at the next turn boundary.
+			return nil
 		}
 		return a.pendingWakes.Add(
 			ctx,
@@ -239,6 +257,43 @@ func (a *attentionStore) reserveDrainedWake(
 		return false, errors.Wrapf(ctx, err, "record wake delivery %s failed", itemID)
 	}
 	return true, nil
+}
+
+// clearItemPendingWakes deletes every pending wake for one item, whatever target
+// it was queued for, inside the caller's transaction.
+//
+// ⚠️ It is what makes an escalation mean something to the DRAIN. The row names
+// its manager in its key, so a card that climbs a tier leaves the old manager's
+// row behind; the drain re-reads the live item (open, unheld) and would hand the
+// card to a manager the routing had already moved it off — with budget to spare,
+// or once the old reservation aged out. The target write and the invalidation are
+// one transaction, so a drain can never observe the new target with the old row.
+func (a *attentionStore) clearItemPendingWakes(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+) error {
+	suffix := "/" + itemID.String()
+	var keys []string
+	if err := a.pendingWakes.Map(
+		ctx,
+		tx,
+		func(ctx context.Context, key string, item Item) error {
+			if strings.HasSuffix(key, suffix) {
+				keys = append(keys, key)
+			}
+			return nil
+		},
+	); err != nil {
+		return errors.Wrap(ctx, err, "map pending wakes failed")
+	}
+	// bbolt does not permit deleting a key from inside the iterator walking it.
+	for _, key := range keys {
+		if err := a.pendingWakes.Remove(ctx, tx, key); err != nil {
+			return errors.Wrapf(ctx, err, "remove pending wake %s failed", key)
+		}
+	}
+	return nil
 }
 
 // PendingWakes returns the wakes owed to managerSession without draining them.

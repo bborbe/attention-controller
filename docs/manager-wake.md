@@ -118,13 +118,15 @@ hourly re-emit and the repeated store drain, not the first wake.
 - **A held or closed card never emits.** A held card is open with `answered_at` set: the answer is
   recorded and only its delivery is outstanding. A closed card is terminal. Neither is kept, and the
   store drain returns neither.
-- **The reopen rule.** A reopen reserves exactly one further wake for the card's current target,
-  through the durable reservation — a fresh allowance for the current target, exempt from the
-  per-(card,target) daily cap so a reopened card is never silent to the target that has to act on it
-  — and no more until the card is answered again. A second reopen without an intervening answer
-  reserves nothing.
+- **The reopen rule.** A card reopened after a failed answer delivery is a fresh open card, so it is
+  kept and woken again — subject to the same per-(card,target) budget as any other card. A reopen
+  records no separate exempt allowance: the cap is one rule, counted from the wake record alone, and
+  a card whose budget is spent stays silent until the window rolls rather than gaining a fifth wake
+  by being reopened.
 - **The ambiguous-send rule.** An uncertain send through the pane carrier keeps its reservation: it
-  counts as one wake, is not refunded, and is not retyped as if it had never been sent.
+  counts as one wake, is not refunded, and is not retyped as if it had never been sent. The exact
+  line goes on the wake record before the text enters the pane, so the next attempt — on this process
+  or after a restart — proves whether that line already landed instead of typing it a second time.
 
 ## Failure directions
 
