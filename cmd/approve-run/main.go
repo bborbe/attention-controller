@@ -796,10 +796,10 @@ var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
 // the answer this invocation read, so the delivery trail says the answer reached
 // the asking session even though this client typed nothing into a pane.
 //
-// ⚠️ It returns errAnswerSuperseded when the card was reopened since the answer
-// was read; the caller must then NOT run the command. Any other error is
-// best-effort: the answer has already been acted on, and a failed write only
-// leaves the duplicate-delivery guard off for one card.
+// ⚠️ The caller must NOT run the command on ANY error: errAnswerSuperseded means
+// the card was reopened, and any other error means the consumption was not
+// confirmed. Running without that confirmation risks the double-run this record
+// prevents.
 func recordConsumed(
 	ctx context.Context,
 	opts options,
