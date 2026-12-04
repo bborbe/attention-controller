@@ -414,7 +414,6 @@ type state struct {
 	ItemID     string `json:"item_id,omitempty"`
 	Cmd        string `json:"cmd,omitempty"`
 	Cwd        string `json:"cwd,omitempty"`
-	Payload    string `json:"payload,omitempty"`
 	UsedAt     string `json:"used_at,omitempty"`
 	DeclinedAt string `json:"declined_at,omitempty"`
 }
@@ -422,15 +421,6 @@ type state struct {
 // stateKey is stable across invocations, so a retry resumes the same card.
 func stateKey(cmd, cwd string) string {
 	sum := sha256.Sum256([]byte(cwd + "\x00" + cmd))
-	return hex.EncodeToString(sum[:])[:40]
-}
-
-// payloadKey fingerprints the card's payload. The store's redundant-re-raise
-// identity is the dedup key AND the payload, and the payload embeds --reason, so
-// a re-run of the same command with a different reason is a NEW ask the store
-// leaves open and renders — not a re-raise it would close.
-func payloadKey(cmd, cwd, reason string) string {
-	sum := sha256.Sum256([]byte(renderPayload(cmd, cwd, reason)))
 	return hex.EncodeToString(sum[:])[:40]
 }
 
@@ -920,22 +910,25 @@ func runCommand(
 	// park the caller on a card the operator is never shown, for the whole poll
 	// timeout (measured 2026-12-04 on card e5658a38).
 	//
-	// ⚠️ The payload is part of the identity, exactly as the store treats it: a
-	// re-run whose --reason changed is a NEW ask the store leaves open and
-	// renders, so it must fall through to Post. Refusing on the key alone would
-	// block a legitimate re-ask. A record written before payloads were recorded
-	// has an empty Payload and also falls through.
-	if record.UsedAt != "" && record.ItemID != "" &&
-		record.Payload == payloadKey(cmd, cwd, opts.Reason) {
-		fmt.Fprintf(
-			opts.Stdout,
-			"REFUSED: %s already ran this exact command at %s; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
-			record.ItemID,
-			record.UsedAt,
-			record.ItemID,
-			approveLabel,
-		)
-		return exitRefused
+	// ⚠️ The comparison is against the CARD's own payload, read back from the
+	// store — not against a locally re-derived identity. The payload is what the
+	// store pairs with the dedup key, and it embeds --reason, so a re-run whose
+	// reason changed is a new ask the store leaves open and renders. A card the
+	// store no longer holds, or an unreachable store, falls through to Post,
+	// which reports its own failure.
+	if record.UsedAt != "" && record.ItemID != "" {
+		cited, err := opts.Store.Get(ctx, pkg.ItemID(record.ItemID))
+		if err == nil && string(cited.Payload) == renderPayload(cmd, cwd, opts.Reason) {
+			fmt.Fprintf(
+				opts.Stdout,
+				"REFUSED: %s already ran this exact command at %s; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
+				record.ItemID,
+				record.UsedAt,
+				record.ItemID,
+				approveLabel,
+			)
+			return exitRefused
+		}
 	}
 
 	if record.UsedAt == "" && record.ItemID != "" {
@@ -968,12 +961,7 @@ func runCommand(
 		fmt.Fprintf(opts.Stdout, "FAILED: store returned no item id: %+v; nothing ran\n", item)
 		return exitStoreFailure
 	}
-	if err := saveState(ctx, opts.StateDir, key, state{
-		ItemID:  itemID,
-		Cmd:     cmd,
-		Cwd:     cwd,
-		Payload: payloadKey(cmd, cwd, opts.Reason),
-	}); err != nil {
+	if err := saveState(ctx, opts.StateDir, key, state{ItemID: itemID, Cmd: cmd, Cwd: cwd}); err != nil {
 		glog.Warningf("approve-run: save state for %s failed: %v", itemID, err)
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
@@ -1110,7 +1098,7 @@ func main() {
 	expect := flags.String(
 		"expect-option",
 		"",
-		"the option the cited card must already have been answered with (--resume only)",
+		"the option the cited card must already have been answered with (-resume only)",
 	)
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(exitRefused)

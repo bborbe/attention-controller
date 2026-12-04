@@ -103,10 +103,9 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 
 		// The earlier invocation left its key pointing at that card.
 		Expect(saveState(ctx, dir, key, state{
-			ItemID:  item.ItemID.String(),
-			Cmd:     cmd,
-			Cwd:     dir,
-			Payload: payloadKey(cmd, dir, ""),
+			ItemID: item.ItemID.String(),
+			Cmd:    cmd,
+			Cwd:    dir,
 		})).To(Succeed())
 
 		storeClient := &countingStore{realStoreClient: realStoreClient{store: store}}
@@ -130,11 +129,13 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 		Expect(runner.calls).To(Equal([]string{cmd}))
 		Expect(storeClient.posts).To(Equal(0), "resuming an answered card must not post")
 
-		// Second run, identical: the answer was already consumed.
+		// Second run, identical: the answer was already consumed. The wait is set
+		// ABOVE the 5 s bound so a fix that still polls fails the elapsed check
+		// rather than passing it by returning early.
 		out := &bytes.Buffer{}
 		rerun := base
 		rerun.Stdout = out
-		rerun.Wait = 300 * time.Millisecond
+		rerun.Wait = 10 * time.Second
 		start := time.Now()
 		rc := run(ctx, rerun)
 		elapsed := time.Since(start)
