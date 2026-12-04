@@ -57,6 +57,35 @@ var _ = Describe("claude wrapper client", func() {
 		Expect(session.Question.RequestID).To(Equal("req-1"))
 	})
 
+	// The wrapper's record carries the mode it started the child with, and it is
+	// the only statement of that fact the controller has. A probe that drops it
+	// leaves every card's `worker_mode` empty while the wrapper is reporting it —
+	// the declaration then reads as "legacy, unknown" for a session whose mode
+	// was on the wire.
+	It("returns the session mode the record declares", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"state":"idle","mode":"headless"}`))
+		}))
+		defer server.Close()
+		state, session := NewClaudeWrapperClient(server.URL).Probe(ctx, sessionID)
+		Expect(state).To(Equal(WrapperProbeOK))
+		Expect(session).NotTo(BeNil())
+		Expect(session.Mode).To(Equal("headless"))
+	})
+
+	// A record with no mode says nothing about the mode, and the card must be
+	// able to tell that apart from a declared one.
+	It("leaves the mode empty when the record declares none", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"state":"running"}`))
+		}))
+		defer server.Close()
+		state, session := NewClaudeWrapperClient(server.URL).Probe(ctx, sessionID)
+		Expect(state).To(Equal(WrapperProbeOK))
+		Expect(session).NotTo(BeNil())
+		Expect(session.Mode).To(BeEmpty())
+	})
+
 	It("reports none without a request for a non-UUID session id", func() {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			Fail("the wrapper must not be asked about a non-UUID id")
