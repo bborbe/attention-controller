@@ -44,6 +44,21 @@ func fleetManagerRegistryOrNil() pkg.FleetManagerRegistry {
 	return pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home))
 }
 
+// attentionWrapperClient builds the ONE wrapper client the settle arm, the
+// delivery arms and the ingest sink share.
+//
+// ⚠️ Three consumers reach the same wrapper over the same base URL: the settle
+// arm answers an open gate, the delivery arms carry a finished answer, and the
+// ingest sink probes for a permission card's gate id. Two clients would be two
+// timeout policies and two places for the URL to be read differently.
+//
+// It lives beside main.go rather than in it because main.go sits at the
+// file-length limit (the revive file-length-limit of 2000), and this wiring
+// decision belongs beside its own rationale.
+func (a *application) attentionWrapperClient() pkg.ClaudeWrapperClient {
+	return pkg.NewClaudeWrapperClient(a.AttentionWrapperURL)
+}
+
 // attentionSink builds the ingest sink both consumers share and registers the
 // context-crossing job with the same producer-kind resolver. It lives here, not
 // in main.go, so main.go's line budget (the revive file-length-limit of 2000)
@@ -56,9 +71,13 @@ func (a *application) attentionSink(
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
 	contextDir string,
+	wrapper pkg.ClaudeWrapperClient,
 ) pkg.EventIngestSink {
 	fleet := fleetManagerRegistryOrNil()
-	sink := factory.CreateEventIngestSink(store, sessionLedger, stateDir, fleet)
+	sink := factory.CreateEventIngestSink(
+		store, sessionLedger, stateDir, fleet,
+		pkg.WithEventIngestGateProber(wrapper),
+	)
 	a.addContextCrossingJob(
 		ctx, runner, store, sessionLedger, fleet, liveness, stateDir, contextDir,
 	)

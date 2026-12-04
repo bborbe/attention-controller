@@ -47,6 +47,9 @@ type BoardView struct {
 	// Undeliverable reports that the card's answer failed to reach, or was never
 	// attempted toward, the asking session.
 	Undeliverable bool `json:"undeliverable"`
+	// DeliveryReason is why the last delivery attempt ended as it did, in the
+	// arm's own words. Empty when the arm wrote none.
+	DeliveryReason string `json:"delivery_reason"`
 	// FailedReason is why a reopened card's answer failed to reach its session.
 	// Empty unless the card was reopened, so the renderer shows nothing.
 	FailedReason string `json:"failed_reason"`
@@ -60,6 +63,15 @@ type BoardView struct {
 	// BlastRadius is the consequence class's blast-radius statement
 	// (BlastRadiusOf). Empty for a routine card.
 	BlastRadius string `json:"blast_radius"`
+	// CanRelease reports that this card's answer can be delivered by the board:
+	// it is an open `permission` card whose hook invocation is live. When it is
+	// false the card offers no Allow/Deny control at all, because a decision
+	// taken there could not reach the prompt in the pane.
+	CanRelease bool `json:"can_release"`
+	// InvocationID is the live hook invocation holding this card, and it is what
+	// the board sends back with a decision so a delayed click releases the prompt
+	// it was made on and never its replacement. Empty when no claim is live.
+	InvocationID string `json:"invocation_id"`
 }
 
 // BoardProvenance is the subset of a resolved Provenance the board renders.

@@ -56,9 +56,15 @@ const EMPTY_VIEW: BoardView = {
   delivery_status: "",
   delivery_outcome: "",
   undeliverable: false,
+  delivery_reason: "",
+  failed_reason: "",
   speak_enabled: false,
   risk: "",
   blast_radius: "",
+  // ⚠️ No claim awareness means no release: an entry with no board data must not
+  // offer a decision the server cannot honour.
+  can_release: false,
+  invocation_id: "",
 };
 
 // boardViewOf returns the entry's server-derived render data

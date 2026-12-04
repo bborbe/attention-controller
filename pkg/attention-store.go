@@ -416,6 +416,36 @@ type AttentionStore interface {
 		targetSession string,
 	) (*DeliveryAttempt, error)
 
+	// RecordAttemptWithReason is RecordAttempt carrying the arm's own
+	// explanation for the outcome, so a card reading `undeliverable` can say
+	// why. Same semantics, including the first-write-wins settlement.
+	RecordAttemptWithReason(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+	) (*DeliveryAttempt, error)
+
+	// RecordAcceptance stores that the session's own process ACCEPTED the
+	// answer, before the release was confirmed.
+	//
+	// ⚠️ It is first-write-wins and it is what stops an accepted answer being
+	// posted twice: the wrapper refuses a second answer for the same request
+	// (`request already answered`), which the client reads as a permanent
+	// refusal, and the card would settle `failed` over a verdict that did land.
+	// The acceptance is written BEFORE the confirmation so a restart resumes
+	// confirming rather than re-sending.
+	RecordAcceptance(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		requestID string,
+		reason string,
+		targetSession string,
+	) (*DeliveryAttempt, error)
+
 	// RecordAttemptCount increments how many times this item's answer has been
 	// attempted, and returns the new total.
 	//
@@ -437,6 +467,15 @@ type AttentionStore interface {
 		verdict DeliveryVerdict,
 		reason string,
 	) (int, error)
+
+	// NoteAttemptReason replaces the count record's last reason without touching
+	// the count or the timestamp.
+	//
+	// ⚠️ It exists for the reason discovered AFTER the attempt was counted — the
+	// headless arm's own refusal text. Incrementing again would distort the park
+	// threshold, so this annotates the existing record; an item with no count
+	// record is a no-op.
+	NoteAttemptReason(ctx context.Context, itemID ItemID, reason string) error
 
 	// PutPendingWake records that a wake for itemID is owed to managerSession
 	// because the manager's pane composer was busy.
@@ -663,6 +702,22 @@ type PushRequest struct {
 	// store at all: the body carries it, Item has a place to put it, and nothing
 	// joins the two — the same silent drop `Risk` documents.
 	AskedAt *libtime.DateTime `json:"asked_at,omitempty"`
+	// RequestID is the wrapper's pending-request id this card is ABOUT, fixed when
+	// the card is created for a `permission` gate.
+	//
+	// ⚠️ It is not the answer's own field. The board posts no request id, so a
+	// card that carried one only after being answered could not bind the answer
+	// to the gate it was decided for: the delivery arm would resolve whatever the
+	// session has parked at delivery time. Writing it at creation is what makes
+	// `expectRequestID` a check rather than a guess.
+	RequestID string `json:"request_id,omitempty"`
+	// WorkerMode is the producer's declaration of what kind of worker the asking
+	// session is — `headless` or `interactive`. Stored first-write-wins: the mode
+	// is fixed at spawn, so a later re-push cannot relabel the card.
+	//
+	// ⚠️ Without this field on the REQUEST the declaration never reaches the
+	// store at all — the same silent drop `Risk` and `AskedAt` document.
+	WorkerMode WorkerMode `json:"worker_mode,omitempty"`
 }
 
 // Validate returns an error when the declaration violates the schema's rules
@@ -691,6 +746,7 @@ func (p PushRequest) Validate(ctx context.Context) error {
 		validation.Name("Questions", validation.HasValidationFunc(p.validateQuestions)),
 		validation.Name("AnswerMechanism", p.AnswerMechanism),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(p.validateExpiresAt)),
+		validation.Name("WorkerMode", p.WorkerMode),
 	}.Validate(ctx)
 }
 

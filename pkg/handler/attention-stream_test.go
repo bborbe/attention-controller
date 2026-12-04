@@ -48,6 +48,7 @@ var _ = Describe("AttentionStreamHandler", func() {
 	var db libkv.DB
 	var store pkg.AttentionStore
 	var notifier pkg.AttentionChangeNotifier
+	var claims pkg.ClaimStore
 	var sessionLivenessChecker *mocks.SessionLivenessChecker
 	var provenance *mocks.ProvenanceResolver
 	var server *httptest.Server
@@ -70,6 +71,11 @@ var _ = Describe("AttentionStreamHandler", func() {
 		sessionLivenessChecker.IsLiveReturns(true)
 
 		notifier = pkg.NewAttentionChangeNotifier()
+		claims = pkg.NewClaimStore(
+			db,
+			libtime.NewCurrentDateTime(),
+			pkg.WithClaimNotifier(notifier),
+		)
 		store = pkg.NewNotifyingAttentionStore(
 			pkg.NewAttentionStore(
 				db,
@@ -90,7 +96,7 @@ var _ = Describe("AttentionStreamHandler", func() {
 		registry := prometheus.NewRegistry()
 		metrics := boardmetrics.NewMetrics(registry)
 		server = httptest.NewServer(handler.NewAttentionStreamHandler(
-			store,
+			store, claims,
 			notifier,
 			provenance,
 			false,
@@ -209,6 +215,46 @@ var _ = Describe("AttentionStreamHandler", func() {
 		Expect(event["item_id"]).Should(Equal(item.ItemID.String()))
 	})
 
+	// ⚠️ A claim changes what the board serves for the row — `can_release` and the
+	// invocation id — and the hook claims AFTER the card's push has already woken
+	// the stream. Without this signal an open board keeps rendering "answer in the
+	// pane" for a prompt that has just become answerable.
+	It("signals an upsert when a hook claims a card", func() {
+		reader, cancel := connect()
+		defer cancel()
+
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "producer-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:producer-a"),
+			DedupKey:        "gate-1",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).Should(BeNil())
+		// The push's own upsert arrives first.
+		Expect(readEvent(reader)["type"]).Should(Equal("upsert"))
+
+		claims := pkg.NewClaimStore(
+			db,
+			libtime.NewCurrentDateTime(),
+			pkg.WithClaimNotifier(notifier),
+		)
+		now := libtime.NewCurrentDateTime().Now()
+		_, err = claims.Claim(ctx, pkg.Claim{
+			ItemID:       item.ItemID,
+			InvocationID: "abc123",
+			ProducerID:   "producer-a",
+			StartedAt:    now,
+			ExpiresAt:    now.Add(libtime.Duration(60 * 1e9))})
+		Expect(err).Should(BeNil())
+
+		event := readEvent(reader)
+		Expect(event["type"]).Should(Equal("upsert"))
+		Expect(event["item_id"]).Should(Equal(item.ItemID.String()))
+	})
+
 	It("sends a removal when the item is resolved elsewhere", func() {
 		reader, cancel := connect()
 		defer cancel()
@@ -312,7 +358,7 @@ var _ = Describe("AttentionStreamHandler under a write deadline", func() {
 		registry := prometheus.NewRegistry()
 		metrics := boardmetrics.NewMetrics(registry)
 		server = httptest.NewUnstartedServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,
@@ -468,7 +514,7 @@ var _ = Describe("AttentionStreamHandler render fan-out", func() {
 		registry = prometheus.NewRegistry()
 		metrics := boardmetrics.NewMetrics(registry)
 		server = httptest.NewServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,
@@ -668,7 +714,7 @@ var _ = Describe("AttentionStreamHandler render counters", func() {
 		registry = prometheus.NewRegistry()
 		metrics = boardmetrics.NewMetrics(registry)
 		server = httptest.NewServer(handler.NewAttentionStreamHandler(
-			store,
+			store, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,
@@ -786,7 +832,7 @@ var _ = Describe("AttentionStreamHandler render counters", func() {
 		// baseline render fails, so the response arrives only after the render
 		// has already failed — and it is not a text/event-stream response.
 		failingServer := httptest.NewServer(handler.NewAttentionStreamHandler(
-			&failingReadBoardStore{AttentionStore: store},
+			&failingReadBoardStore{AttentionStore: store}, nil,
 			notifier,
 			&mocks.ProvenanceResolver{},
 			false,

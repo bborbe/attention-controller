@@ -22,6 +22,7 @@ import (
 func boardItemsOf(
 	ctx context.Context,
 	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
 	provenance pkg.ProvenanceResolver,
 	items pkg.Items,
 	speakEnabled bool,
@@ -33,16 +34,50 @@ func boardItemsOf(
 	items = operatorTargetedItems(items)
 	provenances := provenance.Resolve(ctx, items)
 	reports := deliveryReportsOf(ctx, store, items)
+	claimsByItem := liveClaimsOf(ctx, claims, items)
 	result := make([]pkg.BoardItem, 0, len(items))
 	for _, item := range items {
 		row := newBoardRow(
 			item,
 			provenances[item.ItemID],
 			reports[item.ItemID],
+			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
 		)
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
+	}
+	return result
+}
+
+// liveClaimsOf reads the live claim for every card that could offer a decision,
+// and answers an empty map when a read fails.
+//
+// ⚠️ Only an open, unanswered `permission` card can carry one, so the store is
+// asked about those alone — a board of message cards costs no claim reads at
+// all. A failed read is swallowed deliberately: the card then renders without a
+// decision control, which is the safe direction, because the board must never
+// offer a control it cannot honour.
+func liveClaimsOf(
+	ctx context.Context,
+	claims pkg.ClaimStore,
+	items pkg.Items,
+) map[pkg.ItemID]*pkg.Claim {
+	result := make(map[pkg.ItemID]*pkg.Claim, len(items))
+	if claims == nil {
+		return result
+	}
+	for _, item := range items {
+		if item.AnswerMechanism != pkg.PermissionAnswerMechanism ||
+			item.State != pkg.OpenState ||
+			item.AnsweredAt != nil {
+			continue
+		}
+		claim, err := claims.LiveClaim(ctx, item.ItemID)
+		if err != nil || claim == nil {
+			continue
+		}
+		result[item.ItemID] = claim
 	}
 	return result
 }
@@ -62,6 +97,10 @@ func operatorTargetedItems(items pkg.Items) pkg.Items {
 
 // newBoardView projects a row onto the fields the React card renders.
 func newBoardView(row boardRow) pkg.BoardView {
+	invocationID := ""
+	if row.CanRelease() {
+		invocationID = row.Claim.InvocationID
+	}
 	return pkg.BoardView{
 		JumpURL:         row.JumpURL,
 		JumpCommand:     row.Jump,
@@ -72,10 +111,13 @@ func newBoardView(row boardRow) pkg.BoardView {
 		DeliveryStatus:  string(row.DeliveryStatus),
 		DeliveryOutcome: row.DeliveryOutcome(),
 		Undeliverable:   row.Undeliverable(),
+		DeliveryReason:  row.DeliveryReason,
 		FailedReason:    row.FailedReason,
 		SpeakEnabled:    row.Speak,
 		Risk:            row.Risk,
 		BlastRadius:     row.BlastRadius,
+		CanRelease:      row.CanRelease(),
+		InvocationID:    invocationID,
 	}
 }
 

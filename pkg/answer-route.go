@@ -54,8 +54,14 @@ func firstRoute(route []AnswerRoute) AnswerRoute {
 // It mutates the in-memory item inside the caller's transaction. It is not a
 // write path of its own, which is the property that keeps the store
 // single-writer.
+//
+// ⚠️ The request id is FIRST-WRITE-WINS, and a later conflicting id is ignored.
+// The card's gate is fixed when the card is created, so an answer that names a
+// different request is naming a gate this card is not about — overwriting would
+// silently re-bind the card to whatever the caller happened to send, which is
+// the mis-delivery the creation-time binding exists to prevent.
 func (i *Item) stampAnswerRoute(route AnswerRoute) {
-	if route.RequestID != "" {
+	if route.RequestID != "" && i.RequestID == "" {
 		i.RequestID = route.RequestID
 	}
 	if route.Policy != "" {

@@ -221,7 +221,7 @@ func driveHeadlessArm(signaller pkg.AnsweredSignaller, item pkg.Item) *fakeMessa
 		fakeClock(time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)),
 		pkg.WithHeadlessAnswerSignaller(signaller),
 	)
-	Expect(delivery.DeliverHeadless(context.Background(), item)).To(BeTrue())
+	Expect(delivery.DeliverHeadless(context.Background(), item).Delivered()).To(BeTrue())
 	Expect(wrapper.delivered).To(HaveLen(1))
 	return wrapper
 }

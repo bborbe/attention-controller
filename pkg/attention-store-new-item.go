@@ -101,6 +101,8 @@ func (a *attentionStore) newItem(
 		Options:           request.Options,
 		AnswerCardinality: request.AnswerCardinality,
 		Questions:         request.Questions,
+		RequestID:         request.RequestID,
+		WorkerMode:        request.WorkerMode,
 		State:             OpenState,
 		CreatedAt:         createdAt,
 		AskedAt:           askedAtOrNil(request.AskedAt),

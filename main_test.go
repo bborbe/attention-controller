@@ -368,19 +368,40 @@ var _ = Describe("addAttentionStoreAPIListener", func() {
 
 	It("disables the listener and adds nothing when the address is empty", func() {
 		app := &application{AttentionStoreListen: "", AttentionStoreToken: "s3cret-token"}
-		Expect(app.addAttentionStoreAPIListener(ctx, runner, store)).To(BeNil())
+		Expect(
+			app.addAttentionStoreAPIListener(
+				ctx,
+				runner,
+				store,
+				pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			),
+		).To(BeNil())
 		Expect(runner.added).To(Equal(0))
 	})
 
 	It("disables the listener and adds nothing when the token is empty", func() {
 		app := &application{AttentionStoreListen: "127.0.0.1:0", AttentionStoreToken: ""}
-		Expect(app.addAttentionStoreAPIListener(ctx, runner, store)).To(BeNil())
+		Expect(
+			app.addAttentionStoreAPIListener(
+				ctx,
+				runner,
+				store,
+				pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			),
+		).To(BeNil())
 		Expect(runner.added).To(Equal(0))
 	})
 
 	It("disables the listener and adds nothing when both are empty", func() {
 		app := &application{AttentionStoreListen: "", AttentionStoreToken: ""}
-		Expect(app.addAttentionStoreAPIListener(ctx, runner, store)).To(BeNil())
+		Expect(
+			app.addAttentionStoreAPIListener(
+				ctx,
+				runner,
+				store,
+				pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			),
+		).To(BeNil())
 		Expect(runner.added).To(Equal(0))
 	})
 
@@ -389,7 +410,14 @@ var _ = Describe("addAttentionStoreAPIListener", func() {
 			AttentionStoreListen: "127.0.0.1:0",
 			AttentionStoreToken:  "s3cret-token",
 		}
-		Expect(app.addAttentionStoreAPIListener(ctx, runner, store)).To(BeNil())
+		Expect(
+			app.addAttentionStoreAPIListener(
+				ctx,
+				runner,
+				store,
+				pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			),
+		).To(BeNil())
 		Expect(runner.added).To(Equal(1))
 	})
 })
@@ -415,7 +443,11 @@ var _ = Describe("createAttentionStoreAPIHandler", func() {
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
 		)
-		httpHandler = (&application{}).createAttentionStoreAPIHandler(store, "s3cret-token")
+		httpHandler = (&application{}).createAttentionStoreAPIHandler(
+			store,
+			pkg.NewClaimStore(db, libtime.NewCurrentDateTime()),
+			"s3cret-token",
+		)
 	})
 
 	AfterEach(func() {

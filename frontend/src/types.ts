@@ -654,16 +654,35 @@ export interface Item {
    */
   decision?: Decision;
   /**
-   * RequestID is the permission gate this answer settled — the wrapper's own
+   * RequestID is the permission gate this card is ABOUT — the wrapper's own
    * request id, not the store's item id. They are different identifiers for
    * different things: the item id names the card, the request id names the
-   * pending question inside the process that can answer it, so an answer
-   * recording only the card cannot be audited against the gate it moved.
-   * A caller's declaration, exactly as AnsweredBy and ResolvedBy are. Empty
-   * means absent, which is what every item answered before this field existed
-   * reads as.
+   * pending question inside the process that can answer it.
+   * ⚠️ It is fixed when the card is CREATED, not when it is answered. An
+   * answer that carried it only at settle time could not bind the verdict to
+   * the gate it was decided for: the delivery arm would resolve whatever the
+   * session had parked by then, which is the mis-delivery this field removes.
+   * The answer may restate it; `stampAnswerRoute` is present-only, so a board
+   * answer that posts none cannot blank the creation-time value.
+   * Empty means absent — a card created before this field existed, or a
+   * permission card whose producer could not resolve a pending request. The
+   * headless delivery arm refuses an unbound permission card rather than
+   * guessing which gate to release.
    */
   request_id?: string;
+  /**
+   * WorkerMode is the kind of worker the asking session is, as the wrapper
+   * resolved it at spawn: `headless` or `interactive`.
+   * ⚠️ It is a push-time declaration, written once and never rewritten — the
+   * mode is a property of how the session was started, so a later re-push that
+   * disagrees is ignored rather than allowed to relabel the card.
+   * Its one consumer is the claimless-answer predicate: an answer that arrives
+   * through a channel that names no claim is admitted only for a `headless`
+   * worker. An ABSENT value is not a refusal — it is a card created before the
+   * field existed (or a producer that does not declare it), and those are
+   * admitted and counted as legacy rather than silently dropped.
+   */
+  worker_mode?: WorkerMode;
   /**
    * Policy is the rule that decided this answer, named by the arm that applied
    * it — `routine-tool:Read`, or `no-routine-rule` on a gate that arm declined
@@ -694,6 +713,19 @@ export interface Item {
    * which validateAnswers rejects rather than leaving to convention.
    */
   answers?: Answers;
+  /**
+   * AnswerDelivery is the fate of the answer at the delivery layer — see
+   * AnswerDelivery and [[Attention Item Schema]] § Delivery attempts → The
+   * reopen contract. Empty when the item has no answer or predates the field.
+   */
+  answer_delivery?: AnswerDelivery;
+  /**
+   * FailedAnswer preserves the answer a failed delivery could not carry, so a
+   * reopened card keeps the failed answer's value, answerer and time and the id
+   * of the attempt that failed. Absent unless the delivery layer reopened the
+   * card — see FailedAnswer.
+   */
+  failed_answer?: FailedAnswer;
   /**
    * ClosedAt is when the item left the queue. Absent while open or answered.
    */
@@ -811,6 +843,37 @@ export const GoalTargetPrefix = "goal:";
  * TopicTargetPrefix names a topic manager's subject.
  */
 export const TopicTargetPrefix = "topic:";
+/**
+ * FleetTarget names the fleet manager — the tier between topic and operator.
+ * ⚠️ It is a bare value, not `fleet:<slug>`: there is exactly one fleet, so it
+ * has no subject to name. Without it the goal→topic→fleet→operator chain could
+ * not express its third rung.
+ */
+export const FleetTarget: Target = "fleet";
+/**
+ * GoalTierWindow is a goal manager's answer window.
+ */
+export const GoalTierWindow = 120 * any /* time.Second */;
+/**
+ * TopicTierWindow is a topic manager's answer window.
+ */
+export const TopicTierWindow = 300 * any /* time.Second */;
+/**
+ * FleetTierWindow is the fleet manager's answer window.
+ */
+export const FleetTierWindow = 600 * any /* time.Second */;
+/**
+ * UndeterminedTarget is the target a card falls to when no tier can be
+ * determined. It is OperatorTarget by the schema's fail-open direction: an
+ * unresolvable card is the operator's, never nobody's.
+ * ⚠️ It DOCUMENTS the current default; it does not change it. A `permission`
+ * item has no tier classifier in the store — `permission-tier.py` is a
+ * Bash-only bridge (`routine-bash-classifier.go`), not injected here — so a
+ * permission gate resolves by ownership. Wiring the classifier into the store
+ * is a separate row; until then this constant names the default so a reader
+ * does not change it by accident.
+ */
+export const UndeterminedTarget: Target = OperatorTarget;
 
 //////////
 // source: board-item.go
@@ -880,6 +943,16 @@ export interface BoardView {
    */
   undeliverable: boolean;
   /**
+   * DeliveryReason is why the last delivery attempt ended as it did, in the
+   * arm's own words. Empty when the arm wrote none.
+   */
+  delivery_reason: string;
+  /**
+   * FailedReason is why a reopened card's answer failed to reach its session.
+   * Empty unless the card was reopened, so the renderer shows nothing.
+   */
+  failed_reason: string;
+  /**
    * SpeakEnabled reports whether a tts server is configured.
    */
   speak_enabled: boolean;
@@ -895,6 +968,19 @@ export interface BoardView {
    * (BlastRadiusOf). Empty for a routine card.
    */
   blast_radius: string;
+  /**
+   * CanRelease reports that this card's answer can be delivered by the board:
+   * it is an open `permission` card whose hook invocation is live. When it is
+   * false the card offers no Allow/Deny control, because a decision taken there
+   * could not reach the prompt in the pane.
+   */
+  can_release: boolean;
+  /**
+   * InvocationID is the live hook invocation holding this card. The board sends
+   * it back with a decision, so a delayed click releases the prompt it was made
+   * on and never its replacement. Empty when no claim is live.
+   */
+  invocation_id: string;
 }
 /**
  * BoardProvenance is the subset of a resolved Provenance the board renders.

@@ -19,7 +19,7 @@ import (
 
 var _ = Describe("board row blast radius", func() {
 	viewOf := func(item pkg.Item) pkg.BoardView {
-		return newBoardView(newBoardRow(item, pkg.Provenance{}, nil, false, ""))
+		return newBoardView(newBoardRow(item, pkg.Provenance{}, nil, nil, false, ""))
 	}
 
 	It("carries a novel irreversible-infra payload at risk with a blast radius", func() {
@@ -70,9 +70,9 @@ var _ = Describe("board row blast radius", func() {
 			InterruptClass:  pkg.PickInterruptClass,
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 		}
-		plain := newBoardView(newBoardRow(item, pkg.Provenance{}, nil, false, ""))
+		plain := newBoardView(newBoardRow(item, pkg.Provenance{}, nil, nil, false, ""))
 		marked := newBoardView(
-			newBoardRow(item, pkg.Provenance{ProductionTouching: true}, nil, false, ""),
+			newBoardRow(item, pkg.Provenance{ProductionTouching: true}, nil, nil, false, ""),
 		)
 		Expect(marked.Risk).To(Equal(pkg.RiskOf(item, true)))
 		Expect(plain.Risk).To(Equal(pkg.RiskOf(item, false)))
