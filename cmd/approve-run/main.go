@@ -106,10 +106,6 @@ const (
 )
 
 var (
-	// fenceRe captures the command from a fenced code block in the card payload.
-	fenceRe = regexp.MustCompile("(?s)```[a-zA-Z0-9_-]*\n(.*?)\n```")
-	// cwdLineRe captures the `cwd: `...`` line of the payload.
-	cwdLineRe = regexp.MustCompile("(?m)^cwd: `([^`]+)`$")
 	// secretLeakRe mirrors the credential rules deny-k8s-secret-read.sh refuses,
 	// narrowly enough that a command merely naming a secret still passes.
 	secretLeakRe = regexp.MustCompile(
@@ -429,18 +425,16 @@ func renderPayload(cmd, cwd, reason string) string {
 }
 
 // parsePayload returns the command and cwd as they appear on the card.
+//
+// ⚠️ The parse itself lives in `pkg.ParseApprovePayload`, and the STORE calls
+// the same function to tier the card. That is the point: the command the store
+// rates and the command this helper executes are read by one parser, so they
+// cannot drift. A private copy here was the shape that would let a card be
+// tiered on a benign string while a different command ran.
 func parsePayload(payload string) (parsedPayload, bool) {
-	match := fenceRe.FindStringSubmatch(payload)
-	if match == nil {
+	cmd, cwd, ok := pkg.ParseApprovePayload(pkg.Payload(payload))
+	if !ok {
 		return parsedPayload{}, false
-	}
-	cmd := strings.TrimSpace(match[1])
-	if cmd == "" {
-		return parsedPayload{}, false
-	}
-	cwd := ""
-	if found := cwdLineRe.FindStringSubmatch(payload); found != nil {
-		cwd = strings.TrimSpace(found[1])
 	}
 	return parsedPayload{Cmd: cmd, Cwd: cwd}, true
 }
