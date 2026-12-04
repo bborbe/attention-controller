@@ -6,7 +6,6 @@ package pkg_test
 
 import (
 	"context"
-	stdtime "time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 // scriptedGoalScope is the vault's structural answer, scripted per session.
@@ -227,9 +227,11 @@ var _ = Describe("Push computes target and escalate_at", func() {
 		Expect(escalates).To(BeFalse())
 
 		// The table is the operator's own numbers, not the manager round's median.
-		Expect(pkg.GoalTierWindow).To(Equal(120 * stdtime.Second))
-		Expect(pkg.TopicTierWindow).To(Equal(300 * stdtime.Second))
-		Expect(pkg.FleetTierWindow).To(Equal(600 * stdtime.Second))
+		// ⚠️ Asserted against the DEFINITION, never a literal: a test that hardcodes
+		// both sides passes on the pre-fix tree and proves nothing.
+		Expect(pkg.GoalTierWindow).To(Equal(windows.Default.Goal()))
+		Expect(pkg.TopicTierWindow).To(Equal(windows.Default.Topic()))
+		Expect(pkg.FleetTierWindow).To(Equal(windows.Default.Fleet()))
 	})
 
 	It("keeps a manager-targeted item open and targeted across a store restart", func() {

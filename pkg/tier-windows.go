@@ -4,7 +4,9 @@
 
 package pkg
 
-import "time"
+import (
+	"github.com/bborbe/attention-controller/pkg/windows"
+)
 
 // Tier escalation windows: how long an unanswered item may sit at each tier
 // before its target climbs one rung.
@@ -15,15 +17,17 @@ import "time"
 // closes. Escalating early is the safe direction — the card is still open and
 // the tier above can act on it.
 //
-// ⚠️ They live in their own file, OUTSIDE tygo's include_files, because a
-// `time.Duration` constant has no TypeScript rendering: tygo emits
+// ⚠️ They are READ from windows.Default, not defined here. The definition is
+// `pkg/windows/windows.json`; a second literal in this file is the defect that
+// package exists to remove. They live outside tygo's include_files because a
+// `time.Duration` has no TypeScript rendering: tygo emits
 // `120 * any /* time.Second */`, which is not valid TS and broke the frontend
 // build. The tier windows are server-side only; the board never needs them.
-const (
+var (
 	// GoalTierWindow is a goal manager's answer window.
-	GoalTierWindow = 120 * time.Second
+	GoalTierWindow = windows.Default.Goal()
 	// TopicTierWindow is a topic manager's answer window.
-	TopicTierWindow = 300 * time.Second
+	TopicTierWindow = windows.Default.Topic()
 	// FleetTierWindow is the fleet manager's answer window.
-	FleetTierWindow = 600 * time.Second
+	FleetTierWindow = windows.Default.Fleet()
 )
