@@ -58,6 +58,10 @@ type ComposerObservation struct {
 	// Line is the composer's content after the prompt glyph, trimmed. It is set
 	// only when State is ComposerBusy.
 	Line string
+	// Rows is the draft split into the rows the pane draws. A wrapped draft is
+	// several rows; comparing them row-by-row is what lets the carrier tell its
+	// own line from a shorter draft that merely shares its tail.
+	Rows []string
 	// Live reports that the line was drawn at the bottom of the pane, within
 	// liveComposerRows of its last non-blank row.
 	//
@@ -249,33 +253,45 @@ func observeComposerText(text string) ComposerObservation {
 	if isMenuRow(composerContent(lines[composerAt]), lines) {
 		return ComposerObservation{State: ComposerDialog, Live: live}
 	}
-	return ComposerObservation{State: ComposerBusy, Line: content, Live: live}
+	return ComposerObservation{
+		State: ComposerBusy,
+		Line:  content,
+		Rows:  composerRows(lines, composerAt),
+		Live:  live,
+	}
 }
 
-// composerDraft returns the composer's WHOLE draft, continuation rows included.
+// composerRows returns the composer's rows, first row first.
 //
-// ⚠️ The TUI wraps a long draft across several rows, and only the first carries
-// the glyph. Reading that row alone returned a PREFIX of the typed line, so a
-// rendered board answer — ~95 bytes before its text — never matched and every
-// attempt logged "composer holds text this delivery did not type". Measured
-// 2026-12-04 on pane 720: the glyph row ends at `@` and the timestamp sits on the
-// next row.
-//
-// The continuation runs until a blank row or the separator the TUI draws under
-// the input; each row is trimmed and the parts are concatenated, because the
-// terminal inserts no character at a wrap point and the TUI's own indentation is
-// not part of the draft.
-func composerDraft(lines []string, composerAt int) string {
-	var b strings.Builder
-	b.WriteString(composerContent(lines[composerAt]))
+// ⚠️ A continuation row counts ONLY when it is indented: the TUI draws the
+// composer's own wrap indented, while a suggestion, a dialog footer or a status
+// row starts at column 0. Absorbing those would make a stray row part of the
+// draft and let a non-draft row decide whether an Enter is safe.
+func composerRows(lines []string, composerAt int) []string {
+	first := composerContent(lines[composerAt])
+	// ⚠️ Strip the row's padding, but never down to nothing: a draft of a single
+	// space is a human's input and must stay busy, not read as empty.
+	if trimmed := strings.TrimRight(first, " "); trimmed != "" {
+		first = trimmed
+	}
+	rows := []string{first}
 	for i := composerAt + 1; i < len(lines); i++ {
-		row := strings.TrimSpace(lines[i])
-		if row == "" || isSeparatorRow(row) {
+		row := strings.TrimRight(lines[i], " ")
+		if row == "" || isSeparatorRow(strings.TrimSpace(row)) {
 			break
 		}
-		b.WriteString(row)
+		if !strings.HasPrefix(row, " ") && !strings.HasPrefix(row, "\t") {
+			// Column 0: a suggestion, a footer or a status row — not the draft.
+			break
+		}
+		rows = append(rows, strings.TrimLeft(row, " \t"))
 	}
-	return b.String()
+	return rows
+}
+
+// composerDraft returns the composer's whole draft as one string, for logging.
+func composerDraft(lines []string, composerAt int) string {
+	return strings.Join(composerRows(lines, composerAt), "")
 }
 
 // isSeparatorRow reports whether a row is the horizontal rule the TUI draws under

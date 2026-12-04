@@ -33,6 +33,11 @@ type fakePaneWriter struct {
 	// onEnter, when set, runs after an Enter is sent, so a spec can model the
 	// transcript catching up with the submission.
 	onEnter func()
+	// confirmOnNextObserve models a transcript that catches up after the settle:
+	// the observation taken before the NEXT Enter is what sees it.
+	confirmOnNextObserve bool
+	// confirm func, when set, runs on that observation.
+	confirm func()
 	// flipAfterSends, when > 0, changes the composer right after that many sends,
 	// modelling a pane that changes between the carrier's typed line and the
 	// Enter that relies on it.
@@ -105,9 +110,14 @@ func (f *fakePaneWriter) ComposerState(_ context.Context, pane int) ComposerStat
 func (f *fakePaneWriter) ObserveComposer(_ context.Context, pane int) ComposerObservation {
 	f.observations++
 	f.events = append(f.events, "obs")
+	if f.confirmOnNextObserve && f.confirm != nil {
+		f.confirmOnNextObserve = false
+		f.confirm()
+	}
 	obs := ComposerObservation{State: f.composer[pane], Live: !f.notLive}
 	if obs.State == ComposerBusy {
 		obs.Line = f.composerLine[pane]
+		obs.Rows = []string{f.composerLine[pane]}
 	}
 	return obs
 }
@@ -614,6 +624,20 @@ var _ = Describe("pane carrier", func() {
 			},
 		)
 
+		It("refuses Enter when the composer holds our line plus one edge space", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line + " "
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("did not type"),
+				"an edge-space edit is a human's, not ours")
+			Expect(writer.sent).To(BeEmpty())
+		})
+
 		It("does not Enter into an echo of its own line that is not the live composer", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
@@ -684,6 +708,36 @@ var _ = Describe("pane carrier", func() {
 			Expect(reason).To(ContainSubstring("changed before Enter 2"))
 			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter")
 			Expect(writer.sent[1].text).To(Equal("\r"))
+		})
+
+		// ⚠️ The screen lags after an accepted Enter: the composer still shows the
+		// line, but the transcript has it. A repeat Enter here would submit twice.
+		It("does not press Enter again when the draw is stale but the transcript confirms", func() {
+			transcript.holds[sessionID] = false
+			writer.swallowEnter = true
+			writer.onEnter = func() {
+				writer.confirmOnNextObserve = true
+				writer.confirm = func() { transcript.holds[sessionID] = true }
+			}
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("Enter attempt 1"))
+			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter")
+		})
+
+		It("submits after a restart and confirms once the transcript catches up", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.swallowEnter = true
+			writer.onEnter = func() {
+				writer.confirmOnNextObserve = true
+				writer.confirm = func() { transcript.holdsAny[sessionID] = true }
+			}
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("Enter attempt 1"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
 		})
 	})
 

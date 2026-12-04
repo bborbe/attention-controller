@@ -261,20 +261,32 @@ func (c *paneCarrier) typeIntoPane(
 		return verdict, why
 	}
 	line := c.renderLine(delivery, text, bare)
-	// ⚠️ The composer already holds THIS card's rendered line: SUBMIT it.
+	// ⚠️ The composer already holds this delivery's line: SUBMIT it, never retype.
 	//
-	// The rendered line is unique to the card (it carries the item id and stamp),
-	// so a match means an earlier attempt typed it — including an attempt in a
-	// PREVIOUS process, where the in-process PendingLine was lost. Retyping is
-	// forbidden (a second copy) and refusing strands the answer forever; this is
-	// the live defect measured 2026-12-04 on panes 530, 654 and 720.
+	// Two provenances are accepted:
+	//   - the in-process pending marker matches this line (works for bare sends
+	//     too — the wake job restores it);
+	//   - the marker was LOST to a restart, and the draft is byte-exactly the
+	//     card's rendered line, which carries the item id and stamp. That
+	//     provenance is card-specific, so it is accepted for a board answer only:
+	//     a BARE line has no card id, and a bare line with no marker is never
+	//     submitted.
 	if c.transcripts.HoldsLine(delivery.SessionID, line, delivery.since()) {
 		delivery.clearPending()
 		return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 	}
-	if obs := c.writer.ObserveComposer(ctx, pane); obs.State == ComposerBusy && obs.Live &&
-		composerHoldsLine(obs.Line, line) {
-		return c.submit(ctx, delivery, pane, line, bare)
+	obs := c.writer.ObserveComposer(ctx, pane)
+	if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs, line) {
+		byMarker := delivery.PendingLine == line
+		if byMarker || !bare {
+			// Keep the marker set: a later attempt must never type this line again.
+			delivery.PendingLine = line
+			if !delivery.HasPendingAt {
+				delivery.PendingAt = 0
+				delivery.HasPendingAt = true
+			}
+			return c.submit(ctx, delivery, pane, line, bare)
+		}
 	}
 	if verdict, why := c.retypeGuard(ctx, delivery, pane, line, bare); verdict != "" {
 		return verdict, why
@@ -417,7 +429,7 @@ func composerGuard(
 	case ComposerEmpty:
 		return "", ""
 	case ComposerBusy:
-		if ownLine != "" && composerHoldsLine(obs.Line, ownLine) {
+		if ownLine != "" && composerHoldsLine(obs, ownLine) {
 			return DeliveryRetry, "pane " + n +
 				" holds this answer unsubmitted — delivery uncertain, no keystroke sent"
 		}
@@ -427,22 +439,29 @@ func composerGuard(
 	return DeliveryRetry, "pane " + n + " composer is " + string(obs.State)
 }
 
-// composerHoldsLine reports whether the composer's WHOLE draft is the line this
-// delivery typed.
+// composerHoldsLine reports whether the composer's rows are exactly the line
+// this delivery typed.
 //
-// ⚠️ Whitespace-insensitive, and NEVER a suffix. The terminal inserts no
-// character at a wrap point and the TUI indents continuation rows, so the same
-// draft can differ in spaces — but a suffix match was wrong: a shorter operator
-// draft ending with the same words authorised Enter on text the carrier did not
-// write.
-func composerHoldsLine(got, want string) bool {
-	return stripSpaces(got) == stripSpaces(want)
-}
-
-// stripSpaces removes every whitespace run, so a wrapped or re-indented draft
-// compares equal to the line that produced it.
-func stripSpaces(s string) string {
-	return strings.Join(strings.Fields(s), "")
+// ⚠️ Byte-exact, except at a wrap point: the terminal drops the single space it
+// wrapped at, so one space may be skipped between rows. It is deliberately NOT
+// whitespace-insensitive — collapsing all spaces equated "do not run" with
+// "donotrun" — and a shorter draft that merely shares the tail can never match,
+// because every row must be the next slice of the line.
+func composerHoldsLine(obs ComposerObservation, want string) bool {
+	if len(obs.Rows) == 0 {
+		return false
+	}
+	i := 0
+	for r, row := range obs.Rows {
+		if row == "" || !strings.HasPrefix(want[i:], row) {
+			return false
+		}
+		i += len(row)
+		if r < len(obs.Rows)-1 && i < len(want) && want[i] == ' ' {
+			i++
+		}
+	}
+	return i == len(want)
 }
 
 // describeComposer names what the composer holds, for a reason string.
@@ -517,10 +536,18 @@ func (c *paneCarrier) submit(
 ) (DeliveryVerdict, string) {
 	for attempt := 1; attempt <= c.submitAttempts; attempt++ {
 		obs := c.writer.ObserveComposer(ctx, pane)
-		if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs.Line, line) {
+		if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 				") — no Enter sent, delivery uncertain"
+		}
+		// ⚠️ Before a REPEAT Enter, prove the previous one was not consumed: the
+		// transcript must still lack the line after the settle. Without this a
+		// lagging screen re-submits an answer that already landed.
+		if attempt > 1 && c.delivered(ctx, delivery, pane, line, bare) {
+			delivery.clearPending()
+			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
+				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
 		}
 		if err := c.writer.SendText(ctx, pane, "\r"); err != nil {
 			glog.V(2).Infof("send Enter into pane %d failed: %v", pane, err)
@@ -544,7 +571,7 @@ func (c *paneCarrier) submit(
 	// arrive, and the composer may hold the text. `PendingLine` stays set, so the
 	// next attempt submits the same line instead of typing a second copy.
 	obs := c.writer.ObserveComposer(ctx, pane)
-	if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs.Line, line) {
+	if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs, line) {
 		return DeliveryRetry, "typed into pane " + strconv.Itoa(pane) +
 			", but the answer did not submit after " + strconv.Itoa(c.submitAttempts) +
 			" Enters — delivery uncertain"
