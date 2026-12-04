@@ -29,6 +29,7 @@ func registerAttentionAPIRoutes(
 	store pkg.AttentionStore,
 	claims pkg.ClaimStore,
 	ttsURL string,
+	liveness pkg.SessionLivenessChecker,
 ) {
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
@@ -51,7 +52,7 @@ func registerAttentionAPIRoutes(
 		Handler(factory.CreateAttentionMisroutesHandler(store))
 	router.Path("/api/1.0/attention/{itemID}/answer").
 		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandler(store))
+		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness))
 	// The live-invocation claim. A hook registers here before it waits, so the
 	// answer route can tell a board answer with a waiting prompt from one
 	// without — the condition behind "the board cannot release this prompt".

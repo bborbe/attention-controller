@@ -1138,8 +1138,11 @@ func (a *application) createHTTPServer(
 
 		// Business routes live under /api/1.0/, never in the admin block above.
 		// The claim store rides alongside the item store: it is what tells a
-		// board answer whether a hook invocation is still waiting for it.
-		registerAttentionAPIRoutes(router, store, deps.claims, a.TTSURL)
+		// board answer whether a hook invocation is still waiting for it. The
+		// liveness checker is what the answerer observation derives from.
+		registerAttentionAPIRoutes(
+			router, store, deps.claims, a.TTSURL, deps.livenessChecker,
+		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
 		// The watcher's cycle-duration ingest.
@@ -1879,7 +1882,10 @@ func (a *application) createAttentionStoreAPIHandler(
 	router.Use(func(next http.Handler) http.Handler {
 		return factory.CreateBearerTokenHandler(next, token)
 	})
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL)
+	// The second listener is already behind a bearer token, so the answerer
+	// derivation has nothing to add here; nil keeps that explicit rather than
+	// silently applying the board listener's rules to a gated surface.
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil)
 	return router
 }
 

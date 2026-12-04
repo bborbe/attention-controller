@@ -5,8 +5,11 @@
 package factory
 
 import (
+	"context"
 	"io/fs"
 	"net/http"
+	"os"
+	"strings"
 
 	libsentry "github.com/bborbe/sentry"
 	libtime "github.com/bborbe/time"
@@ -114,6 +117,45 @@ func CreateAttentionClaimHandler(claims pkg.ClaimStore) http.Handler {
 // CreateAttentionClaimReleaseHandler creates the handler that ends a claim.
 func CreateAttentionClaimReleaseHandler(claims pkg.ClaimStore) http.Handler {
 	return handler.NewAttentionClaimReleaseHandler(claims)
+}
+
+// CreateAttentionAnswerHandlerWithLiveness creates the answer handler with the
+// answerer derivation wired to the session registry.
+//
+// ⚠️ Observation is OFF by default and only the board listener gets it. The
+// switch is `ATTENTION_ENFORCE_ANSWERER`; unset or `0` returns the plain
+// handler, so a build with no switch set does no new request-path work at all.
+// A nil liveness means this is the bearer-gated store listener, which is already
+// authenticated — attaching an observer there would log every valid request as
+// unverified and teach the operator to ignore the line.
+//
+// The observer runs on a background context: it is a log sink, and tying it to a
+// request context would stop it as soon as the first request returned.
+func CreateAttentionAnswerHandlerWithLiveness(
+	store pkg.AttentionStore,
+	liveness pkg.SessionLivenessChecker,
+) http.Handler {
+	if liveness == nil || !answererObservationEnabled() {
+		return handler.NewAttentionAnswerHandler(store)
+	}
+	observer := handler.NewAnswererObserver(
+		&handler.BoardTokenVerifier{Liveness: liveness},
+		0,
+	)
+	observer.Start(context.Background())
+	return handler.NewAttentionAnswerHandlerWithObserver(store, observer)
+}
+
+// answererObservationEnabled reads the rollout switch. Unset, empty, `0` and
+// `false` all mean off — the safe default, because the switch exists to turn
+// request-path work OFF, and an unreadable value must not turn it on.
+func answererObservationEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ATTENTION_ENFORCE_ANSWERER"))) {
+	case "1", "true", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // CreateAttentionEscalateHandler creates the handler that records which

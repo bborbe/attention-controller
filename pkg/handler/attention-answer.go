@@ -25,10 +25,25 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
+	return NewAttentionAnswerHandlerWithObserver(store, nil)
+}
+
+// NewAttentionAnswerHandlerWithObserver creates the answer handler with an
+// answerer observer attached.
+//
+// The observer is consulted with a single non-blocking send and nothing else:
+// verification and logging happen on the observer's own worker, so a slow
+// registry, a blocking log sink or a panicking verifier cannot change which
+// answer wins the compare-and-set. A nil observer is the historical behaviour
+// and is what the transition tests use.
+func NewAttentionAnswerHandlerWithObserver(
+	store pkg.AttentionStore,
+	observer *AnswererObserver,
+) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store)
+				return handleAttentionAnswer(ctx, resp, req, store, observer)
 			},
 		),
 	)
@@ -39,6 +54,7 @@ func handleAttentionAnswer(
 	resp http.ResponseWriter,
 	req *http.Request,
 	store pkg.AttentionStore,
+	observer *AnswererObserver,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -117,6 +133,15 @@ func handleAttentionAnswer(
 	if err := validateAnswerRequest(ctx, request.Decision, request.Answer, request.Answers); err != nil {
 		return err
 	}
+	// Hand the observation off and do not wait for it. A single non-blocking
+	// send: the queue is bounded and a full queue drops the audit line rather
+	// than delaying the settlement below.
+	observer.Observe(
+		itemID,
+		request.AnsweredBy,
+		request.ResolvedBy,
+		req.Header.Get(BoardTokenHeader),
+	)
 	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
 	if err != nil {
 		return err
