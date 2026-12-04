@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.122.1
 
 - fix: **the queued-message hint is not a draft, so a delivery to a busy session is no longer refused as foreign text.** A busy session queues a typed message and replaces the composer's draft with `Press up to edit queued messages`; `pkg/pane-text-writer.go` classified that hint as a `busy` composer holding text, so every delivery to such a pane refused with `composer holds text this delivery did not type` — 529 lines in one afternoon, plus 177 `changed before Enter 2 (composer holds other text)`. The hint is now a captured placeholder and reads as an EMPTY composer. Captured 2026-12-04 on pane 729: `e2 9d af c2 a0` + `Press up to edit queued messages`. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
 
