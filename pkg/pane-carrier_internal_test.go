@@ -30,6 +30,14 @@ type fakePaneWriter struct {
 	// notLive models a composer line that is not drawn at the bottom of the pane
 	// — an echoed copy of the carrier's own line further up the transcript.
 	notLive bool
+	// onEnter, when set, runs after an Enter is sent, so a spec can model the
+	// transcript catching up with the submission.
+	onEnter func()
+	// confirmOnNextObserve models a transcript that catches up after the settle:
+	// the observation taken before the NEXT Enter is what sees it.
+	confirmOnNextObserve bool
+	// confirm func, when set, runs on that observation.
+	confirm func()
 	// flipAfterSends, when > 0, changes the composer right after that many sends,
 	// modelling a pane that changes between the carrier's typed line and the
 	// Enter that relies on it.
@@ -67,6 +75,9 @@ func (f *fakePaneWriter) SendText(_ context.Context, pane int, text string) erro
 	// turns an empty composer busy; Enter submits and clears it — unless the TUI
 	// swallowed the Enter, which is the defect this file pins.
 	if text == "\r" {
+		if f.onEnter != nil {
+			f.onEnter()
+		}
 		if f.swallowEnter {
 			f.applyFlip()
 			return nil
@@ -99,9 +110,14 @@ func (f *fakePaneWriter) ComposerState(_ context.Context, pane int) ComposerStat
 func (f *fakePaneWriter) ObserveComposer(_ context.Context, pane int) ComposerObservation {
 	f.observations++
 	f.events = append(f.events, "obs")
+	if f.confirmOnNextObserve && f.confirm != nil {
+		f.confirmOnNextObserve = false
+		f.confirm()
+	}
 	obs := ComposerObservation{State: f.composer[pane], Live: !f.notLive}
 	if obs.State == ComposerBusy {
 		obs.Line = f.composerLine[pane]
+		obs.Rows = []string{f.composerLine[pane]}
 	}
 	return obs
 }
@@ -574,18 +590,21 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
 		})
 
-		It("recognises its own leftover on the next pass and types nothing", func() {
+		It("recognises its own leftover and submits it without retyping", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
 			delivery.PendingAt = 50
 			delivery.HasPendingAt = true
 			writer.composer[7] = ComposerBusy
 			writer.composerLine[7] = line
+			writer.swallowEnter = false
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("holds this answer unsubmitted"))
-			Expect(reason).To(ContainSubstring("delivery uncertain"))
-			Expect(writer.sent).To(BeEmpty(), "no second copy, no Enter")
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter — never the text again")
+			Expect(writer.sent[0].text).To(Equal("\r"))
+			Expect(delivery.PendingLine).To(BeEmpty())
 		})
 
 		It(
@@ -634,6 +653,92 @@ var _ = Describe("pane carrier", func() {
 			Expect(reason).To(ContainSubstring("not drawn at the bottom"))
 			Expect(writer.sent).To(BeEmpty())
 		})
+
+		// ⚠️ The live defect measured 2026-12-04 on build `03f7aabf`: attempt 1
+		// typed the answer and its Enter was swallowed; attempt 2 recognised its
+		// own text and REFUSED, so the answer sat in the composer forever while the
+		// card retried. Recognising its own line must lead to a submit.
+		It("submits its own stranded line on the next attempt instead of refusing", func() {
+			writer.swallowEnter = true
+			transcript.holds[sessionID] = false
+			verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(writer.composer[7]).To(Equal(ComposerBusy))
+			sentBefore := len(writer.sent)
+
+			// The Enter now lands; the composer still holds OUR line.
+			writer.swallowEnter = false
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent[sentBefore:]).To(HaveLen(1), "one Enter, no retype")
+			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
+			Expect(delivery.PendingLine).To(BeEmpty())
+		})
+
+		// ⚠️ The marker is in-process: a controller restart (three releases on
+		// 2026-12-04) loses it. The rendered line carries the card's own item id,
+		// so a match still proves the line is ours.
+		It("submits its own line after a restart lost the pending marker", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.onEnter = func() { transcript.holdsAny[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
+		})
+
+		It("never presses Enter on a shorter draft that shares the tail", func() {
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = "allow [" + storeID + "]"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("did not type"))
+			Expect(writer.sent).To(BeEmpty())
+		})
+
+		It("does not press Enter twice when the first landed but the transcript lags", func() {
+			transcript.holds[sessionID] = false
+			writer.swallowEnter = false
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("changed before Enter 2"))
+			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter")
+			Expect(writer.sent[1].text).To(Equal("\r"))
+		})
+
+		// ⚠️ The screen lags after an accepted Enter: the composer still shows the
+		// line, but the transcript has it. A repeat Enter here would submit twice.
+		It("does not press Enter again when the draw is stale but the transcript confirms", func() {
+			transcript.holds[sessionID] = false
+			writer.swallowEnter = true
+			writer.onEnter = func() {
+				writer.confirmOnNextObserve = true
+				writer.confirm = func() { transcript.holds[sessionID] = true }
+			}
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("Enter attempt 1"))
+			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter")
+		})
+
+		It("submits after a restart and confirms once the transcript catches up", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.swallowEnter = true
+			writer.onEnter = func() {
+				writer.confirmOnNextObserve = true
+				writer.confirm = func() { transcript.holdsAny[sessionID] = true }
+			}
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("Enter attempt 1"))
+			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
+		})
 	})
 
 	// ⚠️ SC3 — the composer holds something the delivery did not write.
@@ -670,12 +775,12 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.events[i-1]).To(Equal("obs"),
 				"keystroke %d was sent on an older read", i)
 		}
-		// The retype guard, the typed-line guard, the draw poll and the Enter
-		// guard are FOUR reads. Removing the Enter guard collapses this sequence
-		// to five events and the loop above would still pass — which is why the
-		// sequence itself is pinned.
+		// The pre-branch read, the retype guard, the typed-line guard, the draw
+		// poll and the Enter guard are FIVE reads. Removing the Enter guard
+		// collapses this sequence and the loop above would still pass — which is
+		// why the sequence itself is pinned.
 		Expect(writer.events).To(Equal(
-			[]string{"obs", "obs", "send", "obs", "obs", "send"}))
+			[]string{"obs", "obs", "obs", "send", "obs", "obs", "send"}))
 	})
 
 	// ⚠️ SC10 — a pane that changes between the observation and the mutation.

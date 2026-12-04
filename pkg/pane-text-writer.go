@@ -58,6 +58,10 @@ type ComposerObservation struct {
 	// Line is the composer's content after the prompt glyph, trimmed. It is set
 	// only when State is ComposerBusy.
 	Line string
+	// Rows is the draft split into the rows the pane draws. A wrapped draft is
+	// several rows; comparing them row-by-row is what lets the carrier tell its
+	// own line from a shorter draft that merely shares its tail.
+	Rows []string
 	// Live reports that the line was drawn at the bottom of the pane, within
 	// liveComposerRows of its last non-blank row.
 	//
@@ -241,15 +245,60 @@ func observeComposerText(text string) ComposerObservation {
 	if hasDialogFooter(lines, composerAt) {
 		return ComposerObservation{State: ComposerDialog}
 	}
-	content := composerContent(lines[composerAt])
+	content := composerDraft(lines, composerAt)
 	live := composerIsLive(lines, composerAt)
 	if content == "" {
 		return ComposerObservation{State: ComposerEmpty, Live: live}
 	}
-	if isMenuRow(content, lines) {
+	if isMenuRow(composerContent(lines[composerAt]), lines) {
 		return ComposerObservation{State: ComposerDialog, Live: live}
 	}
-	return ComposerObservation{State: ComposerBusy, Line: content, Live: live}
+	return ComposerObservation{
+		State: ComposerBusy,
+		Line:  content,
+		Rows:  composerRows(lines, composerAt),
+		Live:  live,
+	}
+}
+
+// composerRows returns the composer's rows, first row first.
+//
+// ⚠️ A continuation row counts ONLY when it is indented: the TUI draws the
+// composer's own wrap indented, while a suggestion, a dialog footer or a status
+// row starts at column 0. Absorbing those would make a stray row part of the
+// draft and let a non-draft row decide whether an Enter is safe.
+func composerRows(lines []string, composerAt int) []string {
+	first := composerContent(lines[composerAt])
+	// ⚠️ Strip the row's padding, but never down to nothing: a draft of a single
+	// space is a human's input and must stay busy, not read as empty.
+	if trimmed := strings.TrimRight(first, " "); trimmed != "" {
+		first = trimmed
+	}
+	rows := []string{first}
+	for i := composerAt + 1; i < len(lines); i++ {
+		row := strings.TrimRight(lines[i], " ")
+		if row == "" || isSeparatorRow(strings.TrimSpace(row)) {
+			break
+		}
+		if !strings.HasPrefix(row, " ") && !strings.HasPrefix(row, "\t") {
+			// Column 0: a suggestion, a footer or a status row — not the draft.
+			break
+		}
+		rows = append(rows, strings.TrimLeft(row, " \t"))
+	}
+	return rows
+}
+
+// composerDraft returns the composer's whole draft as one string, for logging.
+func composerDraft(lines []string, composerAt int) string {
+	return strings.Join(composerRows(lines, composerAt), "")
+}
+
+// isSeparatorRow reports whether a row is the horizontal rule the TUI draws under
+// the input.
+func isSeparatorRow(row string) bool {
+	trimmed := strings.Trim(row, "─═")
+	return trimmed == "" && row != ""
 }
 
 // composerIsLive reports whether the composer line is drawn at the bottom of the
