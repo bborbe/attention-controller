@@ -52,9 +52,9 @@ history index and the delivery attempts. The history index is built first if it
 is absent or unbuilt, exactly as the history read does — walking a missing index
 would fill nothing and then pin an empty series.
 
-The whole fill is ONE transaction that also writes the `stage_delta_obs_seeded`
-marker, so an interrupted fill rolls back entirely: no records, no marker, and
-the next read redoes it. The trigger is the marker, never "the bucket is empty":
+The whole fill is ONE transaction that also writes the marker key — the literal
+`!` in the same bucket (`stageDeltaObservationsMarkerKey`) — so an interrupted
+fill rolls back entirely: no records, no marker, and the next read redoes it. The trigger is the marker, never "the bucket is empty":
 a bucket emptied by anything else would otherwise never be refilled. The records
 are idempotent on their key, so a refill overwrites rather than duplicates.
 
