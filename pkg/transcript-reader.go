@@ -249,6 +249,15 @@ func (r *transcriptReader) recentTail(
 	if r.recentTails == nil {
 		r.recentTails = make(map[string]transcriptRecentTail)
 	}
+	// ⚠️ Bounded on purpose. Each entry holds up to managerStuckReadMaxBytes
+	// (8 MiB), and a long-lived daemon sees every session that ever ran, so an
+	// unbounded map is the same unbounded-growth defect this cache exists to fix.
+	// At the cap the entry with the OLDEST mtime is dropped — the transcripts
+	// least likely to be read again — which keeps the map at a fixed ceiling
+	// without a clock or an eviction goroutine.
+	if len(r.recentTails) >= transcriptRecentTailMaxEntries {
+		evictOldestRecentTail(r.recentTails)
+	}
 	r.recentTails[path] = transcriptRecentTail{
 		size:   info.Size(),
 		mtime:  info.ModTime(),
@@ -258,6 +267,26 @@ func (r *transcriptReader) recentTail(
 	}
 	r.mu.Unlock()
 	return tail, ok
+}
+
+// transcriptRecentTailMaxEntries bounds the recent-tail cache. A real fleet holds
+// far fewer sessions than this, so the cap is a ceiling normal operation never
+// reaches; it exists so the map cannot grow without limit on a long-lived daemon.
+const transcriptRecentTailMaxEntries = 256
+
+// evictOldestRecentTail drops the entry whose file was least recently modified.
+func evictOldestRecentTail(entries map[string]transcriptRecentTail) {
+	oldestPath := ""
+	var oldest time.Time
+	for path, entry := range entries {
+		if oldestPath == "" || entry.mtime.Before(oldest) {
+			oldestPath = path
+			oldest = entry.mtime
+		}
+	}
+	if oldestPath != "" {
+		delete(entries, oldestPath)
+	}
 }
 
 // transcriptBoundaryCount is one cached count and the file state it describes.
