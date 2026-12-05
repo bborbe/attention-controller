@@ -34,6 +34,7 @@ import (
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 func main() {
@@ -240,6 +241,14 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.BuildGitVersion, a.BuildGitCommit, a.Listen, a.DataDir,
 	)
 	libmetrics.NewBuildInfoMetrics().SetBuildInfo(a.BuildGitVersion, a.BuildGitCommit, a.BuildDate)
+
+	// Rule R17: a channel's waiting window must outlast the route its card takes
+	// to the last answerer. A violating definition fails the process at start —
+	// a board that serves while its own windows drop answers is the defect this
+	// check exists to make impossible, not one to discover from a lost reply.
+	if err := windows.Default.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate windows")
+	}
 
 	// Bound synchronously, before any init step: a port that cannot be bound
 	// fails the process at once rather than racing init.

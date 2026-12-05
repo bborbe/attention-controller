@@ -28,6 +28,9 @@
 //   - A card is single-use: `used_at` is written before the command starts, so a
 //     replayed approval cannot re-run anything.
 //   - A declined command is not re-offered for the decline cooldown (2 h).
+//   - A MANAGER decline is reported separately (`DECLINED (manager):`) and does
+//     not start that cooldown: the cooldown exists to stop re-asking the
+//     operator, and a manager's no is not the operator's.
 //
 // OUTPUT TOKENS (read the token; an approved command's exit status is passed
 // through unchanged, so `EXIT: 3` is the command's own code)
@@ -37,12 +40,14 @@
 //	APPROVED: <item_id>    the operator said run it; the command follows
 //	PENDING: <item_id>     timed out unanswered -- the card is still on the board
 //	DECLINED: <item_id>    the operator said no; nothing ran
+//	DECLINED (manager):    a manager tier said no; nothing ran, no operator cooldown
 //	HIDDEN: <item_id>      the operator filed it elsewhere; nothing ran
 //	FAILED: <reason>       store unreachable, or the card is unreadable
 //	REFUSED: <reason>      bad arguments, or the card and the request disagree
 //
 // Exit codes: 0 approved and the command succeeded, the command's own rc when it
-// failed, 4 pending, 3 declined, 5 hidden, 1 store failure, 2 refused.
+// failed, 4 pending, 3 declined, 6 manager-declined, 5 hidden, 1 store failure,
+// 2 refused.
 package main
 
 import (
@@ -93,6 +98,19 @@ const (
 	declineLabel = "no"
 	// storeItemIDLen is the hex length of a store item id (128-bit, hex).
 	storeItemIDLen = 32
+	// consumedCarrier names this client in the delivery trail once it commits
+	// to running the approved command.
+	//
+	// ⚠️ It is what stops an answered card being carried TWICE. The command
+	// runs here, in the asking session's own process, so the answer has reached
+	// its consumer even though nothing was typed into the pane. Without this
+	// record the delivery arm sees only its own failed pane attempts, treats the
+	// answer as undelivered past AttentionDeliveryBound, and REOPENS the card —
+	// which re-offers an already-run command on the board and re-delivers the
+	// operator's next click into the session. Measured 2026-12-04 on card
+	// 2eda8418: answered and run at 13:07, reopened at 13:12 and 13:22, then
+	// delivered as "run it" at 13:28 for a command that had already run.
+	consumedCarrier = "approve-run:client"
 )
 
 // Exit codes, read by callers and by the specs.
@@ -103,13 +121,13 @@ const (
 	exitDeclined     = 3
 	exitPending      = 4
 	exitHidden       = 5
+	// exitManagerDeclined is a decline by a MANAGER tier. It is distinct from
+	// exitDeclined so the caller can re-post to the operator without the
+	// operator's decline cooldown suppressing it (SC4's decline split).
+	exitManagerDeclined = 6
 )
 
 var (
-	// fenceRe captures the command from a fenced code block in the card payload.
-	fenceRe = regexp.MustCompile("(?s)```[a-zA-Z0-9_-]*\n(.*?)\n```")
-	// cwdLineRe captures the `cwd: `...`` line of the payload.
-	cwdLineRe = regexp.MustCompile("(?m)^cwd: `([^`]+)`$")
 	// secretLeakRe mirrors the credential rules deny-k8s-secret-read.sh refuses,
 	// narrowly enough that a command merely naming a secret still passes.
 	secretLeakRe = regexp.MustCompile(
@@ -148,6 +166,19 @@ type parsedPayload struct {
 type storeClient interface {
 	Post(ctx context.Context, request pkg.PushRequest) (pkg.Item, error)
 	Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error)
+	// RecordAttempt writes this client's own delivery observation. It is how a
+	// run that happened in the session's process is recorded as the answer
+	// having arrived, so the controller neither re-delivers it into a pane nor
+	// reopens the card as undelivered.
+	RecordAttempt(
+		ctx context.Context,
+		itemID pkg.ItemID,
+		carrier string,
+		outcome pkg.DeliveryOutcome,
+		reason string,
+		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) error
 }
 
 // httpStoreClient is the loopback HTTP implementation of storeClient.
@@ -252,6 +283,74 @@ func (c *httpStoreClient) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item
 		return nil, berrors.Wrap(ctx, err, "decode item failed")
 	}
 	return &item, nil
+}
+
+// RecordAttempt posts this client's delivery observation to the attempt route.
+//
+// ⚠️ The route rejects an empty carrier and an unknown outcome, so a caller
+// learns its write was refused from the response rather than from a record it
+// cannot read back. A non-2xx is returned as an error so the caller can log it
+// and continue: the command has already been committed to, and a missing
+// record only costs the duplicate-delivery guard, never the run itself.
+func (c *httpStoreClient) RecordAttempt(
+	ctx context.Context,
+	itemID pkg.ItemID,
+	carrier string,
+	outcome pkg.DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) error {
+	payload, err := json.Marshal(struct {
+		Carrier            string              `json:"carrier"`
+		Outcome            pkg.DeliveryOutcome `json:"outcome"`
+		Reason             string              `json:"reason"`
+		TargetSession      string              `json:"target_session"`
+		ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
+	}{carrier, outcome, reason, targetSession, expectedAnsweredAt})
+	if err != nil {
+		return berrors.Wrap(ctx, err, "encode attempt request failed")
+	}
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		c.baseURL+"/api/1.0/attention/"+url.PathEscape(itemID.String())+"/attempt",
+		strings.NewReader(string(payload)),
+	)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "build attempt request failed")
+	}
+	for key, value := range c.headers() {
+		req.Header.Set(key, value)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "record attempt failed")
+	}
+	defer resp.Body.Close()
+	// ⚠️ 409 is ErrAnswerSuperseded: the card was reopened since this approval was
+	// read, so the receipt must not settle it and the caller must not run the
+	// command. It is not a transient — retrying would post the same stale receipt.
+	if resp.StatusCode == http.StatusConflict {
+		return errAnswerSuperseded
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return berrors.Wrapf(
+			ctx,
+			errors.New("unexpected status"),
+			"attempt returned %d",
+			resp.StatusCode,
+		)
+	}
+	// ⚠️ A conditional receipt must be CONFIRMED by the board. An older board
+	// ignores expected_answered_at and returns a plain 200 without this header;
+	// treating that as success would let it settle a reopened card by item ID.
+	if expectedAnsweredAt != nil &&
+		resp.Header.Get(pkg.ConditionalReceiptHeader) != pkg.ConditionalReceiptHonored {
+		return errConditionalUnconfirmed
+	}
+	return nil
 }
 
 // decode reads a bounded response body into target.
@@ -429,18 +528,16 @@ func renderPayload(cmd, cwd, reason string) string {
 }
 
 // parsePayload returns the command and cwd as they appear on the card.
+//
+// ⚠️ The parse itself lives in `pkg.ParseApprovePayload`, and the STORE calls
+// the same function to tier the card. That is the point: the command the store
+// rates and the command this helper executes are read by one parser, so they
+// cannot drift. A private copy here was the shape that would let a card be
+// tiered on a benign string while a different command ran.
 func parsePayload(payload string) (parsedPayload, bool) {
-	match := fenceRe.FindStringSubmatch(payload)
-	if match == nil {
+	cmd, cwd, ok := pkg.ParseApprovePayload(pkg.Payload(payload))
+	if !ok {
 		return parsedPayload{}, false
-	}
-	cmd := strings.TrimSpace(match[1])
-	if cmd == "" {
-		return parsedPayload{}, false
-	}
-	cwd := ""
-	if found := cwdLineRe.FindStringSubmatch(payload); found != nil {
-		cwd = strings.TrimSpace(found[1])
 	}
 	return parsedPayload{Cmd: cmd, Cwd: cwd}, true
 }
@@ -517,6 +614,28 @@ func verdict(item *pkg.Item) (string, string) {
 	return "unanswered", text
 }
 
+// managerDecline reports whether a declined card was declined by a MANAGER tier
+// rather than the operator.
+//
+// The tier that owns a card is recorded on its Target as a kinded subject —
+// `goal:<slug>`, `topic:<slug>` or `fleet` — and it survives the answer, so the
+// decline's source is readable at poll time with no registry lookup.
+//
+// ⚠️ The discriminator is Target, NOT AnsweredBy/ResolvedBy. Measured 2026-12-04
+// on cards 7fa7e14b and 21c74730: AnsweredBy carries the answerer identity
+// (`supervisor:gate-answerer`) and ResolvedBy the answering session id — neither
+// carries the kinded subject, so keying on them would misread every manager
+// answer as an operator one.
+func managerDecline(item *pkg.Item) bool {
+	if item == nil {
+		return false
+	}
+	target := string(item.Target)
+	return target == string(pkg.FleetTarget) ||
+		strings.HasPrefix(target, pkg.GoalTargetPrefix) ||
+		strings.HasPrefix(target, pkg.TopicTargetPrefix)
+}
+
 // attribution reports (ok, why-not): was this answered by a client that is not
 // the asker? Three guards: a real client answered, that client is not automated,
 // and the answer is not self-approval.
@@ -586,6 +705,14 @@ func waitAndRun(
 				onApprove,
 			)
 		case "declined":
+			if managerDecline(item) {
+				fmt.Fprintf(
+					opts.Stdout,
+					"DECLINED (manager): %s -- nothing ran; no operator cooldown applied\n",
+					itemID,
+				)
+				return exitManagerDeclined
+			}
 			fmt.Fprintf(opts.Stdout, "DECLINED: %s -- nothing ran\n", itemID)
 			return exitDeclined
 		case "hidden":
@@ -662,6 +789,29 @@ func handleApproved(
 	if onApprove != nil {
 		onApprove()
 	}
+	// ⚠️ Record the answer as CONSUMED before the command runs, matching
+	// markUsed's "before it runs" semantics: the answer has reached the session's
+	// own process the moment this client commits to executing it, and a
+	// long-running command must never be mistaken for an unconsumed card. See
+	// consumedCarrier for the duplicate delivery this record prevents.
+	if err := recordConsumed(ctx, opts, item, itemID, sessionID); err != nil {
+		if errors.Is(err, errAnswerSuperseded) {
+			fmt.Fprintf(
+				opts.Stdout,
+				"REFUSED: the card was reopened since this approval was read; nothing ran\n",
+			)
+			return exitRefused
+		}
+		// ⚠️ FAIL CLOSED. The command may only run once the board has CONFIRMED the
+		// answer was consumed; running without that confirmation risks the very
+		// double-run this receipt exists to prevent.
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: could not confirm the answer was consumed (%v); nothing ran\n",
+			err,
+		)
+		return exitStoreFailure
+	}
 	rc, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {
 		fmt.Fprintf(opts.Stdout, "FAILED: %v\n", runErr)
@@ -669,6 +819,50 @@ func handleApproved(
 	}
 	fmt.Fprintf(opts.Stdout, "EXIT: %d\n", rc)
 	return rc
+}
+
+// errAnswerSuperseded is the client's view of the store's ErrAnswerSuperseded:
+// the card was reopened (its answer cleared) since this approval was read.
+var errAnswerSuperseded = errors.New("answer superseded")
+
+// errConditionalUnconfirmed means the board answered 2xx but did not confirm it
+// honoured the conditional receipt — the shape an older board returns when it
+// silently ignores `expected_answered_at`. Running on it would let that board
+// settle a reopened card by item ID, so the helper fails closed.
+var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
+
+// recordConsumed writes a `delivered` attempt under consumedCarrier, bound to
+// the answer this invocation read, so the delivery trail says the answer reached
+// the asking session even though this client typed nothing into a pane.
+//
+// ⚠️ The caller must NOT run the command on ANY error: errAnswerSuperseded means
+// the card was reopened, and any other error means the consumption was not
+// confirmed. Running without that confirmation risks the double-run this record
+// prevents.
+func recordConsumed(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID string,
+	sessionID string,
+) error {
+	target := strings.TrimSpace(sessionID)
+	if target == "" && item != nil {
+		target = item.ProducerID.String()
+	}
+	var expected *libtime.DateTime
+	if item != nil {
+		expected = item.AnsweredAt
+	}
+	return opts.Store.RecordAttempt(
+		ctx,
+		pkg.ItemID(itemID),
+		consumedCarrier,
+		pkg.DeliveredOutcome,
+		"approved on the board; the command was handed to this session",
+		target,
+		expected,
+	)
 }
 
 // isDir reports whether path is an existing directory.
@@ -786,6 +980,9 @@ func runCommand(
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID)
 	})
+	// Only an OPERATOR decline starts the cooldown. A manager decline returns
+	// exitManagerDeclined, so the worker's re-post to the operator is not
+	// suppressed by a cooldown meant for the operator (SC4's decline split).
 	if rc == exitDeclined {
 		recordDecline(ctx, opts.StateDir, key, itemID)
 	}

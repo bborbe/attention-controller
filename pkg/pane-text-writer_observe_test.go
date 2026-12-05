@@ -82,6 +82,29 @@ var observeComposerCases = []observeComposerCase{
 		text:  "just some output\n",
 		state: ComposerUnknown,
 	},
+	// ⚠️ Captured 2026-12-04 on pane 729: a busy session shows this hint while a
+	// message is queued. It is a PLACEHOLDER, not a draft — reading it as text made
+	// every delivery to that pane refuse with "did not type".
+	{
+		name:  "the queued-message placeholder is not a draft",
+		text:  "output\n❯" + nbsp + "Press up to edit queued messages\n",
+		state: ComposerEmpty,
+	},
+	// ⚠️ Negative: a draft that merely STARTS with the hint is a draft. The match
+	// is whole-content equality, never a prefix.
+	{
+		name:  "a draft starting with the hint is still a draft",
+		text:  "output\n❯" + nbsp + "Press up to edit queued messages please\n",
+		state: ComposerBusy,
+		line:  "Press up to edit queued messages please",
+	},
+	// ⚠️ The same hint drawn with an ASCII space instead of U+00A0 is still the
+	// hint: composerContent strips exactly one padding character either way.
+	{
+		name:  "the ASCII-padded hint is also a placeholder",
+		text:  "output\n❯ Press up to edit queued messages\n",
+		state: ComposerEmpty,
+	},
 	// ⚠️ The live padding is a NON-BREAKING SPACE. Measured 2026-12-04 on a
 	// deployed board: the composer line's bytes are `e2 9d af c2 a0 0a`.
 	{
