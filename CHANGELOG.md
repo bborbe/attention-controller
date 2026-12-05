@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **an answer queued into a busy session now counts as delivered, so it is no longer reported lost and typed a second time.** A busy session does not take a submitted line as a turn: it records `{"type":"queue-operation","operation":"enqueue","content":…}` in its transcript and redraws the composer with the queued-messages hint. The delivery proof in `pkg/transcript-reader.go` accepted only `user` and `api-request-blob` records, so `submit` saw an empty composer with no proof, reported `changed before Enter 2 (composer is empty) — delivery uncertain`, the card went undeliverable and reopened, and the retry queued a second copy. Measured 2026-12-05: three answers to the Fleet Manager were each enqueued twice, ~13 min apart. An `enqueue` record carrying the line is now proof; `remove` and `dequeue` are not. Task: 0b74e841-c1b5-48fb-ad22-98c21ef74f67
+
 ## v0.122.1
 
 - fix: **the queued-message hint is not a draft, so a delivery to a busy session is no longer refused as foreign text.** A busy session queues a typed message and replaces the composer's draft with `Press up to edit queued messages`; `pkg/pane-text-writer.go` classified that hint as a `busy` composer holding text, so every delivery to such a pane refused with `composer holds text this delivery did not type` — 529 lines in one afternoon, plus 177 `changed before Enter 2 (composer holds other text)`. The hint is now a captured placeholder and reads as an EMPTY composer. Captured 2026-12-04 on pane 729: `e2 9d af c2 a0` + `Press up to edit queued messages`. Task: 3a4e68b0-cbc8-475c-bb76-694c1d8a4a08
