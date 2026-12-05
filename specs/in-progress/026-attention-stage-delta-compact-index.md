@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved: "2026-12-05T13:04:53Z"
+branch: dark-factory/attention-stage-delta-compact-index
 ---
 
 ## Summary
