@@ -200,6 +200,64 @@ type transcriptReader struct {
 	// hundreds of times. An append changes both size and mtime, so a stale count
 	// can never mask the boundary the gate is waiting for.
 	boundaries map[string]transcriptBoundaryCount
+	// recentTails caches the manager gate's wide channel tail per transcript
+	// path, keyed on the file state it was read from.
+	//
+	// ⚠️ The wake job reads this tail once per session per 10 s pass, and it is
+	// the process's largest allocator (measured 2026-12-04 on v0.121.7: 73.3 % of
+	// all allocation, 105.5 GB flat, driving ~49 % of CPU in GC mark work).
+	// A cached tail is a SUPERSET of what a fresh read would return while the
+	// file is unchanged, and both consumers tolerate that: managerStuckReason
+	// derives a trailing run from the END of the tail, which extra older data
+	// cannot change, and managerChannelAborts filters by its window internally.
+	// An append changes size and mtime, so a stale tail can never hide a new
+	// record.
+	recentTails map[string]transcriptRecentTail
+}
+
+// transcriptRecentTail is one cached wide tail and the file state it describes.
+type transcriptRecentTail struct {
+	size   int64
+	mtime  time.Time
+	window time.Duration
+	tail   []byte
+	ok     bool
+}
+
+// recentTail returns the gate's wide channel tail, serving it from cache when
+// the transcript is unchanged since the previous read at the same window and
+// bound.
+func (r *transcriptReader) recentTail(
+	path string,
+	window time.Duration,
+) ([]byte, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return readRecentTail(path, window)
+	}
+	r.mu.Lock()
+	cached, hit := r.recentTails[path]
+	r.mu.Unlock()
+	if hit &&
+		cached.size == info.Size() &&
+		cached.mtime.Equal(info.ModTime()) &&
+		cached.window == window {
+		return cached.tail, cached.ok
+	}
+	tail, ok := readRecentTail(path, window)
+	r.mu.Lock()
+	if r.recentTails == nil {
+		r.recentTails = make(map[string]transcriptRecentTail)
+	}
+	r.recentTails[path] = transcriptRecentTail{
+		size:   info.Size(),
+		mtime:  info.ModTime(),
+		window: window,
+		tail:   tail,
+		ok:     ok,
+	}
+	r.mu.Unlock()
+	return tail, ok
 }
 
 // transcriptBoundaryCount is one cached count and the file state it describes.
@@ -332,10 +390,9 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 	if info, err := os.Stat(path); err == nil {
 		evidence.ModifiedAt, evidence.ModifiedAtKnown = info.ModTime(), true
 	}
-	evidence.ChannelTail, _ = readRecentTail(
+	evidence.ChannelTail, _ = r.recentTail(
 		path,
 		managerStuckPermChannelWindow,
-		managerStuckReadMaxBytes,
 	)
 	return evidence
 }

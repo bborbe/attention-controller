@@ -161,7 +161,7 @@ func expectStuckWiderRead() {
 	narrow := []byte(content[narrowStart:])
 	Expect(string(narrow)).NotTo(ContainSubstring(managerStuckStreamClosedMark))
 
-	wide, ok := readRecentTail(path, managerStuckPermChannelWindow, managerStuckReadMaxBytes)
+	wide, ok := readRecentTail(path, managerStuckPermChannelWindow)
 	Expect(ok).To(BeTrue())
 	Expect(string(wide)).To(ContainSubstring(managerStuckStreamClosedMark))
 
