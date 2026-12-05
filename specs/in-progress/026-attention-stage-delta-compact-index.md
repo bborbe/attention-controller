@@ -42,8 +42,8 @@ On a store carrying ~40,000 history rows, a full 20-sample `/metrics` scrape win
 
 ```bash
 make precommit
-go test -run 'StageDelta' ./pkg/... ./pkg/boardmetrics/...
-go test -bench=BenchmarkStageDeltaRecordPut -benchtime=2000x ./pkg/...
+go test ./pkg/ ./pkg/boardmetrics/ -ginkgo.focus '(?i)stage.?delta'
+go test -run='^$' -bench=BenchmarkStageDeltaRecordPut -benchtime=2000x ./pkg/
 ```
 
 The behavioural acceptance (max sample under 2 s) is closed by the parent task's deployed-build run of `scripts/metrics-scrape-window.sh`; this spec's ACs close the mechanism that makes it reachable. The parity evidence for AC2 is the two captured families produced by the same-store run described in AC2.
