@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the stage-delta histogram is folded from one small record per completed leg, so a `/metrics` scrape no longer decodes every history row.** The collector recomputed its four histograms by walking the history index and JSON-decoding every row — 1.12 s of the 1.30 s recompute over ~40,000 rows — so `/metrics` still stalled 3.4–4.0 s once every 300 s. Each leg is now recorded once, in the transaction that completes it, in `attention-stage-delta-observations`; the records are pruned with their item, and a store that predates the bucket is filled once from the history index and attempts. The four series, their bucket edges and the recompute counter are unchanged. Task: 9d4a7f2c-3e61-4b85-a7c9-0f2d5e8b1a64
+
 ## v0.123.1
 
 - fix: **an answer queued into a busy session now counts as delivered, so it is no longer reported lost and typed a second time.** A busy session does not take a submitted line as a turn: it records `{"type":"queue-operation","operation":"enqueue","content":…}` in its transcript and redraws the composer with the queued-messages hint. The delivery proof in `pkg/transcript-reader.go` accepted only `user` and `api-request-blob` records, so `submit` saw an empty composer with no proof, reported `changed before Enter 2 (composer is empty) — delivery uncertain`, the card went undeliverable and reopened, and the retry queued a second copy. Measured 2026-12-05: three answers to the Fleet Manager were each enqueued twice, ~13 min apart. An `enqueue` record carrying the line is now proof; `remove` and `dequeue` are not. Task: 0b74e841-c1b5-48fb-ad22-98c21ef74f67

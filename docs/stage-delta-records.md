@@ -1,0 +1,60 @@
+# Stage-Delta Records
+
+The store keeps one small record per completed leg of a card's journey, so the
+stage-delta histogram can be folded from those records instead of decoding every
+history row on each scrape.
+
+## Record
+
+A record is a `StageDeltaObservation`:
+
+| Field | Meaning |
+|---|---|
+| `pair_id` | which of the four deltas, in `docs/attention-item-timeline.md` order |
+| `seconds` | the leg's duration, signed and unfloored |
+
+The four ids are `pkg.StageDeltaAskedToCreated`, `StageDeltaCreatedToDisplayed`,
+`StageDeltaDisplayedToAnswered` and `StageDeltaAnsweredToDelivered`.
+
+## Bucket and key
+
+The bucket is `attention-stage-delta-observations`. A record's key is
+`<item_id>|<pair_id>`, so an item's records can be deleted from the item id
+alone, without a scan.
+
+## When a record is written
+
+A record is written in the **same transaction** as the write that completes the
+leg:
+
+| Leg | Completes at |
+|---|---|
+| asked→created | the item's creation (`Push`) |
+| created→displayed | the first `displayed_at` write (`MarkSeen`) |
+| displayed→answered | the answer (`Answer`) |
+| answered→delivered | the first delivered attempt (`RecordAttempt`) |
+
+A write that does not complete a leg writes nothing: a duplicate-suppressed push
+rewrites `created_at` but does not re-create the item, and a redundant carrier
+after a settled delivery is not a new delivery.
+
+## Removal
+
+`removeItem` deletes an item's records in the same transaction that deletes the
+item and its history entry, so the record population is exactly the history
+population. Without that coupling an append-only bucket would outlive the rows
+the collector counts and grow without bound.
+
+## Backfill
+
+A store that predates the bucket is filled once, on the first read, from the
+history index and the delivery attempts. The trigger is the
+`stage_delta_obs_seeded` marker — never "the bucket is empty": an interrupted
+fill leaves records behind, so an emptiness test would never re-enter. The
+marker is written in the final transaction, and the records are idempotent on
+their key, so a resumed fill overwrites rather than duplicates.
+
+## Reading
+
+`StageDeltaObservationsEach` walks the records; the collector folds them into the
+four histograms. No item is decoded on that path.

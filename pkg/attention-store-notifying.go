@@ -444,6 +444,15 @@ func (n *notifyingAttentionStore) DeliveryAttemptsEach(
 	return n.store.DeliveryAttemptsEach(ctx, visit)
 }
 
+// StageDeltaObservationsEach delegates unchanged. It is a read and signals
+// nothing.
+func (n *notifyingAttentionStore) StageDeltaObservationsEach(
+	ctx context.Context,
+	visit func(pairID uint8, seconds float64) error,
+) error {
+	return n.store.StageDeltaObservationsEach(ctx, visit)
+}
+
 // DeliveryReports delegates unchanged. It is a read and signals nothing.
 func (n *notifyingAttentionStore) DeliveryReports(
 	ctx context.Context,

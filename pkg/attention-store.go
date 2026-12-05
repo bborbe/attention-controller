@@ -669,6 +669,18 @@ type AttentionStore interface {
 	// the attempts and retains only some fields of some of them. It reads the
 	// same records, so the two forms cannot disagree about an attempt.
 	DeliveryAttemptsEach(ctx context.Context, visit func(ItemID, DeliveryAttempt) error) error
+
+	// StageDeltaObservationsEach walks every completed leg of every card's
+	// journey, handing the pair id and its seconds to visit.
+	//
+	// ⚠️ It is the source the stage-delta collector folds, and the reason that
+	// collector no longer decodes a history row per scrape. The records are
+	// written on the transition that completes each leg and pruned with their
+	// item, so the population it walks is the history population's.
+	StageDeltaObservationsEach(
+		ctx context.Context,
+		visit func(pairID uint8, seconds float64) error,
+	) error
 }
 
 // Items is a collection of Item.

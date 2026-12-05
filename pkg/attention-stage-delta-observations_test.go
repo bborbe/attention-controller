@@ -1,0 +1,235 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg_test
+
+import (
+	"context"
+	stdtime "time"
+
+	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/mocks"
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+// The stage-delta index records one small value per COMPLETED leg, so the
+// collector can fold those values instead of decoding every history row. These
+// specs pin the four properties the design rests on: one record per completed
+// transition, none on a re-write, removal with the item, and a resumable fill
+// for a store that predates the bucket.
+var _ = Describe("Stage-delta observations", func() {
+	var ctx context.Context
+	var db libkv.DB
+	var now stdtime.Time
+
+	store := func() pkg.AttentionStore {
+		sessionLivenessChecker := &mocks.SessionLivenessChecker{}
+		sessionLivenessChecker.IsLiveReturns(true)
+		return pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			sessionLivenessChecker,
+			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+				return libtime.DateTime(now)
+			}),
+			libtime.Duration(15*60*1e9),
+		)
+	}
+
+	push := func(attentionStore pkg.AttentionStore, dedupKey string) *pkg.Item {
+		askedAt := libtime.DateTime(now.Add(-5 * stdtime.Second))
+		item, err := attentionStore.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID("session-a"),
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        pkg.DedupKey(dedupKey),
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			AskedAt:         &askedAt,
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	answer := func(attentionStore pkg.AttentionStore, item *pkg.Item) {
+		_, err := attentionStore.Answer(
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "the board"},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+	}
+
+	deliver := func(attentionStore pkg.AttentionStore, item *pkg.Item) {
+		_, err := attentionStore.RecordAttempt(
+			ctx, item.ItemID, "attention-board", pkg.DeliveredOutcome, "",
+		)
+		Expect(err).To(BeNil())
+	}
+
+	// observations reads the whole index, so every assertion is about the
+	// population the collector will fold.
+	observations := func(attentionStore pkg.AttentionStore) []pkg.StageDeltaObservation {
+		out := make([]pkg.StageDeltaObservation, 0)
+		err := attentionStore.StageDeltaObservationsEach(
+			ctx,
+			func(pairID uint8, seconds float64) error {
+				out = append(out, pkg.StageDeltaObservation{
+					PairID:  pairID,
+					Seconds: seconds,
+				})
+				return nil
+			},
+		)
+		Expect(err).To(BeNil())
+		return out
+	}
+
+	// pairIDs returns the recorded pair ids, sorted, so an assertion names the
+	// set rather than a map iteration order.
+	pairIDs := func(attentionStore pkg.AttentionStore) []uint8 {
+		seen := map[uint8]bool{}
+		for _, observation := range observations(attentionStore) {
+			seen[observation.PairID] = true
+		}
+		ids := make([]uint8, 0, len(seen))
+		for id := range seen {
+			ids = append(ids, id)
+		}
+		for i := range ids {
+			for j := i + 1; j < len(ids); j++ {
+				if ids[j] < ids[i] {
+					ids[i], ids[j] = ids[j], ids[i]
+				}
+			}
+		}
+		return ids
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		now = pkg.DeliveryTrailEpoch.Add(stdtime.Hour)
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+	})
+
+	AfterEach(func() {
+		Expect(db.Close()).To(BeNil())
+	})
+
+	It("records one leg per completed transition", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-1")
+
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+
+		now = now.Add(stdtime.Second)
+		answer(attentionStore, item)
+
+		now = now.Add(stdtime.Second)
+		deliver(attentionStore, item)
+
+		Expect(pairIDs(attentionStore)).To(Equal([]uint8{
+			pkg.StageDeltaAskedToCreated,
+			pkg.StageDeltaCreatedToDisplayed,
+			pkg.StageDeltaDisplayedToAnswered,
+			pkg.StageDeltaAnsweredToDelivered,
+		}))
+		Expect(observations(attentionStore)).To(HaveLen(4))
+	})
+
+	It("does not record a leg a re-write did not complete", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-2")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		before := len(observations(attentionStore))
+
+		// A second MarkSeen writes the same displayed_at: not a new completion.
+		_, err = attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(observations(attentionStore)).To(HaveLen(before))
+
+		// A duplicate-suppressed push rewrites created_at: not a new creation.
+		push(attentionStore, "gate-2")
+		Expect(observations(attentionStore)).To(HaveLen(before))
+	})
+
+	It("records the delivery once, however many carriers report it", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-3")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		now = now.Add(stdtime.Second)
+		answer(attentionStore, item)
+
+		now = now.Add(stdtime.Second)
+		deliver(attentionStore, item)
+		afterFirst := len(observations(attentionStore))
+
+		now = now.Add(stdtime.Second)
+		deliver(attentionStore, item)
+		Expect(observations(attentionStore)).To(HaveLen(afterFirst))
+	})
+
+	It("removes an item's records when it is pruned", func() {
+		attentionStore := store()
+		// ⚠️ The item stays OPEN: the prune removes an EXPIRED OPEN item, and an
+		// answered one is kept by design.
+		item := push(attentionStore, "gate-4")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+
+		// Force the marker so a later read does not re-fill from history.
+		Expect(observations(attentionStore)).To(HaveLen(2))
+
+		// Past the default expiry: Read prunes the item.
+		now = now.Add(25 * stdtime.Hour)
+		_, err = attentionStore.Read(ctx)
+		Expect(err).To(BeNil())
+
+		Expect(observations(attentionStore)).To(BeEmpty())
+	})
+
+	It("fills a store that predates the bucket, once", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-5")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		now = now.Add(stdtime.Second)
+		answer(attentionStore, item)
+		now = now.Add(stdtime.Second)
+		deliver(attentionStore, item)
+
+		// Simulate a store that predates the bucket: drop it, marker included.
+		err = db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			return tx.DeleteBucket(
+				ctx, libkv.NewBucketName("attention-stage-delta-observations"),
+			)
+		})
+		Expect(err).To(BeNil())
+
+		Expect(observations(attentionStore)).To(HaveLen(4))
+		// A second read is served from the filled bucket, not re-filled.
+		Expect(observations(attentionStore)).To(HaveLen(4))
+	})
+})
