@@ -571,42 +571,48 @@ var _ = Describe("manager wake job", func() {
 		},
 	)
 
-	It("TestForeignGoalNeverWakes — another goal's worker does not wake this manager", func() {
-		oneManager()
-		store.ReadReturns(pkg.Items{wakeItem("item-foreign", "w-1")}, nil)
+	It(
+		"TestSpawnerKeepsItsWorkerAcrossGoals — the spawner keeps its own worker's card whatever goal the task names",
+		func() {
+			oneManager()
+			store.ReadReturns(pkg.Items{wakeItem("item-foreign", "w-1")}, nil)
 
-		// The worker's task belongs to another goal, so the item targets that
-		// goal's manager and not this one — even though this manager spawned it.
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
-			subjects: map[string]stubSubject{
-				"w-1":   {goal: "Other Goal", ok: true},
-				"mgr-1": {goal: "Goal mgr-1", ok: true},
-			},
-		})))
-		Expect(carrier.recorded()).To(BeEmpty())
+			// ⚠️ Lane 3 (decision recorded on the task page 2026-12-04): SPAWNER FIRST. The manager
+			// that spawned the worker owns its card at the goal tier even when the
+			// task names another goal. Routing by the task's goal landed the gate on
+			// a goal manager that was often stamped on no page and refused "not this
+			// session's worker" — 30 of 32 ownership refusals measured 2026-12-04.
+			// This supersedes the prior "TestForeignGoalNeverWakes" drop.
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
+				subjects: map[string]stubSubject{
+					"w-1":   {goal: "Other Goal", ok: true},
+					"mgr-1": {goal: "Goal mgr-1", ok: true},
+				},
+			})))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
 
-		// Positive control: the same item whose task belongs to THIS manager's goal
-		// is kept, so the drop is the subject and not the spawn edge.
-		carrier = newWakeRecordingCarrier()
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
-			subjects: map[string]stubSubject{
-				"w-1":   {goal: "Goal mgr-1", ok: true},
-				"mgr-1": {goal: "Goal mgr-1", ok: true},
-			},
-		})))
-		Expect(carrier.recorded()).To(HaveLen(1))
-
-		// Positive control: a task that resolves no subject keeps the gate through
-		// the spawn edge — its spawner's goal is the structural owner.
-		carrier = newWakeRecordingCarrier()
-		flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
-			subjects: map[string]stubSubject{"mgr-1": {goal: "Goal mgr-1", ok: true}},
-		})))
-		Expect(carrier.recorded()).To(HaveLen(1))
-	})
+			// A DIFFERENT live manager (not the spawner) does not keep it — the keep
+			// is the spawn edge, not "every manager sees every card".
+			carrier = newWakeRecordingCarrier()
+			live["mgr-2"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-1", "manager", ""),
+				ledgerRow("mgr-2", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-1"),
+			}, nil)
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
+				subjects: map[string]stubSubject{
+					"w-1":   {goal: "Other Goal", ok: true},
+					"mgr-1": {goal: "Goal mgr-1", ok: true},
+					"mgr-2": {goal: "Goal mgr-2", ok: true},
+				},
+			})))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-1"))
+		},
+	)
 
 	It(
-		"TestGoalOwnerWakesForForeignSpawnedWorker — the goal's manager is woken for a worker another manager spawned",
+		"TestSpawnerWakesForItsWorkerBeforeTheGoalOwner — the spawner keeps a worker another goal's manager also owns",
 		func() {
 			live["mgr-goal"] = true
 			live["mgr-spawn"] = true
@@ -617,11 +623,12 @@ var _ = Describe("manager wake job", func() {
 			}, nil)
 			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
 
-			// mgr-spawn spawned w-1 but the card's goal belongs to mgr-goal, so
-			// mgr-spawn sees it as foreign. Before the fix the spawner dropped it
-			// (foreign) and the goal's own manager dropped it on the spawn-edge
-			// liveness branch — kept by nobody. After the fix the goal's manager keeps
-			// it, the spawner does not, and no fleet double-keep (ownedOnSpawnEdge).
+			// ⚠️ Lane 3 (decision recorded on the task page 2026-12-04): SPAWNER FIRST. mgr-spawn
+			// SPAWNED w-1, so it owns the card at the goal tier even though the
+			// task's goal belongs to mgr-goal. The answerer accepts the spawn edge
+			// unconditionally; the goal manager must instead admit through a scope
+			// it may not resolve, which is the 30-of-32 ownership refusal. This
+			// supersedes "TestGoalOwnerWakesForForeignSpawnedWorker".
 			flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
 				subjects: map[string]stubSubject{
 					"w-1":       {goal: "Goal mgr-goal", ok: true},
@@ -629,17 +636,16 @@ var _ = Describe("manager wake job", func() {
 					"mgr-spawn": {goal: "Goal mgr-spawn", ok: true},
 				},
 			})))
-			Expect(carrier.recorded()).To(HaveLen(1))
-			Expect(carrier.recorded()[0].session).To(Equal("mgr-goal"))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-spawn"))
 		},
 	)
 
 	It(
-		"TestDeadGoalOwnerStaysTargetedAtItsGoal — a dead goal manager's card is not inherited",
+		"TestLiveSpawnerKeepsAWorkerWhoseGoalManagerIsDead — the spawner owns the card while it lives",
 		func() {
 			live["mgr-spawn"] = true
 			live["fleet-1"] = true
-			// mgr-dead is NOT live.
+			// The task's goal ("Dead Goal") has no live manager.
 			ledger.ListReturns(pkg.SessionLedgerEntries{
 				ledgerRow("mgr-spawn", "manager", ""),
 				ledgerRow("w-1", "agent", "mgr-spawn"),
@@ -649,15 +655,78 @@ var _ = Describe("manager wake job", func() {
 			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
 				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
 			}}
-			// ⚠️ The card's task belongs to a goal whose manager is not live. It is
-			// NOT inherited by the spawner (a different goal) and NOT by the Fleet:
-			// ownership is structural, so the card keeps targeting that goal and
-			// climbs to the topic at its `escalate_at`. Absence is escalation's job.
+			// ⚠️ Lane 3 (decision recorded on the task page 2026-12-04): SPAWNER FIRST. The task's
+			// goal has no live manager, but mgr-spawn SPAWNED w-1 and is live, so it
+			// owns the card at the goal tier — the card is not left for a goal
+			// manager that is gone. This supersedes "TestDeadGoalOwnerStaysTargetedAtItsGoal"
+			// and its "absence is escalation's job" principle: the spawner is a LIVE
+			// owner, so the card does not sit unowned. Only when the spawner too is
+			// dead does the card climb (see TestClimbsToTheGoalManagerWhenTheSpawnerIsDead).
 			flushBatch(newJob(
 				pkg.WithManagerWakeGoalScope(&stubGoalScope{
 					subjects: map[string]stubSubject{
 						"w-1":       {goal: "Dead Goal", ok: true},
 						"mgr-spawn": {goal: "Goal mgr-spawn", ok: true},
+					},
+				}),
+				pkg.WithManagerWakeFleetRegistry(fleet),
+			))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-spawn"))
+		},
+	)
+
+	It(
+		"TestClimbsToTheGoalManagerWhenTheSpawnerIsDead — a dead spawner lets the card climb to its goal tier",
+		func() {
+			// mgr-spawn is NOT live; the goal's own manager is.
+			live["mgr-goal"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-goal", "manager", ""),
+				ledgerRow("mgr-spawn", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-spawn"),
+			}, nil)
+			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+
+			// ⚠️ Lane 3 (decision recorded on the task page 2026-12-04): the SPAWNER-FIRST branch
+			// fires only while the spawner is a LIVE manager. Here mgr-spawn is dead,
+			// so the card climbs to the goal tier and mgr-goal — the goal's own
+			// manager — keeps it. This is the "climb only on the owner's death" half.
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(&stubGoalScope{
+				subjects: map[string]stubSubject{
+					"w-1":       {goal: "Goal mgr-goal", ok: true},
+					"mgr-goal":  {goal: "Goal mgr-goal", ok: true},
+					"mgr-spawn": {goal: "Goal mgr-spawn", ok: true},
+				},
+			})))
+			Expect(carrier.sessions()).To(ConsistOf("mgr-goal"))
+		},
+	)
+
+	It(
+		"TestOperatorOnlyCardNeverWakesAManager — an operator-tier gate still escalates past every manager",
+		func() {
+			// ⚠️ Lane 3 inverted control: the spawner-first branch must NOT swallow an
+			// operator-only card. The store targets an operator-tier permission gate
+			// at the operator; `keeps()` must return false for every manager, so the
+			// card escalates to the operator exactly as before.
+			live["mgr-1"] = true
+			live["fleet-1"] = true
+			ledger.ListReturns(pkg.SessionLedgerEntries{
+				ledgerRow("mgr-1", "manager", ""),
+				ledgerRow("w-1", "agent", "mgr-1"),
+			}, nil)
+			operatorCard := wakeItem("item-op", "w-1")
+			operatorCard.Target = pkg.OperatorTarget
+			store.ReadReturns(pkg.Items{operatorCard}, nil)
+
+			fleet := &stubFleetRegistry{registrations: []pkg.FleetManagerRegistration{
+				{SessionID: "fleet-1", ResolvedAt: "2026-11-21T10:00:00+01:00"},
+			}}
+			flushBatch(newJob(
+				pkg.WithManagerWakeGoalScope(&stubGoalScope{
+					subjects: map[string]stubSubject{
+						"w-1":   {goal: "Goal mgr-1", ok: true},
+						"mgr-1": {goal: "Goal mgr-1", ok: true},
 					},
 				}),
 				pkg.WithManagerWakeFleetRegistry(fleet),
