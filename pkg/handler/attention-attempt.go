@@ -11,6 +11,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
+	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -66,12 +67,7 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 						http.StatusBadRequest,
 					)
 				}
-				var request struct {
-					Carrier       string              `json:"carrier"`
-					Outcome       pkg.DeliveryOutcome `json:"outcome"`
-					Reason        string              `json:"reason"`
-					TargetSession string              `json:"target_session"`
-				}
+				var request attemptRecordRequest
 				if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
 					return libhttp.WrapWithDetails(
 						errors.Wrap(ctx, err, "decode request failed"),
@@ -103,16 +99,15 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 						},
 					)
 				}
-				attempt, err := store.RecordAttemptWithReason(
-					ctx,
-					itemID,
-					request.Carrier,
-					request.Outcome,
-					request.Reason,
-					request.TargetSession,
-				)
+				attempt, err := recordAttemptForRequest(ctx, store, itemID, request)
 				if err != nil {
 					return wrapAttemptError(ctx, err, itemID)
+				}
+				// Confirm the compare-and-set was enforced, so a helper talking to an
+				// older board (which ignores expected_answered_at) can tell the two
+				// apart and fail closed.
+				if request.ExpectedAnsweredAt != nil {
+					resp.Header().Set(pkg.ConditionalReceiptHeader, pkg.ConditionalReceiptHonored)
 				}
 				if err := libhttp.SendJSONResponse(ctx, resp, attempt, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
@@ -120,6 +115,47 @@ func NewAttentionAttemptRecordHandler(store pkg.AttentionStore) http.Handler {
 				return nil
 			},
 		),
+	)
+}
+
+// attemptRecordRequest is the body of an attempt-record POST.
+type attemptRecordRequest struct {
+	Carrier       string              `json:"carrier"`
+	Outcome       pkg.DeliveryOutcome `json:"outcome"`
+	Reason        string              `json:"reason"`
+	TargetSession string              `json:"target_session"`
+	// ExpectedAnsweredAt, when set, binds the receipt to the answer the caller
+	// read. A card reopened since then refuses it with ErrAnswerSuperseded rather
+	// than settling a stale answer.
+	ExpectedAnsweredAt *libtime.DateTime `json:"expected_answered_at"`
+}
+
+// recordAttemptForRequest writes the receipt, using the conditional write when
+// the caller named the answer it read.
+func recordAttemptForRequest(
+	ctx context.Context,
+	store pkg.AttentionStore,
+	itemID pkg.ItemID,
+	request attemptRecordRequest,
+) (*pkg.DeliveryAttempt, error) {
+	if request.ExpectedAnsweredAt != nil {
+		return store.RecordAttemptForAnswer(
+			ctx,
+			itemID,
+			request.Carrier,
+			request.Outcome,
+			request.Reason,
+			request.TargetSession,
+			request.ExpectedAnsweredAt,
+		)
+	}
+	return store.RecordAttemptWithReason(
+		ctx,
+		itemID,
+		request.Carrier,
+		request.Outcome,
+		request.Reason,
+		request.TargetSession,
 	)
 }
 
@@ -131,6 +167,16 @@ func wrapAttemptError(ctx context.Context, err error, itemID pkg.ItemID) error {
 			errors.Wrap(ctx, err, "attempt failed"),
 			libhttp.ErrorCodeNotFound,
 			http.StatusNotFound,
+			map[string]any{"item_id": itemID.String()},
+		)
+	}
+	// ⚠️ A superseded receipt is a CONFLICT, not a malformed body: the caller's
+	// request was well-formed, but the answer it named is gone. It must not retry.
+	if errors.Is(err, pkg.ErrAnswerSuperseded) {
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "attempt failed"),
+			libhttp.ErrorCodeValidation,
+			http.StatusConflict,
 			map[string]any{"item_id": itemID.String()},
 		)
 	}
