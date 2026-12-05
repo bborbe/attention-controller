@@ -161,6 +161,12 @@ func (a *attentionStore) recordAttempt(
 		carryHold(existing, &attempt, outcome)
 		carryAcceptance(existing, &attempt)
 		logSettledKept(itemID, carrier, &attempt, outcome)
+		// ⚠️ The answered→delivered record is written in this transaction, after
+		// carrySettlement has decided what the settled outcome and time are, so a
+		// redundant carrier that does not complete the leg adds nothing.
+		if err := a.recordStageDeltaDelivered(ctx, tx, *item, attempt, existing); err != nil {
+			return err
+		}
 		if err := a.attempts.Add(ctx, tx, itemID.String(), attempt); err != nil {
 			return errors.Wrap(ctx, err, "add delivery attempt failed")
 		}

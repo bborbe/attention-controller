@@ -5,50 +5,37 @@ import (
 	"context"
 	"sync"
 
-	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/boardmetrics"
 )
 
 type StageDeltaSource struct {
-	DeliveryAttemptsEachStub        func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error
-	deliveryAttemptsEachMutex       sync.RWMutex
-	deliveryAttemptsEachArgsForCall []struct {
+	StageDeltaObservationsEachStub        func(context.Context, func(pairID uint8, seconds float64) error) error
+	stageDeltaObservationsEachMutex       sync.RWMutex
+	stageDeltaObservationsEachArgsForCall []struct {
 		arg1 context.Context
-		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+		arg2 func(pairID uint8, seconds float64) error
 	}
-	deliveryAttemptsEachReturns struct {
+	stageDeltaObservationsEachReturns struct {
 		result1 error
 	}
-	deliveryAttemptsEachReturnsOnCall map[int]struct {
-		result1 error
-	}
-	HistoryEachStub        func(context.Context, func(pkg.Item) error) error
-	historyEachMutex       sync.RWMutex
-	historyEachArgsForCall []struct {
-		arg1 context.Context
-		arg2 func(pkg.Item) error
-	}
-	historyEachReturns struct {
-		result1 error
-	}
-	historyEachReturnsOnCall map[int]struct {
+	stageDeltaObservationsEachReturnsOnCall map[int]struct {
 		result1 error
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsEach(arg1 context.Context, arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error) error {
-	fake.deliveryAttemptsEachMutex.Lock()
-	ret, specificReturn := fake.deliveryAttemptsEachReturnsOnCall[len(fake.deliveryAttemptsEachArgsForCall)]
-	fake.deliveryAttemptsEachArgsForCall = append(fake.deliveryAttemptsEachArgsForCall, struct {
+func (fake *StageDeltaSource) StageDeltaObservationsEach(arg1 context.Context, arg2 func(pairID uint8, seconds float64) error) error {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	ret, specificReturn := fake.stageDeltaObservationsEachReturnsOnCall[len(fake.stageDeltaObservationsEachArgsForCall)]
+	fake.stageDeltaObservationsEachArgsForCall = append(fake.stageDeltaObservationsEachArgsForCall, struct {
 		arg1 context.Context
-		arg2 func(pkg.ItemID, pkg.DeliveryAttempt) error
+		arg2 func(pairID uint8, seconds float64) error
 	}{arg1, arg2})
-	stub := fake.DeliveryAttemptsEachStub
-	fakeReturns := fake.deliveryAttemptsEachReturns
-	fake.recordInvocation("DeliveryAttemptsEach", []interface{}{arg1, arg2})
-	fake.deliveryAttemptsEachMutex.Unlock()
+	stub := fake.StageDeltaObservationsEachStub
+	fakeReturns := fake.stageDeltaObservationsEachReturns
+	fake.recordInvocation("StageDeltaObservationsEach", []interface{}{arg1, arg2})
+	fake.stageDeltaObservationsEachMutex.Unlock()
 	if stub != nil {
 		return stub(arg1, arg2)
 	}
@@ -58,106 +45,44 @@ func (fake *StageDeltaSource) DeliveryAttemptsEach(arg1 context.Context, arg2 fu
 	return fakeReturns.result1
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsEachCallCount() int {
-	fake.deliveryAttemptsEachMutex.RLock()
-	defer fake.deliveryAttemptsEachMutex.RUnlock()
-	return len(fake.deliveryAttemptsEachArgsForCall)
+func (fake *StageDeltaSource) StageDeltaObservationsEachCallCount() int {
+	fake.stageDeltaObservationsEachMutex.RLock()
+	defer fake.stageDeltaObservationsEachMutex.RUnlock()
+	return len(fake.stageDeltaObservationsEachArgsForCall)
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsEachCalls(stub func(context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) error) {
-	fake.deliveryAttemptsEachMutex.Lock()
-	defer fake.deliveryAttemptsEachMutex.Unlock()
-	fake.DeliveryAttemptsEachStub = stub
+func (fake *StageDeltaSource) StageDeltaObservationsEachCalls(stub func(context.Context, func(pairID uint8, seconds float64) error) error) {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	defer fake.stageDeltaObservationsEachMutex.Unlock()
+	fake.StageDeltaObservationsEachStub = stub
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsEachArgsForCall(i int) (context.Context, func(pkg.ItemID, pkg.DeliveryAttempt) error) {
-	fake.deliveryAttemptsEachMutex.RLock()
-	defer fake.deliveryAttemptsEachMutex.RUnlock()
-	argsForCall := fake.deliveryAttemptsEachArgsForCall[i]
+func (fake *StageDeltaSource) StageDeltaObservationsEachArgsForCall(i int) (context.Context, func(pairID uint8, seconds float64) error) {
+	fake.stageDeltaObservationsEachMutex.RLock()
+	defer fake.stageDeltaObservationsEachMutex.RUnlock()
+	argsForCall := fake.stageDeltaObservationsEachArgsForCall[i]
 	return argsForCall.arg1, argsForCall.arg2
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsEachReturns(result1 error) {
-	fake.deliveryAttemptsEachMutex.Lock()
-	defer fake.deliveryAttemptsEachMutex.Unlock()
-	fake.DeliveryAttemptsEachStub = nil
-	fake.deliveryAttemptsEachReturns = struct {
+func (fake *StageDeltaSource) StageDeltaObservationsEachReturns(result1 error) {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	defer fake.stageDeltaObservationsEachMutex.Unlock()
+	fake.StageDeltaObservationsEachStub = nil
+	fake.stageDeltaObservationsEachReturns = struct {
 		result1 error
 	}{result1}
 }
 
-func (fake *StageDeltaSource) DeliveryAttemptsEachReturnsOnCall(i int, result1 error) {
-	fake.deliveryAttemptsEachMutex.Lock()
-	defer fake.deliveryAttemptsEachMutex.Unlock()
-	fake.DeliveryAttemptsEachStub = nil
-	if fake.deliveryAttemptsEachReturnsOnCall == nil {
-		fake.deliveryAttemptsEachReturnsOnCall = make(map[int]struct {
+func (fake *StageDeltaSource) StageDeltaObservationsEachReturnsOnCall(i int, result1 error) {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	defer fake.stageDeltaObservationsEachMutex.Unlock()
+	fake.StageDeltaObservationsEachStub = nil
+	if fake.stageDeltaObservationsEachReturnsOnCall == nil {
+		fake.stageDeltaObservationsEachReturnsOnCall = make(map[int]struct {
 			result1 error
 		})
 	}
-	fake.deliveryAttemptsEachReturnsOnCall[i] = struct {
-		result1 error
-	}{result1}
-}
-
-func (fake *StageDeltaSource) HistoryEach(arg1 context.Context, arg2 func(pkg.Item) error) error {
-	fake.historyEachMutex.Lock()
-	ret, specificReturn := fake.historyEachReturnsOnCall[len(fake.historyEachArgsForCall)]
-	fake.historyEachArgsForCall = append(fake.historyEachArgsForCall, struct {
-		arg1 context.Context
-		arg2 func(pkg.Item) error
-	}{arg1, arg2})
-	stub := fake.HistoryEachStub
-	fakeReturns := fake.historyEachReturns
-	fake.recordInvocation("HistoryEach", []interface{}{arg1, arg2})
-	fake.historyEachMutex.Unlock()
-	if stub != nil {
-		return stub(arg1, arg2)
-	}
-	if specificReturn {
-		return ret.result1
-	}
-	return fakeReturns.result1
-}
-
-func (fake *StageDeltaSource) HistoryEachCallCount() int {
-	fake.historyEachMutex.RLock()
-	defer fake.historyEachMutex.RUnlock()
-	return len(fake.historyEachArgsForCall)
-}
-
-func (fake *StageDeltaSource) HistoryEachCalls(stub func(context.Context, func(pkg.Item) error) error) {
-	fake.historyEachMutex.Lock()
-	defer fake.historyEachMutex.Unlock()
-	fake.HistoryEachStub = stub
-}
-
-func (fake *StageDeltaSource) HistoryEachArgsForCall(i int) (context.Context, func(pkg.Item) error) {
-	fake.historyEachMutex.RLock()
-	defer fake.historyEachMutex.RUnlock()
-	argsForCall := fake.historyEachArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
-}
-
-func (fake *StageDeltaSource) HistoryEachReturns(result1 error) {
-	fake.historyEachMutex.Lock()
-	defer fake.historyEachMutex.Unlock()
-	fake.HistoryEachStub = nil
-	fake.historyEachReturns = struct {
-		result1 error
-	}{result1}
-}
-
-func (fake *StageDeltaSource) HistoryEachReturnsOnCall(i int, result1 error) {
-	fake.historyEachMutex.Lock()
-	defer fake.historyEachMutex.Unlock()
-	fake.HistoryEachStub = nil
-	if fake.historyEachReturnsOnCall == nil {
-		fake.historyEachReturnsOnCall = make(map[int]struct {
-			result1 error
-		})
-	}
-	fake.historyEachReturnsOnCall[i] = struct {
+	fake.stageDeltaObservationsEachReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }
