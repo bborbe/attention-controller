@@ -28,6 +28,9 @@
 //   - A card is single-use: `used_at` is written before the command starts, so a
 //     replayed approval cannot re-run anything.
 //   - A declined command is not re-offered for the decline cooldown (2 h).
+//   - A MANAGER decline is reported separately (`DECLINED (manager):`) and does
+//     not start that cooldown: the cooldown exists to stop re-asking the
+//     operator, and a manager's no is not the operator's.
 //
 // OUTPUT TOKENS (read the token; an approved command's exit status is passed
 // through unchanged, so `EXIT: 3` is the command's own code)
@@ -37,12 +40,14 @@
 //	APPROVED: <item_id>    the operator said run it; the command follows
 //	PENDING: <item_id>     timed out unanswered -- the card is still on the board
 //	DECLINED: <item_id>    the operator said no; nothing ran
+//	DECLINED (manager):    a manager tier said no; nothing ran, no operator cooldown
 //	HIDDEN: <item_id>      the operator filed it elsewhere; nothing ran
 //	FAILED: <reason>       store unreachable, or the card is unreadable
 //	REFUSED: <reason>      bad arguments, or the card and the request disagree
 //
 // Exit codes: 0 approved and the command succeeded, the command's own rc when it
-// failed, 4 pending, 3 declined, 5 hidden, 1 store failure, 2 refused.
+// failed, 4 pending, 3 declined, 6 manager-declined, 5 hidden, 1 store failure,
+// 2 refused.
 package main
 
 import (
@@ -116,6 +121,10 @@ const (
 	exitDeclined     = 3
 	exitPending      = 4
 	exitHidden       = 5
+	// exitManagerDeclined is a decline by a MANAGER tier. It is distinct from
+	// exitDeclined so the caller can re-post to the operator without the
+	// operator's decline cooldown suppressing it (SC4's decline split).
+	exitManagerDeclined = 6
 )
 
 var (
@@ -605,6 +614,28 @@ func verdict(item *pkg.Item) (string, string) {
 	return "unanswered", text
 }
 
+// managerDecline reports whether a declined card was declined by a MANAGER tier
+// rather than the operator.
+//
+// The tier that owns a card is recorded on its Target as a kinded subject —
+// `goal:<slug>`, `topic:<slug>` or `fleet` — and it survives the answer, so the
+// decline's source is readable at poll time with no registry lookup.
+//
+// ⚠️ The discriminator is Target, NOT AnsweredBy/ResolvedBy. Measured 2026-12-04
+// on cards 7fa7e14b and 21c74730: AnsweredBy carries the answerer identity
+// (`supervisor:gate-answerer`) and ResolvedBy the answering session id — neither
+// carries the kinded subject, so keying on them would misread every manager
+// answer as an operator one.
+func managerDecline(item *pkg.Item) bool {
+	if item == nil {
+		return false
+	}
+	target := string(item.Target)
+	return target == string(pkg.FleetTarget) ||
+		strings.HasPrefix(target, pkg.GoalTargetPrefix) ||
+		strings.HasPrefix(target, pkg.TopicTargetPrefix)
+}
+
 // attribution reports (ok, why-not): was this answered by a client that is not
 // the asker? Three guards: a real client answered, that client is not automated,
 // and the answer is not self-approval.
@@ -674,6 +705,14 @@ func waitAndRun(
 				onApprove,
 			)
 		case "declined":
+			if managerDecline(item) {
+				fmt.Fprintf(
+					opts.Stdout,
+					"DECLINED (manager): %s -- nothing ran; no operator cooldown applied\n",
+					itemID,
+				)
+				return exitManagerDeclined
+			}
 			fmt.Fprintf(opts.Stdout, "DECLINED: %s -- nothing ran\n", itemID)
 			return exitDeclined
 		case "hidden":
@@ -941,6 +980,9 @@ func runCommand(
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID)
 	})
+	// Only an OPERATOR decline starts the cooldown. A manager decline returns
+	// exitManagerDeclined, so the worker's re-post to the operator is not
+	// suppressed by a cooldown meant for the operator (SC4's decline split).
 	if rc == exitDeclined {
 		recordDecline(ctx, opts.StateDir, key, itemID)
 	}
