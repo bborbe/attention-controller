@@ -318,12 +318,14 @@ func (a *attentionStore) backfillStageDeltaObservations(
 			return nil
 		},
 	); err != nil {
-		return errors.Wrap(ctx, err, "backfill stage-delta observations failed")
+		// ⚠️ Bare: the caller wraps this closure's return once with the backfill
+		// context, and a second wrap here would repeat that prefix.
+		return err
 	}
 	if err := a.stageDeltaObservations.Add(
 		ctx, tx, stageDeltaObservationsMarkerKey, StageDeltaObservation{},
 	); err != nil {
-		return errors.Wrap(ctx, err, "mark stage-delta observations built failed")
+		return err
 	}
 	glog.Infof("stage-delta observations backfilled from %d history rows", written)
 	return nil
