@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -82,7 +83,21 @@ const stageDeltaObservationsMarkerKey = "!"
 // item's records from the id alone, without a scan — the same reason the history
 // index carries the creation time it needs to find its own row.
 func stageDeltaObservationKey(itemID ItemID, pairID uint8) string {
-	return itemID.String() + "|" + strconv.Itoa(int(pairID))
+	return itemID.String() + stageDeltaObservationSeparator + strconv.Itoa(int(pairID))
+}
+
+// stageDeltaObservationSeparator joins the item id to the pair id. It is the same
+// separator the history index uses, and it sorts above every character a hex id
+// can contain.
+const stageDeltaObservationSeparator = "|"
+
+// stageDeltaObservationItemID recovers the item id from a record key. The pair id
+// is the trailing segment, so the id is everything before the LAST separator.
+func stageDeltaObservationItemID(key string) ItemID {
+	if index := strings.LastIndex(key, stageDeltaObservationSeparator); index >= 0 {
+		return ItemID(key[:index])
+	}
+	return ItemID(key)
 }
 
 // recordStageDeltaObservations appends the records for the legs this write
@@ -215,9 +230,16 @@ func (a *attentionStore) removeStageDeltaObservations(
 // StageDeltaObservationsEach walks every completed leg once, handing the pair id
 // and its seconds to visit.
 //
-// ⚠️ It is a READ, and it is the only thing the stage-delta collector now
-// decodes: no item is unmarshalled on the scrape path, which is what the
-// redesign exists to remove.
+// ⚠️ It reproduces the history read's ONE narrowing: an expired OPEN item
+// contributes nothing. The old collector got that from `walkHistoryPage`; the
+// record fold has to ask for it explicitly, because a record outlives the
+// transition that wrote it and an OPEN item can pass its deadline before a Read
+// prunes it. Without this, the fold would count legs the replaced collector
+// excluded — a parity regression on the very comparison SC2 uses.
+//
+// ⚠️ The set comes from the OPEN index — open cards only, a bounded population —
+// never from the history index, so the ~40,000-row decode this redesign removes
+// stays removed. That is the only item decode left on the scrape path.
 //
 // A store that predates the bucket is backfilled first, once; the cost is the
 // old decode, paid on the first scrape after the upgrade rather than on every
@@ -229,7 +251,11 @@ func (a *attentionStore) StageDeltaObservationsEach(
 	if err := a.ensureStageDeltaObservations(ctx); err != nil {
 		return errors.Wrap(ctx, err, "ensure stage-delta observations failed")
 	}
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	expired, err := a.expiredOpenItemIDs(ctx)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read expired open items failed")
+	}
+	err = a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.stageDeltaObservations.Map(
 			ctx,
 			tx,
@@ -240,6 +266,9 @@ func (a *attentionStore) StageDeltaObservationsEach(
 				if key == stageDeltaObservationsMarkerKey {
 					return nil
 				}
+				if _, skip := expired[stageDeltaObservationItemID(key)]; skip {
+					return nil
+				}
 				return visit(observation.PairID, observation.Seconds)
 			},
 		)
@@ -248,6 +277,35 @@ func (a *attentionStore) StageDeltaObservationsEach(
 		return errors.Wrap(ctx, err, "stage-delta observations each failed")
 	}
 	return nil
+}
+
+// expiredOpenItemIDs returns the ids of OPEN items past their deadline — the one
+// population the history read excludes.
+//
+// ⚠️ It walks the OPEN index, not the history index. The open population is the
+// board's live cards, bounded by what is actually open; the history index is
+// every card ever written, which is the decode this redesign exists to remove.
+func (a *attentionStore) expiredOpenItemIDs(
+	ctx context.Context,
+) (map[ItemID]struct{}, error) {
+	expired := make(map[ItemID]struct{})
+	now := a.currentDateTimeGetter.Now()
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.openIndex.Map(
+			ctx,
+			tx,
+			func(ctx context.Context, key string, item Item) error {
+				if historyPageRowExpired(&item, now) {
+					expired[item.ItemID] = struct{}{}
+				}
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "walk open index failed")
+	}
+	return expired, nil
 }
 
 // ensureStageDeltaObservations backfills the bucket once per store, from the

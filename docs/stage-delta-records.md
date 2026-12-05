@@ -65,4 +65,9 @@ reports.
 ## Reading
 
 `StageDeltaObservationsEach` walks the records; the collector folds them into the
-four histograms. No item is decoded on that path.
+four histograms. No history row is decoded on that path.
+
+The one item read is the OPEN index, used to skip an expired OPEN item exactly as
+the history walk does: a record outlives the transition that wrote it, so an open
+card can pass its deadline before a Read prunes it, and counting its legs would
+make the series differ from the one the history read produced.

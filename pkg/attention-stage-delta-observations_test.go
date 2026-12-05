@@ -233,6 +233,24 @@ var _ = Describe("Stage-delta observations", func() {
 		Expect(observations(attentionStore)).To(HaveLen(4))
 	})
 
+	// ⚠️ The history read's ONE narrowing is an expired OPEN item: the old
+	// collector got it from walkHistoryPage, so the fold must reproduce it or the
+	// two populations differ until a Read prunes the item.
+	It("excludes an expired OPEN item before it is pruned", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-7")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+
+		// Set the marker, so the exclusion is what this spec measures.
+		Expect(observations(attentionStore)).To(HaveLen(2))
+
+		// Past the default expiry, and deliberately NOT pruned: no Read is called.
+		now = now.Add(25 * stdtime.Hour)
+		Expect(observations(attentionStore)).To(BeEmpty())
+	})
+
 	// ⚠️ The marker is the trigger, so the fill runs ONCE. This is the negative
 	// half of the previous spec: a record deleted after the marker is set must
 	// stay deleted, because a read that re-walked history would restore it and the
