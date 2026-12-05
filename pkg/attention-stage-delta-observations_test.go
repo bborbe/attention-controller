@@ -232,4 +232,30 @@ var _ = Describe("Stage-delta observations", func() {
 		// A second read is served from the filled bucket, not re-filled.
 		Expect(observations(attentionStore)).To(HaveLen(4))
 	})
+
+	// ⚠️ The marker is the trigger, so the fill runs ONCE. This is the negative
+	// half of the previous spec: a record deleted after the marker is set must
+	// stay deleted, because a read that re-walked history would restore it and the
+	// fill would be running on every scrape.
+	It("fills once: a record deleted after the marker is set is not restored", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-6")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+
+		Expect(observations(attentionStore)).To(HaveLen(2))
+
+		bucketName := libkv.NewBucketName("attention-stage-delta-observations")
+		err = db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			bucket, bucketErr := tx.Bucket(ctx, bucketName)
+			if bucketErr != nil {
+				return bucketErr
+			}
+			return bucket.Delete(ctx, []byte(item.ItemID.String()+"|0"))
+		})
+		Expect(err).To(BeNil())
+
+		Expect(observations(attentionStore)).To(HaveLen(1))
+	})
 })

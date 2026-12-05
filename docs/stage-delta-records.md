@@ -48,11 +48,19 @@ the collector counts and grow without bound.
 ## Backfill
 
 A store that predates the bucket is filled once, on the first read, from the
-history index and the delivery attempts. The trigger is the
-`stage_delta_obs_seeded` marker — never "the bucket is empty": an interrupted
-fill leaves records behind, so an emptiness test would never re-enter. The
-marker is written in the final transaction, and the records are idempotent on
-their key, so a resumed fill overwrites rather than duplicates.
+history index and the delivery attempts. The history index is built first if it
+is absent or unbuilt, exactly as the history read does — walking a missing index
+would fill nothing and then pin an empty series.
+
+The whole fill is ONE transaction that also writes the `stage_delta_obs_seeded`
+marker, so an interrupted fill rolls back entirely: no records, no marker, and
+the next read redoes it. The trigger is the marker, never "the bucket is empty":
+a bucket emptied by anything else would otherwise never be refilled. The records
+are idempotent on their key, so a refill overwrites rather than duplicates.
+
+The walk applies the history read's own narrowing — an expired OPEN item
+contributes nothing — so the filled population is the population the collector
+reports.
 
 ## Reading
 

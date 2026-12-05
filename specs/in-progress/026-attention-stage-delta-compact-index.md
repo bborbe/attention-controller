@@ -35,7 +35,7 @@ On a store carrying ~40,000 history rows, a full 20-sample `/metrics` scrape win
 - [ ] **AC2 — The histogram is unchanged.** Running the pre-fix and post-fix builds against the same copy of a store produces an identical histogram: same label set, every bucket `_count` equal, same shares. *Evidence: the two captured `attention_stage_delta_seconds` families and a computed diff showing zero differences.*
 - [ ] **AC3 — Each completed leg is recorded exactly once.** An item carrying all five stage timestamps produces exactly one record per completed pair, and a re-write that does not complete a transition (a duplicate-suppressed push, a redundant delivery carrier) produces none. *Evidence: a test that drives the transitions and counts the records, plus a re-write case that adds none.*
 - [ ] **AC4 — Records are pruned with their item.** Pruning an expired item removes its records in the same transaction, so the record population and the history population cannot drift. *Evidence: a test that prunes an item and asserts its records are gone while its neighbours' remain.*
-- [ ] **AC5 — A pre-existing store is filled once and resumably.** A store without records is filled on first use with exactly one record per completed pair; **subsequent reads perform zero history-index and zero attempt-bucket walks** (a call counter on the fill stays at 1); an interrupted fill (marker unset, records partially written) resumes and still ends with exactly one per pair. *Evidence: the fill-call counter reads 1 after N reads; the interrupt-and-resume test counts one record per pair.*
+- [ ] **AC5 — A pre-existing store is filled once, atomically.** A store without records is filled on first use with exactly one record per completed pair; **subsequent reads perform zero history-index and zero attempt-bucket walks** — a record deleted after the marker is set is not restored. The fill is one transaction, so an interrupted fill rolls back whole (no records, no marker) and the next read redoes it. *Evidence: the deleted-record spec proves the fill does not re-run; the marker and the records are absent together after a rollback.*
 - [ ] **AC6 — The write-path cost is bounded.** The added write is a single small put in a transaction the store already commits; its cost is measured against a `< 50 µs/put` bound. *Evidence: the benchmark's quoted `ns/op` converted to µs, against the bound.*
 
 ## Verification
@@ -54,7 +54,7 @@ The behavioural acceptance (max sample under 2 s) is closed by the parent task's
 2. A record is written in the same transaction that completes the leg, keyed so the item's records can be deleted from the item id alone.
 3. A leg already completed is not recorded again: a duplicate-suppressed push (which rewrites creation time) and a redundant delivery carrier (which lands after settlement) add nothing.
 4. Deleting an item deletes its records in the same transaction, so the two populations stay identical.
-5. A store that has no records is filled once from the existing items and attempts, with a durable marker written in the final transaction; an interrupted fill resumes because the marker — not an empty set — is the trigger.
+5. A store that has no records is filled once from the existing items and attempts, in one transaction that also writes the durable marker; an interrupted fill rolls back whole, so the marker and the records are absent together and the next read redoes it. The history index is built first if it is absent or unbuilt, exactly as the history read does.
 6. The exposed metric family, its label set, its bucket edges, its `+Inf` handling and its recompute counter are unchanged.
 
 ## Constraints
@@ -78,7 +78,8 @@ The behavioural acceptance (max sample under 2 s) is closed by the parent task's
 | Trigger | Expected behavior | Recovery |
 |---|---|---|
 | A store predates the records | One-time fill from the history index and attempts, marker written last | A failed fill leaves the marker unset; the next read resumes |
-| Fill interrupted mid-way | Records partially written, marker unset | Next read re-walks and overwrites idempotently |
+| Fill interrupted mid-way | The transaction rolls back: no records, no marker | Next read redoes the whole fill |
+| The history index is absent or unbuilt | It is built once before the walk, as the history read does | Automatic |
 | Two readers start the fill together | bbolt admits one writer; the second re-checks the marker inside the transaction and does nothing | None needed |
 | A record put fails inside the item transaction | The transition fails with it — no half-written item | Retry the transition; the record is written with it or not at all |
 | Item pruned | Its records removed in the same transaction | None needed |

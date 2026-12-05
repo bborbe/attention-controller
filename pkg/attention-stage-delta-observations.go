@@ -265,6 +265,13 @@ func (a *attentionStore) ensureStageDeltaObservations(ctx context.Context) error
 	if built {
 		return nil
 	}
+	// ⚠️ The history index can be absent or unbuilt on a store that predates it.
+	// Walking it raw would return nothing, and the marker written below would then
+	// pin an empty series forever. `ensureHistoryIndex` builds it once, exactly as
+	// HistoryEach does before its own walk.
+	if err := a.ensureHistoryIndex(ctx); err != nil {
+		return errors.Wrap(ctx, err, "ensure history index failed")
+	}
 	// The fold needs the settlement of each delivered attempt, so the attempts
 	// are read first — the same two walks the collector used to perform.
 	deliveries, err := a.deliveredAttempts(ctx)
@@ -299,13 +306,17 @@ func (a *attentionStore) backfillStageDeltaObservations(
 		return nil
 	}
 	written := 0
-	if err := a.historyIndex.Map(
+	// ⚠️ `walkHistoryPage`, never the raw index: it applies the SAME narrowing
+	// HistoryEach does — an expired OPEN item contributes nothing to the history
+	// population, so counting it here would make the filled series differ from the
+	// one the collector reports. It also skips the built-marker by name.
+	if _, err := a.walkHistoryPage(
 		ctx,
 		tx,
-		func(ctx context.Context, key string, item Item) error {
-			if key == historyIndexMarkerKey {
-				return nil
-			}
+		0,
+		0,
+		newHistoryMatcher(nil),
+		func(item Item) error {
 			delivered, hasDelivery := deliveries[item.ItemID]
 			var deliveredAt *libtime.DateTime
 			if hasDelivery {

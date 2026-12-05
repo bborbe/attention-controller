@@ -670,8 +670,6 @@ func (a *attentionStore) putItem(ctx context.Context, tx libkv.Tx, item Item) er
 	if err := a.store.Add(ctx, tx, item.ItemID.String(), item); err != nil {
 		return errors.Wrap(ctx, err, "add item failed")
 	}
-	// ⚠️ Written HERE, with the item, so a record cannot describe a transition
-	// the item write rolled back — the same atomicity the indexes rely on.
 	if err := a.recordStageDeltaObservations(ctx, tx, item, previous); err != nil {
 		return err
 	}
@@ -757,8 +755,10 @@ func (a *attentionStore) removeItem(ctx context.Context, tx libkv.Tx, key string
 	if err := a.removeAttemptEntry(ctx, tx, key); err != nil {
 		return err
 	}
-	// ⚠️ The stage-delta records go with their item, in this same transaction, so
-	// the two populations cannot drift.
+	// ⚠️ Records go with their item; nil means the row was already gone.
+	if item == nil {
+		return nil
+	}
 	return a.removeStageDeltaObservations(ctx, tx, item.ItemID)
 }
 
