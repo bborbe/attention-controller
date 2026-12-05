@@ -245,11 +245,7 @@ func (f *fakeTranscriptReader) GateEvidence(path string) TranscriptGateEvidence 
 	evidence.PendingToolCall, evidence.PendingToolKnown = f.PendingToolCall(sessionID)
 	evidence.ModifiedAt, evidence.ModifiedAtKnown = f.ModifiedAt(sessionID)
 	evidence.CloserTail, _ = readTranscriptWindow(path, nil)
-	evidence.ChannelTail, _ = readRecentTail(
-		path,
-		managerStuckPermChannelWindow,
-		managerStuckReadMaxBytes,
-	)
+	evidence.ChannelTail, _ = readRecentTail(path, managerStuckPermChannelWindow)
 	return evidence
 }
 

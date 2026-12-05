@@ -217,12 +217,11 @@ type transcriptReader struct {
 
 // transcriptRecentTail is one cached wide tail and the file state it describes.
 type transcriptRecentTail struct {
-	size     int64
-	mtime    time.Time
-	window   time.Duration
-	maxBytes int64
-	tail     []byte
-	ok       bool
+	size   int64
+	mtime  time.Time
+	window time.Duration
+	tail   []byte
+	ok     bool
 }
 
 // recentTail returns the gate's wide channel tail, serving it from cache when
@@ -231,11 +230,10 @@ type transcriptRecentTail struct {
 func (r *transcriptReader) recentTail(
 	path string,
 	window time.Duration,
-	maxBytes int64,
 ) ([]byte, bool) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return readRecentTail(path, window, maxBytes)
+		return readRecentTail(path, window)
 	}
 	r.mu.Lock()
 	cached, hit := r.recentTails[path]
@@ -243,22 +241,20 @@ func (r *transcriptReader) recentTail(
 	if hit &&
 		cached.size == info.Size() &&
 		cached.mtime.Equal(info.ModTime()) &&
-		cached.window == window &&
-		cached.maxBytes == maxBytes {
+		cached.window == window {
 		return cached.tail, cached.ok
 	}
-	tail, ok := readRecentTail(path, window, maxBytes)
+	tail, ok := readRecentTail(path, window)
 	r.mu.Lock()
 	if r.recentTails == nil {
 		r.recentTails = make(map[string]transcriptRecentTail)
 	}
 	r.recentTails[path] = transcriptRecentTail{
-		size:     info.Size(),
-		mtime:    info.ModTime(),
-		window:   window,
-		maxBytes: maxBytes,
-		tail:     tail,
-		ok:       ok,
+		size:   info.Size(),
+		mtime:  info.ModTime(),
+		window: window,
+		tail:   tail,
+		ok:     ok,
 	}
 	r.mu.Unlock()
 	return tail, ok
@@ -397,7 +393,6 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 	evidence.ChannelTail, _ = r.recentTail(
 		path,
 		managerStuckPermChannelWindow,
-		managerStuckReadMaxBytes,
 	)
 	return evidence
 }
