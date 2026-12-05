@@ -107,6 +107,67 @@ var _ = Describe("transcript reader", func() {
 				To(BeTrue())
 		})
 
+		// ⚠️ A line submitted into a BUSY session is queued, not taken as a turn:
+		// the harness records only a queue-operation enqueue until the turn ends.
+		// Captured shape from session ba3e6222, 2026-12-05.
+		It("finds a delivered line queued into a busy session", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-05T09:13:56.783Z",`+
+					`"sessionId":"`+sessionID+`","content":"Operator answer, via attention board: restart it [a0c24bcf]"}`+"\n",
+			)
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeTrue())
+		})
+
+		It("does not treat an enqueue of a different line as delivery", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"queue-operation","operation":"enqueue",`+
+					`"content":"Operator answer, via attention board: not now [a0c24bcf]"}`+"\n")
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeFalse())
+		})
+
+		It("does not treat a queue-operation without content as delivery", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"queue-operation","operation":"dequeue","sessionId":"`+sessionID+`"}`+"\n")
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeFalse())
+		})
+
+		It("counts only enqueue, not a remove that quotes the line", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn",`+
+					`"content":"Operator answer, via attention board: restart it [a0c24bcf]"}`+"\n")
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeFalse())
+		})
+
 		It("ignores an assistant record that merely quotes the line", func() {
 			writeTranscript(root, sessionID,
 				`{"type":"assistant","message":{"content":[{"type":"text",`+
