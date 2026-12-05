@@ -370,6 +370,29 @@ var _ = Describe("approve-run", func() {
 			Expect(run_.calls).To(BeEmpty())
 		})
 
+		// SC3 — the automation guard is never widened. A card the classifier
+		// reserved for the operator (target `operator`) whose answer claims
+		// automation still refuses; relaxing the guard for the manager tier must
+		// not touch the operator tier.
+		It("refuses an automation answer on an operator-tier card", func() {
+			automated := true
+			item := answeredCard("git push --force origin master", dir, approveLabel)
+			item.Target = pkg.OperatorTarget
+			item.AnsweredClient.Automation = &automated
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return item, nil }
+
+			opts := newOptions("git push --force origin master")
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(exitRefused))
+			Expect(stdoutOf(opts)).To(ContainSubstring("automation: true"))
+			Expect(stdoutOf(opts)).To(ContainSubstring("gate is not released"))
+			Expect(run_.calls).To(BeEmpty())
+		})
+
 		It("refuses self-approval by the poster", func() {
 			item := answeredCard("echo hi", dir, approveLabel)
 			item.AnsweredBy = "producer-1"
@@ -405,6 +428,59 @@ var _ = Describe("approve-run", func() {
 			Expect(stdoutOf(opts)).To(ContainSubstring("not re-asking inside"))
 			Expect(store.posts).To(BeEmpty())
 			Expect(run_.calls).To(BeEmpty())
+		})
+
+		// SC4's decline split. A manager decline and an operator decline are two
+		// different signals: only the operator's starts the cooldown, because the
+		// cooldown exists to stop re-asking the operator and a manager's no is not
+		// the operator's. The two are separated by token and exit code so the
+		// worker's re-post arm can act on the manager case.
+		It("starts the operator cooldown on an operator decline", func() {
+			cmd := "echo hi"
+			item := answeredCard(cmd, dir, declineLabel)
+			item.Target = pkg.OperatorTarget
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return item, nil }
+
+			opts := newOptions(cmd)
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(exitDeclined))
+			Expect(stdoutOf(opts)).To(ContainSubstring("DECLINED: " + testItemID))
+			Expect(stdoutOf(opts)).NotTo(ContainSubstring("DECLINED (manager)"))
+			Expect(run_.calls).To(BeEmpty())
+
+			absDir, err := filepath.Abs(dir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(loadState(dir, stateKey(cmd, absDir)).DeclinedAt).NotTo(BeEmpty(),
+				"an operator decline must write the cooldown")
+		})
+
+		It("does not start the operator cooldown on a manager decline", func() {
+			cmd := "echo hi"
+			item := answeredCard(cmd, dir, declineLabel)
+			item.Target = pkg.Target("goal:Some Goal")
+			item.AnsweredBy = "supervisor:gate-answerer"
+			item.ResolvedBy = "manager-session"
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) { return item, nil }
+
+			opts := newOptions(cmd)
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(exitManagerDeclined))
+			Expect(stdoutOf(opts)).To(ContainSubstring("DECLINED (manager): " + testItemID))
+			Expect(stdoutOf(opts)).NotTo(ContainSubstring("not re-asking inside"))
+			Expect(run_.calls).To(BeEmpty())
+
+			absDir, err := filepath.Abs(dir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(loadState(dir, stateKey(cmd, absDir)).DeclinedAt).To(BeEmpty(),
+				"a manager decline must not write the operator decline cooldown")
 		})
 	})
 
