@@ -851,20 +851,39 @@ func readTranscriptWindow(path string, since *int64) ([]byte, bool) {
 }
 
 // transcriptRecordQuotes reports whether one transcript line is a user or
-// api-request-blob record whose text contains want.
+// api-request-blob record whose text contains want, or a queue-operation
+// enqueue record whose content contains want.
+//
+// ⚠️ The enqueue arm is what proves a delivery into a BUSY session. A line
+// submitted while the session is mid-turn is queued, not taken as a turn: the
+// harness writes `{"type":"queue-operation","operation":"enqueue","content":…}`
+// and redraws the composer with the queued-messages hint, which reads as empty.
+// Without this arm the submit proof saw an empty composer and no transcript
+// record, reported "changed before Enter 2 … delivery uncertain", and the
+// retry typed the answer a second time. Measured 2026-12-05 on v0.122.1: three
+// answers to one busy session were each enqueued twice, ~13 min apart.
+//
+// Only `enqueue` counts. Every `remove` observed carries reason
+// `absorbed_mid_turn` or `delivered_to_agent`, both following an enqueue that
+// is already proof, so neither `remove` nor `dequeue` adds anything.
 func transcriptRecordQuotes(chunk string, want string) bool {
 	chunk = strings.TrimSpace(chunk)
 	if chunk == "" {
 		return false
 	}
 	var record struct {
-		Type    string `json:"type"`
-		Message *struct {
+		Type      string          `json:"type"`
+		Operation string          `json:"operation"`
+		Content   json.RawMessage `json:"content"`
+		Message   *struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(chunk), &record); err != nil {
 		return false // the first line of a tail read is usually a partial record
+	}
+	if record.Type == "queue-operation" {
+		return queuedRecordQuotes(record.Operation, record.Content, want)
 	}
 	if record.Type != "user" && record.Type != "api-request-blob" {
 		return false
@@ -878,6 +897,19 @@ func transcriptRecordQuotes(chunk string, want string) bool {
 		}
 	}
 	return false
+}
+
+// queuedRecordQuotes reports whether a queue-operation record is an enqueue
+// whose string content contains want. A non-string content proves nothing.
+func queuedRecordQuotes(operation string, content json.RawMessage, want string) bool {
+	if operation != "enqueue" || len(content) == 0 {
+		return false
+	}
+	var text string
+	if err := json.Unmarshal(content, &text); err != nil {
+		return false
+	}
+	return strings.Contains(text, want)
 }
 
 // transcriptMessageTexts returns a message content's text whether it is a bare
