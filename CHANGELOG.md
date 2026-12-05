@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.123.2
 
 - fix: **a gate is routed to the manager that spawned its worker before the card climbs, so the gate-answerer stops refusing its own worker's gate on ownership.** `wakePass.keeps` gains a SPAWNER-FIRST branch: while the producer's spawner is a live manager in the same vault, the card is kept for that spawner at the goal tier instead of the structural goal/topic manager — the answerer's `own-park-check.py` accepts the spawn edge unconditionally, so this is the one route that cannot land on a manager which must then refuse "not this session's worker". An operator-only target still escalates past every manager (the inverted control), a climbed target (`topic:` / `fleet` / `operator`) still routes by its stored target, and a dead spawner lets the card climb to its goal tier. Measured 2026-12-04: 30 of 32 tier-manager ownership refusals read `scope unresolved: session <checker> is stamped on no task or goal page` — the card reached a manager that never spawned the worker and so could not admit it. Task: 5803f894-969b-46c4-86c3-0c0468a4c2b6
 
