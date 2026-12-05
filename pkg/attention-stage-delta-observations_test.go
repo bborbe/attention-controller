@@ -42,8 +42,11 @@ var _ = Describe("Stage-delta observations", func() {
 		)
 	}
 
-	push := func(attentionStore pkg.AttentionStore, dedupKey string) *pkg.Item {
-		askedAt := libtime.DateTime(now.Add(-5 * stdtime.Second))
+	pushAt := func(
+		attentionStore pkg.AttentionStore,
+		dedupKey string,
+		askedAt libtime.DateTime,
+	) *pkg.Item {
 		item, err := attentionStore.Push(ctx, pkg.PushRequest{
 			ProducerID:      pkg.ProducerID("session-a"),
 			ProducerKind:    pkg.SessionProducerKind,
@@ -56,6 +59,11 @@ var _ = Describe("Stage-delta observations", func() {
 		})
 		Expect(err).To(BeNil())
 		return item
+	}
+
+	// push is the common case: the gate was asked five seconds before the push.
+	push := func(attentionStore pkg.AttentionStore, dedupKey string) *pkg.Item {
+		return pushAt(attentionStore, dedupKey, libtime.DateTime(now.Add(-5*stdtime.Second)))
 	}
 
 	answer := func(attentionStore pkg.AttentionStore, item *pkg.Item) {
@@ -116,6 +124,27 @@ var _ = Describe("Stage-delta observations", func() {
 			}
 		}
 		return ids
+	}
+
+	// hasObservation reports whether a pair is recorded at all.
+	hasObservation := func(attentionStore pkg.AttentionStore, pairID uint8) bool {
+		for _, observation := range observations(attentionStore) {
+			if observation.PairID == pairID {
+				return true
+			}
+		}
+		return false
+	}
+
+	// secondsFor returns the recorded seconds for one pair, failing when absent.
+	secondsFor := func(attentionStore pkg.AttentionStore, pairID uint8) float64 {
+		for _, observation := range observations(attentionStore) {
+			if observation.PairID == pairID {
+				return observation.Seconds
+			}
+		}
+		Fail("no observation for the requested pair")
+		return 0
 	}
 
 	BeforeEach(func() {
@@ -231,6 +260,46 @@ var _ = Describe("Stage-delta observations", func() {
 		Expect(observations(attentionStore)).To(HaveLen(4))
 		// A second read is served from the filled bucket, not re-filled.
 		Expect(observations(attentionStore)).To(HaveLen(4))
+	})
+
+	// ⚠️ A record is a snapshot of two instants, and a suppressed push MOVES
+	// created_at. Appending only on the first completion left the old snapshot in
+	// place, so the fold reported a leg the item no longer described.
+	It("reconciles the records when a suppressed push moves created_at", func() {
+		attentionStore := store()
+		askedAt := libtime.DateTime(now.Add(-5 * stdtime.Second))
+		pushAt(attentionStore, "gate-8", askedAt)
+		Expect(observations(attentionStore)).To(HaveLen(1))
+
+		now = now.Add(10 * stdtime.Second)
+		// Same ask instant, later creation: the re-push moves created_at only.
+		pushAt(attentionStore, "gate-8", askedAt)
+
+		// asked→created was 5 s at creation; created_at moved 10 s later, so it is
+		// now 15 s — the value the read-time collector would compute.
+		Expect(secondsFor(attentionStore, pkg.StageDeltaAskedToCreated)).To(
+			BeNumerically("==", 15),
+		)
+	})
+
+	// ⚠️ A reopen CLEARS answered_at, so the answered leg no longer exists on the
+	// item and must not exist in the records either.
+	It("removes the answered legs when the card is reopened", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-9")
+		now = now.Add(stdtime.Second)
+		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		now = now.Add(stdtime.Second)
+		answer(attentionStore, item)
+		Expect(hasObservation(attentionStore, pkg.StageDeltaDisplayedToAnswered)).To(BeTrue())
+
+		_, err = attentionStore.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "", "delivery bound exceeded", nil,
+		)
+		Expect(err).To(BeNil())
+
+		Expect(hasObservation(attentionStore, pkg.StageDeltaDisplayedToAnswered)).To(BeFalse())
 	})
 
 	// ⚠️ The history read's ONE narrowing is an expired OPEN item: the old

@@ -100,13 +100,20 @@ func stageDeltaObservationItemID(key string) ItemID {
 	return ItemID(key)
 }
 
-// recordStageDeltaObservations appends the records for the legs this write
-// COMPLETES, inside the caller's transaction.
+// recordStageDeltaObservations brings the item's three item-derived records in
+// line with this write: it writes a leg this write COMPLETES and REMOVES one it
+// INVALIDATES.
 //
-// ⚠️ It fires on a TRANSITION, never on a write. `previous` is the item as it
-// was stored before this write, so a re-write that carries an already-present
-// timestamp produces nothing — which is what keeps a duplicate-suppressed push
-// (it rewrites CreatedAt) and a redundant delivery carrier from double-counting.
+// ⚠️ Reconciliation, not append-on-first-completion. A record is a snapshot of
+// two timestamps, and the item can move them after the record is written: a
+// duplicate-suppressed push rewrites `CreatedAt`, and a reopen clears
+// `AnsweredAt`. Appending only on the first completion left those records stale,
+// so the fold reported legs the read-time collector no longer saw — the parity
+// regression AC2 exists to catch.
+//
+// ⚠️ It still fires only when a timestamp CHANGED (`previous` vs `item`), so a
+// re-write that carries the same instants writes nothing — which is what keeps a
+// redundant delivery carrier from double-counting.
 func (a *attentionStore) recordStageDeltaObservations(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -115,32 +122,47 @@ func (a *attentionStore) recordStageDeltaObservations(
 ) error {
 	createdAt := item.CreatedAt
 	pairs := []struct {
-		id       uint8
-		from     *libtime.DateTime
-		to       *libtime.DateTime
-		complete bool
+		id      uint8
+		from    *libtime.DateTime
+		to      *libtime.DateTime
+		changed bool
 	}{
 		{
-			id:       StageDeltaAskedToCreated,
-			from:     item.AskedAt,
-			to:       &createdAt,
-			complete: previous == nil,
+			id:   StageDeltaAskedToCreated,
+			from: item.AskedAt,
+			to:   &createdAt,
+			changed: previous == nil ||
+				!sameDateTimeValue(previous.CreatedAt, item.CreatedAt) ||
+				!sameDateTime(previous.AskedAt, item.AskedAt),
 		},
 		{
-			id:       StageDeltaCreatedToDisplayed,
-			from:     &createdAt,
-			to:       item.DisplayedAt,
-			complete: previous == nil || previous.DisplayedAt == nil,
+			id:   StageDeltaCreatedToDisplayed,
+			from: &createdAt,
+			to:   item.DisplayedAt,
+			changed: previous == nil ||
+				!sameDateTimeValue(previous.CreatedAt, item.CreatedAt) ||
+				!sameDateTime(previous.DisplayedAt, item.DisplayedAt),
 		},
 		{
-			id:       StageDeltaDisplayedToAnswered,
-			from:     item.DisplayedAt,
-			to:       item.AnsweredAt,
-			complete: previous == nil || previous.AnsweredAt == nil,
+			id:   StageDeltaDisplayedToAnswered,
+			from: item.DisplayedAt,
+			to:   item.AnsweredAt,
+			changed: previous == nil ||
+				!sameDateTime(previous.DisplayedAt, item.DisplayedAt) ||
+				!sameDateTime(previous.AnsweredAt, item.AnsweredAt),
 		},
 	}
 	for _, pair := range pairs {
-		if !pair.complete {
+		if !pair.changed {
+			continue
+		}
+		// ⚠️ A pair that is no longer complete is REMOVED, not skipped: a reopen
+		// clears AnsweredAt, and a record left behind would report a leg the
+		// read-time collector no longer sees.
+		if pair.from == nil || pair.to == nil {
+			if err := a.removeStageDeltaObservation(ctx, tx, item.ItemID, pair.id); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := a.putStageDeltaObservation(
@@ -149,7 +171,27 @@ func (a *attentionStore) recordStageDeltaObservations(
 			return err
 		}
 	}
+	// ⚠️ The delivered leg is measured from the ANSWER's instant, so a changed or
+	// cleared AnsweredAt invalidates it; the next delivered attempt rewrites it.
+	if previous != nil && !sameDateTime(previous.AnsweredAt, item.AnsweredAt) {
+		return a.removeStageDeltaObservation(
+			ctx, tx, item.ItemID, StageDeltaAnsweredToDelivered,
+		)
+	}
 	return nil
+}
+
+// sameDateTime reports whether two optional instants are the same instant.
+func sameDateTime(left, right *libtime.DateTime) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.Time().Equal(right.Time())
+}
+
+// sameDateTimeValue is sameDateTime for two required instants.
+func sameDateTimeValue(left, right libtime.DateTime) bool {
+	return left.Time().Equal(right.Time())
 }
 
 // recordStageDeltaDelivered appends the answered→delivered record when this
@@ -212,17 +254,31 @@ func (a *attentionStore) removeStageDeltaObservations(
 	itemID ItemID,
 ) error {
 	for pairID := uint8(0); pairID < StageDeltaPairCount; pairID++ {
-		key := stageDeltaObservationKey(itemID, pairID)
-		exists, err := a.stageDeltaObservations.Exists(ctx, tx, key)
-		if err != nil {
-			return errors.Wrapf(ctx, err, "check stage-delta observation %s failed", key)
+		if err := a.removeStageDeltaObservation(ctx, tx, itemID, pairID); err != nil {
+			return err
 		}
-		if !exists {
-			continue
-		}
-		if err := a.stageDeltaObservations.Remove(ctx, tx, key); err != nil {
-			return errors.Wrapf(ctx, err, "remove stage-delta observation %s failed", key)
-		}
+	}
+	return nil
+}
+
+// removeStageDeltaObservation drops one record, tolerating its absence so callers
+// stay idempotent.
+func (a *attentionStore) removeStageDeltaObservation(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	pairID uint8,
+) error {
+	key := stageDeltaObservationKey(itemID, pairID)
+	exists, err := a.stageDeltaObservations.Exists(ctx, tx, key)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "check stage-delta observation %s failed", key)
+	}
+	if !exists {
+		return nil
+	}
+	if err := a.stageDeltaObservations.Remove(ctx, tx, key); err != nil {
+		return errors.Wrapf(ctx, err, "remove stage-delta observation %s failed", key)
 	}
 	return nil
 }

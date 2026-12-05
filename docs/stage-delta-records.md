@@ -34,9 +34,24 @@ leg:
 | displayed→answered | the answer (`Answer`) |
 | answered→delivered | the first delivered attempt (`RecordAttempt`) |
 
-A write that does not complete a leg writes nothing: a duplicate-suppressed push
-rewrites `created_at` but does not re-create the item, and a redundant carrier
-after a settled delivery is not a new delivery.
+A write that does not complete a leg writes nothing: a redundant carrier after a
+settled delivery is not a new delivery.
+
+## Reconciliation
+
+A record is a snapshot of two instants, and the item can move them after the
+record is written. Every write compares the item with its stored previous value
+and brings the records in line:
+
+- a duplicate-suppressed push rewrites `created_at` (and `asked_at`), so the two
+  creation-dependent records are rewritten with the new values;
+- a reopen clears `answered_at`, so the displayed→answered record and any
+  answered→delivered record are **removed**;
+- a changed `answered_at` invalidates the answered→delivered record, which the
+  next delivered attempt rewrites.
+
+Without that reconciliation the fold would report legs the read-time collector no
+longer saw.
 
 ## Removal
 
