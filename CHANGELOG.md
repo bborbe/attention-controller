@@ -8,8 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.123.0
+## Unreleased
 
+- fix: **an answer queued into a busy session now counts as delivered, so it is no longer reported lost and typed a second time.** A busy session does not take a submitted line as a turn: it records `{"type":"queue-operation","operation":"enqueue","content":…}` in its transcript and redraws the composer with the queued-messages hint. The delivery proof in `pkg/transcript-reader.go` accepted only `user` and `api-request-blob` records, so `submit` saw an empty composer with no proof, reported `changed before Enter 2 (composer is empty) — delivery uncertain`, the card went undeliverable and reopened, and the retry queued a second copy. Measured 2026-12-05: three answers to the Fleet Manager were each enqueued twice, ~13 min apart. An `enqueue` record carrying the line is now proof; `remove` and `dequeue` are not. Task: 0b74e841-c1b5-48fb-ad22-98c21ef74f67
+
+## v0.123.0
 - feat: **an operator-only command is pinned per classifier form, and a manager decline is split from the operator's.** SC3: a table drives the REAL `permission-tier.py` per operator-only form the classifier names (prod / `make apply`, admin merge, secret-touching, force-push, cluster mutation, service restart, publish, remote host), re-rates each command as the pre-change reading (`operator`), and asserts the store still targets the operator and still refuses a manager's answer; a spec pins that `AnsweredClient.Automation: true` on an operator-tier card is still refused. SC4: `cmd/approve-run` now distinguishes a MANAGER decline from an operator decline — the discriminator is the card's `Target` (`goal:` / `topic:` / `fleet`), measured on cards `7fa7e14b` and `21c74730` where `AnsweredBy` / `ResolvedBy` carry the answerer identity and session id rather than the subject — printing `DECLINED (manager):` and returning a distinct exit code (`6`) so the operator decline cooldown is not applied to a manager's no. Task: abb433bc-5ba9-4375-aea2-42bfac057017
 
 ## v0.122.1
