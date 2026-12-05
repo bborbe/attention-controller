@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.123.1
 
 - fix: **an answer queued into a busy session now counts as delivered, so it is no longer reported lost and typed a second time.** A busy session does not take a submitted line as a turn: it records `{"type":"queue-operation","operation":"enqueue","content":…}` in its transcript and redraws the composer with the queued-messages hint. The delivery proof in `pkg/transcript-reader.go` accepted only `user` and `api-request-blob` records, so `submit` saw an empty composer with no proof, reported `changed before Enter 2 (composer is empty) — delivery uncertain`, the card went undeliverable and reopened, and the retry queued a second copy. Measured 2026-12-05: three answers to the Fleet Manager were each enqueued twice, ~13 min apart. An `enqueue` record carrying the line is now proof; `remove` and `dequeue` are not. Task: 0b74e841-c1b5-48fb-ad22-98c21ef74f67
 
