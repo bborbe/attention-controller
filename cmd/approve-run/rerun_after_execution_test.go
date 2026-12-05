@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -167,6 +168,50 @@ var _ = Describe("a re-run after the approved command already ran", func() {
 			"a changed reason is a new ask and must still post")
 		Expect(posted.String()).To(ContainSubstring("CARD: "),
 			"a changed reason must post a card, not refuse")
+
+		// The changed-reason card runs too, then the ORIGINAL payload is re-run.
+		// The state now cites the newer card, so only the consumed list can still
+		// recognise the first payload — and it must.
+		var secondID string
+		for _, line := range strings.Split(posted.String(), "\n") {
+			if strings.HasPrefix(line, "CARD: ") {
+				secondID = strings.TrimSpace(strings.TrimPrefix(line, "CARD: "))
+			}
+		}
+		Expect(secondID).NotTo(BeEmpty(), "the posted card's id must be readable")
+
+		_, err = store.Answer(
+			ctx,
+			pkg.ItemID(secondID),
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: approveLabel},
+			nil,
+			&pkg.AnsweredClient{
+				UserAgent:  "board",
+				RemoteAddr: "127.0.0.1",
+				Automation: &automation,
+			},
+		)
+		Expect(err).NotTo(HaveOccurred())
+
+		answered := base
+		answered.Stdout = &bytes.Buffer{}
+		answered.Reason = "a different reason"
+		answered.Wait = 0
+		Expect(run(ctx, answered)).To(Equal(0), "the changed-reason card runs")
+		Expect(runner.calls).To(Equal([]string{cmd, cmd}))
+
+		original := base
+		original.Stdout = &bytes.Buffer{}
+		original.Wait = 0
+		Expect(run(ctx, original)).To(Equal(exitRefused),
+			"the original payload is still consumed after a different reason ran")
+		Expect(storeClient.posts).To(Equal(1),
+			"re-running the original payload must not post a third card")
+		Expect(runner.calls).To(Equal([]string{cmd, cmd}),
+			"the original payload must not run a second time")
 	})
 
 	It("fails closed when the store cannot read the consumed card", func() {

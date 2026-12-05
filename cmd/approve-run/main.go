@@ -418,18 +418,35 @@ type options struct {
 	Clock        Clock
 }
 
+// consumedRecord is one answer this key's helper already executed.
+type consumedRecord struct {
+	Payload string `json:"payload,omitempty"`
+	ItemID  string `json:"item_id,omitempty"`
+	UsedAt  string `json:"used_at,omitempty"`
+}
+
 // state is the per-key record kept between invocations.
 type state struct {
-	ItemID     string `json:"item_id,omitempty"`
-	Cmd        string `json:"cmd,omitempty"`
-	Cwd        string `json:"cwd,omitempty"`
-	UsedAt     string `json:"used_at,omitempty"`
-	DeclinedAt string `json:"declined_at,omitempty"`
+	ItemID     string           `json:"item_id,omitempty"`
+	Cmd        string           `json:"cmd,omitempty"`
+	Cwd        string           `json:"cwd,omitempty"`
+	Payload    string           `json:"payload,omitempty"`
+	UsedAt     string           `json:"used_at,omitempty"`
+	DeclinedAt string           `json:"declined_at,omitempty"`
+	Consumed   []consumedRecord `json:"consumed,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
 func stateKey(cmd, cwd string) string {
 	sum := sha256.Sum256([]byte(cwd + "\x00" + cmd))
+	return hex.EncodeToString(sum[:])[:40]
+}
+
+// payloadFingerprint identifies a card payload. It is the helper's own record of
+// what it posted and ran, not a re-derivation of the store's ask identity — the
+// guard still reads the cited card back from the store for that.
+func payloadFingerprint(payload string) string {
+	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])[:40]
 }
 
@@ -471,14 +488,35 @@ func saveState(ctx context.Context, dir, key string, record state) error {
 }
 
 // markUsed records that the approved command is starting, BEFORE it runs, so a
-// long-running command is never mistaken for an unconsumed card.
-func markUsed(ctx context.Context, dir, key, itemID string) {
+// long-running command is never mistaken for an unconsumed card. The payload it
+// ran is kept per key, so a re-run of an ALREADY-RUN payload is still refused
+// after a different reason has posted and run a later card.
+func markUsed(ctx context.Context, dir, key, itemID, payload string) {
 	record := loadState(dir, key)
 	record.ItemID = itemID
 	record.UsedAt = nowISO(time.Now())
+	if payload != "" {
+		record.Consumed = appendConsumed(record.Consumed, consumedRecord{
+			Payload: payloadFingerprint(payload),
+			ItemID:  itemID,
+			UsedAt:  record.UsedAt,
+		})
+	}
 	if err := saveState(ctx, dir, key, record); err != nil {
 		glog.Warningf("approve-run: mark used for %s failed: %v", itemID, err)
 	}
+}
+
+// appendConsumed records one executed payload, replacing an earlier entry for the
+// same payload so the list stays one entry per payload.
+func appendConsumed(list []consumedRecord, entry consumedRecord) []consumedRecord {
+	out := make([]consumedRecord, 0, len(list)+1)
+	for _, existing := range list {
+		if existing.Payload != entry.Payload {
+			out = append(out, existing)
+		}
+	}
+	return append(out, entry)
 }
 
 // stateKeyForItem scans the state dir for the key whose item_id matches.
@@ -949,8 +987,12 @@ func runCommand(
 	if record.UsedAt == "" && record.ItemID != "" {
 		itemID := record.ItemID
 		fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
+		resumedPayload := record.Payload
+		if resumedPayload == "" {
+			resumedPayload = renderPayload(cmd, cwd, opts.Reason)
+		}
 		return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
-			markUsed(ctx, opts.StateDir, key, itemID)
+			markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
 		})
 	}
 
@@ -976,13 +1018,23 @@ func runCommand(
 		fmt.Fprintf(opts.Stdout, "FAILED: store returned no item id: %+v; nothing ran\n", item)
 		return exitStoreFailure
 	}
-	if err := saveState(ctx, opts.StateDir, key, state{ItemID: itemID, Cmd: cmd, Cwd: cwd}); err != nil {
+	payload := renderPayload(cmd, cwd, opts.Reason)
+	// ⚠️ Load-modify-save, not a fresh struct: the consumed list must survive a
+	// new post, or a re-run of an earlier payload would post a redundant twin.
+	next := loadState(opts.StateDir, key)
+	next.ItemID = itemID
+	next.Cmd = cmd
+	next.Cwd = cwd
+	next.Payload = payload
+	next.UsedAt = ""
+	next.DeclinedAt = ""
+	if err := saveState(ctx, opts.StateDir, key, next); err != nil {
 		glog.Warningf("approve-run: save state for %s failed: %v", itemID, err)
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
 
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
-		markUsed(ctx, opts.StateDir, key, itemID)
+		markUsed(ctx, opts.StateDir, key, itemID, payload)
 	})
 	// Only an OPERATOR decline starts the cooldown. A manager decline returns
 	// exitManagerDeclined, so the worker's re-post to the operator is not
@@ -1018,6 +1070,19 @@ func refuseConsumedReRun(
 	cmd, cwd string,
 	record state,
 ) (int, bool) {
+	fingerprint := payloadFingerprint(renderPayload(cmd, cwd, opts.Reason))
+
+	// ⚠️ The consumed list is checked FIRST, not only the card the record
+	// currently cites: once a changed-reason invocation posts and runs a second
+	// card, the record cites THAT card, and a re-run of the earlier payload would
+	// otherwise post a twin the store still closes as redundant_reraise.
+	for _, done := range record.Consumed {
+		if done.Payload == fingerprint {
+			return refuseAlreadyConsumed(opts, done.ItemID, done.UsedAt), true
+		}
+	}
+
+	// The cited card covers a record written before the consumed list existed.
 	if record.UsedAt == "" || record.ItemID == "" {
 		return 0, false
 	}
@@ -1030,18 +1095,24 @@ func refuseConsumedReRun(
 		)
 		return exitStoreFailure, true
 	}
-	if getErr != nil || string(cited.Payload) != renderPayload(cmd, cwd, opts.Reason) {
+	if getErr != nil || payloadFingerprint(string(cited.Payload)) != fingerprint {
 		return 0, false
 	}
+	return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
+}
+
+// refuseAlreadyConsumed prints the refusal for an already-consumed answer and
+// returns exitRefused.
+func refuseAlreadyConsumed(opts options, itemID, usedAt string) int {
 	fmt.Fprintf(
 		opts.Stdout,
 		"REFUSED: %s was already consumed at %s — the approved command ran, or its answer was consumed before it started; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
-		record.ItemID,
-		record.UsedAt,
-		record.ItemID,
+		itemID,
+		usedAt,
+		itemID,
 		approveLabel,
 	)
-	return exitRefused, true
+	return exitRefused
 }
 
 // withinDeclineCooldown reports whether a key's last decline is still inside the
@@ -1116,7 +1187,7 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 	key := stateKeyForItem(opts.StateDir, itemID)
 	var onApprove func()
 	if key != "" {
-		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID) }
+		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
 	}
 	return waitAndRun(ctx, opts, itemID, "", false, wait, interval, opts.SessionID, onApprove)
 }
