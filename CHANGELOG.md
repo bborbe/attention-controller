@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.125.3
 
 - fix: **a goal-targeted card now reaches a goal manager that carries no ledger row, so a tab-started or resumed manager is no longer invisible to the wake job.** `liveManagers()` enumerated the session ledger plus the registry's Fleet Manager; the ledger is a SPAWN record and a goal manager started in a plain tab (or resumed) writes none, while `ownerTierOf` still resolves it from the goal page's `claude_session_id` stamp — its own comment says that stamp is the only place an operator-started manager is identified. `newPass` now extends the manager list with the live manager that serves each item producer's goal (`addLiveGoalOwners`), added only when live so a dead goal owner keeps waiting for escalation. Measured 2026-12-04 on v0.121.0: 204 of 281 produced tier-manager cards targeted a goal whose live manager (`0817a46b`, heartbeat live, `GET /api/1.0/session-ledger` NOT_FOUND) was never iterated, and the wake job typed no line for any of them. Change set: `pkg/manager-wake-job.go`, `pkg/manager-wake-job_test.go`, `CHANGELOG.md`.
 
