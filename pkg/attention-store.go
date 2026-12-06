@@ -681,6 +681,16 @@ type AttentionStore interface {
 		ctx context.Context,
 		visit func(pairID uint8, seconds float64) error,
 	) error
+
+	// BackfillStageDeltaObservations fills the stage-delta records from the
+	// history index for a store that predates them, in short batched write
+	// transactions, and resumes where an interrupted run stopped. It is a no-op
+	// (AlreadyBuilt) once the marker is set. Run by StageDeltaBackfillJob at
+	// boot, never from a read path.
+	BackfillStageDeltaObservations(
+		ctx context.Context,
+		onBatch func(StageDeltaBackfillResult) error,
+	) (StageDeltaBackfillResult, error)
 }
 
 // Items is a collection of Item.

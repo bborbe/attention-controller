@@ -224,7 +224,7 @@ type attentionStore struct {
 	answeredIndex libkv.StoreTx[string, Item]
 	attempts      libkv.StoreTx[string, DeliveryAttempt]
 	// stageDeltaObservations holds one record per completed leg; DERIVED data,
-	// rebuilt by ensureStageDeltaObservations when absent.
+	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
 	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
 	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
 	parks                  libkv.StoreTx[string, DeliveryPark]

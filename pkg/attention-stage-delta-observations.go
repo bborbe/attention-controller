@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	stderrors "errors"
 	"strconv"
 	"strings"
 
@@ -297,15 +298,23 @@ func (a *attentionStore) removeStageDeltaObservation(
 // never from the history index, so the ~40,000-row decode this redesign removes
 // stays removed. That is the only item decode left on the scrape path.
 //
-// A store that predates the bucket is backfilled first, once; the cost is the
-// old decode, paid on the first scrape after the upgrade rather than on every
-// one.
+// ⚠️ It NEVER fills the bucket. A store whose backfill has not finished returns
+// ErrStageDeltaObservationsNotBuilt without visiting anything — the check is one
+// read-only transaction, so a scrape never waits on (or becomes) the writer.
+// The fill is BackfillStageDeltaObservations, run by its own boot job. Measured
+// 2026-12-06: the fill, run from here as one write transaction over 194,221
+// history rows, held the store's only write lock for 22 minutes and stalled
+// every delivery arm.
 func (a *attentionStore) StageDeltaObservationsEach(
 	ctx context.Context,
 	visit func(pairID uint8, seconds float64) error,
 ) error {
-	if err := a.ensureStageDeltaObservations(ctx); err != nil {
-		return errors.Wrap(ctx, err, "ensure stage-delta observations failed")
+	built, err := a.stageDeltaObservationsBuilt(ctx)
+	if err != nil {
+		return err
+	}
+	if !built {
+		return ErrStageDeltaObservationsNotBuilt
 	}
 	expired, err := a.expiredOpenItemIDs(ctx)
 	if err != nil {
@@ -364,20 +373,75 @@ func (a *attentionStore) expiredOpenItemIDs(
 	return expired, nil
 }
 
-// ensureStageDeltaObservations backfills the bucket once per store, from the
-// items and attempts buckets, and sets the marker.
+// ErrStageDeltaObservationsNotBuilt is returned by StageDeltaObservationsEach
+// while the one-time backfill has not finished. A reader treats it as "no
+// reading yet", never as a population of zero.
+var ErrStageDeltaObservationsNotBuilt = stderrors.New("stage-delta observations not built yet")
+
+// StageDeltaBackfillBatchSize is the most history rows one backfill write
+// transaction visits.
 //
-// ⚠️ Keying on the marker rather than on an empty bucket is what makes an
-// interrupted backfill resumable: a partial run leaves records behind, and the
-// records are idempotent on their `<item_id>|<pair_id>` key, so a resumed run
-// overwrites rather than duplicates.
-func (a *attentionStore) ensureStageDeltaObservations(ctx context.Context) error {
+// ⚠️ It bounds how long the store's ONLY write lock is held. bbolt admits one
+// writer, so every other store write — delivery, ingest, the session ledger —
+// waits for the batch to commit. The unbatched fill held it for 22 minutes on
+// the live board (2026-12-06, 194,221 rows); 200 rows is a few milliseconds of
+// decode per batch, and each commit hands the lock back.
+const StageDeltaBackfillBatchSize = 200
+
+// attentionStageDeltaBackfillBucketName holds the backfill's resume cursor: the
+// last history-index key a committed batch visited.
+//
+// ⚠️ A separate raw bucket, not a key in the observations bucket: that bucket is
+// typed as StageDeltaObservation, and a cursor stored there would also be folded
+// as a sample. It is deleted in the batch that writes the marker.
+var attentionStageDeltaBackfillBucketName = libkv.NewBucketName(
+	"attention-stage-delta-backfill",
+)
+
+// stageDeltaBackfillCursorKey is the cursor's key inside its bucket.
+var stageDeltaBackfillCursorKey = []byte("cursor")
+
+// StageDeltaBackfillResult reports what a backfill run did.
+type StageDeltaBackfillResult struct {
+	// AlreadyBuilt is true when the marker was present before the run started;
+	// nothing was read or written.
+	AlreadyBuilt bool
+	// Rows is the number of history rows folded into records, across every
+	// batch of THIS run. A resumed run counts only what it folded itself.
+	Rows int
+	// Batches is the number of write transactions this run committed.
+	Batches int
+}
+
+// BackfillStageDeltaObservations fills the observations bucket from the history
+// index in batches of at most StageDeltaBackfillBatchSize rows, one write
+// transaction each, and sets the marker in the last one.
+//
+// ⚠️ Resumable for real: each batch persists the cursor in the SAME transaction
+// as its records, so a run killed between batches resumes after the last
+// committed row, and a run killed inside a batch rolls back both the records and
+// the cursor together. The records are idempotent on `<item_id>|<pair_id>`, so a
+// re-visited row overwrites rather than duplicates.
+//
+// ⚠️ Each batch reads its rows INSIDE its own write transaction, so a record is
+// computed from the item as it stands at that commit. Reading in a View and
+// writing later would let a stale snapshot overwrite a record the live write
+// path updated in between.
+//
+// onBatch, when non-nil, is called after every committed batch with the running
+// totals; returning an error stops the run (the committed batches stay).
+func (a *attentionStore) BackfillStageDeltaObservations(
+	ctx context.Context,
+	onBatch func(StageDeltaBackfillResult) error,
+) (StageDeltaBackfillResult, error) {
+	var result StageDeltaBackfillResult
 	built, err := a.stageDeltaObservationsBuilt(ctx)
 	if err != nil {
-		return err
+		return result, err
 	}
 	if built {
-		return nil
+		result.AlreadyBuilt = true
+		return result, nil
 	}
 	glog.V(2).Infof("stage-delta observations backfill starting")
 	// ⚠️ The history index can be absent or unbuilt on a store that predates it.
@@ -385,76 +449,227 @@ func (a *attentionStore) ensureStageDeltaObservations(ctx context.Context) error
 	// pin an empty series forever. `ensureHistoryIndex` builds it once, exactly as
 	// HistoryEach does before its own walk.
 	if err := a.ensureHistoryIndex(ctx); err != nil {
-		return errors.Wrap(ctx, err, "ensure history index failed")
+		return result, errors.Wrap(ctx, err, "ensure history index failed")
 	}
 	// The fold needs the settlement of each delivered attempt, so the attempts
-	// are read first — the same two walks the collector used to perform.
+	// are read first. A delivery settled after this read is written by the live
+	// path (recordStageDeltaDelivered); the batch below only ever ADDS the
+	// delivered leg, so it cannot erase one the live path wrote.
 	deliveries, err := a.deliveredAttempts(ctx)
 	if err != nil {
-		return err
+		return result, err
 	}
-	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.backfillStageDeltaObservations(ctx, tx, deliveries)
-	})
-	if err != nil {
-		return errors.Wrap(ctx, err, "backfill stage-delta observations failed")
+	for {
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		default:
+		}
+		rows, done, err := a.backfillStageDeltaBatch(ctx, deliveries)
+		if err != nil {
+			return result, errors.Wrapf(
+				ctx, err, "backfill stage-delta batch %d failed", result.Batches+1,
+			)
+		}
+		result.Rows += rows
+		result.Batches++
+		if onBatch != nil {
+			if err := onBatch(result); err != nil {
+				return result, errors.Wrap(ctx, err, "backfill batch callback failed")
+			}
+		}
+		if done {
+			glog.V(2).Infof(
+				"stage-delta observations backfilled from %d history rows in %d batches",
+				result.Rows, result.Batches,
+			)
+			return result, nil
+		}
 	}
-	return nil
 }
 
-// backfillStageDeltaObservations is the fill's write half, inside the caller's
-// transaction.
+// backfillStageDeltaBatch runs ONE write transaction: it visits up to
+// StageDeltaBackfillBatchSize history rows after the cursor, writes their
+// records, and either advances the cursor or — when the index is exhausted —
+// writes the marker and drops the cursor.
 //
-// ⚠️ The marker is re-checked HERE rather than only in the caller: two readers
-// arriving together would otherwise both fill, and bbolt admits one writer at a
-// time, so the second would run after the first committed.
-func (a *attentionStore) backfillStageDeltaObservations(
+// It returns the rows folded and whether the backfill is complete.
+func (a *attentionStore) backfillStageDeltaBatch(
+	ctx context.Context,
+	deliveries map[ItemID]libtime.DateTime,
+) (int, bool, error) {
+	rows := 0
+	done := false
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		rows = 0
+		done = false
+		// ⚠️ Re-checked inside the write transaction: a second run started
+		// concurrently would otherwise re-fill after the first committed.
+		built, err := a.stageDeltaObservationsBuiltTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if built {
+			done = true
+			return nil
+		}
+		cursorBucket, err := tx.CreateBucketIfNotExists(ctx, attentionStageDeltaBackfillBucketName)
+		if err != nil {
+			return errors.Wrap(ctx, err, "open backfill cursor bucket failed")
+		}
+		cursor, err := readBackfillCursor(ctx, cursorBucket)
+		if err != nil {
+			return err
+		}
+		lastKey, visited, err := a.foldHistoryBatch(ctx, tx, cursor, deliveries, &rows)
+		if err != nil {
+			return err
+		}
+		done = visited < StageDeltaBackfillBatchSize
+		return a.closeBackfillBatch(ctx, tx, cursorBucket, lastKey, done)
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return rows, done, nil
+}
+
+// closeBackfillBatch is a batch's last write, inside its transaction: on the
+// final batch it writes the marker and drops the cursor, otherwise it advances
+// the cursor to the last key the batch visited.
+//
+// ⚠️ Either way it commits WITH the batch's records — that is what makes the
+// cursor trustworthy: a cursor can never point past records that did not land.
+func (a *attentionStore) closeBackfillBatch(
 	ctx context.Context,
 	tx libkv.Tx,
-	deliveries map[ItemID]libtime.DateTime,
+	cursorBucket libkv.Bucket,
+	lastKey []byte,
+	final bool,
 ) error {
-	built, err := a.stageDeltaObservationsBuiltTx(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if built {
+	if !final {
+		if err := cursorBucket.Put(ctx, stageDeltaBackfillCursorKey, lastKey); err != nil {
+			return errors.Wrap(ctx, err, "write backfill cursor failed")
+		}
 		return nil
-	}
-	written := 0
-	// ⚠️ `walkHistoryPage`, never the raw index: it applies the SAME narrowing
-	// HistoryEach does — an expired OPEN item contributes nothing to the history
-	// population, so counting it here would make the filled series differ from the
-	// one the collector reports. It also skips the built-marker by name.
-	if _, err := a.walkHistoryPage(
-		ctx,
-		tx,
-		0,
-		0,
-		newHistoryMatcher(nil),
-		func(item Item) error {
-			delivered, hasDelivery := deliveries[item.ItemID]
-			var deliveredAt *libtime.DateTime
-			if hasDelivery {
-				deliveredAt = &delivered
-			}
-			if err := a.backfillStageDeltaItem(ctx, tx, item, deliveredAt); err != nil {
-				return err
-			}
-			written++
-			return nil
-		},
-	); err != nil {
-		// ⚠️ Bare: the caller wraps this closure's return once with the backfill
-		// context, and a second wrap here would repeat that prefix.
-		return err
 	}
 	if err := a.stageDeltaObservations.Add(
 		ctx, tx, stageDeltaObservationsMarkerKey, StageDeltaObservation{},
 	); err != nil {
-		return err
+		return errors.Wrap(ctx, err, "write stage-delta marker failed")
 	}
-	glog.V(2).Infof("stage-delta observations backfilled from %d history rows", written)
+	if err := tx.DeleteBucket(ctx, attentionStageDeltaBackfillBucketName); err != nil {
+		return errors.Wrap(ctx, err, "drop backfill cursor bucket failed")
+	}
 	return nil
+}
+
+// foldHistoryBatch walks the history index forward from just after cursor,
+// visiting at most StageDeltaBackfillBatchSize keys, and writes the records of
+// every row History would show. It returns the last key visited and how many
+// keys it visited (the marker included), so the caller can tell a full batch
+// from an exhausted index.
+//
+// ⚠️ It applies the SAME narrowing walkHistoryPage does — the built-marker is
+// skipped by name, and an expired OPEN item contributes nothing — so the filled
+// series is the one the history read would have produced.
+func (a *attentionStore) foldHistoryBatch(
+	ctx context.Context,
+	tx libkv.Tx,
+	cursor []byte,
+	deliveries map[ItemID]libtime.DateTime,
+	rows *int,
+) ([]byte, int, error) {
+	bucket, err := tx.Bucket(ctx, attentionHistoryIndexBucketName)
+	if err != nil {
+		if errors.Is(err, libkv.BucketNotFoundError) {
+			return nil, 0, nil
+		}
+		return nil, 0, errors.Wrap(ctx, err, "get history index bucket failed")
+	}
+	it := bucket.Iterator()
+	defer it.Close()
+	matcher := newHistoryMatcher(nil)
+	now := a.currentDateTimeGetter.Now()
+	var lastKey []byte
+	visited := 0
+	if cursor == nil {
+		it.Rewind()
+	} else {
+		it.Seek(cursor)
+	}
+	for ; it.Valid() && visited < StageDeltaBackfillBatchSize; it.Next() {
+		key := it.Item().Key()
+		// Seek lands ON the cursor when it still exists; that row was folded by
+		// the previous batch.
+		if cursor != nil && string(key) == string(cursor) {
+			continue
+		}
+		visited++
+		lastKey = append(lastKey[:0], key...)
+		folded, err := a.foldHistoryRow(ctx, tx, it.Item(), matcher, now, deliveries)
+		if err != nil {
+			return nil, 0, err
+		}
+		if folded {
+			*rows++
+		}
+	}
+	return lastKey, visited, nil
+}
+
+// foldHistoryRow writes one history row's records and reports whether the row
+// counted. It skips exactly what walkHistoryPage skips: the index's own
+// built-marker (by name) and an expired OPEN item.
+func (a *attentionStore) foldHistoryRow(
+	ctx context.Context,
+	tx libkv.Tx,
+	row libkv.Item,
+	matcher historyMatcher,
+	now libtime.DateTime,
+	deliveries map[ItemID]libtime.DateTime,
+) (bool, error) {
+	if string(row.Key()) == historyIndexMarkerKey {
+		return false, nil
+	}
+	item, keep, err := matcher.decode(ctx, row)
+	if err != nil {
+		return false, err
+	}
+	if !keep || historyPageRowExpired(&item, now) {
+		return false, nil
+	}
+	var deliveredAt *libtime.DateTime
+	if delivered, ok := deliveries[item.ItemID]; ok {
+		deliveredAt = &delivered
+	}
+	if err := a.backfillStageDeltaItem(ctx, tx, item, deliveredAt); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// readBackfillCursor returns the persisted cursor, or nil when the fill has not
+// committed a batch yet.
+func readBackfillCursor(ctx context.Context, bucket libkv.Bucket) ([]byte, error) {
+	item, err := bucket.Get(ctx, stageDeltaBackfillCursorKey)
+	if err != nil {
+		if errors.Is(err, libkv.ErrKeyNotFound) {
+			return nil, nil
+		}
+		return nil, errors.Wrap(ctx, err, "read backfill cursor failed")
+	}
+	if item == nil || !item.Exists() {
+		return nil, nil
+	}
+	var cursor []byte
+	if err := item.Value(func(val []byte) error {
+		cursor = append([]byte(nil), val...)
+		return nil
+	}); err != nil {
+		return nil, errors.Wrap(ctx, err, "decode backfill cursor failed")
+	}
+	return cursor, nil
 }
 
 // backfillStageDeltaItem writes every leg the item's own timestamps complete.
