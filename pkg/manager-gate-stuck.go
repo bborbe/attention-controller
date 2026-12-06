@@ -298,7 +298,7 @@ func managerStuckGateReason(cause string, registered bool) string {
 // It takes a path rather than a session id and is a package function, not a
 // TranscriptReader method: the reader's interface must not grow a third read for
 // this.
-func readRecentTail(path string, window time.Duration, maxBytes int64) ([]byte, bool) {
+func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, false
@@ -311,7 +311,7 @@ func readRecentTail(path string, window time.Duration, maxBytes int64) ([]byte, 
 	size := info.Size()
 	chunks := make([][]byte, 0)
 	end := size
-	for end > 0 && size-end < maxBytes {
+	for end > 0 && size-end < managerStuckReadMaxBytes {
 		start := end - managerStuckReadChunkBytes
 		if start < 0 {
 			start = 0
