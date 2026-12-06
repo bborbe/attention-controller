@@ -213,9 +213,11 @@ func CreateAttentionMisroutesHandler(store pkg.AttentionStore) http.Handler {
 }
 
 // CreateAttentionGetHandler creates the handler that returns a single item by
-// id, whatever its state.
-func CreateAttentionGetHandler(store pkg.AttentionStore) http.Handler {
-	return handler.NewAttentionGetHandler(store)
+// id, whatever its state. It carries the live claim's `can_release` and
+// `invocation_id`, so an answering arm that is not the board can name the
+// invocation it settles instead of posting its own session as the resolver.
+func CreateAttentionGetHandler(store pkg.AttentionStore, claims pkg.ClaimStore) http.Handler {
+	return handler.NewAttentionGetHandler(store, claims)
 }
 
 // CreateAttentionAttemptGetHandler creates the handler that answers "did this
