@@ -63,7 +63,7 @@ The behavioural acceptance (max sample under 2 s) is closed by the parent task's
 - The bucket edges and the `+Inf` rule are unchanged; the metric family, label set and recompute counter are unchanged.
 - Every item mutation continues to go through the store's single write and remove primitives; no new call site may write the items bucket directly.
 - The record lifecycle is a second instance of the existing per-item pattern in `removeItem` / `removeAttemptEntry`: a record is dropped in the same transaction as its item, and the write side never creates an orphan. Extend that pattern; do not invent a second one.
-- New persistent state gets a doc home: a short `docs/stage-delta-records.md` (record shape, key, marker semantics, prune coupling), referenced from this spec.
+- New persistent state gets a doc home: a short `docs/stage-delta-records.md` (record shape, key, marker semantics, prune coupling), referenced from this spec. It ships as a **follow-up PR** — moved out of #420 to keep that diff under the reviewer's 1200-line limit — so the tree carries it once that PR merges.
 - Tests use a real in-memory libkv DB, never a mock of the DB.
 - `pkg.AttentionStore` must continue to satisfy the collector's source interface.
 
