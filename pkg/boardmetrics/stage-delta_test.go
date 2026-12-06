@@ -197,6 +197,39 @@ var _ = Describe("StageDeltaCollector", func() {
 	// ⚠️ The store writes one record per COMPLETED leg, so the collector's only
 	// job is to fold each record into the histogram its pair id names. A record
 	// landing in the wrong series is the failure this pins.
+	// ⚠️ While the store's one-time backfill has not finished, the collector
+	// emits no series at all — not zeroes, not a partial histogram — and caches
+	// nothing, so the first scrape after the marker is set reports the full set.
+	It("emits nothing until the store is built, then the full histogram", func() {
+		stubObservations(source, nil, pkg.ErrStageDeltaObservationsNotBuilt)
+		register()
+
+		families, err := registry.Gather()
+		Expect(err).To(BeNil())
+		for _, family := range families {
+			Expect(family.GetName()).NotTo(Equal("attention_stage_delta_seconds"))
+		}
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 0))
+
+		stubObservations(source, []pkg.StageDeltaObservation{
+			observe(pkg.StageDeltaAskedToCreated, 5),
+			observe(pkg.StageDeltaCreatedToDisplayed, 2),
+			observe(pkg.StageDeltaDisplayedToAnswered, 9),
+			observe(pkg.StageDeltaAnsweredToDelivered, 60),
+		}, nil)
+
+		Expect(stageDeltaPairsOf(registry)).To(HaveLen(4))
+		for _, pair := range [][2]string{
+			{"asked", "created"},
+			{"created", "displayed"},
+			{"displayed", "answered"},
+			{"answered", "delivered"},
+		} {
+			Expect(stageDeltaFor(registry, pair[0], pair[1]).GetSampleCount()).
+				To(BeNumerically(">=", 1))
+		}
+	})
+
 	It("folds each record into the histogram its pair id names", func() {
 		stubObservations(source, []pkg.StageDeltaObservation{
 			observe(pkg.StageDeltaAskedToCreated, 5),

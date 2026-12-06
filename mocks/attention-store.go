@@ -60,6 +60,20 @@ type AttentionStore struct {
 	appendWakeEventReturnsOnCall map[int]struct {
 		result1 error
 	}
+	BackfillStageDeltaObservationsStub        func(context.Context, func(pkg.StageDeltaBackfillResult) error) (pkg.StageDeltaBackfillResult, error)
+	backfillStageDeltaObservationsMutex       sync.RWMutex
+	backfillStageDeltaObservationsArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pkg.StageDeltaBackfillResult) error
+	}
+	backfillStageDeltaObservationsReturns struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}
+	backfillStageDeltaObservationsReturnsOnCall map[int]struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}
 	ClearDeliveryParkStub        func(context.Context, pkg.ItemID) error
 	clearDeliveryParkMutex       sync.RWMutex
 	clearDeliveryParkArgsForCall []struct {
@@ -871,6 +885,71 @@ func (fake *AttentionStore) AppendWakeEventReturnsOnCall(i int, result1 error) {
 	fake.appendWakeEventReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservations(arg1 context.Context, arg2 func(pkg.StageDeltaBackfillResult) error) (pkg.StageDeltaBackfillResult, error) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	ret, specificReturn := fake.backfillStageDeltaObservationsReturnsOnCall[len(fake.backfillStageDeltaObservationsArgsForCall)]
+	fake.backfillStageDeltaObservationsArgsForCall = append(fake.backfillStageDeltaObservationsArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pkg.StageDeltaBackfillResult) error
+	}{arg1, arg2})
+	stub := fake.BackfillStageDeltaObservationsStub
+	fakeReturns := fake.backfillStageDeltaObservationsReturns
+	fake.recordInvocation("BackfillStageDeltaObservations", []interface{}{arg1, arg2})
+	fake.backfillStageDeltaObservationsMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsCallCount() int {
+	fake.backfillStageDeltaObservationsMutex.RLock()
+	defer fake.backfillStageDeltaObservationsMutex.RUnlock()
+	return len(fake.backfillStageDeltaObservationsArgsForCall)
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsCalls(stub func(context.Context, func(pkg.StageDeltaBackfillResult) error) (pkg.StageDeltaBackfillResult, error)) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	defer fake.backfillStageDeltaObservationsMutex.Unlock()
+	fake.BackfillStageDeltaObservationsStub = stub
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsArgsForCall(i int) (context.Context, func(pkg.StageDeltaBackfillResult) error) {
+	fake.backfillStageDeltaObservationsMutex.RLock()
+	defer fake.backfillStageDeltaObservationsMutex.RUnlock()
+	argsForCall := fake.backfillStageDeltaObservationsArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsReturns(result1 pkg.StageDeltaBackfillResult, result2 error) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	defer fake.backfillStageDeltaObservationsMutex.Unlock()
+	fake.BackfillStageDeltaObservationsStub = nil
+	fake.backfillStageDeltaObservationsReturns = struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsReturnsOnCall(i int, result1 pkg.StageDeltaBackfillResult, result2 error) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	defer fake.backfillStageDeltaObservationsMutex.Unlock()
+	fake.BackfillStageDeltaObservationsStub = nil
+	if fake.backfillStageDeltaObservationsReturnsOnCall == nil {
+		fake.backfillStageDeltaObservationsReturnsOnCall = make(map[int]struct {
+			result1 pkg.StageDeltaBackfillResult
+			result2 error
+		})
+	}
+	fake.backfillStageDeltaObservationsReturnsOnCall[i] = struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *AttentionStore) ClearDeliveryPark(arg1 context.Context, arg2 pkg.ItemID) error {

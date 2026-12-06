@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 	"github.com/prometheus/client_golang/prometheus"
@@ -202,8 +203,16 @@ func (c *stageDeltaCollector) Describe(ch chan<- *prometheus.Desc) {
 // (count 0, sum 0). A zero-count series is a true statement — no card has that
 // leg — and it keeps the exposed label set at exactly four regardless of the
 // population, which is what the dashboard's queries depend on.
+//
+// ⚠️ The one exception: while the store's one-time backfill has not finished,
+// Collect emits NOTHING. A partial population would read as a real histogram,
+// and zeroes would claim "no card has any delta"; an absent series says "not
+// measured yet", which is the truth.
 func (c *stageDeltaCollector) Collect(ch chan<- prometheus.Metric) {
-	reading := c.reading()
+	reading, ok := c.reading()
+	if !ok {
+		return
+	}
 	for i, pair := range stageDeltaPairs {
 		histogram := reading[i]
 		ch <- prometheus.MustNewConstHistogram(
@@ -223,28 +232,35 @@ func (c *stageDeltaCollector) Collect(ch chan<- prometheus.Metric) {
 // A failed read keeps the last good snapshot rather than emitting a zeroed
 // histogram: zeroes read as "no card has any delta", which is a very different
 // claim from "this scrape could not measure".
-func (c *stageDeltaCollector) reading() []stageDeltaHistogram {
+//
+// It reports ok=false only while the store's backfill has not finished; nothing
+// is cached then, so the next scrape asks again.
+func (c *stageDeltaCollector) reading() ([]stageDeltaHistogram, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.haveReading &&
 		c.now.Now().Time().Sub(c.refreshedAt.Time()) < stageDeltaRefreshInterval {
-		return c.snapshot
+		return c.snapshot, true
 	}
 
 	snapshot, err := c.compute()
+	if errors.Is(err, pkg.ErrStageDeltaObservationsNotBuilt) {
+		glog.V(3).Infof("stage delta not built yet, emitting no series")
+		return nil, false
+	}
 	if err != nil {
 		glog.Warningf("stage delta refresh failed, serving the previous reading: %v", err)
 		if c.haveReading {
-			return c.snapshot
+			return c.snapshot, true
 		}
-		return emptyStageDeltaHistograms()
+		return emptyStageDeltaHistograms(), true
 	}
 
 	c.snapshot = snapshot
 	c.refreshedAt = c.now.Now()
 	c.haveReading = true
-	return snapshot
+	return snapshot, true
 }
 
 // compute walks the population once and folds every item into the four pairs.
