@@ -379,7 +379,7 @@ func (a *attentionStore) ensureStageDeltaObservations(ctx context.Context) error
 	if built {
 		return nil
 	}
-	glog.Infof("stage-delta observations backfill starting")
+	glog.V(2).Infof("stage-delta observations backfill starting")
 	// ⚠️ The history index can be absent or unbuilt on a store that predates it.
 	// Walking it raw would return nothing, and the marker written below would then
 	// pin an empty series forever. `ensureHistoryIndex` builds it once, exactly as
@@ -453,7 +453,7 @@ func (a *attentionStore) backfillStageDeltaObservations(
 	); err != nil {
 		return err
 	}
-	glog.Infof("stage-delta observations backfilled from %d history rows", written)
+	glog.V(2).Infof("stage-delta observations backfilled from %d history rows", written)
 	return nil
 }
 
