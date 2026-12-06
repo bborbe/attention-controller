@@ -82,6 +82,29 @@ var observeComposerCases = []observeComposerCase{
 		text:  "just some output\n",
 		state: ComposerUnknown,
 	},
+	// ⚠️ Captured 2026-12-04 on pane 729: a busy session shows this hint while a
+	// message is queued. It is a PLACEHOLDER, not a draft — reading it as text made
+	// every delivery to that pane refuse with "did not type".
+	{
+		name:  "the queued-message placeholder is not a draft",
+		text:  "output\n❯" + nbsp + "Press up to edit queued messages\n",
+		state: ComposerEmpty,
+	},
+	// ⚠️ Negative: a draft that merely STARTS with the hint is a draft. The match
+	// is whole-content equality, never a prefix.
+	{
+		name:  "a draft starting with the hint is still a draft",
+		text:  "output\n❯" + nbsp + "Press up to edit queued messages please\n",
+		state: ComposerBusy,
+		line:  "Press up to edit queued messages please",
+	},
+	// ⚠️ The same hint drawn with an ASCII space instead of U+00A0 is still the
+	// hint: composerContent strips exactly one padding character either way.
+	{
+		name:  "the ASCII-padded hint is also a placeholder",
+		text:  "output\n❯ Press up to edit queued messages\n",
+		state: ComposerEmpty,
+	},
 	// ⚠️ The live padding is a NON-BREAKING SPACE. Measured 2026-12-04 on a
 	// deployed board: the composer line's bytes are `e2 9d af c2 a0 0a`.
 	{
@@ -128,6 +151,49 @@ var observeComposerCases = []observeComposerCase{
 		state: ComposerBusy,
 		line: "Operator answer, via attention board: switched — retrigger both [" +
 			"4ced919662cb7bfd89b20c8a70ffec64 @2026-12-04T10:18:41Z]",
+	},
+	// ⚠️ Captured 2026-12-06 with `get-text --escapes` on panes 12, 14 and 5: after
+	// idle compaction Claude Code draws a predicted next prompt in the EMPTY
+	// composer, faint (SGR 2). Read as plain text it was a "draft", and every board
+	// answer to those panes was refused and its card reopened.
+	{
+		name: "a faint prompt suggestion is not a draft (pane 12)",
+		text: "output\n\x1b[39m❯" + nbsp + "\x1b(B\x1b[0;2m/supervisor:goal-drive\x1b(B\x1b[0m\r\n" +
+			"\x1b[2m─────────────────────────────\x1b[0m\n",
+		state: ComposerEmpty,
+	},
+	{
+		name: "a faint multi-word suggestion is not a draft (pane 14)",
+		text: "output\n\x1b[39m❯" + nbsp + "\x1b(B\x1b[0;2mapprove\x1b(B\x1b[0m \x1b(B\x1b[0;2mRecord\x1b(B\x1b[0m " +
+			"\x1b(B\x1b[0;2mBoth\x1b(B\x1b[0m \x1b(B\x1b[0;2mSC2\x1b(B\x1b[0m \x1b(B\x1b[0;2mBar\x1b(B\x1b[0m " +
+			"\x1b(B\x1b[0;2mReads\x1b(B\x1b[0m\r\n",
+		state: ComposerEmpty,
+	},
+	// ⚠️ Negative: the same escaped capture with NORMAL text is a human's draft and
+	// must stay busy — only the faint attribute makes text a suggestion.
+	{
+		name:  "escaped normal-weight text is still a draft",
+		text:  "output\n\x1b[39m❯" + nbsp + "\x1b(B\x1b[0mhello world\x1b(B\x1b[0m\r\n",
+		state: ComposerBusy,
+		line:  "hello world",
+	},
+	{
+		name:  "typed text followed by a faint completion is the typed text",
+		text:  "output\n\x1b[39m❯" + nbsp + "\x1b[0mhel\x1b[2mlo world\x1b[22m\n",
+		state: ComposerBusy,
+		line:  "hel",
+	},
+	{
+		name:  "a truecolor 2 component is not faint",
+		text:  "output\n❯" + nbsp + "\x1b[38;2;2;2;2mhello\x1b[0m\n",
+		state: ComposerBusy,
+		line:  "hello",
+	},
+	{
+		name:  "an OSC hyperlink around a draft does not hide it",
+		text:  "output\n❯" + nbsp + "\x1b]8;;https://x\x1b\\link\x1b]8;;\x07\n",
+		state: ComposerBusy,
+		line:  "link",
 	},
 	{
 		name: "the composer above a six-line status panel is found",

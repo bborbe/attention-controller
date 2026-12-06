@@ -60,6 +60,20 @@ type AttentionStore struct {
 	appendWakeEventReturnsOnCall map[int]struct {
 		result1 error
 	}
+	BackfillStageDeltaObservationsStub        func(context.Context, func(pkg.StageDeltaBackfillResult) error) (pkg.StageDeltaBackfillResult, error)
+	backfillStageDeltaObservationsMutex       sync.RWMutex
+	backfillStageDeltaObservationsArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pkg.StageDeltaBackfillResult) error
+	}
+	backfillStageDeltaObservationsReturns struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}
+	backfillStageDeltaObservationsReturnsOnCall map[int]struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}
 	ClearDeliveryParkStub        func(context.Context, pkg.ItemID) error
 	clearDeliveryParkMutex       sync.RWMutex
 	clearDeliveryParkArgsForCall []struct {
@@ -481,6 +495,25 @@ type AttentionStore struct {
 		result1 int
 		result2 error
 	}
+	RecordAttemptForAnswerStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)
+	recordAttemptForAnswerMutex       sync.RWMutex
+	recordAttemptForAnswerArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 *time.DateTime
+	}
+	recordAttemptForAnswerReturns struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
+	recordAttemptForAnswerReturnsOnCall map[int]struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
 	RecordAttemptWithReasonStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) (*pkg.DeliveryAttempt, error)
 	recordAttemptWithReasonMutex       sync.RWMutex
 	recordAttemptWithReasonArgsForCall []struct {
@@ -560,6 +593,18 @@ type AttentionStore struct {
 	settleAnswerReturnsOnCall map[int]struct {
 		result1 *pkg.Item
 		result2 error
+	}
+	StageDeltaObservationsEachStub        func(context.Context, func(pairID uint8, seconds float64) error) error
+	stageDeltaObservationsEachMutex       sync.RWMutex
+	stageDeltaObservationsEachArgsForCall []struct {
+		arg1 context.Context
+		arg2 func(pairID uint8, seconds float64) error
+	}
+	stageDeltaObservationsEachReturns struct {
+		result1 error
+	}
+	stageDeltaObservationsEachReturnsOnCall map[int]struct {
+		result1 error
 	}
 	SweepAnsweredStub        func(context.Context, time.Duration) (int, error)
 	sweepAnsweredMutex       sync.RWMutex
@@ -840,6 +885,71 @@ func (fake *AttentionStore) AppendWakeEventReturnsOnCall(i int, result1 error) {
 	fake.appendWakeEventReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservations(arg1 context.Context, arg2 func(pkg.StageDeltaBackfillResult) error) (pkg.StageDeltaBackfillResult, error) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	ret, specificReturn := fake.backfillStageDeltaObservationsReturnsOnCall[len(fake.backfillStageDeltaObservationsArgsForCall)]
+	fake.backfillStageDeltaObservationsArgsForCall = append(fake.backfillStageDeltaObservationsArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pkg.StageDeltaBackfillResult) error
+	}{arg1, arg2})
+	stub := fake.BackfillStageDeltaObservationsStub
+	fakeReturns := fake.backfillStageDeltaObservationsReturns
+	fake.recordInvocation("BackfillStageDeltaObservations", []interface{}{arg1, arg2})
+	fake.backfillStageDeltaObservationsMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsCallCount() int {
+	fake.backfillStageDeltaObservationsMutex.RLock()
+	defer fake.backfillStageDeltaObservationsMutex.RUnlock()
+	return len(fake.backfillStageDeltaObservationsArgsForCall)
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsCalls(stub func(context.Context, func(pkg.StageDeltaBackfillResult) error) (pkg.StageDeltaBackfillResult, error)) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	defer fake.backfillStageDeltaObservationsMutex.Unlock()
+	fake.BackfillStageDeltaObservationsStub = stub
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsArgsForCall(i int) (context.Context, func(pkg.StageDeltaBackfillResult) error) {
+	fake.backfillStageDeltaObservationsMutex.RLock()
+	defer fake.backfillStageDeltaObservationsMutex.RUnlock()
+	argsForCall := fake.backfillStageDeltaObservationsArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsReturns(result1 pkg.StageDeltaBackfillResult, result2 error) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	defer fake.backfillStageDeltaObservationsMutex.Unlock()
+	fake.BackfillStageDeltaObservationsStub = nil
+	fake.backfillStageDeltaObservationsReturns = struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) BackfillStageDeltaObservationsReturnsOnCall(i int, result1 pkg.StageDeltaBackfillResult, result2 error) {
+	fake.backfillStageDeltaObservationsMutex.Lock()
+	defer fake.backfillStageDeltaObservationsMutex.Unlock()
+	fake.BackfillStageDeltaObservationsStub = nil
+	if fake.backfillStageDeltaObservationsReturnsOnCall == nil {
+		fake.backfillStageDeltaObservationsReturnsOnCall = make(map[int]struct {
+			result1 pkg.StageDeltaBackfillResult
+			result2 error
+		})
+	}
+	fake.backfillStageDeltaObservationsReturnsOnCall[i] = struct {
+		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *AttentionStore) ClearDeliveryPark(arg1 context.Context, arg2 pkg.ItemID) error {
@@ -2790,6 +2900,76 @@ func (fake *AttentionStore) RecordAttemptCountReturnsOnCall(i int, result1 int, 
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) RecordAttemptForAnswer(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string, arg7 *time.DateTime) (*pkg.DeliveryAttempt, error) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	ret, specificReturn := fake.recordAttemptForAnswerReturnsOnCall[len(fake.recordAttemptForAnswerArgsForCall)]
+	fake.recordAttemptForAnswerArgsForCall = append(fake.recordAttemptForAnswerArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5, arg6, arg7})
+	stub := fake.RecordAttemptForAnswerStub
+	fakeReturns := fake.recordAttemptForAnswerReturns
+	fake.recordInvocation("RecordAttemptForAnswer", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6, arg7})
+	fake.recordAttemptForAnswerMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6, arg7)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerCallCount() int {
+	fake.recordAttemptForAnswerMutex.RLock()
+	defer fake.recordAttemptForAnswerMutex.RUnlock()
+	return len(fake.recordAttemptForAnswerArgsForCall)
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerCalls(stub func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	defer fake.recordAttemptForAnswerMutex.Unlock()
+	fake.RecordAttemptForAnswerStub = stub
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerArgsForCall(i int) (context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, *time.DateTime) {
+	fake.recordAttemptForAnswerMutex.RLock()
+	defer fake.recordAttemptForAnswerMutex.RUnlock()
+	argsForCall := fake.recordAttemptForAnswerArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6, argsForCall.arg7
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerReturns(result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	defer fake.recordAttemptForAnswerMutex.Unlock()
+	fake.RecordAttemptForAnswerStub = nil
+	fake.recordAttemptForAnswerReturns = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerReturnsOnCall(i int, result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerMutex.Lock()
+	defer fake.recordAttemptForAnswerMutex.Unlock()
+	fake.RecordAttemptForAnswerStub = nil
+	if fake.recordAttemptForAnswerReturnsOnCall == nil {
+		fake.recordAttemptForAnswerReturnsOnCall = make(map[int]struct {
+			result1 *pkg.DeliveryAttempt
+			result2 error
+		})
+	}
+	fake.recordAttemptForAnswerReturnsOnCall[i] = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) RecordAttemptWithReason(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string) (*pkg.DeliveryAttempt, error) {
 	fake.recordAttemptWithReasonMutex.Lock()
 	ret, specificReturn := fake.recordAttemptWithReasonReturnsOnCall[len(fake.recordAttemptWithReasonArgsForCall)]
@@ -3123,6 +3303,68 @@ func (fake *AttentionStore) SettleAnswerReturnsOnCall(i int, result1 *pkg.Item, 
 		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *AttentionStore) StageDeltaObservationsEach(arg1 context.Context, arg2 func(pairID uint8, seconds float64) error) error {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	ret, specificReturn := fake.stageDeltaObservationsEachReturnsOnCall[len(fake.stageDeltaObservationsEachArgsForCall)]
+	fake.stageDeltaObservationsEachArgsForCall = append(fake.stageDeltaObservationsEachArgsForCall, struct {
+		arg1 context.Context
+		arg2 func(pairID uint8, seconds float64) error
+	}{arg1, arg2})
+	stub := fake.StageDeltaObservationsEachStub
+	fakeReturns := fake.stageDeltaObservationsEachReturns
+	fake.recordInvocation("StageDeltaObservationsEach", []interface{}{arg1, arg2})
+	fake.stageDeltaObservationsEachMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) StageDeltaObservationsEachCallCount() int {
+	fake.stageDeltaObservationsEachMutex.RLock()
+	defer fake.stageDeltaObservationsEachMutex.RUnlock()
+	return len(fake.stageDeltaObservationsEachArgsForCall)
+}
+
+func (fake *AttentionStore) StageDeltaObservationsEachCalls(stub func(context.Context, func(pairID uint8, seconds float64) error) error) {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	defer fake.stageDeltaObservationsEachMutex.Unlock()
+	fake.StageDeltaObservationsEachStub = stub
+}
+
+func (fake *AttentionStore) StageDeltaObservationsEachArgsForCall(i int) (context.Context, func(pairID uint8, seconds float64) error) {
+	fake.stageDeltaObservationsEachMutex.RLock()
+	defer fake.stageDeltaObservationsEachMutex.RUnlock()
+	argsForCall := fake.stageDeltaObservationsEachArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) StageDeltaObservationsEachReturns(result1 error) {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	defer fake.stageDeltaObservationsEachMutex.Unlock()
+	fake.StageDeltaObservationsEachStub = nil
+	fake.stageDeltaObservationsEachReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) StageDeltaObservationsEachReturnsOnCall(i int, result1 error) {
+	fake.stageDeltaObservationsEachMutex.Lock()
+	defer fake.stageDeltaObservationsEachMutex.Unlock()
+	fake.StageDeltaObservationsEachStub = nil
+	if fake.stageDeltaObservationsEachReturnsOnCall == nil {
+		fake.stageDeltaObservationsEachReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.stageDeltaObservationsEachReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *AttentionStore) SweepAnswered(arg1 context.Context, arg2 time.Duration) (int, error) {

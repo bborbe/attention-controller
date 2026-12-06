@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -573,6 +574,28 @@ func (p *wakePass) isFleetManager(manager string) bool {
 		return false
 	}
 	return p.fleetManager == manager
+}
+
+// isLiveManager reports whether sessionID is a LIVE manager session.
+//
+// Two arms, the same two `gate-owner-filter.py`'s hop 3 reads: a ledger row
+// that declares `role: manager`, and a session with NO ledger row at all —
+// because a manager started in a plain tab writes no row. A ledger row that
+// declares any other role (a worker, an `agent`) is NOT a manager.
+//
+// ⚠️ Liveness is read here, unlike the structural `OwnerTier` walk. That is
+// deliberate and scoped to the SPAWNER choice alone: "is the spawner alive to
+// answer its own worker's gate" is exactly the question this branch exists to
+// answer, and a dead spawner must let the card climb.
+func (p *wakePass) isLiveManager(sessionID string) bool {
+	if sessionID == "" || !p.isLive(sessionID) {
+		return false
+	}
+	entry, ok := p.owners[sessionID]
+	if !ok {
+		return true // no ledger row: a manager started in a plain tab
+	}
+	return entry.Role == managerLedgerRole
 }
 
 // clearParksNotLive drops the parks of managers that are no longer live, so a
@@ -1269,6 +1292,35 @@ func (p *wakePass) keeps(manager string, item Item) bool {
 		}
 		target = owner
 	}
+	// ⚠️ An operator-only card never routes to a manager, whatever spawned the
+	// worker. The store sets this target from the operator-tier classification,
+	// and it is terminal here — this is the inverted control Lane 3 must not
+	// widen.
+	if target.IsOperator() {
+		return false
+	}
+	// ⚠️ **SPAWNER FIRST, AT THE GOAL TIER.** The manager that spawned the
+	// producer answers its gate: the gate-answerer's own ownership predicate
+	// (`own-park-check.py`) accepts the spawn edge UNCONDITIONALLY, so routing
+	// here is the one path that cannot land on a manager which must then refuse
+	// "not this session's worker". Routing by the structural GOAL subject instead
+	// lands the gate on a goal manager that is often stamped on no page and
+	// cannot admit it — the 30-of-32 ownership refusals measured 2026-12-04.
+	//
+	// ⚠️ It fires ONLY at the goal tier. Once the escalation job has climbed the
+	// stored target to `topic:`/`fleet`/`operator`, the card routes by that
+	// target, not by the spawner — `TestStoredTargetRoutesTheCard` is the hard
+	// invariant here, and a spawner that outranks a climbed target would make
+	// the climb reach nobody. The spawner branch is what makes a FRESH card (its
+	// target still `goal:`) reach the manager that can actually answer it before
+	// it climbs.
+	if strings.HasPrefix(string(target), GoalTargetPrefix) {
+		if spawner := p.owners[sessionID].SpawnerSessionID; spawner != "" &&
+			spawner != sessionID && p.isLiveManager(spawner) &&
+			sameVaultDir(p.owners[sessionID].Cwd, p.owners[spawner].Cwd) {
+			return manager == spawner
+		}
+	}
 	return p.ownsTier(manager, target)
 }
 
@@ -1590,15 +1642,54 @@ func managerWakeBatchLine(items []Item, provenance Provenances) string {
 }
 
 // managerWakeSegment renders one item's part of a wake line.
+//
+// ⚠️ The target and the interrupt class are on EVERY segment, not on the line's
+// header. A batch can carry a card at another tier — a goal manager's own card
+// that escalated, or an operator-tier card whose liveness subject is the
+// manager itself — so one header for the whole batch would state a tier the
+// batch does not have. A manager must be able to tell, card by card, whether
+// the card is its own to answer.
 func managerWakeSegment(item Item, provenance Provenance) string {
 	segment := string(item.ItemID)
 	if provenance.SessionName != "" {
 		segment += " (" + provenance.SessionName + ")"
 	}
+	segment += " target=" + strconv.Quote(wakeTargetLabel(item.Target)) +
+		" class=" + strconv.Quote(wakeClassLabel(item.InterruptClass))
 	if label := managerWakeLabel(item.Payload); label != "" {
 		segment += ": " + label
 	}
 	return segment
+}
+
+// wakeTargetLabel renders an item's target for a wake line.
+//
+// ⚠️ The caller QUOTES this value, and that is load-bearing: a goal/topic
+// target carries a vault title (`goal:Trading: Deploy to Prod`), so an
+// unquoted `target=<value>` would put a `: ` inside the field and the reader
+// could not tell where the target ends and the payload begins.
+//
+// ⚠️ An empty target reads as the operator: the schema's fail-open default, and
+// the same reading IsOperator() gives it. Rendering it blank would leave a
+// pre-migration card looking like a tier the reader could not name, which is
+// exactly the ambiguity the line exists to remove.
+func wakeTargetLabel(target Target) string {
+	if target == "" {
+		return OperatorTarget.String()
+	}
+	return target.String()
+}
+
+// wakeClassLabel renders an item's interrupt class for a wake line.
+//
+// An empty class is a pre-field card, and `unknown` is stated rather than
+// omitted: a missing token reads as "not applicable", which would let a card
+// with no declared rung look like one that has none.
+func wakeClassLabel(class InterruptClass) string {
+	if class == "" {
+		return "unknown"
+	}
+	return class.String()
 }
 
 // managerWakeLabel flattens an item's payload to one bounded line.

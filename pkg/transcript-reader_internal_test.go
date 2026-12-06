@@ -107,6 +107,67 @@ var _ = Describe("transcript reader", func() {
 				To(BeTrue())
 		})
 
+		// ⚠️ A line submitted into a BUSY session is queued, not taken as a turn:
+		// the harness records only a queue-operation enqueue until the turn ends.
+		// Captured shape from session ba3e6222, 2026-12-05.
+		It("finds a delivered line queued into a busy session", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-05T09:13:56.783Z",`+
+					`"sessionId":"`+sessionID+`","content":"Operator answer, via attention board: restart it [a0c24bcf]"}`+"\n",
+			)
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeTrue())
+		})
+
+		It("does not treat an enqueue of a different line as delivery", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"queue-operation","operation":"enqueue",`+
+					`"content":"Operator answer, via attention board: not now [a0c24bcf]"}`+"\n")
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeFalse())
+		})
+
+		It("does not treat a queue-operation without content as delivery", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"queue-operation","operation":"dequeue","sessionId":"`+sessionID+`"}`+"\n")
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeFalse())
+		})
+
+		It("counts only enqueue, not a remove that quotes the line", func() {
+			writeTranscript(root, sessionID,
+				`{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn",`+
+					`"content":"Operator answer, via attention board: restart it [a0c24bcf]"}`+"\n")
+			Expect(
+				reader.HoldsLine(
+					sessionID,
+					"Operator answer, via attention board: restart it [a0c24bcf]",
+					nil,
+				),
+			).
+				To(BeFalse())
+		})
+
 		It("ignores an assistant record that merely quotes the line", func() {
 			writeTranscript(root, sessionID,
 				`{"type":"assistant","message":{"content":[{"type":"text",`+
@@ -418,5 +479,76 @@ var _ = Describe("transcript reader", func() {
 			Expect(ok).To(BeFalse())
 			Expect(name).To(BeEmpty())
 		})
+	})
+})
+
+var _ = Describe("recent tail cache", func() {
+	const cacheSessionID = "22222222-3333-4444-5555-666666666666"
+
+	var root string
+	var concrete *transcriptReader
+
+	BeforeEach(func() {
+		root = GinkgoT().TempDir()
+		cast, ok := NewTranscriptReader(root).(*transcriptReader)
+		Expect(ok).To(BeTrue())
+		concrete = cast
+	})
+
+	It("serves the same tail while the transcript is unchanged", func() {
+		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+
+		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		second, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(second).To(Equal(first))
+	})
+
+	It("invalidates the cache when the transcript grows", func() {
+		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(os.WriteFile(
+			path,
+			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			0o600,
+		)).To(Succeed())
+
+		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		Expect(string(grown)).To(ContainSubstring(`"assistant"`))
+	})
+
+	It("keeps the cached tail a superset of a fresh read after the window rolls", func() {
+		// ⚠️ readRecentTail stops on managerTailSpansWindow, so its result depends
+		// on wall-clock as well as the file. The cache is safe only because a tail
+		// read EARLIER spans a window that started earlier, making it a superset of
+		// whatever a later read would return — which is what lets the window roll
+		// without the cached answer going stale in the direction that matters.
+		path := writeTranscript(
+			root,
+			cacheSessionID,
+			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+		)
+
+		cached, ok := concrete.recentTail(path, 50*time.Millisecond)
+		Expect(ok).To(BeTrue())
+
+		// Let the window roll past the only records in the file.
+		time.Sleep(150 * time.Millisecond)
+
+		served, ok := concrete.recentTail(path, 50*time.Millisecond)
+		Expect(ok).To(BeTrue())
+		Expect(served).To(Equal(cached))
+
+		fresh, ok := readRecentTail(path, 50*time.Millisecond)
+		Expect(ok).To(BeTrue())
+		// A fresh read at the rolled window is a SUFFIX of the cached one: the
+		// cached tail still covers everything the window can still see, so serving
+		// it cannot hide a record the caller would otherwise count.
+		Expect(strings.HasSuffix(string(served), string(fresh))).To(BeTrue())
 	})
 })

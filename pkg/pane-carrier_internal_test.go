@@ -245,11 +245,7 @@ func (f *fakeTranscriptReader) GateEvidence(path string) TranscriptGateEvidence 
 	evidence.PendingToolCall, evidence.PendingToolKnown = f.PendingToolCall(sessionID)
 	evidence.ModifiedAt, evidence.ModifiedAtKnown = f.ModifiedAt(sessionID)
 	evidence.CloserTail, _ = readTranscriptWindow(path, nil)
-	evidence.ChannelTail, _ = readRecentTail(
-		path,
-		managerStuckPermChannelWindow,
-		managerStuckReadMaxBytes,
-	)
+	evidence.ChannelTail, _ = readRecentTail(path, managerStuckPermChannelWindow)
 	return evidence
 }
 
@@ -698,6 +694,39 @@ var _ = Describe("pane carrier", func() {
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("did not type"))
 			Expect(writer.sent).To(BeEmpty())
+		})
+
+		// ⚠️ A BUSY session queues the answer instead of taking it as a turn: the
+		// transcript gains only a queue-operation enqueue, and the composer is
+		// redrawn with the queued-messages hint, which reads as empty. Before the
+		// enqueue counted as proof this ended "changed before Enter 2 … delivery
+		// uncertain" and the retry typed the answer a second time (2026-12-05).
+		It("reports a line queued into a busy session as delivered, without retyping", func() {
+			root := GinkgoT().TempDir()
+			path := writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"content":"earlier"}}`+"\n",
+			)
+			carrier.transcripts = NewTranscriptReader(root)
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			writer.onEnter = func() {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = f.WriteString(
+					`{"type":"queue-operation","operation":"enqueue","content":"` + line + `"}` + "\n",
+				)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(f.Close()).To(Succeed())
+			}
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(reason).NotTo(ContainSubstring("changed before Enter 2"))
+			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter — never a second copy")
+			Expect(writer.sent[0].text).To(Equal(line))
+			Expect(writer.sent[1].text).To(Equal("\r"))
+			Expect(delivery.PendingLine).To(BeEmpty())
 		})
 
 		It("does not press Enter twice when the first landed but the transcript lags", func() {

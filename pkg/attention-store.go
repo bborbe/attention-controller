@@ -428,6 +428,22 @@ type AttentionStore interface {
 		targetSession string,
 	) (*DeliveryAttempt, error)
 
+	// RecordAttemptForAnswer is RecordAttempt bound to the answer the caller
+	// observed. It refuses with ErrAnswerSuperseded when the item's current
+	// `answered_at` differs from expectedAnsweredAt, or when the item carries no
+	// answer — so a receipt for an answer the card no longer holds cannot settle
+	// a card the delivery arm has reopened. Same semantics as
+	// RecordAttemptWithReason otherwise.
+	RecordAttemptForAnswer(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*DeliveryAttempt, error)
+
 	// RecordAcceptance stores that the session's own process ACCEPTED the
 	// answer, before the release was confirmed.
 	//
@@ -653,6 +669,28 @@ type AttentionStore interface {
 	// the attempts and retains only some fields of some of them. It reads the
 	// same records, so the two forms cannot disagree about an attempt.
 	DeliveryAttemptsEach(ctx context.Context, visit func(ItemID, DeliveryAttempt) error) error
+
+	// StageDeltaObservationsEach walks every completed leg of every card's
+	// journey, handing the pair id and its seconds to visit.
+	//
+	// ⚠️ It is the source the stage-delta collector folds, and the reason that
+	// collector no longer decodes a history row per scrape. The records are
+	// written on the transition that completes each leg and pruned with their
+	// item, so the population it walks is the history population's.
+	StageDeltaObservationsEach(
+		ctx context.Context,
+		visit func(pairID uint8, seconds float64) error,
+	) error
+
+	// BackfillStageDeltaObservations fills the stage-delta records from the
+	// history index for a store that predates them, in short batched write
+	// transactions, and resumes where an interrupted run stopped. It is a no-op
+	// (AlreadyBuilt) once the marker is set. Run by StageDeltaBackfillJob at
+	// boot, never from a read path.
+	BackfillStageDeltaObservations(
+		ctx context.Context,
+		onBatch func(StageDeltaBackfillResult) error,
+	) (StageDeltaBackfillResult, error)
 }
 
 // Items is a collection of Item.

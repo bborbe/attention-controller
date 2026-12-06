@@ -54,7 +54,15 @@ func (a *attentionStore) ReopenAfterFailedDelivery(
 			}
 			return errors.Wrap(ctx, err, "get item failed")
 		}
-		reopened, err := reopenItem(ctx, item, attemptID, reason, expectedAnsweredAt)
+		// ⚠️ NEVER reopen a card whose answer already DELIVERED. See
+		// deliveredAlready for why this read exists.
+		delivered, err := a.deliveredAlready(ctx, tx, itemID)
+		if err != nil {
+			return err
+		}
+		reopened, err := reopenItem(
+			ctx, item, attemptID, reason, expectedAnsweredAt, delivered,
+		)
 		if err != nil {
 			return err
 		}
@@ -82,15 +90,56 @@ func (a *attentionStore) ReopenAfterFailedDelivery(
 		return nil, errors.Wrap(ctx, err, "reopen after failed delivery failed")
 	}
 	// Clear the attempt count and any park so the second answer starts fresh.
-	// ⚠️ AFTER the item write commits, never inside it: ClearDeliveryPark runs
-	// its own Update, and bbolt admits one writer — nesting the two would block
-	// on the lock this transaction holds.
-	if result != nil && result.AnswerDelivery == FailedReturnedAnswerDelivery {
-		if err := a.ClearDeliveryPark(ctx, itemID); err != nil {
-			return result, errors.Wrap(ctx, err, "clear delivery park failed")
-		}
+	if err := a.clearParkAfterReopen(ctx, itemID, result); err != nil {
+		return result, err
 	}
 	return result, nil
+}
+
+// clearParkAfterReopen clears the attempt count and any park once a reopen has
+// committed.
+//
+// ⚠️ AFTER the item write commits, never inside it: ClearDeliveryPark runs its
+// own Update, and bbolt admits one writer — nesting the two would block on the
+// lock this transaction holds.
+func (a *attentionStore) clearParkAfterReopen(
+	ctx context.Context,
+	itemID ItemID,
+	result *Item,
+) error {
+	if result == nil || result.AnswerDelivery != FailedReturnedAnswerDelivery {
+		return nil
+	}
+	if err := a.ClearDeliveryPark(ctx, itemID); err != nil {
+		return errors.Wrap(ctx, err, "clear delivery park failed")
+	}
+	return nil
+}
+
+// deliveredAlready reports whether the card's answer has already been recorded
+// as delivered by the arm that consumed it.
+//
+// ⚠️ The delivery arm reads a retryable report, then reopens in a LATER
+// transaction; in between, the arm that consumed the answer (`cmd/approve-run`)
+// can record `delivered`. Without this read the reopen clears `answered_at` on a
+// card that has already been carried, re-offering it on the board and typing the
+// operator's next click into the session as a fresh answer for a command that
+// already ran (measured 2026-12-04 on card 2eda8418). bbolt serialises writers,
+// so a delivered-first ordering is refused here; the receipt is written by the
+// arm that ran the command, before it runs, which is the ordering this closes.
+func (a *attentionStore) deliveredAlready(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+) (bool, error) {
+	attempt, err := a.attempts.Get(ctx, tx, itemID.String())
+	if err != nil {
+		if isNotFound(err) {
+			return false, nil
+		}
+		return false, errors.Wrap(ctx, err, "get delivery attempt failed")
+	}
+	return attempt != nil && attempt.EffectiveOutcome() == DeliveredOutcome, nil
 }
 
 // reopenItem decides whether item may return to the answerable set and, if so,
@@ -106,7 +155,13 @@ func reopenItem(
 	attemptID string,
 	reason string,
 	expectedAnsweredAt *libtime.DateTime,
+	delivered bool,
 ) (*Item, error) {
+	// The answer already reached its consumer: there is nothing to return to the
+	// answerable set. See deliveredAlready.
+	if delivered {
+		return nil, nil
+	}
 	if item.AnsweredAt == nil {
 		return nil, nil
 	}

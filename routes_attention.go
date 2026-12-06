@@ -121,5 +121,5 @@ func registerAttentionAPIRoutes(
 	// whatever state it is in.
 	router.Path("/api/1.0/attention/{itemID}").
 		Methods(http.MethodGet).
-		Handler(factory.CreateAttentionGetHandler(store))
+		Handler(factory.CreateAttentionGetHandler(store, claims))
 }

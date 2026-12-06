@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 	"github.com/prometheus/client_golang/prometheus"
@@ -66,125 +67,51 @@ var stageDeltaBuckets = []float64{
 // taking the whole interface would let a future edit reach a write method
 // without anything objecting. pkg.AttentionStore satisfies it.
 //
-// ⚠️ It is the FOLDING form of both reads, not History/DeliveryAttempts. This
-// collector aggregates the population and retains nothing per item, so it must
-// not materialise either the item slice or the attempt map: over the ~40,000
-// rows this store carries, those two live sets are what turned one scrape into a
-// 20 s GC storm (profile 2026-11-28: compute 5.93 s of application CPU, the rest
-// scanning the heap). The folding reads walk the same population, in the same
-// order, with the same exclusions, so the histogram they produce is the
-// histogram the materialising reads produced.
+// ⚠️ It is the RECORD form, not History/DeliveryAttempts. This collector
+// aggregates the population and retains nothing per item, so it must not
+// materialise either the item slice or the attempt map: over the ~40,000 rows
+// this store carries, those two live sets are what turned one scrape into a 20 s
+// GC storm (profile 2026-11-28: compute 5.93 s of application CPU, the rest
+// scanning the heap). The records are written on the transition that completes
+// each leg, so the walk decodes a ~30-byte value rather than a whole item — the
+// 1.12 s of JSON decode the profile measured is gone.
 type StageDeltaSource interface {
-	// HistoryEach walks the population History(0, 0) returns, newest first, and
-	// hands each item to visit as it is decoded. It is used rather than
-	// Read/ReadBoard because those remove dead items as a side effect, and a
-	// metrics scrape must not mutate what it measures.
-	HistoryEach(ctx context.Context, visit func(pkg.Item) error) error
-
-	// DeliveryAttemptsEach walks every recorded delivery attempt in one read
-	// transaction and hands each to visit.
-	DeliveryAttemptsEach(
+	// StageDeltaObservationsEach walks every completed leg of every card's
+	// journey, handing the pair id and its seconds to visit.
+	//
+	// ⚠️ There is deliberately NO history or attempt read here. Keeping either
+	// would let a future edit re-introduce the per-row decode this redesign
+	// exists to remove, and nothing in the collector needs one: the four pairs
+	// are all derivable from the records alone.
+	StageDeltaObservationsEach(
 		ctx context.Context,
-		visit func(pkg.ItemID, pkg.DeliveryAttempt) error,
+		visit func(pairID uint8, seconds float64) error,
 	) error
 }
 
-// stageDeltaPair is one legal delta: the two stage names it spans, and how to
-// extract its value from an item.
+// stageDeltaPair is one legal delta: the two stage names it spans, and the id
+// the store writes for it.
 //
 // The four pairs are stated once, here, and both Describe and Collect derive
 // from them — so a fifth cannot be added by editing one and forgetting the
 // other. See docs/attention-item-timeline.md § The delta vocabulary: there are
 // exactly four, and any document naming a different set is wrong.
+//
+// ⚠️ The id is the STORE's, not this package's: `pkg.StageDeltaAskedToCreated`
+// and its three siblings are the constants the write path uses, and this table
+// is in their order. The test asserts the two agree — a mismatch would fold one
+// leg's seconds into another's histogram, silently.
 type stageDeltaPair struct {
+	id   uint8
 	from string
 	to   string
-	// seconds returns the delta's value in seconds and whether the item
-	// carries both of the pair's stages. An absent stage yields ok=false, and
-	// the item contributes no observation to this pair — never a zero, and
-	// never a substitute field.
-	//
-	// delivery is the item's settled delivery; hasDelivery is false when the
-	// item has no delivered attempt, in which case delivery is the zero value.
-	// Only the answered→delivered pair reads either; the other three ignore
-	// both. Passing the value plus its presence, rather than a pointer, keeps
-	// the fold free of one allocation per delivered item.
-	seconds func(
-		item pkg.Item,
-		delivery stageDeltaDelivery,
-		hasDelivery bool,
-	) (float64, bool)
-}
-
-// stageDeltaDelivery is the only part of a delivery attempt this collector
-// retains: the instant the delivery settled.
-//
-// ⚠️ It is a struct rather than the attempt itself so the fold can drop the
-// attempt map. A full pkg.DeliveryAttempt per delivered card is what the
-// materialising read held; the settlement time is the one field the
-// answered→delivered delta needs, and the outcome test happens at the walk,
-// where the whole attempt is already in hand.
-type stageDeltaDelivery struct {
-	settledAt libtime.DateTime
 }
 
 var stageDeltaPairs = []stageDeltaPair{
-	{
-		from: "asked",
-		to:   "created",
-		seconds: func(item pkg.Item, _ stageDeltaDelivery, _ bool) (float64, bool) {
-			return secondsBetween(item.AskedAt, &item.CreatedAt)
-		},
-	},
-	{
-		from: "created",
-		to:   "displayed",
-		seconds: func(item pkg.Item, _ stageDeltaDelivery, _ bool) (float64, bool) {
-			return secondsBetween(&item.CreatedAt, item.DisplayedAt)
-		},
-	},
-	{
-		from: "displayed",
-		to:   "answered",
-		seconds: func(item pkg.Item, _ stageDeltaDelivery, _ bool) (float64, bool) {
-			return secondsBetween(item.DisplayedAt, item.AnsweredAt)
-		},
-	},
-	{
-		from: "answered",
-		to:   "delivered",
-		seconds: func(item pkg.Item, delivery stageDeltaDelivery, hasDelivery bool) (float64, bool) {
-			// ⚠️ Only a delivered attempt is the delivery. A failed or held
-			// attempt carries an AttemptedAt of its own, but the contract says
-			// the release IS the delivery — counting either would report a
-			// delivery time for an answer that never arrived, which is 245 of
-			// the 736 answered cards measured on 2026-11-11. The outcome test
-			// happens at the attempt walk, so an item with no delivered attempt
-			// arrives here with hasDelivery false.
-			if !hasDelivery {
-				return 0, false
-			}
-			// ⚠️ The settlement's own time, not the last write's: a redundant
-			// carrier can overwrite AttemptedAt after the delivery, and the
-			// answered->delivered latency is the delivery's, not its echo's.
-			return secondsBetween(item.AnsweredAt, &delivery.settledAt)
-		},
-	},
-}
-
-// secondsBetween returns the signed seconds from one stage to the next, and
-// whether both stages carry a timestamp.
-//
-// ⚠️ Signed and unfloored. A producer whose clock runs ahead of the store's
-// makes a delta negative, and the honest reading of skew is the signed value:
-// clamping asserts the leg took no time, which is the opposite of what a
-// negative says. Not flooring keeps the sub-second resolution a percentile
-// needs, where the card's text renderer deliberately floors to whole seconds.
-func secondsBetween(from, to *libtime.DateTime) (float64, bool) {
-	if from == nil || to == nil {
-		return 0, false
-	}
-	return to.Sub(*from).Duration().Seconds(), true
+	{id: pkg.StageDeltaAskedToCreated, from: "asked", to: "created"},
+	{id: pkg.StageDeltaCreatedToDisplayed, from: "created", to: "displayed"},
+	{id: pkg.StageDeltaDisplayedToAnswered, from: "displayed", to: "answered"},
+	{id: pkg.StageDeltaAnsweredToDelivered, from: "answered", to: "delivered"},
 }
 
 // stageDeltaHistogram is one pair's computed reading for a population.
@@ -276,8 +203,16 @@ func (c *stageDeltaCollector) Describe(ch chan<- *prometheus.Desc) {
 // (count 0, sum 0). A zero-count series is a true statement — no card has that
 // leg — and it keeps the exposed label set at exactly four regardless of the
 // population, which is what the dashboard's queries depend on.
+//
+// ⚠️ The one exception: while the store's one-time backfill has not finished,
+// Collect emits NOTHING. A partial population would read as a real histogram,
+// and zeroes would claim "no card has any delta"; an absent series says "not
+// measured yet", which is the truth.
 func (c *stageDeltaCollector) Collect(ch chan<- prometheus.Metric) {
-	reading := c.reading()
+	reading, ok := c.reading()
+	if !ok {
+		return
+	}
 	for i, pair := range stageDeltaPairs {
 		histogram := reading[i]
 		ch <- prometheus.MustNewConstHistogram(
@@ -297,28 +232,35 @@ func (c *stageDeltaCollector) Collect(ch chan<- prometheus.Metric) {
 // A failed read keeps the last good snapshot rather than emitting a zeroed
 // histogram: zeroes read as "no card has any delta", which is a very different
 // claim from "this scrape could not measure".
-func (c *stageDeltaCollector) reading() []stageDeltaHistogram {
+//
+// It reports ok=false only while the store's backfill has not finished; nothing
+// is cached then, so the next scrape asks again.
+func (c *stageDeltaCollector) reading() ([]stageDeltaHistogram, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.haveReading &&
 		c.now.Now().Time().Sub(c.refreshedAt.Time()) < stageDeltaRefreshInterval {
-		return c.snapshot
+		return c.snapshot, true
 	}
 
 	snapshot, err := c.compute()
+	if errors.Is(err, pkg.ErrStageDeltaObservationsNotBuilt) {
+		glog.V(3).Infof("stage delta not built yet, emitting no series")
+		return nil, false
+	}
 	if err != nil {
 		glog.Warningf("stage delta refresh failed, serving the previous reading: %v", err)
 		if c.haveReading {
-			return c.snapshot
+			return c.snapshot, true
 		}
-		return emptyStageDeltaHistograms()
+		return emptyStageDeltaHistograms(), true
 	}
 
 	c.snapshot = snapshot
 	c.refreshedAt = c.now.Now()
 	c.haveReading = true
-	return snapshot
+	return snapshot, true
 }
 
 // compute walks the population once and folds every item into the four pairs.
@@ -329,18 +271,13 @@ func (c *stageDeltaCollector) reading() []stageDeltaHistogram {
 // one scrape into a 20 s GC storm (profile 2026-11-28: compute 5.93 s of
 // application CPU, the rest scanning the heap). Two folding walks replace it:
 //
-//  1. the attempts, retaining only the settlement time of a DELIVERED attempt,
-//     keyed by item id — the one field the answered→delivered pair needs;
-//  2. the history population, folded pair by pair as each item is decoded.
+//  1. the record set, folded one record at a time — a ~30-byte value per
+//     completed leg, never an item.
 //
-// The population, the order and the exclusions are the ones the materialising
-// reads used, so the histograms are unchanged; what is gone is the live set.
+// The four pairs, the bucket edges and the +Inf rule are unchanged, so the
+// histograms are the ones the old walks produced; what is gone is the per-row
+// item decode.
 func (c *stageDeltaCollector) compute() ([]stageDeltaHistogram, error) {
-	deliveries, err := c.deliveries()
-	if err != nil {
-		return nil, err
-	}
-
 	// Per-bucket counts first, accumulated to cumulative below, which is what
 	// MustNewConstHistogram expects. totals is tracked separately and is NOT
 	// derived from the buckets: an observation above the last bound belongs in
@@ -355,65 +292,40 @@ func (c *stageDeltaCollector) compute() ([]stageDeltaHistogram, error) {
 		counts[i] = make([]uint64, len(stageDeltaBuckets))
 	}
 
-	// ⚠️ No ctx check in this callback: the walk that drives it checks
-	// ctx.Done() before every row (walkHistoryPage), so a cancelled process
-	// stops at the next item without a second check per item here. The loops
-	// inside the callback are bounded by len(stageDeltaPairs).
-	err = c.source.HistoryEach(c.ctx, func(item pkg.Item) error {
-		delivery, hasDelivery := deliveries[item.ItemID]
-		for i, pair := range stageDeltaPairs {
-			seconds, ok := pair.seconds(item, delivery, hasDelivery)
-			if !ok {
-				continue
+	// ⚠️ A record whose pair id this build does not know is SKIPPED, not folded
+	// into pair 0: a record written by a newer build must not corrupt an older
+	// one's histogram, and indexing the slices with it would panic.
+	err := c.source.StageDeltaObservationsEach(
+		c.ctx,
+		func(pairID uint8, seconds float64) error {
+			index := int(pairID)
+			if index >= len(stageDeltaPairs) {
+				return nil
 			}
-			sums[i] += seconds
-			totals[i]++
+			sums[index] += seconds
+			totals[index]++
 			// sort.SearchFloat64s returns the first index whose bound is >= the
 			// value, which is the bucket Histogram.Observe would increment. A
 			// value above every bound returns len(buckets) and increments no
 			// finite bucket — exactly as Observe leaves it in +Inf alone — so it
 			// is counted by totals and not by counts.
-			if index := sort.SearchFloat64s(stageDeltaBuckets, seconds); index < len(
+			if bucket := sort.SearchFloat64s(stageDeltaBuckets, seconds); bucket < len(
 				stageDeltaBuckets,
 			) {
-				counts[i][index]++
+				counts[index][bucket]++
 			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// ⚠️ Incremented only after BOTH walks succeeded. A recompute that failed
-	// halfway serves the previous snapshot, and counting it would let a broken
-	// window satisfy the regression check that reads this counter.
-	c.recomputes.Inc()
-	return foldToHistograms(counts, sums, totals), nil
-}
-
-// deliveries returns the settlement time of every DELIVERED attempt, keyed by
-// item id.
-//
-// ⚠️ It retains one field per delivered attempt rather than the attempt map the
-// materialising read built. The outcome test happens here, where the whole
-// attempt is in hand, so the fold only ever sees attempts that are deliveries.
-func (c *stageDeltaCollector) deliveries() (map[pkg.ItemID]stageDeltaDelivery, error) {
-	deliveries := make(map[pkg.ItemID]stageDeltaDelivery)
-	err := c.source.DeliveryAttemptsEach(
-		c.ctx,
-		func(itemID pkg.ItemID, attempt pkg.DeliveryAttempt) error {
-			if attempt.EffectiveOutcome() != pkg.DeliveredOutcome {
-				return nil
-			}
-			deliveries[itemID] = stageDeltaDelivery{settledAt: attempt.EffectiveAttemptedAt()}
 			return nil
 		},
 	)
 	if err != nil {
 		return nil, err
 	}
-	return deliveries, nil
+
+	// ⚠️ Incremented only after the walk succeeded. A recompute that failed
+	// halfway serves the previous snapshot, and counting it would let a broken
+	// window satisfy the regression check that reads this counter.
+	c.recomputes.Inc()
+	return foldToHistograms(counts, sums, totals), nil
 }
 
 // foldToHistograms accumulates per-bucket counts into the cumulative form and
