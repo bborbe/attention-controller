@@ -268,6 +268,25 @@ func (n *notifyingAttentionStore) RecordAttemptWithReason(
 	return attempt, nil
 }
 
+func (n *notifyingAttentionStore) RecordAttemptForAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*DeliveryAttempt, error) {
+	attempt, err := n.store.RecordAttemptForAnswer(
+		ctx, itemID, carrier, outcome, reason, targetSession, expectedAnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return attempt, nil
+}
+
 // RecordAcceptance delegates and signals on success: a card whose status moved
 // to `accepted` is exactly the change a watching board must see promptly.
 func (n *notifyingAttentionStore) RecordAcceptance(
@@ -423,6 +442,24 @@ func (n *notifyingAttentionStore) DeliveryAttemptsEach(
 	visit func(ItemID, DeliveryAttempt) error,
 ) error {
 	return n.store.DeliveryAttemptsEach(ctx, visit)
+}
+
+// StageDeltaObservationsEach delegates unchanged. It is a read and signals
+// nothing.
+func (n *notifyingAttentionStore) StageDeltaObservationsEach(
+	ctx context.Context,
+	visit func(pairID uint8, seconds float64) error,
+) error {
+	return n.store.StageDeltaObservationsEach(ctx, visit)
+}
+
+// BackfillStageDeltaObservations delegates unchanged. It writes only derived
+// records no board row renders, so it signals nothing.
+func (n *notifyingAttentionStore) BackfillStageDeltaObservations(
+	ctx context.Context,
+	onBatch func(StageDeltaBackfillResult) error,
+) (StageDeltaBackfillResult, error) {
+	return n.store.BackfillStageDeltaObservations(ctx, onBatch)
 }
 
 // DeliveryReports delegates unchanged. It is a read and signals nothing.

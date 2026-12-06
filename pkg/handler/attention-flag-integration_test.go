@@ -76,7 +76,7 @@ var _ = Describe("Attention flag round trip", func() {
 			Handler(factory.CreateAttentionUnflagHandler(store))
 		router.Path("/api/1.0/attention/{itemID}").
 			Methods(http.MethodGet).
-			Handler(factory.CreateAttentionGetHandler(store))
+			Handler(factory.CreateAttentionGetHandler(store, nil))
 
 		provenance = &mocks.ProvenanceResolver{}
 		provenance.ResolveReturns(pkg.Provenances{})

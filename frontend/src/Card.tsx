@@ -234,12 +234,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       return;
     }
     if (permission) {
-      // No live invocation, no release: the corner X is inert rather than
-      // sending a Deny the server would refuse. The card says so in words.
-      if (!view.can_release) {
+      // A live invocation: the X is Deny, the hold's dominant act.
+      if (view.can_release) {
+        onDecide(itemID, "deny", view.invocation_id);
         return;
       }
-      onDecide(itemID, "deny", view.invocation_id);
+      // ⚠️ No live invocation, so the prompt can never be released — dismissing
+      // it is the operator's ONLY control. Close it rather than leaving the X
+      // inert (measured 2026-12-04: a dead permission card could not be cleared,
+      // the click did nothing and the card stayed on the board forever).
+      void closeCard(false);
       return;
     }
     if (ack) {
@@ -665,7 +669,10 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
 
       {view.undeliverable ? (
         <div className="delivery-undeliverable">
-          undeliverable{view.delivery_reason ? ` — ${view.delivery_reason}` : ""}
+          undeliverable
+          {view.failed_reason || view.delivery_reason
+            ? ` — ${view.failed_reason || view.delivery_reason}`
+            : ""}
         </div>
       ) : null}
 

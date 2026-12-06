@@ -104,6 +104,14 @@ const attentionWatcherAnsweredBy = "attention-watcher"
 // from the presence of any attempt.
 const attentionWatcherUndeliverableCarrier = attentionWatcherCarrier + ":undeliverable"
 
+// AttentionWatcherUndeliverableCarrier is the exported spelling of the bound's
+// marker carrier, so a spec can assert it without a hand-typed literal that a
+// rename would leave silently green.
+const AttentionWatcherUndeliverableCarrier = attentionWatcherUndeliverableCarrier
+
+// AttentionWatcherCarrier is the exported spelling of the plain attempt carrier.
+const AttentionWatcherCarrier = attentionWatcherCarrier
+
 // attentionWatcherRetryCarrier names a retry in the delivery trail — the record
 // that says an arm looked at this answer and could not reach the session yet.
 //
@@ -347,9 +355,10 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.settleAnswer(ctx, item)
 			continue
 		}
-		// Mark first, for EVERY non-delivered report: #395's rule is that an
-		// overdue card is marked failed and left visible. Reopening is the extra
-		// step, taken only for a genuine `never_attempted` non-delivery.
+		// Mark first, but ONLY for a report the reopen predicate accepts: the
+		// marker rewrites the carrier, so marking a refuse or a hold would make the
+		// next tick misread it. #395's rule keeps an overdue card visible; the
+		// reopen below is the extra step for a genuine non-delivery.
 		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
 		// ⚠️ NOT settled. Settling here records the card as answered after the
 		// bound expires, which is exactly the harm this goal exists to remove: the
@@ -915,26 +924,43 @@ func (j *attentionWatcherJob) recordRetry(
 // reopenableReport reports whether a delivery report describes a genuine
 // non-delivery, which is the only shape that may be reopened.
 //
-// ⚠️ ONLY `never_attempted` reopens, and the narrowness is deliberate. Agreed
-// 2026-12-04 with the headless-answer task (#395), which corrected four
-// over-broad cases:
-//   - `retrying` is ambiguous: `deliverPermission` returns `retry` when the
-//     wrapper ACCEPTED the answer and `AwaitRelease` timed out. Reopening that
-//     re-asks a verdict the wrapper already holds and the second post hits the
-//     already-answered guard (409), which then settles the card `failed` — a
-//     delivered verdict recorded as a failure. Excluded until #395's accepted
-//     phase lands on the attempt record.
-//   - `failed` is not one cause: a `DeliveryRefuse` also writes `FailedOutcome`,
-//     and reopening re-asks a verdict the wrapper refuses again forever.
-//   - `pre_trail_unknown` proves nothing (no record before the epoch), so
-//     reopening it would re-ask every pre-trail card on the first tick.
-//   - `held` is a deliberate hold or the carrier's `resolved` verdict (a gate
-//     already gone).
+// ⚠️ Three shapes reopen, and each exclusion is a real case:
+//   - `never_attempted` — no arm ever looked, post-epoch. Provable.
+//   - `retrying` whose attempt the wrapper did NOT accept — a genuine pane retry
+//     (busy/unreadable composer). ⚠️ A retrying answer the wrapper ACCEPTED is
+//     inside the wrapper; reopening re-posts it and hits the already-answered
+//     guard (409). #395's accepted phase is what makes this decidable.
+//   - `failed` under the watcher's own undeliverable carrier — the bound's
+//     marker for a genuine non-delivery. ⚠️ A `failed` a `DeliveryRefuse` wrote
+//     is a verdict on the answer (the wrapper refuses it again), so the carrier,
+//     not the status, separates them.
 //
-// A nil report (the read failed) is also excluded: a failed read is not evidence
-// of a non-delivery.
+// `held` (a deliberate hold or the carrier's `resolved` verdict), `delivered`,
+// `accepted` and `pre_trail_unknown` never reopen. A nil report (the read
+// failed) is not evidence of a non-delivery either.
 func reopenableReport(report *DeliveryReport) bool {
-	return report != nil && report.Status == NeverAttemptedStatus
+	if report == nil {
+		return false
+	}
+	switch report.Status {
+	case NeverAttemptedStatus:
+		return true
+	case RetryingStatus:
+		// A store-derived `retrying` report never carries an acceptance: an
+		// accepted attempt reads `accepted` (see deriveDeliveryReport), so a
+		// retrying card is a genuine pane retry. No `Accepted == nil` check is
+		// reachable here.
+		return true
+	case FailedStatus:
+		// ⚠️ A `failed` the watcher's BOUND wrote is a genuine non-delivery and
+		// may reopen. A `failed` a REFUSE wrote is a verdict on the answer — the
+		// wrapper will refuse it again — so it must not re-ask forever. The
+		// carrier is what tells them apart.
+		return report.Carrier == attentionWatcherUndeliverableCarrier
+	default:
+		// held, delivered, accepted, pre_trail_unknown: never reopen.
+		return false
+	}
 }
 
 // markUndeliverableIfOverdue records the terminal `failed` marker for an answer
@@ -953,11 +979,15 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
-	// ⚠️ An ACCEPTED answer is not lost. The session's own process took it and
-	// only the release confirmation is outstanding, so painting this card
-	// undeliverable would report a failure over a verdict that landed — and it
-	// would feed the reopen contract a card that must never be re-asked.
-	if report != nil && report.Accepted != nil {
+	// ⚠️ THE MARKER MUST NOT OVERWRITE A VERDICT IT CANNOT REPRESENT. The carrier
+	// is the reopen predicate's discriminator, and this marker rewrites the
+	// carrier to `undeliverable`. If it marked a REFUSE (`failed` under the plain
+	// carrier), a `held` card or a `pre_trail_unknown` one, the NEXT tick would
+	// read `failed` + undeliverable and reopen a verdict that must never be
+	// re-asked — measured by the local review on #399 (refuse reopened one tick
+	// after the bound). So the marker is scoped to exactly the reports the reopen
+	// predicate accepts; everything else is left as the arm recorded it.
+	if !reopenableReport(report) {
 		return
 	}
 	answeredAt := item.AnsweredAt.Time()

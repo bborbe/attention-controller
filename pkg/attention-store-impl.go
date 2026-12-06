@@ -44,6 +44,9 @@ func NewAttentionStore(
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
+		stageDeltaObservations: libkv.NewStoreTx[string, StageDeltaObservation](
+			attentionStageDeltaObservationsBucketName,
+		),
 		attemptCounts: libkv.NewStoreTx[string, DeliveryAttemptCount](
 			deliveryAttemptCountBucketName,
 		),
@@ -181,6 +184,27 @@ func (o ownerTierOption) applyAttentionStoreOption(store *attentionStore) {
 	}
 }
 
+// WithPermissionTier attaches the classifier that tiers a `permission` card.
+//
+// ⚠️ A nil tierer is a wired-but-off classifier, not "not wired": a permission
+// card then targets the operator, which is the fail-open direction and the
+// setting's own rollback. The pre-change fall-through to ownership is what this
+// option removes — a manager must not absorb a card the classifier reserved for
+// the operator.
+func WithPermissionTier(tierer PermissionTierer) AttentionStoreOption {
+	return permissionTierOption{tierer: tierer}
+}
+
+type permissionTierOption struct {
+	tierer PermissionTierer
+}
+
+func (o permissionTierOption) applyAttentionStoreOption(store *attentionStore) {
+	if store.permissionTier == nil {
+		store.permissionTier = o.tierer
+	}
+}
+
 type decisionRecordWriterOption struct {
 	writer DecisionRecordWriter
 }
@@ -192,13 +216,16 @@ func (o decisionRecordWriterOption) applyAttentionStoreOption(store *attentionSt
 }
 
 type attentionStore struct {
-	store                  libkv.StoreTx[string, Item]
-	liveIndex              libkv.StoreTx[string, Item]
-	openIndex              libkv.StoreTx[string, Item]
-	historyIndex           libkv.StoreTx[string, Item]
-	dedupIndex             libkv.StoreTx[string, Item]
-	answeredIndex          libkv.StoreTx[string, Item]
-	attempts               libkv.StoreTx[string, DeliveryAttempt]
+	store         libkv.StoreTx[string, Item]
+	liveIndex     libkv.StoreTx[string, Item]
+	openIndex     libkv.StoreTx[string, Item]
+	historyIndex  libkv.StoreTx[string, Item]
+	dedupIndex    libkv.StoreTx[string, Item]
+	answeredIndex libkv.StoreTx[string, Item]
+	attempts      libkv.StoreTx[string, DeliveryAttempt]
+	// stageDeltaObservations holds one record per completed leg; DERIVED data,
+	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
+	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
 	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
 	parks                  libkv.StoreTx[string, DeliveryPark]
 	pendingWakes           libkv.StoreTx[string, Item]
@@ -248,6 +275,11 @@ type attentionStore struct {
 	// fail-open direction: an unresolvable owner is never a reason to hide a
 	// card.
 	ownerTier OwnerTier
+	// permissionTier rates a `permission` card's payload. Nil means no verdict —
+	// the classifier is off, missing, or not attached — and a permission card
+	// then targets the operator, which is the fail-open direction and the
+	// setting's own rollback. See WithPermissionTier.
+	permissionTier PermissionTierer
 }
 
 func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, error) {
@@ -638,6 +670,9 @@ func (a *attentionStore) putItem(ctx context.Context, tx libkv.Tx, item Item) er
 	if err := a.store.Add(ctx, tx, item.ItemID.String(), item); err != nil {
 		return errors.Wrap(ctx, err, "add item failed")
 	}
+	if err := a.recordStageDeltaObservations(ctx, tx, item, previous); err != nil {
+		return err
+	}
 	if firstEver {
 		// ⚠️ A store whose items bucket did not exist held no items, so this
 		// write created its first one — and the index, which this same call just
@@ -717,7 +752,14 @@ func (a *attentionStore) removeItem(ctx context.Context, tx libkv.Tx, key string
 	// back — the state RecordAttempt refuses to create on the write side. The
 	// lifecycle has to hold the same line, or that refusal is only half a
 	// guarantee and an unreadable record can still be left behind by a prune.
-	return a.removeAttemptEntry(ctx, tx, key)
+	if err := a.removeAttemptEntry(ctx, tx, key); err != nil {
+		return err
+	}
+	// ⚠️ Records go with their item; nil means the row was already gone.
+	if item == nil {
+		return nil
+	}
+	return a.removeStageDeltaObservations(ctx, tx, item.ItemID)
 }
 
 // removeAttemptEntry drops one delivery-attempt record, treating "not there" as
@@ -1536,7 +1578,20 @@ func (a *attentionStore) Close(
 		if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
 			return err
 		}
-		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient); err != nil {
+		// ⚠️ A permission gate is closeable by the OPERATOR's arm only. A live
+		// claim means the prompt can still be released (the board offers Deny); a
+		// claimless gate is closed by the operator's own X — a headless card is
+		// claimless for its whole life, so this is the operator dismissing it, and
+		// any other arm is still refused. Measured 2026-12-04: a permission card
+		// whose 15-minute park was long gone could not be dismissed — the frontend
+		// X was inert and the server refused the close.
+		claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
+		if claimErr != nil && !isNotFound(claimErr) {
+			return errors.Wrap(ctx, claimErr, "get claim failed")
+		}
+		hasClaim := claimErr == nil && claim != nil &&
+			a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
+		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim); err != nil {
 			return err
 		}
 		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {

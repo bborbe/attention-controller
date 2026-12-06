@@ -67,10 +67,20 @@ type Claim struct {
 // InvocationResolverPrefix marks a resolved_by value that names a hook
 // invocation rather than an arm.
 //
-// ⚠️ It is the discriminator the store and the hook both use: an
-// invocation-prefixed resolver must match a live claim, while any other
-// resolver (a session id, a manager relay) keeps the older, looser rule. See
-// docs/permission-answer-path.md.
+// ⚠️ It is the discriminator the store and the hook both use, and the two rules
+// differ by whether a claim is LIVE — not by which arm is answering:
+//
+//   - live claim: a supplied resolver must EQUAL that claim's, whoever sends it.
+//     A manager's own session id is refused, which is why an answering arm must
+//     send the item's `invocation_id` (the single-item read exposes it beside
+//     `can_release`) rather than its own session.
+//   - no live claim: an invocation-prefixed resolver is refused — its hook has
+//     stopped waiting — and any other resolver is admitted unchanged.
+//
+// The earlier wording here ("any other resolver … keeps the older, looser
+// rule") described only the second case and read as though it covered both. It
+// did not: 102 of 110 woken tier-manager gates posted a session resolver against
+// a live claim and were refused 409. See docs/permission-answer-path.md.
 const InvocationResolverPrefix = "invocation:"
 
 // PayloadDigest is the digest a claim records for the card it was made on, and

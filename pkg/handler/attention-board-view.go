@@ -68,18 +68,39 @@ func liveClaimsOf(
 		return result
 	}
 	for _, item := range items {
-		if item.AnswerMechanism != pkg.PermissionAnswerMechanism ||
-			item.State != pkg.OpenState ||
-			item.AnsweredAt != nil {
-			continue
+		if claim := liveClaimFor(ctx, claims, &item); claim != nil {
+			result[item.ItemID] = claim
 		}
-		claim, err := claims.LiveClaim(ctx, item.ItemID)
-		if err != nil || claim == nil {
-			continue
-		}
-		result[item.ItemID] = claim
 	}
 	return result
+}
+
+// liveClaimFor answers the live claim for ONE card, on the same predicate the
+// board uses: only an open, unanswered `permission` card can carry one, and a
+// failed read is a card with no claim rather than an error.
+//
+// ⚠️ ONE predicate, two callers — the board's render and the single-item read.
+// A second spelling would let the two disagree about which cards are
+// answerable, and the disagreement would surface as a claim-guard refusal the
+// answering arm could not explain.
+func liveClaimFor(
+	ctx context.Context,
+	claims pkg.ClaimStore,
+	item *pkg.Item,
+) *pkg.Claim {
+	if claims == nil || item == nil {
+		return nil
+	}
+	if item.AnswerMechanism != pkg.PermissionAnswerMechanism ||
+		item.State != pkg.OpenState ||
+		item.AnsweredAt != nil {
+		return nil
+	}
+	claim, err := claims.LiveClaim(ctx, item.ItemID)
+	if err != nil {
+		return nil
+	}
+	return claim
 }
 
 // operatorTargetedItems keeps only the items the operator's board renders —

@@ -233,12 +233,13 @@ func (c *claudeWrapperClient) Probe(
 	}
 	var envelope struct {
 		State    string          `json:"state"`
+		Mode     string          `json:"mode"`
 		Question json.RawMessage `json:"question"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return WrapperProbeNone, nil
 	}
-	session := &WrapperSession{State: envelope.State}
+	session := &WrapperSession{State: envelope.State, Mode: envelope.Mode}
 	if len(envelope.Question) > 0 && string(envelope.Question) != "null" {
 		var question WrapperQuestion
 		if err := json.Unmarshal(envelope.Question, &question); err == nil {

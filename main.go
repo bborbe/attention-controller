@@ -34,6 +34,7 @@ import (
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 func main() {
@@ -240,6 +241,14 @@ func (a *application) Run(ctx context.Context, sentryClient libsentry.Client) er
 		a.BuildGitVersion, a.BuildGitCommit, a.Listen, a.DataDir,
 	)
 	libmetrics.NewBuildInfoMetrics().SetBuildInfo(a.BuildGitVersion, a.BuildGitCommit, a.BuildDate)
+
+	// Rule R17: a channel's waiting window must outlast the route its card takes
+	// to the last answerer. A violating definition fails the process at start —
+	// a board that serves while its own windows drop answers is the defect this
+	// check exists to make impossible, not one to discover from a lost reply.
+	if err := windows.Default.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate windows")
+	}
 
 	// Bound synchronously, before any init step: a port that cannot be bound
 	// fails the process at once rather than racing init.
@@ -564,6 +573,7 @@ func (a *application) createAttentionStore(
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
 	options = append(options, ownerTierStoreOption(sessionLedger, a.VaultDir, tasks))
+	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),
@@ -1228,17 +1238,18 @@ func (a *application) createHTTPServer(
 		// interval of loss counting and loses nothing, so it logs action=error and
 		// keeps ticking.
 		// ⚠️ The capacity must EXCEED the number of `runner.Add` sites reachable
-		// from here in the MAXIMAL configuration (twenty-one: eighteen in main.go
+		// from here in the MAXIMAL configuration (twenty-three: twenty in main.go
 		// plus one each in manager_wake_wiring.go, compact_trio_wiring.go and
 		// watcher_reaper_wiring.go — settle arm, jump listener, store API listener
-		// and watcher reaper all enabled), not equal it. The runner buffers
+		// and watcher reaper all enabled; the stage-delta backfill job is the
+		// twentieth in main.go), not equal it. The runner buffers
 		// `make(chan Func, maxConcurrent)` and `Add` blocks before `Run` drains,
 		// so a full buffer hangs startup with no log line — one spare slot is the
 		// margin, as 6→7, 10→11 and 12→19 before it. Count the sites, not the
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(23)
+		runner := run.NewConcurrentRunner(24)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1250,6 +1261,14 @@ func (a *application) createHTTPServer(
 		if err := a.addAttentionStoreAPIListener(ctx, runner, store, deps.claims); err != nil {
 			return err
 		}
+		// ⚠️ Registered on every host, the cluster backend included: both serve the
+		// stage-delta collector, and the fill must never fall back onto its scrape
+		// path. A store whose marker is already set returns at once.
+		runner.Add(ctx, pkg.NewStageDeltaBackfillJob(
+			store,
+			libtime.NewCurrentDateTime(),
+			pkg.StageDeltaBackfillRetryInterval,
+		).Run)
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,

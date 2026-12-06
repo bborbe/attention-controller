@@ -157,6 +157,7 @@ var _ = Describe("manager wake job pending record", func() {
 			db, NewItemIDGenerator(), fakeLiveness{},
 			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
 			WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{})),
+			WithPermissionTier(managerTierInternal()),
 		)
 		item, err := store.Push(ctx, PushRequest{
 			ProducerID: "w-1", ProducerKind: SessionProducerKind,
@@ -250,6 +251,7 @@ func newWakeSpecStore(ctx context.Context) (AttentionStore, SessionLedgerStore) 
 		db, NewItemIDGenerator(), fakeLiveness{},
 		libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
 		WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{})),
+		WithPermissionTier(managerTierInternal()),
 	)
 	return store, ledger
 }
@@ -464,6 +466,7 @@ var _ = Describe("manager wake pass and the own-tier lift", func() {
 			db, NewItemIDGenerator(), fakeLiveness{},
 			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
 			WithOwnerTier(NewOwnerTier(ledger, managerAwareScope{})),
+			WithPermissionTier(managerTierInternal()),
 		)
 		item, err := store.Push(ctx, PushRequest{
 			ProducerID: "w-1", ProducerKind: SessionProducerKind,
@@ -509,6 +512,7 @@ var _ = Describe("manager wake pass and the own-tier lift", func() {
 			db, NewItemIDGenerator(), fakeLiveness{},
 			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
 			WithOwnerTier(NewOwnerTier(ledger, managerAwareScope{})),
+			WithPermissionTier(managerTierInternal()),
 		)
 		item, err := store.Push(ctx, PushRequest{
 			ProducerID: "mgr-1", ProducerKind: SessionProducerKind,

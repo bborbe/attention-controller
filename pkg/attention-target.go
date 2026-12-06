@@ -7,7 +7,6 @@ package pkg
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
@@ -36,22 +35,8 @@ const (
 	FleetTarget Target = "fleet"
 )
 
-// Tier escalation windows: how long an unanswered item may sit at each tier
-// before its target climbs one rung.
-//
-// ⚠️ These are ANSWER latencies, not loop cadences. The manager round's measured
-// median (1029 s) is how often a manager's loop runs; the gate feed fires on
-// `hst:` within seconds, so a manager normally answers long before its window
-// closes. Escalating early is the safe direction — the card is still open and
-// the tier above can act on it.
-const (
-	// GoalTierWindow is a goal manager's answer window.
-	GoalTierWindow = 120 * time.Second
-	// TopicTierWindow is a topic manager's answer window.
-	TopicTierWindow = 300 * time.Second
-	// FleetTierWindow is the fleet manager's answer window.
-	FleetTierWindow = 600 * time.Second
-)
+// Tier escalation windows live in tier-windows.go, outside tygo's include_files
+// (a `time.Duration` constant has no valid TypeScript rendering).
 
 // EscalateAfter returns how long an item at this target may go unanswered
 // before it climbs one tier, and false when the target is terminal.
@@ -102,12 +87,11 @@ func targetRank(t Target) int {
 // determined. It is OperatorTarget by the schema's fail-open direction: an
 // unresolvable card is the operator's, never nobody's.
 //
-// ⚠️ It DOCUMENTS the current default; it does not change it. A `permission`
-// item has no tier classifier in the store — `permission-tier.py` is a
-// Bash-only bridge (`routine-bash-classifier.go`), not injected here — so a
-// permission gate resolves by ownership. Wiring the classifier into the store
-// is a separate row; until then this constant names the default so a reader
-// does not change it by accident.
+// ⚠️ A `permission` card's tier comes from the classifier the store carries
+// (WithPermissionTier): an operator-tier verdict targets the operator even when
+// a manager owns the session, and an absent or failed verdict is this constant —
+// never a silent fall-through to the structural owner. A non-permission card
+// still resolves by ownership, as before.
 const UndeterminedTarget Target = OperatorTarget
 
 // requestIsOperatorTier reports whether a push is an operator-only form, so the

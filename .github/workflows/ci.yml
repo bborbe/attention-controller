@@ -29,6 +29,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y trivy
 
+      # The release builds the frontend before GoReleaser; CI did not, so a
+      # stale generated types.ts shipped a broken release (v0.121.2). Build it
+      # here so a frontend type error fails CI, not the release.
+      - name: Build frontend
+        run: make frontend
+
       - name: Run precommit checks
         run: make precommit
 

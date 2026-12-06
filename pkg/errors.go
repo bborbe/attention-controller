@@ -15,6 +15,18 @@ var (
 	// ErrItemNotFound is returned when no item carries the requested id.
 	ErrItemNotFound = stderrors.New("item not found")
 
+	// ErrAnswerSuperseded is returned when a delivery receipt names an answer the
+	// item no longer carries — the card was reopened (its answer cleared) between
+	// the receipt's reader observing the answer and the receipt committing.
+	//
+	// ⚠️ It exists so a receipt for a STALE answer cannot settle a card the
+	// delivery arm has since reopened. The arm that runs an approved command reads
+	// the answer, then writes a `delivered` receipt; a reopen in between clears
+	// `answered_at`, and an unbound receipt would then mark the reopened card
+	// delivered and suppress the operator's fresh answer. The caller must treat it
+	// as "do not act on the answer you read" — not as a transient to retry.
+	ErrAnswerSuperseded = stderrors.New("answer superseded")
+
 	// ErrManagerSessionRequired refuses a pending-wake write or drain with no
 	// manager session. The session is the record's key half: without it a wake
 	// could be queued for nobody and would never be drained.
@@ -103,14 +115,21 @@ var (
 	// bad when the real answer is that the worker was never spawned.
 	ErrSessionLedgerPatchInvalid = stderrors.New("session ledger patch invalid")
 
-	// ErrPermissionCloseWithoutDecision is returned when an arm-caused close is
-	// attempted on an open `permission` item.
+	// ErrPermissionCloseWithoutDecision is returned when a NON-OPERATOR arm-caused
+	// close is attempted on an open `permission` item, or when ANY arm closes one
+	// whose claim is live.
 	//
 	// A `permission` item is a gate the operator alone may answer, and the close
 	// route's arm-caused write records no decision — it is the acknowledgement of
 	// an `ack` item, which routes nothing back. Applying that write to a gate
 	// does not clear it, it consumes it: `closed` is terminal, so the write takes
 	// the gate's only answer path and the asking session stays parked.
+	//
+	// ⚠️ ONE exception: the OPERATOR's own arm (the board's corner X) may close a
+	// CLAIMLESS permission gate. A headless card is claimless for its whole life,
+	// so this is the operator dismissing a prompt whose park is gone — the only
+	// control left on such a card. Every other arm is still refused, because
+	// closing a live headless gate would consume its only card-side release path.
 	//
 	// ⚠️ It is deliberately NOT ErrIllegalTransition. `open -> closed` is a row
 	// of the schema's table, so a caller told "illegal transition" would be told

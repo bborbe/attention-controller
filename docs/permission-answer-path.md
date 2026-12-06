@@ -69,6 +69,17 @@ wrapper's own session mode) supplies the second half:
   rather than stranded, and rendered as answerable, so a pre-existing headless card
   is not dead-ended at deploy time.
 
+**An arm that is not the board reads the invocation from the item.** The board is
+not the only surface that answers a `permission` card: a manager woken on a parked
+gate answers through `attention-answer.py`, which has no board row to read. The
+single-item read (`GET /api/1.0/attention/<id>`) therefore carries the live claim
+as `can_release` + `invocation_id`, and that arm sends the id as `invocation_id`
+in the answer body. The store derives `resolved_by` from it exactly as it does for
+the board. Posting the answering session as `resolved_by` instead is the first
+refusal above — measured 2026-12-06 on 102 of 110 woken tier-manager gates, every
+one of which then closed unanswered, and a closed permission gate is a deny to the
+worker that raised it.
+
 ## Settle: who writes what, on what evidence
 
 1. The hook reads the item, sees `answered` with a `resolved_by` naming **its own**
