@@ -94,73 +94,31 @@ func finiteBounds(histogram *dto.Histogram) []float64 {
 	return bounds
 }
 
-// itemAt builds an item whose stages are the given instants. A nil instant
-// leaves that stage absent.
-func itemAt(
-	id string,
-	created stdtime.Time,
-	asked *stdtime.Time,
-	displayed *stdtime.Time,
-	answered *stdtime.Time,
-) pkg.Item {
-	toDateTime := func(at *stdtime.Time) *libtime.DateTime {
-		if at == nil {
-			return nil
-		}
-		value := libtime.DateTime(*at)
-		return &value
-	}
-	return pkg.Item{
-		ItemID:      pkg.ItemID(id),
-		CreatedAt:   libtime.DateTime(created),
-		AskedAt:     toDateTime(asked),
-		DisplayedAt: toDateTime(displayed),
-		AnsweredAt:  toDateTime(answered),
-	}
-}
-
-// pointerTo returns a pointer to a copy, so each item owns its instants.
-func pointerTo(at stdtime.Time) *stdtime.Time {
-	value := at
-	return &value
-}
-
-// stubHistory makes the source serve items through the folding History walk, in
-// the order given. It is the mock form of the read the collector actually makes.
-func stubHistory(source *mocks.StageDeltaSource, items pkg.Items, walkErr error) {
-	source.HistoryEachCalls(func(_ context.Context, visit func(pkg.Item) error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		for _, item := range items {
-			if err := visit(item); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// stubAttempts makes the source serve attempts through the folding attempt walk.
-// Map order is irrelevant: the collector folds attempts into a keyed lookup.
-func stubAttempts(
+// stubObservations makes the source serve the given records, in order. It is
+// the mock form of the read the collector actually makes.
+func stubObservations(
 	source *mocks.StageDeltaSource,
-	attempts map[pkg.ItemID]pkg.DeliveryAttempt,
+	observations []pkg.StageDeltaObservation,
 	walkErr error,
 ) {
-	source.DeliveryAttemptsEachCalls(
-		func(_ context.Context, visit func(pkg.ItemID, pkg.DeliveryAttempt) error) error {
+	source.StageDeltaObservationsEachCalls(
+		func(_ context.Context, visit func(uint8, float64) error) error {
 			if walkErr != nil {
 				return walkErr
 			}
-			for id, attempt := range attempts {
-				if err := visit(id, attempt); err != nil {
+			for _, observation := range observations {
+				if err := visit(observation.PairID, observation.Seconds); err != nil {
 					return err
 				}
 			}
 			return nil
 		},
 	)
+}
+
+// observe is a shorthand for one record.
+func observe(pairID uint8, seconds float64) pkg.StageDeltaObservation {
+	return pkg.StageDeltaObservation{PairID: pairID, Seconds: seconds}
 }
 
 var _ = Describe("StageDeltaCollector", func() {
@@ -173,8 +131,7 @@ var _ = Describe("StageDeltaCollector", func() {
 	BeforeEach(func() {
 		registry = prometheus.NewRegistry()
 		source = &mocks.StageDeltaSource{}
-		stubHistory(source, pkg.Items{}, nil)
-		stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{}, nil)
+		stubObservations(source, nil, nil)
 		clock = stdtime.Date(2026, 11, 13, 10, 0, 0, 0, stdtime.UTC)
 	})
 
@@ -194,24 +151,6 @@ var _ = Describe("StageDeltaCollector", func() {
 
 	Context("the exposed label set", func() {
 		It("carries exactly from and to, and exactly the four contract pairs", func() {
-			base := clock
-			stubHistory(source, pkg.Items{
-				itemAt(
-					"a",
-					base,
-					pointerTo(base.Add(-5*stdtime.Second)),
-					pointerTo(base.Add(2*stdtime.Second)),
-					pointerTo(base.Add(9*stdtime.Second)),
-				),
-			}, nil)
-			stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{
-				"a": {
-					ItemID:      pkg.ItemID("a"),
-					Outcome:     pkg.DeliveredOutcome,
-					AttemptedAt: libtime.DateTime(base.Add(stdtime.Minute)),
-				},
-			}, nil)
-
 			register()
 
 			Expect(stageDeltaPairsOf(registry)).To(Equal([]string{
@@ -255,45 +194,58 @@ var _ = Describe("StageDeltaCollector", func() {
 		}))
 	})
 
-	It("suppresses only the deltas touching a missing stage", func() {
-		base := clock
-		stubHistory(source, pkg.Items{
-			itemAt(
-				"no-asked",
-				base,
-				nil,
-				pointerTo(base.Add(2*stdtime.Second)),
-				pointerTo(base.Add(9*stdtime.Second)),
-			),
-		}, nil)
-		stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{
-			"no-asked": {
-				ItemID:      pkg.ItemID("no-asked"),
-				Outcome:     pkg.DeliveredOutcome,
-				AttemptedAt: libtime.DateTime(base.Add(10 * stdtime.Second)),
-			},
+	// ⚠️ The store writes one record per COMPLETED leg, so the collector's only
+	// job is to fold each record into the histogram its pair id names. A record
+	// landing in the wrong series is the failure this pins.
+	It("folds each record into the histogram its pair id names", func() {
+		stubObservations(source, []pkg.StageDeltaObservation{
+			observe(pkg.StageDeltaAskedToCreated, 5),
+			observe(pkg.StageDeltaCreatedToDisplayed, 2),
+			observe(pkg.StageDeltaCreatedToDisplayed, 3),
+			observe(pkg.StageDeltaDisplayedToAnswered, 9),
+			observe(pkg.StageDeltaAnsweredToDelivered, 60),
 		}, nil)
 
 		register()
 
 		Expect(
 			stageDeltaFor(registry, "asked", "created").GetSampleCount(),
-		).To(BeNumerically("==", 0))
+		).To(BeNumerically("==", 1))
 		Expect(
 			stageDeltaFor(registry, "created", "displayed").GetSampleCount(),
-		).To(BeNumerically("==", 1))
+		).To(BeNumerically("==", 2))
 		Expect(
 			stageDeltaFor(registry, "displayed", "answered").GetSampleCount(),
 		).To(BeNumerically("==", 1))
 		Expect(
 			stageDeltaFor(registry, "answered", "delivered").GetSampleCount(),
 		).To(BeNumerically("==", 1))
+		Expect(
+			stageDeltaFor(registry, "created", "displayed").GetSampleSum(),
+		).To(BeNumerically("==", 5))
+	})
+
+	// ⚠️ A record written by a newer build carries a pair id this build does not
+	// know. It must be skipped, never folded into pair 0 and never panic.
+	It("skips a record whose pair id it does not know", func() {
+		stubObservations(source, []pkg.StageDeltaObservation{
+			observe(99, 7),
+			observe(pkg.StageDeltaAskedToCreated, 4),
+		}, nil)
+
+		register()
+
+		Expect(
+			stageDeltaFor(registry, "asked", "created").GetSampleCount(),
+		).To(BeNumerically("==", 1))
+		Expect(
+			stageDeltaFor(registry, "asked", "created").GetSampleSum(),
+		).To(BeNumerically("==", 4))
 	})
 
 	It("observes a negative delta unclamped", func() {
-		base := clock
-		stubHistory(source, pkg.Items{
-			itemAt("skewed", base, pointerTo(base.Add(30*stdtime.Second)), nil, nil),
+		stubObservations(source, []pkg.StageDeltaObservation{
+			observe(pkg.StageDeltaAskedToCreated, -30),
 		}, nil)
 
 		register()
@@ -310,9 +262,8 @@ var _ = Describe("StageDeltaCollector", func() {
 	It(
 		"counts an observation above the top bucket, and keeps it out of the finite buckets",
 		func() {
-			base := clock
-			stubHistory(source, pkg.Items{
-				itemAt("slow", base, nil, pointerTo(base.Add(7*stdtime.Hour)), nil),
+			stubObservations(source, []pkg.StageDeltaObservation{
+				observe(pkg.StageDeltaCreatedToDisplayed, (7 * stdtime.Hour).Seconds()),
 			}, nil)
 
 			register()
@@ -328,43 +279,9 @@ var _ = Describe("StageDeltaCollector", func() {
 		},
 	)
 
-	It("counts only a delivered attempt as the delivery", func() {
-		base := clock
-		stubHistory(source, pkg.Items{
-			itemAt("ok", base, nil, pointerTo(base), pointerTo(base.Add(stdtime.Second))),
-			itemAt("failed", base, nil, pointerTo(base), pointerTo(base.Add(stdtime.Second))),
-			itemAt("held", base, nil, pointerTo(base), pointerTo(base.Add(stdtime.Second))),
-		}, nil)
-		attempted := libtime.DateTime(base.Add(10 * stdtime.Second))
-		stubAttempts(source, map[pkg.ItemID]pkg.DeliveryAttempt{
-			"ok": {
-				ItemID:      pkg.ItemID("ok"),
-				Outcome:     pkg.DeliveredOutcome,
-				AttemptedAt: attempted,
-			},
-			"failed": {
-				ItemID:      pkg.ItemID("failed"),
-				Outcome:     pkg.FailedOutcome,
-				AttemptedAt: attempted,
-			},
-			"held": {
-				ItemID:      pkg.ItemID("held"),
-				Outcome:     pkg.HeldOutcome,
-				AttemptedAt: attempted,
-			},
-		}, nil)
-
-		register()
-
-		Expect(
-			stageDeltaFor(registry, "answered", "delivered").GetSampleCount(),
-		).To(BeNumerically("==", 1))
-	})
-
 	It("reports a snapshot of the population, not an accumulation", func() {
-		base := clock
-		stubHistory(source, pkg.Items{
-			itemAt("a", base, nil, pointerTo(base.Add(2*stdtime.Second)), nil),
+		stubObservations(source, []pkg.StageDeltaObservation{
+			observe(pkg.StageDeltaCreatedToDisplayed, 2),
 		}, nil)
 		register()
 
@@ -377,10 +294,10 @@ var _ = Describe("StageDeltaCollector", func() {
 			stageDeltaFor(registry, "created", "displayed").GetSampleCount(),
 		).To(BeNumerically("==", 1))
 
-		// One more item, and the clock past the bound: recomputed, not added to.
-		stubHistory(source, pkg.Items{
-			itemAt("a", base, nil, pointerTo(base.Add(2*stdtime.Second)), nil),
-			itemAt("b", base, nil, pointerTo(base.Add(3*stdtime.Second)), nil),
+		// One more record, and the clock past the bound: recomputed, not added to.
+		stubObservations(source, []pkg.StageDeltaObservation{
+			observe(pkg.StageDeltaCreatedToDisplayed, 2),
+			observe(pkg.StageDeltaCreatedToDisplayed, 3),
 		}, nil)
 		clock = clock.Add(301 * stdtime.Second)
 		Expect(
@@ -394,19 +311,19 @@ var _ = Describe("StageDeltaCollector", func() {
 		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
-		Expect(source.HistoryEachCallCount()).To(Equal(1))
+		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(1))
 
 		clock = clock.Add(301 * stdtime.Second)
 		stageDeltaPairsOf(registry)
-		Expect(source.HistoryEachCallCount()).To(Equal(2))
+		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(2))
 	})
 
 	It("shares one read between concurrent scrapes", func() {
 		block := make(chan struct{})
 		entered := make(chan struct{}, 1)
-		source.HistoryEachCalls(func(
+		source.StageDeltaObservationsEachCalls(func(
 			_ context.Context,
-			_ func(pkg.Item) error,
+			_ func(uint8, float64) error,
 		) error {
 			entered <- struct{}{}
 			<-block
@@ -437,7 +354,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		wg.Wait()
 		close(done)
 
-		Expect(source.HistoryEachCallCount()).To(Equal(1))
+		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(1))
 	})
 
 	// ⚠️ The counter is the observable the regression check reads to prove a
@@ -466,7 +383,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		stageDeltaPairsOf(registry)
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
 
-		stubHistory(source, pkg.Items{}, errors.New("store unavailable"))
+		stubObservations(source, nil, errors.New("store unavailable"))
 		clock = clock.Add(301 * stdtime.Second)
 		stageDeltaPairsOf(registry)
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))

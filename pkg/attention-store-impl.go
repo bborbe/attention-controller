@@ -44,6 +44,9 @@ func NewAttentionStore(
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
+		stageDeltaObservations: libkv.NewStoreTx[string, StageDeltaObservation](
+			attentionStageDeltaObservationsBucketName,
+		),
 		attemptCounts: libkv.NewStoreTx[string, DeliveryAttemptCount](
 			deliveryAttemptCountBucketName,
 		),
@@ -213,13 +216,16 @@ func (o decisionRecordWriterOption) applyAttentionStoreOption(store *attentionSt
 }
 
 type attentionStore struct {
-	store                  libkv.StoreTx[string, Item]
-	liveIndex              libkv.StoreTx[string, Item]
-	openIndex              libkv.StoreTx[string, Item]
-	historyIndex           libkv.StoreTx[string, Item]
-	dedupIndex             libkv.StoreTx[string, Item]
-	answeredIndex          libkv.StoreTx[string, Item]
-	attempts               libkv.StoreTx[string, DeliveryAttempt]
+	store         libkv.StoreTx[string, Item]
+	liveIndex     libkv.StoreTx[string, Item]
+	openIndex     libkv.StoreTx[string, Item]
+	historyIndex  libkv.StoreTx[string, Item]
+	dedupIndex    libkv.StoreTx[string, Item]
+	answeredIndex libkv.StoreTx[string, Item]
+	attempts      libkv.StoreTx[string, DeliveryAttempt]
+	// stageDeltaObservations holds one record per completed leg; DERIVED data,
+	// rebuilt by ensureStageDeltaObservations when absent.
+	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
 	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
 	parks                  libkv.StoreTx[string, DeliveryPark]
 	pendingWakes           libkv.StoreTx[string, Item]
@@ -664,6 +670,9 @@ func (a *attentionStore) putItem(ctx context.Context, tx libkv.Tx, item Item) er
 	if err := a.store.Add(ctx, tx, item.ItemID.String(), item); err != nil {
 		return errors.Wrap(ctx, err, "add item failed")
 	}
+	if err := a.recordStageDeltaObservations(ctx, tx, item, previous); err != nil {
+		return err
+	}
 	if firstEver {
 		// ⚠️ A store whose items bucket did not exist held no items, so this
 		// write created its first one — and the index, which this same call just
@@ -743,7 +752,14 @@ func (a *attentionStore) removeItem(ctx context.Context, tx libkv.Tx, key string
 	// back — the state RecordAttempt refuses to create on the write side. The
 	// lifecycle has to hold the same line, or that refusal is only half a
 	// guarantee and an unreadable record can still be left behind by a prune.
-	return a.removeAttemptEntry(ctx, tx, key)
+	if err := a.removeAttemptEntry(ctx, tx, key); err != nil {
+		return err
+	}
+	// ⚠️ Records go with their item; nil means the row was already gone.
+	if item == nil {
+		return nil
+	}
+	return a.removeStageDeltaObservations(ctx, tx, item.ItemID)
 }
 
 // removeAttemptEntry drops one delivery-attempt record, treating "not there" as
