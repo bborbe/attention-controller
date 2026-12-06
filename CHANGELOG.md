@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.125.1
 
 - fix: the single-item read (`GET /api/1.0/attention/{id}`) now carries the live claim's `can_release` and `invocation_id`, so an answering arm that is not the board can name the invocation it settles instead of posting its own session as `resolved_by` — a mismatch the claim guard refused `409`, after which the gate closed unanswered and read as a deny to the worker.
 
