@@ -30,8 +30,11 @@ describe("DeliveryBadge", () => {
     const entry = container.querySelector("[data-delivery-entry]");
     expect(entry?.getAttribute("data-status")).toBe("failed");
     expect(entry?.textContent).toContain("pane gone");
-    expect(container.querySelector(".delivery-entry-title")?.getAttribute("href")).toContain(
-      "#card-abc",
-    );
+    // The link must both jump to the card AND turn the hide-answered filter
+    // off — an absent `hide` reads as hide-on, so the linked card would not
+    // render and the anchor would have no target.
+    const href = container.querySelector(".delivery-entry-title")?.getAttribute("href") ?? "";
+    expect(href).toContain("#card-abc");
+    expect(href).toContain("hide=none");
   });
 });

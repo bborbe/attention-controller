@@ -29,11 +29,13 @@ function formatAge(ageMs: number | null): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-// cardHref links to a card, clearing the "hide answered" filter first: the
-// cards this badge counts are mostly answered, so the default board hides them.
+// cardHref links to a card, forcing the "hide answered" filter OFF first: the
+// cards this badge counts are mostly answered, and App.tsx reads an ABSENT
+// `hide` param as hide-on — so deleting it would leave the linked card hidden
+// and the #card anchor with no target. `hide=none` is the show-answered value.
 function cardHref(itemID: string): string {
   const url = new URL(window.location.href);
-  url.searchParams.delete("hide");
+  url.searchParams.set("hide", "none");
   url.hash = `#card-${itemID}`;
   return url.pathname + url.search + url.hash;
 }
