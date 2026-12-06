@@ -453,6 +453,15 @@ func (n *notifyingAttentionStore) StageDeltaObservationsEach(
 	return n.store.StageDeltaObservationsEach(ctx, visit)
 }
 
+// BackfillStageDeltaObservations delegates unchanged. It writes only derived
+// records no board row renders, so it signals nothing.
+func (n *notifyingAttentionStore) BackfillStageDeltaObservations(
+	ctx context.Context,
+	onBatch func(StageDeltaBackfillResult) error,
+) (StageDeltaBackfillResult, error) {
+	return n.store.BackfillStageDeltaObservations(ctx, onBatch)
+}
+
 // DeliveryReports delegates unchanged. It is a read and signals nothing.
 func (n *notifyingAttentionStore) DeliveryReports(
 	ctx context.Context,

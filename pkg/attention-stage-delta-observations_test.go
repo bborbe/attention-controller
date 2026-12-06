@@ -6,9 +6,12 @@ package pkg_test
 
 import (
 	"context"
+	stderrors "errors"
+	"strconv"
 	stdtime "time"
 
 	libboltkv "github.com/bborbe/boltkv"
+	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -28,11 +31,13 @@ var _ = Describe("Stage-delta observations", func() {
 	var db libkv.DB
 	var now stdtime.Time
 
-	store := func() pkg.AttentionStore {
+	// storeOn builds a store on the given handle WITHOUT running the backfill, so
+	// a spec can control when (and on which wrapped handle) the fill runs.
+	storeOn := func(handle libkv.DB) pkg.AttentionStore {
 		sessionLivenessChecker := &mocks.SessionLivenessChecker{}
 		sessionLivenessChecker.IsLiveReturns(true)
 		return pkg.NewAttentionStore(
-			db,
+			handle,
 			pkg.NewItemIDGenerator(),
 			sessionLivenessChecker,
 			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
@@ -40,6 +45,49 @@ var _ = Describe("Stage-delta observations", func() {
 			}),
 			libtime.Duration(15*60*1e9),
 		)
+	}
+
+	// store is what a booted process has: the boot job has already run the
+	// backfill on the (empty) store, so the marker is set and live writes keep
+	// the records.
+	store := func() pkg.AttentionStore {
+		attentionStore := storeOn(db)
+		_, err := attentionStore.BackfillStageDeltaObservations(ctx, nil)
+		Expect(err).To(BeNil())
+		return attentionStore
+	}
+
+	// dropBucket simulates a store that predates the records: bucket and marker
+	// gone, history intact.
+	dropBucket := func() {
+		err := db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			return tx.DeleteBucket(
+				ctx, libkv.NewBucketName("attention-stage-delta-observations"),
+			)
+		})
+		Expect(err).To(BeNil())
+	}
+
+	// rawRecordCount counts the records actually on disk, marker excluded,
+	// without going through the read path (which refuses an unbuilt store).
+	rawRecordCount := func() int {
+		count := 0
+		err := db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			bucket, err := tx.Bucket(ctx, libkv.NewBucketName("attention-stage-delta-observations"))
+			if err != nil {
+				return nil
+			}
+			it := bucket.Iterator()
+			defer it.Close()
+			for it.Rewind(); it.Valid(); it.Next() {
+				if string(it.Item().Key()) != "!" {
+					count++
+				}
+			}
+			return nil
+		})
+		Expect(err).To(BeNil())
+		return count
 	}
 
 	pushAt := func(
@@ -227,7 +275,7 @@ var _ = Describe("Stage-delta observations", func() {
 		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 
-		// Force the marker so a later read does not re-fill from history.
+		// The marker is set (store() ran the boot fill), so no read re-fills.
 		Expect(observations(attentionStore)).To(HaveLen(2))
 
 		// Past the default expiry: Read prunes the item.
@@ -249,16 +297,18 @@ var _ = Describe("Stage-delta observations", func() {
 		now = now.Add(stdtime.Second)
 		deliver(attentionStore, item)
 
-		// Simulate a store that predates the bucket: drop it, marker included.
-		err = db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-			return tx.DeleteBucket(
-				ctx, libkv.NewBucketName("attention-stage-delta-observations"),
-			)
-		})
-		Expect(err).To(BeNil())
+		dropBucket()
 
+		result, err := attentionStore.BackfillStageDeltaObservations(ctx, nil)
+		Expect(err).To(BeNil())
+		Expect(result.AlreadyBuilt).To(BeFalse())
+		Expect(result.Rows).To(Equal(1))
 		Expect(observations(attentionStore)).To(HaveLen(4))
-		// A second read is served from the filled bucket, not re-filled.
+
+		// A second run finds the marker and does nothing.
+		result, err = attentionStore.BackfillStageDeltaObservations(ctx, nil)
+		Expect(err).To(BeNil())
+		Expect(result.AlreadyBuilt).To(BeTrue())
 		Expect(observations(attentionStore)).To(HaveLen(4))
 	})
 
@@ -312,7 +362,7 @@ var _ = Describe("Stage-delta observations", func() {
 		_, err := attentionStore.MarkSeen(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 
-		// Set the marker, so the exclusion is what this spec measures.
+		// The marker is already set, so the exclusion is what this spec measures.
 		Expect(observations(attentionStore)).To(HaveLen(2))
 
 		// Past the default expiry, and deliberately NOT pruned: no Read is called.
@@ -345,4 +395,143 @@ var _ = Describe("Stage-delta observations", func() {
 
 		Expect(observations(attentionStore)).To(HaveLen(1))
 	})
+
+	// The batched backfill. Every spec below builds a store whose history holds
+	// more rows than one batch, drops the records, and fills them back.
+	Context("batched backfill", func() {
+		// rowCount spans three batches: two full, one partial.
+		const rowCount = 2*pkg.StageDeltaBackfillBatchSize + 50
+
+		var counting *backfillTxDB
+
+		// seed pushes rowCount open cards (one asked→created leg each), then drops
+		// the records so the store looks like one that predates them.
+		seed := func() {
+			attentionStore := store()
+			for i := 0; i < rowCount; i++ {
+				push(attentionStore, "batch-gate-"+strconv.Itoa(i))
+			}
+			Expect(rawRecordCount()).To(Equal(rowCount))
+			dropBucket()
+			counting = &backfillTxDB{DB: db}
+		}
+
+		It("never fills on the read path", func() {
+			seed()
+			attentionStore := storeOn(counting)
+
+			err := attentionStore.StageDeltaObservationsEach(
+				ctx, func(uint8, float64) error { return nil },
+			)
+			Expect(errors.Is(err, pkg.ErrStageDeltaObservationsNotBuilt)).To(BeTrue())
+			Expect(counting.updates).To(Equal(0))
+			Expect(rawRecordCount()).To(Equal(0))
+		})
+
+		It("commits at most one batch of rows per write transaction", func() {
+			seed()
+			attentionStore := storeOn(counting)
+			counting.updates = 0
+
+			var perBatch []int
+			previous := 0
+			result, err := attentionStore.BackfillStageDeltaObservations(
+				ctx,
+				func(progress pkg.StageDeltaBackfillResult) error {
+					perBatch = append(perBatch, progress.Rows-previous)
+					previous = progress.Rows
+					// ⚠️ Counted per transaction: exactly one Update has committed
+					// for every batch reported so far.
+					Expect(counting.updates).To(Equal(progress.Batches))
+					return nil
+				},
+			)
+			Expect(err).To(BeNil())
+			Expect(result.Rows).To(Equal(rowCount))
+			Expect(result.Batches).To(Equal(3))
+			for _, rows := range perBatch {
+				Expect(rows).To(BeNumerically("<=", pkg.StageDeltaBackfillBatchSize))
+			}
+			Expect(observations(attentionStore)).To(HaveLen(rowCount))
+		})
+
+		It("resumes after an interruption without re-processing committed rows", func() {
+			seed()
+			attentionStore := storeOn(counting)
+
+			stop := stderrors.New("stop after the first batch")
+			first, err := attentionStore.BackfillStageDeltaObservations(
+				ctx,
+				func(pkg.StageDeltaBackfillResult) error { return stop },
+			)
+			Expect(errors.Is(err, stop)).To(BeTrue())
+			Expect(first.Batches).To(Equal(1))
+			// ⚠️ Not exactly a batch: the history index's own built-marker sorts
+			// first and occupies one of the batch's visited keys.
+			Expect(first.Rows).To(BeNumerically(">", 0))
+			Expect(first.Rows).To(BeNumerically("<=", pkg.StageDeltaBackfillBatchSize))
+			Expect(rawRecordCount()).To(Equal(first.Rows))
+
+			second, err := attentionStore.BackfillStageDeltaObservations(ctx, nil)
+			Expect(err).To(BeNil())
+			Expect(second.Rows).To(Equal(rowCount - first.Rows))
+			Expect(observations(attentionStore)).To(HaveLen(rowCount))
+		})
+
+		It("rolls back a failed batch's records and cursor together", func() {
+			seed()
+			// The second write transaction fails AFTER its records and cursor were
+			// written inside it, which rolls both back.
+			counting.failOn = 2
+			attentionStore := storeOn(counting)
+
+			first, err := attentionStore.BackfillStageDeltaObservations(ctx, nil)
+			Expect(errors.Is(err, errInjectedCommit)).To(BeTrue())
+			Expect(first.Batches).To(Equal(1))
+			// Only the first batch's records exist: the failed batch left none.
+			Expect(rawRecordCount()).To(Equal(first.Rows))
+
+			counting.failOn = 0
+			second, err := attentionStore.BackfillStageDeltaObservations(ctx, nil)
+			Expect(err).To(BeNil())
+			// The cursor did not advance past the failed batch, so the resumed run
+			// folds exactly the rows the failed batch lost, and no more.
+			Expect(second.Rows).To(Equal(rowCount - first.Rows))
+			Expect(observations(attentionStore)).To(HaveLen(rowCount))
+		})
+	})
 })
+
+// errInjectedCommit is the failure backfillTxDB injects into one write
+// transaction.
+var errInjectedCommit = stderrors.New("injected commit failure")
+
+// backfillTxDB counts write transactions and can fail the Nth one after its
+// function has run, so everything that transaction wrote is rolled back.
+type backfillTxDB struct {
+	libkv.DB
+	updates int
+	calls   int
+	failOn  int
+}
+
+func (c *backfillTxDB) Update(
+	ctx context.Context,
+	fn func(ctx context.Context, tx libkv.Tx) error,
+) error {
+	c.calls++
+	call := c.calls
+	err := c.DB.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		if err := fn(ctx, tx); err != nil {
+			return err
+		}
+		if c.failOn > 0 && call == c.failOn {
+			return errInjectedCommit
+		}
+		return nil
+	})
+	if err == nil {
+		c.updates++
+	}
+	return err
+}
