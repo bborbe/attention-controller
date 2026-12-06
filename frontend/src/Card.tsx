@@ -459,6 +459,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
 
   return (
     <li
+      id={`card-${itemID}`}
       className={`item risk-${risk}${dimmed ? " dimmed" : ""}`}
       data-item-id={itemID}
       data-held={held ? "true" : "false"}

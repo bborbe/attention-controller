@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the board header shows a delivery-outbox badge counting answers that never reached their asking session.** A card whose `delivery_status` is `retrying` or `failed` — including one that reopened after a failed delivery, whose stored `answer_delivery` is `failed_returned` — is counted in the header; the badge is hidden at zero, amber once a retrying answer passes vault-ui's `SLOW_MS` (10 s), and red on any failure. Opening it lists each card with its title, status, `delivery_reason` and age, each linking to the card (clearing the hide-answered filter first, since these are mostly answered cards the default board hides). Task: 772f42d8-ad44-471e-b09c-fc3ed4b88b14
+
 ## v0.125.0
 
 - fix: the single-item read (`GET /api/1.0/attention/{id}`) now carries the live claim's `can_release` and `invocation_id`, so an answering arm that is not the board can name the invocation it settles instead of posting its own session as `resolved_by` — a mismatch the claim guard refused `409`, after which the gate closed unanswered and read as a deny to the worker.
