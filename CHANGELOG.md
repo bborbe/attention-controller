@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.125.0
 
 - fix: **the stage-delta backfill no longer holds the store's only write lock for the whole fill.** v0.124 filled the `attention-stage-delta-observations` bucket from the first Prometheus scrape, as ONE `db.Update` walking the entire history index. On the live board (2026-12-06, 194,221 history rows) that transaction held bbolt's single writer for 22 minutes: 163 goroutines queued on the store mutex, and ingest, delivery, escalation and manager-wake went silent while the board still served reads. A restart mid-fill rolled the whole transaction back and started it again. The fill now runs as `BackfillStageDeltaObservations` from a boot job (`StageDeltaBackfillJob`, registered on every host). It commits at most `StageDeltaBackfillBatchSize = 200` history rows per write transaction and persists a resume cursor in the same transaction, so a killed run resumes after the last committed batch instead of starting over. Each batch reads its rows inside its own write transaction, so a record never comes from a stale snapshot. `StageDeltaObservationsEach` no longer fills: it returns `ErrStageDeltaObservationsNotBuilt` until the marker is set, and the collector then emits no `attention_stage_delta_seconds` series rather than zeroes or a partial histogram. A store whose marker is already set is unaffected. The runner capacity goes from 23 to 24 for the new job. Task: e7a3767b-48d3-4a7b-a66a-80eb45090840
 
