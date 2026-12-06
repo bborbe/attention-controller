@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.125.2
 
 - fix: **a cleared approve-run state record no longer looks like a key that never ran.** `~/.claude/state/command-approval/<key>.json` was both the guard's state and its evidence — the per-key `consumed` list lives inside it — so deleting the record (the documented way to force a fresh card) destroyed the only local proof that a key was consumed, and the next identical invocation fell straight through to a fresh `Store.Post`. Every consumed payload is now also appended to `<state-dir>/consumed/<key>.jsonl`, written on each run and never rewritten, so it survives a cleared record. When the record is gone but the log holds this payload, the helper refuses and names the evidence path, its `used_at` and its card id, instead of treating the run as new. That also makes the duplicate-card refusal testable without destroying evidence: a test can clear a throwaway record and still assert the refusal, because the evidence outlives the clear. Measured 2026-12-06: a worker cleared the record and re-ran the identical command; the helper posted duplicate card `aed1f831…` and held 338 s past its 300 s deadline. Task: 4b43d90c-270e-481e-915c-b8ca62a4fb82
 
