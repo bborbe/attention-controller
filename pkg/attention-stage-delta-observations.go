@@ -399,7 +399,7 @@ var attentionStageDeltaBackfillBucketName = libkv.NewBucketName(
 )
 
 // stageDeltaBackfillCursorKey is the cursor's key inside its bucket.
-var stageDeltaBackfillCursorKey = []byte("cursor")
+const stageDeltaBackfillCursorKey = "cursor"
 
 // StageDeltaBackfillResult reports what a backfill run did.
 type StageDeltaBackfillResult struct {
@@ -548,7 +548,7 @@ func (a *attentionStore) closeBackfillBatch(
 	final bool,
 ) error {
 	if !final {
-		if err := cursorBucket.Put(ctx, stageDeltaBackfillCursorKey, lastKey); err != nil {
+		if err := cursorBucket.Put(ctx, []byte(stageDeltaBackfillCursorKey), lastKey); err != nil {
 			return errors.Wrap(ctx, err, "write backfill cursor failed")
 		}
 		return nil
@@ -652,7 +652,7 @@ func (a *attentionStore) foldHistoryRow(
 // readBackfillCursor returns the persisted cursor, or nil when the fill has not
 // committed a batch yet.
 func readBackfillCursor(ctx context.Context, bucket libkv.Bucket) ([]byte, error) {
-	item, err := bucket.Get(ctx, stageDeltaBackfillCursorKey)
+	item, err := bucket.Get(ctx, []byte(stageDeltaBackfillCursorKey))
 	if err != nil {
 		if errors.Is(err, libkv.ErrKeyNotFound) {
 			return nil, nil

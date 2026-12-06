@@ -1266,6 +1266,7 @@ func (a *application) createHTTPServer(
 		// path. A store whose marker is already set returns at once.
 		runner.Add(ctx, pkg.NewStageDeltaBackfillJob(
 			store,
+			libtime.NewCurrentDateTime(),
 			pkg.StageDeltaBackfillRetryInterval,
 		).Run)
 		runner.Add(ctx, watcher.Run)

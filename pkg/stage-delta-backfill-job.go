@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
 // StageDeltaBackfillRetryInterval is how long the backfill job waits after a
 // failed run before it tries again.
 const StageDeltaBackfillRetryInterval = time.Minute
+
+//counterfeiter:generate -o ../mocks/stage-delta-backfiller.go --fake-name StageDeltaBackfiller . StageDeltaBackfiller
 
 // StageDeltaBackfiller is the one store method the backfill job needs.
 type StageDeltaBackfiller interface {
@@ -33,13 +36,17 @@ type StageDeltaBackfiller interface {
 // batched fill at boot; the collector reports nothing until the marker is set.
 func NewStageDeltaBackfillJob(
 	store StageDeltaBackfiller,
+	currentDateTime libtime.CurrentDateTimeGetter,
 	retryInterval time.Duration,
 ) StageDeltaBackfillJob {
 	return &stageDeltaBackfillJob{
-		store:         store,
-		retryInterval: retryInterval,
+		store:           store,
+		currentDateTime: currentDateTime,
+		retryInterval:   retryInterval,
 	}
 }
+
+//counterfeiter:generate -o ../mocks/stage-delta-backfill-job.go --fake-name StageDeltaBackfillJob . StageDeltaBackfillJob
 
 // StageDeltaBackfillJob runs the stage-delta backfill until it completes.
 type StageDeltaBackfillJob interface {
@@ -53,8 +60,9 @@ type StageDeltaBackfillJob interface {
 }
 
 type stageDeltaBackfillJob struct {
-	store         StageDeltaBackfiller
-	retryInterval time.Duration
+	store           StageDeltaBackfiller
+	currentDateTime libtime.CurrentDateTimeGetter
+	retryInterval   time.Duration
 }
 
 func (j *stageDeltaBackfillJob) Run(ctx context.Context) error {
@@ -62,17 +70,10 @@ func (j *stageDeltaBackfillJob) Run(ctx context.Context) error {
 		return errors.Errorf(ctx, "stage-delta backfill retry interval must be positive")
 	}
 	for {
-		started := time.Now()
+		started := j.currentDateTime.Now()
 		result, err := j.store.BackfillStageDeltaObservations(ctx, nil)
 		if err == nil {
-			if result.AlreadyBuilt {
-				glog.V(2).Infof("job=stage-delta-backfill action=skip reason=already-built")
-			} else {
-				glog.V(2).Infof(
-					"job=stage-delta-backfill action=done rows=%d batches=%d duration=%s",
-					result.Rows, result.Batches, time.Since(started),
-				)
-			}
+			j.logDone(result, started)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -88,4 +89,20 @@ func (j *stageDeltaBackfillJob) Run(ctx context.Context) error {
 		case <-time.After(j.retryInterval):
 		}
 	}
+}
+
+// logDone reports the finished run once; an already-built store logs a skip.
+func (j *stageDeltaBackfillJob) logDone(
+	result StageDeltaBackfillResult,
+	started libtime.DateTime,
+) {
+	if result.AlreadyBuilt {
+		glog.V(2).Infof("job=stage-delta-backfill action=skip reason=already-built")
+		return
+	}
+	glog.V(2).Infof(
+		"job=stage-delta-backfill action=done rows=%d batches=%d duration=%s",
+		result.Rows, result.Batches,
+		j.currentDateTime.Now().Time().Sub(started.Time()),
+	)
 }
