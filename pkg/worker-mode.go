@@ -84,3 +84,30 @@ func (i Item) AdmitsClaimlessAnswer() bool {
 func (i Item) IsLegacyWorkerMode() bool {
 	return i.WorkerMode == ""
 }
+
+// AnswerDeliverableByBoard reports whether the board may offer an answer for
+// this card — the condition the board row renders `can_release` from.
+//
+// It is deliberately a SUPERSET of the store's refusal rule
+// (`!AdmitsClaimlessAnswer()`), so a control the page shows is always a decision
+// the store will take; the board row narrows it further for a legacy card with a
+// resolved pane, which the store cannot see.
+//
+//   - A live hook invocation can release a tab prompt, so `liveClaim` admits it.
+//   - A headless card has no pane and no keystroke channel; its wrapper owns its
+//     stdin, so a claimless answer is its only channel — admit it.
+//   - A LEGACY card (created before `worker_mode` existed) is admitted and
+//     counted rather than stranded: refusing it would dead-end every pre-existing
+//     card at deploy time. The board row narrows this to cards with no resolved
+//     pane, where the legacy card is provably headless.
+//   - An INTERACTIVE card with no live invocation has neither a waiting hook nor
+//     a claimless channel, so the board must not offer a decision it cannot
+//     honour — only the pane can release it.
+func (i Item) AnswerDeliverableByBoard(liveClaim bool) bool {
+	if i.AnswerMechanism != PermissionAnswerMechanism ||
+		i.State != OpenState ||
+		i.AnsweredAt != nil {
+		return false
+	}
+	return liveClaim || i.AdmitsClaimlessAnswer()
+}

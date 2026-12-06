@@ -177,7 +177,13 @@ describe("Card body text", () => {
 // ⚠️ The board must offer Allow/Deny only where the answer can reach
 // the prompt. A permission card with no live invocation gets no answer control
 // and says where the answer belongs instead.
-function permissionItem(itemID: string, canRelease: boolean, invocationID: string): BoardItem {
+function permissionItem(
+  itemID: string,
+  canRelease: boolean,
+  invocationID: string,
+  jumpUrl = "",
+  jumpCommand = "",
+): BoardItem {
   const base = { item_id: itemID } as BoardItem;
   return {
     ...base,
@@ -187,7 +193,13 @@ function permissionItem(itemID: string, canRelease: boolean, invocationID: strin
     state: "open",
     answer_mechanism: "permission",
     created_at: "2026-11-28T10:00:00Z",
-    board: { ...boardViewOf(base), can_release: canRelease, invocation_id: invocationID },
+    board: {
+      ...boardViewOf(base),
+      can_release: canRelease,
+      invocation_id: invocationID,
+      jump_url: jumpUrl,
+      jump_command: jumpCommand,
+    },
   } as BoardItem;
 }
 
@@ -199,11 +211,39 @@ describe("Card permission release gate", () => {
     expect(container.querySelector("[data-pane-answer]")).toBeNull();
   });
 
-  it("offers no decision and points at the pane when no invocation is live", () => {
-    const { container } = renderCard(permissionItem("gate-idle", false, ""));
-    expect(container.querySelector('[data-decision="allow"]')).toBeNull();
-    expect(container.querySelector('[data-decision="deny"]')).toBeNull();
-    expect(container.querySelector("[data-pane-answer]")).not.toBeNull();
+  // ⚠️ A headless worker has no pane and no keystroke channel: its wrapper owns
+  // stdin, so the server sends can_release true with an EMPTY invocation id. The
+  // control must render and the click must carry that empty id — rendering
+  // "answer in the pane" here is the dead end measured on card 92d1eda6.
+  it("offers Allow and Deny for a headless card with no invocation", () => {
+    const onDecide = vi.fn();
+    const item = permissionItem("gate-headless", true, "");
+    const { container } = render(
+      <ul>
+        <Card item={item} onChanged={() => undefined} onDecide={onDecide} onClosed={() => undefined} />
+      </ul>,
+    );
+    expect(container.querySelector('[data-decision="allow"]')).not.toBeNull();
+    expect(container.querySelector('[data-decision="deny"]')).not.toBeNull();
+    expect(container.querySelector("[data-pane-answer]")).toBeNull();
+    fireEvent.click(container.querySelector('[data-decision="allow"]')!);
+    expect(onDecide).toHaveBeenCalledWith("gate-headless", "allow", "");
+  });
+
+  // ⚠️ SC2 probe shape: assert the row's OWN subtree is present and non-empty
+  // FIRST, so a render that produced nothing cannot pass the "no control"
+  // assertion. Then SC3: the same row tells the operator to answer in the pane and
+  // carries the jump link that resolves to the session's pane.
+  it("renders the row, and no decision control, when the board cannot release the prompt", () => {
+    const { container } = renderCard(
+      permissionItem("gate-idle", false, "", "/jump/gate-idle", "/supervisor:jump 693"),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    expect(row?.querySelector("[data-pane-answer]")?.textContent).toContain("in the pane");
+    expect(row?.querySelector(".jump")?.textContent).toContain("/supervisor:jump 693");
   });
 
   it("sends the invocation the operator saw with the decision", () => {

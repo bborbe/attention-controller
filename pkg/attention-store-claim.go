@@ -90,9 +90,19 @@ func (a *attentionStore) permissionClaimResolver(
 // ⚠️ An invocation-prefixed resolver names a hook that is no longer waiting.
 // Admitting it would record a verdict for a prompt whose hook has already given
 // up, and a replacement prompt could inherit it — exactly the delayed-click race
-// this guard exists to close. Any other resolver (a session id, a manager relay)
-// keeps the claimless behaviour: a headless card has no hook to claim it, and
-// refusing its resolver would break that release path.
+// this guard exists to close.
+//
+// A board-shaped answer (no resolver at all) is refused when the card's producer
+// has a pane and no claim is live: there is no invocation to release it and the
+// pane is the only channel, so recording it would manufacture an answer the
+// operator is told landed — the defect measured on card 049c338e (2026-12-03).
+// Headless and legacy cards keep the claimless path: the wrapper owns their stdin,
+// and a legacy card must not be stranded at deploy time. The board row renders
+// `can_release` from the same rule (Item.AnswerDeliverableByBoard), narrowed for a
+// legacy card with a resolved pane — so a control the page shows is always a
+// decision the store will take, and a stale board tab or a script cannot record
+// one the page would refuse to offer. Any other resolver (a session id, a manager
+// relay) is an arm answer and keeps the older, looser rule.
 func (a *attentionStore) claimlessResolver(
 	ctx context.Context,
 	item *Item,
@@ -105,6 +115,15 @@ func (a *attentionStore) claimlessResolver(
 			"item %s has no live invocation for %s",
 			item.ItemID,
 			resolvedBy,
+		)
+	}
+	if resolvedBy == "" && item.State == OpenState && item.AnsweredAt == nil &&
+		!item.AdmitsClaimlessAnswer() {
+		return "", errors.Wrapf(
+			ctx,
+			ErrNoLiveClaim,
+			"item %s has no live invocation: answer in the pane",
+			item.ItemID,
 		)
 	}
 	return resolvedBy, nil

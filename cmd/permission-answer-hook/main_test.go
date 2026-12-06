@@ -488,12 +488,15 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 		Entry("deny", pkg.DenyDecision),
 	)
 
-	It(
+	// ⚠️ The replacement-prompt race, both decisions: the card is now held by a
+	// different invocation than the one this hook is waiting for. The verdict is
+	// not this hook's to emit, so a stale allow and a stale deny are both refused.
+	DescribeTable(
 		"TestPermissionVerdictReleasesABoardAnswer refuses an answer recorded for another invocation",
-		func() {
+		func(decision pkg.Decision) {
 			got, reason := permissionVerdict(
 				boardAnswered(
-					pkg.AllowDecision,
+					decision,
 					"invocation:previous",
 				),
 				"invocation:mine",
@@ -502,6 +505,8 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 			Expect(got).To(BeEmpty())
 			Expect(reason).To(ContainSubstring("not this invocation"))
 		},
+		Entry("allow", pkg.AllowDecision),
+		Entry("deny", pkg.DenyDecision),
 	)
 
 	It("TestPermissionVerdictReleasesABoardAnswer refuses a held card with no answer", func() {
@@ -512,29 +517,34 @@ var _ = Describe("TestPermissionVerdictReleasesABoardAnswer", func() {
 		Expect(reason).To(ContainSubstring("state"))
 	})
 
-	// ⚠️ A dedup re-push REUSES the card and refreshes CreatedAt, so
-	// the answer's own clock is the only thing that distinguishes the two
-	// prompts. This holds on the fail-open path too, where there is no resolver
-	// to compare: without it a hook that could not claim inherits a stale verdict.
-	It(
+	// ⚠️ A dedup re-push REUSES the card and refreshes CreatedAt, so the answer's
+	// own clock is the only thing that distinguishes the two prompts. This holds on
+	// the fail-open path too, where there is no resolver to compare: without it a
+	// hook that could not claim inherits a stale verdict. Both decisions are
+	// exercised — a stale allow and a stale deny are both refused.
+	DescribeTable(
 		"TestPermissionVerdictReleasesABoardAnswer refuses an answer older than the invocation",
-		func() {
+		func(decision pkg.Decision) {
 			started := answeredAt.Time().Add(time.Minute)
-			item := boardAnswered(pkg.AllowDecision, "session-1")
+			item := boardAnswered(decision, "session-1")
 			got, reason := permissionVerdict(item, "", started)
 			Expect(got).To(BeEmpty())
 			Expect(reason).To(ContainSubstring("predates"))
 		},
+		Entry("allow", pkg.AllowDecision),
+		Entry("deny", pkg.DenyDecision),
 	)
 
-	It(
+	DescribeTable(
 		"TestPermissionVerdictReleasesABoardAnswer admits an answer stamped after the invocation",
-		func() {
-			item := boardAnswered(pkg.AllowDecision, "session-1")
+		func(decision pkg.Decision) {
+			item := boardAnswered(decision, "session-1")
 			got, reason := permissionVerdict(item, "", invocationStart)
-			Expect(got).To(Equal(pkg.AllowDecision))
+			Expect(got).To(Equal(decision))
 			Expect(reason).To(BeEmpty())
 		},
+		Entry("allow", pkg.AllowDecision),
+		Entry("deny", pkg.DenyDecision),
 	)
 })
 
@@ -1538,6 +1548,13 @@ var _ = Describe("TestDeliveryAttemptRecordedAfterEmit", func() {
 		Expect(*trace).To(BeEmpty())
 	})
 
+	// ⚠️ SC11: the receipt write fails AFTER the decision reached stdout. The
+	// release is stdout, and it happened exactly once; the failed receipt must not
+	// trigger a second delivery, a retry, or a fallback to pane typing. The hook
+	// exits 0 having released its claim, so the card stays HELD (open, answered_at
+	// set) with no `delivered` attempt on record — the held-card sweep then settles
+	// it `answered` with a failed marker once AttentionDeliveryBound passes, and
+	// nothing types into a pane.
 	It("TestDeliveryAttemptRecordedAfterEmit keeps the answer when the record write fails", func() {
 		client := &recordingClient{
 			items:      pkg.Items{newItemFixture(nil)},
@@ -1554,7 +1571,15 @@ var _ = Describe("TestDeliveryAttemptRecordedAfterEmit", func() {
 		// verdict: the answer is on stdout and the hook still exits 0.
 		Expect(err).ToNot(HaveOccurred())
 		Expect(fixture.stdout.Bytes()).To(Equal(goldenBytes("allow.json")))
+		// Exactly one stdout write and exactly one attempt: no second delivery.
 		Expect(*trace).To(Equal([]string{"stdout", "attempt"}))
+		Expect(client.attemptCalls).To(Equal(1),
+			"a failed receipt must not be retried by the hook")
+		// The claim was registered once and released once: the hook does not hold
+		// the card open for a retry, so the held-card sweep can settle it.
+		Expect(client.claims).To(HaveLen(1))
+		Expect(client.releases).To(HaveLen(1))
+		Expect(client.releases[0]).To(Equal(client.claims[0]))
 		Expect(logged).To(ContainSubstring("item-1"))
 		Expect(logged).To(ContainSubstring("store rejected the attempt"))
 	})

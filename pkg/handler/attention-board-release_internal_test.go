@@ -48,7 +48,7 @@ var _ = Describe("board can_release", func() {
 		Expect(db.Close()).To(BeNil())
 	})
 
-	pushGate := func() *pkg.Item {
+	pushGate := func(mode pkg.WorkerMode) *pkg.Item {
 		item, err := store.Push(ctx, pkg.PushRequest{
 			ProducerID:      "session-a",
 			ProducerKind:    pkg.SessionProducerKind,
@@ -57,17 +57,29 @@ var _ = Describe("board can_release", func() {
 			InterruptClass:  "approve",
 			Payload:         "deploy prod?",
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			WorkerMode:      mode,
 		})
 		Expect(err).To(BeNil())
 		return item
 	}
 
-	viewOf := func(item *pkg.Item) pkg.BoardView {
+	claimGate := func(item *pkg.Item) {
+		_, err := claims.Claim(ctx, pkg.Claim{
+			ItemID:       item.ItemID,
+			InvocationID: "abc123",
+			ProducerID:   "session-a",
+			StartedAt:    libtime.NewCurrentDateTime().Now(),
+			ExpiresAt:    libtime.NewCurrentDateTime().Now().Add(libtime.Duration(1e9 * 60)),
+		})
+		Expect(err).To(BeNil())
+	}
+
+	viewWith := func(item *pkg.Item, resolver pkg.ProvenanceResolver) pkg.BoardView {
 		board := boardItemsOf(
 			ctx,
 			store,
 			claims,
-			staticProvenance{},
+			resolver,
 			pkg.Items{*item},
 			false,
 			"",
@@ -75,38 +87,58 @@ var _ = Describe("board can_release", func() {
 		Expect(board).To(HaveLen(1))
 		return board[0].Board
 	}
+	viewOf := func(item *pkg.Item) pkg.BoardView {
+		return viewWith(item, staticProvenance{})
+	}
 
 	It("offers the decision only while a live invocation holds the card", func() {
-		item := pushGate()
+		item := pushGate(pkg.InteractiveWorkerMode)
 		Expect(viewOf(item).CanRelease).To(BeFalse())
 		Expect(viewOf(item).InvocationID).To(BeEmpty())
 
-		_, err := claims.Claim(ctx, pkg.Claim{
-			ItemID:       item.ItemID,
-			InvocationID: "abc123",
-			ProducerID:   "session-a",
-			StartedAt:    libtime.NewCurrentDateTime().Now(),
-			ExpiresAt:    libtime.NewCurrentDateTime().Now().Add(libtime.Duration(1e9 * 60)),
-		})
-		Expect(err).To(BeNil())
+		claimGate(item)
 
 		view := viewOf(item)
 		Expect(view.CanRelease).To(BeTrue())
 		Expect(view.InvocationID).To(Equal("abc123"))
 	})
 
-	It("offers no decision for a held card that already carries a verdict", func() {
-		item := pushGate()
-		_, err := claims.Claim(ctx, pkg.Claim{
-			ItemID:       item.ItemID,
-			InvocationID: "abc123",
-			ProducerID:   "session-a",
-			StartedAt:    libtime.NewCurrentDateTime().Now(),
-			ExpiresAt:    libtime.NewCurrentDateTime().Now().Add(libtime.Duration(1e9 * 60)),
-		})
-		Expect(err).To(BeNil())
+	// ⚠️ A headless worker has no pane and no keystroke channel: its wrapper owns
+	// its stdin, so a claimless answer is its only route. Rendering "answer in the
+	// pane" for it is a dead end — measured 2026-12-04 on card 92d1eda6, a headless
+	// permission card with no pane that the board told the operator to answer in a
+	// pane that did not exist.
+	It("offers the decision for a headless card with no live invocation", func() {
+		item := pushGate(pkg.HeadlessWorkerMode)
+		view := viewOf(item)
+		Expect(view.CanRelease).To(BeTrue())
+		Expect(view.InvocationID).To(BeEmpty())
+	})
 
-		_, err = store.Answer(
+	// ⚠️ A LEGACY card (created before worker_mode existed) with NO resolved pane is
+	// a headless prompt: its claimless answer is its only channel, so the board must
+	// offer it rather than dead-end the operator (card 92d1eda6's shape).
+	It("offers the decision for a legacy card with no resolved pane", func() {
+		item := pushGate("")
+		view := viewOf(item)
+		Expect(view.CanRelease).To(BeTrue())
+		Expect(view.InvocationID).To(BeEmpty())
+	})
+
+	// ⚠️ The other legacy half: a resolved pane means the prompt was raised in a tab
+	// session, and with no live invocation only the pane can release it (card
+	// 049c338e's shape). Rendering a control here would be the original defect.
+	It("offers no decision for a legacy card with a resolved pane", func() {
+		item := pushGate("")
+		view := viewWith(item, paneProvenance{pane: "693"})
+		Expect(view.CanRelease).To(BeFalse())
+	})
+
+	It("offers no decision for a held card that already carries a verdict", func() {
+		item := pushGate(pkg.InteractiveWorkerMode)
+		claimGate(item)
+
+		_, err := store.Answer(
 			ctx,
 			item.ItemID,
 			"attention-board",
@@ -133,4 +165,16 @@ type staticProvenance struct{}
 
 func (staticProvenance) Resolve(context.Context, pkg.Items) pkg.Provenances {
 	return pkg.Provenances{}
+}
+
+// paneProvenance resolves one validated pane for every item, which is what the
+// legacy-card render rule reads.
+type paneProvenance struct{ pane string }
+
+func (p paneProvenance) Resolve(_ context.Context, items pkg.Items) pkg.Provenances {
+	out := pkg.Provenances{}
+	for _, item := range items {
+		out[item.ItemID] = pkg.Provenance{Pane: p.pane, Routable: true}
+	}
+	return out
 }
