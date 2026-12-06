@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.124.1
 
 - fix: **a faint prompt suggestion in an idle composer no longer blocks a board answer to that pane.** After idle compaction Claude Code draws a predicted next prompt in the empty composer, faint (SGR 2). The composer was read with plain `wezterm cli get-text`, so the suggestion looked like a human draft: every answer was refused as "composer holds text this delivery did not type — no keystroke sent", marked undeliverable, and its card reopened for the operator to answer again. The composer is now read with `--escapes`, and faint runs (plus the normal-weight spaces between faint words on the same row) are excluded from the draft; normal-weight text is still a draft and still blocks a keystroke. Measured 2026-12-06: panes 12, 14 and 5 held `/supervisor:goal-drive`, `approve Record Both SC2 Bar Reads` and `/compact` as faint suggestions; 2 cards reopened, 6 answered cards failed and 2 sat retrying. Task: 9989bb9a-3c89-467e-b04d-30ef2d0a712c
 
