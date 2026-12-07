@@ -34,7 +34,7 @@ var _ = Describe("resolved verdict across both delivery arms", func() {
 	It("writes the same attempt row (carrier + outcome) in the prose arm and the menu arm", func() {
 		proseStore := &mocks.AttentionStore{}
 		proseStore.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		proseStore.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		proseStore.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		proseJob := pkg.NewAttentionWatcherJob(
 			proseStore,
 			&recordingCarrier{verdict: pkg.DeliveryResolved},
@@ -49,7 +49,7 @@ var _ = Describe("resolved verdict across both delivery arms", func() {
 
 		menuStore := &mocks.AttentionStore{}
 		menuStore.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		menuStore.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		menuStore.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		menuJob := pkg.NewMenuAnswerJob(
 			menuStore,
 			&fakeLocator{verdict: pkg.DeliveryResolved, pane: 42},
@@ -66,12 +66,12 @@ var _ = Describe("resolved verdict across both delivery arms", func() {
 		menuStore.ReadBoardReturns(pkg.Items{menuItem}, nil)
 		Expect(menuJob.DeliverOnce(context.Background())).To(Succeed())
 
-		Expect(proseStore.RecordAttemptCallCount()).To(Equal(1),
+		Expect(proseStore.RecordAttemptWithReasonCallCount()).To(Equal(1),
 			"the prose arm must record the look")
-		Expect(menuStore.RecordAttemptCallCount()).To(Equal(1),
+		Expect(menuStore.RecordAttemptWithReasonCallCount()).To(Equal(1),
 			"the menu arm must record the look")
-		_, _, proseCarrier, proseOutcome, _ := proseStore.RecordAttemptArgsForCall(0)
-		_, _, menuCarrier, menuOutcome, _ := menuStore.RecordAttemptArgsForCall(0)
+		_, _, proseCarrier, proseOutcome, _, _ := proseStore.RecordAttemptWithReasonArgsForCall(0)
+		_, _, menuCarrier, menuOutcome, _, _ := menuStore.RecordAttemptWithReasonArgsForCall(0)
 
 		Expect(proseCarrier).To(Equal(menuCarrier),
 			"both arms must attribute the same verdict to the same carrier")

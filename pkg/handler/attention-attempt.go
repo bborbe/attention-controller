@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
@@ -138,6 +139,14 @@ func recordAttemptForRequest(
 	itemID pkg.ItemID,
 	request attemptRecordRequest,
 ) (*pkg.DeliveryAttempt, error) {
+	// ⚠️ The store refuses a `failed` attempt with no reason, but an external arm
+	// that omits one must not lose its failure record: the item would then read
+	// `never_attempted`, hiding the failure entirely. Name the carrier instead, so
+	// the board points at the arm that has to start saying why — the supervisor's
+	// message delivery posts `failed` with no reason (2026-12-07).
+	if request.Outcome == pkg.FailedOutcome && strings.TrimSpace(request.Reason) == "" {
+		request.Reason = "carrier " + request.Carrier + " reported failed without a reason"
+	}
 	if request.ExpectedAnsweredAt != nil {
 		return store.RecordAttemptForAnswer(
 			ctx,

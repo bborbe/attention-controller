@@ -622,16 +622,29 @@ func (c *paneCarrier) resolveDeliveryPane(
 	ctx context.Context,
 	delivery *PaneDelivery,
 ) (DeliveryVerdict, int, string) {
+	// ⚠️ An `owner:` liveness ref carries any producer id — a cron label such as
+	// `keeper-census`, or a bare 8-char prefix — and the arms read it as the
+	// session to deliver to. Such a target has no tty by construction, so it used
+	// to fail as "has no live process with a tty", which describes a DEAD session
+	// and sent the failure to the wrong fix (2026-12-07: keeper-census,
+	// drive-escalate, aaf410bf). Name the malformed target instead.
+	if !isUUID(delivery.SessionID) {
+		return DeliveryRefuse, 0, "target " + strconv.Quote(delivery.SessionID) +
+			" is not a session id — no pane to deliver to"
+	}
 	want := c.writer.SessionTTY(ctx, delivery.SessionID)
 	if want == "" {
 		return c.noPaneVerdict(ctx, delivery.SessionID, delivery.AnswerMechanism,
 			"session "+shortID(delivery.SessionID)+" has no live process with a tty")
 	}
+	// A recorded Pane of 0 is ambiguous — WezTerm's first pane, or "no pane
+	// recorded" (PaneDelivery's zero value) — so it skips the fast path and is
+	// resolved from the tty below, which finds pane 0 when it is the real one.
 	if delivery.Pane > 0 && c.writer.PaneTTY(ctx, delivery.Pane) == want {
 		return DeliveryOK, delivery.Pane, "ok"
 	}
-	pane, reason := c.paneForSession(ctx, delivery.SessionID, want)
-	if pane <= 0 {
+	pane, found, reason := c.paneForSession(ctx, delivery.SessionID, want)
+	if !found {
 		if isTransientPaneReason(reason) {
 			return DeliveryRetry, 0, reason
 		}
@@ -699,14 +712,19 @@ func (c *paneCarrier) noPaneVerdict(
 }
 
 // paneForSession finds the unique pane carrying the session's tty.
+//
+// ⚠️ found, not the id, says whether a pane was resolved: WezTerm numbers its
+// first pane 0, so a zero id is a real target. Reading `pane <= 0` as "not
+// found" refused every answer to a session in pane 0 and stored this
+// function's success text as the refusal reason (2026-12-07, session 1e9dfc74).
 func (c *paneCarrier) paneForSession(
 	ctx context.Context,
 	sessionID string,
 	want string,
-) (int, string) {
+) (int, bool, string) {
 	panes, err := c.writer.ListPanes(ctx)
 	if err != nil {
-		return 0, "panes could not be listed"
+		return 0, false, "panes could not be listed"
 	}
 	matches := make([]int, 0, 1)
 	for id, pane := range panes {
@@ -716,15 +734,15 @@ func (c *paneCarrier) paneForSession(
 	}
 	switch len(matches) {
 	case 0:
-		return 0, "no pane on " + want + " for session " + shortID(sessionID)
+		return 0, false, "no pane on " + want + " for session " + shortID(sessionID)
 	case 1:
-		return matches[0], "resolved pane " + strconv.Itoa(
+		return matches[0], true, "resolved pane " + strconv.Itoa(
 			matches[0],
 		) + " for session " + shortID(
 			sessionID,
 		)
 	default:
-		return 0, strconv.Itoa(len(matches)) + " panes on " + want + " — ambiguous"
+		return 0, false, strconv.Itoa(len(matches)) + " panes on " + want + " — ambiguous"
 	}
 }
 

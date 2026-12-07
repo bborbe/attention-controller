@@ -115,7 +115,7 @@ var _ = Describe("headless permission answer delivery", func() {
 
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		wrapper = &fakeGateWrapper{mode: "headless", released: true}
 		contexts = &fakeAnswerContext{
 			context: pkg.AnswerContext{Cwd: "/workspace/attention-controller"},
@@ -292,7 +292,7 @@ var _ = Describe("headless permission answer delivery", func() {
 		for _, tc := range cases {
 			By(tc.name)
 			store = &mocks.AttentionStore{}
-			store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+			store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 			wrapper = &fakeGateWrapper{mode: "headless", released: true}
 			if tc.setup != nil {
 				tc.setup()
@@ -305,8 +305,9 @@ var _ = Describe("headless permission answer delivery", func() {
 			Expect(result.Delivered()).To(BeFalse(),
 				tc.name+": a failed delivery must never read as delivered")
 			Expect(result.Outcome).To(Equal(pkg.FailedOutcome), tc.name)
-			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+			_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 			Expect(outcome).To(Equal(pkg.FailedOutcome), tc.name)
+			Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 		}
 	})
 })

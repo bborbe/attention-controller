@@ -119,13 +119,52 @@ var _ = Describe("Delivery trail", func() {
 		Expect(report.AttemptedAt).NotTo(BeNil())
 	})
 
+	It("refuses a failed attempt with no reason", func() {
+		store := storeAt(pkg.DeliveryTrailEpoch.Add(stdtime.Hour))
+		item := push(store, "gate-no-reason")
+
+		for _, blank := range []string{"", "   "} {
+			_, err := store.RecordAttemptWithReason(
+				ctx, item.ItemID, "supervisor:attention-next", pkg.FailedOutcome, blank, "",
+			)
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, pkg.ErrFailedAttemptWithoutReason)).To(BeTrue())
+		}
+
+		_, err := store.RecordAttempt(
+			ctx, item.ItemID, "supervisor:attention-next", pkg.FailedOutcome, "",
+		)
+		Expect(errors.Is(err, pkg.ErrFailedAttemptWithoutReason)).To(BeTrue())
+
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(pkg.NeverAttemptedStatus), "a refused write stores nothing")
+	})
+
+	It("stores a failed attempt that carries a reason", func() {
+		store := storeAt(pkg.DeliveryTrailEpoch.Add(stdtime.Hour))
+		item := push(store, "gate-with-reason")
+
+		_, err := store.RecordAttemptWithReason(
+			ctx, item.ItemID, "supervisor:attention-next", pkg.FailedOutcome,
+			"session has no live process with a tty", "",
+		)
+		Expect(err).To(BeNil())
+
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(pkg.FailedStatus))
+		Expect(report.Reason).To(Equal("session has no live process with a tty"))
+	})
+
 	It("distinguishes attempted-and-failed from never-attempted", func() {
 		store := storeAt(pkg.DeliveryTrailEpoch.Add(stdtime.Hour))
 		failedItem := push(store, "gate-failed")
 		neverItem := push(store, "gate-never")
 
-		_, err := store.RecordAttempt(
+		_, err := store.RecordAttemptWithReason(
 			ctx, failedItem.ItemID, "supervisor:attention-next", pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
 			"",
 		)
 		Expect(err).To(BeNil())
