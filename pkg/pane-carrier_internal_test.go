@@ -293,6 +293,41 @@ var _ = Describe("pane carrier", func() {
 		delivery = &PaneDelivery{SessionID: sessionID, Pane: 7, StoreItemID: storeID}
 	})
 
+	// WezTerm's first pane has id 0 — the Fleet Manager's tab, on this Mac. A
+	// zero id is a real pane, not "not found": measured 2026-12-07, two answers
+	// to session 1e9dfc74 in pane 0 settled failed with the reason
+	// "resolved pane 0 for session 1e9dfc74" — the resolver's own success text.
+	Describe("a session whose pane has id 0", func() {
+		BeforeEach(func() {
+			writer.panes = map[int]Pane{0: {PaneID: 0, TTYName: tty}}
+			writer.composer = map[int]ComposerState{0: ComposerEmpty}
+			// Pane 0 on the delivery means "no recorded pane": resolve from the tty.
+			delivery.Pane = 0
+		})
+
+		It("resolves pane 0 as the delivery target", func() {
+			verdict, pane, reason := carrier.Locate(ctx, delivery)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(pane).To(Equal(0))
+			Expect(reason).To(Equal("resolved pane 0 for session 11111111"))
+		})
+
+		It("types the answer into pane 0 and reports delivered", func() {
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(2))
+			Expect(writer.sent[0].pane).To(Equal(0))
+		})
+
+		It("still refuses when no pane carries the session's tty", func() {
+			writer.panes = map[int]Pane{0: {PaneID: 0, TTYName: "/dev/ttys999"}}
+			verdict, _, reason := carrier.Locate(ctx, delivery)
+			Expect(verdict).To(Equal(DeliveryRefuse))
+			Expect(reason).To(HavePrefix("no pane on " + tty))
+		})
+	})
+
 	It("types the prefixed answer, submits it, and reports delivered", func() {
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryOK))
