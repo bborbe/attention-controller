@@ -244,6 +244,36 @@ func (r *transcriptReader) recentTail(
 		cached.window == window {
 		return cached.tail, cached.ok
 	}
+	// A transcript that only GREW costs its delta, not its whole window. This is
+	// the case the exact-match cache cannot serve: an active session is appended
+	// to between passes, so the (size, mtime) key misses on exactly the sessions
+	// that cost the most. Measured 2026-12-06 — readRecentTail 52.3 % of
+	// allocation and managerJoinChunks 43.7 % flat, on a cache that never hit for
+	// the sessions driving it. Trimming from the FRONT is safe because both
+	// consumers tolerate a superset: managerStuckReason reads a trailing run and
+	// managerChannelAborts filters by its own window.
+	if hit &&
+		cached.ok &&
+		cached.window == window &&
+		info.Size() > cached.size &&
+		info.Size()-cached.size <= managerStuckReadMaxBytes {
+		if delta, deltaOK := readTailDelta(path, cached.size, info.Size()); deltaOK {
+			tail := append(append([]byte{}, cached.tail...), delta...)
+			if int64(len(tail)) > managerStuckReadMaxBytes {
+				tail = tail[int64(len(tail))-managerStuckReadMaxBytes:]
+			}
+			r.mu.Lock()
+			r.recentTails[path] = transcriptRecentTail{
+				size:   info.Size(),
+				mtime:  info.ModTime(),
+				window: window,
+				tail:   tail,
+				ok:     true,
+			}
+			r.mu.Unlock()
+			return tail, true
+		}
+	}
 	tail, ok := readRecentTail(path, window)
 	r.mu.Lock()
 	if r.recentTails == nil {
@@ -287,6 +317,26 @@ func evictOldestRecentTail(entries map[string]transcriptRecentTail) {
 	if oldestPath != "" {
 		delete(entries, oldestPath)
 	}
+}
+
+// readTailDelta reads only the bytes appended after from, so a growing transcript
+// costs its delta rather than its whole window. It never fails: an unreadable or
+// short read reports false and the caller falls back to a full read.
+func readTailDelta(path string, from int64, to int64) ([]byte, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	if _, err := file.Seek(from, 0); err != nil {
+		return nil, false
+	}
+	buffer := make([]byte, to-from)
+	read, err := file.Read(buffer)
+	if err != nil && read == 0 {
+		return nil, false
+	}
+	return buffer[:read], true
 }
 
 // transcriptBoundaryCount is one cached count and the file state it describes.

@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: the wake gate reads only the bytes APPENDED to a transcript since the previous pass, instead of re-reading its whole window. The 2026-12-06 cache could not help here: an active session is appended to between passes, so the `(size, mtime)` key missed on exactly the sessions driving the cost — `readRecentTail` stayed at **52.3 % of all allocation** with `managerJoinChunks` **43.7 % flat**. A grown transcript now reads `[cached.size, newSize)`, appends it to the cached tail and trims from the front to the 8 MiB bound; an unchanged file still hits the cache and a shrunk or replaced file falls back to a full read. Trimming the front is safe because both consumers tolerate a superset — `managerStuckReason` reads a trailing run and `managerChannelAborts` filters by its own window.
+
 ## v0.126.3
 
 - fix: A closer card is no longer routed to the menu arm. `MenuQuestionsOf` admitted any hook `message` item carrying `options`, so a `Stop` closer (`👤 You: pick — …`) — which carries options for rendering and has no menu open — was sent to the arm that types keystrokes, waited 15 cycles for a menu that never appears, and failed the card with `gave up after 15 cycles: pane <N> shows no open menu`, losing the operator's answer. The hook's own `tool_name` is now forwarded onto the item as `ask_tool` (new optional field) and an options-only card is a menu only when it names `AskUserQuestion`; `questions` remains sufficient on its own. Measured on the 2026-12-07 board: 5 such cards across panes 93, 107, 10, 21, 14.
