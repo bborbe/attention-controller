@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.126.0
 
 - feat: **the board header shows a delivery-outbox badge counting answers that never reached their asking session.** A card whose `delivery_status` is `retrying` or `failed` — including one that reopened after a failed delivery, whose stored `answer_delivery` is `failed_returned` — is counted in the header; the badge is hidden at zero, amber once a retrying answer passes vault-ui's `SLOW_MS` (10 s), and red on any failure. Opening it lists each card with its title, status, `delivery_reason` and age, each linking to the card (clearing the hide-answered filter first, since these are mostly answered cards the default board hides). Task: 772f42d8-ad44-471e-b09c-fc3ed4b88b14
 
