@@ -512,11 +512,12 @@ func (d *headlessAnswerDelivery) settle(
 		attempts,
 		reason,
 	)
-	if _, err := d.store.RecordAttempt(
+	if _, err := d.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherCarrier,
 		outcome,
+		reason,
 		targetSession,
 	); err != nil {
 		glog.Warningf(
@@ -639,11 +640,12 @@ func (d *headlessAnswerDelivery) settleUndeliverable(
 		attempts,
 		reason,
 	)
-	if _, err := d.store.RecordAttempt(
+	if _, err := d.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
+		reason,
 		targetSession,
 	); err != nil {
 		glog.Warningf(
@@ -679,11 +681,12 @@ func (d *headlessAnswerDelivery) markLostOnce(
 	if marked {
 		return
 	}
-	if _, err := d.store.RecordAttempt(
+	if _, err := d.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
+		reason,
 		targetSession,
 	); err != nil {
 		// Cleared on failure so a later cycle writes it: a terminal state with no

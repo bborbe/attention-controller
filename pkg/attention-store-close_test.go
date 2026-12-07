@@ -341,9 +341,13 @@ var _ = Describe("AttentionStore Close", func() {
 			)
 			Expect(err).To(BeNil())
 			// The watcher's bound marker: a `failed` record under its own carrier.
-			_, err = store.RecordAttempt(
-				ctx, item.ItemID,
-				"watcher:attention-watcher:undeliverable", pkg.FailedOutcome, "",
+			_, err = store.RecordAttemptWithReason(
+				ctx,
+				item.ItemID,
+				"watcher:attention-watcher:undeliverable",
+				pkg.FailedOutcome,
+				"delivery refused: pane reported a failure",
+				"",
 			)
 			Expect(err).To(BeNil())
 
@@ -385,9 +389,13 @@ var _ = Describe("AttentionStore Close", func() {
 			_, err := store.Close(ctx, item.ItemID, "", nil)
 			Expect(err).To(BeNil())
 
-			_, err = store.RecordAttempt(
-				ctx, item.ItemID,
-				"watcher:attention-watcher:undeliverable", pkg.FailedOutcome, "",
+			_, err = store.RecordAttemptWithReason(
+				ctx,
+				item.ItemID,
+				"watcher:attention-watcher:undeliverable",
+				pkg.FailedOutcome,
+				"delivery refused: pane reported a failure",
+				"",
 			)
 			Expect(err).To(BeNil())
 

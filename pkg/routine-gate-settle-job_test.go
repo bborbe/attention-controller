@@ -112,7 +112,7 @@ var _ = Describe("routine gate settle job", func() {
 
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		wrapper = &fakeWrapper{
 			state: pkg.WrapperProbeOK,
 			session: &pkg.WrapperSession{
@@ -140,8 +140,8 @@ var _ = Describe("routine gate settle job", func() {
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
 		Expect(wrapper.answered).To(ConsistOf(
 			"11111111-2222-3333-4444-555555555555:allow"))
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -153,8 +153,8 @@ var _ = Describe("routine gate settle job", func() {
 		store.ReadReturns(pkg.Items{permissionItem("item-1")}, nil)
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
 		Expect(wrapper.answered).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, carrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(carrier).To(Equal("path-outside-workspace:Read"))
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 	})
@@ -178,7 +178,7 @@ var _ = Describe("routine gate settle job", func() {
 		}, nil)
 
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(0))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
 	})
 
 	It("re-records a refusal once the hold interval has passed", func() {
@@ -200,7 +200,7 @@ var _ = Describe("routine gate settle job", func() {
 		)
 
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
 	})
 
 	It("skips a session that has a pane", func() {
@@ -241,8 +241,9 @@ var _ = Describe("routine gate settle job", func() {
 		wrapper.verdict = pkg.DeliveryRefuse
 		store.ReadReturns(pkg.Items{permissionItem("item-1")}, nil)
 		Expect(job.SettleOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 	})
 })

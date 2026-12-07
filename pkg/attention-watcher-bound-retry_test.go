@@ -34,7 +34,7 @@ var _ = Describe("the headless bound", func() {
 
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		wrapper = &fakeMessageWrapper{verdicts: []pkg.DeliveryVerdict{pkg.DeliveryRetry}}
 		contexts := &fakeAnswerContext{context: pkg.AnswerContext{Cwd: "/workspace"}}
 		clock = libtime.NewCurrentDateTime()
@@ -58,8 +58,8 @@ var _ = Describe("the headless bound", func() {
 				"a transient failure must not end automatic delivery")
 
 			found := false
-			for i := 0; i < store.RecordAttemptCallCount(); i++ {
-				_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(i)
+			for i := 0; i < store.RecordAttemptWithReasonCallCount(); i++ {
+				_, _, carrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(i)
 				if carrier == pkg.AttentionWatcherUndeliverableCarrier &&
 					outcome == pkg.FailedOutcome {
 					found = true
@@ -105,7 +105,7 @@ var _ = Describe("a resumable refuse park re-opens", func() {
 	It("marks the loss past the bound, then delivers when the session comes back", func() {
 		ctx := context.Background()
 		store := &mocks.AttentionStore{}
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.IsSessionLiveReturns(true)
 		store.DeliveryParksReturns(map[pkg.ItemID]pkg.DeliveryPark{}, nil)
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
@@ -137,8 +137,8 @@ var _ = Describe("a resumable refuse park re-opens", func() {
 		// Tick 1 past the bound: the loss is marked, but the card is NOT terminal.
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 		marked := false
-		for i := 0; i < store.RecordAttemptCallCount(); i++ {
-			_, _, c, o, _ := store.RecordAttemptArgsForCall(i)
+		for i := 0; i < store.RecordAttemptWithReasonCallCount(); i++ {
+			_, _, c, o, _, _ := store.RecordAttemptWithReasonArgsForCall(i)
 			if c == pkg.AttentionWatcherUndeliverableCarrier && o == pkg.FailedOutcome {
 				marked = true
 			}
@@ -153,8 +153,8 @@ var _ = Describe("a resumable refuse park re-opens", func() {
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
 		delivered := false
-		for i := 0; i < store.RecordAttemptCallCount(); i++ {
-			_, _, _, o, _ := store.RecordAttemptArgsForCall(i)
+		for i := 0; i < store.RecordAttemptWithReasonCallCount(); i++ {
+			_, _, _, o, _, _ := store.RecordAttemptWithReasonArgsForCall(i)
 			if o == pkg.DeliveredOutcome {
 				delivered = true
 			}

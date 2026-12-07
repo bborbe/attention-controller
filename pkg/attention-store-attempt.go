@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -100,6 +101,15 @@ func (a *attentionStore) recordAttempt(
 	targetSession string,
 	expectedAnsweredAt *libtime.DateTime,
 ) (*DeliveryAttempt, error) {
+	if outcome == FailedOutcome && strings.TrimSpace(reason) == "" {
+		return nil, errors.Wrapf(
+			ctx,
+			ErrFailedAttemptWithoutReason,
+			"item %s carrier %s",
+			itemID,
+			carrier,
+		)
+	}
 	attempt := DeliveryAttempt{
 		ItemID:        itemID,
 		Carrier:       carrier,
