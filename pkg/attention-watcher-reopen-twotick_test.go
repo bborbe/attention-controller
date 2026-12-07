@@ -96,8 +96,13 @@ var _ = Describe("reopen across two ticks on a real store", func() {
 		// rather than scripting a pane verdict: #391 routes a permission card's
 		// delivery through the headless arm, so the report — not the pane carrier's
 		// verdict — is what the bound reads.
-		_, err := store.RecordAttempt(
-			ctx, item.ItemID, pkg.AttentionWatcherCarrier, pkg.FailedOutcome, "",
+		_, err := store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			pkg.AttentionWatcherCarrier,
+			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
+			"",
 		)
 		Expect(err).To(BeNil())
 		job := jobAt(pastBound(item))

@@ -622,6 +622,16 @@ func (c *paneCarrier) resolveDeliveryPane(
 	ctx context.Context,
 	delivery *PaneDelivery,
 ) (DeliveryVerdict, int, string) {
+	// ⚠️ An `owner:` liveness ref carries any producer id — a cron label such as
+	// `keeper-census`, or a bare 8-char prefix — and the arms read it as the
+	// session to deliver to. Such a target has no tty by construction, so it used
+	// to fail as "has no live process with a tty", which describes a DEAD session
+	// and sent the failure to the wrong fix (2026-12-07: keeper-census,
+	// drive-escalate, aaf410bf). Name the malformed target instead.
+	if !isUUID(delivery.SessionID) {
+		return DeliveryRefuse, 0, "target " + strconv.Quote(delivery.SessionID) +
+			" is not a session id — no pane to deliver to"
+	}
 	want := c.writer.SessionTTY(ctx, delivery.SessionID)
 	if want == "" {
 		return c.noPaneVerdict(ctx, delivery.SessionID, delivery.AnswerMechanism,

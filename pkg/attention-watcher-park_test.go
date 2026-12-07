@@ -31,7 +31,7 @@ var _ = Describe("attention watcher delivery backoff and park", func() {
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
 		store.DeliveryAttemptsReturns(map[pkg.ItemID]pkg.DeliveryAttempt{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.RecordAttemptCountReturns(1, nil)
 		carrier = &recordingCarrier{verdict: pkg.DeliveryOK}
 		now = stdtime.Date(2026, 11, 16, 12, 0, 0, 0, stdtime.UTC)

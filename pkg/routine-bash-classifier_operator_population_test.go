@@ -258,7 +258,7 @@ var _ = Describe("operator-tier payload replay through the settle arm", func() {
 		sort.Strings(ids)
 
 		store := &mocks.AttentionStore{}
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
 
 		items := make(pkg.Items, 0, len(ids))
@@ -363,9 +363,9 @@ var _ = Describe("operator-tier payload replay through the settle arm", func() {
 
 		classified := 0
 		carriers := map[string]int{}
-		Expect(store.RecordAttemptCallCount()).To(Equal(len(commands)))
-		for index := 0; index < store.RecordAttemptCallCount(); index++ {
-			_, _, carrier, outcome, _ := store.RecordAttemptArgsForCall(index)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(len(commands)))
+		for index := 0; index < store.RecordAttemptWithReasonCallCount(); index++ {
+			_, _, carrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(index)
 			carriers[carrier]++
 			Expect(outcome).To(Equal(pkg.HeldOutcome), "a gate was not held")
 			// The classifier's own verdict maps to `tier-operator`; the credential
@@ -392,8 +392,8 @@ var _ = Describe("operator-tier payload replay through the settle arm", func() {
 		Expect(
 			controlWrapper.answered,
 		).To(Equal([]string{"replay-session-allowlist-control:allow"}))
-		Expect(controlStore.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, controlOutcome, _ := controlStore.RecordAttemptArgsForCall(0)
+		Expect(controlStore.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, controlOutcome, _, _ := controlStore.RecordAttemptWithReasonArgsForCall(0)
 		Expect(controlOutcome).To(Equal(pkg.DeliveredOutcome))
 	})
 })

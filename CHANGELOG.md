@@ -8,6 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: Deliver answers to a session in WezTerm pane 0. Pane resolution used id 0 as "not found", so every answer to the Fleet Manager's pane was refused, and the stored reason was the resolver's own success text `resolved pane 0 for session …`.
+- fix: A failed delivery always records why. The store now refuses a `failed` attempt with a blank reason (`ErrFailedAttemptWithoutReason`). Every in-process arm (menu, pane watcher, headless, compact trio, routine-gate settle) passes the reason it previously only logged. A `POST /attempt` that omits the reason is stored as `carrier <c> reported failed without a reason` instead of rendering "no reason recorded".
+- fix: A delivery target that is not a session id is refused with a reason that says so. Examples are a cron producer label such as `keeper-census`, or an 8-character prefix. Previously these were reported as "has no live process with a tty", which reads as a dead session.
+
 ## v0.126.0
 
 - feat: **the board header shows a delivery-outbox badge counting answers that never reached their asking session.** A card whose `delivery_status` is `retrying` or `failed` — including one that reopened after a failed delivery, whose stored `answer_delivery` is `failed_returned` — is counted in the header; the badge is hidden at zero, amber once a retrying answer passes vault-ui's `SLOW_MS` (10 s), and red on any failure. Opening it lists each card with its title, status, `delivery_reason` and age, each linking to the card (clearing the hide-answered filter first, since these are mostly answered cards the default board hides). Task: 772f42d8-ad44-471e-b09c-fc3ed4b88b14

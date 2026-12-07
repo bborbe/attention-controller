@@ -328,6 +328,29 @@ var _ = Describe("pane carrier", func() {
 		})
 	})
 
+	// An `owner:` ref carries any producer id; a cron label or a short prefix is
+	// not a session and must be refused AS such — never as a dead session.
+	Describe("a delivery target that is not a session id", func() {
+		DescribeTable("refuses naming the malformed target",
+			func(target string) {
+				delivery.SessionID = target
+				verdict, _, reason := carrier.Locate(ctx, delivery)
+				Expect(verdict).To(Equal(DeliveryRefuse))
+				Expect(reason).To(ContainSubstring("is not a session id"))
+				Expect(reason).To(ContainSubstring(target))
+				Expect(reason).NotTo(ContainSubstring("no live process with a tty"))
+			},
+			Entry("a cron producer label", "keeper-census"),
+			Entry("a short session prefix", "aaf410bf"),
+		)
+
+		It("still resolves a real session id to its pane", func() {
+			verdict, pane, _ := carrier.Locate(ctx, delivery)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(pane).To(Equal(7))
+		})
+	})
+
 	It("types the prefixed answer, submits it, and reports delivered", func() {
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryOK))

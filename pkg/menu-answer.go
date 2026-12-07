@@ -766,7 +766,7 @@ func (j *menuAnswerJob) recordRetry(
 	if progress.retryRecorded {
 		return
 	}
-	if !j.recordAttempt(ctx, item, RetriedOutcome, targetSession) {
+	if !j.recordAttempt(ctx, item, RetriedOutcome, "", targetSession) {
 		return
 	}
 	progress.retryRecorded = true
@@ -790,7 +790,7 @@ func (j *menuAnswerJob) settle(
 	reason string,
 	targetSession string,
 ) {
-	if !j.recordAttempt(ctx, item, outcome, targetSession) {
+	if !j.recordAttempt(ctx, item, outcome, reason, targetSession) {
 		return
 	}
 	progress.done = true
@@ -973,13 +973,15 @@ func (j *menuAnswerJob) recordAttempt(
 	ctx context.Context,
 	item Item,
 	outcome DeliveryOutcome,
+	reason string,
 	targetSession string,
 ) bool {
-	if _, err := j.store.RecordAttempt(
+	if _, err := j.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherCarrier,
 		outcome,
+		reason,
 		targetSession,
 	); err != nil {
 		glog.Warningf(
