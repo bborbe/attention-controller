@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.126.1
 
 - fix: Deliver answers to a session in WezTerm pane 0. Pane resolution used id 0 as "not found", so every answer to the Fleet Manager's pane was refused, and the stored reason was the resolver's own success text `resolved pane 0 for session …`.
 - fix: A failed delivery always records why. The store now refuses a `failed` attempt with a blank reason (`ErrFailedAttemptWithoutReason`). Every in-process arm (menu, pane watcher, headless, compact trio, routine-gate settle) passes the reason it previously only logged. A `POST /attempt` that omits the reason is stored as `carrier <c> reported failed without a reason` instead of rendering "no reason recorded".
