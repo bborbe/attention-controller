@@ -102,6 +102,11 @@ type MenuQuestion struct {
 	Multi bool
 }
 
+// AskUserQuestionTool is the harness tool whose call opens a menu the operator
+// answers by keystroke. It is the ONE fact that separates a real menu card from
+// a closer that merely carries options for rendering.
+const AskUserQuestionTool = "AskUserQuestion"
+
 // MenuQuestionsOf returns the menu's question units for an item, or false when
 // the item is not an open AskUserQuestion menu.
 //
@@ -112,14 +117,21 @@ type MenuQuestion struct {
 // the session happens to be showing. And an item with neither questions nor
 // options was never a menu, so it takes the prose path.
 //
-// ⚠️ It cannot also check the hook's own `tool_name == "AskUserQuestion"`, because
-// the stored Item carries no tool or event field — the Python watcher read that
-// off the hook record directly. The narrowing is therefore "hook + message +
-// (questions|options)", which relies on the ingest's kind mapping (a hook
-// `question` record is an AskUserQuestion). A hook `message` item that is not an
-// AskUserQuestion and still carries options would be diverted here and never
-// typed; `retry`'s bounded allowance turns that into a terminal failure after
-// ~30 s rather than a silent retry loop, so it is surfaced instead of starving.
+// ⚠️ An options-only item is a menu ONLY when its `ask_tool` names
+// AskUserQuestion. Options alone cannot carry that claim: a `Stop` closer
+// (`👤 You: pick — 1. X · 2. Y`) and a single-question AskUserQuestion both
+// arrive as hook + `message` + `options`, and only the second has a menu to type
+// into. Before `ask_tool` existed this predicate admitted both, so the menu arm
+// waited 15 cycles for a menu a closer never shows and failed the card
+// (`gave up after 15 cycles: pane <N> shows no open menu`), losing the
+// operator's answer — see the 2026-12-07 board evidence on the task that added
+// this field. `questions` remains sufficient on its own: a closer never carries
+// question units, so its presence is already proof of a real ask.
+//
+// ⚠️ Items pushed before `ask_tool` existed carry "" and an options-only ask
+// therefore takes the prose path. That is the safe direction: a closer answered
+// as prose is delivered, while a menu answered as prose submits text into a
+// prompt the session is not showing.
 func MenuQuestionsOf(ctx context.Context, item Item) ([]MenuQuestion, bool) {
 	if item.AnswerMechanism != MessageAnswerMechanism {
 		return nil, false
@@ -130,7 +142,7 @@ func MenuQuestionsOf(ctx context.Context, item Item) ([]MenuQuestion, bool) {
 	if len(item.Questions) > 0 {
 		return questionsToMenu(item.Questions), true
 	}
-	if len(item.Options) > 0 {
+	if len(item.Options) > 0 && item.AskTool == AskUserQuestionTool {
 		return []MenuQuestion{{
 			Labels: optionLabels(item.Options),
 			Multi:  item.AnswerCardinality == MultipleAnswerCardinality,

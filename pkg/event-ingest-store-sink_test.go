@@ -309,6 +309,29 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(store.requests[0].Options[0].Label).To(Equal("Allow"))
 	})
 
+	It("forwards the hook's tool name so the menu arm can require proof of a menu", func() {
+		// ⚠️ Without this the store cannot tell a single-question AskUserQuestion
+		// (a menu to type into) from a `Stop` closer that carries options for
+		// rendering only, and the menu arm fails every closer after 15 cycles.
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		Expect(sink.Open(ctx, record(
+			"question",
+			"which one?",
+			`{"tool_name":"AskUserQuestion","options":[{"label":"A"}]}`,
+		))).To(Succeed())
+
+		Expect(store.requests[0].AskTool).To(Equal("AskUserQuestion"))
+	})
+
+	It("leaves the tool name empty when the record carries none", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		Expect(sink.Open(ctx, record("question", "👤 You: pick — 1. X · 2. Y", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].AskTool).To(BeEmpty())
+	})
+
 	It("closes the open item whose dedup key matches", func() {
 		store.board = pkg.Items{
 			{ItemID: "store-9", DedupKey: pkg.DedupKey("iid-1")},

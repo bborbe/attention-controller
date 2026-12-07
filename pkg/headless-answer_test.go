@@ -119,6 +119,7 @@ func headlessItem(id string) pkg.Item {
 		AnswerMechanism: pkg.MessageAnswerMechanism,
 		Payload:         "Should the migration run tonight?",
 		Options:         pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}},
+		AskTool:         pkg.AskUserQuestionTool,
 		State:           pkg.AnsweredState,
 		AnsweredAt:      &answeredAt,
 		AnsweredBy:      "operator",

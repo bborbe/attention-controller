@@ -94,10 +94,14 @@ func answeredMenuItem(id string, questions pkg.Questions) pkg.Item {
 		LivenessRef:     pkg.LivenessRef("session:11111111-2222-3333-4444-555555555555"),
 		ProvenanceClass: pkg.HookProvenanceClass,
 		AnswerMechanism: pkg.MessageAnswerMechanism,
-		Questions:       questions,
-		State:           pkg.AnsweredState,
-		AnsweredAt:      &answeredAt,
-		AnsweredBy:      "operator",
+		// A real menu card names the tool that opened it; without this the item
+		// is indistinguishable from a `Stop` closer carrying options for
+		// rendering, and MenuQuestionsOf (correctly) sends it to the prose arm.
+		AskTool:    pkg.AskUserQuestionTool,
+		Questions:  questions,
+		State:      pkg.AnsweredState,
+		AnsweredAt: &answeredAt,
+		AnsweredBy: "operator",
 	}
 }
 
