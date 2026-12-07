@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f
+
 ## v0.125.3
 
 - fix: **a goal-targeted card now reaches a goal manager that carries no ledger row, so a tab-started or resumed manager is no longer invisible to the wake job.** `liveManagers()` enumerated the session ledger plus the registry's Fleet Manager; the ledger is a SPAWN record and a goal manager started in a plain tab (or resumed) writes none, while `ownerTierOf` still resolves it from the goal page's `claude_session_id` stamp — its own comment says that stamp is the only place an operator-started manager is identified. `newPass` now extends the manager list with the live manager that serves each item producer's goal (`addLiveGoalOwners`), added only when live so a dead goal owner keeps waiting for escalation. Measured 2026-12-04 on v0.121.0: 204 of 281 produced tier-manager cards targeted a goal whose live manager (`0817a46b`, heartbeat live, `GET /api/1.0/session-ledger` NOT_FOUND) was never iterated, and the wake job typed no line for any of them. Change set: `pkg/manager-wake-job.go`, `pkg/manager-wake-job_test.go`, `CHANGELOG.md`.
