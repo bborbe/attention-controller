@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: `readRecentTail` no longer re-joins the whole accumulated tail on every backward chunk read. The in-loop `managerJoinChunks` re-allocated and re-copied the tail each step (O(chunks × bytes)); `alloc_space` showed it at **47 % of process allocations** (87 GB of 186 GB) on the live daemon. The window check now runs per chunk (`managerTailSpansWindow(chunks, …)`) and the tail is joined once at the end. Behaviour is unchanged — a record split across a chunk boundary is still skipped by the window check and still fails to parse in the returned tail.
+
 ## v0.126.1
 
 - fix: Deliver answers to a session in WezTerm pane 0. Pane resolution used id 0 as "not found", so every answer to the Fleet Manager's pane was refused, and the stored reason was the resolver's own success text `resolved pane 0 for session …`.
