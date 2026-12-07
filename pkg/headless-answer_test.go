@@ -119,6 +119,7 @@ func headlessItem(id string) pkg.Item {
 		AnswerMechanism: pkg.MessageAnswerMechanism,
 		Payload:         "Should the migration run tonight?",
 		Options:         pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}},
+		AskTool:         pkg.AskUserQuestionTool,
 		State:           pkg.AnsweredState,
 		AnsweredAt:      &answeredAt,
 		AnsweredBy:      "operator",
@@ -191,6 +192,21 @@ var _ = Describe("headless answer delivery", func() {
 		item := headlessItem("item-1")
 		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 		Expect(wrapper.delivered[0]).NotTo(ContainSubstring("/vault-cli:work-on-task"))
+	})
+
+	It("lists a closer card's options even though no menu is open for it", func() {
+		// A closer card is NOT a menu (no pane has one open), but its choices are
+		// still the choices the operator picked from, and the headless worker
+		// reads them in the same message. Keying this block on the menu-arm
+		// predicate would silently drop it for every closer.
+		item := headlessItem("item-1")
+		item.AskTool = ""
+		item.Payload = "👤 You: pick — 1. Ship it · 2. Hold"
+		item.Options = pkg.AnswerOptions{{Label: "Ship it"}, {Label: "Hold"}}
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+
+		Expect(wrapper.delivered[0]).To(ContainSubstring("Options offered:"))
+		Expect(wrapper.delivered[0]).To(ContainSubstring("Ship it / Hold"))
 	})
 
 	It("leaves the answer pending while the wrapper is unreachable and retries", func() {

@@ -300,6 +300,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		item := answeredItem("item-1", "operator", pkg.Decision(""))
 		item.ProvenanceClass = pkg.HookProvenanceClass
 		item.AnswerMechanism = pkg.MessageAnswerMechanism
+		item.AskTool = pkg.AskUserQuestionTool
 		item.Options = pkg.AnswerOptions{{Label: "Yes"}}
 		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
 		store.ReadBoardReturns(pkg.Items{item}, nil)
