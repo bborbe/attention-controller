@@ -145,6 +145,17 @@ var _ = Describe("board can_release", func() {
 		Expect(view.CanRelease).To(BeFalse())
 	})
 
+	// ⚠️ A live invocation releases a legacy card's answer whatever pane was
+	// recorded: the narrowing is claimless-only, or the board would refuse a
+	// decision the hook would actually deliver.
+	It("offers the decision for a legacy card with a recorded pane and a live claim", func() {
+		item := pushGate("")
+		claimGate(item)
+		view := viewWith(item, paneProvenance{pane: "693", paneRecorded: true})
+		Expect(view.CanRelease).To(BeTrue())
+		Expect(view.InvocationID).To(Equal("abc123"))
+	})
+
 	It("offers no decision for a held card that already carries a verdict", func() {
 		item := pushGate(pkg.InteractiveWorkerMode)
 		claimGate(item)
