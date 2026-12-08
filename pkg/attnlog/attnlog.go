@@ -114,14 +114,13 @@ type payload struct {
 	Cwd            string          `json:"cwd"`
 	ToolName       string          `json:"tool_name"`
 	ToolInput      json.RawMessage `json:"tool_input"`
-	// ToolUseID is the harness's own id for the gated tool call.
+	// ToolUseID is the harness's own id for the gated tool call, when the
+	// payload carries one.
 	//
-	// ⚠️ It must reach the event record, because it is the only identifier that
-	// names the SAME call on both sides of the card→park join. Without it the
-	// store's creation-time binding falls back to an ask-time window against the
-	// wrapper's single-slot question, and two concurrent parks of one session
-	// can bind a card to the other's park — the card then displays one command
-	// while its answer releases another.
+	// ⚠️ Forward it, but do not rely on it: the harness's permission payload
+	// omits it in the common case, so the store's creation-time binding cannot
+	// treat it as its primary join. It is forwarded because when it IS present
+	// the join is exact, which is strictly better than the ask-time window.
 	ToolUseID        string          `json:"tool_use_id"`
 	AgentID          string          `json:"agent_id"`
 	Pane             json.RawMessage `json:"pane"`
