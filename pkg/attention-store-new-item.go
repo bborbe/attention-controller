@@ -61,9 +61,24 @@ func (a *attentionStore) resolveTarget(
 	// operator verdict, no classifier, a failed call, or a payload carrying no
 	// command — keeps the card with the operator, which is the fail-open
 	// direction the rest of this function uses.
+	//
+	// ⚠️ The classifier's verdict is NOT sufficient on its own: it rates a Bash
+	// command's blast radius, and it does not recognise every operator-only form.
+	// A prod deploy run through a `*-publish.sh` script, for instance, rates
+	// `manager` — so trusting the verdict alone sent a prod-deploy card to the
+	// producer's goal manager, where it hopped goal → fleet → operator twelve
+	// minutes late (card 41528a34…, 2026-12-08). The store's own operator-word
+	// rule (`approveCommandIsOperatorOnly`) therefore wins over a manager verdict:
+	// a command naming an operator-only form is the operator's regardless of what
+	// the classifier made of it.
 	if request.InterruptClass == ApproveInterruptClass &&
 		request.AnswerMechanism != PermissionAnswerMechanism {
-		if !a.approveCommandIsManager(ctx, request.Payload) {
+		// ⚠️ Both reads run, and the classifier is consulted even when the
+		// operator-word rule already decides: the store's contract is that it
+		// rates the fenced command, and a short-circuit would make that read
+		// conditional on the payload.
+		managerTier := a.approveCommandIsManager(ctx, request.Payload)
+		if !managerTier || approveCommandIsOperatorOnly(request.Payload) {
 			return OperatorTarget, nil
 		}
 	} else if requestIsOperatorTier(request) {

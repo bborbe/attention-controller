@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **an approve card carrying an operator-word command starts at the operator, never at the producer's goal manager.** `resolveTarget` tiered an `approve` card by the classifier's verdict alone, and the classifier does not recognise every operator-only form: a prod deploy run through a `*-publish.sh` script rated `manager`, so the card was stored on `goal:<producer's goal>`, hopped goal → fleet → operator, and reached the operator 12 minutes late (card `41528a34…`, 2026-12-08). The store's own operator-word set (`operatorOnlyWords`, `pkg/operator-tier.go`) now also gates the card's fenced command (`approveCommandIsOperatorOnly`, `pkg/approve-command.go`): a command naming `prod` / `deploy` / `make apply` / `force` / `secret` / … is the operator's whatever the classifier made of it, while a command with no operator word still needs a manager/allowlist verdict to reach a manager. The rule reads the fenced command, never the card's prose, so a benign reason cannot soften an operator-only command and an alarming one cannot steal a routine card. An undetermined class still fails closed to the operator. Task: c2ac4f3e-c8d8-41a7-b3ad-4fc88db262b6
+
 ## v0.129.0
 
 - feat: An ambiguous pane delivery — the carrier typed and may have submitted but cannot prove it — is now recorded as `answer_delivery: sent_unrecorded` instead of being reopened as failed. The watcher maps the carrier's "delivery uncertain" verdict to a new `MarkSentUnrecorded` store write (compare-and-set on `answered_at`, never downgrading a delivered card), so the card shows "may have arrived" and nothing resends it before reconciliation; a provable "no keystroke sent" non-delivery still reopens. SC2 of the reopen contract.
