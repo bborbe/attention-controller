@@ -1561,61 +1561,8 @@ func (a *attentionStore) Escalate(
 	return result, nil
 }
 
-// Flag records that the operator believes this item should never have reached
-func (a *attentionStore) Close(
-	ctx context.Context,
-	itemID ItemID,
-	answeredBy string,
-	answeredClient *AnsweredClient,
-) (*Item, error) {
-	// Every write drops the cached history page: the answer it would
-	// otherwise serve predates this change.
-	defer a.historyPage.invalidate()
-	var result *Item
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, err := a.store.Get(ctx, tx, itemID.String())
-		if err != nil {
-			if isNotFound(err) {
-				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
-			}
-			return errors.Wrap(ctx, err, "get item failed")
-		}
-		from := item.State
-		if err := ValidateTransition(ctx, from, ClosedState); err != nil {
-			return err
-		}
-		// A HELD card is retired only by an ARM-CAUSED close — see
-		// heldCloseAllowed for why the no-arm paths must not retire one.
-		if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
-			return err
-		}
-		// ⚠️ A permission gate is closeable by the OPERATOR's arm only. A live
-		// claim means the prompt can still be released (the board offers Deny); a
-		// claimless gate is closed by the operator's own X — a headless card is
-		// claimless for its whole life, so this is the operator dismissing it, and
-		// any other arm is still refused. Measured 2026-12-04: a permission card
-		// whose 15-minute park was long gone could not be dismissed — the frontend
-		// X was inert and the server refused the close.
-		claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
-		if claimErr != nil && !isNotFound(claimErr) {
-			return errors.Wrap(ctx, claimErr, "get claim failed")
-		}
-		hasClaim := claimErr == nil && claim != nil &&
-			a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
-		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim); err != nil {
-			return err
-		}
-		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {
-			return errors.Wrap(ctx, err, "update item failed")
-		}
-		result = item
-		return nil
-	})
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "close failed")
-	}
-	return result, nil
-}
+// Close and CloseIfOpen live in attention-store-close.go, beside the shared
+// close transition (closeItem) they call.
 
 // RenewLive pushes the defaulted deadline of every open item whose liveness
 // subject is still live forward to now + DefaultItemExpiry, and reports how many
