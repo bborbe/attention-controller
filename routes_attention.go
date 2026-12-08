@@ -33,13 +33,18 @@ func registerAttentionAPIRoutes(
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
 	childTokens *handler.ChildTokenRegistry,
+	spawnerToken string,
 ) {
-	// The spawner binds a token to the child it just created. Registered before
-	// /{itemID} routes for the same reason "history" is: after them, a literal
-	// path would resolve as an item id and 404 while looking correctly wired.
-	router.Path("/api/1.0/attention-child-token").
-		Methods(http.MethodPost).
-		Handler(factory.CreateChildTokenPostHandler(childTokens))
+	// The spawner binds a token to the child it just created. Registered only when
+	// both the registry and the spawner credential exist: a route that answers 200
+	// for a registration that cannot happen is a control presented as working that
+	// is not, and on the bearer-gated listener (which passes no registry) it would
+	// also be dead.
+	if childTokens != nil && spawnerToken != "" {
+		router.Path("/api/1.0/attention-child-token").
+			Methods(http.MethodPost).
+			Handler(factory.CreateChildTokenPostHandler(childTokens, spawnerToken))
+	}
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionPushHandler(store))

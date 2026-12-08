@@ -121,8 +121,11 @@ func CreateAttentionClaimReleaseHandler(claims pkg.ClaimStore) http.Handler {
 
 // CreateChildTokenPostHandler creates the handler a spawner calls to bind a
 // token to the child session it just created.
-func CreateChildTokenPostHandler(registry *handler.ChildTokenRegistry) http.Handler {
-	return handler.NewChildTokenPostHandler(registry)
+func CreateChildTokenPostHandler(
+	registry *handler.ChildTokenRegistry,
+	spawnerToken string,
+) http.Handler {
+	return handler.NewChildTokenPostHandler(registry, spawnerToken)
 }
 
 // CreateAttentionAnswerHandlerWithLiveness creates the answer handler with the
