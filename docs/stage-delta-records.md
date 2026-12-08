@@ -62,16 +62,27 @@ the collector counts and grow without bound.
 
 ## Backfill
 
-A store that predates the bucket is filled once, on the first read, from the
-history index and the delivery attempts. The history index is built first if it
-is absent or unbuilt, exactly as the history read does — walking a missing index
-would fill nothing and then pin an empty series.
+A store that predates the bucket is filled from the history index and the
+delivery attempts by its own boot job (`NewStageDeltaBackfillJob`), never on a
+read path — it used to run inside the first scrape as one write transaction,
+which held the store's only write lock for 22 minutes on 2026-12-06. The history
+index is built first if it is absent or unbuilt, exactly as the history read
+does — walking a missing index would fill nothing and then pin an empty series.
 
-The whole fill is ONE transaction that also writes the marker key — the literal
-`!` in the same bucket (`stageDeltaObservationsMarkerKey`) — so an interrupted
-fill rolls back entirely: no records, no marker, and the next read redoes it. The trigger is the marker, never "the bucket is empty":
-a bucket emptied by anything else would otherwise never be refilled. The records
-are idempotent on their key, so a refill overwrites rather than duplicates.
+The fill runs in batches of `StageDeltaBackfillBatchSize` history rows, one write
+transaction each: the batch's records, the cursor, and — in the last batch — the
+marker key (the literal `!` in the same bucket,
+`stageDeltaObservationsMarkerKey`) commit together. A run killed between batches
+resumes after the last committed row; a run killed inside a batch rolls back its
+records and its cursor together. Each batch reads its rows inside its own write
+transaction, so a record is computed from the item as it stands at that commit
+rather than from a stale snapshot. A failed run is logged and retried after
+`StageDeltaBackfillRetryInterval`, never returned.
+
+The trigger is the marker, never "the bucket is empty": an interrupted fill
+leaves the bucket non-empty, so an emptiness test would never re-enter, and a
+bucket emptied by anything else would never be refilled. The records are
+idempotent on their key, so a re-visited row overwrites rather than duplicates.
 
 The walk applies the history read's own narrowing — an expired OPEN item
 contributes nothing — so the filled population is the population the collector
