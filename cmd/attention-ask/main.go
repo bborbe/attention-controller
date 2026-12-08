@@ -1,0 +1,385 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Command attention-ask is the Go replacement for claude-supervisor's
+// attention-ask.py — a thin client of the attention store's HTTP API.
+//
+// This file ports the `poll` verb. It is the read half of the board-answers
+// pair: `poll <item-id>` fetches one card and prints a single terminal token
+// the caller gates on. The `post` verb (the write half, with its manager guard,
+// env allowlist and TTL) lands in a follow-up; until then this binary and the
+// Python script coexist, each covering the verb it owns.
+//
+// OUTPUT TOKENS — the vocabulary is the store's, not this command's, and a
+// caller must read every non-ANSWERED token the same way: the gate is NOT
+// released.
+//
+//	OPEN                      still unanswered
+//	ANSWERED: <content>       the operator accepted — the only token that releases
+//	DECLINED: <content>       the bottom Dismiss: a deliberate decline, not an accept
+//	HIDDEN                    the corner X: handled elsewhere, nothing routed back
+//	NOT_OPERATOR_ANSWERED: …  the card moved on evidence the operator did not give
+//	FAILED: <reason>          store unreachable, or the item is unreadable
+//	REFUSED: <reason>         a bad argument (a non-item-id), not a failed lookup
+//
+// Exit codes: 0 for every card terminal (OPEN through NOT_OPERATOR_ANSWERED — a
+// poll that reached the store and read the card succeeded, whatever the card
+// says), 1 for a store/transport failure, 2 for a refused argument. The split
+// matters: a non-zero exit on OPEN would read as a broken poll and invite a
+// retry against a card that is simply still waiting.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+const (
+	// storeItemIDLen is the length of a store item id — 32 hex characters, the
+	// shape the store mints. A poll refuses anything else here rather than at the
+	// store's 404, so a caller can tell "you polled the wrong id" (REFUSED) from
+	// "the card is gone" (FAILED: no such item).
+	storeItemIDLen = 32
+
+	// defaultStoreTimeout mirrors attention-ask.py's ATTENTION_STORE_TIMEOUT
+	// default (10 s), distinct from approve-run's 5 s: poll runs unattended on a
+	// loop tick and would rather wait than misread a slow store as gone.
+	defaultStoreTimeout = 10 * time.Second
+)
+
+const hexDigits = "0123456789abcdefABCDEF"
+
+// main dispatches the subcommands. Only `poll` is ported; an unknown verb is a
+// refused argument, never a guess.
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout))
+}
+
+// run is the testable entry point: it takes the argument vector and an output
+// writer so a golden test can capture the exact bytes each terminal prints.
+func run(args []string, out io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: attention-ask poll <item-id> [--answered-at]")
+		return 2
+	}
+	switch args[0] {
+	case "poll":
+		return runPoll(args[1:], out)
+	default:
+		fmt.Fprintf(os.Stderr, "attention-ask: unknown subcommand %q (have: poll)\n", args[0])
+		return 2
+	}
+}
+
+// runPoll implements `poll <item-id> [--answered-at]`.
+func runPoll(args []string, out io.Writer) int {
+	flags := flag.NewFlagSet("poll", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	answeredAt := flags.Bool("answered-at", false,
+		"also print ANSWERED_AT when the store recorded one (opt-in, so every "+
+			"existing consumer's output stays byte-identical)")
+	if err := flags.Parse(args); err != nil {
+		fmt.Fprintf(os.Stderr, "attention-ask poll: %v\n", err)
+		return 2
+	}
+	rest := flags.Args()
+	if len(rest) != 1 {
+		fmt.Fprintln(os.Stderr, "attention-ask poll: exactly one item id is required")
+		return 2
+	}
+	itemID := rest[0]
+	if !isStoreItemID(itemID) {
+		// Match attention-ask.py's message shape (single-quoted id) so a caller
+		// grepping the token sees the same line.
+		fmt.Fprintf(out,
+			"REFUSED: '%s' is not a store item id — one is %d hex characters, and "+
+				"this is %d. A store id truncated by hand and the open-items "+
+				"ledger's own display id both land here. Neither is pollable and "+
+				"NEITHER MEANS THE ITEM IS GONE: poll the id from the post's "+
+				"`ITEM_ID:` line.\n",
+			itemID, storeItemIDLen, len(itemID))
+		return 2
+	}
+
+	cfg := loadConfig()
+	item, code := fetchItem(context.Background(), cfg, itemID, out)
+	if code != 0 {
+		return code
+	}
+	return renderPoll(item, *answeredAt, out)
+}
+
+// config carries the store endpoint settings, resolved once per invocation.
+type config struct {
+	baseURL string
+	token   string
+	timeout time.Duration
+}
+
+// loadConfig resolves the store URL, token and timeout from the same environment
+// variables attention-ask.py reads, so a caller repointed at this binary keeps
+// its configuration.
+func loadConfig() config {
+	return config{
+		baseURL: storeURL(),
+		token:   strings.TrimSpace(os.Getenv("ATTENTION_STORE_TOKEN")),
+		timeout: storeTimeout(),
+	}
+}
+
+// storeURL prefers ATTENTION_STORE_URL, then ATTENTION_BOARD_URL, then the
+// localhost default — the same precedence approve-run uses.
+func storeURL() string {
+	for _, name := range []string{"ATTENTION_STORE_URL", "ATTENTION_BOARD_URL"} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return strings.TrimRight(value, "/")
+		}
+	}
+	return "http://localhost:18080"
+}
+
+// storeTimeout reads ATTENTION_STORE_TIMEOUT (seconds, float) and falls back to
+// the 10 s default on any unparseable or non-positive value.
+func storeTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("ATTENTION_STORE_TIMEOUT"))
+	if raw == "" {
+		return defaultStoreTimeout
+	}
+	seconds, err := strconv.ParseFloat(raw, 64)
+	if err != nil || seconds <= 0 {
+		return defaultStoreTimeout
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
+
+// fetchItem GETs one item. On success it returns the decoded item and code 0;
+// on any failure it prints the matching FAILED line and returns a non-zero code.
+func fetchItem(
+	ctx context.Context,
+	cfg config,
+	itemID string,
+	out io.Writer,
+) (pkg.Item, int) {
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		cfg.baseURL+"/api/1.0/attention/"+url.PathEscape(itemID),
+		nil,
+	)
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", cfg.baseURL, err)
+		return pkg.Item{}, 1
+	}
+	req.Header.Set("Accept", "application/json")
+	if cfg.token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.token)
+	}
+
+	client := &http.Client{Timeout: cfg.timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		printTransportFailure(cfg, err, out)
+		return pkg.Item{}, 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		// The ordinary case: the item was answered, closed or pruned between ticks.
+		fmt.Fprintf(out, "FAILED: no such item %s\n", itemID)
+		return pkg.Item{}, 1
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fmt.Fprintf(out,
+			"FAILED: store returned %d for %s -- %s\n",
+			resp.StatusCode, itemID, strings.TrimSpace(string(body)))
+		return pkg.Item{}, 1
+	}
+
+	var item pkg.Item
+	if err := json.Unmarshal(body, &item); err != nil {
+		fmt.Fprintf(out, "FAILED: store returned an unreadable item %s -- %v\n", itemID, err)
+		return pkg.Item{}, 1
+	}
+	return item, 0
+}
+
+// printTransportFailure names a timeout as a timeout. A poll writes nothing, so
+// a timeout here carries no ambiguity about the store's state (unlike post) and
+// must not claim one — the message therefore omits the item_may_exist clause.
+func printTransportFailure(cfg config, err error, out io.Writer) {
+	if isTimeout(err) {
+		fmt.Fprintf(out,
+			"FAILED: attention store at %s did not answer within %gs "+
+				"(timed out — which is NOT proof the store is unreachable).\n",
+			cfg.baseURL, cfg.timeout.Seconds())
+		return
+	}
+	fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", cfg.baseURL, err)
+}
+
+// isTimeout reports whether err is a deadline/timeout, the one transport failure
+// whose message differs from "unreachable".
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var timeoutErr interface{ Timeout() bool }
+	if errors.As(err, &timeoutErr) {
+		return timeoutErr.Timeout()
+	}
+	return false
+}
+
+// renderPoll maps one item to its terminal token, exactly as attention-ask.py's
+// cmd_poll does. The verdict comes from the store-side classifier so the two
+// arms cannot drift.
+func renderPoll(item pkg.Item, answeredAt bool, out io.Writer) int {
+	verdict, reason := pkg.ClassifyAnswerAttribution(context.Background(), item)
+	described := describeAnswer(item)
+
+	// OPEN is the one terminal meaning "still unanswered": reached only when the
+	// record is still open AND carries neither an answer nor an act. An item that
+	// moved but whose mover cannot be attributed falls through to
+	// NOT_OPERATOR_ANSWERED rather than reading as open — failing closed.
+	if verdict == pkg.AttributionVerdictNothing && described == "" && item.State == pkg.OpenState {
+		fmt.Fprintln(out, "OPEN")
+		return 0
+	}
+
+	answeredBy := item.AnsweredBy
+	answeredClient := describeClient(item)
+	content := described
+	if content == "" {
+		content = fmt.Sprintf("(no answer content recorded; item is %s)", item.State)
+	}
+
+	switch verdict {
+	case pkg.AttributionVerdictAttributed:
+		fmt.Fprintf(out, "ANSWERED: %s\n", content)
+		printAttribution(answeredBy, answeredClient, out)
+		if answeredAt && item.AnsweredAt != nil {
+			fmt.Fprintf(out, "ANSWERED_AT: %s\n", item.AnsweredAt.String())
+		}
+		return 0
+	case pkg.AttributionVerdictDeclined:
+		fmt.Fprintf(out, "DECLINED: %s\n", content)
+		printAttribution(answeredBy, answeredClient, out)
+		return 0
+	case pkg.AttributionVerdictHidden:
+		fmt.Fprintln(out, "HIDDEN")
+		printAttribution(answeredBy, answeredClient, out)
+		return 0
+	default:
+		// NOTHING-with-content, UNATTRIBUTED, AUTOMATED: the poll succeeded and the
+		// item moved, but not on the operator's evidence. Return 0 — a non-zero
+		// exit would read as a broken poll and invite a retry.
+		fmt.Fprintf(out, "NOT_OPERATOR_ANSWERED: %s -- %s\n", content, reason)
+		printAttribution(answeredBy, answeredClient, out)
+		return 0
+	}
+}
+
+// printAttribution emits the actor and client lines a terminal names, when the
+// store recorded them.
+func printAttribution(answeredBy, answeredClient string, out io.Writer) {
+	if answeredBy != "" {
+		fmt.Fprintf(out, "ANSWERED_BY: %s\n", answeredBy)
+	}
+	if answeredClient != "" {
+		fmt.Fprintf(out, "ANSWERED_CLIENT: %s\n", answeredClient)
+	}
+}
+
+// describeAnswer renders the stored answer content: a multi-question item's
+// `answers` first, else the single `answer`. Mirrors attention-ask.py's
+// describe_answer — the two fields are mutually exclusive by construction, and a
+// reader that stops at one reads half the schema.
+func describeAnswer(item pkg.Item) string {
+	if len(item.Answers) > 0 {
+		rendered := make([]string, 0, len(item.Answers))
+		for _, qa := range item.Answers {
+			if d := describeOne(qa.Answer); d != "" {
+				rendered = append(rendered, qa.Question+": "+d)
+			}
+		}
+		if len(rendered) > 0 {
+			return strings.Join(rendered, "; ")
+		}
+	}
+	if item.Answer != nil {
+		return describeOne(*item.Answer)
+	}
+	return ""
+}
+
+// describeOne renders one answer entry: `kind: v1, v2` when it carries values,
+// `kind: value` when it carries one, else the bare kind. A `skip` renders as the
+// bare word rather than `skip ` with nothing after it, which would read as a
+// truncated option answer.
+func describeOne(answer pkg.Answer) string {
+	if answer.Kind == "" {
+		return ""
+	}
+	if len(answer.Values) > 0 {
+		return fmt.Sprintf("%s: %s", answer.Kind, strings.Join(answer.Values, ", "))
+	}
+	if answer.Value != "" {
+		return fmt.Sprintf("%s: %s", answer.Kind, answer.Value)
+	}
+	return string(answer.Kind)
+}
+
+// describeClient renders the store-recorded answering client, or "" when none
+// was recorded. `forwarded_for` rides in its own parenthetical and never
+// replaces `remote_addr` — the header is caller-set and a weaker class.
+func describeClient(item pkg.Item) string {
+	client := item.AnsweredClient
+	if client == nil {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	if client.UserAgent != "" {
+		parts = append(parts, client.UserAgent)
+	}
+	if client.RemoteAddr != "" {
+		parts = append(parts, "@ "+client.RemoteAddr)
+	}
+	rendered := strings.Join(parts, " ")
+	if client.ForwardedFor != "" {
+		if rendered != "" {
+			rendered = fmt.Sprintf("%s (forwarded_for: %s)", rendered, client.ForwardedFor)
+		} else {
+			rendered = "forwarded_for: " + client.ForwardedFor
+		}
+	}
+	return rendered
+}
+
+// isStoreItemID reports whether candidate has the shape the store mints for an
+// item id — 32 hex characters. Shape only: a well-formed but unknown id still
+// reaches the store to be told it is absent.
+func isStoreItemID(candidate string) bool {
+	if len(candidate) != storeItemIDLen {
+		return false
+	}
+	for _, c := range candidate {
+		if !strings.ContainsRune(hexDigits, c) {
+			return false
+		}
+	}
+	return true
+}

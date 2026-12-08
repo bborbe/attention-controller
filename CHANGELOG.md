@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **port `attention-ask.py`'s `poll` verb to Go (`cmd/attention-ask`).** The read half of the board-answers pair now runs without a Python interpreter: `poll <item-id>` GETs the store and prints the same terminal tokens (`OPEN` / `ANSWERED:` / `DECLINED:` / `HIDDEN` / `NOT_OPERATOR_ANSWERED:` / `FAILED:` / `REFUSED:`), reusing the store-side `ClassifyAnswerAttribution` so the Go arm and the Python cannot drift. Pinned by a golden test of the exact output bytes. The `post` verb stays Python until its follow-up. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
+
 ## v0.130.1
 
 - fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f
