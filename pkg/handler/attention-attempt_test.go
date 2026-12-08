@@ -158,6 +158,35 @@ var _ = Describe("AttentionAttemptHandler", func() {
 		Expect(report.TargetSession).To(Equal("session-b"))
 	})
 
+	It("carries the executor across the HTTP boundary, with no bound answer", func() {
+		item := push()
+
+		// ⚠️ No expected_answered_at: this is the unconditional path, which used
+		// to route through a writer carrying no executor, so a posted executed_by
+		// was silently dropped. A dropped field reads exactly like an arm that
+		// never had an executor.
+		rec := call(
+			recordHandler,
+			http.MethodPost,
+			item.ItemID,
+			`{"carrier":"approve-run:client","outcome":"delivered",`+
+				`"target_session":"asker-1","executed_by":"executor-1"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		var attempt pkg.DeliveryAttempt
+		Expect(json.Unmarshal(rec.Body.Bytes(), &attempt)).To(BeNil())
+		Expect(attempt.TargetSession).To(Equal("asker-1"))
+		Expect(attempt.ExecutedBy).To(Equal("executor-1"))
+
+		readBack := call(getHandler, http.MethodGet, item.ItemID, "")
+		Expect(readBack.Code).To(Equal(http.StatusOK))
+		var report pkg.DeliveryReport
+		Expect(json.Unmarshal(readBack.Body.Bytes(), &report)).To(BeNil())
+		Expect(report.TargetSession).To(Equal("asker-1"))
+		Expect(report.ExecutedBy).To(Equal("executor-1"))
+	})
+
 	It("names the carrier when a failed attempt is posted with no reason", func() {
 		item := push()
 
