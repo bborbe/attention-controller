@@ -387,16 +387,31 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 		return nil
 	}
 	defer j.passMu.Unlock()
+	startedAt := j.currentDateTimeGetter.Now()
 	pass, err := j.newPass(ctx)
 	if err != nil {
 		return err
 	}
+	// read_s is the store+ledger read; the rest of the pass is keeps(), the
+	// enqueue condition and the flush gate. Logged apart because a pass whose
+	// cost is in the read has a different fix from one whose cost is in typing.
+	readAt := j.currentDateTimeGetter.Now()
 	for _, manager := range pass.managers {
 		if ctx.Err() != nil {
 			return nil
 		}
 		pass.wake(manager)
 	}
+	glog.V(2).Infof(
+		"job=manager-wake action=pass_elapsed read_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d",
+		readAt.Sub(startedAt).Duration().Seconds(),
+		j.currentDateTimeGetter.Now().Sub(startedAt).Duration().Seconds(),
+		len(pass.managers),
+		len(pass.items),
+		pass.stats.kept,
+		pass.stats.enqueued,
+		pass.stats.flushed,
+	)
 	return nil
 }
 
@@ -446,6 +461,23 @@ type wakePass struct {
 	// matches. Without this, one pass costs items × managers × goal pages.
 	tierCache map[string]tierResolution
 	now       libtime.DateTime
+	// stats is this pass's work tally, logged once at the end as
+	// action=pass_elapsed. ⚠️ It exists because the job could not say WHERE a
+	// pass's time went: a card that reaches the store is seen by a pass within
+	// ~8 s and still takes ~46 s to be typed, and the pass was a black box
+	// between `keeps()`, the enqueue condition and the flush gate. These three
+	// counts plus the read/write split of the elapsed time name the stage.
+	stats passStats
+}
+
+// passStats is one pass's countable work.
+type passStats struct {
+	// kept is how many (manager, item) pairs `keeps()` admitted.
+	kept int
+	// enqueued is how many entries entered a batch buffer this pass.
+	enqueued int
+	// flushed is how many entries a batch actually typed this pass.
+	flushed int
 }
 
 // tierResolution is one memoised OwnerTier answer.
@@ -712,6 +744,7 @@ func (p *wakePass) wakeStore(manager string) {
 			continue
 		}
 		kept[item.ItemID] = item
+		p.stats.kept++
 		if last, seen := previous[item.ItemID]; seen && !p.stale(last) {
 			next[item.ItemID] = last
 			continue
@@ -721,6 +754,7 @@ func (p *wakePass) wakeStore(manager string) {
 	p.prunePending(manager, kept)
 	for id := range p.flushPending(manager, kept) {
 		next[id] = p.now
+		p.stats.flushed++
 	}
 	p.commit(manager, next)
 }
@@ -746,6 +780,7 @@ func (p *wakePass) enqueue(manager string, item Item) {
 	}
 	batch.items = append(batch.items, item)
 	batch.lastSeen = p.now
+	p.stats.enqueued++
 }
 
 // managerOpenSessionSet is the set of sessions holding at least one open store
