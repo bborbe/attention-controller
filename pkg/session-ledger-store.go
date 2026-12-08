@@ -5,9 +5,11 @@
 package pkg
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"sort"
 	"sync"
 
 	"github.com/bborbe/errors"
@@ -65,12 +67,18 @@ type SessionLedgerStore interface {
 	// next reader, because a cache hit hands back the same backing array rather
 	// than a copy. Callers that need to sort or filter must copy first; the ones
 	// in this repo only range over it, which is why the cache can be shared at
-	// all. ListJSON carries the same warning for the same reason.
+	// all. A write replaces the slice wholesale (copy-on-write) rather than
+	// mutating it, so a slice already handed out stays a stable snapshot.
 	List(ctx context.Context) (SessionLedgerEntries, error)
-	// ListJSON returns List's rows as the encoded JSON body the list endpoint
-	// answers, served from a cache that every write drops. The caller must not
-	// modify the returned slice — it is shared with the next reader.
-	ListJSON(ctx context.Context) ([]byte, error)
+	// ListJSON writes List's rows to w as the encoded JSON body the list endpoint
+	// answers. It streams from a per-row cache that every write updates in place,
+	// so a read allocates nothing and a write re-encodes only the row it changed.
+	//
+	// ⚠️ All fallible work — listing on a cold cache, and marshaling any row whose
+	// bytes are not yet cached — happens BEFORE the first byte is written, so a
+	// caller can still answer an error status. A write failure after the body has
+	// begun is returned, but the status is already sent.
+	ListJSON(ctx context.Context, w io.Writer) error
 	// Import adds the rows that are not already present and returns how many it
 	// added. See the implementation for why it is idempotent.
 	Import(ctx context.Context, entries SessionLedgerEntries) (int, error)
@@ -83,66 +91,191 @@ type sessionLedgerStore struct {
 	cache   *ledgerListCache
 }
 
-// ledgerListCache holds the encoded body of the last full List.
+// ledgerListCache holds the decoded rows and their per-row encoded bytes.
 //
-// ⚠️ **It exists because the list endpoint is polled, not because it is slow.**
-// Every supervisor script and manager loop reads the whole ledger on a timer;
-// measured 2026-11-02 on the Mac board, 3,796 rows came to a 3.2 MB response and
-// the endpoint accounted for 53 % of all bytes the process allocated — 14.8 GB in
-// ten minutes, re-decoding and re-encoding an unchanged ledger two to three times
-// a second. That churn drove the heap to a 1.9 GB peak against ~23 MB live, and
-// macOS kept the released pages in the process footprint.
+// ⚠️ **It exists because the list endpoint is polled far more often than the
+// ledger changes, and each response is huge.** Every supervisor script and
+// manager loop reads the whole ledger on a timer; by 2026-12-08 the store served
+// 8,329 rows as a 19 MB body, and the endpoint was polled two to three times a
+// second. Re-listing and re-encoding that body on every poll was the process's
+// largest single allocation source — measured 2026-12-08 at 33.7 % of a ten-minute
+// alloc_space delta (9.8 GB of 29 GB) — and it drove the GC share the goal's SC2
+// bounds.
+//
+// ⚠️ **The cost is the size of a rebuild, not the frequency of reads, so the cache
+// removes the rebuild rather than the read.** A full rebuild re-listed every row
+// from BoltDB and re-encoded all 8,329 with the reflection encoder — ~244 MB of
+// allocation per rebuild. This cache keeps the decoded rows AND the marshaled
+// bytes of every row, so a write re-encodes only the row it touched and a read
+// writes the cached bytes straight to the response. A read now allocates nothing;
+// a write allocates one row plus a copy-on-write of the row slice.
 //
 // ⚠️ **The generation counter is what makes the cache safe, not the mutex.** A
-// List that started before a write would otherwise store a body that predates
-// it, and the next reader would be answered a ledger missing the write. Every
-// write bumps the generation, and a body is only stored if the generation it was
-// read under is still current — so a racing write costs one cache miss, never a
-// stale answer.
+// List that started before a write would otherwise publish rows that predate it,
+// and the next reader would be answered a ledger missing the write. Every write
+// bumps the generation, and a list is only stored if the generation it was read
+// under is still current — so a racing write costs one cache miss, never a stale
+// answer.
 type ledgerListCache struct {
-	mu      sync.Mutex
-	gen     uint64
-	body    []byte
-	entries SessionLedgerEntries
+	mu        sync.Mutex
+	gen       uint64
+	loaded    bool                 // entries have been listed at least once
+	entries   SessionLedgerEntries // immutable snapshot, replaced wholesale on write
+	frags     [][]byte             // entries[i]'s marshaled JSON; nil when a write invalidated it
+	fragments map[string][]byte    // session_id -> marshaled row
 }
 
-func (c *ledgerListCache) load() ([]byte, uint64) {
+// loadEntries returns the cached rows, the generation they were read under, and
+// whether the store has been listed at all. `loaded` is distinct from
+// `entries != nil`: an empty ledger is a real, cached answer (`[]`), not "never
+// listed", and folding the two would re-list an empty store on every poll.
+func (c *ledgerListCache) loadEntries() (SessionLedgerEntries, uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.body, c.gen
+	return c.entries, c.gen, c.loaded
 }
 
-func (c *ledgerListCache) store(gen uint64, body []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gen == gen {
-		c.body = body
-	}
-}
-
-// loadEntries returns the cached rows and the generation they were read under.
-func (c *ledgerListCache) loadEntries() (SessionLedgerEntries, uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.entries, c.gen
-}
-
-// storeEntries caches rows only when no write landed since they were read, for
-// the same reason store does: a stale answer is worse than a cache miss.
+// storeEntries caches a freshly listed snapshot, only when no write landed since
+// it was read. A write that landed first has already updated the cache, and this
+// pre-write snapshot must not overwrite it.
 func (c *ledgerListCache) storeEntries(gen uint64, entries SessionLedgerEntries) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.gen == gen {
-		c.entries = entries
+	if c.gen != gen {
+		return
 	}
+	c.entries = entries
+	c.loaded = true
+	c.frags = nil
+	c.fragments = nil
 }
 
+// snapshotFrags returns the ordered marshaled bytes of every row, building and
+// caching them on first use. The returned slice is shared with the next reader
+// and must not be modified; a write replaces it wholesale rather than mutating it,
+// so a reader that already holds it streams a consistent point-in-time view.
+func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded {
+		return nil, false, nil
+	}
+	if c.frags != nil {
+		return c.frags, true, nil
+	}
+	if len(c.entries) > 0 && c.fragments == nil {
+		c.fragments = make(map[string][]byte, len(c.entries))
+	}
+	frags := make([][]byte, len(c.entries))
+	for i, entry := range c.entries {
+		frag, ok := c.fragments[entry.SessionID]
+		if !ok {
+			encoded, err := json.Marshal(entry)
+			if err != nil {
+				return nil, false, errors.Wrap(ctx, err, "encode session ledger entry failed")
+			}
+			c.fragments[entry.SessionID] = encoded
+			frag = encoded
+		}
+		frags[i] = frag
+	}
+	c.frags = frags
+	return frags, true, nil
+}
+
+// upsert applies a Post to the cache: it replaces the row's slot, or inserts it
+// in session_id order, and caches its freshly marshaled bytes. It is copy-on-write
+// because List hands the entries slice to callers that range over it outside the
+// lock — mutating it in place would be a data race.
+//
+// A write that lands while the cache is still cold (never listed) only bumps the
+// generation: the next List lists and finds the row, which is cheaper and safer
+// than reconstructing the whole set from one write.
+func (c *ledgerListCache) upsert(entry SessionLedgerEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	c.frags = nil
+	if !c.loaded {
+		return
+	}
+	c.entries = upsertSorted(c.entries, entry)
+	c.setFragmentLocked(entry)
+}
+
+// replace applies a Patch to the cache: it swaps the row in place, keeping the
+// list order (a patch never changes the key). A row the cache does not hold is a
+// disagreement with the store, so the snapshot is dropped and the next read
+// re-lists rather than serving a list that omits the patched row.
+func (c *ledgerListCache) replace(sessionID string, entry SessionLedgerEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	c.frags = nil
+	if !c.loaded {
+		return
+	}
+	idx := sort.Search(len(c.entries), func(i int) bool {
+		return c.entries[i].SessionID >= sessionID
+	})
+	if idx >= len(c.entries) || c.entries[idx].SessionID != sessionID {
+		c.loaded = false
+		c.entries = nil
+		c.fragments = nil
+		return
+	}
+	next := make(SessionLedgerEntries, len(c.entries))
+	copy(next, c.entries)
+	next[idx] = entry
+	c.entries = next
+	c.setFragmentLocked(entry)
+}
+
+// setFragmentLocked caches the row's marshaled bytes, or drops the fragment map
+// when the row cannot be marshaled so the next read rebuilds it (and surfaces the
+// error there).
+func (c *ledgerListCache) setFragmentLocked(entry SessionLedgerEntry) {
+	if c.fragments == nil {
+		return
+	}
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		c.fragments = nil
+		return
+	}
+	c.fragments[entry.SessionID] = encoded
+}
+
+// invalidate drops the whole cache and bumps the generation. Used by the rare
+// writes (Import) whose effect on the set is cheaper to re-list than to apply row
+// by row.
 func (c *ledgerListCache) invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gen++
-	c.body = nil
+	c.loaded = false
 	c.entries = nil
+	c.frags = nil
+	c.fragments = nil
+}
+
+// upsertSorted returns a copy of entries with entry inserted or replaced,
+// preserving the lexicographic session_id order BoltDB's List yields.
+func upsertSorted(entries SessionLedgerEntries, entry SessionLedgerEntry) SessionLedgerEntries {
+	idx := sort.Search(len(entries), func(i int) bool {
+		return entries[i].SessionID >= entry.SessionID
+	})
+	if idx < len(entries) && entries[idx].SessionID == entry.SessionID {
+		next := make(SessionLedgerEntries, len(entries))
+		copy(next, entries)
+		next[idx] = entry
+		return next
+	}
+	next := make(SessionLedgerEntries, len(entries)+1)
+	copy(next, entries[:idx])
+	next[idx] = entry
+	copy(next[idx+1:], entries[idx:])
+	return next
 }
 
 // NewSessionLedgerStore creates a store over the given database.
@@ -161,7 +294,6 @@ func NewSessionLedgerStore(db libkv.DB) SessionLedgerStore {
 
 // Post stores one row, keyed by its session id.
 func (s *sessionLedgerStore) Post(ctx context.Context, entry SessionLedgerEntry) error {
-	defer s.cache.invalidate()
 	if err := entry.Validate(ctx); err != nil {
 		return errors.Wrap(ctx, err, "validate session ledger entry failed")
 	}
@@ -174,6 +306,7 @@ func (s *sessionLedgerStore) Post(ctx context.Context, entry SessionLedgerEntry)
 	if err != nil {
 		return errors.Wrap(ctx, err, "post session ledger entry failed")
 	}
+	s.cache.upsert(entry)
 	return nil
 }
 
@@ -189,7 +322,6 @@ func (s *sessionLedgerStore) Patch(
 	sessionID string,
 	patch SessionLedgerPatch,
 ) (SessionLedgerEntry, bool, error) {
-	defer s.cache.invalidate()
 	var merged SessionLedgerEntry
 	found := false
 	err := s.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
@@ -233,6 +365,9 @@ func (s *sessionLedgerStore) Patch(
 	if err != nil {
 		return SessionLedgerEntry{}, false, err
 	}
+	if found {
+		s.cache.replace(sessionID, merged)
+	}
 	return merged, found, nil
 }
 
@@ -265,22 +400,22 @@ func (s *sessionLedgerStore) Get(
 	return entry, found, nil
 }
 
-// List returns every row the store holds, from the cache when no write has
-// landed since it was read.
+// List returns every row the store holds, from the cache unless it is cold.
 //
 // ⚠️ **The caller must not modify the returned slice** — it is shared with the
-// next reader, exactly as ListJSON's body is.
+// next reader, and a write replaces it wholesale rather than mutating it, so a
+// slice already handed out stays a stable snapshot.
 //
 // ⚠️ **It is cached for the same reason ListJSON is, and the read it removes was
 // the larger one.** The provenance resolver calls List once per page refresh to
 // build its `session id -> mode` map, and that read decodes every row: measured
 // 2026-11-03 at 37.6 % of all allocation — 654 MB per ten minutes — for a ledger
-// that changes only when a session posts. Caching the decoded rows drops the
-// whole read, so ListJSON's encoder now re-encodes a cached slice rather than
-// re-reading BoltDB.
+// that changes only when a session posts. The cache is kept current across writes
+// (see ledgerListCache), so the whole read is dropped rather than merely the
+// unchanged-list case.
 func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, error) {
-	cached, gen := s.cache.loadEntries()
-	if cached != nil {
+	cached, gen, ok := s.cache.loadEntries()
+	if ok {
 		return cached, nil
 	}
 	var entries SessionLedgerEntries
@@ -299,28 +434,61 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	return entries, nil
 }
 
-// ListJSON returns the encoded List body, from the cache when no write has
-// landed since it was built.
+// ListJSON writes the encoded List body to w, streaming the cached per-row bytes
+// so a read allocates nothing and a write re-encodes only the row it changed.
 //
-// The body is encoded exactly as `libhttp.SendJSONResponse` encodes a value —
-// `json.NewEncoder(...).Encode`, trailing newline included — so serving it
-// changes no byte a caller receives.
-func (s *sessionLedgerStore) ListJSON(ctx context.Context) ([]byte, error) {
-	body, gen := s.cache.load()
-	if body != nil {
-		return body, nil
-	}
-	entries, err := s.List(ctx)
+// The bytes are identical to what `libhttp.SendJSONResponse` writes for the same
+// rows — a compact array, each element marshaled exactly as `json.Marshal` does,
+// with the trailing newline `json.NewEncoder.Encode` adds — so serving it changes
+// no byte a caller receives.
+func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
+	frags, err := s.listFragments(ctx)
 	if err != nil {
-		return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+		return err
 	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(entries); err != nil {
-		return nil, errors.Wrap(ctx, err, "encode session ledger entries failed")
+	bw := bufio.NewWriterSize(w, 64*1024)
+	if _, err := bw.WriteString("["); err != nil {
+		return errors.Wrap(ctx, err, "write session ledger list body failed")
 	}
-	body = buf.Bytes()
-	s.cache.store(gen, body)
-	return body, nil
+	for i, frag := range frags {
+		if i > 0 {
+			if err := bw.WriteByte(','); err != nil {
+				return errors.Wrap(ctx, err, "write session ledger list body failed")
+			}
+		}
+		if _, err := bw.Write(frag); err != nil {
+			return errors.Wrap(ctx, err, "write session ledger list body failed")
+		}
+	}
+	if _, err := bw.WriteString("]\n"); err != nil {
+		return errors.Wrap(ctx, err, "write session ledger list body failed")
+	}
+	if err := bw.Flush(); err != nil {
+		return errors.Wrap(ctx, err, "flush session ledger list body failed")
+	}
+	return nil
+}
+
+// listFragments returns the ordered marshaled rows, listing once on a cold cache.
+//
+// A cold cache can race a write: the write sees an unlisted cache and only bumps
+// the generation, so the list it interrupts is discarded. Retrying is what turns
+// that race into a cache miss instead of an error — the second list runs under the
+// post-write generation and stores cleanly.
+func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		frags, ok, err := s.cache.snapshotFrags(ctx)
+		if err != nil {
+			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+		}
+		if ok {
+			return frags, nil
+		}
+		if _, err := s.List(ctx); err != nil {
+			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+		}
+	}
+	return nil, errors.Errorf(ctx, "session ledger list cache did not load")
 }
 
 // Import adds the rows that are not already present.
@@ -345,7 +513,6 @@ func (s *sessionLedgerStore) Import(
 	ctx context.Context,
 	entries SessionLedgerEntries,
 ) (int, error) {
-	defer s.cache.invalidate()
 	added := 0
 	err := s.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		added = 0
@@ -369,6 +536,9 @@ func (s *sessionLedgerStore) Import(
 	})
 	if err != nil {
 		return 0, errors.Wrap(ctx, err, "import session ledger entries failed")
+	}
+	if added > 0 {
+		s.cache.invalidate()
 	}
 	return added, nil
 }
