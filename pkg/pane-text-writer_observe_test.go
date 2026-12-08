@@ -246,8 +246,16 @@ func TestObserveComposerLiveBound(t *testing.T) {
 		}
 	})
 
-	t.Run("a composer with nine rows below is not live", func(t *testing.T) {
-		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel + "  ◯ t3\n  ◯ t4\n  ◯ t5\n")
+	t.Run("a composer whose panel runs past the bound is not live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel +
+			"  ◯ t3\n  ◯ t4\n  ◯ t5\n  ◯ t6\n  ◯ t7\n  ◯ t8\n  ◯ t9\n  ◯ t10\n  ◯ t11\n")
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+
+	t.Run("a composer with no rule under it is an echo, not live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n  transcript row\n  another row\n")
 		if obs.Live {
 			t.Fatalf("live = true, want false")
 		}
@@ -261,6 +269,50 @@ func TestObserveComposerLiveBound(t *testing.T) {
 		}
 		if obs.Live {
 			t.Fatalf("live = true, want false")
+		}
+	})
+}
+
+// TestObserveComposerLiveBoundExcludesTheDraft pins the 2026-12-08 defect: the
+// bound counted the composer's OWN wrapped rows as rows below the composer. A
+// wake line is a whole Bash command and wraps to several rows, so with the status
+// panel already at three to five the sum crossed the bound and the carrier
+// refused every keystroke into exactly the panes it exists to type into — 356 of
+// 370 refusals measured on the Fleet Manager's pane.
+func TestObserveComposerLiveBoundExcludesTheDraft(t *testing.T) {
+	// The Fleet Manager's status panel, captured from the live pane 2026-12-08.
+	panel := "──────────────────────────────────────────────\n" +
+		"  deepseek-v4-flash-max[1m] [███░░] 76% · 760k · 📁 private-personal · 🌿 master\n" +
+		"  ⏵⏵ auto mode on · 2 background tasks · esc to interrupt · ← 4 agents\n" +
+		"  ⏺ main\n" +
+		"  ◯ supervisor:fleet-drive  waiting on 1 shell · since 12:14 AM\n"
+	// The gate line the carrier typed into that pane, wrapped to six rows.
+	draft := "❯ attention gate: 1130744a587b3e9a7c71ee0abf2915a2 (Every Progress-Stalled\n" +
+		"  Flagged Row Runs in a Live Session or Carries a Named Reason) target=\"fleet\"\n" +
+		"  class=\"approve\": Bash: cd /Users/bborbe/Documents/workspaces/claude-supervisor\n" +
+		"  && for k in 045b8af1 4f0b1f82 7df5cdbf cf9456fb 9f23b011 4ba5b6a8 1d64f08a\n" +
+		"  c9ca2af1 0bf2cbc3 85300 6c2b1a7e 3f9d0c14 88a1b2c3 5e6f7a8b 9c0d1e2f\n" +
+		"  3a4b5c6d7e8f9012\n"
+
+	t.Run("a six-row draft over a five-row panel is live", func(t *testing.T) {
+		obs := observeComposerText("output\n" + draft + "\n" + panel)
+		if obs.State != ComposerBusy {
+			t.Fatalf("state = %q, want busy", obs.State)
+		}
+		if len(obs.Rows) != 6 {
+			t.Fatalf("rows = %d, want 6", len(obs.Rows))
+		}
+		if !obs.Live {
+			t.Fatalf("live = false, want true — five continuation rows plus a five-row " +
+				"panel is ten rows below the glyph, and only the panel may count")
+		}
+	})
+
+	t.Run("the same draft is still not live when the panel alone overflows", func(t *testing.T) {
+		obs := observeComposerText("output\n" + draft + "\n" + panel +
+			strings.Repeat("  ◯ another running task\n", 9))
+		if obs.Live {
+			t.Fatalf("live = true, want false — fourteen panel rows is past the bound")
 		}
 	})
 }
