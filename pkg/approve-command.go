@@ -42,3 +42,30 @@ func ParseApprovePayload(payload Payload) (command string, cwd string, ok bool) 
 	}
 	return command, cwd, true
 }
+
+// approveCommandIsOperatorOnly reports whether the command an approve card
+// carries names an operator-only form, so the card is the operator's whatever
+// the classifier rated it.
+//
+// ⚠️ The rule is the store's ONE operator-word set — `operatorOnlyWords` in
+// operator-tier.go — applied to the fenced COMMAND, never to the card's prose.
+// The reason text sits above the fence and a producer writes it freely, so
+// reading it would let an alarming reason steal the tier from a routine command
+// and a benign one soften an operator-only command. The command is the string
+// the helper executes, so it is the string that decides.
+//
+// ⚠️ This is a superset check on the classifier, not a replacement: it can only
+// move a card TOWARD the operator. A command with no operator word still needs
+// the classifier's manager/allowlist verdict (`approveCommandIsManager`) to
+// reach a manager.
+//
+// A payload carrying no command returns false; `approveCommandIsManager` then
+// returns false too and the card stays with the operator, so the fail-open
+// direction is unchanged.
+func approveCommandIsOperatorOnly(payload Payload) bool {
+	command, _, ok := ParseApprovePayload(payload)
+	if !ok {
+		return false
+	}
+	return operatorOnlyWords.MatchString(command)
+}

@@ -270,6 +270,43 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// MarkSentUnrecorded records that an answer was typed (and may have been
+	// submitted) but no delivery outcome was recorded, so the answer may have
+	// arrived. It sets AnswerDelivery to `sent_unrecorded` and leaves the card's
+	// answerable state untouched: it does NOT reopen, does NOT settle, and does
+	// NOT clear answered_at — an ambiguous delivery is not a failure.
+	//
+	// ⚠️ expectedAnsweredAt is a COMPARE-AND-SET, exactly like
+	// ReopenAfterFailedDelivery: the caller passes the answered_at it observed,
+	// and a stale cycle that saw an older answer is a no-op. It never downgrades
+	// a card already `delivered`, and it is idempotent.
+	//
+	// Nothing may resend a card marked `sent_unrecorded` before reconciliation;
+	// that is the caller's rule, not this method's. See [[Attention Item Schema]]
+	// § Delivery attempts → The reopen contract.
+	MarkSentUnrecorded(
+		ctx context.Context,
+		itemID ItemID,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+
+	// RecordSubmitIntent writes the line+offset a delivery typed, BEFORE the
+	// Enter, so a restart reads it instead of losing the in-process pending marker
+	// to a crash. See SubmitIntentStore.
+	RecordSubmitIntent(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+
+	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.
+	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
+
+	// ClearSubmitIntent removes the submit-intent once the delivery is confirmed.
+	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read
@@ -441,6 +478,28 @@ type AttentionStore interface {
 		outcome DeliveryOutcome,
 		reason string,
 		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*DeliveryAttempt, error)
+
+	// RecordAttemptForAnswerWithExecutor is RecordAttemptForAnswer carrying the
+	// session that CONSUMED the answer, for an arm that acts on it from a session
+	// other than the asker's — `approve-run` executing an approved card.
+	//
+	// ⚠️ targetSession stays the ASKER. An arm that acts on the answer from
+	// elsewhere must not name itself there: the record answers "did the answer
+	// reach the session that asked", and naming the executor made a card answered
+	// by the operator read `delivered` to a session that never asked (measured
+	// 2026-12-08: 8 of 4,127 answered cards, all carrier `approve-run:client`).
+	// executedBy is where the executor goes, and it is empty for every pane-typing
+	// arm.
+	RecordAttemptForAnswerWithExecutor(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+		executedBy string,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*DeliveryAttempt, error)
 

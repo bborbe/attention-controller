@@ -32,6 +32,37 @@ const (
 // failure that proves the permission channel itself is gone.
 const managerStuckStreamClosedMark = "Stream closed"
 
+// managerToolResultBlockMark is the block type every permission outcome is read
+// from. A transcript line that does not carry these bytes holds no `tool_result`
+// block, so it cannot contribute an outcome.
+const managerToolResultBlockMark = "tool_result"
+
+// managerStampRecord is the one field managerChannelAborts needs from a record
+// that cannot be an abort. Decoding into it lets the decoder skip
+// `message.content` instead of copying it into a json.RawMessage.
+//
+// ⚠️ That copy was the process's largest allocator (measured 2026-12-08 on
+// v0.128.0: jsontext.(*Value).UnmarshalJSON 14.35 % of 190 GB allocated in 58
+// minutes). The wake job decodes every session's wide tail — up to
+// managerStuckReadMaxBytes — once per pass, and nearly every record in it is
+// read only for its timestamp.
+type managerStampRecord struct {
+	Timestamp string `json:"timestamp"`
+}
+
+// managerLineStamp returns the record time of one transcript line without
+// materialising its message.
+func managerLineStamp(line []byte) (time.Time, bool) {
+	if len(bytes.TrimSpace(line)) == 0 {
+		return time.Time{}, false
+	}
+	var record managerStampRecord
+	if err := json.Unmarshal(line, &record); err != nil {
+		return time.Time{}, false
+	}
+	return managerRecordStamp(record.Timestamp)
+}
+
 // managerStuckReadChunkBytes is how much readRecentTail reads per backward step.
 // Each chunk boundary splits one record in half, so a larger chunk loses fewer
 // records and a smaller one costs more reads; 400 KB matches the tail window the
@@ -61,7 +92,13 @@ type managerPermissionOutcome struct {
 // whole wake job on its first poll instead of costing that session its gate.
 func managerPermissionOutcomes(tail []byte) []managerPermissionOutcome {
 	outcomes := make([]managerPermissionOutcome, 0)
+	blockMark := []byte(managerToolResultBlockMark)
 	for _, line := range bytes.Split(tail, []byte("\n")) {
+		// A line without the block type's bytes has no `tool_result` block, so
+		// decoding it would only allocate a content copy that is thrown away.
+		if !bytes.Contains(line, blockMark) {
+			continue
+		}
 		record, ok := decodeTranscriptRecord(line)
 		if !ok || record.Message == nil {
 			continue
@@ -142,22 +179,16 @@ func managerTrailingFailures(outcomes []managerPermissionOutcome) int {
 func managerChannelAborts(tail []byte, window time.Duration) int {
 	aborts := make([]time.Time, 0)
 	anchor, found := time.Time{}, false
+	abortMark := []byte(managerStuckStreamClosedMark)
 	for _, line := range bytes.Split(tail, []byte("\n")) {
-		record, ok := decodeTranscriptRecord(line)
-		if !ok {
-			continue
-		}
-		stamp, parsed := managerRecordStamp(record.Timestamp)
-		if !parsed {
+		stamp, dated, abort := managerLineChannelAbort(line, abortMark)
+		if !dated {
 			continue
 		}
 		if !found || stamp.After(anchor) {
 			anchor, found = stamp, true
 		}
-		if record.Message == nil {
-			continue
-		}
-		if managerRecordHasChannelAbort(transcriptContentBlocks(record.Message.Content)) {
+		if abort {
 			aborts = append(aborts, stamp)
 		}
 	}
@@ -172,6 +203,32 @@ func managerChannelAborts(tail []byte, window time.Duration) int {
 		}
 	}
 	return count
+}
+
+// managerLineChannelAbort reads one transcript line for managerChannelAborts:
+// its record time, whether it has one, and whether it is a closed-channel abort.
+//
+// ⚠️ Every dated line still reports its stamp — only the message decode is
+// skipped. The harness writes an abort's closed-channel wording as one unescaped
+// run inside a single string, so a line without those bytes contributes only its
+// stamp. The prefilter rests on that shape: wording split across two text blocks
+// or spelled with JSON escapes would not be seen.
+func managerLineChannelAbort(line []byte, abortMark []byte) (time.Time, bool, bool) {
+	if !bytes.Contains(line, abortMark) {
+		stamp, dated := managerLineStamp(line)
+		return stamp, dated, false
+	}
+	record, ok := decodeTranscriptRecord(line)
+	if !ok {
+		return time.Time{}, false, false
+	}
+	stamp, dated := managerRecordStamp(record.Timestamp)
+	if !dated || record.Message == nil {
+		return stamp, dated, false
+	}
+	return stamp, true, managerRecordHasChannelAbort(
+		transcriptContentBlocks(record.Message.Content),
+	)
 }
 
 // managerRecordStamp parses a transcript record's timestamp.
@@ -299,14 +356,25 @@ func managerStuckGateReason(cause string, registered bool) string {
 // TranscriptReader method: the reader's interface must not grow a third read for
 // this.
 func readRecentTail(path string, window time.Duration) ([]byte, bool) {
+	tail, _, ok := readRecentTailWithInfo(path, window)
+	return tail, ok
+}
+
+// readRecentTailWithInfo is readRecentTail plus the FileInfo the read was based
+// on, so a caller caching the returned bytes can record the size they actually
+// cover — a stat taken before the read may describe a smaller file.
+func readRecentTailWithInfo(
+	path string,
+	window time.Duration,
+) ([]byte, os.FileInfo, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	size := info.Size()
 	chunks := make([][]byte, 0)
@@ -317,12 +385,12 @@ func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 			start = 0
 		}
 		if _, err := file.Seek(start, 0); err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		buffer := make([]byte, end-start)
 		read, err := file.Read(buffer)
 		if err != nil && read == 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		chunks = append(chunks, buffer[:read])
 		end = start
@@ -330,7 +398,7 @@ func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 			break
 		}
 	}
-	return managerJoinChunks(chunks), true
+	return managerJoinChunks(chunks), info, true
 }
 
 // managerJoinChunks joins backward-read chunks in file order with one newline

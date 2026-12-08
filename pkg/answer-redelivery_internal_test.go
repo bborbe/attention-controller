@@ -71,7 +71,7 @@ func paneWriterFor(session string) *fakePaneWriter {
 // poll, so a spec drives it without real sleeps.
 func fastCarrier(t *testing.T, writer PaneTextWriter, reader TranscriptReader) *paneCarrier {
 	t.Helper()
-	carrier, ok := NewPaneCarrier(writer, reader).(*paneCarrier)
+	carrier, ok := NewPaneCarrier(writer, reader, nil).(*paneCarrier)
 	if !ok {
 		t.Fatal("NewPaneCarrier did not build the concrete carrier")
 	}

@@ -491,6 +491,14 @@ func (a *application) createStoreDeps(
 	// The notifier sits inside the store so a successful write signals it, and
 	// the board's live channel subscribes to the same instance.
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
+	// The drain emits too: without this the emission log records only the typed
+	// half of delivery, and 83% of deferred cards are delivered by the drain.
+	// ⚠️ It builds its own sink rather than sharing the wake job's: both append to
+	// ManagerWakeEmissionLogPath, and threading one value through createStoreDeps
+	// and its two callers would add three parameters for no behavioural gain.
+	store = pkg.NewEmittingAttentionStore(
+		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
+	)
 
 	// The stage-delta histogram is registered on the same default registry, and
 	// takes the process context so a cancelled process stops its reads.
@@ -1548,7 +1556,11 @@ func (a *application) addAttentionWatcherJobs(
 	// Two writers would be two subprocess paths whose failure semantics could
 	// drift — the same reason the pane lister is built once above.
 	writer := pkg.NewWeztermPaneTextWriter(panes)
-	carrier := pkg.NewPaneCarrier(writer, pkg.NewTranscriptReader(transcriptRoot))
+	carrier := pkg.NewPaneCarrier(
+		writer,
+		pkg.NewTranscriptReader(transcriptRoot),
+		store,
+	)
 	// One store sink, two consumers: the ingest job forwards hook events and the
 	// hold-release arm posts an expired gate. A second sink would be a second
 	// mapping from the same event onto the same schema.

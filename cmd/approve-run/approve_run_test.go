@@ -57,6 +57,7 @@ type attemptCall struct {
 	Outcome            pkg.DeliveryOutcome
 	Reason             string
 	TargetSession      string
+	ExecutedBy         string
 	ExpectedAnsweredAt *libtime.DateTime
 }
 
@@ -67,6 +68,7 @@ func (s *fakeStore) RecordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	executedBy string,
 	expectedAnsweredAt *libtime.DateTime,
 ) error {
 	if s.recordErr != nil {
@@ -78,6 +80,7 @@ func (s *fakeStore) RecordAttempt(
 		Outcome:            outcome,
 		Reason:             reason,
 		TargetSession:      targetSession,
+		ExecutedBy:         executedBy,
 		ExpectedAnsweredAt: expectedAnsweredAt,
 	})
 	return nil
@@ -215,7 +218,37 @@ var _ = Describe("approve-run", func() {
 			Expect(store.attempts[0].ItemID).To(Equal(pkg.ItemID(testItemID)))
 			Expect(store.attempts[0].Carrier).To(Equal(consumedCarrier))
 			Expect(store.attempts[0].Outcome).To(Equal(pkg.DeliveredOutcome))
-			Expect(store.attempts[0].TargetSession).To(Equal("session-1"))
+			// ⚠️ The target is the ASKER, never the session that ran the helper.
+			// `answeredCard` asks as producer-1 while `newOptions` executes as
+			// session-1, so this is the executor-differs-from-asker case by
+			// construction — a record naming session-1 here would be the misroute
+			// measured on 8 cards over 2026-12-01..08.
+			Expect(store.attempts[0].TargetSession).To(Equal("producer-1"))
+			Expect(store.attempts[0].ExecutedBy).To(Equal("session-1"))
+		})
+
+		It("records the asker as the target when another session executes the card", func() {
+			// The asker and the executor are DIFFERENT sessions. The record must
+			// name the asker as the target — the delivery question is "did the
+			// answer reach the session that asked" — and carry the executor beside
+			// it so the acting session is still visible.
+			card := answeredCard("echo hi", dir, approveLabel)
+			card.ProducerID = pkg.ProducerID("asker-session")
+			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return card, nil
+			}
+
+			opts := newOptions("echo hi")
+			opts.SessionID = "executor-session"
+			code := run(ctx, opts)
+
+			Expect(code).To(Equal(0))
+			Expect(store.attempts).To(HaveLen(1))
+			Expect(store.attempts[0].TargetSession).To(Equal("asker-session"))
+			Expect(store.attempts[0].ExecutedBy).To(Equal("executor-session"))
 		})
 
 		It("refuses to run when the card was reopened since the approval was read", func() {
@@ -599,7 +632,8 @@ var _ = Describe("httpStoreClient.RecordAttempt", func() {
 			consumedCarrier,
 			pkg.DeliveredOutcome,
 			"approved",
-			"session-1",
+			"asker-1",
+			"executor-1",
 			&expected,
 		)
 		Expect(err).NotTo(HaveOccurred())
@@ -608,7 +642,9 @@ var _ = Describe("httpStoreClient.RecordAttempt", func() {
 		Expect(got.path).To(Equal("/api/1.0/attention/" + testItemID + "/attempt"))
 		Expect(got.body).To(HaveKeyWithValue("carrier", consumedCarrier))
 		Expect(got.body).To(HaveKeyWithValue("outcome", string(pkg.DeliveredOutcome)))
-		Expect(got.body).To(HaveKeyWithValue("target_session", "session-1"))
+		// The wire body carries the asker and the executor as separate fields.
+		Expect(got.body).To(HaveKeyWithValue("target_session", "asker-1"))
+		Expect(got.body).To(HaveKeyWithValue("executed_by", "executor-1"))
 		Expect(got.body).To(HaveKey("expected_answered_at"))
 	})
 })
