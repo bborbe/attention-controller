@@ -1372,6 +1372,12 @@ func (a *attentionStore) Answer(
 		); err != nil {
 			return err
 		}
+		// Silence 28, placed after the transition gate so an existing refusal
+		// (already answered, closed, operator-tier, grace-held) keeps its own reason.
+		if err := refuseResolverWithoutVerdict(ctx, item, answeredBy, resolvedBy,
+			decision, answer, answers); err != nil {
+			return err
+		}
 		// ⚠️ The HOLD, continued — scoped to PERMISSION cards, the class the parked
 		// worker waits on. A permission card stays OPEN here (the schema's
 		// open→answered trigger is delivery, not the click), so the board cannot

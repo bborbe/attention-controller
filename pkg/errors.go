@@ -79,6 +79,23 @@ var (
 	// place — they sit on closed items and are the schema page's counterexamples.
 	ErrInvalidSessionID = stderrors.New("invalid session id")
 
+	// ErrResolverWithoutVerdict refuses an answer that names a resolver but
+	// carries no verdict — `resolved_by` set with `decision`, `answer` and
+	// `answers` all empty.
+	//
+	// ⚠️ The COMBINATION is refused, not the individual fields. `Attention Item
+	// Schema` silences 9 and 11 deliberately accept an omitted `decision` and an
+	// omitted `provenance_class`, on the ground that an absent value reads as a
+	// pre-change item rather than as an error. That reasoning cannot reach this
+	// combination: `resolved_by` was added on 2026-09-23 (silence 10), so no item
+	// answered before the field existed can carry it. Silence 28 states the rule,
+	// and both narrower silences are marked narrowed rather than reversed.
+	//
+	// The record it prevents is the one measured on card 3b682a0d on 2026-12-06:
+	// `resolved_by` present, `decision: null · answer: null`, `state: answered` —
+	// a manager's "no" indistinguishable from an answer that was lost.
+	ErrResolverWithoutVerdict = stderrors.New("resolver recorded with no verdict")
+
 	// ErrInvalidLivenessRef is returned when a liveness ref is not one of the
 	// three models, or carries no value.
 	ErrInvalidLivenessRef = stderrors.New("invalid liveness ref")
