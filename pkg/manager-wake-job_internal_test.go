@@ -546,6 +546,10 @@ var _ = Describe("manager wake pass and the own-tier lift", func() {
 // composer") is the shared sender's own surface and is asserted there:
 // pkg/pane-carrier_internal_test.go "reports the delivery uncertain and leaves the
 // text exactly as it is".
+//
+// The `no-bare-error-call` rule flags `Expect(job.WakeOnce(ctx)).To(Succeed())`
+// below; it is the file's own idiom and the assertion IS the error check — the
+// rule reads the call's single error return as discarded.
 var _ = Describe("manager wake job uncertain send budget", func() {
 	It("keeps the allowance of an uncertain send and records the line it typed", func() {
 		ctx := context.Background()
