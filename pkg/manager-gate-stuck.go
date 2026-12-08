@@ -209,8 +209,10 @@ func managerChannelAborts(tail []byte, window time.Duration) int {
 // its record time, whether it has one, and whether it is a closed-channel abort.
 //
 // ⚠️ Every dated line still reports its stamp — only the message decode is
-// skipped. An abort's text carries the closed-channel wording verbatim, so a
-// line without those bytes can only ever contribute its stamp.
+// skipped. The harness writes an abort's closed-channel wording as one unescaped
+// run inside a single string, so a line without those bytes contributes only its
+// stamp. The prefilter rests on that shape: wording split across two text blocks
+// or spelled with JSON escapes would not be seen.
 func managerLineChannelAbort(line []byte, abortMark []byte) (time.Time, bool, bool) {
 	if !bytes.Contains(line, abortMark) {
 		stamp, dated := managerLineStamp(line)

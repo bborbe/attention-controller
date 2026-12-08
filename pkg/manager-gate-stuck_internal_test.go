@@ -286,6 +286,16 @@ func expectStuckAnchorMovesOnPlainRecords() {
 		managerStuckPermChannelWindow,
 	)).To(Equal(0))
 
+	By("not counting a line that carries the wording outside a tool result")
+	Expect(managerChannelAborts(
+		[]byte(aborts+
+			`{"type":"summary","summary":"Stream closed","timestamp":"`+
+			managerStuckStamp(3*time.Minute)+`"}`+"\n"+
+			`{"summary":"Stream closed"}`+"\n"+
+			managerStuckAssistant(managerStuckStamp(4*time.Minute), "Stream closed")),
+		managerStuckPermChannelWindow,
+	)).To(Equal(3))
+
 	By("ignoring an undated or malformed line for the anchor")
 	Expect(managerChannelAborts(
 		[]byte(aborts+`{"type":"summary","summary":"x"}`+"\n"+`{"timestamp":"`+later[:10]+"\n"),
