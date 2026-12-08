@@ -261,6 +261,15 @@ func TestObserveComposerLiveBound(t *testing.T) {
 		}
 	})
 
+	t.Run("a composer with nothing drawn under it is not live either", func(t *testing.T) {
+		// ⚠️ Fail-closed on purpose: a pane with no rule has not drawn its input
+		// box, and a keystroke into it is refused rather than guessed at.
+		obs := observeComposerText("output\n❯" + nbsp + "\n")
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+
 	t.Run("an echo of our own line twenty rows up is not live", func(t *testing.T) {
 		echo := "output\n❯ Operator answer, via attention board: allow [abcdef]\n"
 		obs := observeComposerText(echo + strings.Repeat("  transcript row\n", 20))
