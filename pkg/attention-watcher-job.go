@@ -682,6 +682,15 @@ func (j *attentionWatcherJob) deliver(
 		// written, and a genuine non-delivery is additionally returned to the
 		// answerable set rather than being settled.
 		j.recordRetry(ctx, item, report, reason)
+		// ⚠️ An UNCERTAIN delivery (typed, may have submitted, no proof) is
+		// ambiguous, not failed: mark it `sent_unrecorded` and never reopen it as
+		// failed. The answer may have arrived, so nothing resends it before
+		// reconciliation. See isUncertainDelivery and SC2.
+		if isUncertainDelivery(reason) {
+			j.markSentUnrecorded(ctx, item, reason)
+			j.maybePark(ctx, item, count, verdict, reason)
+			return
+		}
 		if j.reopenIfOverdue(ctx, item, report, reason) {
 			return
 		}

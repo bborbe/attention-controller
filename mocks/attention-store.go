@@ -336,6 +336,21 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	MarkSentUnrecordedStub        func(context.Context, pkg.ItemID, *time.DateTime) (*pkg.Item, error)
+	markSentUnrecordedMutex       sync.RWMutex
+	markSentUnrecordedArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 *time.DateTime
+	}
+	markSentUnrecordedReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	markSentUnrecordedReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	NoteAttemptReasonStub        func(context.Context, pkg.ItemID, string) error
 	noteAttemptReasonMutex       sync.RWMutex
 	noteAttemptReasonArgsForCall []struct {
@@ -2178,6 +2193,72 @@ func (fake *AttentionStore) MarkSeenReturnsOnCall(i int, result1 *pkg.Item, resu
 		})
 	}
 	fake.markSeenReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) MarkSentUnrecorded(arg1 context.Context, arg2 pkg.ItemID, arg3 *time.DateTime) (*pkg.Item, error) {
+	fake.markSentUnrecordedMutex.Lock()
+	ret, specificReturn := fake.markSentUnrecordedReturnsOnCall[len(fake.markSentUnrecordedArgsForCall)]
+	fake.markSentUnrecordedArgsForCall = append(fake.markSentUnrecordedArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 *time.DateTime
+	}{arg1, arg2, arg3})
+	stub := fake.MarkSentUnrecordedStub
+	fakeReturns := fake.markSentUnrecordedReturns
+	fake.recordInvocation("MarkSentUnrecorded", []interface{}{arg1, arg2, arg3})
+	fake.markSentUnrecordedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedCallCount() int {
+	fake.markSentUnrecordedMutex.RLock()
+	defer fake.markSentUnrecordedMutex.RUnlock()
+	return len(fake.markSentUnrecordedArgsForCall)
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedCalls(stub func(context.Context, pkg.ItemID, *time.DateTime) (*pkg.Item, error)) {
+	fake.markSentUnrecordedMutex.Lock()
+	defer fake.markSentUnrecordedMutex.Unlock()
+	fake.MarkSentUnrecordedStub = stub
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedArgsForCall(i int) (context.Context, pkg.ItemID, *time.DateTime) {
+	fake.markSentUnrecordedMutex.RLock()
+	defer fake.markSentUnrecordedMutex.RUnlock()
+	argsForCall := fake.markSentUnrecordedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedReturns(result1 *pkg.Item, result2 error) {
+	fake.markSentUnrecordedMutex.Lock()
+	defer fake.markSentUnrecordedMutex.Unlock()
+	fake.MarkSentUnrecordedStub = nil
+	fake.markSentUnrecordedReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.markSentUnrecordedMutex.Lock()
+	defer fake.markSentUnrecordedMutex.Unlock()
+	fake.MarkSentUnrecordedStub = nil
+	if fake.markSentUnrecordedReturnsOnCall == nil {
+		fake.markSentUnrecordedReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.markSentUnrecordedReturnsOnCall[i] = struct {
 		result1 *pkg.Item
 		result2 error
 	}{result1, result2}

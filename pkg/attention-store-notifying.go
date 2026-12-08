@@ -504,6 +504,21 @@ func (n *notifyingAttentionStore) ReopenAfterFailedDelivery(
 	return item, nil
 }
 
+// MarkSentUnrecorded delegates and signals on success: an answer becoming
+// `sent_unrecorded` changes the card's row, so a watching board must see it.
+func (n *notifyingAttentionStore) MarkSentUnrecorded(
+	ctx context.Context,
+	itemID ItemID,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	item, err := n.store.MarkSentUnrecorded(ctx, itemID, expectedAnsweredAt)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
 // SweepAnswered delegates and signals ONLY when it closed something.
 //
 // ⚠️ The conditional is the point, not a micro-optimisation. Every other write
