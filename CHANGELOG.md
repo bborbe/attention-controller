@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.126.4
 
 - fix: refresh the stage-delta fold on a background loop instead of inside `Collect`, so a scrape never waits on the 7 s cold fold
 
