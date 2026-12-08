@@ -1245,6 +1245,7 @@ var _ = Describe("manager wake job", func() {
 		Expect(sink.records).To(HaveLen(1))
 		Expect(sink.records[0]).To(Equal(pkg.ManagerWakeEmission{
 			ManagerSession: "mgr-1",
+			Carrier:        pkg.WakeCarrierTypedLine,
 			EmittedAt:      libtime.DateTime(now),
 			ItemIDs:        []pkg.ItemID{"item-1", "item-2"},
 			ItemCreatedAt:  []libtime.DateTime{itemA.CreatedAt, itemB.CreatedAt},

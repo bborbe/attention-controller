@@ -6,6 +6,7 @@ package pkg_test
 
 import (
 	"context"
+	stderrors "errors"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -84,7 +85,17 @@ var _ = Describe("Emitting attention store", func() {
 		It("stamps the emission from the injected clock", func() {
 			_, err := store.DrainPendingWakes(ctx, "manager-1")
 			Expect(err).To(BeNil())
-			Expect(sink.records[0].EmittedAt).To(Equal(clock.Now()))
+			// A literal, not clock.Now(): comparing to the same clock would pass
+			// even if SetNow had never been called.
+			Expect(sink.records[0].EmittedAt).To(Equal(
+				libtime.NewDateTime(2026, stdtime.December, 8, 12, 0, 0, 0, stdtime.UTC),
+			))
+		})
+
+		It("marks the emission with the store-drain carrier", func() {
+			_, err := store.DrainPendingWakes(ctx, "manager-1")
+			Expect(err).To(BeNil())
+			Expect(sink.records[0].Carrier).To(Equal(pkg.WakeCarrierStoreDrain))
 		})
 
 		It("records a single-item drain's ItemID as well", func() {
@@ -111,6 +122,36 @@ var _ = Describe("Emitting attention store", func() {
 		})
 	})
 
+	Context("when the drain returns a nil slice", func() {
+		// The real store returns a nil Items on an empty drain — it never
+		// initialises the slice — so this is the shape production actually emits.
+		BeforeEach(func() {
+			inner.DrainPendingWakesReturns(nil, nil)
+		})
+
+		It("records no emission", func() {
+			items, err := store.DrainPendingWakes(ctx, "manager-1")
+			Expect(err).To(BeNil())
+			Expect(items).To(BeEmpty())
+			Expect(sink.records).To(BeEmpty())
+		})
+	})
+
+	Context("when no sink is wired", func() {
+		BeforeEach(func() {
+			store = pkg.NewEmittingAttentionStore(inner, nil, clock)
+			inner.DrainPendingWakesReturns(pkg.Items{
+				{ItemID: "aaaa", CreatedAt: createdAtA},
+			}, nil)
+		})
+
+		It("still returns the delivered cards", func() {
+			items, err := store.DrainPendingWakes(ctx, "manager-1")
+			Expect(err).To(BeNil())
+			Expect(items).To(HaveLen(1))
+		})
+	})
+
 	Context("when the drain fails", func() {
 		BeforeEach(func() {
 			inner.DrainPendingWakesReturns(nil, pkg.ErrManagerSessionRequired)
@@ -125,7 +166,7 @@ var _ = Describe("Emitting attention store", func() {
 
 	Context("when the emission write fails", func() {
 		BeforeEach(func() {
-			sink.err = pkg.ErrManagerSessionRequired
+			sink.err = stderrors.New("disk full")
 			inner.DrainPendingWakesReturns(pkg.Items{
 				{ItemID: "aaaa", CreatedAt: createdAtA},
 			}, nil)

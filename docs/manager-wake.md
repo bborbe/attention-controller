@@ -103,8 +103,15 @@ whose composer happened to be free — while the deferred majority, delivered on
 cadence, counted as absent. `NewEmittingAttentionStore` decorates the store and appends the drain's
 emission.
 
-**Each emission carries the creation stamp it saw** (`item_created_at`, parallel to `item_ids` and
-always the same length). ⚠️ An item id is **not unique across incarnations**: it is
+**Each emission names its carrier** (`carrier`: `typed_line` or `store_drain`), so a latency
+measurement can split the population it is judging — the cards whose composer was free from the
+cards deferred past the budget. Without it a reader can see that a card was woken but not which of
+the two distributions it belongs to.
+
+**Each emission carries the creation stamp it saw** (`item_created_at`, parallel to `item_ids`).
+⚠️ The arrays are the same length only on records written after this field existed; every earlier
+line carries `item_ids` with no `item_created_at`, so a reader must tolerate a missing or short
+array rather than indexing it. ⚠️ An item id is **not unique across incarnations**: it is
 `sha256(session:kind:detail)`, so a card that is closed and raised again reuses it, and a reopen or a
 duplicate-suppressed push rewrites the item's `created_at` in place. A join keyed on the id alone
 therefore pairs an old emission with a new creation — measured 2026-12-08, a join over 183 wakes

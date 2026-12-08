@@ -18,15 +18,22 @@ import (
 // deferred card and writes `WakeReserved`/`WakeDelivered` with
 // `WakeCarrierStoreDrain`, but it wrote no `ManagerWakeEmission` — so
 // `ManagerWakeEmissionLogPath` recorded only the typed-line half of delivery.
-// Measured 2026-12-08: of 252 cards queued in a 17.4 h log, **208 (83%) never
-// appeared in the emission log at all**. A `raised_at → woken_at` measurement
-// read that log and so measured a selected population — the cards whose
-// composer happened to be free — while the deferred majority, delivered on the
-// manager's own turn cadence, counted as absent.
+// A `raised_at → woken_at` measurement read that log and so measured a selected
+// population: the cards whose composer happened to be free. The deferred
+// majority, delivered on the manager's own turn cadence, counted as absent.
 //
 // It is a decorator, like NewNotifyingAttentionStore: the store's interface, its
 // read path and the item schema are untouched, and only one method gains a side
 // effect. Every other method is promoted from the embedded interface unchanged.
+//
+// ⚠️ The emission is written AFTER the drain transaction commits, from a clock
+// this decorator holds — so its EmittedAt is a second read and can differ from
+// the `WakeDelivered` stamp the store wrote inside that transaction by a few
+// milliseconds. It is also written BEFORE the handler encodes the response, so
+// an encode failure leaves a record of a delivery the manager never received.
+// Both are acceptable for a latency measurement and neither is silent: the cards
+// are deleted either way, so the store, not the log, is the authority on whether
+// a drain happened.
 func NewEmittingAttentionStore(
 	store AttentionStore,
 	sink ManagerWakeEmissionSink,
@@ -66,9 +73,12 @@ func (e *emittingAttentionStore) DrainPendingWakes(
 
 // recordDrain appends one emission for a drain that delivered at least one card.
 //
-// It names no single ItemID: a drain can carry several cards, and the single-id
-// field means "the wake named exactly one". ItemIDs and ItemCreatedAt carry the
-// batch, in the same order.
+// The emission itself is built by newBatchEmission, the one place the
+// ids/created-at parallel invariant lives.
+//
+// ⚠️ A nil sink is tolerated and the getter is not guarded: the sink is optional
+// (a host with no emission log still drains), while a nil clock would be a
+// wiring defect that should fail loudly rather than silently stamp zero.
 func (e *emittingAttentionStore) recordDrain(
 	ctx context.Context,
 	managerSession string,
@@ -77,25 +87,13 @@ func (e *emittingAttentionStore) recordDrain(
 	if e.sink == nil || len(items) == 0 {
 		return
 	}
-	ids := make([]ItemID, 0, len(items))
-	createdAt := make([]libtime.DateTime, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ItemID)
-		createdAt = append(createdAt, item.CreatedAt)
-	}
-	emission := ManagerWakeEmission{
-		ManagerSession: managerSession,
-		EmittedAt:      e.currentDateTimeGetter.Now(),
-		ItemIDs:        ids,
-		ItemCreatedAt:  createdAt,
-	}
-	if len(ids) == 1 {
-		emission.ItemID = ids[0]
-	}
+	emission := newBatchEmission(
+		managerSession, WakeCarrierStoreDrain, e.currentDateTimeGetter.Now(), items,
+	)
 	if err := e.sink.Append(ctx, emission); err != nil {
 		glog.Warningf(
 			"job=manager-wake action=drain_emission_error items=%d manager=%s error=%v",
-			len(ids),
+			len(emission.ItemIDs),
 			managerSession,
 			err,
 		)
