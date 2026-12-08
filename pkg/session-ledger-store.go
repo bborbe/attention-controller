@@ -434,6 +434,13 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	return entries, nil
 }
 
+// ledgerListBufPool reuses the list stream's write buffer across requests, so a
+// read allocates no body buffer at all — allocating a fresh 64 KB per read would
+// put ~0.3–1 % back on the ListJSON share the fix exists to remove.
+var ledgerListBufPool = sync.Pool{
+	New: func() any { return bufio.NewWriterSize(io.Discard, 64*1024) },
+}
+
 // ListJSON writes the encoded List body to w, streaming the cached per-row bytes
 // so a read allocates nothing and a write re-encodes only the row it changed.
 //
@@ -446,7 +453,15 @@ func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	bw := bufio.NewWriterSize(w, 64*1024)
+	bw, ok := ledgerListBufPool.Get().(*bufio.Writer)
+	if !ok {
+		bw = bufio.NewWriterSize(io.Discard, 64*1024)
+	}
+	bw.Reset(w)
+	defer func() {
+		bw.Reset(io.Discard)
+		ledgerListBufPool.Put(bw)
+	}()
 	if _, err := bw.WriteString("["); err != nil {
 		return errors.Wrap(ctx, err, "write session ledger list body failed")
 	}
