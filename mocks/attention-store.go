@@ -555,6 +555,26 @@ type AttentionStore struct {
 		result1 *pkg.DeliveryAttempt
 		result2 error
 	}
+	RecordAttemptForAnswerWithExecutorStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)
+	recordAttemptForAnswerWithExecutorMutex       sync.RWMutex
+	recordAttemptForAnswerWithExecutorArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 string
+		arg8 *time.DateTime
+	}
+	recordAttemptForAnswerWithExecutorReturns struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
+	recordAttemptForAnswerWithExecutorReturnsOnCall map[int]struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
 	RecordAttemptWithReasonStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) (*pkg.DeliveryAttempt, error)
 	recordAttemptWithReasonMutex       sync.RWMutex
 	recordAttemptWithReasonArgsForCall []struct {
@@ -3228,6 +3248,77 @@ func (fake *AttentionStore) RecordAttemptForAnswerReturnsOnCall(i int, result1 *
 		})
 	}
 	fake.recordAttemptForAnswerReturnsOnCall[i] = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutor(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string, arg7 string, arg8 *time.DateTime) (*pkg.DeliveryAttempt, error) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	ret, specificReturn := fake.recordAttemptForAnswerWithExecutorReturnsOnCall[len(fake.recordAttemptForAnswerWithExecutorArgsForCall)]
+	fake.recordAttemptForAnswerWithExecutorArgsForCall = append(fake.recordAttemptForAnswerWithExecutorArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 string
+		arg8 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8})
+	stub := fake.RecordAttemptForAnswerWithExecutorStub
+	fakeReturns := fake.recordAttemptForAnswerWithExecutorReturns
+	fake.recordInvocation("RecordAttemptForAnswerWithExecutor", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8})
+	fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorCallCount() int {
+	fake.recordAttemptForAnswerWithExecutorMutex.RLock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.RUnlock()
+	return len(fake.recordAttemptForAnswerWithExecutorArgsForCall)
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorCalls(stub func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	fake.RecordAttemptForAnswerWithExecutorStub = stub
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorArgsForCall(i int) (context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, string, *time.DateTime) {
+	fake.recordAttemptForAnswerWithExecutorMutex.RLock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.RUnlock()
+	argsForCall := fake.recordAttemptForAnswerWithExecutorArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6, argsForCall.arg7, argsForCall.arg8
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorReturns(result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	fake.RecordAttemptForAnswerWithExecutorStub = nil
+	fake.recordAttemptForAnswerWithExecutorReturns = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorReturnsOnCall(i int, result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	fake.RecordAttemptForAnswerWithExecutorStub = nil
+	if fake.recordAttemptForAnswerWithExecutorReturnsOnCall == nil {
+		fake.recordAttemptForAnswerWithExecutorReturnsOnCall = make(map[int]struct {
+			result1 *pkg.DeliveryAttempt
+			result2 error
+		})
+	}
+	fake.recordAttemptForAnswerWithExecutorReturnsOnCall[i] = struct {
 		result1 *pkg.DeliveryAttempt
 		result2 error
 	}{result1, result2}

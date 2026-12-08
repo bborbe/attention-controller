@@ -502,6 +502,28 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*DeliveryAttempt, error)
 
+	// RecordAttemptForAnswerWithExecutor is RecordAttemptForAnswer carrying the
+	// session that CONSUMED the answer, for an arm that acts on it from a session
+	// other than the asker's — `approve-run` executing an approved card.
+	//
+	// ⚠️ targetSession stays the ASKER. An arm that acts on the answer from
+	// elsewhere must not name itself there: the record answers "did the answer
+	// reach the session that asked", and naming the executor made a card answered
+	// by the operator read `delivered` to a session that never asked (measured
+	// 2026-12-08: 8 of 4,127 answered cards, all carrier `approve-run:client`).
+	// executedBy is where the executor goes, and it is empty for every pane-typing
+	// arm.
+	RecordAttemptForAnswerWithExecutor(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+		executedBy string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*DeliveryAttempt, error)
+
 	// RecordAcceptance stores that the session's own process ACCEPTED the
 	// answer, before the release was confirmed.
 	//
