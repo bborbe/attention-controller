@@ -170,42 +170,11 @@ func (a *attentionStore) close(
 	defer a.historyPage.invalidate()
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, err := a.store.Get(ctx, tx, itemID.String())
-		if err != nil {
-			if isNotFound(err) {
-				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
-			}
-			return errors.Wrap(ctx, err, "get item failed")
-		}
-		// ⚠️ The already-closed no-op sits BEFORE the transition check, because
-		// that check is exactly what refuses it. It widens nothing: only
-		// CloseIfOpen passes idempotent, and Close keeps its contract.
-		if idempotent && item.State == ClosedState {
-			return nil
-		}
-		from := item.State
-		if err := ValidateTransition(ctx, from, ClosedState); err != nil {
+		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent)
+		if err != nil || done {
 			return err
 		}
-		// A HELD card is retired only by an ARM-CAUSED close — see
-		// heldCloseAllowed for why the no-arm paths must not retire one.
-		if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
-			return err
-		}
-		// ⚠️ A permission gate is closeable by the OPERATOR's arm only. A live
-		// claim means the prompt can still be released (the board offers Deny); a
-		// claimless gate is closed by the operator's own X — a headless card is
-		// claimless for its whole life, so this is the operator dismissing it, and
-		// any other arm is still refused. Measured 2026-12-04: a permission card
-		// whose 15-minute park was long gone could not be dismissed — the frontend
-		// X was inert and the server refused the close.
-		claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
-		if claimErr != nil && !isNotFound(claimErr) {
-			return errors.Wrap(ctx, claimErr, "get claim failed")
-		}
-		hasClaim := claimErr == nil && claim != nil &&
-			a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
-		if err := stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim); err != nil {
+		if err := a.stampArmForClose(ctx, tx, item, itemID, answeredBy, answeredClient); err != nil {
 			return err
 		}
 		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {
@@ -218,6 +187,65 @@ func (a *attentionStore) close(
 		return nil, errors.Wrap(ctx, err, "close failed")
 	}
 	return result, nil
+}
+
+// closeTarget reads the item and applies every refusal that must run BEFORE the
+// transition. done reports that an idempotent close has nothing left to do.
+func (a *attentionStore) closeTarget(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	answeredBy string,
+	idempotent bool,
+) (*Item, bool, error) {
+	item, err := a.store.Get(ctx, tx, itemID.String())
+	if err != nil {
+		if isNotFound(err) {
+			return nil, false, errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
+		}
+		return nil, false, errors.Wrap(ctx, err, "get item failed")
+	}
+	// ⚠️ The already-closed no-op sits BEFORE the transition check, because that
+	// check is exactly what refuses it. It widens nothing: only CloseIfOpen
+	// passes idempotent, and Close keeps its contract.
+	if idempotent && item.State == ClosedState {
+		return nil, true, nil
+	}
+	if err := ValidateTransition(ctx, item.State, ClosedState); err != nil {
+		return nil, false, err
+	}
+	// A HELD card is retired only by an ARM-CAUSED close — see heldCloseAllowed
+	// for why the no-arm paths must not retire one.
+	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
+		return nil, false, err
+	}
+	return item, false, nil
+}
+
+// stampArmForClose reads the item's claim and stamps the close arm.
+//
+// ⚠️ A permission gate is closeable by the OPERATOR's arm only. A live claim
+// means the prompt can still be released (the board offers Deny); a claimless
+// gate is closed by the operator's own X — a headless card is claimless for its
+// whole life, so this is the operator dismissing it, and any other arm is still
+// refused. Measured 2026-12-04: a permission card whose 15-minute park was long
+// gone could not be dismissed — the frontend X was inert and the server refused
+// the close.
+func (a *attentionStore) stampArmForClose(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	itemID ItemID,
+	answeredBy string,
+	answeredClient *AnsweredClient,
+) error {
+	claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
+	if claimErr != nil && !isNotFound(claimErr) {
+		return errors.Wrap(ctx, claimErr, "get claim failed")
+	}
+	hasClaim := claimErr == nil && claim != nil &&
+		a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
+	return stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim)
 }
 
 // stampCloseArm records the arm on the open -> closed row only — that row is
