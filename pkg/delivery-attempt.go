@@ -433,20 +433,26 @@ var deliveryAttemptCountBucketName = libkv.NewBucketName("attention-delivery-att
 // deliveryRefusalBucketName is the bucket refused-attempt records live in. It is
 // a STORAGE layout, not a schema.
 //
-// ⚠️ A refused write gets its OWN record, never a field on the attempt record:
-// the attempt record is what "did this answer reach the session?" is derived
-// from, and a refusal written into it could read as an attempt that happened.
-// "An arm tried and was refused" and "an arm observed this outcome" are separate
-// facts. The key is `<item id>:<attempt id>`, so two refusals for one item never
-// overwrite each other.
+// ⚠️ One record per ITEM, holding that item's trail, rather than one record per
+// attempt: the read surface is "this item's refusals", read once per item, and a
+// per-attempt key would make every such read scan the whole bucket. A refused
+// write gets its own ENTRY, never a field on the attempt record — the attempt
+// record is what "did this answer reach the session?" is derived from, and a
+// refusal written into it could read as an attempt that happened.
 var deliveryRefusalBucketName = libkv.NewBucketName("attention-delivery-refusals")
 
-// RefusedAttempt is a delivery write the store refused because the answer it
-// named had been superseded.
+// RefusedAttempts is one item's trail of delivery writes the store refused
+// because the answer they named had been superseded.
 //
 // ⚠️ It is the trail an operator reads to answer "which attempt was refused, and
 // against what". Every field is written at refusal time; nothing is re-derived
 // at read time, because by then the item has moved on.
+type RefusedAttempts struct {
+	ItemID   ItemID           `json:"item_id"`
+	Refusals []RefusedAttempt `json:"refusals"`
+}
+
+// RefusedAttempt is one refused write.
 type RefusedAttempt struct {
 	ItemID    ItemID `json:"item_id"`
 	AttemptID string `json:"attempt_id"`

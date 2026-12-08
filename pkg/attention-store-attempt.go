@@ -6,7 +6,6 @@ package pkg
 
 import (
 	"context"
-	"sort"
 	"strings"
 	"time"
 
@@ -270,13 +269,10 @@ func (a *attentionStore) refuseIfSuperseded(
 // the 409 body; nothing else depends on the spelling.
 const attemptIDContextKey = "attempt_id"
 
-// refusalStore is the handle to the refusal bucket.
-//
-// ⚠️ A package-level value rather than a struct field: StoreTx holds a bucket
-// NAME and nothing else, so one value serves every store instance and needs no
-// constructor wiring — which matters here because attention-store-impl.go sits
-// at its own length ceiling.
-var refusalStore = libkv.NewStoreTx[string, RefusedAttempt](deliveryRefusalBucketName)
+// maxRefusalsPerItem bounds one item's refusal trail. A refusal is a rare event
+// (a reopen plus a late receipt), so this is headroom rather than a working
+// limit; it exists so a pathological loop cannot grow one record without bound.
+const maxRefusalsPerItem = 50
 
 // newAttemptID generates one attempt's identity.
 //
@@ -338,14 +334,27 @@ func (a *attentionStore) recordRefusal(
 		SupersededAnsweredAt: supersededAnsweredAt,
 		RefusedAt:            a.currentDateTimeGetter.Now(),
 	}
+	// ⚠️ Constructed here rather than held on the store: StoreTx is a bucket NAME
+	// and nothing else, so this is a value, not an injected dependency — and
+	// attention-store-impl.go sits at its own length ceiling.
+	refusals := libkv.NewStoreTx[string, RefusedAttempts](deliveryRefusalBucketName)
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, getErr := a.store.Get(ctx, tx, itemID.String())
 		if getErr != nil {
 			return errors.Wrap(ctx, getErr, "get item failed")
 		}
 		refusal.SurvivingAnsweredAt = item.AnsweredAt
-		key := itemID.String() + ":" + attemptID
-		if addErr := refusalStore.Add(ctx, tx, key, refusal); addErr != nil {
+		trail, trailErr := refusalTrailForItem(ctx, tx, refusals, itemID)
+		if trailErr != nil {
+			return trailErr
+		}
+		trail.Refusals = append(trail.Refusals, refusal)
+		if len(trail.Refusals) > maxRefusalsPerItem {
+			// Keep the most recent: the question is "what happened", and an
+			// unbounded slice on one record is a growth risk with no extra answer.
+			trail.Refusals = trail.Refusals[len(trail.Refusals)-maxRefusalsPerItem:]
+		}
+		if addErr := refusals.Add(ctx, tx, itemID.String(), trail); addErr != nil {
 			return errors.Wrap(ctx, addErr, "add refused attempt failed")
 		}
 		return nil
@@ -871,34 +880,34 @@ func (a *attentionStore) Delivery(
 }
 
 // refusalsForItem reads one item's refusal trail, oldest first.
-//
-// ⚠️ It scans the bucket rather than holding an index: a refusal is a rare
-// event (a reopen plus a late confirmation), so the population is small and an
-// index would be a second write to keep consistent for no measured read cost.
 func (a *attentionStore) refusalsForItem(
 	ctx context.Context,
 	tx libkv.Tx,
 	itemID ItemID,
 ) ([]RefusedAttempt, error) {
-	prefix := itemID.String() + ":"
-	var refusals []RefusedAttempt
-	err := refusalStore.Map(
-		ctx,
-		tx,
-		func(ctx context.Context, key string, refusal RefusedAttempt) error {
-			if strings.HasPrefix(key, prefix) {
-				refusals = append(refusals, refusal)
-			}
-			return nil
-		},
-	)
+	refusals := libkv.NewStoreTx[string, RefusedAttempts](deliveryRefusalBucketName)
+	trail, err := refusalTrailForItem(ctx, tx, refusals, itemID)
 	if err != nil {
-		return nil, errors.Wrap(ctx, err, "map refused attempts failed")
+		return nil, err
 	}
-	sort.Slice(refusals, func(i, j int) bool {
-		return refusals[i].RefusedAt.Time().Before(refusals[j].RefusedAt.Time())
-	})
-	return refusals, nil
+	return trail.Refusals, nil
+}
+
+// refusalTrailForItem reads an item's trail, or an empty one when none exists.
+func refusalTrailForItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	refusals libkv.StoreTx[string, RefusedAttempts],
+	itemID ItemID,
+) (RefusedAttempts, error) {
+	trail, err := refusals.Get(ctx, tx, itemID.String())
+	if err == nil {
+		return *trail, nil
+	}
+	if isNotFound(err) {
+		return RefusedAttempts{ItemID: itemID}, nil
+	}
+	return RefusedAttempts{}, errors.Wrap(ctx, err, "get refused attempts failed")
 }
 
 // DeliveryReports returns the derived delivery status for every item given, in
