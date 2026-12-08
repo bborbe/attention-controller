@@ -298,7 +298,7 @@ func TestObserveComposerLiveBoundExcludesTheDraft(t *testing.T) {
 	// The gate line the carrier typed into that pane, wrapped to six rows.
 	draft := "❯ attention gate: 1130744a587b3e9a7c71ee0abf2915a2 (Every Progress-Stalled\n" +
 		"  Flagged Row Runs in a Live Session or Carries a Named Reason) target=\"fleet\"\n" +
-		"  class=\"approve\": Bash: cd /Users/bborbe/Documents/workspaces/claude-supervisor\n" +
+		"  class=\"approve\": Bash: cd /workspaces/claude-supervisor\n" +
 		"  && for k in 045b8af1 4f0b1f82 7df5cdbf cf9456fb 9f23b011 4ba5b6a8 1d64f08a\n" +
 		"  c9ca2af1 0bf2cbc3 85300 6c2b1a7e 3f9d0c14 88a1b2c3 5e6f7a8b 9c0d1e2f\n" +
 		"  3a4b5c6d7e8f9012\n"
