@@ -235,7 +235,8 @@ var _ = Describe("approve card tiering by its fenced command", func() {
 				"a manager must never absorb a card the classifier reserved for the operator")
 			Expect(item.Target.IsOperator()).To(BeTrue())
 			Expect(item.EscalateAt).To(BeNil(), "the operator is terminal")
-			Expect(tierer.seen).To(Equal([]string{"Bash: " + command}))
+			Expect(tierer.seen).To(BeEmpty(),
+				"the operator-word rule decides before the classifier is consulted")
 
 			_, answerErr := store.Answer(ctx, item.ItemID, "manager", "", "", nil, nil, nil)
 			Expect(errors.Is(answerErr, pkg.ErrOperatorTierLowerArm)).To(BeTrue())
@@ -266,8 +267,8 @@ var _ = Describe("approve card tiering by its fenced command", func() {
 			Expect(item.Target).To(Equal(pkg.OperatorTarget),
 				"a benign reason must not soften an operator-tier command")
 			Expect(item.Target.IsOperator()).To(BeTrue())
-			Expect(tierer.seen).To(Equal([]string{"Bash: " + forcePushCommand}),
-				"the classifier must see the fenced command alone, not the reason above it")
+			Expect(tierer.seen).To(BeEmpty(),
+				"the operator-word rule decides from the fenced command alone")
 		})
 
 		It("never routes a routine command to the operator on an alarming reason", func() {
