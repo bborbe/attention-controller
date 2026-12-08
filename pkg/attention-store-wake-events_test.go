@@ -347,6 +347,36 @@ var _ = Describe("wake budget", func() {
 		Expect(used).To(Equal(2))
 	})
 
+	// SC11's reopen rule, as re-scoped by the operator on the sibling task
+	// (2026-12-08): a reopened card is an ORDINARY open card under the same
+	// per-(card,target) cap — it stays silent until the window rolls, with no
+	// exempt allowance. The old default ("a reopen reserves one further wake")
+	// was declined in #392; this pins the rule that ships.
+	It("keeps a reopened card silent at its cap, with no exempt allowance", func() {
+		card := push("reopen-at-cap")
+		for i := 0; i < WakeBudgetCap; i++ {
+			Expect(reserve(card, "mgr-1")).To(BeTrue())
+		}
+
+		_, err := store.Answer(ctx, card, "operator", "", "", nil, nil, nil)
+		Expect(err).To(BeNil())
+		reopened, err := store.ReopenAfterFailedDelivery(
+			ctx, card, "attempt-1", "delivery failed", nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(reopened.State).To(Equal(OpenState), "the card is open again")
+		Expect(reopened.AnsweredAt).To(BeNil())
+
+		// ⚠️ The reopen grants NOTHING. A granted reservation here is the exempt
+		// allowance the re-scoped rule forbids — the card would gain a fifth wake
+		// per reopen cycle, and the reopen loop is exactly where the bound matters.
+		granted, err := store.ReserveWake(
+			ctx, card, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+		)
+		Expect(err).To(BeNil())
+		Expect(granted).To(BeFalse(), "the reopen granted an exempt allowance")
+	})
+
 	// SC9: the escalation opens a fresh budget for the new target while the old
 	// target's spent budget stays spent and gets nothing more.
 	It("wakes the new target once after the old target's budget is spent", func() {
