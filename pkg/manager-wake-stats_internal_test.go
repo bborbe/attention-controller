@@ -50,6 +50,18 @@ var _ = Describe("wakePass stats", func() {
 		Expect(pass.stats.enqueued).To(Equal(2))
 	})
 
+	It("counts a parked manager and skips both timed arms", func() {
+		pass.job.parks = map[string]string{"mgr-1": "no-pane"}
+		pass.wake("mgr-1")
+		Expect(pass.stats.parked).To(Equal(1))
+		// A parked manager must not reach the store or transcript arms, so no
+		// time accrues — this is the "stuck, not slow" case the pending/parked
+		// counters exist to separate from a genuinely slow pass.
+		Expect(pass.stats.storeS).To(Equal(0.0))
+		Expect(pass.stats.transcriptS).To(Equal(0.0))
+		Expect(pass.stats.enqueued).To(Equal(0))
+	})
+
 	It("starts every pass at zero", func() {
 		Expect(pass.stats.kept).To(Equal(0))
 		Expect(pass.stats.enqueued).To(Equal(0))
