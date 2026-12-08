@@ -960,15 +960,36 @@ func (p *wakePass) commit(manager string, next map[ItemID]libtime.DateTime) {
 
 // trackedFor returns the manager's own session plus every ledger row it spawned,
 // sorted so one pass is reproducible.
+//
+// ⚠️ **A child that is ITSELF a manager is not tracked by its spawner.** The
+// child already tracks its own session — it is the first entry of its own
+// trackedFor — so tracking it here as well makes TWO managers observe the same
+// `park:<sid>` and both hand it to `retractPark`: one closes the card, the
+// other fails `transition closed -> closed`. Measured 2026-12-08 in the
+// controller log: 18 `park_retract_error` lines across six keys, and five of
+// them (`4be01958`, `ccde8bc5`, `93e8988a`, `40837d6c`, `097534a3`) are exactly
+// this pair — a manager row spawned by another manager, retracted by both.
+// `ccde8bc5` is recorded from the child's side; its spawner `cb9bd67c` logged
+// five `park_retracted` on the same key.
+//
+// ⚠️ The session's own manager tier wins over its spawn edge, which is the same
+// precedence `keeps()` already applies when it routes a manager's own card to
+// that manager (`sessionID == manager`) rather than to its spawner. A
+// non-manager child stays here: it tracks nothing of its own, so its spawner is
+// the only manager that can withdraw its park.
 func (p *wakePass) trackedFor(manager string) []string {
 	sessions := []string{manager}
 	for sessionID, entry := range p.owners {
 		if sessionID == manager {
 			continue
 		}
-		if entry.SpawnerSessionID == manager {
-			sessions = append(sessions, sessionID)
+		if entry.SpawnerSessionID != manager {
+			continue
 		}
+		if entry.Role == managerLedgerRole {
+			continue
+		}
+		sessions = append(sessions, sessionID)
 	}
 	sort.Strings(sessions)
 	return sessions
