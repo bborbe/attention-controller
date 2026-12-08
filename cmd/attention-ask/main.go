@@ -34,7 +34,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -86,23 +85,27 @@ func run(args []string, out io.Writer) int {
 	}
 }
 
-// runPoll implements `poll <item-id> [--answered-at]`.
+// runPoll implements `poll <item-id> [--answered-at]`. attention-ask.py accepts
+// the flag before or after the positional (argparse allows interspersed), so the
+// flag is pulled out first and the remainder treated as positionals — stdlib
+// flag.Parse stops at the first non-flag argument, which would refuse the
+// documented `poll <id> --answered-at` form with a spurious two-arg error.
 func runPoll(args []string, out io.Writer) int {
-	flags := flag.NewFlagSet("poll", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	answeredAt := flags.Bool("answered-at", false,
-		"also print ANSWERED_AT when the store recorded one (opt-in, so every "+
-			"existing consumer's output stays byte-identical)")
-	if err := flags.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "attention-ask poll: %v\n", err)
-		return 2
+	answeredAt := false
+	positional := make([]string, 0, len(args))
+	for _, arg := range args {
+		switch arg {
+		case "--answered-at", "-answered-at":
+			answeredAt = true
+		default:
+			positional = append(positional, arg)
+		}
 	}
-	rest := flags.Args()
-	if len(rest) != 1 {
+	if len(positional) != 1 {
 		fmt.Fprintln(os.Stderr, "attention-ask poll: exactly one item id is required")
 		return 2
 	}
-	itemID := rest[0]
+	itemID := positional[0]
 	if !isStoreItemID(itemID) {
 		// Match attention-ask.py's message shape (single-quoted id) so a caller
 		// grepping the token sees the same line.
@@ -121,7 +124,7 @@ func runPoll(args []string, out io.Writer) int {
 	if code != 0 {
 		return code
 	}
-	return renderPoll(item, *answeredAt, out)
+	return renderPoll(item, answeredAt, out)
 }
 
 // config carries the store endpoint settings, resolved once per invocation.
@@ -175,7 +178,7 @@ func fetchItem(
 	itemID string,
 	out io.Writer,
 ) (pkg.Item, int) {
-	req, err := http.NewRequestWithContext(
+	req, err := http.NewRequestWithContext( // #nosec G704 -- host is trusted env config; itemID is validated 32-hex and url-escaped
 		ctx,
 		http.MethodGet,
 		cfg.baseURL+"/api/1.0/attention/"+url.PathEscape(itemID),
@@ -191,7 +194,9 @@ func fetchItem(
 	}
 
 	client := &http.Client{Timeout: cfg.timeout}
-	resp, err := client.Do(req)
+	resp, err := client.Do(
+		req,
+	) // #nosec G704 -- request host is trusted env config; itemID validated 32-hex
 	if err != nil {
 		printTransportFailure(cfg, err, out)
 		return pkg.Item{}, 1
@@ -199,16 +204,25 @@ func fetchItem(
 	defer func() { _ = resp.Body.Close() }()
 	glog.V(2).Infof("job=attention-ask action=poll item=%s status=%d", itemID, resp.StatusCode)
 
-	body, _ := io.ReadAll(resp.Body)
+	body, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		fmt.Fprintf(out,
+			"FAILED: reading store response for %s (status %d) failed -- %v\n",
+			itemID, resp.StatusCode, readErr)
+		return pkg.Item{}, 1
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		// The ordinary case: the item was answered, closed or pruned between ticks.
 		fmt.Fprintf(out, "FAILED: no such item %s\n", itemID)
 		return pkg.Item{}, 1
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Collapse the echoed body to one bounded line: an embedded newline would
+		// let a store/proxy body carrying a line beginning `ANSWERED:` print a
+		// second stdout line a line-grepping caller reads as the releasing token.
 		fmt.Fprintf(out,
 			"FAILED: store returned %d for %s -- %s\n",
-			resp.StatusCode, itemID, strings.TrimSpace(string(body)))
+			resp.StatusCode, itemID, sanitizeOneLine(string(body), 300))
 		return pkg.Item{}, 1
 	}
 
@@ -370,6 +384,19 @@ func describeClient(item pkg.Item) string {
 		}
 	}
 	return rendered
+}
+
+// sanitizeOneLine collapses s to a single bounded line so a response body echoed
+// into a FAILED message cannot smuggle a second stdout line past a caller that
+// greps for a terminal token.
+func sanitizeOneLine(s string, max int) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.TrimSpace(s)
+	if len(s) > max {
+		s = s[:max] + "…"
+	}
+	return s
 }
 
 // isStoreItemID reports whether candidate has the shape the store mints for an
