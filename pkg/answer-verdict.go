@@ -13,24 +13,12 @@ import (
 // refuseResolverWithoutVerdict refuses an answer that names a resolver but
 // carries no verdict.
 //
-// It is called from `Answer` before anything is stamped, so a refused write
-// leaves the item exactly as it was — it has NOT flipped to answered carrying
-// nothing.
+// It is called from `Answer` after the transition gate and before anything is
+// stamped, so a refused write leaves the item exactly as it was — it has NOT
+// flipped to answered carrying nothing.
 //
-// `Attention Item Schema` silence 28: a record reading `resolved_by` with
-// `decision`, `answer` and `answers` all empty claims a resolution and carries
-// nothing, so a manager's "no" is indistinguishable from an answer that was
-// lost. The manager-decline predicate reads a non-releasing verdict AND a
-// resolver, so it refuses every record an empty answer produces. Measured
-// 2026-12-06 on card 3b682a0d: `resolved_by` present, `decision: null ·
-// answer: null`, `state: answered`.
-//
-// ⚠️ The COMBINATION is refused, never the individual fields. Silences 9 and 11
-// deliberately accept an omitted `decision` and an omitted `provenance_class`,
-// on the ground that an absent value reads as a pre-change item rather than as
-// an error. That reasoning cannot reach this combination: `resolved_by` was
-// added on 2026-09-23 (silence 10), so no item answered before the field
-// existed can carry it. Both narrower rules stay exactly as they were.
+// The rule and its schema ground are stated on ErrResolverWithoutVerdict;
+// resolverWithoutVerdictRefused below implements it and names the exemptions.
 func refuseResolverWithoutVerdict(
 	ctx context.Context,
 	item *Item,
@@ -65,8 +53,8 @@ func refuseResolverWithoutVerdict(
 //     carries no verdict to give — and refusing it would delete the operator's
 //     own path. Silence 23's rule is the reason: "a gate the product's primary
 //     flow cannot satisfy is not a fix; it is the feature deleted."
-//  3. An `ack`-class item asks nothing, so a verdict is not a thing it can
-//     carry; it is out of reach by class rather than by exception.
+//  3. An `ack` answer mechanism asks nothing, so a verdict is not a thing it
+//     can carry; it is out of reach by mechanism rather than by exception.
 //  4. An empty `resolvedBy` claims no resolver, so the combination cannot arise.
 //     This is also what leaves every pre-`resolved_by` record readable.
 func resolverWithoutVerdictRefused(

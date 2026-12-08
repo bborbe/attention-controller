@@ -308,12 +308,9 @@ func wrapAnswerError(
 			},
 		)
 	case errors.Is(err, pkg.ErrResolverWithoutVerdict):
-		// The body names a resolver and carries no verdict, which `Attention Item
-		// Schema` silence 28 refuses at write time: the record it would store
-		// claims a resolution and carries nothing, so a manager's "no" and an
-		// answer that was lost become the same record. A caller CAN correct this
-		// body — send a `decision`, an `answer`, or drop `resolved_by` — so it is
-		// ErrorCodeValidation and 400, not a conflict.
+		// A caller CAN correct this body — send a `decision`, an `answer`, or drop
+		// `resolved_by` — so it is ErrorCodeValidation and 400, not a conflict. The
+		// rule itself is stated on pkg.ErrResolverWithoutVerdict.
 		return libhttp.WrapWithDetails(
 			errors.Wrap(ctx, err, "answer failed"),
 			libhttp.ErrorCodeValidation,
