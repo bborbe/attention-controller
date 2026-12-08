@@ -103,10 +103,69 @@ type ManagerWakeEmission struct {
 	// ItemIDs is every attention item the wake named. It is empty for a
 	// transcript wake, which names no card.
 	ItemIDs []ItemID `json:"item_ids,omitempty"`
+	// ItemCreatedAt is each named item's own CreatedAt, in the same order as
+	// ItemIDs.
+	//
+	// ⚠️ "Same length as ItemIDs" holds only for records written after this field
+	// existed. Every earlier line in the log carries ItemIDs with no
+	// ItemCreatedAt, so a reader MUST tolerate a missing or short array and fall
+	// back to the id alone rather than indexing it.
+	//
+	// ⚠️ It exists because an item id is NOT unique across incarnations. The id
+	// is `sha256(session:kind:detail)`, so a card that is closed and later raised
+	// again reuses it, and a reopen or a duplicate-suppressed push rewrites the
+	// item's CreatedAt in place. A join keyed on the id alone therefore pairs an
+	// old emission with a new creation. Carrying the creation stamp the wake
+	// actually saw makes the pair unambiguous: (ItemID, CreatedAt) names one
+	// incarnation.
+	//
+	// It is parallel to ItemIDs rather than a struct per item so a reader that
+	// only wants ids keeps the existing `item_ids` shape. A record that names no
+	// card carries neither field.
+	ItemCreatedAt []libtime.DateTime `json:"item_created_at,omitempty"`
+	// Carrier is which path typed the wake: `typed_line` for the pane write the
+	// job makes itself, `store_drain` for the turn-boundary drain. Empty on
+	// records written before this field existed.
+	//
+	// ⚠️ It is what lets a latency measurement split the two populations. Without
+	// it a reader can see that a card was woken but not whether its composer was
+	// free (typed line) or busy past the budget (drain) — and those are the two
+	// distributions the defect is about.
+	Carrier string `json:"carrier,omitempty"`
 	// ManagerSession is the manager session the wake was typed into.
 	ManagerSession string `json:"manager_session"`
 	// EmittedAt is the clock reading the write was made at.
 	EmittedAt libtime.DateTime `json:"emitted_at"`
+}
+
+// newBatchEmission builds one emission naming every item in one delivery.
+//
+// ⚠️ It is the ONE place the parallel-array invariant lives: ids and creation
+// stamps are appended together, so they cannot drift apart, and the single-id
+// field is set only when the delivery named exactly one card.
+func newBatchEmission(
+	manager string,
+	carrier string,
+	at libtime.DateTime,
+	items []Item,
+) ManagerWakeEmission {
+	ids := make([]ItemID, 0, len(items))
+	createdAt := make([]libtime.DateTime, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ItemID)
+		createdAt = append(createdAt, item.CreatedAt)
+	}
+	emission := ManagerWakeEmission{
+		ManagerSession: manager,
+		Carrier:        carrier,
+		EmittedAt:      at,
+		ItemIDs:        ids,
+		ItemCreatedAt:  createdAt,
+	}
+	if len(ids) == 1 {
+		emission.ItemID = ids[0]
+	}
+	return emission
 }
 
 // ManagerWakeEmissionSink records one emission.
@@ -1630,22 +1689,11 @@ func (p *wakePass) recordBatch(manager string, items []Item) {
 	if p.job.sink == nil {
 		return
 	}
-	ids := make([]ItemID, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ItemID)
-	}
-	emission := ManagerWakeEmission{
-		ManagerSession: manager,
-		EmittedAt:      p.now,
-		ItemIDs:        ids,
-	}
-	if len(ids) == 1 {
-		emission.ItemID = ids[0]
-	}
+	emission := newBatchEmission(manager, WakeCarrierTypedLine, p.now, items)
 	if err := p.job.sink.Append(p.ctx, emission); err != nil {
 		glog.Warningf(
 			"job=manager-wake action=emission_error items=%d manager=%s error=%v",
-			len(ids),
+			len(emission.ItemIDs),
 			manager,
 			err,
 		)
