@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: a manager spawned by another manager is no longer tracked by its spawner, so one park key has one retracting manager. `trackedFor` now skips a ledger child whose `role` is `manager`: the child already tracks its own session, and tracking it here as well made both managers hand the same `park:<sid>` to `retractPark`, so one closed the card and the other failed `transition closed -> closed`. Measured 2026-12-08: 18 `park_retract_error` lines across six keys, and five of them (`4be01958`, `ccde8bc5`, `93e8988a`, `40837d6c`, `097534a3`) are exactly this pair — `ccde8bc5` is recorded from the child's side, its spawner `cb9bd67c` logged five `park_retracted` on the same key. A non-manager child keeps its spawner as the one manager that can withdraw its park.
+
 ## v0.130.2
 
 - feat: **a spawned child can prove its own identity, so a manager-tier answer from a child is verifiable instead of refused.** Claude Code strips `CLAUDE_CODE_SESSION_ID` from a spawned child, which is why 32 writes in the observe window carried no `resolved_by` and would have been refused by enforcement. `pkg/handler/child-token.go` adds a `ChildTokenRegistry` binding a per-child token to the child's session id; the spawner registers the pair through `POST /api/1.0/attention-child-token` (`pkg/handler/child-token-post.go`), and the answer route verifies `X-Child-Token` + `X-Child-Session` against it. A match resolves `verified` with the **child's** session id as the arm, never the parent's — which is why this was chosen over injecting the parent's session id. Operator decision card `446f5b2ea469a46217b6ce0bd961855a`. The registry is in-memory by design: a token only has to outlive the child it was minted for. Release 2 of the answerer-verification rollout; enforcement is still off. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
