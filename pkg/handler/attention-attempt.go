@@ -125,6 +125,11 @@ type attemptRecordRequest struct {
 	Outcome       pkg.DeliveryOutcome `json:"outcome"`
 	Reason        string              `json:"reason"`
 	TargetSession string              `json:"target_session"`
+	// ExecutedBy is the session that consumed the answer when it is not the one
+	// that asked. Omitted by every pane-typing arm, and ignored by a board that
+	// predates it — which is safe: the target is still the asker, so an older
+	// board records the correct delivery and only loses the executor annotation.
+	ExecutedBy string `json:"executed_by"`
 	// ExpectedAnsweredAt, when set, binds the receipt to the answer the caller
 	// read. A card reopened since then refuses it with ErrAnswerSuperseded rather
 	// than settling a stale answer.
@@ -148,13 +153,14 @@ func recordAttemptForRequest(
 		request.Reason = "carrier " + request.Carrier + " reported failed without a reason"
 	}
 	if request.ExpectedAnsweredAt != nil {
-		return store.RecordAttemptForAnswer(
+		return store.RecordAttemptForAnswerWithExecutor(
 			ctx,
 			itemID,
 			request.Carrier,
 			request.Outcome,
 			request.Reason,
 			request.TargetSession,
+			request.ExecutedBy,
 			request.ExpectedAnsweredAt,
 		)
 	}

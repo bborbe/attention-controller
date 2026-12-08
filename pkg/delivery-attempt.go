@@ -204,6 +204,24 @@ type DeliveryAttempt struct {
 	// the attempt, and a misrouted answer leaves the item unchanged.
 	TargetSession string `json:"target_session,omitempty"`
 
+	// ExecutedBy is the session that CONSUMED the answer when it is not the one
+	// that asked — carried beside the target, never in place of it.
+	//
+	// ⚠️ It exists because an arm that acts on the answer from another session
+	// used to write ITSELF as TargetSession, so a card answered by the operator
+	// and executed elsewhere read `delivered` to the executor and the asking
+	// session never appeared in its own card's trail. Measured 2026-12-08 over a
+	// 7-day window: 8 of 4,127 answered cards misrouted, every one carrier
+	// `approve-run:client` (worked example item 93ab4e84…: producer
+	// 6c50d121…, target_session cdb3707a…).
+	//
+	// ⚠️ Empty is the normal case for a pane-typing arm, which delivers INTO the
+	// asking session and so has no executor to name. It is therefore "nobody
+	// acted on this beyond its asker", never "unknown" — an arm that knows its
+	// executor writes it even when it equals the asker, so the two cannot be
+	// confused.
+	ExecutedBy string `json:"executed_by,omitempty"`
+
 	// Settled is the first write that actually reached the asking session.
 	//
 	// ⚠️ It is written once and never overwritten, so a redundant carrier that
@@ -275,6 +293,10 @@ type DeliverySettlement struct {
 	// settled report names the arm that actually delivered rather than the target
 	// of a later, redundant write.
 	TargetSession string `json:"target_session,omitempty"`
+	// ExecutedBy is the session that consumed the answer, carried with the
+	// settlement for the same reason TargetSession is: the report must name the
+	// delivering write's own executor, not a later carrier's.
+	ExecutedBy string `json:"executed_by,omitempty"`
 }
 
 // DeliveryHold is the hold that made a gate a manager's to answer — kept beside
@@ -287,6 +309,9 @@ type DeliveryHold struct {
 	// report names the arm that declined rather than the target of a later,
 	// redundant write.
 	TargetSession string `json:"target_session,omitempty"`
+	// ExecutedBy is the session that consumed the answer, carried with the hold
+	// for the same reason TargetSession is.
+	ExecutedBy string `json:"executed_by,omitempty"`
 }
 
 // when one exists, otherwise the last write.
@@ -321,6 +346,15 @@ func (d DeliveryAttempt) EffectiveTargetSession() string {
 		return d.Settled.TargetSession
 	}
 	return d.TargetSession
+}
+
+// EffectiveExecutedBy is the session that consumed the answer, read from the
+// same write EffectiveTargetSession comes from.
+func (d DeliveryAttempt) EffectiveExecutedBy() string {
+	if d.Settled != nil {
+		return d.Settled.ExecutedBy
+	}
+	return d.ExecutedBy
 }
 
 // EffectiveAttemptedAt is when the effective outcome was observed.
@@ -360,6 +394,10 @@ type DeliveryReport struct {
 	// TargetSession is the session the effective attempt resolved and typed
 	// into, so a reader can compare it with the session that asked.
 	TargetSession string `json:"target_session,omitempty"`
+	// ExecutedBy is the session that consumed the answer when it was not the one
+	// that asked, so a reader can see both sides: the answer reached the asker,
+	// and this session is what acted on it.
+	ExecutedBy string `json:"executed_by,omitempty"`
 	// Reason is why the effective attempt ended as it did, in the arm's own
 	// words. It is what turns a card reading `undeliverable` into one that says
 	// WHY, and it is empty when the arm wrote none.

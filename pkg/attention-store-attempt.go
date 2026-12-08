@@ -70,7 +70,7 @@ func (a *attentionStore) RecordAttemptWithReason(
 	reason string,
 	targetSession string,
 ) (*DeliveryAttempt, error) {
-	return a.recordAttempt(ctx, itemID, carrier, outcome, reason, targetSession, nil)
+	return a.recordAttempt(ctx, itemID, carrier, outcome, reason, targetSession, "", nil)
 }
 
 // RecordAttemptForAnswer is RecordAttempt bound to the answer the caller read.
@@ -89,11 +89,35 @@ func (a *attentionStore) RecordAttemptForAnswer(
 	expectedAnsweredAt *libtime.DateTime,
 ) (*DeliveryAttempt, error) {
 	return a.recordAttempt(
-		ctx, itemID, carrier, outcome, reason, targetSession, expectedAnsweredAt,
+		ctx, itemID, carrier, outcome, reason, targetSession, "", expectedAnsweredAt,
 	)
 }
 
-// recordAttempt is the shared body of the two public writers.
+// RecordAttemptForAnswerWithExecutor is RecordAttemptForAnswer carrying the
+// session that CONSUMED the answer, for an arm that acts on it from a session
+// other than the asker's.
+//
+// ⚠️ It is a separate method for the reason RecordAttemptWithReason is: only the
+// `approve-run` client has an executor distinct from its target, and a parameter
+// on every existing writer would touch every fake and spec for a field they all
+// leave empty. An empty executedBy is the pane-typing arms' normal case, not an
+// unknown — see DeliveryAttempt.ExecutedBy.
+func (a *attentionStore) RecordAttemptForAnswerWithExecutor(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+	executedBy string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*DeliveryAttempt, error) {
+	return a.recordAttempt(
+		ctx, itemID, carrier, outcome, reason, targetSession, executedBy, expectedAnsweredAt,
+	)
+}
+
+// recordAttempt is the shared body of the public writers.
 func (a *attentionStore) recordAttempt(
 	ctx context.Context,
 	itemID ItemID,
@@ -101,6 +125,7 @@ func (a *attentionStore) recordAttempt(
 	outcome DeliveryOutcome,
 	reason string,
 	targetSession string,
+	executedBy string,
 	expectedAnsweredAt *libtime.DateTime,
 ) (*DeliveryAttempt, error) {
 	if err := validateFailedAttempt(ctx, outcome, reason, itemID, carrier); err != nil {
@@ -122,6 +147,7 @@ func (a *attentionStore) recordAttempt(
 		Outcome:       outcome,
 		Reason:        reason,
 		TargetSession: targetSession,
+		ExecutedBy:    executedBy,
 	}
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, err := a.store.Get(ctx, tx, itemID.String())
@@ -730,6 +756,7 @@ func carrySettlement(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcom
 				Carrier:       existing.Carrier,
 				AttemptedAt:   existing.AttemptedAt,
 				TargetSession: existing.TargetSession,
+				ExecutedBy:    existing.ExecutedBy,
 			}
 		}
 	}
@@ -738,6 +765,7 @@ func carrySettlement(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcom
 			Carrier:       attempt.Carrier,
 			AttemptedAt:   attempt.AttemptedAt,
 			TargetSession: attempt.TargetSession,
+			ExecutedBy:    attempt.ExecutedBy,
 		}
 	}
 }
@@ -771,6 +799,7 @@ func carryHold(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcome Deli
 			Carrier:       existing.Carrier,
 			AttemptedAt:   existing.AttemptedAt,
 			TargetSession: existing.TargetSession,
+			ExecutedBy:    existing.ExecutedBy,
 		}
 	}
 	if outcome == HeldOutcome {
@@ -778,6 +807,7 @@ func carryHold(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcome Deli
 			Carrier:       attempt.Carrier,
 			AttemptedAt:   attempt.AttemptedAt,
 			TargetSession: attempt.TargetSession,
+			ExecutedBy:    attempt.ExecutedBy,
 		}
 	}
 }
@@ -1010,6 +1040,7 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	// liveness reference: a derived value cannot disagree with the item, so it
 	// could never expose the wrong-pane delivery this field exists to show.
 	report.TargetSession = attempt.EffectiveTargetSession()
+	report.ExecutedBy = attempt.EffectiveExecutedBy()
 	switch attempt.EffectiveOutcome() {
 	case DeliveredOutcome:
 		report.Status = DeliveredStatus
