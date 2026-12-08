@@ -110,6 +110,17 @@ const (
 	// answer was routed.
 	ErrorCodeOperatorTierLowerArm = "OPERATOR_TIER_LOWER_ARM"
 
+	// ErrorCodeNoLiveClaim is the code a caller receives when it posts a
+	// board-shaped (resolver-less) decision for an interactive card that has no
+	// live hook invocation. There is no channel the board can deliver through, so
+	// only the pane can release the prompt.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed and
+	// named a real, open item, so the caller's fix is to answer in the pane rather
+	// than to correct a body. It is deliberately not ALREADY_ANSWERED or
+	// ITEM_CLOSED either — the card is still open and no answer was routed.
+	ErrorCodeNoLiveClaim = "NO_LIVE_CLAIM"
+
 	// ErrorCodeManagerTierAnswerGrace is the code a caller receives when an
 	// automated arm answers a `permission` card the routine policy held for a
 	// manager (`rule=tier-manager`) inside ManagerTierAnswerGrace.
