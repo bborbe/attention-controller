@@ -191,6 +191,12 @@ type storeClient interface {
 	// run that happened in the session's process is recorded as the answer
 	// having arrived, so the controller neither re-delivers it into a pane nor
 	// reopens the card as undelivered.
+	//
+	// ⚠️ targetSession is the ASKER, executedBy is the session running this
+	// helper. They are separate because they are separate questions: the record
+	// answers "did the answer reach the session that asked", and naming the
+	// executor there made a card answered by the operator read `delivered` to a
+	// session that never asked.
 	RecordAttempt(
 		ctx context.Context,
 		itemID pkg.ItemID,
@@ -198,6 +204,7 @@ type storeClient interface {
 		outcome pkg.DeliveryOutcome,
 		reason string,
 		targetSession string,
+		executedBy string,
 		expectedAnsweredAt *libtime.DateTime,
 	) error
 }
@@ -320,6 +327,7 @@ func (c *httpStoreClient) RecordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	executedBy string,
 	expectedAnsweredAt *libtime.DateTime,
 ) error {
 	payload, err := json.Marshal(struct {
@@ -327,8 +335,9 @@ func (c *httpStoreClient) RecordAttempt(
 		Outcome            pkg.DeliveryOutcome `json:"outcome"`
 		Reason             string              `json:"reason"`
 		TargetSession      string              `json:"target_session"`
+		ExecutedBy         string              `json:"executed_by"`
 		ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
-	}{carrier, outcome, reason, targetSession, expectedAnsweredAt})
+	}{carrier, outcome, reason, targetSession, executedBy, expectedAnsweredAt})
 	if err != nil {
 		return berrors.Wrap(ctx, err, "encode attempt request failed")
 	}
@@ -970,6 +979,15 @@ var errConditionalUnconfirmed = errors.New("conditional receipt not confirmed")
 // the card was reopened, and any other error means the consumption was not
 // confirmed. Running without that confirmation risks the double-run this record
 // prevents.
+//
+// ⚠️ The record's target is the ASKER (`item.ProducerID`), and the session
+// running this helper goes in `executedBy`. This helper used to name itself as
+// the target, so a card the operator answered and another session executed read
+// `delivered` to that session and the asking session never appeared in its own
+// card's trail — measured 2026-12-08 over a 7-day window: 8 of 4,127 answered
+// cards misrouted, every one this carrier. `buildPushRequest` sets ProducerID and
+// `LivenessRef: owner:<ProducerID>` to the same session, so the producer IS the
+// session that asked.
 func recordConsumed(
 	ctx context.Context,
 	opts options,
@@ -977,9 +995,17 @@ func recordConsumed(
 	itemID string,
 	sessionID string,
 ) error {
-	target := strings.TrimSpace(sessionID)
-	if target == "" && item != nil {
-		target = item.ProducerID.String()
+	executedBy := strings.TrimSpace(sessionID)
+	target := ""
+	if item != nil {
+		target = strings.TrimSpace(item.ProducerID.String())
+	}
+	// An item that carries no producer cannot name an asker, so the executor is
+	// the only session the record can honestly name. It stays in `executedBy`
+	// only when a target exists.
+	if target == "" {
+		target = executedBy
+		executedBy = ""
 	}
 	var expected *libtime.DateTime
 	if item != nil {
@@ -990,8 +1016,9 @@ func recordConsumed(
 		pkg.ItemID(itemID),
 		consumedCarrier,
 		pkg.DeliveredOutcome,
-		"approved on the board; the command was handed to this session",
+		"approved on the board; the command was handed to the executing session",
 		target,
+		executedBy,
 		expected,
 	)
 }
