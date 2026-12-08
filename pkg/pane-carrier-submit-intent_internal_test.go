@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+// The durable submit-intent must be recorded only when a keystroke is actually
+// about to go out. Recording it before the composer guard leaves an intent on a
+// card the guard refused (no keystroke sent), which the next attempt restores and
+// misreads as an ambiguous delivery — so it never types the answer. Pinned after
+// the 2026-12-08 review finding.
+
+import (
+	"context"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// fakeSubmitIntents records which item ids had an intent written.
+type fakeSubmitIntents struct {
+	recorded []string
+}
+
+func (f *fakeSubmitIntents) RecordSubmitIntent(
+	_ context.Context,
+	itemID ItemID,
+	_ string,
+	_ int64,
+	_ bool,
+) error {
+	f.recorded = append(f.recorded, string(itemID))
+	return nil
+}
+
+func (f *fakeSubmitIntents) SubmitIntent(_ context.Context, _ ItemID) (*SubmitIntent, error) {
+	return nil, nil
+}
+
+func (f *fakeSubmitIntents) ClearSubmitIntent(_ context.Context, _ ItemID) error { return nil }
+
+var _ = Describe("the submit-intent is recorded only after the composer guard", func() {
+	const (
+		intentSessionID = "11111111-2222-3333-4444-555555555555"
+		intentTTY       = "/dev/ttys004"
+		intentStoreID   = "abcdef0123456789"
+	)
+	var (
+		ctx        context.Context
+		writer     *fakePaneWriter
+		transcript *fakeTranscriptReader
+		intents    *fakeSubmitIntents
+		carrier    *paneCarrier
+		delivery   *PaneDelivery
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		writer = &fakePaneWriter{
+			sessionTTY: map[string]string{intentSessionID: intentTTY},
+			entries: map[string]SessionEntry{
+				intentSessionID: {
+					SessionID:  intentSessionID,
+					PID:        4242,
+					Entrypoint: "cli",
+					CWD:        "/tmp/ws",
+				},
+			},
+			panes:        map[int]Pane{7: {PaneID: 7, TTYName: intentTTY}},
+			composer:     map[int]ComposerState{7: ComposerEmpty},
+			composerLine: map[int]string{},
+		}
+		transcript = &fakeTranscriptReader{
+			offsets:   map[string]int64{intentSessionID: 100},
+			holds:     map[string]bool{},
+			holdsAny:  map[string]bool{},
+			turnEnded: map[string]bool{},
+		}
+		intents = &fakeSubmitIntents{}
+		carrier = &paneCarrier{
+			writer:             writer,
+			transcripts:        transcript,
+			intents:            intents,
+			submitPollInterval: 0,
+			submitWaitPolls:    3,
+			submitAttempts:     2,
+		}
+		delivery = &PaneDelivery{SessionID: intentSessionID, Pane: 7, StoreItemID: intentStoreID}
+	})
+
+	It("records NO intent when the composer guard refuses (no keystroke sent)", func() {
+		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = "half-typed operator draft"
+
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("did not type"))
+		Expect(writer.sent).To(BeEmpty())
+		Expect(
+			intents.recorded,
+		).To(BeEmpty(), "a guard refusal must not record a submit-intent")
+	})
+
+	It("records the intent when it does type", func() {
+		// The transcript proves the line only once the Enter lands.
+		writer.onEnter = func() { transcript.holdsAny[intentSessionID] = true }
+		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(intents.recorded).To(ContainElement(intentStoreID))
+	})
+})

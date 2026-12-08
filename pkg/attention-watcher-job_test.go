@@ -24,6 +24,7 @@ type recordingCarrier struct {
 	calls   []string
 	entries []*pkg.PaneDelivery
 	verdict pkg.DeliveryVerdict
+	reason  string
 }
 
 func (c *recordingCarrier) TypeIntoPane(
@@ -34,6 +35,9 @@ func (c *recordingCarrier) TypeIntoPane(
 ) (pkg.DeliveryVerdict, string) {
 	c.calls = append(c.calls, delivery.StoreItemID+"="+text)
 	c.entries = append(c.entries, delivery)
+	if c.reason != "" {
+		return c.verdict, c.reason
+	}
 	return c.verdict, "scripted"
 }
 
