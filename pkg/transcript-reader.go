@@ -545,8 +545,11 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 		return evidence
 	}
 	if tail, ok := r.readWindow(path, nil); ok {
-		evidence.LastAssistantText, evidence.AssistantTextKnown = lastAssistantTextFromTail(tail)
-		evidence.PendingToolCall, evidence.PendingToolKnown = pendingToolCallFromTail(tail)
+		facts := closerTailFromTail(tail)
+		evidence.LastAssistantText = facts.LastAssistantText
+		evidence.AssistantTextKnown = facts.AssistantTextKnown
+		evidence.PendingToolCall = facts.PendingToolCall
+		evidence.PendingToolKnown = facts.PendingToolKnown
 		evidence.CloserTail = tail
 	}
 	if info, err := os.Stat(path); err == nil {
@@ -912,21 +915,8 @@ func (r *transcriptReader) LastAssistantText(sessionID string) (string, bool) {
 // `user` tool-result record follows it. Stopping at the last line, or returning
 // the first assistant text, both report the wrong turn.
 func lastAssistantTextFromTail(tail []byte) (string, bool) {
-	text := ""
-	found := false
-	for _, line := range bytes.Split(tail, []byte("\n")) {
-		record, ok := decodeTranscriptRecord(line)
-		if !ok || record.Type != "assistant" || record.Message == nil {
-			continue
-		}
-		for _, block := range transcriptContentBlocks(record.Message.Content) {
-			if block.Type == "text" && block.Text != "" {
-				text = block.Text
-				found = true
-			}
-		}
-	}
-	return text, found
+	facts := closerTailFromTail(tail)
+	return facts.LastAssistantText, facts.AssistantTextKnown
 }
 
 // PendingToolCall returns the name of the last tool_use with no matching
@@ -955,35 +945,139 @@ func (r *transcriptReader) PendingToolCall(sessionID string) (string, bool) {
 // still parked on tu-2. One slot, last-writer-wins; a set would report a call
 // that is already answered.
 func pendingToolCallFromTail(tail []byte) (string, bool) {
-	pending := false
+	facts := closerTailFromTail(tail)
+	return facts.PendingToolCall, facts.PendingToolKnown
+}
+
+// closerTailFacts is the closer-tail evidence one pass over the tail yields.
+type closerTailFacts struct {
+	LastAssistantText  string
+	AssistantTextKnown bool
+	PendingToolCall    string
+	PendingToolKnown   bool
+}
+
+// closerTailFromTail reads BOTH closer-tail facts in one pass over the tail.
+//
+// ⚠️ GateEvidence used to run the two readers back to back over the SAME tail,
+// decoding every line twice — and the tail is up to transcriptReaderScanMaxBytes
+// (measured 2026-12-08 on v0.129.3: pendingToolCallFromTail 1.18 GB and
+// lastAssistantTextFromTail 0.77 GB of a 10-minute alloc delta). The second pass
+// was duplicated decode work, not a second read.
+func closerTailFromTail(tail []byte) closerTailFacts {
+	var facts closerTailFacts
 	pendingID := ""
-	pendingName := ""
 	for _, line := range bytes.Split(tail, []byte("\n")) {
-		record, ok := decodeTranscriptRecord(line)
+		record, ok := decodeCloserTailRecord(line)
 		if !ok || record.Message == nil {
 			continue
 		}
-		for _, block := range transcriptContentBlocks(record.Message.Content) {
+		for _, block := range record.Message.Content {
 			switch block.Type {
+			case "text":
+				if record.Type == "assistant" && block.Text != "" {
+					facts.LastAssistantText = block.Text
+					facts.AssistantTextKnown = true
+				}
 			case "tool_use":
 				pendingID = block.ID
-				pendingName = block.Name
-				pending = true
+				facts.PendingToolCall = block.Name
+				facts.PendingToolKnown = true
 			case "tool_result":
-				if pending && block.ToolUseID == pendingID {
-					pending = false
+				if facts.PendingToolKnown && block.ToolUseID == pendingID {
 					pendingID = ""
-					pendingName = ""
+					facts.PendingToolCall = ""
+					facts.PendingToolKnown = false
 				}
 			}
 		}
 	}
-	return pendingName, pending
+	return facts
 }
 
-// transcriptContentBlock is one element of a record's message.content. It is a
-// superset of transcriptBlock: the tool fields are read by PendingToolCall and
-// by the stuck detection, and text by LastAssistantText.
+// closerTailAssistantMark is the quoted record type an assistant record carries.
+// Only an assistant record can yield a closer text, so a line without these
+// bytes contributes none.
+const closerTailAssistantMark = `"assistant"`
+
+// closerTailToolUseMark and closerTailToolResultMark are the quoted block types
+// the pending slot moves on. A line carrying neither holds no tool block, so it
+// can neither open nor clear the slot.
+const closerTailToolUseMark = `"tool_use"`
+
+const closerTailToolResultMark = `"tool_result"`
+
+var (
+	closerTailAssistant  = []byte(closerTailAssistantMark)
+	closerTailToolUse    = []byte(closerTailToolUseMark)
+	closerTailToolResult = []byte(closerTailToolResultMark)
+)
+
+// closerTailRecord is the part of a transcript line the closer-tail readers use.
+//
+// ⚠️ `message.content` decodes STRAIGHT into blocks, never through a
+// json.RawMessage. The RawMessage form copies the whole content value once per
+// line and the block decode then reads it a second time; a tool_result carries
+// its tool output in that content, so that copy is the single largest wasted
+// allocation on the wake job's tail read.
+type closerTailRecord struct {
+	Type    string             `json:"type"`
+	Message *closerTailMessage `json:"message"`
+}
+
+type closerTailMessage struct {
+	Content []closerTailBlock `json:"content"`
+}
+
+// closerTailBlock is one element of message.content, narrowed to the fields the
+// closer-tail readers read. `content` and `is_error` are deliberately absent:
+// nothing on this path reads them, and `content` is where a tool_result's output
+// lives.
+type closerTailBlock struct {
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ToolUseID string `json:"tool_use_id"`
+}
+
+// decodeCloserTailRecord decodes one tail line only when it can contribute a
+// closer-tail fact.
+//
+// ⚠️ The prefilter is a byte scan over the quoted record and block types — the
+// same lever #450 used for the channel path. It rests on the transcript's shape:
+// a block's type is always a JSON string, so a line holding a tool_use block
+// always carries the bytes `"tool_use"`. A line with none of these marks cannot
+// yield a text or tool block, so decoding it would only allocate a content copy
+// that is thrown away. False positives are harmless; a false negative would not
+// be, which is why the marks are the quoted values rather than bare words.
+func decodeCloserTailRecord(line []byte) (closerTailRecord, bool) {
+	if !closerTailLineMatters(line) {
+		return closerTailRecord{}, false
+	}
+	if len(bytes.TrimSpace(line)) == 0 {
+		return closerTailRecord{}, false
+	}
+	var record closerTailRecord
+	if err := json.Unmarshal(line, &record); err != nil {
+		return closerTailRecord{}, false
+	}
+	return record, true
+}
+
+// closerTailLineMatters reports whether a line carries a byte sequence either
+// closer-tail reader can match.
+func closerTailLineMatters(line []byte) bool {
+	return bytes.Contains(line, closerTailAssistant) ||
+		bytes.Contains(line, closerTailToolUse) ||
+		bytes.Contains(line, closerTailToolResult)
+}
+
+// transcriptContentBlock is one element of a record's message.content, for the
+// readers that need a block's whole payload. It is a superset of transcriptBlock
+// and of closerTailBlock: the stuck detection reads the tool fields AND the
+// result `content`/`is_error`, which the closer-tail readers never touch and
+// therefore do not pay to copy.
 type transcriptContentBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
