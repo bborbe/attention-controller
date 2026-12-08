@@ -109,16 +109,21 @@ type whoNeedsMeSections struct {
 }
 
 // buildSections computes the six sections from the host's event logs, registry
-// and transcripts. carded is the set of session ids the STORE returned this
-// read. storeOK is false on the event-log fallback, where `board_missing` is not
-// claimed (the script returns [] unless a store read succeeded).
+// and transcripts. storeNeeds is the STORE's own open items (store-vouched),
+// folded into the population exactly as the script's `needs_source` does: a gate
+// present only in the store has no event-log line, and dropping it would omit
+// exactly the gates the store exists to hold. carded is the set of session ids
+// the store returned this read. storeOK is false on the event-log fallback, where
+// `board_missing` is not claimed (the script returns [] unless a store read
+// succeeded).
 func (r *whoNeedsMeReader) buildSections(
 	ctx context.Context,
 	now time.Time,
+	storeNeeds []whoNeedsMeEvent,
 	carded map[string]struct{},
 	storeOK bool,
 ) whoNeedsMeSections {
-	needs := r.loadNeeds()
+	needs := mergeNeeds(r.loadNeeds(), storeNeeds)
 	tools := r.loadTools()
 
 	statuses, _ := readSessionStatuses(ctx, r.sessionsDir)
@@ -202,6 +207,59 @@ func (r *whoNeedsMeReader) buildSections(
 	sortSectionRows(sections.BoardMissing)
 	logSectionCounts(sections)
 	return sections
+}
+
+// mergeNeeds folds the store's own items into the event-log population, the way
+// the script's `needs_source` does. The event log wins for a record it carries
+// (it has the `event` and `pane` fields the store item lacks); a store item whose
+// dedup key no event-log record covers is appended, so a store-only gate still
+// reaches `rendered_panels` / `reapable` / `last_closers`.
+func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNeedsMeEvent {
+	if len(storeNeeds) == 0 {
+		return fromLog
+	}
+	covered := make(map[string]struct{}, len(fromLog))
+	for _, ev := range fromLog {
+		covered[ev.ItemID] = struct{}{}
+	}
+	for _, ev := range storeNeeds {
+		if _, ok := covered[ev.ItemID]; ok {
+			continue
+		}
+		fromLog = append(fromLog, ev)
+	}
+	return fromLog
+}
+
+// storeNeeds projects the store's open items into section records, keyed by the
+// event log's join id (`DedupKey`) so mergeNeeds dedups them against the log.
+func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(items))
+	for _, item := range items {
+		kind, ok := kindFromMechanism(item.AnswerMechanism)
+		if !ok {
+			continue
+		}
+		joinID := string(item.DedupKey)
+		if joinID == "" {
+			joinID = string(item.ItemID)
+		}
+		ts := float64(item.CreatedAt.Time().Unix())
+		pane := ""
+		if provenance, ok := provenances[item.ItemID]; ok {
+			pane = provenance.Pane
+		}
+		out = append(out, whoNeedsMeEvent{
+			ItemID:    joinID,
+			SessionID: sessionIDFromItem(item),
+			Kind:      kind,
+			Detail:    string(item.Payload),
+			TS:        &ts,
+			Pane:      pane,
+			State:     "open",
+		})
+	}
+	return out
 }
 
 // sortSectionRows orders a section oldest-first, the script's ordering.

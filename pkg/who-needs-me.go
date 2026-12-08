@@ -276,7 +276,7 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 			carded[sessionID] = struct{}{}
 		}
 	}
-	sections := r.buildSections(ctx, now, carded, true)
+	sections := r.buildSections(ctx, now, storeNeeds(items, provenances), carded, true)
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -479,7 +479,7 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
-	sections := r.buildSections(ctx, now, nil, false)
+	sections := r.buildSections(ctx, now, nil, nil, false)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{

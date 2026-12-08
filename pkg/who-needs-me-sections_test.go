@@ -35,13 +35,15 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	}
 
 	// storeItem cards one session: its LivenessRef names the session, so the
-	// store's carded set includes it.
-	storeItem := func(sessionID string) pkg.Item {
+	// store's carded set includes it. itemID is the event log's join id (the
+	// store's DedupKey), so mergeNeeds dedups it against the event record of the
+	// same id — the real system's `DedupKey == event item_id`.
+	storeItem := func(sessionID, itemID string) pkg.Item {
 		return pkg.Item{
-			ItemID:          pkg.ItemID("store-" + sessionID),
+			ItemID:          pkg.ItemID("store-" + itemID),
 			ProducerID:      pkg.ProducerID("session:" + sessionID),
 			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
-			DedupKey:        pkg.DedupKey("dedup-" + sessionID),
+			DedupKey:        pkg.DedupKey(itemID),
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 			Payload:         "Which option?",
 			State:           pkg.OpenState,
@@ -144,9 +146,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{
-			storeItem("sess-aaaa"),
-			storeItem("sess-cccc"),
-			storeItem("sess-dddd"),
+			storeItem("sess-aaaa", "a1"),
+			storeItem("sess-cccc", "c1"),
+			storeItem("sess-dddd", "d1"),
 		}, nil)
 
 		feed, err := newReader(store).Read(ctx)
@@ -231,5 +233,35 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(byID["sess-absent"].AgeState).To(Equal("quiet"))
 		// The constant "ok" is gone — the field carries the real verdict.
 		Expect(byID["sess-fresh"].AgeState).ToNot(Equal("ok"))
+	})
+
+	It("folds a store-only gate into the sections (fidelity gap #1)", func() {
+		beforeEach()
+		// The session has a transcript with a close gate on a completed task, but
+		// NO event-log record — the gate lives only in the store.
+		writeFile(
+			filepath.Join(sessionsDir, "sess-storeonly.json"),
+			registryEntry("sess-storeonly", "storeonly", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-storeonly.jsonl"),
+			transcriptWith("done\n👤 You: approve: /vault-cli:session-close\n"+
+				"📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"),
+		)
+		writeFile(
+			filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+			"---\nstatus: completed\n---\n\n# Task\n",
+		)
+
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{storeItem("sess-storeonly", "storeonly-dedup")}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+
+		// Without the store-merge this gate is absent from every section, because
+		// the event log carries no record for it.
+		Expect(feed.Reapable).To(HaveLen(1), "store-only close gate must reach reapable")
+		Expect(feed.Reapable[0].SessionID).To(Equal("sess-storeonly"))
+		Expect(feed.BoardMissing).To(BeEmpty(), "the gate is carded")
 	})
 })
