@@ -484,12 +484,19 @@ func (a *application) createStoreDeps(
 
 	// The stage-delta histogram is registered on the same default registry, and
 	// takes the process context so a cancelled process stops its reads.
-	boardmetrics.NewStageDeltaCollector(
+	stageDelta := boardmetrics.NewStageDeltaCollector(
 		ctx,
 		prometheus.DefaultRegisterer,
 		store,
 		libtime.NewCurrentDateTime(),
 	)
+	// The fold runs on its own loop, never inside a scrape. main is the one
+	// place a goroutine is permitted (go-concurrency/no-raw-go-func).
+	stageDeltaRunner, ok := stageDelta.(interface{ Run() })
+	if !ok {
+		return storeDeps{}, errors.New(ctx, "stage-delta collector does not expose Run")
+	}
+	go stageDeltaRunner.Run()
 	return storeDeps{
 		store:           store,
 		notifier:        notifier,
