@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.129.0
 
 - fix: The store now refuses an answer that names a resolver but carries no verdict — `resolved_by` set with `decision`, `answer` and `answers` all empty. That record claimed a resolution and carried nothing, so a manager's "no" was indistinguishable from an answer that was lost (measured 2026-12-06 on card `3b682a0d`: `resolved_by` present, `decision: null · answer: null`, `state: answered`). The refusal is scoped to the combination, not to the individual fields, so silences 9 and 11 still accept an omitted `decision` or `provenance_class` on their own; `resolved_by` postdates every pre-change item, so no historical record matches it. Four exemptions: a verdict already on the record (an arm's second write on a `permission` card), an operator arm's bare settle, `ack`-class items, and an empty resolver. The HTTP answer path reports it as a `400` naming the missing verdict, and the card stays `open`.
 - feat: An ambiguous pane delivery — the carrier typed and may have submitted but cannot prove it — is now recorded as `answer_delivery: sent_unrecorded` instead of being reopened as failed. The watcher maps the carrier's "delivery uncertain" verdict to a new `MarkSentUnrecorded` store write (compare-and-set on `answered_at`, never downgrading a delivered card), so the card shows "may have arrived" and nothing resends it before reconciliation; a provable "no keystroke sent" non-delivery still reopens. SC2 of the reopen contract.
