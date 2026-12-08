@@ -182,10 +182,20 @@ type PaneCarrierAndLocator interface {
 }
 
 // NewPaneCarrier creates the carrier the delivery arm uses.
-func NewPaneCarrier(writer PaneTextWriter, transcripts TranscriptReader) PaneCarrierAndLocator {
+//
+// intents persists the line+offset a delivery typed, BEFORE the Enter, so a
+// restart reads it instead of losing the in-process pending marker to a crash.
+// Nil is tolerated: a carrier without it behaves exactly as before this field
+// existed (no durable submit-intent), which is only correct for tests.
+func NewPaneCarrier(
+	writer PaneTextWriter,
+	transcripts TranscriptReader,
+	intents SubmitIntentStore,
+) PaneCarrierAndLocator {
 	return &paneCarrier{
 		writer:             writer,
 		transcripts:        transcripts,
+		intents:            intents,
 		submitPollInterval: defaultSubmitPollInterval,
 		submitWaitPolls:    defaultSubmitWaitPolls,
 		submitAttempts:     defaultSubmitAttempts,
@@ -196,6 +206,9 @@ func NewPaneCarrier(writer PaneTextWriter, transcripts TranscriptReader) PaneCar
 type paneCarrier struct {
 	writer      PaneTextWriter
 	transcripts TranscriptReader
+	// intents is the durable submit-intent store. Nil disables the durable marker
+	// (tests only); production always sets it.
+	intents SubmitIntentStore
 	// The submit loop is field-driven so a spec can set every interval to zero.
 	submitPollInterval time.Duration
 	submitWaitPolls    int
@@ -225,6 +238,12 @@ func (c *paneCarrier) TypeIntoPane(
 	bare bool,
 ) (DeliveryVerdict, string) {
 	verdict, reason := c.typeIntoPane(ctx, delivery, text, bare)
+	// ⚠️ A confirmed delivery clears the durable intent: the line landed, so a
+	// later answer must not inherit it. Only on `ok` — a retry/uncertain keeps the
+	// intent, which is exactly what stops the next attempt re-typing.
+	if verdict == DeliveryOK {
+		c.clearSubmitIntent(ctx, delivery)
+	}
 	// ⚠️ Instrumentation for the residual-permission-timeout attribution: a
 	// non-ok attempt records the session's entrypoint and tty, so the
 	// `undeliverable` shape — a pane-path retry on a session whose registry
@@ -256,6 +275,10 @@ func (c *paneCarrier) typeIntoPane(
 	if !bare {
 		c.resetBoundForAnswer(delivery, text)
 	}
+	// ⚠️ Restore the DURABLE submit-intent before anything reads PendingLine. A
+	// restart dropped the in-process marker; without this the carrier re-types a
+	// line the previous process may already have submitted (SC11).
+	c.restoreSubmitIntent(ctx, delivery)
 	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
 	if verdict != DeliveryOK {
 		return verdict, why
@@ -465,7 +488,16 @@ func composerHoldsLine(obs ComposerObservation, want string) bool {
 }
 
 // describeComposer names what the composer holds, for a reason string.
+//
+// ⚠️ The live bound is named FIRST and separately. Every guard that reads this
+// reason also refuses on `!obs.Live`, and a busy composer that merely sat too
+// high used to report `composer holds other text` — so a bound refusal read in
+// the log as a text mismatch, and the 2026-12-08 investigation had to re-derive
+// the real cause from the code.
 func describeComposer(obs ComposerObservation) string {
+	if !obs.Live {
+		return "composer is not drawn at the bottom of the pane"
+	}
 	if obs.State == ComposerBusy {
 		return "composer holds other text"
 	}
@@ -492,6 +524,9 @@ func (c *paneCarrier) send(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	// ⚠️ Persist the intent BEFORE any keystroke, so a crash cannot lose it. The
+	// in-memory fields above die with the process; this is the durable copy a
+	// restart restores.
 	// Guard the typed line: the composer must still be empty at THIS read.
 	if verdict, why := composerGuard(
 		pane,
@@ -501,6 +536,11 @@ func (c *paneCarrier) send(
 		delivery.clearPending()
 		return verdict, why
 	}
+	// ⚠️ Persist the intent only AFTER the guard passes, immediately before the
+	// first keystroke. A guard refusal sends nothing, so recording the intent
+	// would make the next attempt misread it as an ambiguous delivery and never
+	// type the answer (review finding, 2026-12-08).
+	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
 		// WezTerm, and a later retype would then deliver a second copy.
@@ -518,6 +558,64 @@ func (c *paneCarrier) send(
 			") — submit not sent, delivery uncertain"
 	}
 	return c.submit(ctx, delivery, pane, line, bare)
+}
+
+// restoreSubmitIntent loads the durable intent into the delivery when the
+// in-process marker is gone (a restart). It never overwrites a marker already set.
+//
+// ⚠️ With the intent restored, `retypeGuard`'s `pending != ""` branch runs: the
+// transcript is checked from the recorded offset, and when it does not hold the
+// line the carrier reports "delivery uncertain" instead of typing a second copy.
+func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
+	if c.intents == nil || delivery.PendingLine != "" {
+		return
+	}
+	intent, err := c.intents.SubmitIntent(ctx, ItemID(delivery.StoreItemID))
+	if err != nil {
+		glog.V(2).Infof(
+			"carrier=restore-submit-intent item=%s error=%v", delivery.StoreItemID, err,
+		)
+		return
+	}
+	if intent == nil || intent.Line == "" {
+		return
+	}
+	delivery.PendingLine = intent.Line
+	delivery.PendingAt = intent.Offset
+	delivery.HasPendingAt = intent.HasOffset
+}
+
+// recordSubmitIntent writes the durable intent before a keystroke. A failure is
+// logged, not fatal: the delivery proceeds, it just loses crash protection.
+func (c *paneCarrier) recordSubmitIntent(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	line string,
+	offset int64,
+	hasOffset bool,
+) {
+	if c.intents == nil {
+		return
+	}
+	if err := c.intents.RecordSubmitIntent(
+		ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset,
+	); err != nil {
+		glog.V(2).Infof(
+			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
+		)
+	}
+}
+
+// clearSubmitIntent drops the durable intent once the delivery is confirmed.
+func (c *paneCarrier) clearSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
+	if c.intents == nil {
+		return
+	}
+	if err := c.intents.ClearSubmitIntent(ctx, ItemID(delivery.StoreItemID)); err != nil {
+		glog.V(2).Infof(
+			"carrier=clear-submit-intent item=%s error=%v", delivery.StoreItemID, err,
+		)
+	}
 }
 
 // submit presses Enter until the transcript proves the line landed.

@@ -63,7 +63,7 @@ var _ = Describe("AttentionClaimHandler", func() {
 		Expect(db.Close()).To(BeNil())
 	})
 
-	pushParkedGate := func() *pkg.Item {
+	pushGateAs := func(mode pkg.WorkerMode) *pkg.Item {
 		item, err := store.Push(ctx, pkg.PushRequest{
 			ProducerID:      "session-a",
 			ProducerKind:    pkg.SessionProducerKind,
@@ -72,9 +72,16 @@ var _ = Describe("AttentionClaimHandler", func() {
 			InterruptClass:  "approve",
 			Payload:         "deploy prod?",
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			WorkerMode:      mode,
 		})
 		Expect(err).To(BeNil())
 		return item
+	}
+
+	// pushParkedGate keeps the LEGACY shape (no worker_mode), which is the card a
+	// pre-#395 producer writes: the store still admits its claimless answer.
+	pushParkedGate := func() *pkg.Item {
+		return pushGateAs("")
 	}
 
 	answer := func(itemID pkg.ItemID, body string) *httptest.ResponseRecorder {
@@ -196,39 +203,101 @@ var _ = Describe("AttentionClaimHandler", func() {
 		Expect(got.ResolvedBy).To(BeEmpty())
 	})
 
-	// ⚠️ A dedup re-push reuses the row, so a click queued for prompt
-	// A can arrive while prompt B holds the card. The click carries the invocation
-	// it was made on; the store refuses it rather than binding A's verdict to B.
-	It("refuses a click naming an invocation that no longer holds the card", func() {
-		item := pushParkedGate()
-		Expect(claim(item.ItemID, `{"invocation_id":"new-prompt"}`).Code).To(Equal(http.StatusOK))
+	// ⚠️ A dedup re-push reuses the row, so a click queued for prompt A can arrive
+	// while prompt B holds the card — the replacement-prompt race, identical tool
+	// call included, since the row is the same item id. The click carries the
+	// invocation it was made on; the store refuses it rather than binding A's
+	// verdict to B. Both decisions are exercised: neither may leak into B.
+	DescribeTable(
+		"refuses a click naming an invocation that no longer holds the card",
+		func(decision string) {
+			item := pushParkedGate()
+			Expect(
+				claim(item.ItemID, `{"invocation_id":"new-prompt"}`).Code,
+			).To(Equal(http.StatusOK))
 
-		rec := answer(
-			item.ItemID,
-			`{"answered_by":"attention-board","invocation_id":"old-prompt","decision":"allow"}`,
-		)
-		Expect(rec.Code).To(Equal(http.StatusConflict))
+			rec := answer(
+				item.ItemID,
+				`{"answered_by":"attention-board","invocation_id":"old-prompt","decision":"`+decision+`"}`,
+			)
+			Expect(rec.Code).To(Equal(http.StatusConflict))
 
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.AnsweredAt).To(BeNil())
-		Expect(got.ResolvedBy).To(BeEmpty())
-	})
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.AnsweredAt).To(BeNil())
+			Expect(got.ResolvedBy).To(BeEmpty())
+		},
+		Entry("allow", "allow"),
+		Entry("deny", "deny"),
+	)
 
 	// ⚠️ The same refusal when the hook has already given up: an invocation-named
 	// answer with no live claim is a verdict for a prompt nobody is waiting on.
-	It("refuses an invocation-named click with no live claim", func() {
-		item := pushParkedGate()
+	// The claim expired BEFORE the answer — the other half of the expiry race.
+	DescribeTable(
+		"refuses an invocation-named click with no live claim",
+		func(decision string) {
+			item := pushParkedGate()
 
-		rec := answer(
-			item.ItemID,
-			`{"answered_by":"attention-board","invocation_id":"old-prompt","decision":"allow"}`,
-		)
+			rec := answer(
+				item.ItemID,
+				`{"answered_by":"attention-board","invocation_id":"old-prompt","decision":"`+decision+`"}`,
+			)
+			Expect(rec.Code).To(Equal(http.StatusConflict))
+
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.AnsweredAt).To(BeNil())
+		},
+		Entry("allow", "allow"),
+		Entry("deny", "deny"),
+	)
+
+	// ⚠️ SC4: a board-shaped decision on an INTERACTIVE card with no live
+	// invocation has no channel the board can deliver through. Refusing it is what
+	// stops a stale board tab or a script recording an answer that will never land.
+	// Headless and legacy cards keep the claimless path — the next two specs.
+	It("refuses a claimless board answer on an interactive card, naming the pane", func() {
+		item := pushGateAs(pkg.InteractiveWorkerMode)
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
 		Expect(rec.Code).To(Equal(http.StatusConflict))
+		Expect(rec.Body.String()).To(ContainSubstring("answer in the pane"))
 
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
+	It("admits a claimless board answer on a headless card", func() {
+		item := pushGateAs(pkg.HeadlessWorkerMode)
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"deny"}`)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.Decision).To(Equal(pkg.DenyDecision))
+	})
+
+	// ⚠️ The human answered in the pane first: the card already carries a verdict
+	// and is held for delivery. A later board click must not overwrite it — a
+	// second answer is a lost race, not a correction.
+	It("refuses a board click on a card the human already answered in the pane", func() {
+		item := pushGateAs(pkg.InteractiveWorkerMode)
+		_, err := store.Answer(
+			ctx, item.ItemID, "operator", "session-a", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"deny"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.Decision).To(Equal(pkg.AllowDecision),
+			"the human's in-pane verdict must survive a later board click")
 	})
 
 	It("admits a click naming the live invocation and derives resolved_by", func() {
