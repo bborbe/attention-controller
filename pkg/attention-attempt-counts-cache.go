@@ -35,7 +35,9 @@ import (
 //
 // ⚠️ Invalidation is by generation, exactly as historyPageCache does it: a build
 // that started before a write is never stored, so a racing write costs one cache
-// miss, never a stale answer.
+// miss, never a stale cache entry. (A caller whose build raced the write still
+// receives its own pre-write map for that one call — the same answer an uncached
+// read at that instant would give; only the cache refuses to keep it.)
 type attemptCountsCache struct {
 	mu      sync.Mutex
 	gen     uint64
