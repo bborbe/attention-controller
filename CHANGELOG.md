@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.126.6
 
 - fix: **a manager's card can no longer be stored on its own tier when the vault page is unreadable.** The own-tier lift asked `IsManagerOf`, which read the goal/topic page from disk and answered "not the manager" when that read failed — while the producer's own subject had resolved from the in-memory task index. The two sources disagreed exactly when the board was denied the vault (`operation not permitted`): a goal manager's re-registered park card (`producer_kind: cron`, `provenance: explicit`, dedup `park:8a34561f`) was stored on `goal:Vault UI Board Renders Correctly`, where the wake pass drops it and nobody can answer it. `TierManager.IsManagerOf` now reports `known`, and `NextTier` lifts on unknown — one rung too high is answerable, the producer's own tier is not. Measured 2026-12-06T23:29:12Z, item `c20dbaf3214ba30bbf9baf01ab380cc4`; the running board logged 35k+ `operation not permitted` reads. Task: 798ad11f-ed7d-4f72-b244-0ec70a7037ac
 
