@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.128.0
 
 - fix: **the board offers a decision only where it can actually release the prompt.** A tab session's permission card with no live hook invocation now renders the pane instruction and its jump link, and `POST /api/1.0/attention/{id}/answer` refuses a board-shaped decision for it (`409 NO_LIVE_CLAIM`) instead of recording an answer that will never be delivered. A headless card (`worker_mode: headless`, stamped by the wrapper) keeps its Allow/Deny controls and releases through the wrapper's stdin; a legacy card created before the field existed is rendered answerable when a live claim holds it or when no pane was recorded; a recorded pane with no live claim renders the pane instruction — an unroutable recorded pane included — so a legacy tab card does not regain the control this removes. `can_release` and the store's admission share one predicate (`Item.AnswerDeliverableByBoard`). The tests gain the SC10 race matrix (board Allow and board Deny × hook expiry before the answer and between the answer and the hook's read, the human-answered-in-pane case, and the replacement prompt) and a failed-receipt spec asserting one stdout write, one attempt and one claim release. Task: 82419028-f391-44f0-b2da-d00906d91b53
 
