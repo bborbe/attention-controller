@@ -8,9 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.129.3
+## Unreleased
 
 - fix: The store refuses a close that names a **non-operator arm on an open, unanswered card carrying `options`** — the shape of a live question. The close route's arm-caused write records no answer (`answered_by` with `answered_at` unset, the schema's ACK row), so a named arm could acknowledge a question out of existence; measured 2026-12-01, a manager dismissed 11 `close-obsolete-decide:*` pick cards within 29–58 s of posting, `answer: null`, and all eleven were still live questions eleven days later. The refusal is a new `409 UNANSWERED_QUESTION_CLOSE`; a producer's withdrawal (empty arm) and the operator's own close (`attention-board`) still land, and an answered card closes exactly as before. Task: a59231a6-28fa-44b9-9824-52b269bcfd99
+
+## v0.129.3
+
 - perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged for records in the shape the harness writes. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
 
 ## v0.129.2
