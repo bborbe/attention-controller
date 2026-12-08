@@ -430,8 +430,8 @@ func (managerAwareScope) GoalOwner(_ string) (string, bool) { return "", false }
 
 func (managerAwareScope) TopicOf(_ string) (string, bool) { return "", false }
 
-func (managerAwareScope) IsManagerOf(session string, target Target) bool {
-	return session == "mgr-1" && target == Target("goal:Goal mgr-1")
+func (managerAwareScope) IsManagerOf(session string, target Target) (bool, bool) {
+	return session == "mgr-1" && target == Target("goal:Goal mgr-1"), true
 }
 
 var _ = Describe("manager wake pass and the own-tier lift", func() {
