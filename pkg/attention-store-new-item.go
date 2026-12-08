@@ -73,12 +73,12 @@ func (a *attentionStore) resolveTarget(
 	// the classifier made of it.
 	if request.InterruptClass == ApproveInterruptClass &&
 		request.AnswerMechanism != PermissionAnswerMechanism {
-		// ⚠️ Both reads run, and the classifier is consulted even when the
-		// operator-word rule already decides: the store's contract is that it
-		// rates the fenced command, and a short-circuit would make that read
-		// conditional on the payload.
-		managerTier := a.approveCommandIsManager(ctx, request.Payload)
-		if !managerTier || approveCommandIsOperatorOnly(request.Payload) {
+		// ⚠️ The operator-word rule runs FIRST and short-circuits: it is a pure
+		// string match on the fenced command, while the classifier is a subprocess
+		// with a timeout, so a card the rule already reserves for the operator
+		// never needs the classifier's opinion.
+		if approveCommandIsOperatorOnly(request.Payload) ||
+			!a.approveCommandIsManager(ctx, request.Payload) {
 			return OperatorTarget, nil
 		}
 	} else if requestIsOperatorTier(request) {

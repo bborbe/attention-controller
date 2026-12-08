@@ -135,12 +135,27 @@ var _ = Describe("an approve card carrying an operator-word command", func() {
 		tierer := &managerTierer{}
 		item := push(buildStore(tierer), prodDeployCommand, "prod-deploy")
 
-		Expect(tierer.seen).To(Equal([]string{"Bash: " + prodDeployCommand}),
-			"the tier must come from the fenced command")
+		Expect(tierer.seen).To(BeEmpty(),
+			"the operator-word rule decides from the fenced command, before the classifier runs")
 		Expect(item.Target).To(Equal(pkg.OperatorTarget),
 			"a prod deploy is operator-only: it must not start at the producer's goal manager")
 		Expect(item.Target.IsOperator()).To(BeTrue())
 		Expect(item.EscalateAt).To(BeNil(), "the operator is terminal")
+	})
+
+	// An operator word ANYWHERE in the command is enough — including one inside a
+	// quoted argument. That is deliberate and fail-safe: the rule can only move a
+	// card toward the operator, and a command that mentions a secret or a prod
+	// target is not one to delegate on a string match's finer reading. Pinned so
+	// the behaviour is a decision, not an accident of the regex.
+	It("SC2 sends a routine command with an incidental operator word to the operator", func() {
+		tierer := &managerTierer{}
+		item := push(buildStore(tierer), `git commit -am "rotate token"`, "incidental-word")
+
+		Expect(tierer.seen).To(BeEmpty())
+		Expect(item.Target).To(Equal(pkg.OperatorTarget),
+			"a command naming an operator word is the operator's, however incidental")
+		Expect(item.EscalateAt).To(BeNil())
 	})
 
 	// SC2 control case: the operator-word rule must not swallow a routine card.
@@ -156,14 +171,31 @@ var _ = Describe("an approve card carrying an operator-word command", func() {
 	// structural owner on an unknown class is not a pass.
 	DescribeTable(
 		"SC3 fails closed to the operator when the class is undetermined",
-		func(tierer pkg.PermissionTierer) {
-			item := push(buildStore(tierer), managerAnswerableCommand, "undetermined")
+		func(tierer pkg.PermissionTierer, command, dedup string) {
+			item := push(buildStore(tierer), command, dedup)
 
 			Expect(item.Target).To(Equal(pkg.OperatorTarget),
 				"an undetermined class must never default to the structural owner")
 			Expect(item.EscalateAt).To(BeNil())
 		},
-		Entry("classifier errors", undeterminedTierer{}),
-		Entry("classifier returns an unknown tier", undeterminedTierer{tier: "unrecognised"}),
+		Entry(
+			"classifier errors",
+			undeterminedTierer{},
+			managerAnswerableCommand,
+			"undetermined-error",
+		),
+		Entry(
+			"classifier returns an unknown tier",
+			undeterminedTierer{tier: "unrecognised"},
+			managerAnswerableCommand,
+			"undetermined-unknown",
+		),
+		Entry("no classifier attached", nil, managerAnswerableCommand, "undetermined-absent"),
+		Entry(
+			"operator-word command with a failing classifier",
+			undeterminedTierer{},
+			prodDeployCommand,
+			"undetermined-prod",
+		),
 	)
 })
