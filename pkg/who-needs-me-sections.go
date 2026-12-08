@@ -124,13 +124,30 @@ func (r *whoNeedsMeReader) buildSections(
 	storeOK bool,
 ) whoNeedsMeSections {
 	needs := mergeNeeds(r.loadNeeds(), storeNeeds)
-	tools := r.loadTools()
+	enriched := r.enrichAll(ctx, needs)
+	openPanes := openPaneSet(enriched)
+	sections := whoNeedsMeSections{
+		IdleTurnEnded:  collectIdle(enriched, now),
+		Reapable:       collectReapable(enriched, now),
+		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
+		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
+		LastClosers:    collectLastClosers(enriched, now),
+		Stuck:          collectStuck(r.loadTools(), now),
+	}
+	sortSections(&sections)
+	logSectionCounts(sections)
+	return sections
+}
 
+// enrichAll joins every record to its transcript tail and registry status. One
+// tail read per SESSION, not per record: several records share a session, and
+// GateEvidence is the process's largest allocator.
+func (r *whoNeedsMeReader) enrichAll(
+	ctx context.Context,
+	needs []whoNeedsMeEvent,
+) []enrichedNeed {
 	statuses, _ := readSessionStatuses(ctx, r.sessionsDir)
 	paths := r.transcripts.Paths()
-
-	// One transcript tail read per SESSION, not per record: several records share
-	// a session, and GateEvidence is the process's largest allocator.
 	evidence := map[string]TranscriptGateEvidence{}
 	evFor := func(sessionID string) TranscriptGateEvidence {
 		if cached, ok := evidence[sessionID]; ok {
@@ -143,70 +160,124 @@ func (r *whoNeedsMeReader) buildSections(
 		evidence[sessionID] = ev
 		return ev
 	}
-
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
 		enriched = append(enriched, enrichNeed(ev, evFor(ev.SessionID), statuses, paths))
 	}
+	return enriched
+}
 
-	// Two passes: the pane set that carries a real gate is computed WITHOUT the
-	// peer-dedup, so a restating pane is dropped only when the pane it names is
-	// itself a gate. This mirrors the script's own ordering.
+// openPaneSet is the pane set that carries a real gate, computed WITHOUT the
+// peer-dedup so a restating pane is dropped only when the pane it names is itself
+// a gate. This mirrors the script's own two-pass ordering.
+func openPaneSet(enriched []enrichedNeed) map[string]struct{} {
 	openPanes := map[string]struct{}{}
 	for _, e := range enriched {
 		if e.isOpenGate(openPanes, false) {
 			openPanes[e.ev.Pane] = struct{}{}
 		}
 	}
+	return openPanes
+}
 
-	var sections whoNeedsMeSections
+// collectIdle is the `Idle, turn ended` section.
+func collectIdle(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
 	for _, e := range enriched {
 		if e.ev.Kind == "idle" && !e.answered() {
-			sections.IdleTurnEnded = append(sections.IdleTurnEnded, e.row(now, ""))
-		}
-		if !e.answered() && e.isReapable() {
-			sections.Reapable = append(sections.Reapable, e.row(now, ""))
-		}
-		if e.isRenderedPanel() && !e.answered() && !e.superseded && e.isOpenGate(openPanes, true) {
-			sections.RenderedPanels = append(sections.RenderedPanels, e.row(now, ""))
-		}
-		if storeOK && !e.answered() && e.isOpenGate(openPanes, false) && !e.cardedIn(carded) {
-			sections.BoardMissing = append(sections.BoardMissing, e.row(now, ""))
+			out = append(out, e.row(now, ""))
 		}
 	}
+	return out
+}
 
-	// One row per session, newest wins — the digest's CLOSERS source. The
-	// heartbeat-store union the script also reads is not reproduced here; the
-	// event-log population is what this service already holds.
+// collectReapable is the `Reapable` section: close gates on finished tasks.
+func collectReapable(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if !e.answered() && e.isReapable() {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectRenderedPanels is the `Rendered panels` section.
+func collectRenderedPanels(
+	enriched []enrichedNeed,
+	openPanes map[string]struct{},
+	now time.Time,
+) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if e.isRenderedPanel() && !e.answered() && !e.superseded && e.isOpenGate(openPanes, true) {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectBoardMissing is the `Board card missing` section. It is empty unless the
+// store read succeeded (the script's `board_missing_gates` returns [] otherwise).
+func collectBoardMissing(
+	enriched []enrichedNeed,
+	openPanes map[string]struct{},
+	carded map[string]struct{},
+	storeOK bool,
+	now time.Time,
+) []WhoNeedsMeSectionRow {
+	if !storeOK {
+		return nil
+	}
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if !e.answered() && e.isOpenGate(openPanes, false) && !e.cardedIn(carded) {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectLastClosers is the `Last closers` section: one row per session, newest
+// wins — the digest's CLOSERS source.
+func collectLastClosers(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
 	bySession := map[string]enrichedNeed{}
 	for _, e := range enriched {
 		if e.answered() || e.ev.SessionID == "" {
 			continue
 		}
-		key := e.ev.SessionID
-		if prior, ok := bySession[key]; !ok || e.tsSeconds() > prior.tsSeconds() {
-			bySession[key] = e
+		if prior, ok := bySession[e.ev.SessionID]; !ok || e.tsSeconds() > prior.tsSeconds() {
+			bySession[e.ev.SessionID] = e
 		}
 	}
+	out := make([]WhoNeedsMeSectionRow, 0, len(bySession))
 	for _, e := range bySession {
-		sections.LastClosers = append(sections.LastClosers, e.row(now, e.closerClass()))
+		out = append(out, e.row(now, e.closerClass()))
 	}
+	return out
+}
 
+// collectStuck is the `Probably stuck > Nm` section: tool calls open past the
+// threshold.
+func collectStuck(tools []whoNeedsMeEvent, now time.Time) []WhoNeedsMeSectionRow {
 	stuckAfter := time.Duration(stuckDefaultMinutes) * time.Minute
+	out := make([]WhoNeedsMeSectionRow, 0)
 	for _, tool := range tools {
 		if now.Sub(tool.createdAt(now)) > stuckAfter {
-			sections.Stuck = append(sections.Stuck, tool.toRow(now, "", ""))
+			out = append(out, tool.toRow(now, "", ""))
 		}
 	}
+	return out
+}
 
+// sortSections orders every section oldest-first, the script's ordering.
+func sortSections(sections *whoNeedsMeSections) {
 	sortSectionRows(sections.RenderedPanels)
 	sortSectionRows(sections.Reapable)
 	sortSectionRows(sections.IdleTurnEnded)
 	sortSectionRows(sections.LastClosers)
 	sortSectionRows(sections.Stuck)
 	sortSectionRows(sections.BoardMissing)
-	logSectionCounts(sections)
-	return sections
 }
 
 // mergeNeeds folds the store's own items into the event-log population, the way
@@ -658,7 +729,7 @@ func obsidianRoot() string {
 // postedCloser returns the closer this session already posted a card for, or ""
 // when there is none within the TTL. It fails open.
 func postedCloser(sessionID string) string {
-	if sessionID == "" {
+	if sessionID == "" || !safeSessionID(sessionID) {
 		return ""
 	}
 	dir := os.Getenv("WHO_NEEDS_ME_STATE_DIR")
@@ -669,6 +740,8 @@ func postedCloser(sessionID string) string {
 		}
 		dir = filepath.Join(home, ".claude", "state", "who-needs-me")
 	}
+	// #nosec G703 -- sessionID is validated by safeSessionID, so the path stays
+	// under dir and cannot traverse.
 	content, err := os.ReadFile(filepath.Join(dir, sessionID+".posted.json"))
 	if err != nil {
 		return ""
@@ -696,17 +769,28 @@ func isFinite(f float64) bool {
 // its last `👤 You:` closer. An unreadable or closer-less transcript reports
 // false — the row is kept, never dropped.
 func turnAfterCloser(path string) bool {
-	if path == "" {
+	lines, ok := readCloserTurnTail(path)
+	if !ok {
 		return false
+	}
+	found, superseded := scanCloserTurn(lines)
+	return found && superseded
+}
+
+// readCloserTurnTail reads the transcript tail the supersession scan walks. An
+// unreadable file reports false — the row is kept, never dropped.
+func readCloserTurnTail(path string) ([]string, bool) {
+	if path == "" {
+		return nil, false
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return false
+		return nil, false
 	}
 	size := info.Size()
 	start := size - closerTurnWindowBytes
@@ -714,17 +798,23 @@ func turnAfterCloser(path string) bool {
 		start = 0
 	}
 	if _, err := file.Seek(start, 0); err != nil {
-		return false
+		return nil, false
 	}
 	buf := make([]byte, size-start)
 	n, err := file.Read(buf)
 	if err != nil && n == 0 {
-		return false
+		return nil, false
 	}
 	lines := strings.Split(string(buf[:n]), "\n")
 	if start > 0 && len(lines) > 0 {
 		lines = lines[1:] // the first line of a mid-file read is partial
 	}
+	return lines, true
+}
+
+// scanCloserTurn reports whether a closer line was seen (found) and whether a
+// user or tool turn landed after it (superseded).
+func scanCloserTurn(lines []string) (bool, bool) {
 	closerAt := -1
 	superseded := false
 	for i, raw := range lines {
@@ -736,23 +826,33 @@ func turnAfterCloser(path string) bool {
 		if err := json.Unmarshal([]byte(raw), &record); err != nil {
 			continue
 		}
-		switch record.Type {
-		case "assistant":
-			if transcriptHasCloserText(record) {
-				closerAt, superseded = i, false
-			} else if closerAt >= 0 && transcriptHasToolUse(record) {
-				superseded = true
-			}
-		case "user":
-			if closerAt >= 0 {
-				superseded = true
-			}
+		closerAt, superseded = applyTurnRecord(i, record, closerAt, superseded)
+	}
+	return closerAt >= 0, superseded
+}
+
+// applyTurnRecord folds one transcript record into the (closerAt, superseded)
+// state: a closer resets the reading; a later user or tool_use supersedes it.
+func applyTurnRecord(
+	index int,
+	record transcriptTurnRecord,
+	closerAt int,
+	superseded bool,
+) (int, bool) {
+	switch record.Type {
+	case "assistant":
+		if transcriptHasCloserText(record) {
+			return index, false
+		}
+		if closerAt >= 0 && transcriptHasToolUse(record) {
+			return closerAt, true
+		}
+	case "user":
+		if closerAt >= 0 {
+			return closerAt, true
 		}
 	}
-	if closerAt < 0 {
-		return false
-	}
-	return superseded
+	return closerAt, superseded
 }
 
 // transcriptTurnRecord is the minimal record shape the supersession read needs.

@@ -407,23 +407,29 @@ func (r *whoNeedsMeReader) sessionRow(
 	// `unknown` — the same two-fact split the script's `_transcript_age_read`
 	// keeps. `age_state` carries the classification so an existing consumer gets
 	// the real signal.
-	row := WhoNeedsMeSession{SessionID: sessionID, Name: entry.Name, Classification: "quiet"}
-	if path := paths[sessionID]; path != "" {
-		if info, err := os.Stat(path); err == nil {
-			age := int64(now.Sub(info.ModTime()).Seconds())
-			row.AgeSeconds = age
-			if age >= stallTranscriptSeconds {
-				row.Classification = "quiet"
-			} else {
-				row.Classification = "active"
-			}
-		} else {
-			row.Classification = "unknown"
-		}
-	}
+	row := WhoNeedsMeSession{SessionID: sessionID, Name: entry.Name}
+	row.Classification, row.AgeSeconds = classifyTranscript(paths[sessionID], now)
 	row.AgeState = row.Classification
 	row.Pane = resolveSessionPane(panesByID, entry.Name)
 	return row
+}
+
+// classifyTranscript returns the session's `--ages` classification and age from
+// its transcript path: `quiet` when the transcript is absent or stale, `active`
+// when fresh, `unknown` when the stat fails.
+func classifyTranscript(path string, now time.Time) (string, int64) {
+	if path == "" {
+		return "quiet", 0
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "unknown", 0
+	}
+	age := int64(now.Sub(info.ModTime()).Seconds())
+	if age >= stallTranscriptSeconds {
+		return "quiet", age
+	}
+	return "active", age
 }
 
 // resolveSessionPane finds the pane whose glyph-stripped title equals the
