@@ -12,6 +12,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - fix: a permission card can no longer name a park that is asking about a different command. The creation-time binding now also compares the park's own `input` against the event's detail, so two concurrent parks of one session cannot cross-bind: without it the harness's payload carries no `tool_use_id` in the common case and the ask-time window (30 s) admits both calls, leaving a card that displays one command while its answer releases another. Task: 7eab0cb5-9f00-41df-8953-2f74eba6ff2e
 
+## v0.129.1
+
+- fix: **an approve card carrying an operator-word command starts at the operator, never at the producer's goal manager.** `resolveTarget` tiered an `approve` card by the classifier's verdict alone, and the classifier does not recognise every operator-only form: a prod deploy run through a `*-publish.sh` script rated `manager`, so the card was stored on the producer's goal tier, hopped goal → fleet → operator, and reached the operator 12 minutes late (card `41528a34…`, 2026-12-08). The store's own operator-word set (`operatorOnlyWords`) now also gates the card's fenced command (`approveCommandIsOperatorOnly`, `pkg/approve-command.go`): an operator word decides for the operator before the classifier runs, a command with no operator word still needs a manager/allowlist verdict, and an undetermined class still fails closed to the operator. The rule reads the fenced command, not the reason prose above it. Task: c2ac4f3e-c8d8-41a7-b3ad-4fc88db262b6
+
 ## v0.129.0
 
 - feat: An ambiguous pane delivery — the carrier typed and may have submitted but cannot prove it — is now recorded as `answer_delivery: sent_unrecorded` instead of being reopened as failed. The watcher maps the carrier's "delivery uncertain" verdict to a new `MarkSentUnrecorded` store write (compare-and-set on `answered_at`, never downgrading a delivered card), so the card shows "may have arrived" and nothing resends it before reconciliation; a provable "no keystroke sent" non-delivery still reopens. SC2 of the reopen contract.
