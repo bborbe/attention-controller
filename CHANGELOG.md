@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.129.3
 
 - perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged for records in the shape the harness writes. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
 
