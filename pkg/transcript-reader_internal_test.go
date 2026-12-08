@@ -591,6 +591,38 @@ var _ = Describe("recent tail cache", func() {
 		Expect(ok).To(BeTrue())
 		Expect(string(shrunk)).NotTo(ContainSubstring("assistant"))
 	})
+
+	It("falls back to a full read when the file is rewritten larger in place", func() {
+		// Growth alone is not proof of an append: an in-place rewrite keeps the
+		// inode and can be larger. The boundary byte must still match, or the old
+		// tail would be prepended to unrelated new bytes.
+		path := writeTranscript(root, cacheSessionID, "aaaa\n")
+		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(os.WriteFile(path, []byte("bbbbbbbbbb\n"), 0o600)).To(Succeed())
+
+		rewritten, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		Expect(string(rewritten)).NotTo(ContainSubstring("aaaa"))
+		Expect(string(rewritten)).To(ContainSubstring("bbbb"))
+	})
+
+	It("falls back to a full read when the file is replaced at the same path", func() {
+		path := writeTranscript(root, cacheSessionID, "aaaa\n")
+		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		// A rename installs a different inode at the same path.
+		replacement := path + ".replacement"
+		Expect(os.WriteFile(replacement, []byte("cccccccccc\n"), 0o600)).To(Succeed())
+		Expect(os.Rename(replacement, path)).To(Succeed())
+
+		replaced, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		Expect(string(replaced)).NotTo(ContainSubstring("aaaa"))
+		Expect(string(replaced)).To(ContainSubstring("cccc"))
+	})
 })
 
 var _ = Describe("tail delta helpers", func() {

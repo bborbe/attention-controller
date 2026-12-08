@@ -221,6 +221,10 @@ type transcriptRecentTail struct {
 	size   int64
 	mtime  time.Time
 	window time.Duration
+	// info is the FileInfo of the file state the bytes were read from. os.SameFile
+	// against a fresh stat is what tells an APPEND from a replacement: a new inode
+	// at the same path must not be appended to the old tail.
+	info os.FileInfo
 	// buf holds the retained window and start is where the tail begins, so the
 	// tail is buf[start:]. Keeping an offset rather than re-slicing lets a delta
 	// append reuse the buffer in place: a growing transcript then costs its
@@ -258,7 +262,8 @@ func (r *transcriptReader) recentTail(
 	if hit &&
 		cached.size == info.Size() &&
 		cached.mtime.Equal(info.ModTime()) &&
-		cached.window == window {
+		cached.window == window &&
+		sameFile(cached.info, info) {
 		return cached.tail(), cached.ok
 	}
 	// A transcript that only GREW costs its delta, not its whole window. This is
@@ -269,11 +274,20 @@ func (r *transcriptReader) recentTail(
 	// the sessions driving it. Trimming from the FRONT is safe because both
 	// consumers tolerate a superset: managerStuckReason reads a trailing run and
 	// managerChannelAborts filters by its own window.
+	//
+	// ⚠️ Growth alone does not prove an append. A file REPLACED at the same path,
+	// or rewritten in place to a larger size, would otherwise have its new bytes
+	// appended to the old tail. Two checks rule that out: the stat must describe
+	// the SAME file (os.SameFile), and the byte just before the cached size must
+	// still match the last byte of the cached tail (tailBoundaryMatches). Either
+	// failing falls back to a full read.
 	if hit &&
 		cached.ok &&
 		cached.window == window &&
+		sameFile(cached.info, info) &&
 		info.Size() > cached.size &&
-		info.Size()-cached.size <= managerStuckReadMaxBytes {
+		info.Size()-cached.size <= managerStuckReadMaxBytes &&
+		tailBoundaryMatches(path, cached.size, cached.tail()) {
 		if delta, deltaOK := readTailDelta(path, cached.size, info.Size()); deltaOK {
 			buf, start := appendTailDelta(cached.buf, cached.start, delta)
 			r.mu.Lock()
@@ -281,6 +295,7 @@ func (r *transcriptReader) recentTail(
 				size:   info.Size(),
 				mtime:  info.ModTime(),
 				window: window,
+				info:   info,
 				buf:    buf,
 				start:  start,
 				ok:     true,
@@ -289,7 +304,11 @@ func (r *transcriptReader) recentTail(
 			return buf[start:], true
 		}
 	}
-	tail, ok := readRecentTail(path, window)
+	// ⚠️ The size recorded here is the one the READ used, not the pre-read stat.
+	// readRecentTail stats the file itself; if it grew between this function's
+	// stat and that one, recording the earlier size would make the next delta
+	// re-read the overlap and duplicate it in the tail.
+	tail, tailInfo, ok := readRecentTailWithInfo(path, window)
 	r.mu.Lock()
 	if r.recentTails == nil {
 		r.recentTails = make(map[string]transcriptRecentTail)
@@ -303,14 +322,18 @@ func (r *transcriptReader) recentTail(
 	if len(r.recentTails) >= transcriptRecentTailMaxEntries {
 		evictOldestRecentTail(r.recentTails)
 	}
-	r.recentTails[path] = transcriptRecentTail{
-		size:   info.Size(),
-		mtime:  info.ModTime(),
+	entry := transcriptRecentTail{
 		window: window,
+		info:   tailInfo,
 		buf:    tail,
 		start:  0,
 		ok:     ok,
 	}
+	if tailInfo != nil {
+		entry.size = tailInfo.Size()
+		entry.mtime = tailInfo.ModTime()
+	}
+	r.recentTails[path] = entry
 	r.mu.Unlock()
 	return tail, ok
 }
@@ -371,6 +394,31 @@ func appendTailDelta(buf []byte, start int, delta []byte) ([]byte, int) {
 		start = len(buf) - int(managerStuckReadMaxBytes)
 	}
 	return buf, start
+}
+
+// sameFile reports whether a and b describe the same file. A nil on either side
+// is "unknown", which must never license a delta append.
+func sameFile(a os.FileInfo, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b)
+}
+
+// tailBoundaryMatches reports whether the byte just before size still equals the
+// last byte of the cached tail. An append leaves that byte untouched; a rewrite
+// in place to a larger size passes the size and inode tests but changes it.
+func tailBoundaryMatches(path string, size int64, tail []byte) bool {
+	if size <= 0 || len(tail) == 0 {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	var boundary [1]byte
+	if _, err := file.ReadAt(boundary[:], size-1); err != nil {
+		return false
+	}
+	return boundary[0] == tail[len(tail)-1]
 }
 
 // readTailDelta reads only the bytes appended after from, so a growing transcript
