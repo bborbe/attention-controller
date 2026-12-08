@@ -5,6 +5,8 @@
 package pkg
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -551,4 +553,136 @@ var _ = Describe("recent tail cache", func() {
 		// it cannot hide a record the caller would otherwise count.
 		Expect(strings.HasSuffix(string(served), string(fresh))).To(BeTrue())
 	})
+
+	It("appends only the delta and equals a fresh read of the grown file", func() {
+		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(os.WriteFile(
+			path,
+			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			0o600,
+		)).To(Succeed())
+
+		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		fresh, ok := readRecentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(string(grown)).To(Equal(string(fresh)))
+		Expect(len(grown)).To(BeNumerically(">", len(first)))
+	})
+
+	It("falls back to a full read when the transcript shrinks", func() {
+		path := writeTranscript(
+			root,
+			cacheSessionID,
+			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+		)
+		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		// A shrunk file is not an append: reading [cached.size, newSize) would be
+		// nonsense, so the cache must fall back to a full read.
+		Expect(os.WriteFile(path, []byte("{\"type\":\"user\"}\n"), 0o600)).To(Succeed())
+
+		shrunk, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		Expect(string(shrunk)).NotTo(ContainSubstring("assistant"))
+	})
 })
+
+var _ = Describe("tail delta helpers", func() {
+	It("reads exactly the requested byte range", func() {
+		delta, ok := readTailDeltaFrom(bytes.NewReader([]byte("abcdef")), 2, 5)
+		Expect(ok).To(BeTrue())
+		Expect(string(delta)).To(Equal("cde"))
+	})
+
+	It("refuses a non-positive range", func() {
+		_, ok := readTailDeltaFrom(bytes.NewReader([]byte("abcdef")), 4, 4)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("refuses a short read rather than advancing past unstored bytes", func() {
+		// ⚠️ A single Read may return fewer bytes than asked with no error. Treating
+		// that as success advanced the cached size past bytes never stored — a
+		// permanent gap in the wake gate's view. A short reader must fall back.
+		_, ok := readTailDeltaFrom(shortReaderAt{data: []byte("abcdef"), limit: 1}, 0, 6)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("appends in place while the buffer has capacity", func() {
+		buf := make([]byte, 0, 64)
+		buf = append(buf, []byte("head\n")...)
+		base := &buf[0]
+
+		grown, start := appendTailDelta(buf, 0, []byte("tail\n"))
+		Expect(start).To(Equal(0))
+		Expect(string(grown)).To(Equal("head\ntail\n"))
+		// The retained window was not copied: the same backing array served it.
+		Expect(&grown[0] == base).To(BeTrue())
+	})
+
+	It("compacts into a fresh buffer when it must grow", func() {
+		buf := make([]byte, 0, 4)
+		buf = append(buf, []byte("abcd")...)
+		base := &buf[0]
+
+		grown, start := appendTailDelta(buf, 0, []byte("ef"))
+		Expect(start).To(Equal(0))
+		Expect(string(grown)).To(Equal("abcdef"))
+		// A fresh buffer keeps a tail already handed to a caller valid.
+		Expect(&grown[0] == base).To(BeFalse())
+	})
+
+	It("appends in place after a compaction rather than copying every pass", func() {
+		// ⚠️ A compaction that sized its buffer to exactly the retained bytes left
+		// no headroom, so the NEXT pass compacted again — copying the retained
+		// window on every pass, the very shape this fix removes.
+		buf := make([]byte, 0, 4)
+		buf = append(buf, []byte("abcd")...)
+		buf, start := appendTailDelta(buf, 0, []byte("ef"))
+		base := &buf[0]
+
+		buf, start = appendTailDelta(buf, start, []byte("gh"))
+		Expect(string(buf[start:])).To(Equal("abcdefgh"))
+		Expect(&buf[0] == base).To(BeTrue())
+	})
+
+	It("trims from the front past the retained bound", func() {
+		big := bytes.Repeat([]byte("a"), int(managerStuckReadMaxBytes))
+		buf, start := appendTailDelta(nil, 0, big)
+		Expect(int64(len(buf) - start)).To(Equal(managerStuckReadMaxBytes))
+
+		buf, start = appendTailDelta(buf, start, []byte("b"))
+		Expect(int64(len(buf) - start)).To(Equal(managerStuckReadMaxBytes))
+		Expect(buf[len(buf)-1]).To(Equal(byte('b')))
+	})
+})
+
+// shortReaderAt returns at most limit bytes per ReadAt call and reports io.EOF on
+// the call that cannot fill the buffer — the shape a short Read takes in practice.
+type shortReaderAt struct {
+	data  []byte
+	limit int
+}
+
+func (s shortReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(s.data)) {
+		return 0, io.EOF
+	}
+	n := len(p)
+	if n > s.limit {
+		n = s.limit
+	}
+	if remaining := int64(len(s.data)) - off; int64(n) > remaining {
+		n = int(remaining)
+	}
+	copy(p, s.data[off:off+int64(n)])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
