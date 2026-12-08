@@ -89,16 +89,19 @@ type boardRow struct {
 // pane can release it.
 //
 // ⚠️ A LEGACY card carries no `worker_mode`, so "the store admits it" is not the
-// same as "the board can release it". With a resolved pane it was raised in a tab
-// session and only the pane can release it (card 049c338e's shape); with no pane
-// it is a headless prompt whose claimless answer is its only channel (92d1eda6's
-// shape). A declared mode needs no guess. The board is deliberately STRICTER than
-// the store here, never looser: it never offers a control the store would refuse.
+// same as "the board can release it". Whether a pane was RECORDED is the signal,
+// not whether it resolved: a card with a recorded pane was raised in a tab
+// session and only the pane can release it (card 049c338e's shape) — including a
+// recorded-but-unroutable pane, where the listing proved the pane is not this
+// session's. Only a card with NO recorded pane is a headless prompt whose
+// claimless answer is its only channel (92d1eda6's shape). A declared mode needs
+// no guess. The board is deliberately STRICTER than the store here, never looser:
+// it never offers a control the store would refuse.
 func (r boardRow) CanRelease() bool {
 	if !r.Item.AnswerDeliverableByBoard(r.Claim != nil) {
 		return false
 	}
-	if r.Item.IsLegacyWorkerMode() && jumpPane(r.Provenance) != "" {
+	if r.Item.IsLegacyWorkerMode() && r.Provenance.PaneRecorded {
 		return false
 	}
 	return true

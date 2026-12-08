@@ -125,12 +125,23 @@ var _ = Describe("board can_release", func() {
 		Expect(view.InvocationID).To(BeEmpty())
 	})
 
-	// ⚠️ The other legacy half: a resolved pane means the prompt was raised in a tab
+	// ⚠️ The other legacy half: a RECORDED pane means the prompt was raised in a tab
 	// session, and with no live invocation only the pane can release it (card
 	// 049c338e's shape). Rendering a control here would be the original defect.
 	It("offers no decision for a legacy card with a resolved pane", func() {
 		item := pushGate("")
-		view := viewWith(item, paneProvenance{pane: "693"})
+		view := viewWith(item, paneProvenance{pane: "693", paneRecorded: true})
+		Expect(view.CanRelease).To(BeFalse())
+	})
+
+	// ⚠️ A RECORDED but UNROUTABLE pane is still a tab card: the listing proved the
+	// pane is not this session's, but a pane was recorded, so only the pane can
+	// release the prompt. Keying the narrowing on a RESOLVED pane let this shape
+	// regain Allow/Deny while the store admitted the claimless answer — the
+	// undelivered-answer defect this change exists to close.
+	It("offers no decision for a legacy card with a recorded but unroutable pane", func() {
+		item := pushGate("")
+		view := viewWith(item, paneProvenance{paneRecorded: true})
 		Expect(view.CanRelease).To(BeFalse())
 	})
 
@@ -167,14 +178,22 @@ func (staticProvenance) Resolve(context.Context, pkg.Items) pkg.Provenances {
 	return pkg.Provenances{}
 }
 
-// paneProvenance resolves one validated pane for every item, which is what the
-// legacy-card render rule reads.
-type paneProvenance struct{ pane string }
+// paneProvenance resolves one pane for every item, which is what the legacy-card
+// render rule reads. paneRecorded is separate from pane on purpose: a recorded
+// pane that did not resolve is still a tab card.
+type paneProvenance struct {
+	pane         string
+	paneRecorded bool
+}
 
 func (p paneProvenance) Resolve(_ context.Context, items pkg.Items) pkg.Provenances {
 	out := pkg.Provenances{}
 	for _, item := range items {
-		out[item.ItemID] = pkg.Provenance{Pane: p.pane, Routable: true}
+		out[item.ItemID] = pkg.Provenance{
+			Pane:         p.pane,
+			PaneRecorded: p.paneRecorded,
+			Routable:     p.pane != "",
+		}
 	}
 	return out
 }
