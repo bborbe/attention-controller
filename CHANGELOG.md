@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.130.0
 
 - feat: **the manager-wake store drain now records an emission, and every emission carries the creation stamp it saw.** The drain delivered a deferred card and wrote only `WakeReserved`/`WakeDelivered` in the store, so `ManagerWakeEmissionLogPath` held the typed-line half alone — measured 2026-12-08, **208 of 252 queued cards (83%) never appeared in it**, and a `raised_at → woken_at` measurement therefore read a selected population: the cards whose composer happened to be free. `NewEmittingAttentionStore` decorates the store and appends one emission per drain naming every card it delivered; a failed append never fails the drain, because the cards are already deleted and returned. `ManagerWakeEmission` gains `carrier` (`typed_line` / `store_drain`) so a measurement can split the two populations, and `item_created_at`, parallel to `item_ids`, because an item id is `sha256(session:kind:detail)` and so is reused across incarnations — a reopen or a duplicate-suppressed push rewrites `created_at` in place, and a join keyed on the id alone paired an old emission with a new creation (measured **−6178 s** over 183 wakes). Task: 7aaf430e-8a51-462e-b1f7-c56cdb8d051e
 
