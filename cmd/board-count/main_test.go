@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ var scriptedHTML = `<ul class="items">` +
 
 // stubFetcher returns the given page or error, ignoring its arguments.
 func stubFetcher(page string, err error) fetcher {
-	return func(_ string, _ time.Duration) (string, error) {
+	return func(_ context.Context, _ string, _ time.Duration) (string, error) {
 		return page, err
 	}
 }
@@ -93,14 +94,16 @@ var _ = Describe("run", func() {
 	})
 
 	It("prints the count and the URL on success", func() {
-		rc := run(stubFetcher(boardHTML, nil), "http://board.test", 5*time.Second, false, stdout, stderr)
+		rc := run(context.Background(), stubFetcher(boardHTML, nil), "http://board.test",
+			5*time.Second, false, stdout, stderr)
 		Expect(rc).To(Equal(exitOK))
 		// `Board page: … undimmed cards`, never `Board: … open`.
 		Expect(stdout.String()).To(Equal("Board page: 2 undimmed cards — http://board.test\n"))
 	})
 
 	It("carries the same count in --json", func() {
-		rc := run(stubFetcher(boardHTML, nil), "http://board.test", 5*time.Second, true, stdout, stderr)
+		rc := run(context.Background(), stubFetcher(boardHTML, nil), "http://board.test",
+			5*time.Second, true, stdout, stderr)
 		Expect(rc).To(Equal(exitOK))
 		Expect(stdout.String()).To(ContainSubstring(`"open": 2`))
 		Expect(stdout.String()).To(ContainSubstring(`"url": "http://board.test"`))
@@ -109,7 +112,7 @@ var _ = Describe("run", func() {
 
 	It("takes the same branch for every unreachable mode", func() {
 		fetch := stubFetcher("", errors.New("Connection refused"))
-		rc := run(fetch, "http://board.test", 5*time.Second, false, stdout, stderr)
+		rc := run(context.Background(), fetch, "http://board.test", 5*time.Second, false, stdout, stderr)
 		Expect(rc).To(Equal(exitUnavailable))
 		// The line is the contract; the reason is diagnostics and must not reach stdout.
 		Expect(stdout.String()).To(Equal("board unavailable\n"))
@@ -124,7 +127,7 @@ var _ = Describe("fetchBoard", func() {
 			_, _ = w.Write([]byte(boardHTML))
 		}))
 		defer srv.Close()
-		page, err := fetchBoard(srv.URL, 5*time.Second)
+		page, err := fetchBoard(context.Background(), srv.URL, 5*time.Second)
 		Expect(err).To(BeNil())
 		Expect(page).To(Equal(boardHTML))
 	})
@@ -134,7 +137,7 @@ var _ = Describe("fetchBoard", func() {
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
 		defer srv.Close()
-		_, err := fetchBoard(srv.URL, 5*time.Second)
+		_, err := fetchBoard(context.Background(), srv.URL, 5*time.Second)
 		Expect(err).NotTo(BeNil())
 		Expect(err.Error()).To(ContainSubstring("HTTP 500"))
 	})

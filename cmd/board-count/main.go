@@ -34,6 +34,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -43,6 +44,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	berrors "github.com/bborbe/errors"
 
 	"github.com/bborbe/attention-controller/pkg/version"
 )
@@ -80,7 +83,7 @@ const dimmed = "dimmed"
 
 // fetcher returns the board page or an error. Every failure is the caller's one
 // branch, so the signature carries no error taxonomy.
-type fetcher func(store string, timeout time.Duration) (string, error)
+type fetcher func(ctx context.Context, store string, timeout time.Duration) (string, error)
 
 func main() {
 	if version.PrintIfRequested(os.Stdout, os.Args[1:]) {
@@ -103,11 +106,20 @@ func main() {
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(exitRefused)
 	}
-	os.Exit(run(fetchBoard, *store, seconds(*timeout), *asJSON, os.Stdout, os.Stderr))
+	os.Exit(run(
+		context.Background(),
+		fetchBoard,
+		*store,
+		seconds(*timeout),
+		*asJSON,
+		os.Stdout,
+		os.Stderr,
+	))
 }
 
 // run is the testable body: fetch, count, print, return the exit code.
 func run(
+	ctx context.Context,
 	fetch fetcher,
 	store string,
 	timeout time.Duration,
@@ -115,7 +127,7 @@ func run(
 	stdout, stderr io.Writer,
 ) int {
 	store = strings.TrimRight(store, "/")
-	html, err := fetch(store, timeout)
+	html, err := fetch(ctx, store, timeout)
 	if err != nil {
 		// One branch for every failure. The reason goes to stderr so the caller's
 		// chat line stays the single literal the fallback contract names.
@@ -168,15 +180,19 @@ func hasToken(classes, token string) bool {
 
 // fetchBoard reads the board page over HTTP. A non-200, a refused connection and
 // a timeout all return an error, which the caller treats as one branch.
-func fetchBoard(store string, timeout time.Duration) (string, error) {
+func fetchBoard(ctx context.Context, store string, timeout time.Duration) (string, error) {
 	client := &http.Client{Timeout: timeout}
-	resp, err := client.Get(store + "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, store+"/", nil)
+	if err != nil {
+		return "", berrors.Wrap(ctx, err, "build board request failed")
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", berrors.Errorf(ctx, "HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
