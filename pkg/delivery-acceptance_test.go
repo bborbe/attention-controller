@@ -139,8 +139,10 @@ var _ = Describe("delivery acceptance and reason", func() {
 		attentionStore := store()
 		item := push(attentionStore, "gate-1")
 
+		// A failed attempt can no longer be stored without a reason, so the
+		// fallback is exercised with a retried attempt, which may carry none.
 		_, err := attentionStore.RecordAttempt(
-			ctx, item.ItemID, "watcher", pkg.FailedOutcome, "",
+			ctx, item.ItemID, "watcher", pkg.RetriedOutcome, "",
 		)
 		Expect(err).To(BeNil())
 		_, err = attentionStore.RecordAttemptCount(

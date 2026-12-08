@@ -158,6 +158,44 @@ var _ = Describe("AttentionAttemptHandler", func() {
 		Expect(report.TargetSession).To(Equal("session-b"))
 	})
 
+	It("names the carrier when a failed attempt is posted with no reason", func() {
+		item := push()
+
+		rec := call(
+			recordHandler,
+			http.MethodPost,
+			item.ItemID,
+			`{"carrier":"supervisor:attention-poll","outcome":"failed"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		var attempt pkg.DeliveryAttempt
+		Expect(json.Unmarshal(rec.Body.Bytes(), &attempt)).To(BeNil())
+		Expect(attempt.Reason).To(Equal(
+			"carrier supervisor:attention-poll reported failed without a reason",
+		))
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(pkg.FailedStatus))
+		Expect(report.Reason).To(Equal(attempt.Reason))
+	})
+
+	It("stores the reason of a failed attempt unchanged", func() {
+		item := push()
+
+		rec := call(
+			recordHandler,
+			http.MethodPost,
+			item.ItemID,
+			`{"carrier":"supervisor:attention-poll","outcome":"failed","reason":"pane 7 is gone"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		var attempt pkg.DeliveryAttempt
+		Expect(json.Unmarshal(rec.Body.Bytes(), &attempt)).To(BeNil())
+		Expect(attempt.Reason).To(Equal("pane 7 is gone"))
+	})
+
 	It("returns 400 when the carrier is empty", func() {
 		item := push()
 

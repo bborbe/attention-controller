@@ -94,10 +94,14 @@ func answeredMenuItem(id string, questions pkg.Questions) pkg.Item {
 		LivenessRef:     pkg.LivenessRef("session:11111111-2222-3333-4444-555555555555"),
 		ProvenanceClass: pkg.HookProvenanceClass,
 		AnswerMechanism: pkg.MessageAnswerMechanism,
-		Questions:       questions,
-		State:           pkg.AnsweredState,
-		AnsweredAt:      &answeredAt,
-		AnsweredBy:      "operator",
+		// A real menu card names the tool that opened it; without this the item
+		// is indistinguishable from a `Stop` closer carrying options for
+		// rendering, and MenuQuestionsOf (correctly) sends it to the prose arm.
+		AskTool:    pkg.AskUserQuestionTool,
+		Questions:  questions,
+		State:      pkg.AnsweredState,
+		AnsweredAt: &answeredAt,
+		AnsweredBy: "operator",
 	}
 }
 
@@ -112,7 +116,7 @@ var _ = Describe("menu answer job", func() {
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		locator = &fakeLocator{verdict: pkg.DeliveryOK, pane: 42}
 		writer = &fakeMenuWriter{unreadableAfter: -1}
 		// Zero every sleep and shorten the retry allowance: the loop shape is
@@ -135,8 +139,8 @@ var _ = Describe("menu answer job", func() {
 		}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"1"}))
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, itemID, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, itemID, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(itemID).To(Equal(pkg.ItemID("item-1")))
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
@@ -159,7 +163,7 @@ var _ = Describe("menu answer job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		// Two option digits, then the submit row's own digit.
 		Expect(writer.sent).To(Equal([]string{"1", "1", "3"}))
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
 	})
 
 	It("records the retry when the pane shows no menu", func() {
@@ -175,8 +179,8 @@ var _ = Describe("menu answer job", func() {
 		writer.texts = []string{"an ordinary prompt\n"}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -187,8 +191,9 @@ var _ = Describe("menu answer job", func() {
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 	})
 
 	It("records the retry when the menu never closes", func() {
@@ -198,8 +203,8 @@ var _ = Describe("menu answer job", func() {
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 		writer.texts = []string{"menu\nEnter to select"}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -255,7 +260,7 @@ var _ = Describe("menu answer job", func() {
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 	})
 
@@ -274,22 +279,22 @@ var _ = Describe("menu answer job", func() {
 			item.Answer = &pkg.Answer{Kind: pkg.HiddenAnswerKind}
 			store.ReadBoardReturns(pkg.Items{item}, nil)
 
-			store.RecordAttemptReturns(nil, stderrors.New("store unavailable"))
+			store.RecordAttemptWithReasonReturns(nil, stderrors.New("store unavailable"))
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
-			Expect(store.RecordAttemptCallCount()).To(Equal(1))
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
 
 			// The next cycle retries the SAME record, and the card settles only once it
 			// lands. Nothing is typed on the retry — the hidden answer types nothing at
 			// all, and a delivered card's typing is guarded by progress.typed.
-			store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+			store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
-			Expect(store.RecordAttemptCallCount()).To(Equal(2))
-			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(2))
+			_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(1)
 			Expect(outcome).To(Equal(pkg.HeldOutcome))
 
 			// Settled now: a third cycle writes nothing more.
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
-			Expect(store.RecordAttemptCallCount()).To(Equal(2))
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(2))
 		},
 	)
 
@@ -306,7 +311,7 @@ var _ = Describe("menu answer job", func() {
 		writer.texts = []string{"menu\nEnter to select", "done\n"}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"\x1b"}))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -321,8 +326,8 @@ var _ = Describe("menu answer job", func() {
 		writer.unreadableAfter = 1
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"1"}))
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -335,8 +340,8 @@ var _ = Describe("menu answer job", func() {
 		writer.unreadableAfter = 0
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 	})
 
@@ -352,17 +357,40 @@ var _ = Describe("menu answer job", func() {
 		Expect(writer.sent).To(Equal([]string{"2"}))
 		// The first retry records that this arm looked; the card is not yet
 		// failed, so the outcome is `retried`.
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, first, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, first, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(first).To(Equal(pkg.RetriedOutcome))
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"2"}), "keys must not be re-sent")
 		// The allowance is spent, so the second cycle settles `failed` — and does
 		// NOT re-write the retry record it already wrote.
-		Expect(store.RecordAttemptCallCount()).To(Equal(2))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(1)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(2))
+		_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(1)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
+	})
+
+	// Measured 2026-12-07: the menu arm logged "gave up after 15 cycles: pane N
+	// shows no open menu" but stored the failed record with no reason, so the
+	// board rendered "no reason recorded".
+	It("stores the give-up reason on the failed record", func() {
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "Yes"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		writer.texts = []string{"an ordinary prompt\n"}
+
+		// maxCycles is 2: the first cycle records the retry, the second gives up.
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty())
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(2))
+		_, _, _, outcome, storedReason, _ := store.RecordAttemptWithReasonArgsForCall(1)
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(storedReason).To(HavePrefix("gave up after"))
+		Expect(storedReason).To(ContainSubstring("shows no open menu"))
 	})
 
 	It("records nothing when the session is pane-less and no headless arm is wired", func() {
@@ -379,7 +407,7 @@ var _ = Describe("menu answer job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(0))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
 	})
 
 	// ⚠️ The reaped-session branch. A gone session is refused by the pane
@@ -429,8 +457,9 @@ var _ = Describe("menu answer job", func() {
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(headless.calls).To(BeEmpty(), "a dead tab session must not be resumed")
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 	})
 
 	It("types again when the operator re-answers the card", func() {

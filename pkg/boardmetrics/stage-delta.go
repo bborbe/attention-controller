@@ -226,41 +226,79 @@ func (c *stageDeltaCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-// reading returns the current snapshot, recomputing it when the refresh
-// interval has elapsed.
+// reading returns the last completed snapshot without computing.
 //
-// A failed read keeps the last good snapshot rather than emitting a zeroed
-// histogram: zeroes read as "no card has any delta", which is a very different
-// claim from "this scrape could not measure".
+// The population is refreshed by Run on its own timer, never inside a
+// scrape: folding ~250k records costs 7 s cold and 3.5 s partly warm, and doing
+// it here held c.mu while every other client blocked on the mutex — a serial
+// sampler read that as a fast endpoint while a concurrent one stalled.
 //
-// It reports ok=false only while the store's backfill has not finished; nothing
-// is cached then, so the next scrape asks again.
+// It reports ok=false only while no refresh has completed yet, so Collect emits
+// no series rather than a zeroed one.
 func (c *stageDeltaCollector) reading() ([]stageDeltaHistogram, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	if c.haveReading &&
-		c.now.Now().Time().Sub(c.refreshedAt.Time()) < stageDeltaRefreshInterval {
-		return c.snapshot, true
+	if !c.haveReading {
+		return nil, false
 	}
+	return c.snapshot, true
+}
 
+// Refresh folds the population once, off the scrape path.
+func (c *stageDeltaCollector) Refresh() {
+	c.refresh()
+}
+
+// The collector's background loop. main starts it — the one place a goroutine
+// is permitted (go-concurrency/no-raw-go-func) — so the assertion here is what
+// keeps the two in step.
+var _ interface{ Run() } = (*stageDeltaCollector)(nil)
+
+// Run folds the population once and then on the refresh interval until the
+// collector's context is cancelled. It is started from main; the collector
+// never starts its own goroutine. A failed fold is logged and the previous
+// reading kept, so the loop has no error to return.
+func (c *stageDeltaCollector) Run() {
+	select {
+	case <-c.ctx.Done():
+		return
+	default:
+	}
+	c.refresh()
+	ticker := time.NewTicker(stageDeltaRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-ticker.C:
+			c.refresh()
+		}
+	}
+}
+
+// refresh recomputes the snapshot and swaps it in.
+//
+// A failed read keeps the last good snapshot rather than emitting a zeroed
+// histogram: zeroes read as "no card has any delta", a very different claim
+// from "this refresh could not measure". While the store's backfill has not
+// finished the refresh does nothing, so Collect keeps emitting nothing.
+func (c *stageDeltaCollector) refresh() {
 	snapshot, err := c.compute()
 	if errors.Is(err, pkg.ErrStageDeltaObservationsNotBuilt) {
 		glog.V(3).Infof("stage delta not built yet, emitting no series")
-		return nil, false
+		return
 	}
 	if err != nil {
 		glog.Warningf("stage delta refresh failed, serving the previous reading: %v", err)
-		if c.haveReading {
-			return c.snapshot, true
-		}
-		return emptyStageDeltaHistograms(), true
+		return
 	}
-
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.snapshot = snapshot
 	c.refreshedAt = c.now.Now()
 	c.haveReading = true
-	return snapshot, true
+	glog.V(3).Infof("stage delta refreshed at %s", c.refreshedAt)
 }
 
 // compute walks the population once and folds every item into the four pairs.
@@ -351,19 +389,4 @@ func foldToHistograms(counts [][]uint64, sums []float64, totals []uint64) []stag
 		}
 	}
 	return histograms
-}
-
-// emptyStageDeltaHistograms is the reading served before the first successful
-// refresh and after one that failed with nothing cached: four present pairs,
-// each with count 0.
-func emptyStageDeltaHistograms() []stageDeltaHistogram {
-	counts := make([][]uint64, len(stageDeltaPairs))
-	for i := range counts {
-		counts[i] = make([]uint64, len(stageDeltaBuckets))
-	}
-	return foldToHistograms(
-		counts,
-		make([]float64, len(stageDeltaPairs)),
-		make([]uint64, len(stageDeltaPairs)),
-	)
 }

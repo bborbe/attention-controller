@@ -87,7 +87,14 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 
 	It("marks a card whose answer failed to deliver", func() {
 		item := answered("undeliverable-failed", "Which surface?")
-		_, err := store.RecordAttempt(ctx, item.ItemID, "attention-watcher", pkg.FailedOutcome, "")
+		_, err := store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			"attention-watcher",
+			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
+			"",
+		)
 		Expect(err).To(BeNil())
 
 		entry := boardEntryOf(httpHandler, item.ItemID)
@@ -152,11 +159,12 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 	It("marks only the failed card when a delivered card sits beside it", func() {
 		failed := answered("undeliverable-beside-failed", "Deploy prod?")
 		delivered := answered("undeliverable-beside-delivered", "Restart dev?")
-		_, err := store.RecordAttempt(
+		_, err := store.RecordAttemptWithReason(
 			ctx,
 			failed.ItemID,
 			"attention-watcher",
 			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
 			"",
 		)
 		Expect(err).To(BeNil())
@@ -196,11 +204,12 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 			Expect(err).To(BeNil())
 
 			failed := answered("undeliverable-outcome-failed", "Fail?")
-			_, err = store.RecordAttempt(
+			_, err = store.RecordAttemptWithReason(
 				ctx,
 				failed.ItemID,
 				"attention-watcher",
 				pkg.FailedOutcome,
+				"delivery refused: pane reported a failure",
 				"",
 			)
 			Expect(err).To(BeNil())

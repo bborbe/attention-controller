@@ -95,8 +95,9 @@ var _ = Describe("A settled delivery survives a late carrier write", func() {
 		// A redundant carrier arrives 15 seconds later, after the gate is
 		// already settled, and reports its own failure.
 		now = now.Add(15 * stdtime.Second)
-		_, err = attentionStore.RecordAttempt(
+		_, err = attentionStore.RecordAttemptWithReason(
 			ctx, item.ItemID, "supervisor:attention-poll", pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
 			"",
 		)
 		Expect(err).To(BeNil())
@@ -132,8 +133,9 @@ var _ = Describe("A settled delivery survives a late carrier write", func() {
 		attentionStore := store()
 		item := push(attentionStore, "gate-2")
 
-		_, err := attentionStore.RecordAttempt(
+		_, err := attentionStore.RecordAttemptWithReason(
 			ctx, item.ItemID, "supervisor:attention-poll", pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
 			"",
 		)
 		Expect(err).To(BeNil())

@@ -424,7 +424,7 @@ func (j *compactTrioJob) step(
 				pane,
 				len(CompactTrioCommands),
 			)
-			j.record(ctx, item, DeliveredOutcome, sessionID)
+			j.record(ctx, item, DeliveredOutcome, "", sessionID)
 			j.finish(item.ItemID)
 		}
 	case DeliveryRetry:
@@ -440,7 +440,7 @@ func (j *compactTrioJob) step(
 			verdict,
 			why,
 		)
-		j.record(ctx, item, FailedOutcome, sessionID)
+		j.record(ctx, item, FailedOutcome, why, sessionID)
 		j.finish(item.ItemID)
 	}
 }
@@ -454,10 +454,11 @@ func (j *compactTrioJob) record(
 	ctx context.Context,
 	item Item,
 	outcome DeliveryOutcome,
+	reason string,
 	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(
-		ctx, item.ItemID, compactTrioCarrier, outcome, targetSession,
+	if _, err := j.store.RecordAttemptWithReason(
+		ctx, item.ItemID, compactTrioCarrier, outcome, reason, targetSession,
 	); err != nil {
 		glog.Warningf(
 			"job=compact-trio action=attempt_error item=%s outcome=%s error=%v",
@@ -543,7 +544,7 @@ func (j *compactTrioJob) giveUp(
 			len(CompactTrioCommands),
 			why,
 		)
-		j.record(ctx, item, FailedOutcome, sessionID)
+		j.record(ctx, item, FailedOutcome, why, sessionID)
 		j.finish(item.ItemID)
 		return
 	}
@@ -557,7 +558,7 @@ func (j *compactTrioJob) giveUp(
 			progress.restarts-1,
 			why,
 		)
-		j.record(ctx, item, FailedOutcome, sessionID)
+		j.record(ctx, item, FailedOutcome, why, sessionID)
 		j.finish(item.ItemID)
 		return
 	}

@@ -107,8 +107,13 @@ var _ = Describe("Manager-tier answer grace", func() {
 	It("refuses an automated arm when a later failed attempt overwrote the hold", func() {
 		item := pushPermission("grace-hold-overwritten", nil)
 		holdForManager(item)
-		_, err := store.RecordAttempt(
-			ctx, item.ItemID, "claude-wrapper:board:park-gone", pkg.FailedOutcome, "",
+		_, err := store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			"claude-wrapper:board:park-gone",
+			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
+			"",
 		)
 		Expect(err).To(BeNil())
 		advance(30 * time.Second)
@@ -125,8 +130,13 @@ var _ = Describe("Manager-tier answer grace", func() {
 	// many failed attempts are written against it.
 	It("leaves a card with only a failed attempt untouched", func() {
 		item := pushPermission("grace-failed-only", nil)
-		_, err := store.RecordAttempt(
-			ctx, item.ItemID, "claude-wrapper:board:park-gone", pkg.FailedOutcome, "",
+		_, err := store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			"claude-wrapper:board:park-gone",
+			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
+			"",
 		)
 		Expect(err).To(BeNil())
 		advance(30 * time.Second)

@@ -130,11 +130,12 @@ var _ = Describe("Delivery target session", func() {
 		// A later arm reports a failure and resolves a different session. The
 		// settlement is first-write-wins, so the report must keep naming the arm
 		// that actually delivered.
-		_, err = attentionStore.RecordAttempt(
+		_, err = attentionStore.RecordAttemptWithReason(
 			ctx,
 			item.ItemID,
 			"watcher:attention-watcher:undeliverable",
 			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
 			"session-c",
 		)
 		Expect(err).To(BeNil())
