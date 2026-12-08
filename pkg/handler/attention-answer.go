@@ -307,6 +307,19 @@ func wrapAnswerError(
 				"item_id": itemID.String(),
 			},
 		)
+	case errors.Is(err, pkg.ErrResolverWithoutVerdict):
+		// A caller CAN correct this body — send a `decision`, an `answer`, or drop
+		// `resolved_by` — so it is ErrorCodeValidation and 400, not a conflict. The
+		// rule itself is stated on pkg.ErrResolverWithoutVerdict.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			libhttp.ErrorCodeValidation,
+			http.StatusBadRequest,
+			map[string]any{
+				"reason":  "resolved_by carries no decision, answer or answers",
+				"item_id": itemID.String(),
+			},
+		)
 	case errors.Is(err, pkg.ErrIllegalTransition):
 		return wrapItemClosedError(ctx, err, itemID, store)
 	case errors.Is(err, pkg.ErrOperatorTierLowerArm):
