@@ -270,6 +270,43 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// MarkSentUnrecorded records that an answer was typed (and may have been
+	// submitted) but no delivery outcome was recorded, so the answer may have
+	// arrived. It sets AnswerDelivery to `sent_unrecorded` and leaves the card's
+	// answerable state untouched: it does NOT reopen, does NOT settle, and does
+	// NOT clear answered_at — an ambiguous delivery is not a failure.
+	//
+	// ⚠️ expectedAnsweredAt is a COMPARE-AND-SET, exactly like
+	// ReopenAfterFailedDelivery: the caller passes the answered_at it observed,
+	// and a stale cycle that saw an older answer is a no-op. It never downgrades
+	// a card already `delivered`, and it is idempotent.
+	//
+	// Nothing may resend a card marked `sent_unrecorded` before reconciliation;
+	// that is the caller's rule, not this method's. See [[Attention Item Schema]]
+	// § Delivery attempts → The reopen contract.
+	MarkSentUnrecorded(
+		ctx context.Context,
+		itemID ItemID,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+
+	// RecordSubmitIntent writes the line+offset a delivery typed, BEFORE the
+	// Enter, so a restart reads it instead of losing the in-process pending marker
+	// to a crash. See SubmitIntentStore.
+	RecordSubmitIntent(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+
+	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.
+	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
+
+	// ClearSubmitIntent removes the submit-intent once the delivery is confirmed.
+	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read
