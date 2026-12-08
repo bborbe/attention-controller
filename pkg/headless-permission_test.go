@@ -310,4 +310,25 @@ var _ = Describe("headless permission answer delivery", func() {
 			Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 		}
 	})
+
+	// ⚠️ A tier refusal is the operator's park, not this arm's failure. The
+	// wrapper's answer route refuses an operator-tier gate by design, and the
+	// operator's own board answer reaches that park through the wrapper's BOARD
+	// arm. Recording `failed` here marked the card dead while that channel could
+	// still settle it — measured 2026-12-08, card 3e325802… was dismissed 1 s after
+	// this arm wrote `failed`, and its worker stayed parked for 15 minutes.
+	It("records a tier refusal as held, not failed", func() {
+		wrapper.verdict = pkg.DeliveryRefuse
+		wrapper.reason = "wrapper refused the answer (tier)"
+		item := parkedPermissionItem("item-tier", gateRequestID)
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Terminal).To(BeTrue())
+		Expect(result.Outcome).To(Equal(pkg.HeldOutcome),
+			"a tier refusal is the operator channel's park, not a failed delivery")
+		_, _, _, outcome, reason, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.HeldOutcome))
+		Expect(reason).To(ContainSubstring("board arm"))
+	})
 })

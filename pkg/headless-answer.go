@@ -450,6 +450,22 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		d.retry(ctx, item, "answer accepted, release not confirmed: "+reason, sessionID)
 		return HeadlessDeliveryResult{}
 	case DeliveryRefuse:
+		// ⚠️ A tier refusal is not a failed delivery. The wrapper's answer route
+		// refuses an operator-tier park by design, and the operator's own board
+		// answer reaches that park through the wrapper's BOARD arm instead — that
+		// arm carries no tier guard, because the operator is the one actor entitled
+		// to settle the gate. Recording `failed` here marks the card dead while the
+		// operator channel can still settle it, and it is what made a held card read
+		// as an answer no carrier ever carried in the 2026-12-08 measurement.
+		// `held` is the honest outcome: nothing went wrong, and this arm is not the
+		// one that carries it. The card stays open for the board arm.
+		if isTierRefusal(reason) {
+			d.settle(
+				ctx, item, HeldOutcome,
+				reason+" — the wrapper's board arm owns an operator-tier park", sessionID,
+			)
+			return d.result(item.ItemID)
+		}
 		d.settle(ctx, item, FailedOutcome, reason, sessionID)
 		return d.result(item.ItemID)
 	case DeliveryResolved:
@@ -655,6 +671,21 @@ func (d *headlessAnswerDelivery) settleUndeliverable(
 		)
 	}
 	d.noteReason(ctx, item, reason)
+}
+
+// tierRefusalReason is what `AnswerViaWrapper` returns for the wrapper's 403: its
+// permission-tier guard refusing a park this route may not settle.
+const tierRefusalReason = "wrapper refused the answer (tier)"
+
+// isTierRefusal reports whether the wrapper refused this answer on TIER rather
+// than on anything this arm can fix.
+//
+// ⚠️ It matters because the two refusals need opposite outcomes. A tier refusal
+// is permanent for THIS route and says the operator channel owns the park, so it
+// is recorded `held` and the card stays open; every other refusal is a failure
+// this arm reports.
+func isTierRefusal(reason string) bool {
+	return strings.Contains(reason, tierRefusalReason)
 }
 
 // isSessionGoneReason reports whether the arm's own reason PROVES the session is
