@@ -48,10 +48,27 @@ function itemURL(itemID: string, verb: string): string {
   return `${ATTENTION_URL}/${encodeURIComponent(itemID)}/${verb}`;
 }
 
+// boardToken reads the token the controller minted at start and injected into
+// this document. It is the only proof the answer route accepts for an operator
+// arm: without it every board answer is recorded unverified.
+function boardToken(): string {
+  const meta = document.querySelector('meta[name="board-token"]');
+  return meta?.getAttribute("content") ?? "";
+}
+
+function boardHeaders(): Record<string, string> {
+  const token = boardToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) {
+    headers["X-Board-Token"] = token;
+  }
+  return headers;
+}
+
 async function postJSON(url: string, body: unknown): Promise<Response> {
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: boardHeaders(),
     body: JSON.stringify(body),
   });
   return response;
@@ -121,7 +138,7 @@ export function answerKeepalive(itemID: string, request: unknown): void {
   try {
     void fetch(itemURL(itemID, "answer"), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: boardHeaders(),
       body: JSON.stringify(request),
       keepalive: true,
     });
