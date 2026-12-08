@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
+
 ## v0.129.0
 
 - feat: An ambiguous pane delivery — the carrier typed and may have submitted but cannot prove it — is now recorded as `answer_delivery: sent_unrecorded` instead of being reopened as failed. The watcher maps the carrier's "delivery uncertain" verdict to a new `MarkSentUnrecorded` store write (compare-and-set on `answered_at`, never downgrading a delivered card), so the card shows "may have arrived" and nothing resends it before reconciliation; a provable "no keystroke sent" non-delivery still reopens. SC2 of the reopen contract.

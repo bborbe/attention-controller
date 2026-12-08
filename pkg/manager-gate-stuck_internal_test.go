@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -258,7 +259,68 @@ func expectStuckGatePrefixes() {
 	}
 }
 
+// expectStuckAnchorMovesOnPlainRecords proves a record that is not an abort
+// still moves the recency anchor, so the cheap stamp-only read cannot keep old
+// aborts inside the window.
+func expectStuckAnchorMovesOnPlainRecords() {
+	aborts := managerStuckToolResult(managerStuckStamp(0), managerStuckTestClosedBody, true) +
+		managerStuckToolResult(managerStuckStamp(time.Minute), managerStuckTestClosedBody, true) +
+		managerStuckToolResult(managerStuckStamp(2*time.Minute), managerStuckTestClosedBody, true)
+
+	By("counting aborts that sit inside the window of the tail's own time")
+	Expect(managerChannelAborts([]byte(aborts), managerStuckPermChannelWindow)).To(Equal(3))
+
+	By("counting only the aborts inside a narrower window")
+	Expect(managerChannelAborts([]byte(aborts), 90*time.Second)).To(Equal(2))
+
+	By("letting a later assistant record push them out of the window")
+	later := managerStuckStamp(2*time.Minute + 2*managerStuckPermChannelWindow)
+	Expect(managerChannelAborts(
+		[]byte(aborts+managerStuckAssistant(later, "still working")),
+		managerStuckPermChannelWindow,
+	)).To(Equal(0))
+
+	By("letting a later record with no message push them out too")
+	Expect(managerChannelAborts(
+		[]byte(aborts+`{"type":"summary","summary":"x","timestamp":"`+later+`"}`+"\n"),
+		managerStuckPermChannelWindow,
+	)).To(Equal(0))
+
+	By("ignoring an undated or malformed line for the anchor")
+	Expect(managerChannelAborts(
+		[]byte(aborts+`{"type":"summary","summary":"x"}`+"\n"+`{"timestamp":"`+later[:10]+"\n"),
+		managerStuckPermChannelWindow,
+	)).To(Equal(3))
+}
+
+// expectStuckDecodeSkipsPlainContent proves the two tail walks do not copy the
+// content of records they cannot use: a tail of large assistant records is read
+// while allocating far less than its own size.
+func expectStuckDecodeSkipsPlainContent() {
+	By("reading a tail of plain records without materialising their content")
+	var fixture strings.Builder
+	padding := strings.Repeat("x", 4000)
+	for index := 0; index < 500; index++ {
+		fixture.WriteString(managerStuckAssistant(
+			managerStuckStamp(time.Duration(index)*time.Second), padding,
+		))
+	}
+	tail := []byte(fixture.String())
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	Expect(managerChannelAborts(tail, managerStuckPermChannelWindow)).To(Equal(0))
+	Expect(managerPermissionOutcomes(tail)).To(BeEmpty())
+	runtime.ReadMemStats(&after)
+
+	Expect(after.TotalAlloc - before.TotalAlloc).To(BeNumerically("<", uint64(len(tail)/2)))
+}
+
 var _ = Describe("manager gate stuck", func() {
+	It("StuckDecodeCost", func() {
+		expectStuckAnchorMovesOnPlainRecords()
+		expectStuckDecodeSkipsPlainContent()
+	})
 	It("StuckReasonCauses", func() {
 		expectStuckCausePerFixture()
 		expectStuckCauseOrder()
