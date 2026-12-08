@@ -262,6 +262,61 @@ var _ = Describe("AttentionCloseHandler", func() {
 		},
 	)
 
+	// pushOptionQuestion pushes the card the 2026-12-01 incident carried: a
+	// message-class pick carrying options, unanswered. `cron` keeps it below the
+	// operator tier, so the operator-tier refusal does not fire and the
+	// unanswered-question rule is the only thing standing between it and an
+	// arm's dismissal.
+	pushOptionQuestion := func() *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "sweep-gate",
+			ProducerKind:    pkg.CronProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:sweep-gate"),
+			DedupKey:        "decide-group-1",
+			InterruptClass:  "pick",
+			Payload:         "three groups need a decision",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "retire", Recommended: true},
+				{Label: "keep"},
+			},
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	// ⚠️ The wire proof for SC1. The store-level spec pins the refusal; this pins
+	// that the route reports it as its OWN code on a 409, because a 409 still
+	// carrying VALIDATION_ERROR would leave the caller unable to tell "this arm
+	// may not retire a live question" from "this request is malformed".
+	It(
+		"answers the unanswered-question code when a manager closes an unanswered option card",
+		func() {
+			item := pushOptionQuestion()
+
+			resp := closeItem(item.ItemID, `{"answered_by":"Fleet Manager"}`)
+
+			Expect(resp.Code).To(Equal(http.StatusConflict))
+			Expect(resp.Body.String()).To(ContainSubstring(pkg.ErrorCodeUnansweredQuestionClose))
+			Expect(resp.Body.String()).NotTo(ContainSubstring("VALIDATION_ERROR"))
+			stored, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(stored.State).To(Equal(pkg.OpenState))
+			Expect(stored.ClosedAt).To(BeNil())
+		},
+	)
+
+	It("still closes an unanswered option card when the corner X names its arm", func() {
+		item := pushOptionQuestion()
+
+		resp := closeItem(item.ItemID, `{"answered_by":"attention-board"}`)
+
+		Expect(resp.Code).To(Equal(http.StatusOK))
+		stored, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.ClosedState))
+	})
+
 	// ⚠️ Added 2026-11-22 with the close-path fix. A held card — open with
 	// answered_at set — holds an answer the delivery arm has not carried. A
 	// close naming no arm is the producer-side clear, and it must be refused

@@ -213,16 +213,25 @@ var _ = Describe("operator-tier message card", func() {
 			expectOperatorTierRefusal(err)
 		})
 
-		It("allows a manager closing a session pick with no operator word", func() {
+		It("refuses a manager closing a session pick with no operator word", func() {
+			// ⚠️ The operator-tier gate does not fire here — the payload carries no
+			// operator word, so this card was never the operator's. It is still a
+			// live QUESTION, and a close naming a non-operator arm records no
+			// answer, so the unanswered-question refusal is what stops it. The
+			// operator-tier assertion stays: the two refusals must not be
+			// conflated, because their fixes differ.
 			item := push(
 				pkg.PickInterruptClass,
 				pkg.SessionProducerKind,
 				"which surface?",
 				"pick-plain",
 			)
-			closed, err := store.Close(ctx, item.ItemID, "manager", nil)
-			Expect(err).To(BeNil())
-			Expect(closed.State).To(Equal(pkg.ClosedState))
+			_, err := store.Close(ctx, item.ItemID, "manager", nil)
+			Expect(errors.Is(err, pkg.ErrOperatorTierLowerArm)).To(BeFalse())
+			Expect(errors.Is(err, pkg.ErrUnansweredQuestionClose)).To(BeTrue())
+			stored, getErr := store.Get(ctx, item.ItemID)
+			Expect(getErr).To(BeNil())
+			Expect(stored.State).To(Equal(pkg.OpenState))
 		})
 
 		It("refuses a manager answering a manager-produced pick, whatever its words", func() {
@@ -292,9 +301,12 @@ var _ = Describe("operator-tier message card", func() {
 				"redeploy now",
 				"case-substring",
 			)
-			closed, err := store.Close(ctx, substring.ItemID, "manager", nil)
-			Expect(err).To(BeNil())
-			Expect(closed.State).To(Equal(pkg.ClosedState))
+			// ⚠️ "redeploy" is not the operator word "deploy", so this close is NOT
+			// an operator-tier breach. It is still refused, by the
+			// unanswered-question rule: the card carries options and no answer.
+			_, err = store.Close(ctx, substring.ItemID, "manager", nil)
+			Expect(errors.Is(err, pkg.ErrOperatorTierLowerArm)).To(BeFalse())
+			Expect(errors.Is(err, pkg.ErrUnansweredQuestionClose)).To(BeTrue())
 		})
 	})
 
