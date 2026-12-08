@@ -486,6 +486,14 @@ func (a *application) createStoreDeps(
 	// The notifier sits inside the store so a successful write signals it, and
 	// the board's live channel subscribes to the same instance.
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
+	// The drain emits too: without this the emission log records only the typed
+	// half of delivery, and 83% of deferred cards are delivered by the drain.
+	// ⚠️ It builds its own sink rather than sharing the wake job's: both append to
+	// ManagerWakeEmissionLogPath, and threading one value through createStoreDeps
+	// and its two callers would add three parameters for no behavioural gain.
+	store = pkg.NewEmittingAttentionStore(
+		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
+	)
 
 	// The stage-delta histogram is registered on the same default registry, and
 	// takes the process context so a cancelled process stops its reads.

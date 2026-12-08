@@ -103,6 +103,22 @@ type ManagerWakeEmission struct {
 	// ItemIDs is every attention item the wake named. It is empty for a
 	// transcript wake, which names no card.
 	ItemIDs []ItemID `json:"item_ids,omitempty"`
+	// ItemCreatedAt is each named item's own CreatedAt, in the same order as
+	// ItemIDs and always the same length.
+	//
+	// ⚠️ It exists because an item id is NOT unique across incarnations. The id
+	// is `sha256(session:kind:detail)`, so a card that is closed and later raised
+	// again reuses it, and a reopen or a duplicate-suppressed push rewrites the
+	// item's CreatedAt in place. A join keyed on the id alone therefore pairs an
+	// old emission with a new creation — measured 2026-12-08: a join over 183
+	// wakes produced a delta of -6178 s, an emission 1.7 h before the card it
+	// named was created. Carrying the creation stamp the wake actually saw makes
+	// the pair unambiguous: (ItemID, CreatedAt) names one incarnation.
+	//
+	// It is parallel to ItemIDs rather than a struct per item so a reader that
+	// only wants ids keeps the existing `item_ids` shape. A record that names no
+	// card carries neither field.
+	ItemCreatedAt []libtime.DateTime `json:"item_created_at,omitempty"`
 	// ManagerSession is the manager session the wake was typed into.
 	ManagerSession string `json:"manager_session"`
 	// EmittedAt is the clock reading the write was made at.
@@ -1610,13 +1626,16 @@ func (p *wakePass) recordBatch(manager string, items []Item) {
 		return
 	}
 	ids := make([]ItemID, 0, len(items))
+	createdAt := make([]libtime.DateTime, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ItemID)
+		createdAt = append(createdAt, item.CreatedAt)
 	}
 	emission := ManagerWakeEmission{
 		ManagerSession: manager,
 		EmittedAt:      p.now,
 		ItemIDs:        ids,
+		ItemCreatedAt:  createdAt,
 	}
 	if len(ids) == 1 {
 		emission.ItemID = ids[0]

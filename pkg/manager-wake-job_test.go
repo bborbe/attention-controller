@@ -82,9 +82,12 @@ func (c *wakeRecordingCarrier) setVerdict(verdict pkg.DeliveryVerdict) {
 	c.verdict = verdict
 }
 
-// recordingEmissionSink records every emission.
+// recordingEmissionSink records every emission, and can be made to fail so a
+// caller's "the delivery already happened, the record is only a log" path is
+// reachable in a test.
 type recordingEmissionSink struct {
 	records []pkg.ManagerWakeEmission
+	err     error
 }
 
 func (s *recordingEmissionSink) Append(
@@ -92,7 +95,7 @@ func (s *recordingEmissionSink) Append(
 	emission pkg.ManagerWakeEmission,
 ) error {
 	s.records = append(s.records, emission)
-	return nil
+	return s.err
 }
 
 // wakeItem builds an open item raised by a session.
@@ -1225,7 +1228,13 @@ var _ = Describe("manager wake job", func() {
 
 	It("TestWakeWritesEmissionRecord — every batched line appends one emission", func() {
 		oneManager()
-		store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1"), wakeItem("item-2", "w-1")}, nil)
+		// Distinct creation stamps: the emission must carry each card's own, so a
+		// reader can name the incarnation and not just the (reusable) id.
+		itemA := wakeItem("item-1", "w-1")
+		itemA.CreatedAt = libtime.NewDateTime(2026, stdtime.December, 8, 10, 0, 0, 0, stdtime.UTC)
+		itemB := wakeItem("item-2", "w-1")
+		itemB.CreatedAt = libtime.NewDateTime(2026, stdtime.December, 8, 11, 0, 0, 0, stdtime.UTC)
+		store.ReadReturns(pkg.Items{itemA, itemB}, nil)
 		job := newJob()
 
 		Expect(job.WakeOnce(context.Background())).To(Succeed())
@@ -1238,6 +1247,7 @@ var _ = Describe("manager wake job", func() {
 			ManagerSession: "mgr-1",
 			EmittedAt:      libtime.DateTime(now),
 			ItemIDs:        []pkg.ItemID{"item-1", "item-2"},
+			ItemCreatedAt:  []libtime.DateTime{itemA.CreatedAt, itemB.CreatedAt},
 		}))
 	})
 
