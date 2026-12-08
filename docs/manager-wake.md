@@ -94,6 +94,30 @@ Every pane write appends one emission record to `ManagerWakeEmissionLogPath`. A 
 `raised_at → woken_at` measurement can read. A transcript wake names no card and carries neither
 field.
 
+**Both carriers emit.** The typed line above, and the turn-boundary store drain — the path that
+delivers a card whose composer stayed busy past the budget. Until 2026-12-08 the drain recorded only
+`WakeReserved`/`WakeDelivered` in the store and no emission, so the log held only the typed half:
+measured over 17.4 h, **208 of 252 queued cards (83%) never appeared in it at all**. A
+`raised_at → woken_at` measurement read that log and so measured a selected population — the cards
+whose composer happened to be free — while the deferred majority, delivered on the manager's own turn
+cadence, counted as absent. `NewEmittingAttentionStore` decorates the store and appends the drain's
+emission.
+
+**Each emission names its carrier** (`carrier`: `typed_line` or `store_drain`), so a latency
+measurement can split the population it is judging — the cards whose composer was free from the
+cards deferred past the budget. Without it a reader can see that a card was woken but not which of
+the two distributions it belongs to.
+
+**Each emission carries the creation stamp it saw** (`item_created_at`, parallel to `item_ids`).
+⚠️ The arrays are the same length only on records written after this field existed; every earlier
+line carries `item_ids` with no `item_created_at`, so a reader must tolerate a missing or short
+array rather than indexing it. ⚠️ An item id is **not unique across incarnations**: it is
+`sha256(session:kind:detail)`, so a card that is closed and raised again reuses it, and a reopen or a
+duplicate-suppressed push rewrites the item's `created_at` in place. A join keyed on the id alone
+therefore pairs an old emission with a new creation — measured 2026-12-08, a join over 183 wakes
+produced a delta of **−6178 s**, an emission 1.7 h before the card it named was created.
+`(item_id, created_at)` names one incarnation.
+
 ## The line's fields
 
 A batched line reads:
