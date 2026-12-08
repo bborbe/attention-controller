@@ -574,6 +574,89 @@ var _ = Describe("channel abort facts cache", func() {
 		Expect(ranges[0][0]).To(Equal(int64(len(first))))
 	})
 
+	It("folds a delta larger than one read bound in chunks instead of rescanning", func() {
+		// ⚠️ Measured 2026-12-08 on v0.131.0: the manager transcripts reach 0.4–1.2 GB
+		// and a busy one appends tens of MB between passes. A hard "growth under one
+		// read bound" guard sent every such session to the full scan, and the wide
+		// tail was re-read on every pass.
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// A VALID padded record: malformed filler would let a carry regression across
+		// the chunk boundary pass, because the straddling line would be skipped either
+		// way.
+		padded := `{"type":"assistant","timestamp":"2026-11-19T12:00:30Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` +
+			strings.Repeat("x", 4000) + `"}}` + "\n"
+		splitAbort := channelAbortLine("2026-11-19T12:01:00Z")
+
+		// Size the filler EXACTLY so the first chunk ends in the middle of the
+		// trailing abort record, which only the carry can complete on the second
+		// chunk.
+		target := managerStuckReadMaxBytes - int64(len(splitAbort)/2)
+		filler := strings.Builder{}
+		for int64(filler.Len()+len(padded)) <= target-5000 {
+			filler.WriteString(padded)
+		}
+		tail := `{"type":"assistant","timestamp":"2026-11-19T12:00:31Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` + `"}}` + "\n"
+		pad := target - int64(filler.Len()) - int64(len(tail))
+		Expect(pad).To(BeNumerically(">", 0))
+		filler.WriteString(`{"type":"assistant","timestamp":"2026-11-19T12:00:31Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` +
+			strings.Repeat("x", int(pad)) + `"}}` + "\n")
+		Expect(int64(filler.Len())).To(Equal(target))
+		content := first + filler.String() + splitAbort
+		Expect(int64(len(content) - len(first))).To(BeNumerically(">", managerStuckReadMaxBytes))
+		Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
+
+		var ranges [][2]int64
+		concrete.readDelta = func(_ string, from int64, to int64) ([]byte, bool) {
+			ranges = append(ranges, [2]int64{from, to})
+			return readTailDelta(path, from, to)
+		}
+		_, _, fullsBefore := channelAbortCacheCounts()
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		_, _, fullsAfter := channelAbortCacheCounts()
+
+		Expect(ranges).To(HaveLen(2))
+		Expect(fullsAfter).To(Equal(fullsBefore))
+
+		fresh, _ := managerScanChannelAborts(
+			managerChannelAbortFacts{},
+			[]byte(content),
+			managerStuckPermChannelWindow,
+		)
+		Expect(facts.Aborts).To(Equal(fresh.Aborts))
+		Expect(facts.Anchor).To(Equal(fresh.Anchor))
+	})
+
+	It("counts cache hits, delta folds and full scans", func() {
+		path := writeTranscript(root, cacheSessionID, channelAbortLine("2026-11-19T12:00:00Z"))
+		hitsBefore, deltasBefore, fullsBefore := channelAbortCacheCounts()
+
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(os.WriteFile(
+			path,
+			[]byte(channelAbortLine("2026-11-19T12:00:00Z")+
+				channelAbortLine("2026-11-19T12:01:00Z")),
+			0o600,
+		)).To(Succeed())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		hits, deltas, fulls := channelAbortCacheCounts()
+		Expect(hits - hitsBefore).To(Equal(int64(1)))
+		Expect(deltas - deltasBefore).To(Equal(int64(1)))
+		Expect(fulls - fullsBefore).To(Equal(int64(1)))
+	})
+
 	It("keeps an abort that more than a read bound of bytes has pushed back", func() {
 		// ⚠️ Retention here is TIME-bounded (the window behind the anchor), where the
 		// byte cache was BYTE-bounded (8 MiB, front-trimmed). A transcript that
