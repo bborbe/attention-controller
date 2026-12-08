@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.127.0
 
 - feat: **the board page carries a per-process token, so the answer route can verify the operator channel instead of trusting the declared arm.** `pkg/handler/board-token.go` mints a 256-bit token at start and injects it into the served `index.html` as `<meta name="board-token">`; `frontend/src/api.ts` reads it and sends `X-Board-Token` on `/answer` and `/close`, including the keepalive delivery. The verifier now receives that token, so an `attention-board` answer resolves `verified` rather than `unavailable`. Measured before this change on the observe build: 409 operator-tier writes logged `operator arm claimed but no board token is configured`, 403 of them the board's own answers. Release 2 of the answerer-verification rollout; enforcement is still off. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
 
