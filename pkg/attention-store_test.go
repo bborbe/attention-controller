@@ -355,6 +355,68 @@ var _ = Describe("AttentionStore", func() {
 			Expect(a.AnsweredBy).To(Equal(b.AnsweredBy))
 		})
 
+		// ⚠️ `Attention Item Schema` silence 28. A resolver with no verdict claims
+		// a resolution and carries nothing, so a manager's "no" and an answer that
+		// was lost are the same record. Measured 2026-12-06 on card 3b682a0d:
+		// `resolved_by` present, `decision: null · answer: null`,
+		// `state: answered`.
+		It("refuses a manager's resolver carrying no verdict, and leaves the card open", func() {
+			// ⚠️ `ack` interrupt class, `message` mechanism: the card is NOT
+			// operator-tier, so a manager arm may answer it and the ONLY thing that
+			// can refuse this write is the missing verdict. On an `approve` card the
+			// tier gate would refuse a lower arm first and this spec would pass for
+			// the wrong reason.
+			request := pushRequest("session-a", "gate-1")
+			request.InterruptClass = pkg.AckInterruptClass
+			item, err := store.Push(ctx, request)
+			Expect(err).To(BeNil())
+
+			_, err = store.Answer(ctx, item.ItemID, "goal-manager", "manager-1", "", nil, nil, nil)
+			Expect(err).NotTo(BeNil())
+			Expect(errors.Is(err, pkg.ErrResolverWithoutVerdict)).To(BeTrue())
+
+			// The refusal happens before any stamp, so the card is untouched — it
+			// has NOT flipped to answered carrying nothing.
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(pkg.OpenState))
+			Expect(got.ResolvedBy).To(BeEmpty())
+			Expect(got.AnsweredAt).To(BeNil())
+		})
+
+		// Positive control: the SAME arm, resolver and card class succeed once a
+		// verdict rides the write. Without this, the refusal above could be about
+		// the arm, the resolver or the tier rather than about the missing verdict.
+		It("accepts the same write once it carries a verdict", func() {
+			request := pushRequest("session-a", "gate-1")
+			request.InterruptClass = pkg.AckInterruptClass
+			item, err := store.Push(ctx, request)
+			Expect(err).To(BeNil())
+
+			answered, err := store.Answer(
+				ctx, item.ItemID, "goal-manager", "manager-1", pkg.DenyDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			Expect(answered.ResolvedBy).To(Equal("manager-1"))
+			Expect(answered.Decision).To(Equal(pkg.DenyDecision))
+		})
+
+		// Exemption 2, and the reachability control for it: the operator's own
+		// relay carries no verdict to give, so refusing it would delete the
+		// operator's path — the failure silence 23 records as "the feature
+		// deleted".
+		It("still allows the operator relay's bare settle", func() {
+			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
+			Expect(err).To(BeNil())
+
+			answered, err := store.Answer(
+				ctx, item.ItemID, "supervisor:attention-next", "session-1", "", nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			Expect(answered.ResolvedBy).To(Equal("session-1"))
+			Expect(answered.State).To(Equal(pkg.AnsweredState))
+		})
+
 		It("is not written by an escalation, which is not an answer", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())

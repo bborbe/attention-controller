@@ -7,6 +7,7 @@ package pkg
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -220,8 +221,28 @@ type transcriptRecentTail struct {
 	size   int64
 	mtime  time.Time
 	window time.Duration
-	tail   []byte
-	ok     bool
+	// info is the FileInfo of the file state the bytes were read from. os.SameFile
+	// against a fresh stat is what tells an APPEND from a replacement: a new inode
+	// at the same path must not be appended to the old tail.
+	info os.FileInfo
+	// buf holds the retained window and start is where the tail begins, so the
+	// tail is buf[start:]. Keeping an offset rather than re-slicing lets a delta
+	// append reuse the buffer in place: a growing transcript then costs its
+	// delta, not a fresh copy of the retained window on every pass.
+	buf   []byte
+	start int
+	ok    bool
+}
+
+// tail returns the retained window. It aliases the cache's buffer; a later
+// in-place append writes past this slice's length, and a growth compacts into a
+// FRESH buffer, so a tail already handed out is never rewritten underneath its
+// holder.
+func (t transcriptRecentTail) tail() []byte {
+	if t.start < 0 || t.start > len(t.buf) {
+		return nil
+	}
+	return t.buf[t.start:]
 }
 
 // recentTail returns the gate's wide channel tail, serving it from cache when
@@ -241,10 +262,53 @@ func (r *transcriptReader) recentTail(
 	if hit &&
 		cached.size == info.Size() &&
 		cached.mtime.Equal(info.ModTime()) &&
-		cached.window == window {
-		return cached.tail, cached.ok
+		cached.window == window &&
+		sameFile(cached.info, info) {
+		return cached.tail(), cached.ok
 	}
-	tail, ok := readRecentTail(path, window)
+	// A transcript that only GREW costs its delta, not its whole window. This is
+	// the case the exact-match cache cannot serve: an active session is appended
+	// to between passes, so the (size, mtime) key misses on exactly the sessions
+	// that cost the most. Measured 2026-12-06 — readRecentTail 52.3 % of
+	// allocation and managerJoinChunks 43.7 % flat, on a cache that never hit for
+	// the sessions driving it. Trimming from the FRONT is safe because both
+	// consumers tolerate a superset: managerStuckReason reads a trailing run and
+	// managerChannelAborts filters by its own window.
+	//
+	// ⚠️ Growth alone does not prove an append. A file REPLACED at the same path,
+	// or rewritten in place to a larger size, would otherwise have its new bytes
+	// appended to the old tail. Two checks rule that out: the stat must describe
+	// the SAME file (os.SameFile), and the byte just before the cached size must
+	// still match the last byte of the cached tail (tailBoundaryMatches). Either
+	// failing falls back to a full read.
+	if hit &&
+		cached.ok &&
+		cached.window == window &&
+		sameFile(cached.info, info) &&
+		info.Size() > cached.size &&
+		info.Size()-cached.size <= managerStuckReadMaxBytes &&
+		tailBoundaryMatches(path, cached.size, cached.tail()) {
+		if delta, deltaOK := readTailDelta(path, cached.size, info.Size()); deltaOK {
+			buf, start := appendTailDelta(cached.buf, cached.start, delta)
+			r.mu.Lock()
+			r.recentTails[path] = transcriptRecentTail{
+				size:   info.Size(),
+				mtime:  info.ModTime(),
+				window: window,
+				info:   info,
+				buf:    buf,
+				start:  start,
+				ok:     true,
+			}
+			r.mu.Unlock()
+			return buf[start:], true
+		}
+	}
+	// ⚠️ The size recorded here is the one the READ used, not the pre-read stat.
+	// readRecentTail stats the file itself; if it grew between this function's
+	// stat and that one, recording the earlier size would make the next delta
+	// re-read the overlap and duplicate it in the tail.
+	tail, tailInfo, ok := readRecentTailWithInfo(path, window)
 	r.mu.Lock()
 	if r.recentTails == nil {
 		r.recentTails = make(map[string]transcriptRecentTail)
@@ -258,13 +322,18 @@ func (r *transcriptReader) recentTail(
 	if len(r.recentTails) >= transcriptRecentTailMaxEntries {
 		evictOldestRecentTail(r.recentTails)
 	}
-	r.recentTails[path] = transcriptRecentTail{
-		size:   info.Size(),
-		mtime:  info.ModTime(),
+	entry := transcriptRecentTail{
 		window: window,
-		tail:   tail,
+		info:   tailInfo,
+		buf:    tail,
+		start:  0,
 		ok:     ok,
 	}
+	if tailInfo != nil {
+		entry.size = tailInfo.Size()
+		entry.mtime = tailInfo.ModTime()
+	}
+	r.recentTails[path] = entry
 	r.mu.Unlock()
 	return tail, ok
 }
@@ -287,6 +356,100 @@ func evictOldestRecentTail(entries map[string]transcriptRecentTail) {
 	if oldestPath != "" {
 		delete(entries, oldestPath)
 	}
+}
+
+// appendTailDelta appends delta to the retained window without copying the
+// retained bytes on the common path.
+//
+// ⚠️ The obvious shape — `append(append([]byte{}, cached.tail...), delta...)` —
+// still copies the whole retained window (up to managerStuckReadMaxBytes, 8 MiB)
+// on EVERY pass, so a growing transcript would cost its delta in I/O and its
+// window in allocation. Here the append happens in place while the buffer has
+// capacity, and only a genuine growth compacts into a fresh buffer. A fresh
+// buffer on that path is what keeps a tail already returned to a caller valid:
+// in-place growth writes past the returned slice's length, and compaction never
+// touches the bytes it handed out.
+func appendTailDelta(buf []byte, start int, delta []byte) ([]byte, int) {
+	retained := buf[start:]
+	if len(delta) <= cap(buf)-len(buf) {
+		buf = append(buf, delta...)
+	} else {
+		// ⚠️ The fresh buffer carries a full maxBytes of HEADROOM. Sizing it to
+		// exactly len(retained)+len(delta) would leave no spare capacity, so the
+		// very next pass would take this branch again and copy the retained window
+		// every time — the O(8 MiB)-per-pass shape this fix exists to remove. With
+		// the headroom a pass appends in place until ~maxBytes has accumulated,
+		// making the copy amortized over the bytes appended rather than paid per
+		// pass.
+		capacity := len(retained) + len(delta) + int(managerStuckReadMaxBytes)
+		grown := make([]byte, 0, capacity)
+		grown = append(grown, retained...)
+		grown = append(grown, delta...)
+		buf, start = grown, 0
+	}
+	// Trim from the FRONT by advancing the offset rather than copying. Safe
+	// because both consumers tolerate a superset: managerStuckReason reads a
+	// trailing run and managerChannelAborts filters by its own window.
+	if int64(len(buf)-start) > managerStuckReadMaxBytes {
+		start = len(buf) - int(managerStuckReadMaxBytes)
+	}
+	return buf, start
+}
+
+// sameFile reports whether a and b describe the same file. A nil on either side
+// is "unknown", which must never license a delta append.
+func sameFile(a os.FileInfo, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b)
+}
+
+// tailBoundaryMatches reports whether the byte just before size still equals the
+// last byte of the cached tail. An append leaves that byte untouched; a rewrite
+// in place to a larger size passes the size and inode tests but changes it.
+func tailBoundaryMatches(path string, size int64, tail []byte) bool {
+	if size <= 0 || len(tail) == 0 {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	var boundary [1]byte
+	if _, err := file.ReadAt(boundary[:], size-1); err != nil {
+		return false
+	}
+	return boundary[0] == tail[len(tail)-1]
+}
+
+// readTailDelta reads only the bytes appended after from, so a growing transcript
+// costs its delta rather than its whole window. It never fails: an unreadable or
+// short read reports false and the caller falls back to a full read.
+func readTailDelta(path string, from int64, to int64) ([]byte, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	return readTailDeltaFrom(file, from, to)
+}
+
+// readTailDeltaFrom reads exactly [from, to) from r.
+//
+// ⚠️ A single Read may return FEWER bytes than asked with no error at all, and
+// treating that short read as success advanced the cached size to `to` while the
+// bytes between from+read and to were never stored — a permanent gap in the wake
+// gate's view of the transcript, silent because every later pass resumed from
+// the advanced size. io.ReadFull turns a short read into ErrUnexpectedEOF, which
+// falls back to a full read instead.
+func readTailDeltaFrom(r io.ReaderAt, from int64, to int64) ([]byte, bool) {
+	if to <= from {
+		return nil, false
+	}
+	buffer := make([]byte, to-from)
+	if _, err := io.ReadFull(io.NewSectionReader(r, from, to-from), buffer); err != nil {
+		return nil, false
+	}
+	return buffer, true
 }
 
 // transcriptBoundaryCount is one cached count and the file state it describes.
