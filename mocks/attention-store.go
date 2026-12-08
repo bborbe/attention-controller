@@ -127,6 +127,20 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	CloseIfOpenStub        func(context.Context, pkg.ItemID) (bool, error)
+	closeIfOpenMutex       sync.RWMutex
+	closeIfOpenArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	closeIfOpenReturns struct {
+		result1 bool
+		result2 error
+	}
+	closeIfOpenReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
+	}
 	DeliveryStub        func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
 	deliveryMutex       sync.RWMutex
 	deliveryArgsForCall []struct {
@@ -1263,6 +1277,71 @@ func (fake *AttentionStore) CloseReturnsOnCall(i int, result1 *pkg.Item, result2
 	}
 	fake.closeReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseIfOpen(arg1 context.Context, arg2 pkg.ItemID) (bool, error) {
+	fake.closeIfOpenMutex.Lock()
+	ret, specificReturn := fake.closeIfOpenReturnsOnCall[len(fake.closeIfOpenArgsForCall)]
+	fake.closeIfOpenArgsForCall = append(fake.closeIfOpenArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.CloseIfOpenStub
+	fakeReturns := fake.closeIfOpenReturns
+	fake.recordInvocation("CloseIfOpen", []interface{}{arg1, arg2})
+	fake.closeIfOpenMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseIfOpenCallCount() int {
+	fake.closeIfOpenMutex.RLock()
+	defer fake.closeIfOpenMutex.RUnlock()
+	return len(fake.closeIfOpenArgsForCall)
+}
+
+func (fake *AttentionStore) CloseIfOpenCalls(stub func(context.Context, pkg.ItemID) (bool, error)) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = stub
+}
+
+func (fake *AttentionStore) CloseIfOpenArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.closeIfOpenMutex.RLock()
+	defer fake.closeIfOpenMutex.RUnlock()
+	argsForCall := fake.closeIfOpenArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) CloseIfOpenReturns(result1 bool, result2 error) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = nil
+	fake.closeIfOpenReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = nil
+	if fake.closeIfOpenReturnsOnCall == nil {
+		fake.closeIfOpenReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.closeIfOpenReturnsOnCall[i] = struct {
+		result1 bool
 		result2 error
 	}{result1, result2}
 }

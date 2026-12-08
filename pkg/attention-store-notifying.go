@@ -229,6 +229,24 @@ func (n *notifyingAttentionStore) Close(
 	return item, nil
 }
 
+// CloseIfOpen notifies only when it actually closed something. ⚠️ An
+// already-closed no-op is not a write, so signalling it would run a wake pass
+// for a store that did not change — the exact amplification the retract leg's
+// idempotency exists to stop.
+func (n *notifyingAttentionStore) CloseIfOpen(
+	ctx context.Context,
+	itemID ItemID,
+) (bool, error) {
+	closed, err := n.store.CloseIfOpen(ctx, itemID)
+	if err != nil {
+		return false, err
+	}
+	if closed {
+		n.notifier.Notify()
+	}
+	return closed, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to
