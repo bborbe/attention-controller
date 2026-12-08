@@ -603,6 +603,18 @@ var _ = Describe("channel abort facts cache", func() {
 		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
+		// The half record is held as carry, and it must be a COPY: a carry that
+		// aliases the read buffer passes a length check while pinning that buffer's
+		// whole array.
+		concrete.mu.Lock()
+		partial := concrete.channelAborts[path]
+		concrete.mu.Unlock()
+		Expect(len(partial.carry)).To(BeNumerically(">", 0))
+		// Capacity is the discriminator, not length: a copy carries a capacity of
+		// the same order as its length, while an aliasing sub-slice carries the read
+		// buffer's whole capacity.
+		Expect(cap(partial.carry)).To(BeNumerically("<", 1024))
+
 		Expect(os.WriteFile(
 			path,
 			[]byte(head+`{"content":[{"type":"tool_result","is_error":true,`+
@@ -649,6 +661,9 @@ var _ = Describe("channel abort facts cache", func() {
 		concrete.mu.Unlock()
 		Expect(hit).To(BeTrue())
 		Expect(len(entry.carry)).To(BeNumerically("<", 1024))
+		// ⚠️ Capacity, not just length: a carry that is a sub-slice of the read
+		// buffer passes a length check while pinning that buffer's whole array.
+		Expect(cap(entry.carry)).To(BeNumerically("<", 1024))
 		Expect(len(entry.facts.Aborts)).To(Equal(1))
 	})
 

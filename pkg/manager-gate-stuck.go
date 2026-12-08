@@ -225,10 +225,18 @@ func managerScanChannelAborts(
 // trimmed it away at the same bound — and an unbounded carry would re-retain
 // megabytes in the live heap this cache exists to empty.
 func managerBoundCarry(carry []byte) []byte {
+	if len(carry) == 0 {
+		return nil
+	}
 	if int64(len(carry)) > managerStuckReadMaxBytes {
 		return nil
 	}
-	return carry
+	// ⚠️ COPY, never keep the sub-slice. carry arrives as data[end+1:] of the read
+	// buffer, so retaining it as-is pins that buffer's whole backing array — up to
+	// 8 MiB per session — the very transcript-byte retention this cache exists to
+	// remove. A fresh slice also keeps the cached carry independent of a buffer the
+	// caller still holds.
+	return append([]byte(nil), carry...)
 }
 
 // managerChannelAbortsFromFacts counts the aborts inside the last `window` of the
