@@ -7,7 +7,6 @@ package pkg
 import (
 	"context"
 	"encoding/json"
-	"os"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -43,6 +42,9 @@ func NewAttentionStore(
 		),
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
+		),
+		submitIntents: libkv.NewStoreTx[string, SubmitIntent](
+			submitIntentBucketName,
 		),
 		stageDeltaObservations: libkv.NewStoreTx[string, StageDeltaObservation](
 			attentionStageDeltaObservationsBucketName,
@@ -223,6 +225,9 @@ type attentionStore struct {
 	dedupIndex    libkv.StoreTx[string, Item]
 	answeredIndex libkv.StoreTx[string, Item]
 	attempts      libkv.StoreTx[string, DeliveryAttempt]
+	// submitIntents holds the line+offset a delivery typed, written BEFORE the
+	// Enter so a restart can tell "transcript lagging" from "did not land".
+	submitIntents libkv.StoreTx[string, SubmitIntent]
 	// stageDeltaObservations holds one record per completed leg; DERIVED data,
 	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
 	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
@@ -1986,15 +1991,4 @@ func (a *attentionStore) isProducerLive(ctx context.Context, item *Item) (bool, 
 	default:
 		return false, errors.Wrapf(ctx, ErrInvalidLivenessRef, "unknown model '%s'", model)
 	}
-}
-
-// isHeartbeatFresh reports whether the heartbeat file's mtime is within the
-// declared window. A missing file is not fresh — the producer is gone.
-func (a *attentionStore) isHeartbeatFresh(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	now := a.currentDateTimeGetter.Now().Time()
-	return now.Sub(info.ModTime()) <= a.heartbeatWindow.Duration()
 }

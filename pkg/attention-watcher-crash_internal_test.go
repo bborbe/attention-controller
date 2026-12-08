@@ -83,6 +83,7 @@ var _ = Describe("a restart after submit, before the record (SC11)", func() {
 		carrier = &paneCarrier{
 			writer:             writer,
 			transcripts:        transcript,
+			intents:            store,
 			submitPollInterval: 0,
 			submitWaitPolls:    3,
 			submitAttempts:     2,
@@ -129,4 +130,34 @@ var _ = Describe("a restart after submit, before the record (SC11)", func() {
 		Expect(err).To(BeNil())
 		Expect(report.Status).To(Equal(DeliveredStatus))
 	})
+
+	It(
+		"reports sent_unrecorded with NO second send when the intent exists but the transcript does not show the line",
+		func() {
+			item := pushAnswered()
+			// The prior run's attempt is durable; the in-process marker is gone.
+			_, err := store.RecordAttempt(ctx, item.ItemID, "pane", RetriedOutcome, crashSessionID)
+			Expect(err).To(BeNil())
+
+			// The prior process wrote the intent BEFORE the Enter; a restart keeps it.
+			answered, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			seed := &PaneDelivery{
+				StoreItemID: string(item.ItemID),
+				AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
+			}
+			line := carrier.renderLine(seed, "allow", false)
+			Expect(store.RecordSubmitIntent(ctx, item.ItemID, line, 0, true)).To(Succeed())
+
+			// Evidence absent: the transcript does not hold the line (holdsAny unset).
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+			// ⚠️ No keystroke: the restored intent makes the carrier report the
+			// delivery uncertain, never retype a line that may have landed.
+			Expect(writer.sent).To(BeEmpty())
+			after, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(after.AnswerDelivery).To(Equal(SentUnrecordedAnswerDelivery))
+		},
+	)
 })

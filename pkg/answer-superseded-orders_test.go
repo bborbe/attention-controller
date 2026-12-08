@@ -62,80 +62,86 @@ var _ = Describe("a stale attempt cannot touch a fresh answer (SC10)", func() {
 		return item
 	}
 
-	It("refuses a late receipt for the FIRST answer after a second answer arrives, and the second survives", func() {
-		item := pushPermission("gate-sc10-reanswer")
-		_, err := store.Answer(
-			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
-		)
-		Expect(err).To(BeNil())
-		first, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(first.AnsweredAt).NotTo(BeNil())
-		firstAnsweredAt := first.AnsweredAt
+	It(
+		"refuses a late receipt for the FIRST answer after a second answer arrives, and the second survives",
+		func() {
+			item := pushPermission("gate-sc10-reanswer")
+			_, err := store.Answer(
+				ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			first, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(first.AnsweredAt).NotTo(BeNil())
+			firstAnsweredAt := first.AnsweredAt
 
-		// The first attempt is still in flight; the bound expires and the card
-		// returns to the answerable set.
-		_, err = store.ReopenAfterFailedDelivery(
-			ctx, item.ItemID, "attempt-1", "delivery bound exceeded", firstAnsweredAt,
-		)
-		Expect(err).To(BeNil())
+			// The first attempt is still in flight; the bound expires and the card
+			// returns to the answerable set.
+			_, err = store.ReopenAfterFailedDelivery(
+				ctx, item.ItemID, "attempt-1", "delivery bound exceeded", firstAnsweredAt,
+			)
+			Expect(err).To(BeNil())
 
-		// A fresh answer arrives.
-		_, err = store.Answer(
-			ctx, item.ItemID, "attention-board", "", pkg.DenyDecision, nil, nil, nil,
-		)
-		Expect(err).To(BeNil())
-		fresh, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(fresh.Decision).To(Equal(pkg.DenyDecision))
-		Expect(fresh.AnsweredAt).NotTo(BeNil())
-		secondAnsweredAt := fresh.AnsweredAt
-		Expect(
-			secondAnsweredAt.Time().Equal(firstAnsweredAt.Time()),
-		).To(BeFalse(), "a re-answer must carry a new answered_at")
+			// A fresh answer arrives.
+			_, err = store.Answer(
+				ctx, item.ItemID, "attention-board", "", pkg.DenyDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			fresh, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(fresh.Decision).To(Equal(pkg.DenyDecision))
+			Expect(fresh.AnsweredAt).NotTo(BeNil())
+			secondAnsweredAt := fresh.AnsweredAt
+			Expect(
+				secondAnsweredAt.Time().Equal(firstAnsweredAt.Time()),
+			).To(BeFalse(), "a re-answer must carry a new answered_at")
 
-		// The FIRST attempt's late confirmation lands, bound to the first answer.
-		_, err = store.RecordAttemptForAnswer(
-			ctx, item.ItemID, "approve-run:client", pkg.DeliveredOutcome, "", "",
-			firstAnsweredAt,
-		)
-		Expect(err).To(MatchError(pkg.ErrAnswerSuperseded))
+			// The FIRST attempt's late confirmation lands, bound to the first answer.
+			_, err = store.RecordAttemptForAnswer(
+				ctx, item.ItemID, "approve-run:client", pkg.DeliveredOutcome, "", "",
+				firstAnsweredAt,
+			)
+			Expect(err).To(MatchError(pkg.ErrAnswerSuperseded))
 
-		// The second answer survives untouched: same answer, same time, no
-		// delivery marker inherited from the stale attempt.
-		after, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(after.AnsweredAt).To(Equal(secondAnsweredAt))
-		Expect(after.Decision).To(Equal(pkg.DenyDecision))
-		Expect(after.AnswerDelivery).To(BeEmpty())
-	})
+			// The second answer survives untouched: same answer, same time, no
+			// delivery marker inherited from the stale attempt.
+			after, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(after.AnsweredAt).To(Equal(secondAnsweredAt))
+			Expect(after.Decision).To(Equal(pkg.DenyDecision))
+			Expect(after.AnswerDelivery).To(BeEmpty())
+		},
+	)
 
-	It("refuses a late receipt for the FIRST answer after the reopen, before any second answer", func() {
-		item := pushPermission("gate-sc10-preanswer")
-		_, err := store.Answer(
-			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
-		)
-		Expect(err).To(BeNil())
-		first, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		firstAnsweredAt := first.AnsweredAt
+	It(
+		"refuses a late receipt for the FIRST answer after the reopen, before any second answer",
+		func() {
+			item := pushPermission("gate-sc10-preanswer")
+			_, err := store.Answer(
+				ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			first, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			firstAnsweredAt := first.AnsweredAt
 
-		_, err = store.ReopenAfterFailedDelivery(
-			ctx, item.ItemID, "attempt-1", "delivery bound exceeded", firstAnsweredAt,
-		)
-		Expect(err).To(BeNil())
+			_, err = store.ReopenAfterFailedDelivery(
+				ctx, item.ItemID, "attempt-1", "delivery bound exceeded", firstAnsweredAt,
+			)
+			Expect(err).To(BeNil())
 
-		// Late confirmation bound to the cleared answer.
-		_, err = store.RecordAttemptForAnswer(
-			ctx, item.ItemID, "approve-run:client", pkg.DeliveredOutcome, "", "",
-			firstAnsweredAt,
-		)
-		Expect(err).To(MatchError(pkg.ErrAnswerSuperseded))
+			// Late confirmation bound to the cleared answer.
+			_, err = store.RecordAttemptForAnswer(
+				ctx, item.ItemID, "approve-run:client", pkg.DeliveredOutcome, "", "",
+				firstAnsweredAt,
+			)
+			Expect(err).To(MatchError(pkg.ErrAnswerSuperseded))
 
-		// The card is still open and answerable, not settled by the stale receipt.
-		after, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(after.State).To(Equal(pkg.OpenState))
-		Expect(after.AnsweredAt).To(BeNil())
-	})
+			// The card is still open and answerable, not settled by the stale receipt.
+			after, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(after.State).To(Equal(pkg.OpenState))
+			Expect(after.AnsweredAt).To(BeNil())
+		},
+	)
 })

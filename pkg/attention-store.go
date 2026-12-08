@@ -290,6 +290,23 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// RecordSubmitIntent writes the line+offset a delivery typed, BEFORE the
+	// Enter, so a restart reads it instead of losing the in-process pending marker
+	// to a crash. See SubmitIntentStore.
+	RecordSubmitIntent(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+
+	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.
+	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
+
+	// ClearSubmitIntent removes the submit-intent once the delivery is confirmed.
+	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read
