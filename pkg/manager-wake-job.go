@@ -103,10 +103,69 @@ type ManagerWakeEmission struct {
 	// ItemIDs is every attention item the wake named. It is empty for a
 	// transcript wake, which names no card.
 	ItemIDs []ItemID `json:"item_ids,omitempty"`
+	// ItemCreatedAt is each named item's own CreatedAt, in the same order as
+	// ItemIDs.
+	//
+	// ⚠️ "Same length as ItemIDs" holds only for records written after this field
+	// existed. Every earlier line in the log carries ItemIDs with no
+	// ItemCreatedAt, so a reader MUST tolerate a missing or short array and fall
+	// back to the id alone rather than indexing it.
+	//
+	// ⚠️ It exists because an item id is NOT unique across incarnations. The id
+	// is `sha256(session:kind:detail)`, so a card that is closed and later raised
+	// again reuses it, and a reopen or a duplicate-suppressed push rewrites the
+	// item's CreatedAt in place. A join keyed on the id alone therefore pairs an
+	// old emission with a new creation. Carrying the creation stamp the wake
+	// actually saw makes the pair unambiguous: (ItemID, CreatedAt) names one
+	// incarnation.
+	//
+	// It is parallel to ItemIDs rather than a struct per item so a reader that
+	// only wants ids keeps the existing `item_ids` shape. A record that names no
+	// card carries neither field.
+	ItemCreatedAt []libtime.DateTime `json:"item_created_at,omitempty"`
+	// Carrier is which path typed the wake: `typed_line` for the pane write the
+	// job makes itself, `store_drain` for the turn-boundary drain. Empty on
+	// records written before this field existed.
+	//
+	// ⚠️ It is what lets a latency measurement split the two populations. Without
+	// it a reader can see that a card was woken but not whether its composer was
+	// free (typed line) or busy past the budget (drain) — and those are the two
+	// distributions the defect is about.
+	Carrier string `json:"carrier,omitempty"`
 	// ManagerSession is the manager session the wake was typed into.
 	ManagerSession string `json:"manager_session"`
 	// EmittedAt is the clock reading the write was made at.
 	EmittedAt libtime.DateTime `json:"emitted_at"`
+}
+
+// newBatchEmission builds one emission naming every item in one delivery.
+//
+// ⚠️ It is the ONE place the parallel-array invariant lives: ids and creation
+// stamps are appended together, so they cannot drift apart, and the single-id
+// field is set only when the delivery named exactly one card.
+func newBatchEmission(
+	manager string,
+	carrier string,
+	at libtime.DateTime,
+	items []Item,
+) ManagerWakeEmission {
+	ids := make([]ItemID, 0, len(items))
+	createdAt := make([]libtime.DateTime, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ItemID)
+		createdAt = append(createdAt, item.CreatedAt)
+	}
+	emission := ManagerWakeEmission{
+		ManagerSession: manager,
+		Carrier:        carrier,
+		EmittedAt:      at,
+		ItemIDs:        ids,
+		ItemCreatedAt:  createdAt,
+	}
+	if len(ids) == 1 {
+		emission.ItemID = ids[0]
+	}
+	return emission
 }
 
 // ManagerWakeEmissionSink records one emission.
@@ -960,15 +1019,36 @@ func (p *wakePass) commit(manager string, next map[ItemID]libtime.DateTime) {
 
 // trackedFor returns the manager's own session plus every ledger row it spawned,
 // sorted so one pass is reproducible.
+//
+// ⚠️ **A child that is ITSELF a manager is not tracked by its spawner.** The
+// child already tracks its own session — it is the first entry of its own
+// trackedFor — so tracking it here as well makes TWO managers observe the same
+// `park:<sid>` and both hand it to `retractPark`: one closes the card, the
+// other fails `transition closed -> closed`. Measured 2026-12-08 in the
+// controller log: 18 `park_retract_error` lines across six keys, and five of
+// them (`4be01958`, `ccde8bc5`, `93e8988a`, `40837d6c`, `097534a3`) are exactly
+// this pair — a manager row spawned by another manager, retracted by both.
+// `ccde8bc5` is recorded from the child's side; its spawner `cb9bd67c` logged
+// five `park_retracted` on the same key.
+//
+// ⚠️ The session's own manager tier wins over its spawn edge, which is the same
+// precedence `keeps()` already applies when it routes a manager's own card to
+// that manager (`sessionID == manager`) rather than to its spawner. A
+// non-manager child stays here: it tracks nothing of its own, so its spawner is
+// the only manager that can withdraw its park.
 func (p *wakePass) trackedFor(manager string) []string {
 	sessions := []string{manager}
 	for sessionID, entry := range p.owners {
 		if sessionID == manager {
 			continue
 		}
-		if entry.SpawnerSessionID == manager {
-			sessions = append(sessions, sessionID)
+		if entry.SpawnerSessionID != manager {
+			continue
 		}
+		if entry.Role == managerLedgerRole {
+			continue
+		}
+		sessions = append(sessions, sessionID)
 	}
 	sort.Strings(sessions)
 	return sessions
@@ -1192,17 +1272,39 @@ func (p *wakePass) postRepost(manager string, request ManagerRepostRequest) {
 // retractPark closes one open park card whose session has stopped being parked.
 // A producer retract carries no answering arm — the manager is withdrawing its
 // own card, not recording an operator decision.
-func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) {
-	if _, err := p.job.store.Close(p.ctx, retract.ItemID, "", nil); err != nil {
+//
+// ⚠️ The close is IDEMPOTENT, because the card this pass selected may already be
+// closed. The pass reads the open set once (newPass) and closes from that
+// snapshot, so another closer — the board arm, the answered sweep, an expiry —
+// can retire the card in the gap. Measured 2026-12-07 on `park:d8c941d1`: the
+// board arm closed the card at 19:22:08 and this retract ran at 19:22:45, 38 s
+// into the pass, so the old Close logged `transition closed -> closed` for a
+// withdrawal whose intent was already satisfied. `park_retract_already_closed`
+// is that outcome, at the same verbosity as a successful retract; it is not an
+// error and must not be counted as one.
+//
+// It reports whether this call performed the close, so a spec can drive the
+// stale-snapshot shape directly instead of reading a log line.
+func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) bool {
+	closed, err := p.job.store.CloseIfOpen(p.ctx, retract.ItemID)
+	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=park_retract_error manager=%s key=%s error=%v",
 			manager, retract.DedupKey, err,
 		)
-		return
+		return false
+	}
+	if !closed {
+		glog.V(2).Infof(
+			"job=manager-wake action=park_retract_already_closed manager=%s key=%s",
+			manager, retract.DedupKey,
+		)
+		return false
 	}
 	glog.V(2).Infof(
 		"job=manager-wake action=park_retracted manager=%s key=%s", manager, retract.DedupKey,
 	)
+	return true
 }
 
 // stale reports whether an entry's last emission is old enough to re-type. The
@@ -1609,22 +1711,11 @@ func (p *wakePass) recordBatch(manager string, items []Item) {
 	if p.job.sink == nil {
 		return
 	}
-	ids := make([]ItemID, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ItemID)
-	}
-	emission := ManagerWakeEmission{
-		ManagerSession: manager,
-		EmittedAt:      p.now,
-		ItemIDs:        ids,
-	}
-	if len(ids) == 1 {
-		emission.ItemID = ids[0]
-	}
+	emission := newBatchEmission(manager, WakeCarrierTypedLine, p.now, items)
 	if err := p.job.sink.Append(p.ctx, emission); err != nil {
 		glog.Warningf(
 			"job=manager-wake action=emission_error items=%d manager=%s error=%v",
-			len(ids),
+			len(emission.ItemIDs),
 			manager,
 			err,
 		)

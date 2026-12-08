@@ -427,6 +427,27 @@ type AttentionStore interface {
 		answeredClient *AnsweredClient,
 	) (*Item, error)
 
+	// CloseIfOpen is the idempotent sibling of Close, for a caller whose intent
+	// is "this card must not be open" rather than "perform this transition". It
+	// closes an item that is open, answered or awaiting evidence and reports
+	// true; an item already closed is a no-op that reports false with no error.
+	//
+	// ⚠️ It exists because Close's ErrIllegalTransition on `closed -> closed` is
+	// a correct contract for an ARM and a wrong one for a WITHDRAWAL. The wake
+	// job reads the open set once per pass and closes park cards from that
+	// snapshot (manager-wake-job.go newPass → retractPark), so another closer —
+	// the board arm, the answered sweep, an expiry — can retire the card in the
+	// gap. The retract then asked to close a card that was already closed, which
+	// is the intent met, not a failure: measured 2026-12-07 on `park:d8c941d1`,
+	// the board closed the card 38 s before the retract ran, and the pass logged
+	// `transition closed -> closed` for a retract that had already succeeded.
+	//
+	// ⚠️ It deliberately does NOT widen Close. Close keeps its contract and the
+	// board's 409 on an already-closed card, because an arm closing a card it
+	// believes is live has lost a race it must report. Only the wake job's
+	// retract leg calls this.
+	CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error)
+
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
 	//
@@ -478,6 +499,28 @@ type AttentionStore interface {
 		outcome DeliveryOutcome,
 		reason string,
 		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*DeliveryAttempt, error)
+
+	// RecordAttemptForAnswerWithExecutor is RecordAttemptForAnswer carrying the
+	// session that CONSUMED the answer, for an arm that acts on it from a session
+	// other than the asker's — `approve-run` executing an approved card.
+	//
+	// ⚠️ targetSession stays the ASKER. An arm that acts on the answer from
+	// elsewhere must not name itself there: the record answers "did the answer
+	// reach the session that asked", and naming the executor made a card answered
+	// by the operator read `delivered` to a session that never asked (measured
+	// 2026-12-08: 8 of 4,127 answered cards, all carrier `approve-run:client`).
+	// executedBy is where the executor goes, and it is empty for every pane-typing
+	// arm.
+	RecordAttemptForAnswerWithExecutor(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+		executedBy string,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*DeliveryAttempt, error)
 

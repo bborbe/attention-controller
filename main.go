@@ -419,12 +419,15 @@ type storeDeps struct {
 	notifier        pkg.AttentionChangeNotifier
 	boardMetrics    pkg.Metrics
 	livenessChecker pkg.SessionLivenessChecker
-	// boardToken is the per-process token the board page carries and the answer
-	// route verifies. Minted once here so the page and the verifier cannot hold
-	// different values — two mints would make every board answer unverified with
-	// no error to show for it.
+	// boardToken is the per-process token the page carries; minted once so page
+	// and verifier cannot disagree.
 	boardToken string
-	tasks      pkg.TaskIndex
+	// childTokens binds a child's token to its session id; one instance so the
+	// registration route and the verifier share it.
+	childTokens *handler.ChildTokenRegistry
+	// spawnerToken authorises a registration; empty disables the route.
+	spawnerToken string
+	tasks        pkg.TaskIndex
 	// claims is the ONE live-invocation store this process hands to every
 	// reader and writer of a claim: the claim routes, the board's row render and
 	// the watcher's hold sweep. It shares the process's db handle, so it reads
@@ -486,6 +489,14 @@ func (a *application) createStoreDeps(
 	// The notifier sits inside the store so a successful write signals it, and
 	// the board's live channel subscribes to the same instance.
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
+	// The drain emits too: without this the emission log records only the typed
+	// half of delivery, and 83% of deferred cards are delivered by the drain.
+	// ⚠️ It builds its own sink rather than sharing the wake job's: both append to
+	// ManagerWakeEmissionLogPath, and threading one value through createStoreDeps
+	// and its two callers would add three parameters for no behavioural gain.
+	store = pkg.NewEmittingAttentionStore(
+		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
+	)
 
 	// The stage-delta histogram is registered on the same default registry, and
 	// takes the process context so a cancelled process stops its reads.
@@ -508,6 +519,8 @@ func (a *application) createStoreDeps(
 	}
 	return storeDeps{
 		boardToken:      boardToken,
+		childTokens:     handler.NewChildTokenRegistry(),
+		spawnerToken:    os.Getenv("ATTENTION_SPAWNER_TOKEN"),
 		store:           store,
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
@@ -1176,7 +1189,14 @@ func (a *application) createHTTPServer(
 		// board answer whether a hook invocation is still waiting for it. The
 		// liveness checker is what the answerer observation derives from.
 		registerAttentionAPIRoutes(
-			router, store, deps.claims, a.TTSURL, deps.livenessChecker, deps.boardToken,
+			router,
+			store,
+			deps.claims,
+			a.TTSURL,
+			deps.livenessChecker,
+			deps.boardToken,
+			deps.childTokens,
+			deps.spawnerToken,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1940,7 +1960,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "")
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "")
 	return router
 }
 

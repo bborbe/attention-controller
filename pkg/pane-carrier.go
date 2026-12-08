@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -215,6 +216,9 @@ type paneCarrier struct {
 	submitAttempts     int
 	// enterSettle is the pause before a repeat Enter; see defaultEnterSettle.
 	enterSettle time.Duration
+	// typed is the last line the carrier typed into each pane; see typedLine.
+	typedMu sync.Mutex
+	typed   map[int]typedLine
 }
 
 // TypeIntoPane types the answer and submits it.
@@ -293,15 +297,29 @@ func (c *paneCarrier) typeIntoPane(
 	//     card's rendered line, which carries the item id and stamp. That
 	//     provenance is card-specific, so it is accepted for a board answer only:
 	//     a BARE line has no card id, and a bare line with no marker is never
-	//     submitted.
+	//     submitted;
+	//   - the carrier's own per-pane record says it typed exactly this line into
+	//     this pane for this session (a wake line builds a fresh delivery every
+	//     pass, so it has no marker to match).
 	if c.transcripts.HoldsLine(delivery.SessionID, line, delivery.since()) {
 		delivery.clearPending()
 		return DeliveryOK, "already delivered to pane " + strconv.Itoa(pane) + " (transcript)"
 	}
 	obs := c.writer.ObserveComposer(ctx, pane)
+	// ⚠️ The composer holds a line an EARLIER delivery typed and never submitted.
+	// Submit it first. Refusing it as foreign text blocked the pane for every
+	// later send until a human pressed Enter (2026-12-08, pane 3: one stranded
+	// wake line, 201 refusals).
+	if stranded, ok := c.strandedLine(pane, delivery.SessionID, line, obs); ok {
+		if verdict, why := c.submitStranded(ctx, pane, stranded); verdict != DeliveryOK {
+			return DeliveryRetry, "earlier carrier line in pane " + strconv.Itoa(pane) +
+				" not submitted (" + why + ")"
+		}
+		obs = c.writer.ObserveComposer(ctx, pane)
+	}
 	if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs, line) {
 		byMarker := delivery.PendingLine == line
-		if byMarker || !bare {
+		if byMarker || !bare || c.typedHere(pane, delivery.SessionID, line) {
 			// Keep the marker set: a later attempt must never type this line again.
 			delivery.PendingLine = line
 			if !delivery.HasPendingAt {
@@ -541,13 +559,16 @@ func (c *paneCarrier) send(
 	// would make the next attempt misread it as an ambiguous delivery and never
 	// type the answer (review finding, 2026-12-08).
 	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
+	c.rememberTyped(pane, typedLine{
+		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
+	})
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
 		// WezTerm, and a later retype would then deliver a second copy.
 		return DeliveryRetry, "send-text into pane " + strconv.Itoa(pane) +
 			" failed — delivery uncertain"
 	}
-	if !c.waitForDrawn(ctx, pane) {
+	if !c.waitForDrawn(ctx, pane, line) {
 		// Never retype HERE: the text may yet land, and a second copy is worse.
 		// But this is not a delivery, so it must not report `ok` — the caller
 		// would record `delivered` and drop the entry, losing the answer while
@@ -635,6 +656,13 @@ func (c *paneCarrier) submit(
 	for attempt := 1; attempt <= c.submitAttempts; attempt++ {
 		obs := c.writer.ObserveComposer(ctx, pane)
 		if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
+			// The rows read are logged, never put in the reason: the reason can
+			// reach the board, and the rows may be a human's draft. Without them
+			// a refusal could not be told from a half-drawn line (2026-12-08).
+			glog.V(2).Infof(
+				"carrier=enter-guard pane=%d attempt=%d state=%s live=%t want_len=%d rows=%q",
+				pane, attempt, obs.State, obs.Live, len(line), obs.Rows,
+			)
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 				") — no Enter sent, delivery uncertain"
@@ -644,6 +672,7 @@ func (c *paneCarrier) submit(
 		// lagging screen re-submits an answer that already landed.
 		if attempt > 1 && c.delivered(ctx, delivery, pane, line, bare) {
 			delivery.clearPending()
+			c.forgetTyped(pane, line)
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
 		}
@@ -653,6 +682,7 @@ func (c *paneCarrier) submit(
 		time.Sleep(c.submitPollInterval * 2)
 		if c.delivered(ctx, delivery, pane, line, bare) {
 			delivery.clearPending()
+			c.forgetTyped(pane, line)
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt) + ")"
 		}
@@ -679,15 +709,30 @@ func (c *paneCarrier) submit(
 		" Enters (" + describeComposer(obs) + ") — delivery uncertain"
 }
 
-// waitForDrawn polls until the composer holds the typed text.
-func (c *paneCarrier) waitForDrawn(ctx context.Context, pane int) bool {
+// waitForDrawn polls until the composer holds the WHOLE typed line.
+//
+// ⚠️ It used to return on the first busy read — any text, not the whole line. A
+// long line the TUI was still drawing then reached the Enter guard half-drawn,
+// was refused as "changed before Enter 1", and stayed typed in the composer
+// (2026-12-08, pane 3, a 214-character wake line).
+//
+// It reports false only when the composer never turned busy. A composer that is
+// busy with other text at the end of the bound reports true, so the Enter guard
+// takes its own read and names the change with its existing reason.
+func (c *paneCarrier) waitForDrawn(ctx context.Context, pane int, line string) bool {
+	busy := false
 	for i := 0; i < c.submitWaitPolls; i++ {
-		if c.writer.ComposerState(ctx, pane) == ComposerBusy {
+		if ctx.Err() != nil {
+			break
+		}
+		obs := c.writer.ObserveComposer(ctx, pane)
+		busy = obs.State == ComposerBusy
+		if busy && composerHoldsLine(obs, line) {
 			return true
 		}
 		time.Sleep(c.submitPollInterval)
 	}
-	return false
+	return busy
 }
 
 // delivered is the submit proof.

@@ -55,10 +55,11 @@ func (a realStoreClient) RecordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	executedBy string,
 	expectedAnsweredAt *libtime.DateTime,
 ) error {
-	_, err := a.store.RecordAttemptForAnswer(
-		ctx, itemID, carrier, outcome, reason, targetSession, expectedAnsweredAt,
+	_, err := a.store.RecordAttemptForAnswerWithExecutor(
+		ctx, itemID, carrier, outcome, reason, targetSession, executedBy, expectedAnsweredAt,
 	)
 	return err
 }
