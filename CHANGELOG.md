@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: refresh the stage-delta fold on a background loop instead of inside `Collect`, so a scrape never waits on the 7 s cold fold
+
 ## v0.126.3
 
 - fix: A closer card is no longer routed to the menu arm. `MenuQuestionsOf` admitted any hook `message` item carrying `options`, so a `Stop` closer (`👤 You: pick — …`) — which carries options for rendering and has no menu open — was sent to the arm that types keystrokes, waited 15 cycles for a menu that never appears, and failed the card with `gave up after 15 cycles: pane <N> shows no open menu`, losing the operator's answer. The hook's own `tool_name` is now forwarded onto the item as `ask_tool` (new optional field) and an options-only card is a menu only when it names `AskUserQuestion`; `questions` remains sufficient on its own. Measured on the 2026-12-07 board: 5 such cards across panes 93, 107, 10, 21, 14.
