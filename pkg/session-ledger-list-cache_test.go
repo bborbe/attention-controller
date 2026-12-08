@@ -51,9 +51,16 @@ var _ = Describe("SessionLedgerStore ListJSON cache", func() {
 		return buf.Bytes()
 	}
 
-	It("answers the same bytes SendJSONResponse would", func() {
+	It("answers the same bytes SendJSONResponse would, including raw-message fields", func() {
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionA, "2026-10-13T10:00:00Z"))).To(Succeed())
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T11:00:00Z"))).To(Succeed())
+		// The two json.RawMessage fields are where a per-row marshal could diverge
+		// from the slice encoder: both reformat a RawMessage, and the test must prove
+		// the streaming body keeps the same bytes for them.
+		withBlobs := ledgerEntry(ledgerSessionC, "2026-10-13T12:00:00Z")
+		withBlobs.Result = json.RawMessage(`{"subtype":"success","num_turns":7}`)
+		withBlobs.ParkedPermission = json.RawMessage(`{"requestId":"perm_1","toolName":"Bash"}`)
+		Expect(store.Post(ctx, withBlobs)).To(Succeed())
 
 		Expect(listJSON()).To(Equal(encoded()))
 	})
