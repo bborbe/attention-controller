@@ -1569,6 +1569,9 @@ func (a *attentionStore) Escalate(
 	return result, nil
 }
 
+// Close and CloseIfOpen live in attention-store-close.go, beside the shared
+// close transition (closeItem) they call.
+
 // RenewLive pushes the defaulted deadline of every open item whose liveness
 // subject is still live forward to now + DefaultItemExpiry, and reports how many
 // it moved.
