@@ -118,8 +118,12 @@ func operatorTargetedItems(items pkg.Items) pkg.Items {
 
 // newBoardView projects a row onto the fields the React card renders.
 func newBoardView(row boardRow) pkg.BoardView {
+	// The invocation id is carried only when a LIVE claim holds the card. A
+	// headless or legacy card can be releasable with no claim at all, and the
+	// click then sends no id — the store derives nothing and admits the answer
+	// through the claimless path.
 	invocationID := ""
-	if row.CanRelease() {
+	if row.CanRelease() && row.Claim != nil {
 		invocationID = row.Claim.InvocationID
 	}
 	return pkg.BoardView{

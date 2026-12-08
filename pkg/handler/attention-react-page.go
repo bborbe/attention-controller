@@ -49,6 +49,7 @@ func NewAttentionReactPageHandler(
 	dist fs.FS,
 	identity buildidentity.Identity,
 	metrics pkg.Metrics,
+	boardToken string,
 ) http.Handler {
 	return http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
 		resp.Header().Set("X-Content-Type-Options", "nosniff")
@@ -78,7 +79,9 @@ func NewAttentionReactPageHandler(
 		if req.Method == http.MethodHead {
 			return
 		}
-		_, _ = resp.Write([]byte(injectBuildIdentity(string(index), identity)))
+		_, _ = resp.Write(
+			[]byte(injectBoardToken(injectBuildIdentity(string(index), identity), boardToken)),
+		)
 	})
 }
 
