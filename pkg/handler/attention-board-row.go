@@ -76,16 +76,41 @@ type boardRow struct {
 }
 
 // CanRelease reports whether the board may offer a decision for this row: an
-// open, unanswered `permission` card whose hook invocation is live.
+// open, unanswered `permission` card the board can actually deliver.
 //
 // ⚠️ The AnsweredAt guard is load-bearing. A HELD card (open, answered_at set,
 // delivery not yet observed) already carries its verdict; offering a second
 // decision there would overwrite a binding the asking prompt is still waiting on.
+//
+// The claimless half is delegated to pkg.Item.AnswerDeliverableByBoard so the
+// page's control and the store's admission cannot disagree: a live claim can
+// release a tab prompt, a headless (or legacy) card has the wrapper's stdin as its
+// only channel, and an interactive card with no live claim has neither — only its
+// pane can release it.
+//
+// ⚠️ A LEGACY card carries no `worker_mode`, so "the store admits it" is not the
+// same as "the board can release it". Whether a pane was RECORDED is the signal,
+// not whether it resolved: a card with a recorded pane was raised in a tab
+// session and, with no live invocation, only the pane can release it (card
+// 049c338e's shape) — including a recorded-but-unroutable pane, where the listing
+// proved the pane is not this session's. Only a card with NO recorded pane is a
+// headless prompt whose claimless answer is its only channel (92d1eda6's shape).
+// A declared mode needs no guess.
+//
+// ⚠️ The narrowing applies ONLY when no claim is live: a live invocation can
+// deliver a legacy card's answer whatever pane was recorded, so hiding the
+// control there would refuse a decision the hook would actually release. The
+// board is deliberately STRICTER than the store only in the claimless case, never
+// looser anywhere: it never offers a control the store would refuse, and it never
+// withholds one the hook would deliver.
 func (r boardRow) CanRelease() bool {
-	return r.Claim != nil &&
-		r.Item.AnswerMechanism == pkg.PermissionAnswerMechanism &&
-		r.Item.State == pkg.OpenState &&
-		r.Item.AnsweredAt == nil
+	if !r.Item.AnswerDeliverableByBoard(r.Claim != nil) {
+		return false
+	}
+	if r.Item.IsLegacyWorkerMode() && r.Claim == nil && r.Provenance.PaneRecorded {
+		return false
+	}
+	return true
 }
 
 // Undeliverable reports whether this card's answer failed to reach the asking

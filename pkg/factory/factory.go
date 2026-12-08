@@ -134,12 +134,13 @@ func CreateAttentionClaimReleaseHandler(claims pkg.ClaimStore) http.Handler {
 func CreateAttentionAnswerHandlerWithLiveness(
 	store pkg.AttentionStore,
 	liveness pkg.SessionLivenessChecker,
+	boardToken string,
 ) http.Handler {
 	if liveness == nil || !answererObservationEnabled() {
 		return handler.NewAttentionAnswerHandler(store)
 	}
 	observer := handler.NewAnswererObserver(
-		&handler.BoardTokenVerifier{Liveness: liveness},
+		&handler.BoardTokenVerifier{Liveness: liveness, BoardToken: boardToken},
 		0,
 	)
 	observer.Start(context.Background())
@@ -213,9 +214,11 @@ func CreateAttentionMisroutesHandler(store pkg.AttentionStore) http.Handler {
 }
 
 // CreateAttentionGetHandler creates the handler that returns a single item by
-// id, whatever its state.
-func CreateAttentionGetHandler(store pkg.AttentionStore) http.Handler {
-	return handler.NewAttentionGetHandler(store)
+// id, whatever its state. It carries the live claim's `can_release` and
+// `invocation_id`, so an answering arm that is not the board can name the
+// invocation it settles instead of posting its own session as the resolver.
+func CreateAttentionGetHandler(store pkg.AttentionStore, claims pkg.ClaimStore) http.Handler {
+	return handler.NewAttentionGetHandler(store, claims)
 }
 
 // CreateAttentionAttemptGetHandler creates the handler that answers "did this
@@ -247,8 +250,9 @@ func CreateAttentionReactPageHandler(
 	dist fs.FS,
 	identity buildidentity.Identity,
 	metrics pkg.Metrics,
+	boardToken string,
 ) http.Handler {
-	return handler.NewAttentionReactPageHandler(dist, identity, metrics)
+	return handler.NewAttentionReactPageHandler(dist, identity, metrics, boardToken)
 }
 
 // CreateAttentionStreamHandler creates the board's live channel: the

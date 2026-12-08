@@ -152,6 +152,49 @@ var observeComposerCases = []observeComposerCase{
 		line: "Operator answer, via attention board: switched — retrigger both [" +
 			"4ced919662cb7bfd89b20c8a70ffec64 @2026-12-04T10:18:41Z]",
 	},
+	// ⚠️ Captured 2026-12-06 with `get-text --escapes` on panes 12, 14 and 5: after
+	// idle compaction Claude Code draws a predicted next prompt in the EMPTY
+	// composer, faint (SGR 2). Read as plain text it was a "draft", and every board
+	// answer to those panes was refused and its card reopened.
+	{
+		name: "a faint prompt suggestion is not a draft (pane 12)",
+		text: "output\n\x1b[39m❯" + nbsp + "\x1b(B\x1b[0;2m/supervisor:goal-drive\x1b(B\x1b[0m\r\n" +
+			"\x1b[2m─────────────────────────────\x1b[0m\n",
+		state: ComposerEmpty,
+	},
+	{
+		name: "a faint multi-word suggestion is not a draft (pane 14)",
+		text: "output\n\x1b[39m❯" + nbsp + "\x1b(B\x1b[0;2mapprove\x1b(B\x1b[0m \x1b(B\x1b[0;2mRecord\x1b(B\x1b[0m " +
+			"\x1b(B\x1b[0;2mBoth\x1b(B\x1b[0m \x1b(B\x1b[0;2mSC2\x1b(B\x1b[0m \x1b(B\x1b[0;2mBar\x1b(B\x1b[0m " +
+			"\x1b(B\x1b[0;2mReads\x1b(B\x1b[0m\r\n",
+		state: ComposerEmpty,
+	},
+	// ⚠️ Negative: the same escaped capture with NORMAL text is a human's draft and
+	// must stay busy — only the faint attribute makes text a suggestion.
+	{
+		name:  "escaped normal-weight text is still a draft",
+		text:  "output\n\x1b[39m❯" + nbsp + "\x1b(B\x1b[0mhello world\x1b(B\x1b[0m\r\n",
+		state: ComposerBusy,
+		line:  "hello world",
+	},
+	{
+		name:  "typed text followed by a faint completion is the typed text",
+		text:  "output\n\x1b[39m❯" + nbsp + "\x1b[0mhel\x1b[2mlo world\x1b[22m\n",
+		state: ComposerBusy,
+		line:  "hel",
+	},
+	{
+		name:  "a truecolor 2 component is not faint",
+		text:  "output\n❯" + nbsp + "\x1b[38;2;2;2;2mhello\x1b[0m\n",
+		state: ComposerBusy,
+		line:  "hello",
+	},
+	{
+		name:  "an OSC hyperlink around a draft does not hide it",
+		text:  "output\n❯" + nbsp + "\x1b]8;;https://x\x1b\\link\x1b]8;;\x07\n",
+		state: ComposerBusy,
+		line:  "link",
+	},
 	{
 		name: "the composer above a six-line status panel is found",
 		text: "output\n❯" + nbsp + "\n" +
@@ -203,8 +246,25 @@ func TestObserveComposerLiveBound(t *testing.T) {
 		}
 	})
 
-	t.Run("a composer with nine rows below is not live", func(t *testing.T) {
-		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel + "  ◯ t3\n  ◯ t4\n  ◯ t5\n")
+	t.Run("a composer whose panel runs past the bound is not live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n" + panel +
+			"  ◯ t3\n  ◯ t4\n  ◯ t5\n  ◯ t6\n  ◯ t7\n  ◯ t8\n  ◯ t9\n  ◯ t10\n  ◯ t11\n")
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+
+	t.Run("a composer with no rule under it is an echo, not live", func(t *testing.T) {
+		obs := observeComposerText("output\n❯" + nbsp + "\n  transcript row\n  another row\n")
+		if obs.Live {
+			t.Fatalf("live = true, want false")
+		}
+	})
+
+	t.Run("a composer with nothing drawn under it is not live either", func(t *testing.T) {
+		// ⚠️ Fail-closed on purpose: a pane with no rule has not drawn its input
+		// box, and a keystroke into it is refused rather than guessed at.
+		obs := observeComposerText("output\n❯" + nbsp + "\n")
 		if obs.Live {
 			t.Fatalf("live = true, want false")
 		}
@@ -218,6 +278,50 @@ func TestObserveComposerLiveBound(t *testing.T) {
 		}
 		if obs.Live {
 			t.Fatalf("live = true, want false")
+		}
+	})
+}
+
+// TestObserveComposerLiveBoundExcludesTheDraft pins the 2026-12-08 defect: the
+// bound counted the composer's OWN wrapped rows as rows below the composer. A
+// wake line is a whole Bash command and wraps to several rows, so with the status
+// panel already at three to five the sum crossed the bound and the carrier
+// refused every keystroke into exactly the panes it exists to type into — 356 of
+// 370 refusals measured on the Fleet Manager's pane.
+func TestObserveComposerLiveBoundExcludesTheDraft(t *testing.T) {
+	// The Fleet Manager's status panel, captured from the live pane 2026-12-08.
+	panel := "──────────────────────────────────────────────\n" +
+		"  deepseek-v4-flash-max[1m] [███░░] 76% · 760k · 📁 private-personal · 🌿 master\n" +
+		"  ⏵⏵ auto mode on · 2 background tasks · esc to interrupt · ← 4 agents\n" +
+		"  ⏺ main\n" +
+		"  ◯ supervisor:fleet-drive  waiting on 1 shell · since 12:14 AM\n"
+	// The gate line the carrier typed into that pane, wrapped to six rows.
+	draft := "❯ attention gate: 1130744a587b3e9a7c71ee0abf2915a2 (Every Progress-Stalled\n" +
+		"  Flagged Row Runs in a Live Session or Carries a Named Reason) target=\"fleet\"\n" +
+		"  class=\"approve\": Bash: cd /workspaces/claude-supervisor\n" +
+		"  && for k in 045b8af1 4f0b1f82 7df5cdbf cf9456fb 9f23b011 4ba5b6a8 1d64f08a\n" +
+		"  c9ca2af1 0bf2cbc3 85300 6c2b1a7e 3f9d0c14 88a1b2c3 5e6f7a8b 9c0d1e2f\n" +
+		"  3a4b5c6d7e8f9012\n"
+
+	t.Run("a six-row draft over a five-row panel is live", func(t *testing.T) {
+		obs := observeComposerText("output\n" + draft + "\n" + panel)
+		if obs.State != ComposerBusy {
+			t.Fatalf("state = %q, want busy", obs.State)
+		}
+		if len(obs.Rows) != 6 {
+			t.Fatalf("rows = %d, want 6", len(obs.Rows))
+		}
+		if !obs.Live {
+			t.Fatalf("live = false, want true — five continuation rows plus a five-row " +
+				"panel is ten rows below the glyph, and only the panel may count")
+		}
+	})
+
+	t.Run("the same draft is still not live when the panel alone overflows", func(t *testing.T) {
+		obs := observeComposerText("output\n" + draft + "\n" + panel +
+			strings.Repeat("  ◯ another running task\n", 9))
+		if obs.Live {
+			t.Fatalf("live = true, want false — fourteen panel rows is past the bound")
 		}
 	})
 }

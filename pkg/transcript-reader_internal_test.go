@@ -481,3 +481,74 @@ var _ = Describe("transcript reader", func() {
 		})
 	})
 })
+
+var _ = Describe("recent tail cache", func() {
+	const cacheSessionID = "22222222-3333-4444-5555-666666666666"
+
+	var root string
+	var concrete *transcriptReader
+
+	BeforeEach(func() {
+		root = GinkgoT().TempDir()
+		cast, ok := NewTranscriptReader(root).(*transcriptReader)
+		Expect(ok).To(BeTrue())
+		concrete = cast
+	})
+
+	It("serves the same tail while the transcript is unchanged", func() {
+		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+
+		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		second, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(second).To(Equal(first))
+	})
+
+	It("invalidates the cache when the transcript grows", func() {
+		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+
+		Expect(os.WriteFile(
+			path,
+			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			0o600,
+		)).To(Succeed())
+
+		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(ok).To(BeTrue())
+		Expect(string(grown)).To(ContainSubstring(`"assistant"`))
+	})
+
+	It("keeps the cached tail a superset of a fresh read after the window rolls", func() {
+		// ⚠️ readRecentTail stops on managerTailSpansWindow, so its result depends
+		// on wall-clock as well as the file. The cache is safe only because a tail
+		// read EARLIER spans a window that started earlier, making it a superset of
+		// whatever a later read would return — which is what lets the window roll
+		// without the cached answer going stale in the direction that matters.
+		path := writeTranscript(
+			root,
+			cacheSessionID,
+			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+		)
+
+		cached, ok := concrete.recentTail(path, 50*time.Millisecond)
+		Expect(ok).To(BeTrue())
+
+		// Let the window roll past the only records in the file.
+		time.Sleep(150 * time.Millisecond)
+
+		served, ok := concrete.recentTail(path, 50*time.Millisecond)
+		Expect(ok).To(BeTrue())
+		Expect(served).To(Equal(cached))
+
+		fresh, ok := readRecentTail(path, 50*time.Millisecond)
+		Expect(ok).To(BeTrue())
+		// A fresh read at the rolled window is a SUFFIX of the cached one: the
+		// cached tail still covers everything the window can still see, so serving
+		// it cannot hide a record the caller would otherwise count.
+		Expect(strings.HasSuffix(string(served), string(fresh))).To(BeTrue())
+	})
+})

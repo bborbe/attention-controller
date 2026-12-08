@@ -169,6 +169,18 @@ type Item struct {
 	// it supersedes those three as the question units, and Payload becomes the
 	// card's title rather than a question.
 	Questions Questions `json:"questions,omitempty"`
+	// AskTool is the harness tool whose call raised this item, as the producer's
+	// own hook record names it (`AskUserQuestion`, `Bash`, …). Empty when the
+	// event carried no tool — a `Stop` closer is the case that matters.
+	//
+	// ⚠️ It exists to make "a menu is open in this session" PROVEN rather than
+	// guessed. A closer `👤 You: pick — …` line and a single-question
+	// AskUserQuestion both reach the store as `message` + `hook` + `options`, so
+	// options alone cannot separate them: the menu arm waited for a menu a closer
+	// never shows, gave up after 15 cycles and lost the operator's answer. The
+	// Python watcher read `tool_name` off the hook record directly; this field is
+	// where the Go path carries the same fact.
+	AskTool string `json:"ask_tool,omitempty"`
 	// State is where the item is in its lifecycle. Written by the store.
 	State State `json:"state"`
 	// CreatedAt is when the item entered the stack. Written by the store.

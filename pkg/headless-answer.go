@@ -512,11 +512,12 @@ func (d *headlessAnswerDelivery) settle(
 		attempts,
 		reason,
 	)
-	if _, err := d.store.RecordAttempt(
+	if _, err := d.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherCarrier,
 		outcome,
+		reason,
 		targetSession,
 	); err != nil {
 		glog.Warningf(
@@ -639,11 +640,12 @@ func (d *headlessAnswerDelivery) settleUndeliverable(
 		attempts,
 		reason,
 	)
-	if _, err := d.store.RecordAttempt(
+	if _, err := d.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
+		reason,
 		targetSession,
 	); err != nil {
 		glog.Warningf(
@@ -679,11 +681,12 @@ func (d *headlessAnswerDelivery) markLostOnce(
 	if marked {
 		return
 	}
-	if _, err := d.store.RecordAttempt(
+	if _, err := d.store.RecordAttemptWithReason(
 		ctx,
 		item.ItemID,
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
+		reason,
 		targetSession,
 	); err != nil {
 		// Cleared on failure so a later cycle writes it: a terminal state with no
@@ -788,7 +791,7 @@ func AnswerTurnText(ctx context.Context, item Item, answerContext AnswerContext)
 		builder.WriteString(itemContext)
 		builder.WriteString("\n")
 	}
-	if options := menuOptionLines(ctx, item); len(options) > 0 {
+	if options := menuOptionLines(item); len(options) > 0 {
 		builder.WriteString("\nOptions offered:\n")
 		for _, option := range options {
 			builder.WriteString(option)
@@ -870,18 +873,27 @@ func answerLine(answer *Answer) (string, bool) {
 
 // menuOptionLines renders each question unit's offered options, so the answer's
 // label can be read against the choices it was picked from.
-func menuOptionLines(ctx context.Context, item Item) []string {
-	questions, ok := MenuQuestionsOf(ctx, item)
-	if !ok {
-		return nil
+//
+// ⚠️ It reads the item's own options, NOT MenuQuestionsOf. The menu-arm predicate
+// answers "is a menu open in a pane", which is false for a closer card — but a
+// closer's choices are still the choices the answer was picked from, and a
+// headless worker reads them in the same message. Keying this on the arm
+// predicate would silently drop the "Options offered" block for every closer.
+func menuOptionLines(item Item) []string {
+	units := item.Questions
+	if len(units) == 0 {
+		if len(item.Options) == 0 {
+			return nil
+		}
+		units = Questions{{Options: item.Options}}
 	}
-	lines := make([]string, 0, len(questions))
-	for _, question := range questions {
-		if len(question.Labels) == 0 {
+	lines := make([]string, 0, len(units))
+	for _, question := range units {
+		if len(question.Options) == 0 {
 			continue
 		}
 		lines = append(lines, "- "+questionName(question.Tab)+": "+
-			strings.Join(question.Labels, " / "))
+			strings.Join(optionLabels(question.Options), " / "))
 	}
 	return lines
 }

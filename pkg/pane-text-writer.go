@@ -215,20 +215,32 @@ func (w *weztermPaneTextWriter) ObserveComposer(
 	ctx context.Context,
 	pane int,
 ) ComposerObservation {
-	text, ok := w.Text(ctx, pane)
+	// ⚠️ Read WITH escapes: the composer's prompt suggestion is drawn faint and is
+	// only distinguishable from a typed draft by its attribute (see
+	// observeComposerText).
+	text, ok := w.text(ctx, pane, true)
 	if !ok {
 		return ComposerObservation{State: ComposerUnknown}
 	}
 	return observeComposerText(text)
 }
 
-// observeComposerText classifies one captured pane text.
+// observeComposerText classifies one captured pane text, which may carry SGR
+// escapes (`get-text --escapes`) or be plain.
 //
 // ⚠️ It is a pure function so the parser is exercised against captured pane text
 // rather than against an injected state — the injection let a parser defect and
 // a test both pass.
+//
+// ⚠️ FAINT text is not part of the draft. After idle compaction Claude Code draws
+// a predicted next prompt in the empty composer, faint (SGR 2): `❯ ESC[0;2m/compact`.
+// Read without attributes it is indistinguishable from a human's draft, so every
+// board answer to that pane was refused as "composer holds text this delivery did
+// not type" and its card reopened (measured 2026-12-06, panes 12, 14, 5). The
+// draft is therefore read from the faint-free rendering; everything else — the
+// dialog footer, the live bound — still reads every visible character.
 func observeComposerText(text string) ComposerObservation {
-	lines := strings.Split(text, "\n")
+	lines, drafts := splitPaneText(text)
 	composerAt := -1
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-composerScanLines; i-- {
 		if strings.HasPrefix(lines[i], composerPromptGlyph) {
@@ -245,20 +257,137 @@ func observeComposerText(text string) ComposerObservation {
 	if hasDialogFooter(lines, composerAt) {
 		return ComposerObservation{State: ComposerDialog}
 	}
-	content := composerDraft(lines, composerAt)
-	live := composerIsLive(lines, composerAt)
+	// ⚠️ A multi-word suggestion draws its SEPARATING spaces at normal weight
+	// (pane 14: `ESC[0;2mapprove ESC[0m ESC[0;2mRecord …`), so removing the faint
+	// runs leaves a row of spaces that would read as a human's space-only draft.
+	// Whitespace on a row that drew faint text belongs to the suggestion; a
+	// space-only draft with no faint text on its row stays busy.
+	if draft := composerContent(drafts[composerAt]); draft != composerContent(lines[composerAt]) &&
+		strings.TrimSpace(draft) == "" {
+		drafts[composerAt] = composerPromptGlyph
+	}
+	rows := composerRows(drafts, composerAt)
+	content := strings.Join(rows, "")
+	live := composerIsLive(lines, composerAt, len(rows))
 	if content == "" || isComposerPlaceholder(content) {
 		return ComposerObservation{State: ComposerEmpty, Live: live}
 	}
-	if isMenuRow(composerContent(lines[composerAt]), lines) {
+	if isMenuRow(composerContent(drafts[composerAt]), lines) {
 		return ComposerObservation{State: ComposerDialog, Live: live}
 	}
 	return ComposerObservation{
 		State: ComposerBusy,
 		Line:  content,
-		Rows:  composerRows(lines, composerAt),
+		Rows:  rows,
 		Live:  live,
 	}
+}
+
+// splitPaneText splits captured pane text into rows twice: `lines` holds every
+// visible character, `drafts` the same rows with faint (SGR 2) runs removed.
+// Escape sequences and carriage returns are dropped from both, so plain text
+// yields two identical slices.
+//
+// ⚠️ The faint attribute is tracked across rows, not reset per row: a terminal
+// keeps SGR state over a line break.
+func splitPaneText(text string) ([]string, []string) {
+	var lines, drafts []string
+	var line, draft strings.Builder
+	faint := false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch c {
+		case '\n':
+			lines = append(lines, line.String())
+			drafts = append(drafts, draft.String())
+			line.Reset()
+			draft.Reset()
+		case '\r':
+		case 0x1b:
+			i, faint = skipEscape(text, i, faint)
+		default:
+			line.WriteByte(c)
+			if !faint {
+				draft.WriteByte(c)
+			}
+		}
+	}
+	lines = append(lines, line.String())
+	drafts = append(drafts, draft.String())
+	return lines, drafts
+}
+
+// skipEscape consumes the escape sequence starting at text[i] (an ESC byte) and
+// returns the index of its last byte plus the faint state after it. Only SGR
+// (`CSI … m`) changes the state; OSC, charset designations and every other
+// sequence are skipped whole.
+func skipEscape(text string, i int, faint bool) (int, bool) {
+	if i+1 >= len(text) {
+		return i, faint
+	}
+	switch text[i+1] {
+	case '[':
+		j := i + 2
+		for j < len(text) && (text[j] < 0x40 || text[j] > 0x7e) {
+			j++
+		}
+		if j >= len(text) {
+			return len(text) - 1, faint
+		}
+		if text[j] == 'm' {
+			faint = applySGR(text[i+2:j], faint)
+		}
+		return j, faint
+	case ']':
+		return skipOSC(text, i), faint
+	case '(', ')', '*', '+':
+		// Charset designation: ESC ( B.
+		return min(i+2, len(text)-1), faint
+	}
+	return i + 1, faint
+}
+
+// skipOSC returns the index of the last byte of the OSC sequence (e.g. a
+// hyperlink) starting at text[i]; it ends at BEL or ST (ESC \).
+func skipOSC(text string, i int) int {
+	for j := i + 2; j < len(text); j++ {
+		if text[j] == 0x07 {
+			return j
+		}
+		if text[j] == 0x1b && j+1 < len(text) && text[j+1] == '\\' {
+			return j + 1
+		}
+	}
+	return len(text) - 1
+}
+
+// applySGR returns the faint state after one SGR parameter list.
+//
+// ⚠️ Extended colours carry their own numeric arguments (`38;2;r;g;b`,
+// `38;5;n`) — a literal `2` among them is a colour component, not faint.
+func applySGR(params string, faint bool) bool {
+	if params == "" {
+		return false
+	}
+	fields := strings.Split(params, ";")
+	for k := 0; k < len(fields); k++ {
+		switch fields[k] {
+		case "", "0", "22":
+			faint = false
+		case "2":
+			faint = true
+		case "38", "48", "58":
+			if k+1 < len(fields) {
+				switch fields[k+1] {
+				case "5":
+					k += 2
+				case "2":
+					k += 4
+				}
+			}
+		}
+	}
+	return faint
 }
 
 // composerRows returns the composer's rows, first row first.
@@ -287,11 +416,6 @@ func composerRows(lines []string, composerAt int) []string {
 		rows = append(rows, strings.TrimLeft(row, " \t"))
 	}
 	return rows
-}
-
-// composerDraft returns the composer's whole draft as one string, for logging.
-func composerDraft(lines []string, composerAt int) string {
-	return strings.Join(composerRows(lines, composerAt), "")
 }
 
 // composerPlaceholders are the hints the TUI draws INSIDE the composer when it
@@ -327,21 +451,47 @@ func isSeparatorRow(row string) bool {
 	return trimmed == "" && row != ""
 }
 
-// composerIsLive reports whether the composer line is drawn at the bottom of the
-// pane: at most liveComposerRows non-blank rows sit below it.
+// composerIsLive reports whether the input box is drawn at the bottom of the
+// pane: a separator rule sits below the composer, and at most liveComposerRows
+// non-blank rows sit below that rule.
 //
-// ⚠️ The status panel under the input is six rows in the observed layout and
-// grows with the task list, so this bound is not zero. It is still far tighter
-// than composerScanLines, which exists to CLASSIFY a pane, not to authorise a
-// keystroke.
-func composerIsLive(lines []string, composerAt int) bool {
+// ⚠️ The bound is measured from the RULE, never from the glyph. The rows between
+// the glyph and the rule are the draft's own wrap, and counting them was the
+// 2026-12-08 defect: a wake line is a whole Bash command and wraps to 3–6 rows by
+// itself, so with the status panel already at 3–5 the sum crossed the bound and
+// the carrier refused every keystroke into exactly the panes it exists to type
+// into. The line sat in the composer until the operator pressed Enter by hand.
+// Measured on the live board: 356 of 370 `composer is not drawn at the bottom of
+// the pane` refusals were on the Fleet Manager's pane, 149 of them in one hour.
+//
+// ⚠️ The rule is what distinguishes the live input from an ECHO higher up the
+// transcript. Counting from the draft's end alone would not: a Claude Code
+// transcript indents its rows, so composerRows absorbs them as continuations and
+// the echo would read as live with nothing below it. A pane with no rule under
+// the glyph is an echo, and no keystroke is sent into it.
+//
+// ⚠️ The status panel under the rule is three to five rows in the observed
+// layout and grows with the task list, so this bound is not zero. It is still far
+// tighter than composerScanLines, which exists to CLASSIFY a pane, not to
+// authorise a keystroke.
+func composerIsLive(lines []string, composerAt int, draftRows int) bool {
 	below := 0
-	for i := composerAt + 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) != "" {
-			below++
+	seenRule := false
+	for i := composerAt + draftRows; i < len(lines) && i <= composerAt+composerScanLines; i++ {
+		row := strings.TrimSpace(lines[i])
+		if row == "" {
+			continue
 		}
+		if !seenRule {
+			if !isSeparatorRow(row) {
+				return false
+			}
+			seenRule = true
+			continue
+		}
+		below++
 	}
-	return below <= liveComposerRows
+	return seenRule && below <= liveComposerRows
 }
 
 // composerContent strips the prompt glyph and the single padding character it
@@ -419,27 +569,38 @@ const menuScanLines = 12
 // composerIsLive and the fact that `busy` never types, not this number.
 const composerScanLines = 40
 
-// liveComposerRows is how many non-blank rows may sit below a composer line for
-// a KEYSTROKE to be sent into it.
+// liveComposerRows is how many non-blank rows may sit below the input box's rule
+// for a KEYSTROKE to be sent into the composer.
 //
-// ⚠️ Much tighter than composerScanLines. The observed status panel is six rows,
-// so eight leaves headroom; an echoed copy of the carrier's own line further up
-// the transcript is then not mistaken for the live input.
-const liveComposerRows = 8
+// ⚠️ Much tighter than composerScanLines, and measured against the status panel
+// ALONE — the draft's own wrapped rows no longer count (see composerIsLive). The
+// observed panel is three to five rows (rule, model, mode, then the `⏺ main` task
+// list at one row per running task), so twelve leaves a manager room for six
+// running tasks; an echoed copy of the carrier's own line further up the
+// transcript is still far below this bound and is not mistaken for live input.
+const liveComposerRows = 12
 
 // Text returns the pane's visible text.
 func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {
+	return w.text(ctx, pane, false)
+}
+
+// text returns the pane's visible text, with its SGR/OSC escapes when escapes is
+// set.
+func (w *weztermPaneTextWriter) text(ctx context.Context, pane int, escapes bool) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, paneTextTimeout)
 	defer cancel()
 	binary, err := resolveWezterm(ctx)
 	if err != nil {
 		return "", false
 	}
+	args := []string{"cli", "--no-auto-start", "get-text", "--pane-id", strconv.Itoa(pane)}
+	if escapes {
+		args = append(args, "--escapes")
+	}
 	// #nosec G204 -- see SendText: `binary` comes from the fixed candidate list
 	// via exec.LookPath, never from caller or request input.
-	cmd := exec.CommandContext(
-		ctx, binary, "cli", "--no-auto-start", "get-text", "--pane-id", strconv.Itoa(pane),
-	)
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.WaitDelay = paneListingWaitDelay
 	raw, err := cmd.Output()
 	if err != nil {

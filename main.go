@@ -419,7 +419,12 @@ type storeDeps struct {
 	notifier        pkg.AttentionChangeNotifier
 	boardMetrics    pkg.Metrics
 	livenessChecker pkg.SessionLivenessChecker
-	tasks           pkg.TaskIndex
+	// boardToken is the per-process token the board page carries and the answer
+	// route verifies. Minted once here so the page and the verifier cannot hold
+	// different values — two mints would make every board answer unverified with
+	// no error to show for it.
+	boardToken string
+	tasks      pkg.TaskIndex
 	// claims is the ONE live-invocation store this process hands to every
 	// reader and writer of a claim: the claim routes, the board's row render and
 	// the watcher's hold sweep. It shares the process's db handle, so it reads
@@ -484,13 +489,25 @@ func (a *application) createStoreDeps(
 
 	// The stage-delta histogram is registered on the same default registry, and
 	// takes the process context so a cancelled process stops its reads.
-	boardmetrics.NewStageDeltaCollector(
+	stageDelta := boardmetrics.NewStageDeltaCollector(
 		ctx,
 		prometheus.DefaultRegisterer,
 		store,
 		libtime.NewCurrentDateTime(),
 	)
+	// The fold runs on its own loop, never inside a scrape. main is the one
+	// place a goroutine is permitted (go-concurrency/no-raw-go-func).
+	stageDeltaRunner, ok := stageDelta.(interface{ Run() })
+	if !ok {
+		return storeDeps{}, errors.New(ctx, "stage-delta collector does not expose Run")
+	}
+	go stageDeltaRunner.Run()
+	boardToken, err := handler.MintBoardToken()
+	if err != nil {
+		return storeDeps{}, errors.Wrap(ctx, err, "mint board token failed")
+	}
 	return storeDeps{
+		boardToken:      boardToken,
 		store:           store,
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
@@ -1159,7 +1176,7 @@ func (a *application) createHTTPServer(
 		// board answer whether a hook invocation is still waiting for it. The
 		// liveness checker is what the answerer observation derives from.
 		registerAttentionAPIRoutes(
-			router, store, deps.claims, a.TTSURL, deps.livenessChecker,
+			router, store, deps.claims, a.TTSURL, deps.livenessChecker, deps.boardToken,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1238,17 +1255,18 @@ func (a *application) createHTTPServer(
 		// interval of loss counting and loses nothing, so it logs action=error and
 		// keeps ticking.
 		// ⚠️ The capacity must EXCEED the number of `runner.Add` sites reachable
-		// from here in the MAXIMAL configuration (twenty-one: eighteen in main.go
+		// from here in the MAXIMAL configuration (twenty-three: twenty in main.go
 		// plus one each in manager_wake_wiring.go, compact_trio_wiring.go and
 		// watcher_reaper_wiring.go — settle arm, jump listener, store API listener
-		// and watcher reaper all enabled), not equal it. The runner buffers
+		// and watcher reaper all enabled; the stage-delta backfill job is the
+		// twentieth in main.go), not equal it. The runner buffers
 		// `make(chan Func, maxConcurrent)` and `Add` blocks before `Run` drains,
 		// so a full buffer hangs startup with no log line — one spare slot is the
 		// margin, as 6→7, 10→11 and 12→19 before it. Count the sites, not the
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(23)
+		runner := run.NewConcurrentRunner(24)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1260,6 +1278,14 @@ func (a *application) createHTTPServer(
 		if err := a.addAttentionStoreAPIListener(ctx, runner, store, deps.claims); err != nil {
 			return err
 		}
+		// ⚠️ Registered on every host, the cluster backend included: both serve the
+		// stage-delta collector, and the fill must never fall back onto its scrape
+		// path. A store whose marker is already set returns at once.
+		runner.Add(ctx, pkg.NewStageDeltaBackfillJob(
+			store,
+			libtime.NewCurrentDateTime(),
+			pkg.StageDeltaBackfillRetryInterval,
+		).Run)
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
@@ -1510,7 +1536,11 @@ func (a *application) addAttentionWatcherJobs(
 	// Two writers would be two subprocess paths whose failure semantics could
 	// drift — the same reason the pane lister is built once above.
 	writer := pkg.NewWeztermPaneTextWriter(panes)
-	carrier := pkg.NewPaneCarrier(writer, pkg.NewTranscriptReader(transcriptRoot))
+	carrier := pkg.NewPaneCarrier(
+		writer,
+		pkg.NewTranscriptReader(transcriptRoot),
+		store,
+	)
 	// One store sink, two consumers: the ingest job forwards hook events and the
 	// hold-release arm posts an expired gate. A second sink would be a second
 	// mapping from the same event onto the same schema.
@@ -1910,7 +1940,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil)
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "")
 	return router
 }
 

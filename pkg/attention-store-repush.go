@@ -51,6 +51,11 @@ func (a *attentionStore) updateExistingIfLive(
 	existing.AnswerMechanism = request.AnswerMechanism
 	existing.AnswerCardinality = request.AnswerCardinality
 	existing.Questions = request.Questions
+	// ⚠️ Same rule: a re-push that drops `ask_tool` must not leave a stale one
+	// behind. The menu arm keys on it, so a stale `AskUserQuestion` on a card
+	// re-declared as a closer would send it back to the arm that can never carry
+	// it.
+	existing.AskTool = request.AskTool
 	// A suppressed re-push is a re-ask of the same question, and this block
 	// already resets CreatedAt to now for exactly that reason — so the ask time
 	// follows the same rule, including the case where the re-push carries none

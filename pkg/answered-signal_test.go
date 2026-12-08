@@ -198,7 +198,7 @@ func positiveMenuCard(id string) pkg.Item {
 func drivePaneArm(signaller pkg.AnsweredSignaller, item pkg.Item) *recordingCarrier {
 	store := &mocks.AttentionStore{}
 	store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-	store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+	store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 	store.ReadBoardReturns(pkg.Items{item}, nil)
 	carrier := &recordingCarrier{verdict: pkg.DeliveryOK}
 	job := pkg.NewAttentionWatcherJob(
@@ -213,7 +213,7 @@ func drivePaneArm(signaller pkg.AnsweredSignaller, item pkg.Item) *recordingCarr
 // driveHeadlessArm drives one DeliveryOK through the headless arm.
 func driveHeadlessArm(signaller pkg.AnsweredSignaller, item pkg.Item) *fakeMessageWrapper {
 	store := &mocks.AttentionStore{}
-	store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+	store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 	wrapper := &fakeMessageWrapper{verdicts: []pkg.DeliveryVerdict{pkg.DeliveryOK}}
 	contexts := &fakeAnswerContext{context: pkg.AnswerContext{Cwd: "/tmp/ws"}}
 	delivery := pkg.NewHeadlessAnswerDelivery(
@@ -230,7 +230,7 @@ func driveHeadlessArm(signaller pkg.AnsweredSignaller, item pkg.Item) *fakeMessa
 func driveMenuArm(signaller pkg.AnsweredSignaller, item pkg.Item) *fakeMenuWriter {
 	store := &mocks.AttentionStore{}
 	store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-	store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+	store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 	store.ReadBoardReturns(pkg.Items{item}, nil)
 	locator := &fakeLocator{verdict: pkg.DeliveryOK, pane: 42}
 	writer := &fakeMenuWriter{
@@ -253,7 +253,7 @@ func driveMenuArm(signaller pkg.AnsweredSignaller, item pkg.Item) *fakeMenuWrite
 // driveSettleArm drives one DeliveryOK through the routine-gate settle arm.
 func driveSettleArm(signaller pkg.AnsweredSignaller, item pkg.Item) *fakeWrapper {
 	store := &mocks.AttentionStore{}
-	store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+	store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 	store.ReadReturns(pkg.Items{item}, nil)
 	store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
 	wrapper := &fakeWrapper{
@@ -326,7 +326,7 @@ var _ = Describe("AnsweredSignalsOnceAcrossTicks", func() {
 	It("signals one answered card exactly once over three ticks", func() {
 		store := &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.ReadBoardReturns(pkg.Items{signalledPaneItem("item-1")}, nil)
 		carrier := &recordingCarrier{verdict: pkg.DeliveryOK}
 		recorder := &recordingAnsweredSignalRecorder{}
@@ -346,7 +346,7 @@ var _ = Describe("AnsweredSignalsOnceAcrossTicks", func() {
 	It("signals a second answered card its own single signal", func() {
 		store := &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.ReadBoardReturns(pkg.Items{
 			signalledPaneItem("item-1"),
 			signalledPaneItem("item-2"),
@@ -369,7 +369,7 @@ var _ = Describe("AnsweredWhileDownSignalsOnRestart", func() {
 	It("signals an answer that arrived while the job was down on the first tick", func() {
 		store := &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.ReadBoardReturns(pkg.Items{signalledPaneItem("item-1")}, nil)
 		recorder := &recordingAnsweredSignalRecorder{}
 		job := pkg.NewAttentionWatcherJob(
@@ -386,7 +386,7 @@ var _ = Describe("AnsweredWhileDownSignalsOnRestart", func() {
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
 			"item-1": {ItemID: pkg.ItemID("item-1"), Status: pkg.DeliveredStatus},
 		}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.ReadBoardReturns(pkg.Items{signalledPaneItem("item-1")}, nil)
 		carrier := &recordingCarrier{verdict: pkg.DeliveryOK}
 		recorder := &recordingAnsweredSignalRecorder{}
@@ -467,7 +467,7 @@ var _ = Describe("FailOpenOnErrorMalformedDeadline", func() {
 	It("emits nothing on an error, a malformed record or a deadline, then recovers", func() {
 		store := &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 
 		malformed := signalledPaneItem("item-malformed")
 		malformed.LivenessRef = pkg.LivenessRef("unparseable")

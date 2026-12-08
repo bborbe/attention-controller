@@ -105,6 +105,14 @@ func wakeItem(id string, session string) pkg.Item {
 	}
 }
 
+// goalWakeItem builds one open card whose stored target names a goal — the
+// routing decision keeps() reads.
+func goalWakeItem(id string, session string, goal string) pkg.Item {
+	item := wakeItem(id, session)
+	item.Target = pkg.Target(pkg.GoalTargetPrefix + goal)
+	return item
+}
+
 // ledgerRow builds one spawn-ledger row.
 func ledgerRow(session string, role string, spawner string) pkg.SessionLedgerEntry {
 	return pkg.SessionLedgerEntry{
@@ -980,6 +988,40 @@ var _ = Describe("manager wake job", func() {
 				pkg.WithManagerWakeGoalScope(&stubGoalScope{noTask: true}),
 				pkg.WithManagerWakeFleetRegistry(fleet),
 			))
+			Expect(carrier.recorded()).To(BeEmpty())
+		},
+	)
+
+	It(
+		"TestGoalManagerWithoutLedgerRowIsStillWoken — a goal-targeted card reaches a tab-started goal manager",
+		func() {
+			// ⚠️ The regression this change exists for. `keeps()` routes by the
+			// stored target and `ownsTier` compares the manager's own subject —
+			// but `liveManagers()` enumerated the ledger, and a goal manager
+			// started in a plain tab (or resumed) writes no ledger row, while the
+			// goal page's stamp still resolves it. Measured 2026-12-04 on
+			// v0.121.0: 204 of 281 produced tier-manager cards targeted a goal
+			// whose live manager (`0817a46b`) had a heartbeat and no ledger row,
+			// and no wake was typed for any of them.
+			scope := &stubGoalScope{
+				subjects: map[string]stubSubject{
+					"goal-mgr-1": {goal: "Goal G", ok: true},
+				},
+				goalOwner: map[string]string{"producer-1": "goal-mgr-1"},
+			}
+			live["goal-mgr-1"] = true
+			// The ledger carries NO row for goal-mgr-1.
+			ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+			store.ReadReturns(pkg.Items{goalWakeItem("item-1", "producer-1", "Goal G")}, nil)
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(scope)))
+			Expect(carrier.sessions()).To(Equal([]string{"goal-mgr-1"}))
+
+			// Negative control: the same owner, not live, is typed nowhere —
+			// adding it must never wake a dead goal owner.
+			carrier = newWakeRecordingCarrier()
+			live["goal-mgr-1"] = false
+			store.ReadReturns(pkg.Items{goalWakeItem("item-1", "producer-1", "Goal G")}, nil)
+			flushBatch(newJob(pkg.WithManagerWakeGoalScope(scope)))
 			Expect(carrier.recorded()).To(BeEmpty())
 		},
 	)

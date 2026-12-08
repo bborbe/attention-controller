@@ -24,6 +24,7 @@ type recordingCarrier struct {
 	calls   []string
 	entries []*pkg.PaneDelivery
 	verdict pkg.DeliveryVerdict
+	reason  string
 }
 
 func (c *recordingCarrier) TypeIntoPane(
@@ -34,6 +35,9 @@ func (c *recordingCarrier) TypeIntoPane(
 ) (pkg.DeliveryVerdict, string) {
 	c.calls = append(c.calls, delivery.StoreItemID+"="+text)
 	c.entries = append(c.entries, delivery)
+	if c.reason != "" {
+		return c.verdict, c.reason
+	}
 	return c.verdict, "scripted"
 }
 
@@ -78,7 +82,7 @@ var _ = Describe("attention watcher delivery job", func() {
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		carrier = &recordingCarrier{verdict: pkg.DeliveryOK}
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, libtime.NewCurrentDateTime(),
@@ -92,8 +96,8 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
 		Expect(carrier.calls).To(ConsistOf("item-1=allow"))
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -161,7 +165,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		store.ReadBoardReturns(pkg.Items{held}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
 		Expect(store.SettleAnswerCallCount()).To(Equal(1),
 			"the held card leaves the open set only after delivery was observed")
 		_, itemID := store.SettleAnswerArgsForCall(0)
@@ -202,9 +206,10 @@ var _ = Describe("attention watcher delivery job", func() {
 		}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 	})
 
 	It("records the retry as an attempt so the card is not never_attempted", func() {
@@ -219,8 +224,8 @@ var _ = Describe("attention watcher delivery job", func() {
 			answeredItem("item-1", "operator", pkg.Decision("allow")),
 		}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, attemptCarrier, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, attemptCarrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome),
 			"a retry is an arm having looked, not a failure and not silence")
 		Expect(attemptCarrier).NotTo(Equal("watcher:gate-resolved"),
@@ -236,9 +241,9 @@ var _ = Describe("attention watcher delivery job", func() {
 			answeredItem("item-1", "operator", pkg.Decision("allow")),
 		}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
 
-		_, _, attemptCarrier, outcome, _ := store.RecordAttemptArgsForCall(0)
+		_, _, attemptCarrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome))
 		// The store now carries this arm's own retry record; the next cycle must
 		// not write it again.
@@ -253,7 +258,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		}, nil)
 
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
 	})
 
 	It(
@@ -272,8 +277,8 @@ var _ = Describe("attention watcher delivery job", func() {
 			}, nil)
 			Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
-			Expect(store.RecordAttemptCallCount()).To(Equal(1))
-			_, _, attemptCarrier, outcome, _ := store.RecordAttemptArgsForCall(0)
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+			_, _, attemptCarrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 			Expect(outcome).To(Equal(pkg.HeldOutcome),
 				"a resolved verdict is an arm that looked — not a failure, and not silence")
 			Expect(attemptCarrier).To(Equal("watcher:attention-watcher"),
@@ -299,6 +304,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		item := answeredItem("item-1", "operator", pkg.Decision(""))
 		item.ProvenanceClass = pkg.HookProvenanceClass
 		item.AnswerMechanism = pkg.MessageAnswerMechanism
+		item.AskTool = pkg.AskUserQuestionTool
 		item.Options = pkg.AnswerOptions{{Label: "Yes"}}
 		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
 		store.ReadBoardReturns(pkg.Items{item}, nil)
@@ -318,8 +324,8 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
 		Expect(carrier.calls).To(ConsistOf("item-1=declined (no answer given)"))
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -367,7 +373,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
 		Expect(carrier.calls).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(0))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
 	})
 
 	It("hands a pane-less card to the headless arm instead of dropping it", func() {
@@ -387,7 +393,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		// The prose arm attempts the pane first — that is how it learns there is
 		// none — but records nothing: a pane-less session is not a failed delivery.
 		Expect(carrier.calls).To(HaveLen(1))
-		Expect(store.RecordAttemptCallCount()).To(Equal(0))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
 	})
 
 	It("settles a held card after the headless arm delivers it", func() {
@@ -450,8 +456,8 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 
 		wroteFailed := false
-		for i := 0; i < store.RecordAttemptCallCount(); i++ {
-			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(i)
+		for i := 0; i < store.RecordAttemptWithReasonCallCount(); i++ {
+			_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(i)
 			if outcome == pkg.FailedOutcome {
 				wroteFailed = true
 			}
@@ -549,7 +555,7 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(headless.calls).To(Equal([]pkg.ItemID{"item-1"}))
 		// The headless arm settles the card itself; the pane arm records no failure.
-		Expect(store.RecordAttemptCallCount()).To(Equal(0))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
 	})
 
 	It("keeps a live tty session on the pane path", func() {
@@ -563,8 +569,8 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(carrier.calls).To(ConsistOf("item-1=allow"))
 		Expect(headless.calls).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
@@ -580,9 +586,10 @@ var _ = Describe("attention watcher delivery job", func() {
 		}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(headless.calls).To(BeEmpty())
-		Expect(store.RecordAttemptCallCount()).To(Equal(1))
-		_, _, _, outcome, _ := store.RecordAttemptArgsForCall(0)
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, attemptReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(attemptReason).To(MatchRegexp(`\S`), "a failed record must say why")
 		// Parked, not retried in a hot loop, and the park names the missing fallback.
 		Expect(store.ParkDeliveryCallCount()).To(Equal(1))
 		_, park := store.ParkDeliveryArgsForCall(0)
@@ -902,8 +909,8 @@ var _ = Describe("attention watcher delivery job", func() {
 		// is unchanged.
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0))
 		wroteDelivered := false
-		for i := 0; i < store.RecordAttemptCallCount(); i++ {
-			_, _, _, outcome, _ := store.RecordAttemptArgsForCall(i)
+		for i := 0; i < store.RecordAttemptWithReasonCallCount(); i++ {
+			_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(i)
 			if outcome == pkg.DeliveredOutcome {
 				wroteDelivered = true
 			}

@@ -192,7 +192,11 @@ var _ = Describe("Lost-answer total across a restart", func() {
 				nil,
 			)
 			Expect(err).To(BeNil())
-			_, err = store.RecordAttempt(ctx, item.ItemID, "watcher", outcome, "")
+			reason := ""
+			if outcome == pkg.FailedOutcome {
+				reason = "delivery refused: pane reported a failure"
+			}
+			_, err = store.RecordAttemptWithReason(ctx, item.ItemID, "watcher", outcome, reason, "")
 			Expect(err).To(BeNil())
 			_, err = store.Close(ctx, item.ItemID, "", nil)
 			Expect(err).To(BeNil())

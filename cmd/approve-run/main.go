@@ -98,6 +98,27 @@ const (
 	declineLabel = "no"
 	// storeItemIDLen is the hex length of a store item id (128-bit, hex).
 	storeItemIDLen = 32
+
+	// usageText names the state record and the ambiguity a cleared one creates.
+	// A key with no record file and a key that never ran used to look identical;
+	// the evidence log is what tells them apart, so it is documented here where
+	// an operator or a worker reads it before reaching for `rm`.
+	usageText = `approve-run posts one approval card, waits for the answer, and runs the
+command on ` + "`run it`" + `.
+
+State. The per-key record is <state-dir>/<key>.json, where key is the first 40
+hex of sha256(cwd + NUL + cmd). state-dir defaults to
+~/.claude/state/command-approval and honours APPROVE_RUN_STATE_DIR.
+
+Every consumed payload is also appended to <state-dir>/consumed/<key>.jsonl.
+That log is written on each run and never rewritten, so it survives a cleared
+record. A cleared record is NOT a key that never ran: the helper refuses the
+re-run and names the evidence, its used_at and its card id. Deleting the record
+to force a fresh card therefore cannot make a consumed key look new — and a test
+of the duplicate-card refusal can clear a throwaway record and still assert the
+refusal, because the evidence outlives the clear.
+
+`
 	// consumedCarrier names this client in the delivery trail once it commits
 	// to running the approved command.
 	//
@@ -496,11 +517,17 @@ func markUsed(ctx context.Context, dir, key, itemID, payload string) {
 	record.ItemID = itemID
 	record.UsedAt = nowISO(time.Now())
 	if payload != "" {
-		record.Consumed = appendConsumed(record.Consumed, consumedRecord{
+		entry := consumedRecord{
 			Payload: payloadFingerprint(payload),
 			ItemID:  itemID,
 			UsedAt:  record.UsedAt,
-		})
+		}
+		record.Consumed = appendConsumed(record.Consumed, entry)
+		// ⚠️ The evidence log is written OUTSIDE the record file on purpose, so a
+		// later clear of <key>.json cannot erase the proof that this payload ran.
+		if err := appendConsumedEvidence(ctx, dir, key, entry); err != nil {
+			glog.Warningf("approve-run: record consumed evidence for %s failed: %v", itemID, err)
+		}
 	}
 	if err := saveState(ctx, dir, key, record); err != nil {
 		glog.Warningf("approve-run: mark used for %s failed: %v", itemID, err)
@@ -517,6 +544,72 @@ func appendConsumed(list []consumedRecord, entry consumedRecord) []consumedRecor
 		}
 	}
 	return append(out, entry)
+}
+
+// consumedEvidencePath is the append-only evidence log for one key. It lives in a
+// subdirectory of the state dir on purpose: clearing the record file
+// (`rm <key>.json`) is the documented way to force a fresh card, and that clear
+// must not destroy the proof that the key was consumed.
+func consumedEvidencePath(dir, key string) string {
+	return filepath.Join(dir, "consumed", key+".jsonl")
+}
+
+// appendConsumedEvidence appends one executed payload to the key's evidence log.
+// The log is written on every consumption and never rewritten, so a key whose
+// record was cleared stays distinguishable from a key that never ran.
+func appendConsumedEvidence(ctx context.Context, dir, key string, entry consumedRecord) error {
+	path := consumedEvidencePath(dir, key)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return berrors.Wrap(ctx, err, "create consumed evidence dir failed")
+	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "encode consumed evidence failed")
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "open consumed evidence failed")
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		return berrors.Wrap(ctx, err, "write consumed evidence failed")
+	}
+	return nil
+}
+
+// loadConsumedEvidence reads the key's evidence log, one entry per payload. A
+// missing log is no evidence; a malformed line is skipped rather than aborting,
+// so one torn append cannot blind the guard.
+func loadConsumedEvidence(dir, key string) []consumedRecord {
+	raw, err := os.ReadFile(consumedEvidencePath(dir, key))
+	if err != nil {
+		return nil
+	}
+	var out []consumedRecord
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry consumedRecord
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry.Payload != "" {
+			out = appendConsumed(out, entry)
+		}
+	}
+	return out
+}
+
+// findConsumedEvidence returns the evidence entry for a payload, if any.
+func findConsumedEvidence(dir, key, fingerprint string) (consumedRecord, bool) {
+	for _, entry := range loadConsumedEvidence(dir, key) {
+		if entry.Payload == fingerprint {
+			return entry, true
+		}
+	}
+	return consumedRecord{}, false
 }
 
 // stateKeyForItem scans the state dir for the key whose item_id matches.
@@ -1082,6 +1175,25 @@ func refuseConsumedReRun(
 		}
 	}
 
+	// ⚠️ The evidence log is checked next, and this is the branch that survives a
+	// clear. <key>.json is both the guard's state and its evidence, so the
+	// documented way to force a fresh card — delete that file — destroys the only
+	// in-record tombstone. The log is appended on every consumption and never
+	// rewritten, so a key whose record was cleared still refuses, and says which
+	// of the two states it is in, instead of silently treating the run as new.
+	key := stateKey(cmd, cwd)
+	if done, ok := findConsumedEvidence(opts.StateDir, key, fingerprint); ok {
+		if record.UsedAt == "" && record.ItemID == "" {
+			return refuseClearedRecord(
+				opts,
+				consumedEvidencePath(opts.StateDir, key),
+				done.ItemID,
+				done.UsedAt,
+			), true
+		}
+		return refuseAlreadyConsumed(opts, done.ItemID, done.UsedAt), true
+	}
+
 	// The cited card covers a record written before the consumed list existed.
 	if record.UsedAt == "" || record.ItemID == "" {
 		return 0, false
@@ -1109,6 +1221,23 @@ func refuseAlreadyConsumed(opts options, itemID, usedAt string) int {
 		"REFUSED: %s was already consumed at %s — the approved command ran, or its answer was consumed before it started; re-running would post a card the store closes as a redundant re-raise. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
 		itemID,
 		usedAt,
+		itemID,
+		approveLabel,
+	)
+	return exitRefused
+}
+
+// refuseClearedRecord prints the refusal for a key whose state record is gone but
+// whose consumed evidence survives it. Without this branch a cleared record and a
+// key that never ran printed identically, so the helper could not tell the
+// operator which one it was looking at.
+func refuseClearedRecord(opts options, evidencePath, itemID, usedAt string) int {
+	fmt.Fprintf(
+		opts.Stdout,
+		"REFUSED: this key has no state record — it was cleared — but the consumed evidence at %s records this payload as already run at %s on card %s; a cleared record is not a key that never ran. To run it again, cite the answer: -resume %s -expect-option '%s'; nothing ran\n",
+		evidencePath,
+		usedAt,
+		itemID,
 		itemID,
 		approveLabel,
 	)
@@ -1229,6 +1358,11 @@ func main() {
 	}
 	flags := flag.NewFlagSet("approve-run", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	flags.Usage = func() {
+		fmt.Fprint(flags.Output(), usageText)
+		fmt.Fprintln(flags.Output(), "Flags:")
+		flags.PrintDefaults()
+	}
 	cmd := flags.String("cmd", "", "the exact shell command to run")
 	reason := flags.String("reason", "", "why it is gated; shown above the command")
 	cwd := flags.String("cwd", "", "working directory (default: current)")

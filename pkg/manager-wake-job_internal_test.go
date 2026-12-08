@@ -430,8 +430,8 @@ func (managerAwareScope) GoalOwner(_ string) (string, bool) { return "", false }
 
 func (managerAwareScope) TopicOf(_ string) (string, bool) { return "", false }
 
-func (managerAwareScope) IsManagerOf(session string, target Target) bool {
-	return session == "mgr-1" && target == Target("goal:Goal mgr-1")
+func (managerAwareScope) IsManagerOf(session string, target Target) (bool, bool) {
+	return session == "mgr-1" && target == Target("goal:Goal mgr-1"), true
 }
 
 var _ = Describe("manager wake pass and the own-tier lift", func() {
@@ -534,5 +534,64 @@ var _ = Describe("manager wake pass and the own-tier lift", func() {
 			Expect(emission.ManagerSession).ToNot(Equal("mgr-1"),
 				"the manager's own card is not a wake for it")
 		}
+	})
+})
+
+// SC12 and SC11's ambiguous-send rule, on one build carrying both sides: an
+// uncertain send through the shared sender is counted against the wake budget
+// exactly as this task defines it — reserved before the send, the unrecorded
+// outcome stays spent, never refunded, never retyped as if it had never been sent.
+//
+// The composer half of SC12 ("the line is not left unsubmitted in the manager's
+// composer") is the shared sender's own surface and is asserted there:
+// pkg/pane-carrier_internal_test.go "reports the delivery uncertain and leaves the
+// text exactly as it is".
+//
+// The `no-bare-error-call` rule flags `Expect(job.WakeOnce(ctx)).To(Succeed())`
+// below; it is the file's own idiom and the assertion IS the error check — the
+// rule reads the call's single error return as discarded.
+var _ = Describe("manager wake job uncertain send budget", func() {
+	It("keeps the allowance of an uncertain send and records the line it typed", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, store)
+
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier := &fakeCarrier{verdict: DeliveryRetry}
+		sink := &fakeSink{}
+		job := NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, sink,
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
+		)
+
+		// The first pass only opens the batch; the window must elapse before a pass
+		// attempts delivery and meets the ambiguous answer.
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+		Expect(carrier.deliveries).To(HaveLen(1))
+
+		// ⚠️ The allowance is SPENT. Only cap-1 are still available, so a refund
+		// here would be the defect: an uncertain send counted as if it had never
+		// been sent.
+		for i := 0; i < WakeBudgetCap-1; i++ {
+			granted, err := store.ReserveWake(
+				ctx, item.ItemID, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+			)
+			Expect(err).To(BeNil())
+			Expect(granted).To(BeTrue())
+		}
+		granted, err := store.ReserveWake(
+			ctx, item.ItemID, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+		)
+		Expect(err).To(BeNil())
+		Expect(granted).To(BeFalse(), "the uncertain send's allowance was refunded")
+
+		// And the line it typed is on record, so the next attempt proves it rather
+		// than typing it again.
+		line, ok, err := store.WakeReplayLine(ctx, item.ItemID, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(line).To(Equal(carrier.deliveries[0].line))
 	})
 })

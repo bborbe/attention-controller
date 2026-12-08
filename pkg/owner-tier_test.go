@@ -259,20 +259,25 @@ var _ = Describe("Push computes target and escalate_at", func() {
 
 // managerScope is the vault for the own-tier specs: `stubGoalScope` answers the
 // structural subject, and `IsManagerOf` answers whether the session IS the
-// tier's manager — the distinction the lift needs.
+// tier's manager — the distinction the lift needs. `unknown` makes the scope
+// answer "the page could not be read", which the lift must treat as a lift.
 type managerScope struct {
 	*stubGoalScope
 	managers map[string][]pkg.Target
 	topics   map[string]string
+	unknown  map[string]bool
 }
 
-func (s *managerScope) IsManagerOf(session string, target pkg.Target) bool {
+func (s *managerScope) IsManagerOf(session string, target pkg.Target) (bool, bool) {
+	if s.unknown[session] {
+		return false, false
+	}
 	for _, candidate := range s.managers[session] {
 		if candidate == target {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, true
 }
 
 func (s *managerScope) TopicOf(goal string) (string, bool) {
@@ -510,6 +515,31 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		Expect(err).To(BeNil())
 		Expect(updated.ItemID).To(Equal(first.ItemID))
 		Expect(updated.Target).To(Equal(pkg.FleetTarget), "a re-push must not descend")
+	})
+
+	It("lifts a manager's card when the goal page cannot be read", func() {
+		// ⚠️ The live residual this spec pins: the producer's own subject resolved
+		// from the IN-MEMORY task index while the goal page on disk could not be
+		// read (macOS `operation not permitted` on the vault, 35k+ log lines on the
+		// running board). Treating an unreadable page as "not the manager" stored a
+		// goal manager's card on its own tier, where the wake pass drops it —
+		// measured 2026-12-06T23:29:12Z, item c20dbaf3214ba30bbf9baf01ab380cc4.
+		dir := GinkgoT().TempDir()
+		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
+			"goal-mgr": {GoalName: "G", Goals: []string{"G"}},
+		}}
+		scope := pkg.NewGoalScope(dir, tasks)
+		store := build(
+			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
+			scope, nil,
+		)
+
+		item, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
+		Expect(err).To(BeNil())
+		Expect(item.Target).ToNot(Equal(pkg.Target("goal:G")),
+			"an unreadable goal page must not leave a manager's card on its own tier")
+		Expect(item.Target).To(Equal(pkg.FleetTarget))
+		Expect(item.EscalateAt.Time()).To(Equal(now.Time().Add(pkg.FleetTierWindow)))
 	})
 
 	It("keeps a worker's card on its goal tier", func() {

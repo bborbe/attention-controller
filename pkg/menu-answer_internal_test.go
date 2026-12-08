@@ -56,6 +56,7 @@ var _ = Describe("menu question extraction", func() {
 
 	It("reads a single-question hook menu from the item's options", func() {
 		item := menuItem("item-1", nil)
+		item.AskTool = AskUserQuestionTool
 		item.Options = AnswerOptions{{Label: "Yes"}, {Label: "No"}}
 		item.AnswerCardinality = MultipleAnswerCardinality
 		menu, ok := MenuQuestionsOf(context.Background(), item)
@@ -63,6 +64,37 @@ var _ = Describe("menu question extraction", func() {
 		Expect(menu).To(Equal([]MenuQuestion{
 			{Labels: []string{"Yes", "No"}, Multi: true},
 		}))
+	})
+
+	It("is not a menu on a closer card that carries options for rendering", func() {
+		// The 2026-12-07 defect: a `Stop` closer (`👤 You: pick — 1. X · 2. Y`)
+		// reaches the store as hook + message + options, exactly like a
+		// single-question AskUserQuestion, but no menu is open in its pane. The
+		// menu arm waited 15 cycles for one and failed the card. Options alone
+		// must not claim a menu.
+		item := menuItem("item-1", nil)
+		item.Options = AnswerOptions{{Label: "X"}, {Label: "Y"}}
+		_, ok := MenuQuestionsOf(context.Background(), item)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("is not a menu when the ask came from a non-AskUserQuestion tool", func() {
+		item := menuItem("item-1", nil)
+		item.AskTool = "Bash"
+		item.Options = AnswerOptions{{Label: "X"}}
+		_, ok := MenuQuestionsOf(context.Background(), item)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("is still a menu when question units are present and ask_tool is absent", func() {
+		// A multi-question ask never needs `ask_tool`: a closer carries no
+		// question units, so their presence is already proof of a real ask. This
+		// keeps every menu card minted before the field existed on the menu arm.
+		item := menuItem("item-1", Questions{
+			{Tab: "Approach", Options: AnswerOptions{{Label: "A"}}},
+		})
+		_, ok := MenuQuestionsOf(context.Background(), item)
+		Expect(ok).To(BeTrue())
 	})
 
 	It("is not a menu on a permission item", func() {

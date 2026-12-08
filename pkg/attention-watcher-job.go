@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -355,6 +356,13 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.settleAnswer(ctx, item)
 			continue
 		}
+		// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
+		// arrived. Never mark it undeliverable and never reopen it before
+		// reconciliation — that is SC2's contract. Without this the bound reopens
+		// a card the marker deliberately left answerable-but-ambiguous.
+		if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+			continue
+		}
 		// Mark first, but ONLY for a report the reopen predicate accepts: the
 		// marker rewrites the carrier, so marking a refuse or a hold would make the
 		// next tick misread it. #395's rule keeps an overdue card visible; the
@@ -646,7 +654,7 @@ func (j *attentionWatcherJob) deliver(
 	count := j.recordAttemptCount(ctx, item, verdict, reason)
 	switch verdict {
 	case DeliveryOK:
-		j.recordAttempt(ctx, item, DeliveredOutcome, sessionID)
+		j.recordAttempt(ctx, item, DeliveredOutcome, "", sessionID)
 		// ⚠️ Settle AFTER the delivered record is durable: the record is the
 		// evidence the card left the open set only once delivery was observed.
 		j.settleAnswer(ctx, item)
@@ -681,6 +689,15 @@ func (j *attentionWatcherJob) deliver(
 		// written, and a genuine non-delivery is additionally returned to the
 		// answerable set rather than being settled.
 		j.recordRetry(ctx, item, report, reason)
+		// ⚠️ An UNCERTAIN delivery (typed, may have submitted, no proof) is
+		// ambiguous, not failed: mark it `sent_unrecorded` and never reopen it as
+		// failed. The answer may have arrived, so nothing resends it before
+		// reconciliation. See isUncertainDelivery and SC2.
+		if isUncertainDelivery(reason) {
+			j.markSentUnrecorded(ctx, item, reason)
+			j.maybePark(ctx, item, count, verdict, reason)
+			return
+		}
 		if j.reopenIfOverdue(ctx, item, report, reason) {
 			return
 		}
@@ -699,7 +716,7 @@ func (j *attentionWatcherJob) deliver(
 		// the outcome the menu arm writes for this same verdict, so the two arms do
 		// not disagree about what `resolved` means. Measured 2026-11-19: two live
 		// closes, 3a5a4ab9… and f3a96f81….
-		j.recordAttempt(ctx, item, HeldOutcome, sessionID)
+		j.recordAttempt(ctx, item, HeldOutcome, "", sessionID)
 		j.maybePark(ctx, item, count, verdict, reason)
 		// The gate is gone: there is nothing left for this entry to guard.
 		j.forget(item.ItemID)
@@ -743,7 +760,7 @@ func (j *attentionWatcherJob) refuse(
 		item.ItemID,
 		reason,
 	)
-	j.recordAttempt(ctx, item, FailedOutcome, sessionID)
+	j.recordAttempt(ctx, item, FailedOutcome, reason, sessionID)
 	j.maybePark(ctx, item, count, DeliveryRefuse, reason)
 }
 
@@ -916,7 +933,7 @@ func (j *attentionWatcherJob) recordRetry(
 	)
 	retryTarget, _ := itemSessionID(ctx, item)
 	j.recordAttemptAs(
-		ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget,
+		ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, reason, retryTarget,
 	)
 	j.noteAttemptReason(ctx, item, reason)
 }
@@ -979,6 +996,17 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
+	// ⚠️ Never overwrite a `sent_unrecorded` marker with a failure: the answer may
+	// have arrived, and the marker is SC2's ambiguous state, not a failure.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return
+	}
+	// The marker is written because the bound ran out, so the bound is its cause
+	// when the arm's last verdict carried no words of its own — a failed record
+	// with no reason is refused by the store.
+	if strings.TrimSpace(reason) == "" {
+		reason = "delivery bound " + AttentionDeliveryBound.String() + " exceeded"
+	}
 	// ⚠️ THE MARKER MUST NOT OVERWRITE A VERDICT IT CANNOT REPRESENT. The carrier
 	// is the reopen predicate's discriminator, and this marker rewrites the
 	// carrier to `undeliverable`. If it marked a REFUSE (`failed` under the plain
@@ -1016,6 +1044,7 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 		item,
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
+		reason,
 		undeliverableTarget,
 	)
 	j.noteAttemptReason(ctx, item, reason)
@@ -1038,6 +1067,10 @@ func (j *attentionWatcherJob) reopenIfOverdue(
 	reason string,
 ) bool {
 	if item.AnsweredAt == nil {
+		return false
+	}
+	// ⚠️ A `sent_unrecorded` card is ambiguous, not failed — never reopen it.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
 		return false
 	}
 	answeredAt := item.AnsweredAt.Time()
@@ -1096,9 +1129,10 @@ func (j *attentionWatcherJob) recordAttempt(
 	ctx context.Context,
 	item Item,
 	outcome DeliveryOutcome,
+	reason string,
 	targetSession string,
 ) {
-	j.recordAttemptAs(ctx, item, attentionWatcherCarrier, outcome, targetSession)
+	j.recordAttemptAs(ctx, item, attentionWatcherCarrier, outcome, reason, targetSession)
 }
 
 // recordAttemptAs writes the trail entry under a named carrier, logging rather
@@ -1113,10 +1147,11 @@ func (j *attentionWatcherJob) recordAttemptAs(
 	item Item,
 	carrier string,
 	outcome DeliveryOutcome,
+	reason string,
 	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(
-		ctx, item.ItemID, carrier, outcome, targetSession,
+	if _, err := j.store.RecordAttemptWithReason(
+		ctx, item.ItemID, carrier, outcome, reason, targetSession,
 	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=attempt_error item=%s outcome=%s error=%v",

@@ -363,6 +363,7 @@ func (j *managerWakeJob) newPass(ctx context.Context) (*wakePass, error) {
 	}
 	pass.fleetManager = pass.resolveFleetManager()
 	pass.managers = pass.liveManagers()
+	pass.managers = pass.addLiveGoalOwners(pass.managers)
 	pass.clearParksNotLive()
 	pass.provenance = pass.resolveProvenance()
 	return pass, nil
@@ -380,7 +381,18 @@ type wakePass struct {
 	managers     []string
 	fleetManager string
 	live         map[string]bool
-	now          libtime.DateTime
+	// tierCache memoises OwnerTier for the pass. ⚠️ `keeps()` asks it once per
+	// (manager, item) pair, and for a manager whose subject is only on a goal
+	// page the answer walks `ReadDir` plus the goal pages until the stamp
+	// matches. Without this, one pass costs items × managers × goal pages.
+	tierCache map[string]tierResolution
+	now       libtime.DateTime
+}
+
+// tierResolution is one memoised OwnerTier answer.
+type tierResolution struct {
+	target Target
+	ok     bool
 }
 
 // ledgerBySession indexes the ledger by session id.
@@ -425,6 +437,56 @@ func (p *wakePass) liveManagers() []string {
 		if _, ok := seen[fleet]; !ok {
 			managers = append(managers, fleet)
 		}
+	}
+	sort.Strings(managers)
+	return managers
+}
+
+// addLiveGoalOwners extends managers with the live manager that serves each
+// item producer's goal, when that manager carries no ledger row.
+//
+// ⚠️ The same gap as the Fleet Manager above, one rung down, and the dominant
+// one. The ledger is a SPAWN record; a goal manager started in a plain tab or
+// resumed writes none, while `ownerTierOf` still resolves it from the goal
+// page's `claude_session_id` stamp — its own comment says that stamp is the only
+// place an operator-started manager is identified. Enumerating from the ledger
+// alone therefore excluded exactly those managers: measured 2026-12-04 on
+// v0.121.0, 204 of 281 produced tier-manager cards targeted a goal whose live
+// manager (`0817a46b`, heartbeat live, `GET /api/1.0/session-ledger` NOT_FOUND)
+// was never iterated, and the wake job typed no line for any of them.
+//
+// ⚠️ Added only when LIVE: a dead goal owner must keep waiting for escalation,
+// never be woken into a pane that no longer exists.
+func (p *wakePass) addLiveGoalOwners(managers []string) []string {
+	if p.job.goalScope == nil {
+		return managers
+	}
+	seen := make(map[string]struct{}, len(managers))
+	for _, manager := range managers {
+		seen[manager] = struct{}{}
+	}
+	sessions := make(map[string]struct{}, len(p.items))
+	for _, item := range p.items {
+		sessionID := sessionIDFromItem(item)
+		if sessionID == "" {
+			continue
+		}
+		if _, dup := sessions[sessionID]; dup {
+			continue
+		}
+		sessions[sessionID] = struct{}{}
+		owner, ok := p.job.goalScope.GoalOwner(sessionID)
+		if !ok || owner == "" {
+			continue
+		}
+		if _, dup := seen[owner]; dup {
+			continue
+		}
+		if !p.isLive(owner) {
+			continue
+		}
+		seen[owner] = struct{}{}
+		managers = append(managers, owner)
 	}
 	sort.Strings(managers)
 	return managers
@@ -1283,7 +1345,15 @@ func (p *wakePass) ownsTier(manager string, target Target) bool {
 // OwnerTier resolves one session to its structural owner from this pass's
 // ledger snapshot and the job's goal scope.
 func (p *wakePass) OwnerTier(sessionID string) (Target, bool) {
-	return ownerTierOf(sessionID, p.owners, p.job.goalScope)
+	if resolved, ok := p.tierCache[sessionID]; ok {
+		return resolved.target, resolved.ok
+	}
+	target, ok := ownerTierOf(sessionID, p.owners, p.job.goalScope)
+	if p.tierCache == nil {
+		p.tierCache = make(map[string]tierResolution, len(p.owners)+1)
+	}
+	p.tierCache[sessionID] = tierResolution{target: target, ok: ok}
+	return target, ok
 }
 
 // sameVaultDir reports whether two cwds resolve to the same Obsidian vault.
