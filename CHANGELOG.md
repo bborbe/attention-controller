@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f
+- perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged for records in the shape the harness writes. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
 
 ## v0.129.2
 
