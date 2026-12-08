@@ -6,7 +6,9 @@ package pkg
 
 import (
 	"context"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -101,23 +103,27 @@ func (a *attentionStore) recordAttempt(
 	targetSession string,
 	expectedAnsweredAt *libtime.DateTime,
 ) (*DeliveryAttempt, error) {
-	if outcome == FailedOutcome && strings.TrimSpace(reason) == "" {
-		return nil, errors.Wrapf(
-			ctx,
-			ErrFailedAttemptWithoutReason,
-			"item %s carrier %s",
-			itemID,
-			carrier,
-		)
+	if err := validateFailedAttempt(ctx, outcome, reason, itemID, carrier); err != nil {
+		return nil, err
 	}
+	attemptID, err := a.newAttemptID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// ⚠️ Added to the ctx BEFORE the guard, so the error the guard returns carries
+	// it: the handler puts it in the 409 body and the caller's log can name the
+	// attempt that lost. Added after the failed-reason check, so a malformed write
+	// never burns an id.
+	ctx = errors.AddToContext(ctx, attemptIDContextKey, attemptID)
 	attempt := DeliveryAttempt{
 		ItemID:        itemID,
+		AttemptID:     attemptID,
 		Carrier:       carrier,
 		Outcome:       outcome,
 		Reason:        reason,
 		TargetSession: targetSession,
 	}
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, err := a.store.Get(ctx, tx, itemID.String())
 		if err != nil {
 			if isNotFound(err) {
@@ -183,9 +189,168 @@ func (a *attentionStore) recordAttempt(
 		return nil
 	})
 	if err != nil {
+		// ⚠️ The refused write has rolled back by now, so the trail is written in
+		// its OWN transaction. Recording it inside the refused write's Update would
+		// commit it together with nothing, or vanish with the rollback.
+		a.refuseIfSuperseded(ctx, err, itemID, attemptID, carrier, expectedAnsweredAt)
 		return nil, errors.Wrap(ctx, err, "record attempt failed")
 	}
 	return &attempt, nil
+}
+
+// validateFailedAttempt refuses a `failed` outcome with no reason.
+//
+// ⚠️ Extracted from recordAttempt rather than inlined: the two writers share this
+// body and it is the only place the rule is stated, but keeping it in the write
+// pushed the function past the cognitive-complexity ceiling for a check neither
+// writer owns.
+func validateFailedAttempt(
+	ctx context.Context,
+	outcome DeliveryOutcome,
+	reason string,
+	itemID ItemID,
+	carrier string,
+) error {
+	if outcome != FailedOutcome || strings.TrimSpace(reason) != "" {
+		return nil
+	}
+	return errors.Wrapf(
+		ctx,
+		ErrFailedAttemptWithoutReason,
+		"item %s carrier %s",
+		itemID,
+		carrier,
+	)
+}
+
+// refuseIfSuperseded writes the refusal trail when a write lost to the
+// compare-and-set, and does nothing for every other error.
+func (a *attentionStore) refuseIfSuperseded(
+	ctx context.Context,
+	err error,
+	itemID ItemID,
+	attemptID string,
+	carrier string,
+	expectedAnsweredAt *libtime.DateTime,
+) {
+	if !errors.Is(err, ErrAnswerSuperseded) {
+		return
+	}
+	a.recordRefusal(ctx, itemID, attemptID, carrier, expectedAnsweredAt)
+}
+
+// attemptIDContextKey is the structured-context key carrying a refused attempt's
+// id on the error the guard returns. The handler reads it to name the attempt in
+// the 409 body; nothing else depends on the spelling.
+const attemptIDContextKey = "attempt_id"
+
+// refusalStore is the handle to the refusal bucket.
+//
+// ⚠️ A package-level value rather than a struct field: StoreTx holds a bucket
+// NAME and nothing else, so one value serves every store instance and needs no
+// constructor wiring — which matters here because attention-store-impl.go sits
+// at its own length ceiling.
+var refusalStore = libkv.NewStoreTx[string, RefusedAttempt](deliveryRefusalBucketName)
+
+// newAttemptID generates one attempt's identity.
+//
+// ⚠️ It reuses the item-id generator rather than growing a second one: both are
+// opaque 128-bit hex identifiers, and a second generator would be a second thing
+// to keep collision-free for no gain. The attempt id is not an item id and never
+// addresses one — it only names a write.
+func (a *attentionStore) newAttemptID(ctx context.Context) (string, error) {
+	id, err := a.itemIDGenerator.Generate(ctx)
+	if err != nil {
+		return "", errors.Wrap(ctx, err, "generate attempt id failed")
+	}
+	return id.String(), nil
+}
+
+// ensureAttemptID backfills an id on a record written before the field existed.
+//
+// ⚠️ Backfill only: the acceptance reuses the existing record, so a card first
+// attempted before this change carries none. Generating here keeps the additive
+// promise — an old record still accepts — while every record written from now on
+// carries an id.
+func (a *attentionStore) ensureAttemptID(
+	ctx context.Context,
+	attempt *DeliveryAttempt,
+) error {
+	if attempt.AttemptID != "" {
+		return nil
+	}
+	attemptID, err := a.newAttemptID(ctx)
+	if err != nil {
+		return err
+	}
+	attempt.AttemptID = attemptID
+	return nil
+}
+
+// recordRefusal persists the trail for a write refused as superseded.
+//
+// ⚠️ It is a diagnostic, so its own failure is logged and swallowed: the caller
+// must still receive ErrAnswerSuperseded, because the refusal OUTCOME is the
+// contract and the trail only explains it. Returning a write error here would
+// turn "your answer was superseded" into "the store is broken", and the arm
+// would retry a receipt it must not retry.
+//
+// ⚠️ The surviving answer is read from the item inside the write, not taken from
+// the caller: the question is what the card holds NOW, and the caller by
+// definition named something else.
+func (a *attentionStore) recordRefusal(
+	ctx context.Context,
+	itemID ItemID,
+	attemptID string,
+	carrier string,
+	supersededAnsweredAt *libtime.DateTime,
+) {
+	refusal := RefusedAttempt{
+		ItemID:               itemID,
+		AttemptID:            attemptID,
+		Carrier:              carrier,
+		SupersededAnsweredAt: supersededAnsweredAt,
+		RefusedAt:            a.currentDateTimeGetter.Now(),
+	}
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		item, getErr := a.store.Get(ctx, tx, itemID.String())
+		if getErr != nil {
+			return errors.Wrap(ctx, getErr, "get item failed")
+		}
+		refusal.SurvivingAnsweredAt = item.AnsweredAt
+		key := itemID.String() + ":" + attemptID
+		if addErr := refusalStore.Add(ctx, tx, key, refusal); addErr != nil {
+			return errors.Wrap(ctx, addErr, "add refused attempt failed")
+		}
+		return nil
+	})
+	if err != nil {
+		glog.Warningf(
+			"record refused attempt failed item=%s attempt_id=%s error=%v",
+			itemID, attemptID, err,
+		)
+		return
+	}
+	// The durable line the operator reads. Both ids, on one line, at a level that
+	// is on by default: a refused delivery means an answer did not reach its
+	// session, which is exactly the event a log reader must not have to opt into.
+	glog.Warningf(
+		"refused superseded attempt item=%s attempt_id=%s superseded_answered_at=%s surviving_answered_at=%s carrier=%s",
+		itemID,
+		attemptID,
+		formatAnsweredAt(refusal.SupersededAnsweredAt),
+		formatAnsweredAt(refusal.SurvivingAnsweredAt),
+		carrier,
+	)
+}
+
+// formatAnsweredAt renders an answer id for a log line, naming absence rather
+// than printing an empty field.
+func formatAnsweredAt(value *libtime.DateTime) string {
+	if value == nil {
+		return "none"
+	}
+	return value.Time().Format(time.RFC3339)
 }
 
 // attemptGuard reports whether this write must be skipped (the watcher's
@@ -277,6 +442,9 @@ func (a *attentionStore) RecordAcceptance(
 			return nil
 		}
 		attempt := acceptedAttempt(existing, itemID, carrier, requestID, reason, targetSession)
+		if err := a.ensureAttemptID(ctx, &attempt); err != nil {
+			return err
+		}
 		attempt.AttemptedAt = a.currentDateTimeGetter.Now()
 		attempt.Accepted.AttemptedAt = attempt.AttemptedAt
 		if err := attempt.Validate(ctx); err != nil {
@@ -659,12 +827,48 @@ func (a *attentionStore) Delivery(
 		if count, countErr := a.attemptCounts.Get(ctx, tx, itemID.String()); countErr == nil {
 			applyCountReason(report, count)
 		}
+		refused, refErr := a.refusalsForItem(ctx, tx, itemID)
+		if refErr != nil {
+			return refErr
+		}
+		report.Refused = refused
 		return nil
 	})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "delivery failed")
 	}
 	return report, nil
+}
+
+// refusalsForItem reads one item's refusal trail, oldest first.
+//
+// ⚠️ It scans the bucket rather than holding an index: a refusal is a rare
+// event (a reopen plus a late confirmation), so the population is small and an
+// index would be a second write to keep consistent for no measured read cost.
+func (a *attentionStore) refusalsForItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+) ([]RefusedAttempt, error) {
+	prefix := itemID.String() + ":"
+	var refusals []RefusedAttempt
+	err := refusalStore.Map(
+		ctx,
+		tx,
+		func(ctx context.Context, key string, refusal RefusedAttempt) error {
+			if strings.HasPrefix(key, prefix) {
+				refusals = append(refusals, refusal)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "map refused attempts failed")
+	}
+	sort.Slice(refusals, func(i, j int) bool {
+		return refusals[i].RefusedAt.Time().Before(refusals[j].RefusedAt.Time())
+	})
+	return refusals, nil
 }
 
 // DeliveryReports returns the derived delivery status for every item given, in

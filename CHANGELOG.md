@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **a refused delivery write now leaves a durable trail naming the attempt that lost and the answer that survived.** Every attempt carries a store-generated id on its record, and a write refused as superseded (`ErrAnswerSuperseded` — the card was reopened, or re-answered, between the arm's read and its receipt) writes one refusal record carrying the attempt id, the `answered_at` it named, the `answered_at` the card carries now (or none after a reopen) and the refusal time, plus one log line carrying both ids, and the attempt id in the 409 body. The refusal outcome is unchanged and the trail is additive; a record written before the field existed still validates and reads as "id unknown". `GET /api/1.0/attention/{id}/attempt` returns the trail under `refused`. Change set: `pkg/delivery-attempt.go`, `pkg/attention-store-attempt.go`, `pkg/attention-store-impl.go`, `pkg/handler/attention-attempt.go`, `pkg/attempt-id-trail_test.go`, `pkg/handler/attention-attempt_test.go`, `CHANGELOG.md`. Task: 41e7ea7d-28c6-438b-b912-3fbc7f14a015
+
 ## v0.130.1
 
 - fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f

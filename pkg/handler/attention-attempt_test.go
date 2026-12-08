@@ -214,4 +214,59 @@ var _ = Describe("AttentionAttemptHandler", func() {
 		)
 		Expect(rec.Code).To(Equal(http.StatusBadRequest))
 	})
+
+	// A superseded receipt is the one refusal whose identity the caller cannot
+	// otherwise learn: the write was refused, so it has no record of its own. The
+	// 409 body and the trail must name the SAME attempt, or a caller logging the
+	// conflict and an operator reading the report are talking about two things.
+	It("names the refused attempt id in the 409 body and in the trail", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "gate-superseded-http",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+
+		_, err = store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		answered, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		firstAnsweredAt := answered.AnsweredAt
+
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "", "delivery bound exceeded", firstAnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		body, err := json.Marshal(map[string]any{
+			"carrier":              "approve-run:client",
+			"outcome":              pkg.DeliveredOutcome,
+			"expected_answered_at": firstAnsweredAt,
+		})
+		Expect(err).To(BeNil())
+
+		rec := call(recordHandler, http.MethodPost, item.ItemID, string(body))
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		var response struct {
+			Error struct {
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		Expect(json.Unmarshal(rec.Body.Bytes(), &response)).To(BeNil())
+		attemptID, ok := response.Error.Details["attempt_id"].(string)
+		Expect(ok).To(BeTrue())
+		Expect(attemptID).NotTo(BeEmpty())
+
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Refused).To(HaveLen(1))
+		Expect(report.Refused[0].AttemptID).To(Equal(attemptID))
+	})
 })
