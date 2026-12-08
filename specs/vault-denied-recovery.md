@@ -21,7 +21,7 @@ Nothing surfaces it. The card is targeted `fleet`, which is a legal target; the 
 
 ## Goal
 
-A sustained inability to read the vault recovers without a human, and an inability that survives recovery becomes visible as a card.
+A sustained inability to read the vault triggers a process exit so launchd's successor can be evaluated afresh, and an inability that survives those restarts becomes visible as a card instead of a silent `goal→fleet` skip. Whether the successor actually regains the grant is a **production** fact — this spec verifies the trigger and the card, and the task's SC5 observes the recovery after the release is installed.
 
 ## Desired Behavior
 
@@ -49,6 +49,7 @@ A sustained inability to read the vault recovers without a human, and an inabili
 
 - ⚠️ **The denial seam must not drop the `TierManager` implementation.** `pkg/owner-tier.go:115` does `manager, ok := o.scope.(TierManager)`. A decorator that implements only `GoalScope` makes that assertion fail silently and `NextTier` stops lifting, re-opening the 2026-12-06T23:29:12Z incident documented at `pkg/owner-tier.go:100-103` (a goal manager's own card left on a tier nobody answers). The seam is therefore an optional callback on the existing concrete type, not a wrapper.
 - ⚠️ **The exit count must be durable.** It is a cross-process fact: the process that exits cannot count its successors' exits from memory. Persist it in `-datadir` (a small file of exit timestamps, pruned to the window) and read it on start.
+- **The card's identity is the controller's, not the process's.** The push uses the constant producer id `attention-controller` and the dedup key `vault-denied:<vault-dir>`, so the store's `producer_id + dedup_key` suppression (`pkg/attention-store-index.go:180-182`) holds across a restart storm — a per-process producer id would yield one card per exit however stable the key.
 - The exit threshold, the exit-count threshold and the window are fixed policy, not configuration: three, three and ten minutes. The goal tier's window is 120 s (`EscalateAfter`), so a full three-exit cycle (~90 s at `ThrottleInterval: 30`) completes inside one goal-tier deadline — the tier whose read the seam hangs off.
 - Only `EPERM` and `EACCES` count. Any other error must keep the fail-open path and increment nothing.
 
@@ -98,5 +99,5 @@ AC8 is a Go spec, not a shell block: it builds a real `goalScope` over a `t.Temp
 | # | Prompt focus | Covers DBs | Covers ACs | Depends on |
 |---|---|---|---|---|
 | 1 | `goalScope` denial callback + `TierManager`-preserving seam + unit specs | 1, 3 | AC1, AC4, AC5 | — |
-| 2 | Durable exit counter in `-datadir`, loop guard, card push + dedup | 1, 2, 3 | AC2, AC3, AC6 | 1 |
+| 2 | Durable exit counter in `-datadir`, loop guard, card push with the constant producer id and path-scoped dedup key | 1, 2, 3 | AC2, AC3, AC6 | 1 |
 | 3 | `main.go` wiring of exit and post, plus the filesystem seam spec | 1, 2, 3 | AC7, AC8 | 1, 2 |
