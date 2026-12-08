@@ -548,6 +548,52 @@ var _ = Describe("channel abort facts cache", func() {
 		Expect(grown.Aborts).To(HaveLen(2))
 	})
 
+	It("reads only the appended range when the transcript grows", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		var ranges [][2]int64
+		concrete.readDelta = func(_ string, from int64, to int64) ([]byte, bool) {
+			ranges = append(ranges, [2]int64{from, to})
+			return readTailDelta(path, from, to)
+		}
+
+		Expect(os.WriteFile(
+			path,
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
+			0o600,
+		)).To(Succeed())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// ⚠️ Without the seam, a regression to an unconditional full scan passes
+		// every other spec in this block — the facts come out identical.
+		Expect(ranges).To(HaveLen(1))
+		Expect(ranges[0][0]).To(Equal(int64(len(first))))
+	})
+
+	It("keeps an abort that more than a read bound of bytes has pushed back", func() {
+		// ⚠️ Retention here is TIME-bounded (the window behind the anchor), where the
+		// byte cache was BYTE-bounded (8 MiB, front-trimmed). A transcript that
+		// writes more than the read bound inside the window keeps its abort, so
+		// `permission-channel` can fire where the old cache had already trimmed the
+		// evidence away. That is the intended reading: the window is the rule.
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		var filler strings.Builder
+		line := plainLine("2026-11-19T12:00:30Z")
+		line = line[:len(line)-2] + `,"padding":"` + strings.Repeat("x", 4000) + `"}}` + "\n"
+		for int64(filler.Len()) <= managerStuckReadMaxBytes {
+			filler.WriteString(line)
+		}
+		path := writeTranscript(root, cacheSessionID, first+filler.String())
+
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(facts.Aborts).To(HaveLen(1))
+	})
+
 	It("scans a record split across two appends once, whole", func() {
 		// ⚠️ A facts cache cannot heal a split record by concatenating retained
 		// bytes the way the old tail cache did; the carry is what makes the second

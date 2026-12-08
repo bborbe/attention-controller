@@ -185,7 +185,11 @@ type TranscriptGateEvidence struct {
 // `~/.claude/projects/*/<session>.jsonl` — is a caller's decision rather than
 // something baked into the reader.
 func NewTranscriptReader(root string) TranscriptReader {
-	return &transcriptReader{root: root, readWindow: readTranscriptWindow}
+	return &transcriptReader{
+		root:       root,
+		readWindow: readTranscriptWindow,
+		readDelta:  readTailDelta,
+	}
 }
 
 type transcriptReader struct {
@@ -195,6 +199,11 @@ type transcriptReader struct {
 	// prove an unchanged transcript is scanned once across N calls. Production
 	// always uses readTranscriptWindow.
 	readWindow func(path string, since *int64) ([]byte, bool)
+
+	// readDelta is the seam for the channel-facts delta read: a spec swaps in a
+	// counting reader to prove a grown transcript costs only its appended bytes
+	// rather than its whole window. Production always uses readTailDelta.
+	readDelta func(path string, from int64, to int64) ([]byte, bool)
 
 	mu    sync.Mutex
 	cache map[string]*transcriptAbsence
@@ -238,6 +247,12 @@ type transcriptChannelAborts struct {
 // recentChannelAborts returns the closed-channel facts for a transcript, scanning
 // only the bytes appended since the previous read.
 //
+// ⚠️ The fold-and-store below is a read-modify-write between two lock scopes, so
+// two goroutines reading the SAME path concurrently would each fold from the same
+// entry and lose one delta. That is safe today because only the wake job reaches
+// it, one goroutine per pass (`managerWakeJob.Run`); a second caller must take the
+// lock across the fold or give each path its own single writer.
+//
 // ⚠️ Growth alone does not prove an append. A file REPLACED at the same path, or
 // rewritten in place to a larger size, must not have its new bytes folded into
 // the old facts. Two checks rule that out: the stat must describe the SAME file
@@ -275,7 +290,7 @@ func (r *transcriptReader) recentChannelAborts(
 		info.Size() > cached.size &&
 		info.Size()-cached.size <= managerStuckReadMaxBytes &&
 		tailBoundaryByteMatches(path, cached.size, cached.carry) {
-		if delta, deltaOK := readTailDelta(path, cached.size, info.Size()); deltaOK {
+		if delta, deltaOK := r.readDelta(path, cached.size, info.Size()); deltaOK {
 			facts, carry := managerScanChannelAborts(
 				cached.facts,
 				append(cached.carry, delta...),

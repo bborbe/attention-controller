@@ -188,7 +188,7 @@ func managerScanChannelAborts(
 ) (managerChannelAbortFacts, []byte) {
 	end := bytes.LastIndexByte(data, '\n')
 	if end < 0 {
-		return facts, data
+		return facts, managerBoundCarry(data)
 	}
 	complete, carry := data[:end+1], data[end+1:]
 	abortMark := []byte(managerStuckStreamClosedMark)
@@ -217,7 +217,18 @@ func managerScanChannelAborts(
 		}
 		facts.Aborts = kept
 	}
-	return facts, carry
+	return facts, managerBoundCarry(carry)
+}
+
+// managerBoundCarry caps the retained partial record. A record longer than the
+// read bound is one the scan could never complete anyway — the old byte cache
+// trimmed it away at the same bound — and an unbounded carry would re-retain
+// megabytes in the live heap this cache exists to empty.
+func managerBoundCarry(carry []byte) []byte {
+	if int64(len(carry)) > managerStuckReadMaxBytes {
+		return nil
+	}
+	return carry
 }
 
 // managerChannelAbortsFromFacts counts the aborts inside the last `window` of the
