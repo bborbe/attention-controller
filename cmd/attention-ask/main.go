@@ -44,6 +44,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang/glog"
+
 	"github.com/bborbe/attention-controller/pkg"
 )
 
@@ -195,6 +197,7 @@ func fetchItem(
 		return pkg.Item{}, 1
 	}
 	defer func() { _ = resp.Body.Close() }()
+	glog.V(2).Infof("job=attention-ask action=poll item=%s status=%d", itemID, resp.StatusCode)
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == http.StatusNotFound {
