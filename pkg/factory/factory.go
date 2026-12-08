@@ -119,6 +119,12 @@ func CreateAttentionClaimReleaseHandler(claims pkg.ClaimStore) http.Handler {
 	return handler.NewAttentionClaimReleaseHandler(claims)
 }
 
+// CreateChildTokenPostHandler creates the handler a spawner calls to bind a
+// token to the child session it just created.
+func CreateChildTokenPostHandler(registry *handler.ChildTokenRegistry) http.Handler {
+	return handler.NewChildTokenPostHandler(registry)
+}
+
 // CreateAttentionAnswerHandlerWithLiveness creates the answer handler with the
 // answerer derivation wired to the session registry.
 //
@@ -135,12 +141,17 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	store pkg.AttentionStore,
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
+	childTokens *handler.ChildTokenRegistry,
 ) http.Handler {
 	if liveness == nil || !answererObservationEnabled() {
 		return handler.NewAttentionAnswerHandler(store)
 	}
 	observer := handler.NewAnswererObserver(
-		&handler.BoardTokenVerifier{Liveness: liveness, BoardToken: boardToken},
+		&handler.BoardTokenVerifier{
+			Liveness:    liveness,
+			BoardToken:  boardToken,
+			ChildTokens: childTokens,
+		},
 		0,
 	)
 	observer.Start(context.Background())

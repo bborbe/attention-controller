@@ -11,6 +11,7 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/factory"
+	"github.com/bborbe/attention-controller/pkg/handler"
 )
 
 // registerAttentionAPIRoutes wires the JSON business endpoints under
@@ -31,7 +32,14 @@ func registerAttentionAPIRoutes(
 	ttsURL string,
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
+	childTokens *handler.ChildTokenRegistry,
 ) {
+	// The spawner binds a token to the child it just created. Registered before
+	// /{itemID} routes for the same reason "history" is: after them, a literal
+	// path would resolve as an item id and 404 while looking correctly wired.
+	router.Path("/api/1.0/attention-child-token").
+		Methods(http.MethodPost).
+		Handler(factory.CreateChildTokenPostHandler(childTokens))
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionPushHandler(store))
@@ -53,7 +61,7 @@ func registerAttentionAPIRoutes(
 		Handler(factory.CreateAttentionMisroutesHandler(store))
 	router.Path("/api/1.0/attention/{itemID}/answer").
 		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness, boardToken))
+		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness, boardToken, childTokens))
 	// The live-invocation claim. A hook registers here before it waits, so the
 	// answer route can tell a board answer with a waiting prompt from one
 	// without — the condition behind "the board cannot release this prompt".
