@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+
+	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+)
+
+// SubmitIntent is the durable record of the line a delivery typed and the
+// transcript byte mark taken just before it.
+//
+// ⚠️ It is written BEFORE the Enter. A crash between the submit and the outcome
+// otherwise loses the in-process pending marker (line + offset) and lets the next
+// attempt re-type a line that already landed — a double send. With it, a restart
+// reads the intent and either waits for the transcript to catch up or reports the
+// delivery uncertain, never retypes.
+//
+// ⚠️ It is deliberately separate from the delivery attempt record: the attempt is
+// last-write-wins on the OUTCOME, while this is a short-lived marker a confirmed
+// delivery clears. Folding it into the attempt record would tie it to that
+// record's overwrite semantics for no gain.
+type SubmitIntent struct {
+	// Line is the exact rendered line the delivery typed.
+	Line string `json:"line"`
+	// Offset is the transcript byte mark taken before the line was typed.
+	Offset int64 `json:"offset"`
+	// HasOffset reports whether Offset is meaningful.
+	HasOffset bool `json:"has_offset"`
+	// RecordedAt is when the intent was written.
+	RecordedAt libtime.DateTime `json:"recorded_at"`
+}
+
+// SubmitIntentStore persists the submit-intent so a restart can read it.
+//
+// ⚠️ It is a narrow interface on purpose: the pane carrier needs only this, so a
+// delivery does not depend on the whole attention store.
+type SubmitIntentStore interface {
+	// RecordSubmitIntent writes the intent BEFORE the Enter.
+	RecordSubmitIntent(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+	// SubmitIntent reads the intent, or nil when none is recorded.
+	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
+	// ClearSubmitIntent removes the intent once the delivery is confirmed.
+	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
+}
+
+// submitIntentBucketName is the bucket holding the per-item submit intents.
+var submitIntentBucketName = libkv.NewBucketName("attention-submit-intents")
