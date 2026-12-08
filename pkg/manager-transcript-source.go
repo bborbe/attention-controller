@@ -130,10 +130,10 @@ func (s *managerTranscriptSource) gateState(
 		now.Time(),
 		managerLiveWindow,
 	)
-	stuck := managerStuckReason(
+	stuck := managerStuckReasonFacts(
 		evidence.LastAssistantText,
 		evidence.CloserTail,
-		evidence.ChannelTail,
+		evidence.ChannelFacts,
 	)
 	decision, reason := managerGateVerdict(managerGateInput{
 		Status:       status,

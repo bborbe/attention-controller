@@ -138,9 +138,13 @@ func handleAttentionAnswer(
 	// than delaying the settlement below.
 	observer.Observe(
 		itemID,
-		request.AnsweredBy,
-		request.ResolvedBy,
-		req.Header.Get(BoardTokenHeader),
+		Presented{
+			BoardToken:   req.Header.Get(BoardTokenHeader),
+			Declared:     request.AnsweredBy,
+			ResolvedBy:   request.ResolvedBy,
+			ChildSession: req.Header.Get(ChildSessionHeader),
+			ChildToken:   req.Header.Get(ChildTokenHeader),
+		},
 	)
 	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
 	if err != nil {
