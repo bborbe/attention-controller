@@ -36,7 +36,7 @@ var _ = Describe("attention watcher delivery loop", func() {
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
-		store.RecordAttemptReturns(&pkg.DeliveryAttempt{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		job = pkg.NewAttentionWatcherJob(
 			store,
 			&recordingCarrier{verdict: pkg.DeliveryOK},
@@ -86,7 +86,7 @@ var _ = Describe("attention watcher delivery loop", func() {
 		defer cancel()
 		go func() { _ = job.Run(ctx) }()
 
-		Eventually(store.RecordAttemptCallCount, "2s", "5ms").
+		Eventually(store.RecordAttemptWithReasonCallCount, "2s", "5ms").
 			Should(BeNumerically(">", 0))
 
 		cancel()

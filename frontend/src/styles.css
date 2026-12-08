@@ -298,3 +298,61 @@ li.item.risk-risk { border-left: 4px solid var(--risk-risk); }
 .info-panel[hidden] { display: none; }
 .uncovered-reason { color: var(--warn); font-size: 12px; margin: 0 0 6px; }
 .subtitle { color: var(--muted); font-size: 13px; }
+
+/* The delivery-outbox badge in the board header: a count of answers that never
+   reached their asking session. The level carries the colour — neutral (ok),
+   amber (slow), red (failed) — mirroring vault-ui's SyncLevel. */
+.board-header { display: flex; align-items: center; gap: 16px; margin: 0 0 16px; }
+.board-header h1 { margin: 0; }
+.delivery-badge { position: relative; font-size: 13px; }
+.delivery-badge-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 12px;
+  color: var(--text);
+  background: var(--panel);
+}
+.delivery-badge-summary::-webkit-details-marker { display: none; }
+.delivery-badge-count { font-weight: 600; min-width: 1.4em; text-align: center; }
+.delivery-badge.level-ok .delivery-badge-count { color: var(--muted); }
+.delivery-badge.level-slow .delivery-badge-summary { border-color: var(--warn); color: var(--warn); }
+.delivery-badge.level-failed .delivery-badge-summary { border-color: var(--err); color: var(--err); }
+.delivery-list {
+  position: absolute;
+  z-index: 20;
+  margin: 6px 0 0;
+  padding: 8px;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  min-width: 340px;
+  max-width: 560px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
+}
+.delivery-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.delivery-entry:last-child { border-bottom: none; }
+.delivery-entry-title { color: var(--text); text-decoration: none; flex: 1 1 100%; }
+.delivery-entry-title:hover { text-decoration: underline; }
+.delivery-entry-status {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: .04em;
+}
+.delivery-entry[data-status="failed"] .delivery-entry-status { color: var(--err); }
+.delivery-entry[data-status="retrying"] .delivery-entry-status { color: var(--warn); }
+.delivery-entry-reason { color: var(--muted); flex: 1 1 auto; }
+.delivery-entry-age { color: var(--muted); font-variant-numeric: tabular-nums; }

@@ -27,6 +27,12 @@ var (
 	// as "do not act on the answer you read" — not as a transient to retry.
 	ErrAnswerSuperseded = stderrors.New("answer superseded")
 
+	// ErrFailedAttemptWithoutReason refuses a `failed` delivery attempt that
+	// carries no reason. A failure with no cause cannot be diagnosed: the board
+	// rendered three such cards as "no reason recorded" on 2026-12-07, one of
+	// them the menu arm's "gave up after 15 cycles" — logged, never stored.
+	ErrFailedAttemptWithoutReason = stderrors.New("failed delivery attempt needs a reason")
+
 	// ErrManagerSessionRequired refuses a pending-wake write or drain with no
 	// manager session. The session is the record's key half: without it a wake
 	// could be queued for nobody and would never be drained.

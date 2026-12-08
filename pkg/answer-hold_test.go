@@ -123,11 +123,12 @@ var _ = Describe("Answer hold", func() {
 		// card is SETTLED to answered (not closed) — the board renders the visible
 		// marker only for a dimmed answered record with DeliveryReport.Status ==
 		// failed, and a closed card is not on the board at all.
-		_, err := store.RecordAttempt(
+		_, err := store.RecordAttemptWithReason(
 			ctx,
 			item.ItemID,
 			"attention-watcher:undeliverable",
 			pkg.FailedOutcome,
+			"delivery refused: pane reported a failure",
 			"",
 		)
 		Expect(err).To(BeNil())

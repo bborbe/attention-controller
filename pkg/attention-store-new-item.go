@@ -200,6 +200,7 @@ func (a *attentionStore) newItem(
 		Options:           request.Options,
 		AnswerCardinality: request.AnswerCardinality,
 		Questions:         request.Questions,
+		AskTool:           request.AskTool,
 		RequestID:         request.RequestID,
 		WorkerMode:        request.WorkerMode,
 		State:             OpenState,

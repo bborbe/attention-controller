@@ -723,6 +723,11 @@ type PushRequest struct {
 	Options           AnswerOptions     `json:"options,omitempty"`
 	AnswerCardinality AnswerCardinality `json:"answer_cardinality,omitempty"`
 	Questions         Questions         `json:"questions,omitempty"`
+	// AskTool is the harness tool whose call raised this item (`AskUserQuestion`,
+	// `Bash`, …), or empty when the event carried none. It is what lets the menu
+	// arm require PROOF of an open menu instead of inferring one from `options`:
+	// a `Stop` closer carries options for rendering and never shows a menu.
+	AskTool string `json:"ask_tool,omitempty"`
 	// OperatorOnly is the ONE lever a producer has over routing: mark the card
 	// operator-only so the controller skips the escalation chain and targets
 	// operator. A boolean, NOT a free-form target — a producer gets to say "this

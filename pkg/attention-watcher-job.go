@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -646,7 +647,7 @@ func (j *attentionWatcherJob) deliver(
 	count := j.recordAttemptCount(ctx, item, verdict, reason)
 	switch verdict {
 	case DeliveryOK:
-		j.recordAttempt(ctx, item, DeliveredOutcome, sessionID)
+		j.recordAttempt(ctx, item, DeliveredOutcome, "", sessionID)
 		// ⚠️ Settle AFTER the delivered record is durable: the record is the
 		// evidence the card left the open set only once delivery was observed.
 		j.settleAnswer(ctx, item)
@@ -699,7 +700,7 @@ func (j *attentionWatcherJob) deliver(
 		// the outcome the menu arm writes for this same verdict, so the two arms do
 		// not disagree about what `resolved` means. Measured 2026-11-19: two live
 		// closes, 3a5a4ab9… and f3a96f81….
-		j.recordAttempt(ctx, item, HeldOutcome, sessionID)
+		j.recordAttempt(ctx, item, HeldOutcome, "", sessionID)
 		j.maybePark(ctx, item, count, verdict, reason)
 		// The gate is gone: there is nothing left for this entry to guard.
 		j.forget(item.ItemID)
@@ -743,7 +744,7 @@ func (j *attentionWatcherJob) refuse(
 		item.ItemID,
 		reason,
 	)
-	j.recordAttempt(ctx, item, FailedOutcome, sessionID)
+	j.recordAttempt(ctx, item, FailedOutcome, reason, sessionID)
 	j.maybePark(ctx, item, count, DeliveryRefuse, reason)
 }
 
@@ -916,7 +917,7 @@ func (j *attentionWatcherJob) recordRetry(
 	)
 	retryTarget, _ := itemSessionID(ctx, item)
 	j.recordAttemptAs(
-		ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, retryTarget,
+		ctx, item, attentionWatcherRetryCarrier, RetriedOutcome, reason, retryTarget,
 	)
 	j.noteAttemptReason(ctx, item, reason)
 }
@@ -979,6 +980,12 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
+	// The marker is written because the bound ran out, so the bound is its cause
+	// when the arm's last verdict carried no words of its own — a failed record
+	// with no reason is refused by the store.
+	if strings.TrimSpace(reason) == "" {
+		reason = "delivery bound " + AttentionDeliveryBound.String() + " exceeded"
+	}
 	// ⚠️ THE MARKER MUST NOT OVERWRITE A VERDICT IT CANNOT REPRESENT. The carrier
 	// is the reopen predicate's discriminator, and this marker rewrites the
 	// carrier to `undeliverable`. If it marked a REFUSE (`failed` under the plain
@@ -1016,6 +1023,7 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 		item,
 		attentionWatcherUndeliverableCarrier,
 		FailedOutcome,
+		reason,
 		undeliverableTarget,
 	)
 	j.noteAttemptReason(ctx, item, reason)
@@ -1096,9 +1104,10 @@ func (j *attentionWatcherJob) recordAttempt(
 	ctx context.Context,
 	item Item,
 	outcome DeliveryOutcome,
+	reason string,
 	targetSession string,
 ) {
-	j.recordAttemptAs(ctx, item, attentionWatcherCarrier, outcome, targetSession)
+	j.recordAttemptAs(ctx, item, attentionWatcherCarrier, outcome, reason, targetSession)
 }
 
 // recordAttemptAs writes the trail entry under a named carrier, logging rather
@@ -1113,10 +1122,11 @@ func (j *attentionWatcherJob) recordAttemptAs(
 	item Item,
 	carrier string,
 	outcome DeliveryOutcome,
+	reason string,
 	targetSession string,
 ) {
-	if _, err := j.store.RecordAttempt(
-		ctx, item.ItemID, carrier, outcome, targetSession,
+	if _, err := j.store.RecordAttemptWithReason(
+		ctx, item.ItemID, carrier, outcome, reason, targetSession,
 	); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=attempt_error item=%s outcome=%s error=%v",

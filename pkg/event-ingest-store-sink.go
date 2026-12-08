@@ -552,6 +552,12 @@ func (s *StoreEventSink) applyCarriedFields(
 		AnswerCardinality *string         `json:"answer_cardinality"`
 		Options           json.RawMessage `json:"options"`
 		Questions         json.RawMessage `json:"questions"`
+		// ToolName is the harness tool whose call raised this event. ⚠️ It is
+		// load-bearing, not decoration: without it the store cannot tell a
+		// single-question AskUserQuestion (which has an open menu to type into)
+		// from a `Stop` closer carrying options for rendering alone, and the menu
+		// arm waits 15 cycles for a menu that never opens.
+		ToolName string `json:"tool_name"`
 	}
 	if len(record.Raw) == 0 {
 		return
@@ -579,6 +585,7 @@ func (s *StoreEventSink) applyCarriedFields(
 			request.Questions = questions
 		}
 	}
+	request.AskTool = carried.ToolName
 }
 
 // truncateRunes bounds a string to limit runes, leaving multi-byte text intact.

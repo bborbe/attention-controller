@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardItem } from "./types";
 import { fetchBoard, seen, subscribeItems, takePrefetchedBoard } from "./api";
 import Card from "./Card";
+import DeliveryBadge from "./DeliveryBadge";
 import { useHeldAnswer } from "./useHeldAnswer";
 import { pruneCardStates, syncSignature, updateCardState } from "./cardState";
 import { createBoardLoader } from "./boardLoader";
@@ -194,7 +195,10 @@ export default function App() {
 
   return (
     <div>
-      <h1>Attention</h1>
+      <div className="board-header">
+        <h1>Attention</h1>
+        <DeliveryBadge items={items} />
+      </div>
       <div className="board-controls">
         <a className="board-filter" href={kindHref} data-board-kind data-all-kinds={kindAll}>
           {SWITCH}

@@ -11,6 +11,27 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f
+## v0.126.4
+
+- fix: refresh the stage-delta fold on a background loop instead of inside `Collect`, so a scrape never waits on the 7 s cold fold
+
+## v0.126.3
+
+- fix: A closer card is no longer routed to the menu arm. `MenuQuestionsOf` admitted any hook `message` item carrying `options`, so a `Stop` closer (`👤 You: pick — …`) — which carries options for rendering and has no menu open — was sent to the arm that types keystrokes, waited 15 cycles for a menu that never appears, and failed the card with `gave up after 15 cycles: pane <N> shows no open menu`, losing the operator's answer. The hook's own `tool_name` is now forwarded onto the item as `ask_tool` (new optional field) and an options-only card is a menu only when it names `AskUserQuestion`; `questions` remains sufficient on its own. Measured on the 2026-12-07 board: 5 such cards across panes 93, 107, 10, 21, 14.
+
+## v0.126.2
+
+- perf: `readRecentTail` no longer re-joins the whole accumulated tail on every backward chunk read. The in-loop `managerJoinChunks` re-allocated and re-copied the tail each step (O(chunks × bytes)); `alloc_space` showed it at **47 % of process allocations** (87 GB of 186 GB) on the live daemon. The window check now runs per chunk (`managerTailSpansWindow(chunks, …)`) and the tail is joined once at the end. Behaviour is unchanged — a record split across a chunk boundary is still skipped by the window check and still fails to parse in the returned tail.
+
+## v0.126.1
+
+- fix: Deliver answers to a session in WezTerm pane 0. Pane resolution used id 0 as "not found", so every answer to the Fleet Manager's pane was refused, and the stored reason was the resolver's own success text `resolved pane 0 for session …`.
+- fix: A failed delivery always records why. The store now refuses a `failed` attempt with a blank reason (`ErrFailedAttemptWithoutReason`). Every in-process arm (menu, pane watcher, headless, compact trio, routine-gate settle) passes the reason it previously only logged. A `POST /attempt` that omits the reason is stored as `carrier <c> reported failed without a reason` instead of rendering "no reason recorded".
+- fix: A delivery target that is not a session id is refused with a reason that says so. Examples are a cron producer label such as `keeper-census`, or an 8-character prefix. Previously these were reported as "has no live process with a tty", which reads as a dead session.
+
+## v0.126.0
+
+- feat: **the board header shows a delivery-outbox badge counting answers that never reached their asking session.** A card whose `delivery_status` is `retrying` or `failed` — including one that reopened after a failed delivery, whose stored `answer_delivery` is `failed_returned` — is counted in the header; the badge is hidden at zero, amber once a retrying answer passes vault-ui's `SLOW_MS` (10 s), and red on any failure. Opening it lists each card with its title, status, `delivery_reason` and age, each linking to the card (clearing the hide-answered filter first, since these are mostly answered cards the default board hides). Task: 772f42d8-ad44-471e-b09c-fc3ed4b88b14
 
 ## v0.125.3
 
