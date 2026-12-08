@@ -1358,6 +1358,11 @@ func (a *attentionStore) Answer(
 		if err != nil {
 			return err
 		}
+		// Silence 28: a resolver with no verdict is refused before any stamp.
+		if err := refuseResolverWithoutVerdict(ctx, item, answeredBy, resolvedBy,
+			decision, answer, answers); err != nil {
+			return err
+		}
 		// The state the write arrived on, captured before this path stamps
 		// AnsweredState: parkForEvidence needs it to refuse a move the transition
 		// table does not have (see there).
