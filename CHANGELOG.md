@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: a permission card can no longer name a park that is asking about a different command. The creation-time binding now also compares the park's own `input` against the event's detail, so two concurrent parks of one session cannot cross-bind: without it the harness's payload carries no `tool_use_id` in the common case and the ask-time window (30 s) admits both calls, leaving a card that displays one command while its answer releases another. Task: 7eab0cb5-9f00-41df-8953-2f74eba6ff2e
+
 ## v0.131.0
 
 - feat: **`attention-controller-board-count` is the Go port of claude-supervisor's `scripts/attention-board.py`.** A new client binary (`cmd/board-count`) that prints the board's own undimmed-card count and URL: `Board page: <n> undimmed cards — <url>`, or `board unavailable` with exit 3 when the board cannot be reached. The interface is identical to the Python it replaces — `--store` / `--timeout` / `--json`, the two stdout lines, exit 0 and exit 3 — so callers swap `python3 …/scripts/attention-board.py` for the installed binary with no other change. The count is over rendered `<li>` rows carrying a `data-item-id`, excluding the `dimmed` class token, with `<script>`/`<style>` bodies stripped first: it counts what the page RENDERED, never the store's open-item count. Go tests mirror the Python's `test_attention_board.py`. Change set: `cmd/board-count/main.go`, `cmd/board-count/main_test.go`, `cmd/board-count/main_suite_test.go`, `Makefile`, `CHANGELOG.md`. Task: 8873a117-f1e3-471e-89fe-266f646a5c19
@@ -34,7 +38,6 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## v0.129.3
 
-- fix: a permission card can no longer name a park that is asking about a different command. The creation-time binding now also compares the park's own `input` against the event's detail, so two concurrent parks of one session cannot cross-bind: without it the harness's payload carries no `tool_use_id` in the common case and the ask-time window (30 s) admits both calls, leaving a card that displays one command while its answer releases another. Task: 7eab0cb5-9f00-41df-8953-2f74eba6ff2e
 - perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged for records in the shape the harness writes. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
 
 ## v0.129.2
