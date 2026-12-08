@@ -123,9 +123,43 @@ var _ = Describe("AttentionStore Close on an unanswered question card", func() {
 		Expect(closed.AnsweredAt).NotTo(BeNil())
 	})
 
+	// A multi-tab card keeps its choices on the questions, not on the item, and
+	// normalizeInterruptClass keeps it a pick for that reason. The guard must see
+	// it as a question too, or the same defect survives for that shape.
+	It("refuses a non-operator arm closing an unanswered multi-question card", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "sweep-gate",
+			ProducerKind:    pkg.CronProducerKind,
+			LivenessRef:     "session:sweep-gate",
+			DedupKey:        "decide-tabs:2026-12-06",
+			InterruptClass:  pkg.PickInterruptClass,
+			Payload:         "two groups need a decision",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Questions: pkg.Questions{
+				{
+					Tab:     "Retire",
+					Payload: "retire this group?",
+					Options: pkg.AnswerOptions{
+						{Label: "yes", Recommended: true},
+						{Label: "no"},
+					},
+				},
+			},
+		})
+		Expect(err).To(BeNil())
+
+		_, err = store.Close(ctx, item.ItemID, "Fleet Manager", nil)
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, pkg.ErrUnansweredQuestionClose)).To(BeTrue())
+		stored, getErr := store.Get(ctx, item.ItemID)
+		Expect(getErr).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.OpenState))
+	})
+
 	// The boundary: an option-less card is not a question, so the pre-existing
-	// behaviour is untouched. DoD4 relies on this — the retract path's `park:`
-	// cards carry no options and must keep closing.
+	// behaviour is untouched — the retract path's `park:` cards carry no options
+	// and must keep closing.
 	It("allows a non-operator arm to close an unanswered card carrying no options", func() {
 		item, err := store.Push(ctx, pkg.PushRequest{
 			ProducerID:      "sweep-gate",

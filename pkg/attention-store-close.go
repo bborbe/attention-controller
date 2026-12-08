@@ -84,6 +84,27 @@ func answerCarriesDelivery(item Item) bool {
 	return len(item.Answers) > 0 && !menuHandledElsewhere(item)
 }
 
+// itemOffersSelectableOptions reports whether the stored item offers the
+// operator at least one choice — its single top-level option set, or any
+// per-tab question's options.
+//
+// ⚠️ It mirrors hasSelectableOptions, which makes the same decision on a
+// PushRequest at mint time. The two must agree: a card the push path keeps a
+// `pick` because its questions carry choices is exactly a card this predicate
+// must call a question, or a multi-tab card would be normalised into the pick
+// class and then treated as option-less on close.
+func itemOffersSelectableOptions(item Item) bool {
+	if len(item.Options) > 0 {
+		return true
+	}
+	for _, question := range item.Questions {
+		if len(question.Options) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // closeItem performs the shared close transition: it stamps ClosedAt, persists
 // the item, records the lost-answer candidate when the item was answered but
 // never attempted, and writes the terminal delivery record that says so.
@@ -187,14 +208,21 @@ func stampCloseArm(
 			answeredBy,
 		)
 	}
-	// ⚠️ An UNANSWERED card that carries options is a live question, and the
-	// arm-caused close below records no answer — it stamps answered_by with
-	// answered_at unset, the schema's ACK row. On a question card that row reads
-	// "acknowledged" while the question was never put to anyone, and `closed` is
-	// terminal, so the operator's only answer path is consumed. Measured
-	// 2026-12-01: a manager's arm dismissed 11 close-obsolete-decide:* pick cards
-	// within a minute of posting, answer: null; all eleven were still live
-	// questions eleven days later.
+	// ⚠️ An UNANSWERED card that carries a selectable choice is a live question,
+	// and the arm-caused close below records no answer — it stamps answered_by
+	// with answered_at unset, the schema's ACK row. On a question card that row
+	// reads "acknowledged" while the question was never put to anyone, and
+	// `closed` is terminal, so the operator's only answer path is consumed.
+	// Measured 2026-12-01: a manager's arm dismissed 11 close-obsolete-decide:*
+	// pick cards within a minute of posting, answer: null; all eleven were still
+	// live questions eleven days later.
+	//
+	// ⚠️ The choice is tested at BOTH levels a card can carry one: the item's own
+	// Options and any per-tab Question's Options. A multi-question card keeps its
+	// choices on the questions (`Item.Questions` supersedes the item-level set),
+	// and normalizeInterruptClass keeps it a pick for exactly that reason — so a
+	// guard reading only item.Options would leave the same defect open for that
+	// shape.
 	//
 	// ⚠️ Keyed on a NON-EMPTY, NON-OPERATOR arm only. The empty arm is a producer
 	// withdrawing its own card — it answers nothing, so there is no
@@ -203,7 +231,7 @@ func stampCloseArm(
 	// question and keeps working unchanged.
 	if item.State == OpenState &&
 		item.AnsweredAt == nil &&
-		len(item.Options) > 0 &&
+		itemOffersSelectableOptions(*item) &&
 		answeredBy != "" &&
 		!operatorArm(answeredBy) {
 		return errors.Wrapf(

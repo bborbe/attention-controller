@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: The store refuses a close that names a **non-operator arm on an open, unanswered card carrying `options`** — the shape of a live question. The close route's arm-caused write records no answer (`answered_by` with `answered_at` unset, the schema's ACK row), so a named arm could acknowledge a question out of existence; measured 2026-12-01, a manager dismissed 11 `close-obsolete-decide:*` pick cards within 29–58 s of posting, `answer: null`, and all eleven were still live questions eleven days later. The refusal is a new `409 UNANSWERED_QUESTION_CLOSE`; a producer's withdrawal (empty arm) and the operator's own close (`attention-board`) still land, and an answered card closes exactly as before. Task: a59231a6-28fa-44b9-9824-52b269bcfd99
+- fix: The store refuses a close that names a **non-operator arm on an open, unanswered card carrying a selectable choice** — the item's `options`, or a per-tab question's — the shape of a live question. The close route's arm-caused write records no answer (`answered_by` with `answered_at` unset, the schema's ACK row), so a named arm could acknowledge a question out of existence; measured 2026-12-01, a manager dismissed 11 `close-obsolete-decide:*` pick cards within 29–58 s of posting, `answer: null`, and all eleven were still live questions eleven days later. The refusal is a new `409 UNANSWERED_QUESTION_CLOSE`; a producer's withdrawal (empty arm) and the operator's own close (`attention-board`) still land, and an answered card closes exactly as before. Task: a59231a6-28fa-44b9-9824-52b269bcfd99
 
 ## v0.129.3
 
