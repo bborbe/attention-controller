@@ -484,7 +484,7 @@ var _ = Describe("transcript reader", func() {
 	})
 })
 
-var _ = Describe("recent tail cache", func() {
+var _ = Describe("channel abort facts cache", func() {
 	const cacheSessionID = "22222222-3333-4444-5555-666666666666"
 
 	var root string
@@ -497,120 +497,210 @@ var _ = Describe("recent tail cache", func() {
 		concrete = cast
 	})
 
-	It("serves the same tail while the transcript is unchanged", func() {
-		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+	// channelAbortLine renders one tool_result record carrying the closed-channel
+	// wording at a fixed stamp.
+	channelAbortLine := func(stamp string) string {
+		return `{"type":"user","timestamp":"` + stamp + `","message":{"content":[` +
+			`{"type":"tool_result","is_error":true,"content":` +
+			`"Tool permission request failed: AbortError: Stream closed"}]}}` + "\n"
+	}
+	plainLine := func(stamp string) string {
+		return `{"type":"assistant","timestamp":"` + stamp + `","message":{"content":` +
+			`[{"type":"text","text":"working"}]}}` + "\n"
+	}
 
-		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("serves the same facts while the transcript is unchanged", func() {
+		path := writeTranscript(root, cacheSessionID, channelAbortLine("2026-11-19T12:00:00Z"))
+
+		first, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		second, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(first.AnchorFound).To(BeTrue())
+		Expect(first.Aborts).To(HaveLen(1))
+		second, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
-		Expect(second).To(Equal(first))
+		Expect(second.Aborts).To(Equal(first.Aborts))
+		Expect(second.Anchor).To(Equal(first.Anchor))
 	})
 
-	It("invalidates the cache when the transcript grows", func() {
-		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("scans only the appended delta and equals a fresh scan of the grown file", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		Expect(os.WriteFile(
 			path,
-			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
 			0o600,
 		)).To(Succeed())
 
-		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		grown, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(grown)).To(ContainSubstring(`"assistant"`))
-	})
-
-	It("keeps the cached tail a superset of a fresh read after the window rolls", func() {
-		// ⚠️ readRecentTail stops on managerTailSpansWindow, so its result depends
-		// on wall-clock as well as the file. The cache is safe only because a tail
-		// read EARLIER spans a window that started earlier, making it a superset of
-		// whatever a later read would return — which is what lets the window roll
-		// without the cached answer going stale in the direction that matters.
-		path := writeTranscript(
-			root,
-			cacheSessionID,
-			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+		fresh, _ := managerScanChannelAborts(
+			managerChannelAbortFacts{},
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
+			managerStuckPermChannelWindow,
 		)
 
-		cached, ok := concrete.recentTail(path, 50*time.Millisecond)
-		Expect(ok).To(BeTrue())
-
-		// Let the window roll past the only records in the file.
-		time.Sleep(150 * time.Millisecond)
-
-		served, ok := concrete.recentTail(path, 50*time.Millisecond)
-		Expect(ok).To(BeTrue())
-		Expect(served).To(Equal(cached))
-
-		fresh, ok := readRecentTail(path, 50*time.Millisecond)
-		Expect(ok).To(BeTrue())
-		// A fresh read at the rolled window is a SUFFIX of the cached one: the
-		// cached tail still covers everything the window can still see, so serving
-		// it cannot hide a record the caller would otherwise count.
-		Expect(strings.HasSuffix(string(served), string(fresh))).To(BeTrue())
+		Expect(grown.Aborts).To(Equal(fresh.Aborts))
+		Expect(grown.Anchor).To(Equal(fresh.Anchor))
+		Expect(grown.Aborts).To(HaveLen(2))
 	})
 
-	It("appends only the delta and equals a fresh read of the grown file", func() {
-		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
-		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("reads only the appended range when the transcript grows", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
+
+		var ranges [][2]int64
+		concrete.readDelta = func(_ string, from int64, to int64) ([]byte, bool) {
+			ranges = append(ranges, [2]int64{from, to})
+			return readTailDelta(path, from, to)
+		}
 
 		Expect(os.WriteFile(
 			path,
-			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
+			0o600,
+		)).To(Succeed())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// ⚠️ Without the seam, a regression to an unconditional full scan passes
+		// every other spec in this block — the facts come out identical.
+		Expect(ranges).To(HaveLen(1))
+		Expect(ranges[0][0]).To(Equal(int64(len(first))))
+	})
+
+	It("keeps an abort that more than a read bound of bytes has pushed back", func() {
+		// ⚠️ Retention here is TIME-bounded (the window behind the anchor), where the
+		// byte cache was BYTE-bounded (8 MiB, front-trimmed). A transcript that
+		// writes more than the read bound inside the window keeps its abort, so
+		// `permission-channel` can fire where the old cache had already trimmed the
+		// evidence away. That is the intended reading: the window is the rule.
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		var filler strings.Builder
+		line := plainLine("2026-11-19T12:00:30Z")
+		line = line[:len(line)-2] + `,"padding":"` + strings.Repeat("x", 4000) + `"}}` + "\n"
+		for int64(filler.Len()) <= managerStuckReadMaxBytes {
+			filler.WriteString(line)
+		}
+		path := writeTranscript(root, cacheSessionID, first+filler.String())
+
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(facts.Aborts).To(HaveLen(1))
+	})
+
+	It("scans a record split across two appends once, whole", func() {
+		// ⚠️ A facts cache cannot heal a split record by concatenating retained
+		// bytes the way the old tail cache did; the carry is what makes the second
+		// read see the whole record.
+		head := `{"type":"user","timestamp":"2026-11-19T12:00:00Z","message":`
+		path := writeTranscript(root, cacheSessionID, head)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// The half record is held as carry, and it must be a COPY: a carry that
+		// aliases the read buffer passes a length check while pinning that buffer's
+		// whole array.
+		concrete.mu.Lock()
+		partial := concrete.channelAborts[path]
+		concrete.mu.Unlock()
+		Expect(len(partial.carry)).To(BeNumerically(">", 0))
+		// Capacity is the discriminator, not length: a copy carries a capacity of
+		// the same order as its length, while an aliasing sub-slice carries the read
+		// buffer's whole capacity.
+		Expect(cap(partial.carry)).To(BeNumerically("<", 1024))
+
+		Expect(os.WriteFile(
+			path,
+			[]byte(head+`{"content":[{"type":"tool_result","is_error":true,`+
+				`"content":"Tool permission request failed: Stream closed"}]}}`+"\n"),
 			0o600,
 		)).To(Succeed())
 
-		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		facts, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		fresh, ok := readRecentTail(path, managerStuckPermChannelWindow)
-		Expect(ok).To(BeTrue())
-
-		Expect(string(grown)).To(Equal(string(fresh)))
-		Expect(len(grown)).To(BeNumerically(">", len(first)))
+		Expect(facts.Aborts).To(HaveLen(1))
 	})
 
-	It("falls back to a full read when the transcript shrinks", func() {
-		path := writeTranscript(
-			root,
-			cacheSessionID,
-			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
-		)
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("drops aborts that fall out of the window as the anchor advances", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		later := "2026-11-19T13:00:00Z"
+		Expect(os.WriteFile(path, []byte(first+plainLine(later)), 0o600)).To(Succeed())
+
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(facts.Aborts).To(BeEmpty())
+		Expect(managerChannelAbortsFromFacts(facts, managerStuckPermChannelWindow)).To(Equal(0))
+	})
+
+	It("retains no transcript bytes", func() {
+		// ⚠️ The whole point of the facts cache: a large transcript must not leave a
+		// large buffer in the live heap, which is what kept the collector running
+		// flat out on v0.129.3.
+		padding := strings.Repeat("x", 4000)
+		content := channelAbortLine("2026-11-19T12:00:00Z")
+		for index := 0; index < 200; index++ {
+			content += plainLine("2026-11-19T12:00:00Z")[:len(plainLine("2026-11-19T12:00:00Z"))-2] +
+				`,"padding":"` + padding + `"}}` + "\n"
+		}
+		path := writeTranscript(root, cacheSessionID, content)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		concrete.mu.Lock()
+		entry, hit := concrete.channelAborts[path]
+		concrete.mu.Unlock()
+		Expect(hit).To(BeTrue())
+		Expect(len(entry.carry)).To(BeNumerically("<", 1024))
+		// ⚠️ Capacity, not just length: a carry that is a sub-slice of the read
+		// buffer passes a length check while pinning that buffer's whole array.
+		Expect(cap(entry.carry)).To(BeNumerically("<", 1024))
+		Expect(len(entry.facts.Aborts)).To(Equal(1))
+	})
+
+	It("falls back to a full scan when the transcript shrinks", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first+plainLine("2026-11-19T12:01:00Z"))
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		// A shrunk file is not an append: reading [cached.size, newSize) would be
-		// nonsense, so the cache must fall back to a full read.
-		Expect(os.WriteFile(path, []byte("{\"type\":\"user\"}\n"), 0o600)).To(Succeed())
+		// nonsense, so the cache must fall back to a full scan.
+		Expect(os.WriteFile(path, []byte(plainLine("2026-11-19T12:02:00Z")), 0o600)).
+			To(Succeed())
 
-		shrunk, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		shrunk, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(shrunk)).NotTo(ContainSubstring("assistant"))
+		Expect(shrunk.Aborts).To(BeEmpty())
 	})
 
-	It("falls back to a full read when the file is rewritten larger in place", func() {
+	It("falls back to a full scan when the file is rewritten larger in place", func() {
 		// Growth alone is not proof of an append: an in-place rewrite keeps the
 		// inode and can be larger. The boundary byte must still match, or the old
-		// tail would be prepended to unrelated new bytes.
+		// facts would be folded into unrelated new bytes.
 		path := writeTranscript(root, cacheSessionID, "aaaa\n")
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		Expect(os.WriteFile(path, []byte("bbbbbbbbbb\n"), 0o600)).To(Succeed())
 
-		rewritten, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		rewritten, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(rewritten)).NotTo(ContainSubstring("aaaa"))
-		Expect(string(rewritten)).To(ContainSubstring("bbbb"))
+		Expect(rewritten.AnchorFound).To(BeFalse())
 	})
 
-	It("falls back to a full read when the file is replaced at the same path", func() {
+	It("falls back to a full scan when the file is replaced at the same path", func() {
 		path := writeTranscript(root, cacheSessionID, "aaaa\n")
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		// A rename installs a different inode at the same path.
@@ -618,10 +708,9 @@ var _ = Describe("recent tail cache", func() {
 		Expect(os.WriteFile(replacement, []byte("cccccccccc\n"), 0o600)).To(Succeed())
 		Expect(os.Rename(replacement, path)).To(Succeed())
 
-		replaced, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		replaced, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(replaced)).NotTo(ContainSubstring("aaaa"))
-		Expect(string(replaced)).To(ContainSubstring("cccc"))
+		Expect(replaced.AnchorFound).To(BeFalse())
 	})
 })
 
@@ -645,53 +734,6 @@ var _ = Describe("tail delta helpers", func() {
 		Expect(ok).To(BeFalse())
 	})
 
-	It("appends in place while the buffer has capacity", func() {
-		buf := make([]byte, 0, 64)
-		buf = append(buf, []byte("head\n")...)
-		base := &buf[0]
-
-		grown, start := appendTailDelta(buf, 0, []byte("tail\n"))
-		Expect(start).To(Equal(0))
-		Expect(string(grown)).To(Equal("head\ntail\n"))
-		// The retained window was not copied: the same backing array served it.
-		Expect(&grown[0] == base).To(BeTrue())
-	})
-
-	It("compacts into a fresh buffer when it must grow", func() {
-		buf := make([]byte, 0, 4)
-		buf = append(buf, []byte("abcd")...)
-		base := &buf[0]
-
-		grown, start := appendTailDelta(buf, 0, []byte("ef"))
-		Expect(start).To(Equal(0))
-		Expect(string(grown)).To(Equal("abcdef"))
-		// A fresh buffer keeps a tail already handed to a caller valid.
-		Expect(&grown[0] == base).To(BeFalse())
-	})
-
-	It("appends in place after a compaction rather than copying every pass", func() {
-		// ⚠️ A compaction that sized its buffer to exactly the retained bytes left
-		// no headroom, so the NEXT pass compacted again — copying the retained
-		// window on every pass, the very shape this fix removes.
-		buf := make([]byte, 0, 4)
-		buf = append(buf, []byte("abcd")...)
-		buf, start := appendTailDelta(buf, 0, []byte("ef"))
-		base := &buf[0]
-
-		buf, start = appendTailDelta(buf, start, []byte("gh"))
-		Expect(string(buf[start:])).To(Equal("abcdefgh"))
-		Expect(&buf[0] == base).To(BeTrue())
-	})
-
-	It("trims from the front past the retained bound", func() {
-		big := bytes.Repeat([]byte("a"), int(managerStuckReadMaxBytes))
-		buf, start := appendTailDelta(nil, 0, big)
-		Expect(int64(len(buf) - start)).To(Equal(managerStuckReadMaxBytes))
-
-		buf, start = appendTailDelta(buf, start, []byte("b"))
-		Expect(int64(len(buf) - start)).To(Equal(managerStuckReadMaxBytes))
-		Expect(buf[len(buf)-1]).To(Equal(byte('b')))
-	})
 })
 
 // shortReaderAt returns at most limit bytes per ReadAt call and reports io.EOF on
