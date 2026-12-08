@@ -584,17 +584,33 @@ var _ = Describe("channel abort facts cache", func() {
 		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
+		// A VALID padded record: malformed filler would let a carry regression across
+		// the chunk boundary pass, because the straddling line would be skipped either
+		// way.
+		padded := `{"type":"assistant","timestamp":"2026-11-19T12:00:30Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` +
+			strings.Repeat("x", 4000) + `"}}` + "\n"
+		splitAbort := channelAbortLine("2026-11-19T12:01:00Z")
+
+		// Size the filler EXACTLY so the first chunk ends in the middle of the
+		// trailing abort record, which only the carry can complete on the second
+		// chunk.
+		target := managerStuckReadMaxBytes - int64(len(splitAbort)/2)
 		filler := strings.Builder{}
-		line := plainLine("2026-11-19T12:00:30Z")
-		line = line[:len(line)-2] + `,"padding":"` + strings.Repeat("x", 4000) + `"}}` + "\n"
-		for int64(filler.Len()) <= managerStuckReadMaxBytes+1024*1024 {
-			filler.WriteString(line)
+		for int64(filler.Len()+len(padded)) <= target-5000 {
+			filler.WriteString(padded)
 		}
-		Expect(os.WriteFile(
-			path,
-			[]byte(first+filler.String()+channelAbortLine("2026-11-19T12:01:00Z")),
-			0o600,
-		)).To(Succeed())
+		tail := `{"type":"assistant","timestamp":"2026-11-19T12:00:31Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` + `"}}` + "\n"
+		pad := target - int64(filler.Len()) - int64(len(tail))
+		Expect(pad).To(BeNumerically(">", 0))
+		filler.WriteString(`{"type":"assistant","timestamp":"2026-11-19T12:00:31Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` +
+			strings.Repeat("x", int(pad)) + `"}}` + "\n")
+		Expect(int64(filler.Len())).To(Equal(target))
+		content := first + filler.String() + splitAbort
+		Expect(int64(len(content) - len(first))).To(BeNumerically(">", managerStuckReadMaxBytes))
+		Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
 
 		var ranges [][2]int64
 		concrete.readDelta = func(_ string, from int64, to int64) ([]byte, bool) {
@@ -608,7 +624,14 @@ var _ = Describe("channel abort facts cache", func() {
 
 		Expect(ranges).To(HaveLen(2))
 		Expect(fullsAfter).To(Equal(fullsBefore))
-		Expect(facts.Aborts).To(HaveLen(2))
+
+		fresh, _ := managerScanChannelAborts(
+			managerChannelAbortFacts{},
+			[]byte(content),
+			managerStuckPermChannelWindow,
+		)
+		Expect(facts.Aborts).To(Equal(fresh.Aborts))
+		Expect(facts.Anchor).To(Equal(fresh.Anchor))
 	})
 
 	It("counts cache hits, delta folds and full scans", func() {

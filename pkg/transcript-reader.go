@@ -247,21 +247,6 @@ type transcriptChannelAborts struct {
 	carry []byte
 }
 
-// recentChannelAborts returns the closed-channel facts for a transcript, scanning
-// only the bytes appended since the previous read.
-//
-// ⚠️ The fold-and-store below is a read-modify-write between two lock scopes, so
-// two goroutines reading the SAME path concurrently would each fold from the same
-// entry and lose one delta. That is safe today because only the wake job reaches
-// it, one goroutine per pass (`managerWakeJob.Run`); a second caller must take the
-// lock across the fold or give each path its own single writer.
-//
-// ⚠️ Growth alone does not prove an append. A file REPLACED at the same path, or
-// rewritten in place to a larger size, must not have its new bytes folded into
-// the old facts. Two checks rule that out: the stat must describe the SAME file
-// (os.SameFile), and the byte just before the cached size must still be the one
-// the scan already consumed (tailBoundaryByteMatches). Either failing falls back
-// to a full scan.
 // The channel-facts cache outcomes, counted process-wide so a reading can tell a
 // working cache from one that full-scans every pass. Read them with
 // channelAbortCacheCounts; nothing else depends on them.
@@ -278,12 +263,29 @@ func channelAbortCacheCounts() (hits, deltas, fulls int64) {
 		channelAbortCacheFulls.Load()
 }
 
+// recentChannelAborts returns the closed-channel facts for a transcript, scanning
+// only the bytes appended since the previous read.
+//
+// ⚠️ The fold-and-store below is a read-modify-write between two lock scopes, so
+// two goroutines reading the SAME path concurrently would each fold from the same
+// entry and lose one delta. That is safe today because only the wake job reaches
+// it, one goroutine per pass (`managerWakeJob.Run`); a second caller must take the
+// lock across the fold or give each path its own single writer.
+//
+// ⚠️ Growth alone does not prove an append. A file REPLACED at the same path, or
+// rewritten in place to a larger size, must not have its new bytes folded into
+// the old facts. Two checks rule that out: the stat must describe the SAME file
+// (os.SameFile), and the byte just before the cached size must still be the one
+// the scan already consumed (tailBoundaryByteMatches). Either failing falls back
+// to a full scan.
+//
 // foldChannelAbortDelta scans (from, to) in bounded chunks, folding each into
 // facts, and returns the size it actually consumed.
 //
-// ⚠️ A failed or short chunk read reports false and the caller falls back to a
-// full scan: advancing the recorded size past bytes that were never scanned would
-// drop their aborts permanently, and a dropped abort reads as a healthy channel.
+// ⚠️ A failed or short chunk read reports false; the caller keeps the partial
+// progress (the size actually scanned) and resumes from there next pass. Advancing
+// the recorded size past bytes that were never scanned would drop their aborts
+// permanently, and a dropped abort reads as a healthy channel.
 func (r *transcriptReader) foldChannelAbortDelta(
 	path string,
 	facts managerChannelAbortFacts,
@@ -314,6 +316,7 @@ func (r *transcriptReader) recentChannelAborts(
 	window := managerStuckPermChannelWindow
 	info, err := os.Stat(path)
 	if err != nil {
+		channelAbortCacheFulls.Add(1)
 		tail, ok := readRecentTail(path, window)
 		facts, _ := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
 		return facts, ok
@@ -355,16 +358,21 @@ func (r *transcriptReader) recentChannelAborts(
 		)
 		if deltaOK {
 			channelAbortCacheDeltas.Add(1)
-			r.storeChannelAborts(path, transcriptChannelAborts{
-				size:   next,
-				mtime:  info.ModTime(),
-				window: window,
-				info:   info,
-				facts:  facts,
-				carry:  carry,
-			})
-			return facts, true
 		}
+		// ⚠️ A failed chunk keeps the PARTIAL progress: the entry records the size
+		// actually scanned, so the next pass resumes there. Falling through to the
+		// tail scan instead would record EOF while reading only the last window —
+		// permanently skipping the unscanned prefix, and a skipped abort reads as a
+		// healthy channel.
+		r.storeChannelAborts(path, transcriptChannelAborts{
+			size:   next,
+			mtime:  info.ModTime(),
+			window: window,
+			info:   info,
+			facts:  facts,
+			carry:  carry,
+		})
+		return facts, true
 	}
 	// ⚠️ The size recorded here is the one the READ used, not the pre-read stat.
 	// readRecentTail stats the file itself; if it grew between this function's
