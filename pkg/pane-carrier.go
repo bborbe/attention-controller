@@ -722,6 +722,9 @@ func (c *paneCarrier) submit(
 func (c *paneCarrier) waitForDrawn(ctx context.Context, pane int, line string) bool {
 	busy := false
 	for i := 0; i < c.submitWaitPolls; i++ {
+		if ctx.Err() != nil {
+			break
+		}
 		obs := c.writer.ObserveComposer(ctx, pane)
 		busy = obs.State == ComposerBusy
 		if busy && composerHoldsLine(obs, line) {

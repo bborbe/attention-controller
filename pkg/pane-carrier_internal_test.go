@@ -864,7 +864,7 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
 		})
 
-		// ⚠️ SC12 / Fix A — the TUI draws a long line in stages. `waitForDrawn`
+		// ⚠️ The TUI draws a long line in stages. `waitForDrawn`
 		// used to return on ANY busy composer, so Enter 1 landed on a half-drawn
 		// line and the submit refused it as "changed before Enter 1", stranding a
 		// wake line in the composer (v0.128.0, pane 3, 2026-12-08).
@@ -882,7 +882,7 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent[1].text).To(Equal("\r"))
 		})
 
-		// ⚠️ SC12 / Fix B — a wake line stranded by an earlier delivery. A later
+		// ⚠️ A wake line stranded by an earlier delivery. A later
 		// pass with a DIFFERENT line used to drop the marker and refuse the leftover
 		// as foreign text, blocking the pane for every later send (2026-12-08,
 		// pane 3: one stranded `attention gate:` line caused 201 refusals).
