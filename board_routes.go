@@ -54,7 +54,12 @@ func (a *application) registerBoardRoutes(
 	// renders an empty #root. A PathPrefix("/") registered here would instead shadow every
 	// API route registered below it, so the prefix is narrowed to the asset tree
 	// the build actually emits.
-	reactPage := factory.CreateAttentionReactPageHandler(dist, buildIdentity, boardMetrics)
+	reactPage := factory.CreateAttentionReactPageHandler(
+		dist,
+		buildIdentity,
+		boardMetrics,
+		deps.boardToken,
+	)
 	router.PathPrefix("/assets/").
 		Methods(http.MethodGet, http.MethodHead).
 		Handler(reactPage)

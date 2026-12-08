@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the board page carries a per-process token, so the answer route can verify the operator channel instead of trusting the declared arm.** `pkg/handler/board-token.go` mints a 256-bit token at start and injects it into the served `index.html` as `<meta name="board-token">`; `frontend/src/api.ts` reads it and sends `X-Board-Token` on `/answer` and `/close`, including the keepalive delivery. The verifier now receives that token, so an `attention-board` answer resolves `verified` rather than `unavailable`. Measured before this change on the observe build: 409 operator-tier writes logged `operator arm claimed but no board token is configured`, 403 of them the board's own answers. Release 2 of the answerer-verification rollout; enforcement is still off. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
+
 ## v0.126.6
 
 - fix: **a manager's card can no longer be stored on its own tier when the vault page is unreadable.** The own-tier lift asked `IsManagerOf`, which read the goal/topic page from disk and answered "not the manager" when that read failed — while the producer's own subject had resolved from the in-memory task index. The two sources disagreed exactly when the board was denied the vault (`operation not permitted`): a goal manager's re-registered park card (`producer_kind: cron`, `provenance: explicit`, dedup `park:8a34561f`) was stored on `goal:Vault UI Board Renders Correctly`, where the wake pass drops it and nobody can answer it. `TierManager.IsManagerOf` now reports `known`, and `NextTier` lifts on unknown — one rung too high is answerable, the producer's own tier is not. Measured 2026-12-06T23:29:12Z, item `c20dbaf3214ba30bbf9baf01ab380cc4`; the running board logged 35k+ `operation not permitted` reads. Task: 798ad11f-ed7d-4f72-b244-0ec70a7037ac

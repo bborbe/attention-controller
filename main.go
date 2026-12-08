@@ -419,7 +419,12 @@ type storeDeps struct {
 	notifier        pkg.AttentionChangeNotifier
 	boardMetrics    pkg.Metrics
 	livenessChecker pkg.SessionLivenessChecker
-	tasks           pkg.TaskIndex
+	// boardToken is the per-process token the board page carries and the answer
+	// route verifies. Minted once here so the page and the verifier cannot hold
+	// different values — two mints would make every board answer unverified with
+	// no error to show for it.
+	boardToken string
+	tasks      pkg.TaskIndex
 	// claims is the ONE live-invocation store this process hands to every
 	// reader and writer of a claim: the claim routes, the board's row render and
 	// the watcher's hold sweep. It shares the process's db handle, so it reads
@@ -497,7 +502,12 @@ func (a *application) createStoreDeps(
 		return storeDeps{}, errors.New(ctx, "stage-delta collector does not expose Run")
 	}
 	go stageDeltaRunner.Run()
+	boardToken, err := handler.MintBoardToken()
+	if err != nil {
+		return storeDeps{}, errors.Wrap(ctx, err, "mint board token failed")
+	}
 	return storeDeps{
+		boardToken:      boardToken,
 		store:           store,
 		notifier:        notifier,
 		boardMetrics:    boardMetrics,
@@ -1166,7 +1176,7 @@ func (a *application) createHTTPServer(
 		// board answer whether a hook invocation is still waiting for it. The
 		// liveness checker is what the answerer observation derives from.
 		registerAttentionAPIRoutes(
-			router, store, deps.claims, a.TTSURL, deps.livenessChecker,
+			router, store, deps.claims, a.TTSURL, deps.livenessChecker, deps.boardToken,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1926,7 +1936,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil)
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "")
 	return router
 }
 
