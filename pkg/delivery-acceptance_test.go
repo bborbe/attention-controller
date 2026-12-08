@@ -207,4 +207,34 @@ var _ = Describe("delivery acceptance and reason", func() {
 		Expect(counts[item.ItemID].Count).To(Equal(2),
 			"a stale cache would still report the first attempt here")
 	})
+
+	It("drops the cache when a reason write or a park clear changes the counts", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-1")
+
+		_, err := attentionStore.RecordAttemptCount(
+			ctx, item.ItemID, pkg.DeliveryNoPane, "no pane",
+		)
+		Expect(err).To(BeNil())
+
+		counts, err := attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].LastReason).To(Equal("no pane"))
+
+		Expect(attentionStore.NoteAttemptReason(
+			ctx, item.ItemID, "wrapper refused the answer",
+		)).To(Succeed())
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].LastReason).To(Equal("wrapper refused the answer"),
+			"the reason write must drop the cached population")
+
+		Expect(attentionStore.ClearDeliveryPark(ctx, item.ItemID)).To(Succeed())
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts).NotTo(HaveKey(item.ItemID),
+			"clearing the park removes the count and must drop the cache")
+	})
 })

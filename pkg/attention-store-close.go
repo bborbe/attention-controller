@@ -665,4 +665,3 @@ func (a *attentionStore) addLostAnswersTotal(count int) {
 		a.lostAnswers.LostAnswersTotalCounterInc()
 	}
 }
-

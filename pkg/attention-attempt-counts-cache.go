@@ -24,6 +24,15 @@ import (
 // pass, which is what makes returning the shared map safe instead of copying it
 // on every read. A per-read copy would restore the allocation this cache removes.
 //
+// ⚠️ Retention is bounded by the population itself, not by a byte budget. The map
+// is one copy of data the read already materialised on every pass — the previous
+// code allocated an equal map every two seconds and dropped it — so this holds no
+// memory class the process did not already allocate. It cannot grow past the
+// attempt-count bucket, which is the store's own record set. A byte budget like
+// historyPageCacheBudget would be the wrong instrument here: that cache retained
+// DECODED Items the read path never held, while this retains exactly what the
+// read returns.
+//
 // ⚠️ Invalidation is by generation, exactly as historyPageCache does it: a build
 // that started before a write is never stored, so a racing write costs one cache
 // miss, never a stale answer.
