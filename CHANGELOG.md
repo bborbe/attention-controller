@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the attention watcher's delivery-attempt read is cached instead of rebuilt on every pass.** `attentionStore.DeliveryAttemptCounts` was 12.57 % cumulative of a 10-minute `alloc_space` delta on v0.129.3 (pid 48792, 2026-12-08): the watcher ticks every two seconds and re-decoded the whole attempt-count bucket each time — a bucket with no delete path that grows with every card the store has ever attempted. The population is now held in an `attemptCountsCache` and rebuilt only after a write. Every writer that changes a count (`RecordAttemptCount`, `NoteAttemptReason`, `ClearDeliveryPark`, and `Close`'s operator-dismissal reason) invalidates it, and a generation check means a racing write costs one cache miss, never a stale answer. `DeliveryAttemptCounts` returns the shared snapshot, so callers must treat it as read-only. Task: e187a462-24fb-4d1f-be8e-76e62949e0df
+
 ## v0.130.1
 
 - fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f

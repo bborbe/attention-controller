@@ -175,4 +175,36 @@ var _ = Describe("delivery acceptance and reason", func() {
 			"annotating a reason must not look like another attempt")
 		Expect(counts[item.ItemID].LastReason).To(Equal("wrapper refused the answer (tier)"))
 	})
+
+	It("serves the counts it returns and rebuilds after every write", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-1")
+
+		// Prime the cache with the empty population.
+		counts, err := attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts).NotTo(HaveKey(item.ItemID))
+
+		count, err := attentionStore.RecordAttemptCount(
+			ctx, item.ItemID, pkg.DeliveryNoPane, "no pane",
+		)
+		Expect(err).To(BeNil())
+		Expect(count).To(Equal(1))
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].Count).To(Equal(1),
+			"the write that changed the count must drop the cached population")
+
+		count, err = attentionStore.RecordAttemptCount(
+			ctx, item.ItemID, pkg.DeliveryRetry, "retry",
+		)
+		Expect(err).To(BeNil())
+		Expect(count).To(Equal(2))
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].Count).To(Equal(2),
+			"a stale cache would still report the first attempt here")
+	})
 })
