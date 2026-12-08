@@ -8,9 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.129.3
+## Unreleased
 
 - fix: **a manager wake line is no longer left typed and unsubmitted in a pane's composer.** Two causes, both in the pane carrier. `waitForDrawn` returned on the first busy read, so a long line the TUI was still drawing reached the Enter guard half-drawn and was refused as `changed before Enter 1`; it now polls, inside the existing bound, until the composer holds the whole line. And a line stranded that way had no owner on the next pass: a wake builds a fresh delivery each time, the next send carried a different line, and the leftover was refused as `composer holds text this delivery did not type` for every later delivery to that pane. The carrier now keeps an in-process record of the last line it typed into each pane and submits a byte-exact leftover before typing the next line. A draft a human edited no longer matches and is still never touched. The record does not survive a restart. A refused Enter now logs the rows it read (`carrier=enter-guard`), so a half-drawn line can be told from a changed pane.
+
+## v0.129.3
 
 - perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged for records in the shape the harness writes. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
 
