@@ -14,7 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/golang/glog"
 )
 
 // transcriptReaderTailBytes is the tail a delivery check reads when it has no
@@ -259,6 +262,50 @@ type transcriptChannelAborts struct {
 // (os.SameFile), and the byte just before the cached size must still be the one
 // the scan already consumed (tailBoundaryByteMatches). Either failing falls back
 // to a full scan.
+// The channel-facts cache outcomes, counted process-wide so a reading can tell a
+// working cache from one that full-scans every pass. Read them with
+// channelAbortCacheCounts; nothing else depends on them.
+var (
+	channelAbortCacheHits   atomic.Int64
+	channelAbortCacheDeltas atomic.Int64
+	channelAbortCacheFulls  atomic.Int64
+)
+
+// channelAbortCacheCounts returns the cache's outcome counts for this process.
+func channelAbortCacheCounts() (hits, deltas, fulls int64) {
+	return channelAbortCacheHits.Load(),
+		channelAbortCacheDeltas.Load(),
+		channelAbortCacheFulls.Load()
+}
+
+// foldChannelAbortDelta scans (from, to) in bounded chunks, folding each into
+// facts, and returns the size it actually consumed.
+//
+// ⚠️ A failed or short chunk read reports false and the caller falls back to a
+// full scan: advancing the recorded size past bytes that were never scanned would
+// drop their aborts permanently, and a dropped abort reads as a healthy channel.
+func (r *transcriptReader) foldChannelAbortDelta(
+	path string,
+	facts managerChannelAbortFacts,
+	carry []byte,
+	from, to int64,
+	window time.Duration,
+) (managerChannelAbortFacts, []byte, int64, bool) {
+	for from < to {
+		end := from + managerStuckReadMaxBytes
+		if end > to {
+			end = to
+		}
+		chunk, ok := r.readDelta(path, from, end)
+		if !ok {
+			return facts, carry, from, false
+		}
+		facts, carry = managerScanChannelAborts(facts, append(carry, chunk...), window)
+		from = end
+	}
+	return facts, carry, from, true
+}
+
 func (r *transcriptReader) recentChannelAborts(
 	path string,
 ) (managerChannelAbortFacts, bool) {
@@ -279,25 +326,37 @@ func (r *transcriptReader) recentChannelAborts(
 		cached.mtime.Equal(info.ModTime()) &&
 		cached.window == window &&
 		sameFile(cached.info, info) {
+		channelAbortCacheHits.Add(1)
 		return cached.facts, true
 	}
 	// A transcript that only GREW costs its delta, not its whole window: an active
 	// session is appended to between passes, so the (size, mtime) key misses on
 	// exactly the sessions that cost the most.
+	//
+	// ⚠️ The delta is folded in CHUNKS, never refused for being large. Measured
+	// 2026-12-08 on v0.131.0: the manager transcripts reach 0.4–1.2 GB and a busy
+	// one appends tens of MB between two 10 s passes, so a "only if the growth is
+	// under one read bound" guard sent every busy session down the full-scan path —
+	// the wide tail was re-read on every pass (`managerJoinChunks` 26.77 % of the
+	// alloc delta while the facts cache was live). Chunking keeps each fold's memory
+	// bounded while the total cost stays proportional to the appended bytes.
 	if hit &&
 		cached.window == window &&
 		sameFile(cached.info, info) &&
 		info.Size() > cached.size &&
-		info.Size()-cached.size <= managerStuckReadMaxBytes &&
 		tailBoundaryByteMatches(path, cached.size, cached.carry) {
-		if delta, deltaOK := r.readDelta(path, cached.size, info.Size()); deltaOK {
-			facts, carry := managerScanChannelAborts(
-				cached.facts,
-				append(cached.carry, delta...),
-				window,
-			)
+		facts, carry, next, deltaOK := r.foldChannelAbortDelta(
+			path,
+			cached.facts,
+			cached.carry,
+			cached.size,
+			info.Size(),
+			window,
+		)
+		if deltaOK {
+			channelAbortCacheDeltas.Add(1)
 			r.storeChannelAborts(path, transcriptChannelAborts{
-				size:   info.Size(),
+				size:   next,
 				mtime:  info.ModTime(),
 				window: window,
 				info:   info,
@@ -311,6 +370,18 @@ func (r *transcriptReader) recentChannelAborts(
 	// readRecentTail stats the file itself; if it grew between this function's
 	// stat and that one, recording the earlier size would make the next delta
 	// re-scan the overlap.
+	channelAbortCacheFulls.Add(1)
+	if glog.V(3) {
+		glog.Infof(
+			"channel aborts: full scan path=%s hit=%v cachedSize=%d size=%d sameFile=%v boundary=%v",
+			path,
+			hit,
+			cached.size,
+			info.Size(),
+			sameFile(cached.info, info),
+			hit && tailBoundaryByteMatches(path, cached.size, cached.carry),
+		)
+	}
 	tail, tailInfo, ok := readRecentTailWithInfo(path, window)
 	facts, carry := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
 	entry := transcriptChannelAborts{window: window, info: tailInfo, facts: facts, carry: carry}
