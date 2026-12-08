@@ -44,8 +44,19 @@ type fakePaneWriter struct {
 	flipAfterSends int
 	flipState      ComposerState
 	flipLine       string
-	sends          int
-	observations   int
+	// drawPolls, when > 0, models a line the TUI draws in stages: the first
+	// drawPolls observations after a non-Enter send see only the first half of
+	// the typed text; the observation after that sees the whole line.
+	drawPolls int
+	drawLeft  int
+	drawnFull map[int]string
+	// flipAfterObs, when > 0, changes the composer right AFTER that many reads,
+	// modelling a pane that changes between the guard's read and the typed line.
+	// The typed text then lands on whatever the pane holds: appended to a human's
+	// draft, or swallowed by a dialog.
+	flipAfterObs int
+	sends        int
+	observations int
 	// events records the interleaving of reads and keystrokes, so a spec can
 	// assert every keystroke is preceded by its own read.
 	events []string
@@ -87,8 +98,24 @@ func (f *fakePaneWriter) SendText(_ context.Context, pane int, text string) erro
 		f.applyFlip()
 		return nil
 	}
+	if f.flipAfterObs > 0 && f.observations >= f.flipAfterObs {
+		// The pane changed after the guard's read: a dialog takes the keys, a
+		// human's draft gets the text appended. Neither is the carrier's line.
+		if f.composer[pane] == ComposerBusy {
+			f.composerLine[pane] += text
+		}
+		return nil
+	}
 	f.composer[pane] = ComposerBusy
 	f.composerLine[pane] = text
+	if f.drawPolls > 0 {
+		if f.drawnFull == nil {
+			f.drawnFull = map[int]string{}
+		}
+		f.drawnFull[pane] = text
+		f.drawLeft = f.drawPolls
+		f.composerLine[pane] = text[:len(text)/2]
+	}
 	f.applyFlip()
 	return nil
 }
@@ -114,10 +141,20 @@ func (f *fakePaneWriter) ObserveComposer(_ context.Context, pane int) ComposerOb
 		f.confirmOnNextObserve = false
 		f.confirm()
 	}
+	if f.drawLeft > 0 {
+		f.drawLeft--
+		if f.drawLeft == 0 {
+			f.composerLine[pane] = f.drawnFull[pane]
+		}
+	}
 	obs := ComposerObservation{State: f.composer[pane], Live: !f.notLive}
 	if obs.State == ComposerBusy {
 		obs.Line = f.composerLine[pane]
 		obs.Rows = []string{f.composerLine[pane]}
+	}
+	if f.flipAfterObs > 0 && f.observations == f.flipAfterObs {
+		f.composer[pane] = f.flipState
+		f.composerLine[pane] = f.flipLine
 	}
 	return obs
 }
@@ -826,6 +863,58 @@ var _ = Describe("pane carrier", func() {
 			Expect(reason).To(ContainSubstring("Enter attempt 1"))
 			Expect(writer.sent).To(HaveLen(1), "one Enter, never the text again")
 		})
+
+		// ⚠️ SC12 / Fix A — the TUI draws a long line in stages. `waitForDrawn`
+		// used to return on ANY busy composer, so Enter 1 landed on a half-drawn
+		// line and the submit refused it as "changed before Enter 1", stranding a
+		// wake line in the composer (v0.128.0, pane 3, 2026-12-08).
+		It("waits for the whole line before Enter 1 when the composer draws it in stages", func() {
+			writer.drawPolls = 3
+			transcript.holds[sessionID] = false
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(reason).NotTo(ContainSubstring("changed before Enter"))
+			Expect(writer.sent).To(HaveLen(2), "the typed line and ONE Enter")
+			Expect(writer.sent[0].text).To(Equal(
+				"Operator answer, via attention board: allow [" + storeID + "]"))
+			Expect(writer.sent[1].text).To(Equal("\r"))
+		})
+
+		// ⚠️ SC12 / Fix B — a wake line stranded by an earlier delivery. A later
+		// pass with a DIFFERENT line used to drop the marker and refuse the leftover
+		// as foreign text, blocking the pane for every later send (2026-12-08,
+		// pane 3: one stranded `attention gate:` line caused 201 refusals).
+		It("submits a wake line stranded by an earlier delivery, then types the new line", func() {
+			wake := &PaneDelivery{SessionID: sessionID, Pane: 7}
+			// The Enter is never swallowed here: the strand comes from the Enter
+			// guard refusing a half-drawn line, so no Enter is sent at all.
+			writer.swallowEnter = false
+			writer.drawPolls = 5
+			transcript.holds[sessionID] = false
+			verdict, strand := carrier.TypeIntoPane(ctx, wake, "attention gate: first", true)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(strand).To(ContainSubstring("changed before Enter 1"))
+			Expect(writer.sent).To(HaveLen(1), "the wake line, and no Enter")
+			// The draw completes after the first attempt returned; the composer now
+			// holds the whole stranded line.
+			writer.drawPolls = 0
+			writer.drawLeft = 0
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = "attention gate: first"
+
+			sentBefore := len(writer.sent)
+			next := &PaneDelivery{SessionID: sessionID, Pane: 7}
+			verdict, reason := carrier.TypeIntoPane(ctx, next, "attention gate: second", true)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).NotTo(ContainSubstring("did not type"))
+			Expect(writer.sent[sentBefore].text).To(Equal("\r"),
+				"the stranded line is submitted first, never retyped")
+			Expect(writer.sent[sentBefore+1].text).To(Equal("attention gate: second"))
+			Expect(writer.sent[len(writer.sent)-1].text).To(Equal("\r"))
+			Expect(writer.composer[7]).To(Equal(ComposerEmpty))
+		})
 	})
 
 	// ⚠️ SC3 — the composer holds something the delivery did not write.
@@ -894,6 +983,61 @@ var _ = Describe("pane carrier", func() {
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("dialog"))
 			Expect(writer.sent).To(HaveLen(1), "only the typed line; no Enter")
+		})
+
+		// The Enter before the change is swallowed, so the line is still in the
+		// composer when the pane changes; the NEXT Enter must not go out.
+		DescribeTable("sends no further Enter when the pane changes before a repeat Enter",
+			func(enter int, state ComposerState, text string, want string) {
+				carrier.submitAttempts = 3
+				transcript.holds[sessionID] = false
+				writer.swallowEnter = true
+				writer.flipAfterSends = enter // the typed line + (enter-1) Enters
+				writer.flipState = state
+				writer.flipLine = text
+				verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+				Expect(verdict).To(Equal(DeliveryRetry))
+				Expect(reason).To(ContainSubstring("changed before Enter " + strconv.Itoa(enter)))
+				Expect(reason).To(ContainSubstring(want), "the verdict names what changed")
+				Expect(writer.sent).To(HaveLen(enter), "no keystroke after the change")
+				Expect(writer.composerLine[7]).To(Equal(text),
+					"what the pane holds is byte-identical afterwards")
+			},
+			Entry("human text before Enter 2", 2, ComposerBusy, "human typed this", "other text"),
+			Entry("a dialog before Enter 2", 2, ComposerDialog, "", "dialog"),
+			Entry("human text before Enter 3", 3, ComposerBusy, "human typed this", "other text"),
+			Entry("a dialog before Enter 3", 3, ComposerDialog, "", "dialog"),
+		)
+
+		// ⚠️ The gap the interface cannot close: a pane that changes between the
+		// guard's read and the typed line still receives the typed text (measured
+		// ~38 ms on a scratch pane). What is guaranteed is everything after it — no
+		// Enter, no clear, and the delivery reported uncertain.
+		It("sends no Enter when a human starts typing between the read and the typed line", func() {
+			transcript.holds[sessionID] = false
+			writer.flipAfterObs = 3 // pre-branch, retype guard, typed-line guard
+			writer.flipState = ComposerBusy
+			writer.flipLine = "human typed this"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("changed before Enter 1"))
+			Expect(reason).To(ContainSubstring("delivery uncertain"))
+			Expect(writer.sent).To(HaveLen(1), "the typed line only; no Enter went out")
+			Expect(writer.sent[0].text).NotTo(Equal("\r"))
+			Expect(writer.composerLine[7]).To(HavePrefix("human typed this"),
+				"the human's text is still there, never cleared")
+		})
+
+		It("sends no Enter when a dialog opens between the read and the typed line", func() {
+			transcript.holds[sessionID] = false
+			writer.flipAfterObs = 3
+			writer.flipState = ComposerDialog
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("dialog"))
+			for _, sent := range writer.sent {
+				Expect(sent.text).NotTo(Equal("\r"), "no Enter into the dialog")
+			}
 		})
 	})
 
