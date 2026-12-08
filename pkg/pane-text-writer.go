@@ -266,8 +266,9 @@ func observeComposerText(text string) ComposerObservation {
 		strings.TrimSpace(draft) == "" {
 		drafts[composerAt] = composerPromptGlyph
 	}
-	content := composerDraft(drafts, composerAt)
-	live := composerIsLive(lines, composerAt)
+	rows := composerRows(drafts, composerAt)
+	content := strings.Join(rows, "")
+	live := composerIsLive(lines, composerAt, len(rows))
 	if content == "" || isComposerPlaceholder(content) {
 		return ComposerObservation{State: ComposerEmpty, Live: live}
 	}
@@ -277,7 +278,7 @@ func observeComposerText(text string) ComposerObservation {
 	return ComposerObservation{
 		State: ComposerBusy,
 		Line:  content,
-		Rows:  composerRows(drafts, composerAt),
+		Rows:  rows,
 		Live:  live,
 	}
 }
@@ -417,11 +418,6 @@ func composerRows(lines []string, composerAt int) []string {
 	return rows
 }
 
-// composerDraft returns the composer's whole draft as one string, for logging.
-func composerDraft(lines []string, composerAt int) string {
-	return strings.Join(composerRows(lines, composerAt), "")
-}
-
 // composerPlaceholders are the hints the TUI draws INSIDE the composer when it
 // holds no draft.
 //
@@ -455,21 +451,47 @@ func isSeparatorRow(row string) bool {
 	return trimmed == "" && row != ""
 }
 
-// composerIsLive reports whether the composer line is drawn at the bottom of the
-// pane: at most liveComposerRows non-blank rows sit below it.
+// composerIsLive reports whether the input box is drawn at the bottom of the
+// pane: a separator rule sits below the composer, and at most liveComposerRows
+// non-blank rows sit below that rule.
 //
-// ⚠️ The status panel under the input is six rows in the observed layout and
-// grows with the task list, so this bound is not zero. It is still far tighter
-// than composerScanLines, which exists to CLASSIFY a pane, not to authorise a
-// keystroke.
-func composerIsLive(lines []string, composerAt int) bool {
+// ⚠️ The bound is measured from the RULE, never from the glyph. The rows between
+// the glyph and the rule are the draft's own wrap, and counting them was the
+// 2026-12-08 defect: a wake line is a whole Bash command and wraps to 3–6 rows by
+// itself, so with the status panel already at 3–5 the sum crossed the bound and
+// the carrier refused every keystroke into exactly the panes it exists to type
+// into. The line sat in the composer until the operator pressed Enter by hand.
+// Measured on the live board: 356 of 370 `composer is not drawn at the bottom of
+// the pane` refusals were on the Fleet Manager's pane, 149 of them in one hour.
+//
+// ⚠️ The rule is what distinguishes the live input from an ECHO higher up the
+// transcript. Counting from the draft's end alone would not: a Claude Code
+// transcript indents its rows, so composerRows absorbs them as continuations and
+// the echo would read as live with nothing below it. A pane with no rule under
+// the glyph is an echo, and no keystroke is sent into it.
+//
+// ⚠️ The status panel under the rule is three to five rows in the observed
+// layout and grows with the task list, so this bound is not zero. It is still far
+// tighter than composerScanLines, which exists to CLASSIFY a pane, not to
+// authorise a keystroke.
+func composerIsLive(lines []string, composerAt int, draftRows int) bool {
 	below := 0
-	for i := composerAt + 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) != "" {
-			below++
+	seenRule := false
+	for i := composerAt + draftRows; i < len(lines) && i <= composerAt+composerScanLines; i++ {
+		row := strings.TrimSpace(lines[i])
+		if row == "" {
+			continue
 		}
+		if !seenRule {
+			if !isSeparatorRow(row) {
+				return false
+			}
+			seenRule = true
+			continue
+		}
+		below++
 	}
-	return below <= liveComposerRows
+	return seenRule && below <= liveComposerRows
 }
 
 // composerContent strips the prompt glyph and the single padding character it
@@ -547,13 +569,16 @@ const menuScanLines = 12
 // composerIsLive and the fact that `busy` never types, not this number.
 const composerScanLines = 40
 
-// liveComposerRows is how many non-blank rows may sit below a composer line for
-// a KEYSTROKE to be sent into it.
+// liveComposerRows is how many non-blank rows may sit below the input box's rule
+// for a KEYSTROKE to be sent into the composer.
 //
-// ⚠️ Much tighter than composerScanLines. The observed status panel is six rows,
-// so eight leaves headroom; an echoed copy of the carrier's own line further up
-// the transcript is then not mistaken for the live input.
-const liveComposerRows = 8
+// ⚠️ Much tighter than composerScanLines, and measured against the status panel
+// ALONE — the draft's own wrapped rows no longer count (see composerIsLive). The
+// observed panel is three to five rows (rule, model, mode, then the `⏺ main` task
+// list at one row per running task), so twelve leaves a manager room for six
+// running tasks; an echoed copy of the carrier's own line further up the
+// transcript is still far below this bound and is not mistaken for live input.
+const liveComposerRows = 12
 
 // Text returns the pane's visible text.
 func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {

@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the live-composer bound is measured from the input box's rule, so a long wake line no longer makes its own pane untypeable.** `composerIsLive` counted every non-blank row below the composer glyph, which includes the draft's own wrapped continuation rows — so a gate line, which is a whole Bash command, pushed its pane over the bound by itself. The guard now requires the separator rule the TUI draws under the input and counts only the status panel beneath it; a pane with no rule under the glyph is an echo in the scrollback and still receives no keystroke. The bound also rises from 8 to 12, since the panel is three to five rows and grows one row per running task. Measured 2026-12-08 in the controller's own stderr: 370 `composer is not drawn at the bottom of the pane — no keystroke sent` lines, **356 on the Fleet Manager's pane 3**, 149 of them in the 07:00 hour; card `1130744a` typed its line, then refused every Enter from 08:01 to 08:10 until it escalated to the operator, who pressed Enter by hand in two manager panes. The pane's idle panel measures five rows against a bound of eight, so any draft wrapping past three rows was permanently refused. `describeComposer` also names the live bound instead of reporting it as `composer holds other text`.
+
 ## v0.126.4
 
 - fix: refresh the stage-delta fold on a background loop instead of inside `Collect`, so a scrape never waits on the 7 s cold fold
