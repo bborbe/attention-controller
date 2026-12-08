@@ -12,6 +12,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - fix: **a manager's card can no longer be stored on its own tier when the vault page is unreadable.** The own-tier lift asked `IsManagerOf`, which read the goal/topic page from disk and answered "not the manager" when that read failed — while the producer's own subject had resolved from the in-memory task index. The two sources disagreed exactly when the board was denied the vault (`operation not permitted`): a goal manager's re-registered park card (`producer_kind: cron`, `provenance: explicit`, dedup `park:8a34561f`) was stored on `goal:Vault UI Board Renders Correctly`, where the wake pass drops it and nobody can answer it. `TierManager.IsManagerOf` now reports `known`, and `NextTier` lifts on unknown — one rung too high is answerable, the producer's own tier is not. Measured 2026-12-06T23:29:12Z, item `c20dbaf3214ba30bbf9baf01ab380cc4`; the running board logged 35k+ `operation not permitted` reads. Task: 798ad11f-ed7d-4f72-b244-0ec70a7037ac
 
+## v0.126.4
+
+- fix: refresh the stage-delta fold on a background loop instead of inside `Collect`, so a scrape never waits on the 7 s cold fold
+
 ## v0.126.3
 
 - fix: A closer card is no longer routed to the menu arm. `MenuQuestionsOf` admitted any hook `message` item carrying `options`, so a `Stop` closer (`👤 You: pick — …`) — which carries options for rendering and has no menu open — was sent to the arm that types keystrokes, waited 15 cycles for a menu that never appears, and failed the card with `gave up after 15 cycles: pane <N> shows no open menu`, losing the operator's answer. The hook's own `tool_name` is now forwarded onto the item as `ask_tool` (new optional field) and an options-only card is a menu only when it names `AskUserQuestion`; `questions` remains sufficient on its own. Measured on the 2026-12-07 board: 5 such cards across panes 93, 107, 10, 21, 14.
