@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.129.1
 
 - fix: **an approve card carrying an operator-word command starts at the operator, never at the producer's goal manager.** `resolveTarget` tiered an `approve` card by the classifier's verdict alone, and the classifier does not recognise every operator-only form: a prod deploy run through a `*-publish.sh` script rated `manager`, so the card was stored on the producer's goal tier, hopped goal → fleet → operator, and reached the operator 12 minutes late (card `41528a34…`, 2026-12-08). The store's own operator-word set (`operatorOnlyWords`) now also gates the card's fenced command (`approveCommandIsOperatorOnly`, `pkg/approve-command.go`): an operator word decides for the operator before the classifier runs, a command with no operator word still needs a manager/allowlist verdict, and an undetermined class still fails closed to the operator. The rule reads the fenced command, not the reason prose above it. Task: c2ac4f3e-c8d8-41a7-b3ad-4fc88db262b6
 
