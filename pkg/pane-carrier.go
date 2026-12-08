@@ -465,7 +465,16 @@ func composerHoldsLine(obs ComposerObservation, want string) bool {
 }
 
 // describeComposer names what the composer holds, for a reason string.
+//
+// ⚠️ The live bound is named FIRST and separately. Every guard that reads this
+// reason also refuses on `!obs.Live`, and a busy composer that merely sat too
+// high used to report `composer holds other text` — so a bound refusal read in
+// the log as a text mismatch, and the 2026-12-08 investigation had to re-derive
+// the real cause from the code.
 func describeComposer(obs ComposerObservation) string {
+	if !obs.Live {
+		return "composer is not drawn at the bottom of the pane"
+	}
 	if obs.State == ComposerBusy {
 		return "composer holds other text"
 	}
