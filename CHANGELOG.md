@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **`GET /api/1.0/attention/history` accepts `request_id`, so a closed permission card is reachable from the gate the wrapper logged.** A park's request id is the only identifier a permission-integrity investigation still holds after the fact, and no documented route joined it to the store item once that item closed: the read API and the board return open items only, and `permissions.jsonl` carries `request_id` but no store item id — so "who answered this park, and when" could only be answered by reading the live BoltDB. `HistoryFilter.RequestID` is an EXACT match — the needle anchors on the closing quote, so a lookup for `dnfc19wabg5s` never answers with `dnfc19wabg5s2` — and the page-cache key carries the field, so a filtered read can never be served an unfiltered page. History is the one read that includes closed items, which is why the filter lives there rather than on the open-only read or the board. The resolved item already carries `answered_by`, `answered_client`, `displayed_at` and `answered_at`, so the four questions the investigation starts from are one lookup. Task: ff26d036-d67e-4d41-b856-a7b45f97ff81
+
 ## v0.129.3
 
 - perf: The manager wake job's stuck detection no longer copies every transcript record's message content on each pass. `managerChannelAborts` reads only the timestamp of a line that cannot be a closed-channel abort, and `managerPermissionOutcomes` skips lines that carry no `tool_result` block; verdicts are unchanged for records in the shape the harness writes. That copy was the largest allocator on the deployed v0.128.0 (`jsontext.(*Value).UnmarshalJSON`, 14.35 % of 190 GB allocated in 58 minutes), on a process spending about 75 % of its CPU in garbage collection.
