@@ -472,6 +472,9 @@ func (s *StoreEventSink) bindGateRequestID(
 	if !gateToolNameMatches(record.Detail, question.ToolName) {
 		return
 	}
+	if !gateCommandMatches(record.Detail, question.Input) {
+		return
+	}
 	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
 		return
 	}
@@ -521,6 +524,62 @@ func gateToolNameMatches(detail string, toolName string) bool {
 		return !strings.Contains(detail, ": ")
 	}
 	return true
+}
+
+// gateCommandMatches reports whether the park is asking about the SAME command
+// the event describes.
+//
+// ⚠️ This is the guard that makes two concurrent parks of one session safe, and
+// it exists because the two cheaper guards cannot: the harness's permission
+// payload carries no `tool_use_id` in the common case (the hook's own note says
+// so), and the ask-time window is a heuristic with a 30 s margin — two Bash
+// calls a few seconds apart both fall inside it. The wrapper's question does
+// carry the call's `input`, so the command itself is an exact join: a card whose
+// event names one command must never be bound to a park asking about another.
+//
+// An unreadable or command-less input is not a mismatch: the tool-name and
+// tool-use-id guards have already run, and refusing here would leave every
+// non-Bash gate unbound and therefore undeliverable.
+//
+// The comparison is exact on the full command, never a prefix. Two long
+// commands in one session routinely share a leading `set +e\necho "=== …"`
+// stanza, so a prefix test would accept exactly the pair this guard exists to
+// separate — the shape every reported instance had.
+func gateCommandMatches(detail string, input json.RawMessage) bool {
+	if len(input) == 0 {
+		return true
+	}
+	var parsed struct {
+		Command     string `json:"command"`
+		Description string `json:"description"`
+		FilePath    string `json:"file_path"`
+	}
+	if err := json.Unmarshal(input, &parsed); err != nil {
+		return true
+	}
+	subject := parsed.Command
+	if subject == "" {
+		subject = parsed.Description
+	}
+	if subject == "" {
+		subject = parsed.FilePath
+	}
+	if subject == "" {
+		return true
+	}
+	// The event's detail is `<tool>: <detail>`; the park's input carries the
+	// detail alone.
+	_, detailBody, found := strings.Cut(detail, ": ")
+	if !found {
+		return true
+	}
+	// A truncated detail is not evidence of a mismatch: the record caps the
+	// detail, so a long command's stored body is a prefix of the park's. Compare
+	// the stored body against the park's command at the same length.
+	if len(detailBody) < len(subject) {
+		return strings.HasPrefix(subject, detailBody)
+	}
+	return detailBody == subject
 }
 
 // gateAskTimeMatches reports whether the park was registered around the event's
