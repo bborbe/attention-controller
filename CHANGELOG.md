@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the `who-needs-me` endpoint now serves every section `who-needs-me.py` renders, as typed data.** `GET /api/1.0/who-needs-me` gained `rendered_panels`, `stuck`, `reapable`, `idle_turn_ended`, `last_closers` and `board_missing`, computed in-process from the event logs, the session registry and the transcript tails the reader already holds — the same predicates the Python script applies (`is_open_gate`, `rendered_panels`, `is_reapable`, `closer_class`, `board_missing_gates`), expressed as records rather than rows. `sessions[].age_state` now carries the real `quiet`/`active`/`unknown` classification instead of the constant `"ok"`, and `sessions[].classification` exposes the `--ages` verdict. Change set: `pkg/who-needs-me.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 83d6b538-55c9-453c-bb34-f4e6ad3dddb1
+
 ## v0.130.1
 
 - fix: **the sweep-gate job resolves the claude-wrapper cask, never the `~/.local/bin` shadow copy.** `sweepGateGoBinaryRel` joined `$HOME` with `.local/bin/claude-wrapper`, so the tick and check subprocesses ran whatever copy sat in the shadow directory — which held a stale local build once, reporting `--version` → `dev` while the cask was v0.87.1. The wiring now resolves `/opt/homebrew/bin/claude-wrapper` (arm64) or `/usr/local/bin/claude-wrapper` (amd64), first one that exists, with `~/.local/bin` deliberately excluded: a lookup reaching it would run an unversioned copy instead of the cask the operator installed. Change set: `pkg/sweep-gate-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `CHANGELOG.md`. Task: dd6ee8fd-b07a-463b-be09-e0a6582cf72f
