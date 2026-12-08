@@ -1,5 +1,6 @@
 ---
-status: draft
+status: approved
+approved: "2026-12-08T21:16:31Z"
 branch: fix/vault-denied-recovery
 ---
 
