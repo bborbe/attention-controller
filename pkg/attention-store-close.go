@@ -187,6 +187,33 @@ func stampCloseArm(
 			answeredBy,
 		)
 	}
+	// ⚠️ An UNANSWERED card that carries options is a live question, and the
+	// arm-caused close below records no answer — it stamps answered_by with
+	// answered_at unset, the schema's ACK row. On a question card that row reads
+	// "acknowledged" while the question was never put to anyone, and `closed` is
+	// terminal, so the operator's only answer path is consumed. Measured
+	// 2026-12-01: a manager's arm dismissed 11 close-obsolete-decide:* pick cards
+	// within a minute of posting, answer: null; all eleven were still live
+	// questions eleven days later.
+	//
+	// ⚠️ Keyed on a NON-EMPTY, NON-OPERATOR arm only. The empty arm is a producer
+	// withdrawing its own card — it answers nothing, so there is no
+	// acknowledgement to mistake for an answer. An operator arm (the board's
+	// corner X, `attention-board`) is the operator deliberately retiring the
+	// question and keeps working unchanged.
+	if item.State == OpenState &&
+		item.AnsweredAt == nil &&
+		len(item.Options) > 0 &&
+		answeredBy != "" &&
+		!operatorArm(answeredBy) {
+		return errors.Wrapf(
+			ctx,
+			ErrUnansweredQuestionClose,
+			"item %s is an unanswered question card and arm %q may not close it",
+			itemID,
+			answeredBy,
+		)
+	}
 	item.AnsweredBy = answeredBy
 	if answeredBy != "" {
 		item.AnsweredClient = answeredClient
