@@ -103,6 +103,11 @@ INSTALL_APPROVE_RUN_BIN ?= $(HOME)/.local/bin/attention-controller-approve-run
 # replacement for claude-supervisor's attention-ask.py. It has its own target
 # (install-attention-ask) so installing it never swaps the daemon binary.
 INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
+# The board-count helper is a fourth binary installed from this repo: the Go port
+# of claude-supervisor's scripts/attention-board.py, printing the board's own
+# undimmed-card count. It has its own target (install-board-count) so a client
+# install never swaps the daemon binary.
+INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
 
 #
 # The binary is built and signed at a staging path and only moved into place
@@ -265,6 +270,21 @@ install-attention-ask:
 		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_ATTENTION_ASK_BIN)"
+
+# Builds, signs and installs ONLY the board-count client, so installing it never
+# swaps the daemon binary. Mirrors the approve-run staging block.
+.PHONY: install-board-count
+install-board-count:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_BOARD_COUNT_BIN))"
+	@set -e; \
+		stage="$(INSTALL_BOARD_COUNT_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/board-count; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
 
 .PHONY: install
 install: install-bin
