@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.129.0
 
 - feat: An ambiguous pane delivery — the carrier typed and may have submitted but cannot prove it — is now recorded as `answer_delivery: sent_unrecorded` instead of being reopened as failed. The watcher maps the carrier's "delivery uncertain" verdict to a new `MarkSentUnrecorded` store write (compare-and-set on `answered_at`, never downgrading a delivered card), so the card shows "may have arrived" and nothing resends it before reconciliation; a provable "no keystroke sent" non-delivery still reopens. SC2 of the reopen contract.
 - fix: A restart between the pane submit and the outcome no longer re-types a line that may already have landed. The carrier writes a durable **submit-intent** (line + transcript byte offset) to the store BEFORE the Enter; on restart it restores that intent, so an answer whose transcript does not yet show the line is reported `sent_unrecorded` (ambiguous) instead of being typed a second time. The evidence-present branch still settles `delivered` with no second send. Closes the SC11 crash race (a double send right after the Enter with the transcript un-flushed).
