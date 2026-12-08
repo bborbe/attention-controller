@@ -354,14 +354,25 @@ func managerStuckGateReason(cause string, registered bool) string {
 // TranscriptReader method: the reader's interface must not grow a third read for
 // this.
 func readRecentTail(path string, window time.Duration) ([]byte, bool) {
+	tail, _, ok := readRecentTailWithInfo(path, window)
+	return tail, ok
+}
+
+// readRecentTailWithInfo is readRecentTail plus the FileInfo the read was based
+// on, so a caller caching the returned bytes can record the size they actually
+// cover — a stat taken before the read may describe a smaller file.
+func readRecentTailWithInfo(
+	path string,
+	window time.Duration,
+) ([]byte, os.FileInfo, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	size := info.Size()
 	chunks := make([][]byte, 0)
@@ -372,12 +383,12 @@ func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 			start = 0
 		}
 		if _, err := file.Seek(start, 0); err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		buffer := make([]byte, end-start)
 		read, err := file.Read(buffer)
 		if err != nil && read == 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		chunks = append(chunks, buffer[:read])
 		end = start
@@ -385,7 +396,7 @@ func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 			break
 		}
 	}
-	return managerJoinChunks(chunks), true
+	return managerJoinChunks(chunks), info, true
 }
 
 // managerJoinChunks joins backward-read chunks in file order with one newline
