@@ -565,8 +565,140 @@ var _ = Describe("transcript reader", func() {
 			Expect(facts.AssistantTextKnown).To(BeFalse())
 			Expect(facts.PendingToolKnown).To(BeFalse())
 		})
+
+		It("rejects a text block on a non-assistant record", func() {
+			// ⚠️ The record carries a `tool_result` block so the line passes the
+			// byte prefilter; its `text` block must still be ignored, because only
+			// an assistant record can carry the closer.
+			tail := `{"type":"user","message":{"content":[{"type":"text","text":"user said"},` +
+				`{"type":"tool_result","tool_use_id":"tu-1"}]}}`
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.LastAssistantText).To(BeEmpty())
+		})
+
+		// ⚠️ The oracle is the pre-prefilter implementation, kept verbatim below.
+		// The pinning Its above name shapes a human thought of; this compares the
+		// new decode against the old one over shapes nobody named, which is what
+		// makes the equivalence claim evidence rather than assertion.
+		//
+		// The new decode is deliberately MORE lenient on fields it no longer reads
+		// (`is_error` typing, a block's `content`), so no shape here malforms one of
+		// those — a transcript cannot produce it.
+		It("agrees with the pre-prefilter implementation on every transcript shape", func() {
+			shapes := []struct {
+				name string
+				tail string
+			}{
+				{"assistant text then a user tool_result", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-9"}]}}`,
+				}, "\n")},
+				{"two calls, the older result must not clear the newer", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}`,
+				}, "\n")},
+				{"text and tool_use in one record, then its result", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"a"},` +
+						`{"type":"tool_use","id":"tu-3","name":"Bash"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-3"}]}}`,
+				}, "\n")},
+				{"a non-assistant text block", `{"type":"user","message":{"content":[` +
+					`{"type":"text","text":"user said"},{"type":"tool_result","tool_use_id":"tu-1"}]}}`},
+				{
+					"nested tool output holding a text block",
+					`{"type":"user","message":{"content":[` +
+						`{"type":"tool_result","tool_use_id":"tu-1","content":[{"type":"text","text":"out"}]}]}}`,
+				},
+				{"an empty text block after a non-empty one", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"kept"}]}}`,
+					`{"type":"assistant","message":{"content":[{"type":"text","text":""}]}}`,
+				}, "\n")},
+				{"message null", `{"type":"assistant","message":null}`},
+				{"empty content array", `{"type":"assistant","message":{"content":[]}}`},
+				{"object content", `{"type":"assistant","message":{"content":{}}}`},
+				{
+					"bare string content",
+					`{"type":"assistant","message":{"content":"just a string"}}`,
+				},
+				{"malformed block id", `{"type":"assistant","message":{"content":[` +
+					`{"type":"tool_use","id":5,"name":"Bash"}]}}`},
+				{"pretty-printed spacing", `{ "type" : "assistant" , "message" : { "content" : [ ` +
+					`{ "type" : "text" , "text" : "spaced" } ] } }`},
+				{
+					"crlf endings",
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"crlf"}]}}` +
+						"\r\n" +
+						`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}` +
+						"\r\n",
+				},
+				{"a system record naming the type", `{"type":"system","subtype":"assistant"}`},
+				{"a torn trailing line", `{"type":"assistant","message":{"content":[` +
+					`{"type":"text","text":"ok"}]}}` + "\n" + `{"type":"assistant","mess`},
+			}
+			for _, shape := range shapes {
+				facts := closerTailFromTail([]byte(shape.tail))
+				text, textOK := legacyLastAssistantTextFromTail([]byte(shape.tail))
+				name, nameOK := legacyPendingToolCallFromTail([]byte(shape.tail))
+				Expect(facts.LastAssistantText).To(Equal(text), shape.name)
+				Expect(facts.AssistantTextKnown).To(Equal(textOK), shape.name)
+				Expect(facts.PendingToolCall).To(Equal(name), shape.name)
+				Expect(facts.PendingToolKnown).To(Equal(nameOK), shape.name)
+			}
+		})
 	})
 })
+
+// legacyLastAssistantTextFromTail is the pre-prefilter implementation, kept
+// verbatim as the differential oracle for closerTailFromTail. Do not "improve"
+// it — its whole value is being the code the change replaced.
+func legacyLastAssistantTextFromTail(tail []byte) (string, bool) {
+	text := ""
+	found := false
+	for _, line := range bytes.Split(tail, []byte("\n")) {
+		record, ok := decodeTranscriptRecord(line)
+		if !ok || record.Type != "assistant" || record.Message == nil {
+			continue
+		}
+		for _, block := range transcriptContentBlocks(record.Message.Content) {
+			if block.Type == "text" && block.Text != "" {
+				text = block.Text
+				found = true
+			}
+		}
+	}
+	return text, found
+}
+
+// legacyPendingToolCallFromTail is the pre-prefilter implementation, kept
+// verbatim as the differential oracle for closerTailFromTail.
+func legacyPendingToolCallFromTail(tail []byte) (string, bool) {
+	pending := false
+	pendingID := ""
+	pendingName := ""
+	for _, line := range bytes.Split(tail, []byte("\n")) {
+		record, ok := decodeTranscriptRecord(line)
+		if !ok || record.Message == nil {
+			continue
+		}
+		for _, block := range transcriptContentBlocks(record.Message.Content) {
+			switch block.Type {
+			case "tool_use":
+				pendingID = block.ID
+				pendingName = block.Name
+				pending = true
+			case "tool_result":
+				if pending && block.ToolUseID == pendingID {
+					pending = false
+					pendingID = ""
+					pendingName = ""
+				}
+			}
+		}
+	}
+	return pendingName, pending
+}
 
 var _ = Describe("channel abort facts cache", func() {
 	const cacheSessionID = "22222222-3333-4444-5555-666666666666"
