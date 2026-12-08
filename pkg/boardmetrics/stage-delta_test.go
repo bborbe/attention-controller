@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"sort"
-	"sync"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -123,9 +122,10 @@ func observe(pairID uint8, seconds float64) pkg.StageDeltaObservation {
 
 var _ = Describe("StageDeltaCollector", func() {
 	var (
-		registry *prometheus.Registry
-		source   *mocks.StageDeltaSource
-		clock    stdtime.Time
+		registry  *prometheus.Registry
+		source    *mocks.StageDeltaSource
+		clock     stdtime.Time
+		collector prometheus.Collector
 	)
 
 	BeforeEach(func() {
@@ -138,9 +138,15 @@ var _ = Describe("StageDeltaCollector", func() {
 	// register builds the collector once per spec. Registration panics on a
 	// duplicate, so every scrape below goes through registry.Gather rather than
 	// a second construction.
+	//
+	// ⚠️ The context is already cancelled: the background loop exits before its
+	// first fold, so each spec drives the fold itself and nothing races it. The
+	// loop's own behaviour is pinned by the two specs at the bottom.
 	register := func() {
-		boardmetrics.NewStageDeltaCollector(
-			context.Background(),
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		collector = boardmetrics.NewStageDeltaCollector(
+			ctx,
 			registry,
 			source,
 			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
@@ -149,9 +155,19 @@ var _ = Describe("StageDeltaCollector", func() {
 		)
 	}
 
+	// refreshNow drives one fold synchronously — the same one the background
+	// loop runs. A scrape never computes, so a spec that wants a population
+	// asks for it here.
+	refreshNow := func() {
+		refresher, ok := collector.(boardmetrics.Refresher)
+		Expect(ok).To(BeTrue(), "the collector must expose Refresh")
+		refresher.Refresh()
+	}
+
 	Context("the exposed label set", func() {
 		It("carries exactly from and to, and exactly the four contract pairs", func() {
 			register()
+			refreshNow()
 
 			Expect(stageDeltaPairsOf(registry)).To(Equal([]string{
 				"answered→delivered",
@@ -171,6 +187,7 @@ var _ = Describe("StageDeltaCollector", func() {
 
 		It("exposes all four pairs over an empty population", func() {
 			register()
+			refreshNow()
 
 			Expect(stageDeltaPairsOf(registry)).To(Equal([]string{
 				"answered→delivered",
@@ -186,6 +203,7 @@ var _ = Describe("StageDeltaCollector", func() {
 
 	It("uses the frozen bucket edges, not prometheus.DefBuckets", func() {
 		register()
+		refreshNow()
 
 		histogram := stageDeltaFor(registry, "asked", "created")
 		Expect(histogram).ShouldNot(BeNil())
@@ -199,10 +217,11 @@ var _ = Describe("StageDeltaCollector", func() {
 	// landing in the wrong series is the failure this pins.
 	// ⚠️ While the store's one-time backfill has not finished, the collector
 	// emits no series at all — not zeroes, not a partial histogram — and caches
-	// nothing, so the first scrape after the marker is set reports the full set.
+	// nothing, so the next fold after the marker is set reports the full set.
 	It("emits nothing until the store is built, then the full histogram", func() {
 		stubObservations(source, nil, pkg.ErrStageDeltaObservationsNotBuilt)
 		register()
+		refreshNow()
 
 		families, err := registry.Gather()
 		Expect(err).To(BeNil())
@@ -217,6 +236,7 @@ var _ = Describe("StageDeltaCollector", func() {
 			observe(pkg.StageDeltaDisplayedToAnswered, 9),
 			observe(pkg.StageDeltaAnsweredToDelivered, 60),
 		}, nil)
+		refreshNow()
 
 		Expect(stageDeltaPairsOf(registry)).To(HaveLen(4))
 		for _, pair := range [][2]string{
@@ -240,6 +260,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		}, nil)
 
 		register()
+		refreshNow()
 
 		Expect(
 			stageDeltaFor(registry, "asked", "created").GetSampleCount(),
@@ -267,6 +288,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		}, nil)
 
 		register()
+		refreshNow()
 
 		Expect(
 			stageDeltaFor(registry, "asked", "created").GetSampleCount(),
@@ -282,6 +304,7 @@ var _ = Describe("StageDeltaCollector", func() {
 		}, nil)
 
 		register()
+		refreshNow()
 
 		histogram := stageDeltaFor(registry, "asked", "created")
 		Expect(histogram.GetSampleCount()).To(BeNumerically("==", 1))
@@ -300,6 +323,7 @@ var _ = Describe("StageDeltaCollector", func() {
 			}, nil)
 
 			register()
+			refreshNow()
 
 			histogram := stageDeltaFor(registry, "created", "displayed")
 			Expect(histogram.GetSampleCount()).To(BeNumerically("==", 1))
@@ -317,41 +341,48 @@ var _ = Describe("StageDeltaCollector", func() {
 			observe(pkg.StageDeltaCreatedToDisplayed, 2),
 		}, nil)
 		register()
+		refreshNow()
 
 		Expect(
 			stageDeltaFor(registry, "created", "displayed").GetSampleCount(),
 		).To(BeNumerically("==", 1))
-		// Same population, still inside the refresh window: the cached reading
-		// is served, so the count does not double.
+		// Same population, a second fold: the snapshot replaces, it does not add.
+		refreshNow()
 		Expect(
 			stageDeltaFor(registry, "created", "displayed").GetSampleCount(),
 		).To(BeNumerically("==", 1))
 
-		// One more record, and the clock past the bound: recomputed, not added to.
+		// One more record: the next fold reports two, not three.
 		stubObservations(source, []pkg.StageDeltaObservation{
 			observe(pkg.StageDeltaCreatedToDisplayed, 2),
 			observe(pkg.StageDeltaCreatedToDisplayed, 3),
 		}, nil)
-		clock = clock.Add(301 * stdtime.Second)
+		refreshNow()
 		Expect(
 			stageDeltaFor(registry, "created", "displayed").GetSampleCount(),
 		).To(BeNumerically("==", 2))
 	})
 
-	It("reads the population at most once per refresh window", func() {
+	// ⚠️ The whole point of the background fold: a scrape reads no population.
+	// This is the regression the change exists for — the fold used to run inside
+	// Collect under c.mu, so the first scrape after the 300 s tick paid 7 s cold
+	// while every other client blocked.
+	It("never reads the population on a scrape", func() {
 		register()
+		refreshNow()
+		before := source.StageDeltaObservationsEachCallCount()
 
 		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
-		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(1))
 
-		clock = clock.Add(301 * stdtime.Second)
-		stageDeltaPairsOf(registry)
-		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(2))
+		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(before))
 	})
 
-	It("shares one read between concurrent scrapes", func() {
+	// ⚠️ The Addendum's (d) test: a deliberately slow source, a scrape while the
+	// fold is in flight, and a scrape that returns immediately with the previous
+	// reading (or none). A scrape that waits on the fold is the defect.
+	It("does not make a scrape wait on an in-flight fold", func() {
 		block := make(chan struct{})
 		entered := make(chan struct{}, 1)
 		source.StageDeltaObservationsEachCalls(func(
@@ -364,61 +395,73 @@ var _ = Describe("StageDeltaCollector", func() {
 		})
 		register()
 
-		done := make(chan struct{}, 2)
-		var wg sync.WaitGroup
-		wg.Add(2)
+		folded := make(chan struct{})
 		go func() {
 			defer GinkgoRecover()
-			defer wg.Done()
-			stageDeltaPairsOf(registry)
-			done <- struct{}{}
+			refreshNow()
+			close(folded)
 		}()
-		// Wait until the first scrape is inside the population read, so the
-		// second is guaranteed to arrive while the collector holds its lock.
 		<-entered
+
+		scraped := make(chan struct{})
 		go func() {
 			defer GinkgoRecover()
-			defer wg.Done()
-			stageDeltaPairsOf(registry)
-			done <- struct{}{}
+			_, err := registry.Gather()
+			Expect(err).To(BeNil())
+			close(scraped)
 		}()
+		Eventually(scraped, "100ms").Should(BeClosed())
 
 		close(block)
-		wg.Wait()
-		close(done)
-
-		Expect(source.StageDeltaObservationsEachCallCount()).To(Equal(1))
+		Eventually(folded, "1s").Should(BeClosed())
 	})
 
 	// ⚠️ The counter is the observable the regression check reads to prove a
-	// sampling window straddled a recompute. A cache hit must not advance it,
-	// or a window that never recomputed would read as evidence it did.
-	It("counts a recompute, and never a cache hit", func() {
+	// sampling window straddled a recompute. A scrape must not advance it, or a
+	// window that never recomputed would read as evidence it did.
+	It("counts a recompute, and never a scrape", func() {
 		register()
+		refreshNow()
+		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
 
-		// ⚠️ Read the counter on a gather that does NOT trigger the recompute it
-		// counts: within one Gather the counter may be collected before the
-		// collector runs, so the value would read one behind. Scrape first, then
-		// read — the read is then a cache hit and sees the settled value.
+		stageDeltaPairsOf(registry)
 		stageDeltaPairsOf(registry)
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
 
-		// Same population, inside the refresh window: cached, so no advance.
-		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
-
-		clock = clock.Add(301 * stdtime.Second)
-		stageDeltaPairsOf(registry)
+		refreshNow()
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 2))
 	})
 
 	It("does not advance the counter when the population read fails", func() {
 		register()
-		stageDeltaPairsOf(registry)
+		refreshNow()
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
 
 		stubObservations(source, nil, errors.New("store unavailable"))
-		clock = clock.Add(301 * stdtime.Second)
-		stageDeltaPairsOf(registry)
+		refreshNow()
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
+	})
+
+	// The loop itself: a live context folds once at startup, a cancelled one
+	// does nothing until asked.
+	It("folds once at startup when its context is live", func() {
+		liveCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		collector = boardmetrics.NewStageDeltaCollector(
+			liveCtx,
+			registry,
+			source,
+			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+				return libtime.DateTime(clock)
+			}),
+		)
+
+		Eventually(func() int {
+			family := stageDeltaFamilyFor(registry)
+			if family == nil {
+				return 0
+			}
+			return len(family.GetMetric())
+		}, "2s", "10ms").Should(Equal(4))
 	})
 })
