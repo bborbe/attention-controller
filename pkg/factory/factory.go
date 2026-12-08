@@ -134,12 +134,13 @@ func CreateAttentionClaimReleaseHandler(claims pkg.ClaimStore) http.Handler {
 func CreateAttentionAnswerHandlerWithLiveness(
 	store pkg.AttentionStore,
 	liveness pkg.SessionLivenessChecker,
+	boardToken string,
 ) http.Handler {
 	if liveness == nil || !answererObservationEnabled() {
 		return handler.NewAttentionAnswerHandler(store)
 	}
 	observer := handler.NewAnswererObserver(
-		&handler.BoardTokenVerifier{Liveness: liveness},
+		&handler.BoardTokenVerifier{Liveness: liveness, BoardToken: boardToken},
 		0,
 	)
 	observer.Start(context.Background())
@@ -249,8 +250,9 @@ func CreateAttentionReactPageHandler(
 	dist fs.FS,
 	identity buildidentity.Identity,
 	metrics pkg.Metrics,
+	boardToken string,
 ) http.Handler {
-	return handler.NewAttentionReactPageHandler(dist, identity, metrics)
+	return handler.NewAttentionReactPageHandler(dist, identity, metrics, boardToken)
 }
 
 // CreateAttentionStreamHandler creates the board's live channel: the

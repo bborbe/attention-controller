@@ -293,6 +293,20 @@ func wrapAnswerError(
 				"item_id": itemID.String(),
 			},
 		)
+	case errors.Is(err, pkg.ErrNoLiveClaim):
+		// A tab card with no live invocation has no channel the board can deliver
+		// through: only its pane can release the prompt. Refused rather than
+		// recorded, so a stale board tab or a script cannot answer a gate that will
+		// never be delivered.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			pkg.ErrorCodeNoLiveClaim,
+			http.StatusConflict,
+			map[string]any{
+				"reason":  "no live invocation: answer in the pane",
+				"item_id": itemID.String(),
+			},
+		)
 	case errors.Is(err, pkg.ErrIllegalTransition):
 		return wrapItemClosedError(ctx, err, itemID, store)
 	case errors.Is(err, pkg.ErrOperatorTierLowerArm):
