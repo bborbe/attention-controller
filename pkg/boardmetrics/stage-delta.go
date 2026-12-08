@@ -173,7 +173,6 @@ func NewStageDeltaCollector(
 		recomputes: recomputes,
 	}
 	registry.MustRegister(collector, recomputes)
-	go collector.refreshLoop()
 	return collector
 }
 
@@ -229,7 +228,7 @@ func (c *stageDeltaCollector) Collect(ch chan<- prometheus.Metric) {
 
 // reading returns the last completed snapshot without computing.
 //
-// The population is refreshed by refreshLoop on its own timer, never inside a
+// The population is refreshed by Run on its own timer, never inside a
 // scrape: folding ~250k records costs 7 s cold and 3.5 s partly warm, and doing
 // it here held c.mu while every other client blocked on the mutex — a serial
 // sampler read that as a fast endpoint while a concurrent one stalled.
@@ -245,22 +244,21 @@ func (c *stageDeltaCollector) reading() ([]stageDeltaHistogram, bool) {
 	return c.snapshot, true
 }
 
-// Refresher exposes the collector's manual refresh — the same fold the
-// background loop runs. A scrape never computes, so a caller that needs a
-// reading immediately (a test, or a one-shot probe) drives it here rather than
-// waiting for the refresh interval.
-type Refresher interface {
-	Refresh()
-}
-
 // Refresh folds the population once, off the scrape path.
 func (c *stageDeltaCollector) Refresh() {
 	c.refresh()
 }
 
-// refreshLoop folds the population once at startup and then on the refresh
-// interval, off the scrape path.
-func (c *stageDeltaCollector) refreshLoop() {
+// The collector's background loop. main starts it — the one place a goroutine
+// is permitted (go-concurrency/no-raw-go-func) — so the assertion here is what
+// keeps the two in step.
+var _ interface{ Run() } = (*stageDeltaCollector)(nil)
+
+// Run folds the population once and then on the refresh interval until the
+// collector's context is cancelled. It is started from main; the collector
+// never starts its own goroutine. A failed fold is logged and the previous
+// reading kept, so the loop has no error to return.
+func (c *stageDeltaCollector) Run() {
 	select {
 	case <-c.ctx.Done():
 		return

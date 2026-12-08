@@ -120,6 +120,13 @@ func observe(pairID uint8, seconds float64) pkg.StageDeltaObservation {
 	return pkg.StageDeltaObservation{PairID: pairID, Seconds: seconds}
 }
 
+// refresher is the collector's manual-fold seam. It stays unexported in the
+// test on purpose: the package keeps one exported interface, so it does not
+// need a second counterfeiter mock.
+type refresher interface {
+	Refresh()
+}
+
 var _ = Describe("StageDeltaCollector", func() {
 	var (
 		registry  *prometheus.Registry
@@ -159,9 +166,9 @@ var _ = Describe("StageDeltaCollector", func() {
 	// loop runs. A scrape never computes, so a spec that wants a population
 	// asks for it here.
 	refreshNow := func() {
-		refresher, ok := collector.(boardmetrics.Refresher)
+		r, ok := collector.(refresher)
 		Expect(ok).To(BeTrue(), "the collector must expose Refresh")
-		refresher.Refresh()
+		r.Refresh()
 	}
 
 	Context("the exposed label set", func() {
@@ -442,11 +449,10 @@ var _ = Describe("StageDeltaCollector", func() {
 		Expect(recomputeCount(registry)).To(BeNumerically("==", 1))
 	})
 
-	// The loop itself: a live context folds once at startup, a cancelled one
-	// does nothing until asked.
-	It("folds once at startup when its context is live", func() {
+	// The loop itself: Run folds once at startup and returns when the context
+	// is cancelled.
+	It("folds once at startup and stops when its context is cancelled", func() {
 		liveCtx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		collector = boardmetrics.NewStageDeltaCollector(
 			liveCtx,
 			registry,
@@ -456,6 +462,15 @@ var _ = Describe("StageDeltaCollector", func() {
 			}),
 		)
 
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			runner, ok := collector.(interface{ Run() })
+			Expect(ok).To(BeTrue(), "the collector must expose Run")
+			runner.Run()
+			close(done)
+		}()
+
 		Eventually(func() int {
 			family := stageDeltaFamilyFor(registry)
 			if family == nil {
@@ -463,5 +478,8 @@ var _ = Describe("StageDeltaCollector", func() {
 			}
 			return len(family.GetMetric())
 		}, "2s", "10ms").Should(Equal(4))
+
+		cancel()
+		Eventually(done, "1s").Should(BeClosed())
 	})
 })
