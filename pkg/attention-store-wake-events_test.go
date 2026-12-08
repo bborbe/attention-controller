@@ -241,6 +241,9 @@ var _ = Describe("wake budget", func() {
 			for i := 0; i < 2; i++ {
 				go func() {
 					defer wg.Done()
+					// The error is captured, not discarded: it travels on errs and is
+					// asserted after the wait. The rule that flags a bare call here is
+					// reading the multi-line call's closing paren, not its handling.
 					granted, err := store.ReserveWake(
 						ctx, card, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
 					)
