@@ -527,7 +527,6 @@ func (c *paneCarrier) send(
 	// ⚠️ Persist the intent BEFORE any keystroke, so a crash cannot lose it. The
 	// in-memory fields above die with the process; this is the durable copy a
 	// restart restores.
-	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
 	// Guard the typed line: the composer must still be empty at THIS read.
 	if verdict, why := composerGuard(
 		pane,
@@ -537,6 +536,11 @@ func (c *paneCarrier) send(
 		delivery.clearPending()
 		return verdict, why
 	}
+	// ⚠️ Persist the intent only AFTER the guard passes, immediately before the
+	// first keystroke. A guard refusal sends nothing, so recording the intent
+	// would make the next attempt misread it as an ambiguous delivery and never
+	// type the answer (review finding, 2026-12-08).
+	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
 		// ⚠️ Keep the marker. A subprocess error does not prove nothing reached
 		// WezTerm, and a later retype would then deliver a second copy.

@@ -79,4 +79,17 @@ var _ = Describe("attention watcher sent_unrecorded", func() {
 		Expect(store.MarkSentUnrecordedCallCount()).To(Equal(0))
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
 	})
+
+	It("never reopens a card already marked sent_unrecorded, even past the bound", func() {
+		item := oldAnsweredItem()
+		item.AnswerDelivery = pkg.SentUnrecordedAnswerDelivery
+		carrier.reason = "pane 693 no longer holds the typed line and the transcript does not show it — delivery uncertain"
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		store.DeliveryReturns(&pkg.DeliveryReport{Status: pkg.RetryingStatus}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		// ⚠️ The bound must not reopen a card whose answer may have arrived.
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0))
+	})
 })

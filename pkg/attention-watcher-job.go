@@ -356,6 +356,13 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.settleAnswer(ctx, item)
 			continue
 		}
+		// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
+		// arrived. Never mark it undeliverable and never reopen it before
+		// reconciliation — that is SC2's contract. Without this the bound reopens
+		// a card the marker deliberately left answerable-but-ambiguous.
+		if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+			continue
+		}
 		// Mark first, but ONLY for a report the reopen predicate accepts: the
 		// marker rewrites the carrier, so marking a refuse or a hold would make the
 		// next tick misread it. #395's rule keeps an overdue card visible; the
@@ -989,6 +996,11 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	if item.AnsweredAt == nil {
 		return
 	}
+	// ⚠️ Never overwrite a `sent_unrecorded` marker with a failure: the answer may
+	// have arrived, and the marker is SC2's ambiguous state, not a failure.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return
+	}
 	// The marker is written because the bound ran out, so the bound is its cause
 	// when the arm's last verdict carried no words of its own — a failed record
 	// with no reason is refused by the store.
@@ -1055,6 +1067,10 @@ func (j *attentionWatcherJob) reopenIfOverdue(
 	reason string,
 ) bool {
 	if item.AnsweredAt == nil {
+		return false
+	}
+	// ⚠️ A `sent_unrecorded` card is ambiguous, not failed — never reopen it.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
 		return false
 	}
 	answeredAt := item.AnsweredAt.Time()
