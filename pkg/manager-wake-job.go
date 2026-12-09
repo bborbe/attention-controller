@@ -387,16 +387,49 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 		return nil
 	}
 	defer j.passMu.Unlock()
+	startedAt := j.currentDateTimeGetter.Now()
 	pass, err := j.newPass(ctx)
 	if err != nil {
 		return err
 	}
+	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
+	// resolveFleetManager, liveManagers, addLiveGoalOwners (a ReadDir walk over
+	// goal pages) and resolveProvenance. It is deliberately NOT called read_s:
+	// naming it after the store read is the misattribution that made two earlier
+	// readings wrong. store_s and transcript_s below are the arms that do the
+	// typing, and they are the ones that answer "where did the pass go".
+	setupAt := j.currentDateTimeGetter.Now()
 	for _, manager := range pass.managers {
 		if ctx.Err() != nil {
 			return nil
 		}
 		pass.wake(manager)
 	}
+	pending := 0
+	for _, byProducer := range j.pending {
+		for _, batch := range byProducer {
+			pending += len(batch.items)
+		}
+	}
+	pass.stats.pending = pending
+	glog.V(2).Infof(
+		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d",
+		setupAt.Sub(startedAt).Duration().Seconds(),
+		pass.stats.storeS,
+		pass.stats.transcriptS,
+		pass.stats.gateReadsS,
+		pass.stats.storeViewsS,
+		pass.stats.observeS,
+		pass.stats.typingS,
+		j.currentDateTimeGetter.Now().Sub(startedAt).Duration().Seconds(),
+		len(pass.managers),
+		len(pass.items),
+		pass.stats.kept,
+		pass.stats.enqueued,
+		pass.stats.flushed,
+		pass.stats.pending,
+		pass.stats.parked,
+	)
 	return nil
 }
 
@@ -446,6 +479,46 @@ type wakePass struct {
 	// matches. Without this, one pass costs items × managers × goal pages.
 	tierCache map[string]tierResolution
 	now       libtime.DateTime
+	// stats is this pass's work tally and per-stage time, logged once at the end
+	// as action=pass_elapsed. ⚠️ It exists because the job could not say WHERE a
+	// pass's time went: between `keeps()`, the enqueue condition, the flush gate
+	// and the transcript arm, a pass was a black box, and every attempt to
+	// attribute its cost from the outside was an inference rather than a reading.
+	stats passStats
+}
+
+// passStats is one pass's countable work and its per-stage time.
+//
+// ⚠️ The counts alone cannot say where a pass's seconds went — two passes with
+// identical kept/enqueued/flushed can differ by tens of seconds depending on
+// typing and transcript cost — so the two arms of `wake()` carry their own
+// elapsed time as well.
+type passStats struct {
+	// kept is how many (manager, item) PAIRS `keeps()` admitted. It is not
+	// comparable with the pass's distinct item count.
+	kept int
+	// enqueued is how many entries entered a batch buffer this pass.
+	enqueued int
+	// flushed is how many entries a batch actually typed this pass.
+	flushed int
+	// parked is how many managers the pass skipped for a park.
+	parked int
+	// pending is how many entries were still buffered when the pass ended. A
+	// pass with enqueued > 0 and flushed == 0 is not necessarily slow: the batch
+	// may be waiting out its window, a park, or the wake budget, and this count
+	// is what tells those apart.
+	pending int
+	// storeS and transcriptS are the two arms of `wake()`, summed over managers.
+	storeS      float64
+	transcriptS float64
+	// The transcript arm is four calls per manager. Timing the arm says it is
+	// expensive, not which call is — and a fix aimed at the arm rather than at
+	// the call repeats the mistake of fixing the stage above the one holding the
+	// time. These four split it.
+	gateReadsS  float64
+	storeViewsS float64
+	observeS    float64
+	typingS     float64
 }
 
 // tierResolution is one memoised OwnerTier answer.
@@ -686,11 +759,21 @@ func (p *wakePass) resolveProvenance() Provenances {
 // the transcript-and-registry arm when it is wired.
 func (p *wakePass) wake(manager string) {
 	if reason, parked := p.job.parks[manager]; parked {
+		p.stats.parked++
 		glog.V(3).Infof("job=manager-wake action=parked manager=%s reason=%q", manager, reason)
 		return
 	}
+	// The two arms are timed apart because they have different fixes: the store
+	// arm is keeps() plus the flush gate, the transcript arm is GateStates,
+	// tracker.Observe and reposts. Counts alone cannot tell a pass that typed
+	// nothing from one that typed the same amount slowly.
+	storeStartedAt := p.job.currentDateTimeGetter.Now()
 	p.wakeStore(manager)
+	transcriptStartedAt := p.job.currentDateTimeGetter.Now()
 	p.wakeTranscript(manager)
+	transcriptEndedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.storeS += transcriptStartedAt.Sub(storeStartedAt).Duration().Seconds()
+	p.stats.transcriptS += transcriptEndedAt.Sub(transcriptStartedAt).Duration().Seconds()
 }
 
 // wakeStore computes one manager's kept set from the store and delivers the
@@ -712,6 +795,7 @@ func (p *wakePass) wakeStore(manager string) {
 			continue
 		}
 		kept[item.ItemID] = item
+		p.stats.kept++
 		if last, seen := previous[item.ItemID]; seen && !p.stale(last) {
 			next[item.ItemID] = last
 			continue
@@ -721,6 +805,7 @@ func (p *wakePass) wakeStore(manager string) {
 	p.prunePending(manager, kept)
 	for id := range p.flushPending(manager, kept) {
 		next[id] = p.now
+		p.stats.flushed++
 	}
 	p.commit(manager, next)
 }
@@ -746,6 +831,7 @@ func (p *wakePass) enqueue(manager string, item Item) {
 	}
 	batch.items = append(batch.items, item)
 	batch.lastSeen = p.now
+	p.stats.enqueued++
 }
 
 // managerOpenSessionSet is the set of sessions holding at least one open store
@@ -1069,7 +1155,10 @@ func (p *wakePass) wakeTranscript(manager string) {
 	if _, parked := p.job.parks[manager]; parked {
 		return
 	}
+	gateReadsStartedAt := p.job.currentDateTimeGetter.Now()
 	states, err := source.GateStates(p.ctx, p.trackedFor(manager), managerOpenSessionSet(p.items))
+	storeViewsStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.gateReadsS += storeViewsStartedAt.Sub(gateReadsStartedAt).Duration().Seconds()
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=transcript_error manager=%s error=%v", manager, err,
@@ -1077,12 +1166,16 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	open, answered := p.managerStoreViews(states)
+	observeStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.storeViewsS += observeStartedAt.Sub(storeViewsStartedAt).Duration().Seconds()
 	outcome, err := tracker.Observe(p.ctx, ManagerGateObserveInput{
 		Manager:  manager,
 		States:   states,
 		Open:     open,
 		Answered: answered,
 	})
+	typingStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.observeS += typingStartedAt.Sub(observeStartedAt).Duration().Seconds()
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=gate_observe_error manager=%s error=%v", manager, err,
@@ -1090,6 +1183,8 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	p.typeGateRecords(manager, states, outcome.Records)
+	typingEndedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.typingS += typingEndedAt.Sub(typingStartedAt).Duration().Seconds()
 	for _, request := range outcome.Reposts {
 		p.postRepost(manager, request)
 	}

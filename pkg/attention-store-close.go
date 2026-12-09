@@ -189,6 +189,9 @@ func (a *attentionStore) close(
 	// Every write drops the cached history page: the answer it would
 	// otherwise serve predates this change.
 	defer a.historyPage.invalidate()
+	// A close can write the attempt-count record's reason (an operator dismissal
+	// of a claimless permission gate), so the cached population is dropped too.
+	defer a.attemptCountsCache.invalidate()
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent)
