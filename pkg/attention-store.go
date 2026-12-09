@@ -427,6 +427,27 @@ type AttentionStore interface {
 		answeredClient *AnsweredClient,
 	) (*Item, error)
 
+	// CloseIfOpen is the idempotent sibling of Close, for a caller whose intent
+	// is "this card must not be open" rather than "perform this transition". It
+	// closes an item that is open, answered or awaiting evidence and reports
+	// true; an item already closed is a no-op that reports false with no error.
+	//
+	// ⚠️ It exists because Close's ErrIllegalTransition on `closed -> closed` is
+	// a correct contract for an ARM and a wrong one for a WITHDRAWAL. The wake
+	// job reads the open set once per pass and closes park cards from that
+	// snapshot (manager-wake-job.go newPass → retractPark), so another closer —
+	// the board arm, the answered sweep, an expiry — can retire the card in the
+	// gap. The retract then asked to close a card that was already closed, which
+	// is the intent met, not a failure: measured 2026-12-07 on `park:d8c941d1`,
+	// the board closed the card 38 s before the retract ran, and the pass logged
+	// `transition closed -> closed` for a retract that had already succeeded.
+	//
+	// ⚠️ It deliberately does NOT widen Close. Close keeps its contract and the
+	// board's 409 on an already-closed card, because an arm closing a card it
+	// believes is live has lost a race it must report. Only the wake job's
+	// retract leg calls this.
+	CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error)
+
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
 	//
@@ -649,9 +670,12 @@ type AttentionStore interface {
 		now libtime.DateTime,
 	) (bool, error)
 
-	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
-	// one read transaction — the deliver arm consults it for every item on every
-	// cycle.
+	// DeliveryAttemptCounts returns every attempt count, keyed by item id — the
+	// deliver arm consults it for every item on every cycle.
+	//
+	// ⚠️ The returned map is a shared, read-only snapshot: the store may serve it
+	// again to another caller without a read, so a caller that mutates it corrupts
+	// every other reader. Copy it before changing anything.
 	DeliveryAttemptCounts(ctx context.Context) (map[ItemID]DeliveryAttemptCount, error)
 
 	// ParkDelivery records that an item's answer stopped being attempted, naming
@@ -955,4 +979,18 @@ type HistoryFilter struct {
 	// removes. An unrated item carries no `rating` key at all, so the raw-byte
 	// pre-check can rule it out before the decode.
 	RatedOnly bool
+	// RequestID keeps items whose `request_id` is exactly this — the wrapper's
+	// own permission-gate id, not the store's item id.
+	//
+	// ⚠️ It exists because a park's request id is the ONLY identifier a
+	// permission-integrity investigation still holds after the fact: the wrapper
+	// logs the gate, and the item that carries the answer was until now
+	// unreachable once it closed. History is the read that includes closed items,
+	// so the join belongs here rather than on Read or ReadBoard, which exclude
+	// `closed` by design.
+	//
+	// It is an EXACT match, unlike DedupKeyPrefix: two gates are never the same
+	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
+	// `dnfc19wabg5s2` as well.
+	RequestID string
 }

@@ -175,4 +175,66 @@ var _ = Describe("delivery acceptance and reason", func() {
 			"annotating a reason must not look like another attempt")
 		Expect(counts[item.ItemID].LastReason).To(Equal("wrapper refused the answer (tier)"))
 	})
+
+	It("serves the counts it returns and rebuilds after every write", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-1")
+
+		// Prime the cache with the empty population.
+		counts, err := attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts).NotTo(HaveKey(item.ItemID))
+
+		count, err := attentionStore.RecordAttemptCount(
+			ctx, item.ItemID, pkg.DeliveryNoPane, "no pane",
+		)
+		Expect(err).To(BeNil())
+		Expect(count).To(Equal(1))
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].Count).To(Equal(1),
+			"the write that changed the count must drop the cached population")
+
+		count, err = attentionStore.RecordAttemptCount(
+			ctx, item.ItemID, pkg.DeliveryRetry, "retry",
+		)
+		Expect(err).To(BeNil())
+		Expect(count).To(Equal(2))
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].Count).To(Equal(2),
+			"a stale cache would still report the first attempt here")
+	})
+
+	It("drops the cache when a reason write or a park clear changes the counts", func() {
+		attentionStore := store()
+		item := push(attentionStore, "gate-1")
+
+		_, err := attentionStore.RecordAttemptCount(
+			ctx, item.ItemID, pkg.DeliveryNoPane, "no pane",
+		)
+		Expect(err).To(BeNil())
+
+		counts, err := attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].LastReason).To(Equal("no pane"))
+
+		Expect(attentionStore.NoteAttemptReason(
+			ctx, item.ItemID, "wrapper refused the answer",
+		)).To(Succeed())
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts[item.ItemID].LastReason).To(Equal("wrapper refused the answer"),
+			"the reason write must drop the cached population")
+
+		Expect(attentionStore.ClearDeliveryPark(ctx, item.ItemID)).To(Succeed())
+
+		counts, err = attentionStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(counts).NotTo(HaveKey(item.ItemID),
+			"clearing the park removes the count and must drop the cache")
+	})
 })

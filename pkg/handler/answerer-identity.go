@@ -65,12 +65,27 @@ type AnswererIdentity struct {
 	Reason string
 }
 
+// Presented is what the request carried, already extracted, so the request path
+// can capture four strings and hand the work to the observer.
+type Presented struct {
+	// BoardToken is the operator page's token, from X-Board-Token.
+	BoardToken string
+	// Declared is the answered_by the body claimed.
+	Declared string
+	// ResolvedBy is the session the body named, empty for a spawned child.
+	ResolvedBy string
+	// ChildSession and ChildToken are the pair a spawned child presents, since
+	// it has no CLAUDE_CODE_SESSION_ID to put in ResolvedBy.
+	ChildSession string
+	ChildToken   string
+}
+
 // AnswererVerifier derives the answerer's identity from the request itself.
 type AnswererVerifier interface {
 	Verify(req *http.Request, declaredAnsweredBy string, resolvedBy string) AnswererIdentity
 	// VerifyValues is Verify over the values already extracted, so the caller
 	// can capture them cheaply on the request path and do the work elsewhere.
-	VerifyValues(presentedToken, declaredAnsweredBy, resolvedBy string) AnswererIdentity
+	VerifyValues(presented Presented) AnswererIdentity
 }
 
 // sessionPresence is the readable-aware listing the registry already offers.
@@ -97,6 +112,9 @@ type BoardTokenVerifier struct {
 	// Liveness resolves a session id against the registry. Nil disables the
 	// session channel check.
 	Liveness pkg.SessionLivenessChecker
+	// ChildTokens holds the tokens minted for spawned children. Nil disables the
+	// child channel, which is what a build with no spawn path should do.
+	ChildTokens *ChildTokenRegistry
 }
 
 // Verify derives the identity from the request.
@@ -105,22 +123,45 @@ func (v *BoardTokenVerifier) Verify(
 	declaredAnsweredBy string,
 	resolvedBy string,
 ) AnswererIdentity {
-	return v.VerifyValues(req.Header.Get(BoardTokenHeader), declaredAnsweredBy, resolvedBy)
+	return v.VerifyValues(Presented{
+		BoardToken:   req.Header.Get(BoardTokenHeader),
+		Declared:     declaredAnsweredBy,
+		ResolvedBy:   resolvedBy,
+		ChildSession: req.Header.Get(ChildSessionHeader),
+		ChildToken:   req.Header.Get(ChildTokenHeader),
+	})
 }
 
 // VerifyValues derives the identity from already-extracted values. It never
 // trusts the declared arm: the arm is returned as proven only once a check for
 // that channel has passed.
-func (v *BoardTokenVerifier) VerifyValues(
-	presentedToken string,
-	declaredAnsweredBy string,
-	resolvedBy string,
-) AnswererIdentity {
+func (v *BoardTokenVerifier) VerifyValues(presented Presented) AnswererIdentity {
+	presentedToken := presented.BoardToken
+	declaredAnsweredBy := presented.Declared
+	resolvedBy := presented.ResolvedBy
 	if v == nil {
 		return AnswererIdentity{
 			Arm:     declaredAnsweredBy,
 			Outcome: AnswererUnavailable,
 			Reason:  "no verifier configured",
+		}
+	}
+	// A spawned child presents a token minted for it at spawn, because Claude
+	// Code strips CLAUDE_CODE_SESSION_ID from a child — which is why these
+	// answers carried no resolved_by. The pair proves the child's own identity,
+	// so it does not collapse into its parent.
+	if resolvedBy == "" && presented.ChildSession != "" && presented.ChildToken != "" {
+		if v.ChildTokens.Verify(presented.ChildSession, presented.ChildToken) {
+			return AnswererIdentity{
+				Arm:     presented.ChildSession,
+				Outcome: AnswererVerified,
+				Reason:  "child token matched",
+			}
+		}
+		return AnswererIdentity{
+			Arm:     presented.ChildSession,
+			Outcome: AnswererUnverified,
+			Reason:  "child token does not match the session it names",
 		}
 	}
 
@@ -213,10 +254,8 @@ func (v *BoardTokenVerifier) verifyOperatorChannel(
 // answerObservation is what the request path captures: four strings and an id,
 // nothing that requires the request to stay alive.
 type answerObservation struct {
-	itemID     pkg.ItemID
-	declared   string
-	resolvedBy string
-	boardToken string
+	itemID    pkg.ItemID
+	presented Presented
 }
 
 // AnswererObserver records unverified answers off the settlement path.
@@ -269,17 +308,12 @@ func (o *AnswererObserver) Start(ctx context.Context) {
 
 // Observe enqueues without blocking. A nil observer, or a full queue, is a
 // silent drop — the answer path must not depend on this succeeding.
-func (o *AnswererObserver) Observe(itemID pkg.ItemID, declared, resolvedBy, boardToken string) {
+func (o *AnswererObserver) Observe(itemID pkg.ItemID, presented Presented) {
 	if o == nil {
 		return
 	}
 	select {
-	case o.queue <- answerObservation{
-		itemID:     itemID,
-		declared:   declared,
-		resolvedBy: resolvedBy,
-		boardToken: boardToken,
-	}:
+	case o.queue <- answerObservation{itemID: itemID, presented: presented}:
 	default:
 		o.mu.Lock()
 		o.dropped++
@@ -296,7 +330,7 @@ func (o *AnswererObserver) record(obs answerObservation) {
 			o.nonfatalLog("answerer observation panicked: %v", r)
 		}
 	}()
-	identity := o.verifier.VerifyValues(obs.boardToken, obs.declared, obs.resolvedBy)
+	identity := o.verifier.VerifyValues(obs.presented)
 	if identity.Outcome == AnswererVerified {
 		return
 	}
@@ -304,7 +338,7 @@ func (o *AnswererObserver) record(obs answerObservation) {
 		"answerer identity %s item=%q declared=%q derived=%q reason=%q",
 		identity.Outcome.String(),
 		obs.itemID.String(),
-		obs.declared,
+		obs.presented.Declared,
 		identity.Arm,
 		identity.Reason,
 	)

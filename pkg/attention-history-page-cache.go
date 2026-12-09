@@ -22,6 +22,7 @@ type historyPageKey struct {
 	producers   string
 	dedupPrefix string
 	ratedOnly   bool
+	requestID   string
 }
 
 // newHistoryPageKey folds a History call's bounds and filters into the key.
@@ -33,6 +34,7 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 	var producers []string
 	var dedupPrefix string
 	var ratedOnly bool
+	var requestID string
 	for _, filter := range filters {
 		for _, producer := range filter.Producers {
 			producers = append(producers, string(producer))
@@ -43,6 +45,9 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 		if filter.RatedOnly {
 			ratedOnly = true
 		}
+		if filter.RequestID != "" {
+			requestID = filter.RequestID
+		}
 	}
 	return historyPageKey{
 		limit:       limit,
@@ -50,6 +55,7 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 		producers:   strings.Join(producers, "\x00"),
 		dedupPrefix: dedupPrefix,
 		ratedOnly:   ratedOnly,
+		requestID:   requestID,
 	}
 }
 

@@ -14,7 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/golang/glog"
 )
 
 // transcriptReaderTailBytes is the tail a delivery check reads when it has no
@@ -172,7 +175,14 @@ type TranscriptGateEvidence struct {
 	ModifiedAt         time.Time
 	ModifiedAtKnown    bool
 	CloserTail         []byte
-	ChannelTail        []byte
+	// StuckReason is the gate's stuck verdict, DERIVED here so the evidence
+	// cache can hold facts instead of tail bytes. ⚠️ Caching the bytes would
+	// reintroduce the 367 MB live heap the byte cache measured before v0.129.
+	StuckReason string
+	// ChannelFacts is the closed-channel read of the WIDE tail, cached as facts
+	// rather than bytes so the wake job's live heap does not grow with the
+	// transcripts it watches.
+	ChannelFacts managerChannelAbortFacts
 }
 
 // NewTranscriptReader creates the reader the delivery carrier uses.
@@ -182,7 +192,11 @@ type TranscriptGateEvidence struct {
 // `~/.claude/projects/*/<session>.jsonl` — is a caller's decision rather than
 // something baked into the reader.
 func NewTranscriptReader(root string) TranscriptReader {
-	return &transcriptReader{root: root, readWindow: readTranscriptWindow}
+	return &transcriptReader{
+		root:       root,
+		readWindow: readTranscriptWindow,
+		readDelta:  readTailDelta,
+	}
 }
 
 type transcriptReader struct {
@@ -193,6 +207,11 @@ type transcriptReader struct {
 	// always uses readTranscriptWindow.
 	readWindow func(path string, since *int64) ([]byte, bool)
 
+	// readDelta is the seam for the channel-facts delta read: a spec swaps in a
+	// counting reader to prove a grown transcript costs only its appended bytes
+	// rather than its whole window. Production always uses readTailDelta.
+	readDelta func(path string, from int64, to int64) ([]byte, bool)
+
 	mu    sync.Mutex
 	cache map[string]*transcriptAbsence
 	// boundaries caches one count per transcript path, keyed on (size, mtime).
@@ -201,150 +220,232 @@ type transcriptReader struct {
 	// hundreds of times. An append changes both size and mtime, so a stale count
 	// can never mask the boundary the gate is waiting for.
 	boundaries map[string]transcriptBoundaryCount
-	// recentTails caches the manager gate's wide channel tail per transcript
-	// path, keyed on the file state it was read from.
+	// channelAborts caches the manager gate's closed-channel facts per transcript
+	// path, keyed on the file state they were scanned from.
 	//
-	// ⚠️ The wake job reads this tail once per session per 10 s pass, and it is
-	// the process's largest allocator (measured 2026-12-04 on v0.121.7: 73.3 % of
-	// all allocation, 105.5 GB flat, driving ~49 % of CPU in GC mark work).
-	// A cached tail is a SUPERSET of what a fresh read would return while the
-	// file is unchanged, and both consumers tolerate that: managerStuckReason
-	// derives a trailing run from the END of the tail, which extra older data
-	// cannot change, and managerChannelAborts filters by its window internally.
-	// An append changes size and mtime, so a stale tail can never hide a new
-	// record.
-	recentTails map[string]transcriptRecentTail
+	// ⚠️ Facts, not bytes. The byte cache that sat here until v0.129 retained up to
+	// 8 MiB per session and measured 367 MB of live heap on v0.129.3 — nearly
+	// three times the daemon's 128 MiB GOMEMLIMIT, which kept the collector running
+	// flat out at about 78 % of CPU. The facts are the anchor plus the abort
+	// stamps, a few dozen bytes per abort, so the cache no longer competes with the
+	// live heap. An append changes size and mtime, so stale facts can never hide a
+	// new record.
+	channelAborts map[string]transcriptChannelAborts
+	// gateEvidence caches one session's gate facts, keyed on (size, mtime).
+	gateEvidence map[string]transcriptGateEvidenceCache
 }
 
-// transcriptRecentTail is one cached wide tail and the file state it describes.
-type transcriptRecentTail struct {
+// transcriptChannelAborts is one cached set of channel facts and the file state
+// they describe.
+type transcriptChannelAborts struct {
 	size   int64
 	mtime  time.Time
 	window time.Duration
-	// info is the FileInfo of the file state the bytes were read from. os.SameFile
+	// info is the FileInfo of the state the facts were scanned from. os.SameFile
 	// against a fresh stat is what tells an APPEND from a replacement: a new inode
-	// at the same path must not be appended to the old tail.
-	info os.FileInfo
-	// buf holds the retained window and start is where the tail begins, so the
-	// tail is buf[start:]. Keeping an offset rather than re-slicing lets a delta
-	// append reuse the buffer in place: a growing transcript then costs its
-	// delta, not a fresh copy of the retained window on every pass.
-	buf   []byte
-	start int
-	ok    bool
+	// at the same path must not be folded into the old facts.
+	info  os.FileInfo
+	facts managerChannelAbortFacts
+	// carry holds the bytes after the last complete line of everything scanned so
+	// far — one partial record at most. A record split across two reads is scanned
+	// whole by the read that completes it, which a facts-only cache cannot do by
+	// concatenating retained bytes.
+	carry []byte
 }
 
-// tail returns the retained window. It aliases the cache's buffer; a later
-// in-place append writes past this slice's length, and a growth compacts into a
-// FRESH buffer, so a tail already handed out is never rewritten underneath its
-// holder.
-func (t transcriptRecentTail) tail() []byte {
-	if t.start < 0 || t.start > len(t.buf) {
-		return nil
-	}
-	return t.buf[t.start:]
+// The channel-facts cache outcomes, counted process-wide so a reading can tell a
+// working cache from one that full-scans every pass. Read them with
+// channelAbortCacheCounts; nothing else depends on them.
+var (
+	channelAbortCacheHits   atomic.Int64
+	channelAbortCacheDeltas atomic.Int64
+	channelAbortCacheFulls  atomic.Int64
+	// channelAbortTouched counts recentChannelAborts calls process-wide, monotonically.
+	// WakeOnce reads its before/after delta to size one pass — the number of distinct
+	// transcript paths whose facts this pass actually read. channelAbortTouchedPerPass
+	// holds the last pass's delta, which the touched_per_pass gauge reads.
+	//
+	// ⚠️ This is the reading len(r.channelAborts) CANNOT give: that map is capped at
+	// transcriptChannelAbortsMaxEntries and evicts before every insert, so it reads
+	// 256 whether a pass touched 300 paths or 3, and reads 256 on a full cache a pass
+	// touched 10 paths against.
+	channelAbortTouched        atomic.Int64
+	channelAbortTouchedPerPass atomic.Int64
+)
+
+// channelAbortCacheCounts returns the cache's outcome counts for this process.
+func channelAbortCacheCounts() (hits, deltas, fulls int64) {
+	return channelAbortCacheHits.Load(),
+		channelAbortCacheDeltas.Load(),
+		channelAbortCacheFulls.Load()
 }
 
-// recentTail returns the gate's wide channel tail, serving it from cache when
-// the transcript is unchanged since the previous read at the same window and
-// bound.
-func (r *transcriptReader) recentTail(
+// recentChannelAborts returns the closed-channel facts for a transcript, scanning
+// only the bytes appended since the previous read.
+//
+// ⚠️ The fold-and-store below is a read-modify-write between two lock scopes, so
+// two goroutines reading the SAME path concurrently would each fold from the same
+// entry and lose one delta. That is safe today because only the wake job reaches
+// it, one goroutine per pass (`managerWakeJob.Run`); a second caller must take the
+// lock across the fold or give each path its own single writer.
+//
+// ⚠️ Growth alone does not prove an append. A file REPLACED at the same path, or
+// rewritten in place to a larger size, must not have its new bytes folded into
+// the old facts. Two checks rule that out: the stat must describe the SAME file
+// (os.SameFile), and the byte just before the cached size must still be the one
+// the scan already consumed (tailBoundaryByteMatches). Either failing falls back
+// to a full scan.
+//
+// foldChannelAbortDelta scans (from, to) in bounded chunks, folding each into
+// facts, and returns the size it actually consumed.
+//
+// ⚠️ A failed or short chunk read reports false; the caller keeps the partial
+// progress (the size actually scanned) and resumes from there next pass. Advancing
+// the recorded size past bytes that were never scanned would drop their aborts
+// permanently, and a dropped abort reads as a healthy channel.
+func (r *transcriptReader) foldChannelAbortDelta(
 	path string,
+	facts managerChannelAbortFacts,
+	carry []byte,
+	from, to int64,
 	window time.Duration,
-) ([]byte, bool) {
+) (managerChannelAbortFacts, []byte, int64, bool) {
+	for from < to {
+		end := from + managerStuckReadMaxBytes
+		if end > to {
+			end = to
+		}
+		chunk, ok := r.readDelta(path, from, end)
+		if !ok {
+			return facts, carry, from, false
+		}
+		facts, carry = managerScanChannelAborts(facts, append(carry, chunk...), window)
+		from = end
+	}
+	return facts, carry, from, true
+}
+
+func (r *transcriptReader) recentChannelAborts(
+	path string,
+) (managerChannelAbortFacts, bool) {
+	// The channel read has exactly one window; a parameter that always carried it
+	// is lint noise (unparam), so the constant is read here instead.
+	window := managerStuckPermChannelWindow
+	// One increment per call — the pass boundary in WakeOnce reads the delta. This
+	// is the touched-path count the cap question needs; see the var block above.
+	channelAbortTouched.Add(1)
 	info, err := os.Stat(path)
 	if err != nil {
-		return readRecentTail(path, window)
+		channelAbortCacheFulls.Add(1)
+		tail, ok := readRecentTail(path, window)
+		facts, _ := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
+		return facts, ok
 	}
 	r.mu.Lock()
-	cached, hit := r.recentTails[path]
+	cached, hit := r.channelAborts[path]
 	r.mu.Unlock()
 	if hit &&
 		cached.size == info.Size() &&
 		cached.mtime.Equal(info.ModTime()) &&
 		cached.window == window &&
 		sameFile(cached.info, info) {
-		return cached.tail(), cached.ok
+		channelAbortCacheHits.Add(1)
+		return cached.facts, true
 	}
-	// A transcript that only GREW costs its delta, not its whole window. This is
-	// the case the exact-match cache cannot serve: an active session is appended
-	// to between passes, so the (size, mtime) key misses on exactly the sessions
-	// that cost the most. Measured 2026-12-06 — readRecentTail 52.3 % of
-	// allocation and managerJoinChunks 43.7 % flat, on a cache that never hit for
-	// the sessions driving it. Trimming from the FRONT is safe because both
-	// consumers tolerate a superset: managerStuckReason reads a trailing run and
-	// managerChannelAborts filters by its own window.
+	// A transcript that only GREW costs its delta, not its whole window: an active
+	// session is appended to between passes, so the (size, mtime) key misses on
+	// exactly the sessions that cost the most.
 	//
-	// ⚠️ Growth alone does not prove an append. A file REPLACED at the same path,
-	// or rewritten in place to a larger size, would otherwise have its new bytes
-	// appended to the old tail. Two checks rule that out: the stat must describe
-	// the SAME file (os.SameFile), and the byte just before the cached size must
-	// still match the last byte of the cached tail (tailBoundaryMatches). Either
-	// failing falls back to a full read.
+	// ⚠️ The delta is folded in CHUNKS, never refused for being large. Measured
+	// 2026-12-08 on v0.131.0: the manager transcripts reach 0.4–1.2 GB and a busy
+	// one appends tens of MB between two 10 s passes, so a "only if the growth is
+	// under one read bound" guard sent every busy session down the full-scan path —
+	// the wide tail was re-read on every pass (`managerJoinChunks` 26.77 % of the
+	// alloc delta while the facts cache was live). Chunking keeps each fold's memory
+	// bounded while the total cost stays proportional to the appended bytes.
 	if hit &&
-		cached.ok &&
 		cached.window == window &&
 		sameFile(cached.info, info) &&
 		info.Size() > cached.size &&
-		info.Size()-cached.size <= managerStuckReadMaxBytes &&
-		tailBoundaryMatches(path, cached.size, cached.tail()) {
-		if delta, deltaOK := readTailDelta(path, cached.size, info.Size()); deltaOK {
-			buf, start := appendTailDelta(cached.buf, cached.start, delta)
-			r.mu.Lock()
-			r.recentTails[path] = transcriptRecentTail{
-				size:   info.Size(),
-				mtime:  info.ModTime(),
-				window: window,
-				info:   info,
-				buf:    buf,
-				start:  start,
-				ok:     true,
-			}
-			r.mu.Unlock()
-			return buf[start:], true
+		tailBoundaryByteMatches(path, cached.size, cached.carry) {
+		facts, carry, next, deltaOK := r.foldChannelAbortDelta(
+			path,
+			cached.facts,
+			cached.carry,
+			cached.size,
+			info.Size(),
+			window,
+		)
+		if deltaOK {
+			channelAbortCacheDeltas.Add(1)
 		}
+		// ⚠️ A failed chunk keeps the PARTIAL progress: the entry records the size
+		// actually scanned, so the next pass resumes there. Falling through to the
+		// tail scan instead would record EOF while reading only the last window —
+		// permanently skipping the unscanned prefix, and a skipped abort reads as a
+		// healthy channel.
+		r.storeChannelAborts(path, transcriptChannelAborts{
+			size:   next,
+			mtime:  info.ModTime(),
+			window: window,
+			info:   info,
+			facts:  facts,
+			carry:  carry,
+		})
+		return facts, true
 	}
 	// ⚠️ The size recorded here is the one the READ used, not the pre-read stat.
 	// readRecentTail stats the file itself; if it grew between this function's
 	// stat and that one, recording the earlier size would make the next delta
-	// re-read the overlap and duplicate it in the tail.
+	// re-scan the overlap.
+	channelAbortCacheFulls.Add(1)
+	if glog.V(3) {
+		glog.Infof(
+			"channel aborts: full scan path=%s hit=%v cachedSize=%d size=%d sameFile=%v boundary=%v",
+			path,
+			hit,
+			cached.size,
+			info.Size(),
+			sameFile(cached.info, info),
+			hit && tailBoundaryByteMatches(path, cached.size, cached.carry),
+		)
+	}
 	tail, tailInfo, ok := readRecentTailWithInfo(path, window)
-	r.mu.Lock()
-	if r.recentTails == nil {
-		r.recentTails = make(map[string]transcriptRecentTail)
-	}
-	// ⚠️ Bounded on purpose. Each entry holds up to managerStuckReadMaxBytes
-	// (8 MiB), and a long-lived daemon sees every session that ever ran, so an
-	// unbounded map is the same unbounded-growth defect this cache exists to fix.
-	// At the cap the entry with the OLDEST mtime is dropped — the transcripts
-	// least likely to be read again — which keeps the map at a fixed ceiling
-	// without a clock or an eviction goroutine.
-	if len(r.recentTails) >= transcriptRecentTailMaxEntries {
-		evictOldestRecentTail(r.recentTails)
-	}
-	entry := transcriptRecentTail{
-		window: window,
-		info:   tailInfo,
-		buf:    tail,
-		start:  0,
-		ok:     ok,
-	}
+	facts, carry := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
+	entry := transcriptChannelAborts{window: window, info: tailInfo, facts: facts, carry: carry}
 	if tailInfo != nil {
 		entry.size = tailInfo.Size()
 		entry.mtime = tailInfo.ModTime()
 	}
-	r.recentTails[path] = entry
-	r.mu.Unlock()
-	return tail, ok
+	r.storeChannelAborts(path, entry)
+	return facts, ok
 }
 
-// transcriptRecentTailMaxEntries bounds the recent-tail cache. A real fleet holds
-// far fewer sessions than this, so the cap is a ceiling normal operation never
-// reaches; it exists so the map cannot grow without limit on a long-lived daemon.
-const transcriptRecentTailMaxEntries = 256
+// storeChannelAborts writes one cache entry under the lock.
+//
+// ⚠️ Bounded on purpose: a long-lived daemon sees every session that ever ran, so
+// an unbounded map is the same unbounded-growth defect this cache exists to fix.
+// At the cap the entry with the OLDEST mtime is dropped — the transcripts least
+// likely to be read again.
+func (r *transcriptReader) storeChannelAborts(path string, entry transcriptChannelAborts) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.channelAborts == nil {
+		r.channelAborts = make(map[string]transcriptChannelAborts)
+	}
+	if len(r.channelAborts) >= transcriptChannelAbortsMaxEntries {
+		evictOldestChannelAborts(r.channelAborts)
+	}
+	r.channelAborts[path] = entry
+}
 
-// evictOldestRecentTail drops the entry whose file was least recently modified.
-func evictOldestRecentTail(entries map[string]transcriptRecentTail) {
+// transcriptChannelAbortsMaxEntries bounds the facts cache. A real fleet holds far
+// fewer sessions than this, so the cap is a ceiling normal operation never
+// reaches; it exists so the map cannot grow without limit.
+const transcriptChannelAbortsMaxEntries = 256
+
+// evictOldestChannelAborts drops the entry whose file was least recently modified.
+func evictOldestChannelAborts(entries map[string]transcriptChannelAborts) {
 	oldestPath := ""
 	var oldest time.Time
 	for path, entry := range entries {
@@ -358,56 +459,24 @@ func evictOldestRecentTail(entries map[string]transcriptRecentTail) {
 	}
 }
 
-// appendTailDelta appends delta to the retained window without copying the
-// retained bytes on the common path.
-//
-// ⚠️ The obvious shape — `append(append([]byte{}, cached.tail...), delta...)` —
-// still copies the whole retained window (up to managerStuckReadMaxBytes, 8 MiB)
-// on EVERY pass, so a growing transcript would cost its delta in I/O and its
-// window in allocation. Here the append happens in place while the buffer has
-// capacity, and only a genuine growth compacts into a fresh buffer. A fresh
-// buffer on that path is what keeps a tail already returned to a caller valid:
-// in-place growth writes past the returned slice's length, and compaction never
-// touches the bytes it handed out.
-func appendTailDelta(buf []byte, start int, delta []byte) ([]byte, int) {
-	retained := buf[start:]
-	if len(delta) <= cap(buf)-len(buf) {
-		buf = append(buf, delta...)
-	} else {
-		// ⚠️ The fresh buffer carries a full maxBytes of HEADROOM. Sizing it to
-		// exactly len(retained)+len(delta) would leave no spare capacity, so the
-		// very next pass would take this branch again and copy the retained window
-		// every time — the O(8 MiB)-per-pass shape this fix exists to remove. With
-		// the headroom a pass appends in place until ~maxBytes has accumulated,
-		// making the copy amortized over the bytes appended rather than paid per
-		// pass.
-		capacity := len(retained) + len(delta) + int(managerStuckReadMaxBytes)
-		grown := make([]byte, 0, capacity)
-		grown = append(grown, retained...)
-		grown = append(grown, delta...)
-		buf, start = grown, 0
-	}
-	// Trim from the FRONT by advancing the offset rather than copying. Safe
-	// because both consumers tolerate a superset: managerStuckReason reads a
-	// trailing run and managerChannelAborts filters by its own window.
-	if int64(len(buf)-start) > managerStuckReadMaxBytes {
-		start = len(buf) - int(managerStuckReadMaxBytes)
-	}
-	return buf, start
-}
-
 // sameFile reports whether a and b describe the same file. A nil on either side
-// is "unknown", which must never license a delta append.
+// is "unknown", which must never license a delta scan.
 func sameFile(a os.FileInfo, b os.FileInfo) bool {
 	return a != nil && b != nil && os.SameFile(a, b)
 }
 
-// tailBoundaryMatches reports whether the byte just before size still equals the
-// last byte of the cached tail. An append leaves that byte untouched; a rewrite
-// in place to a larger size passes the size and inode tests but changes it.
-func tailBoundaryMatches(path string, size int64, tail []byte) bool {
-	if size <= 0 || len(tail) == 0 {
+// tailBoundaryByteMatches reports whether the byte just before size is the one
+// the scan already consumed — the carry's last byte, or a newline when the last
+// read ended on a record boundary. An append leaves that byte untouched; a
+// rewrite in place to a larger size passes the size and inode tests but changes
+// it.
+func tailBoundaryByteMatches(path string, size int64, carry []byte) bool {
+	if size <= 0 {
 		return false
+	}
+	want := byte('\n')
+	if len(carry) > 0 {
+		want = carry[len(carry)-1]
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -418,7 +487,7 @@ func tailBoundaryMatches(path string, size int64, tail []byte) bool {
 	if _, err := file.ReadAt(boundary[:], size-1); err != nil {
 		return false
 	}
-	return boundary[0] == tail[len(tail)-1]
+	return boundary[0] == want
 }
 
 // readTailDelta reads only the bytes appended after from, so a growing transcript
@@ -574,19 +643,97 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 	if path == "" {
 		return evidence
 	}
+	// ⚠️ Stat FIRST and serve the cache before reading anything. The wake pass
+	// calls this once per manager per pass — measured 2026-12-09 at 16 managers
+	// and a 2.467 s median pass, of which GateStates was 99.9 % — and the tail
+	// read is the whole cost. An unchanged transcript costs one Stat here.
+	info, statErr := os.Stat(path)
+	if statErr == nil {
+		if cached, ok := r.cachedGateEvidence(path, info); ok {
+			return cached
+		}
+	}
 	if tail, ok := r.readWindow(path, nil); ok {
-		evidence.LastAssistantText, evidence.AssistantTextKnown = lastAssistantTextFromTail(tail)
-		evidence.PendingToolCall, evidence.PendingToolKnown = pendingToolCallFromTail(tail)
+		facts := closerTailFromTail(tail)
+		evidence.LastAssistantText = facts.LastAssistantText
+		evidence.AssistantTextKnown = facts.AssistantTextKnown
+		evidence.PendingToolCall = facts.PendingToolCall
+		evidence.PendingToolKnown = facts.PendingToolKnown
 		evidence.CloserTail = tail
 	}
-	if info, err := os.Stat(path); err == nil {
+	if statErr == nil {
 		evidence.ModifiedAt, evidence.ModifiedAtKnown = info.ModTime(), true
 	}
-	evidence.ChannelTail, _ = r.recentTail(
-		path,
-		managerStuckPermChannelWindow,
+	evidence.ChannelFacts, _ = r.recentChannelAborts(path)
+	// Derive the stuck verdict here, so the cache stores a fact rather than the
+	// tail bytes the caller would otherwise need.
+	evidence.StuckReason = managerStuckReasonFacts(
+		evidence.LastAssistantText,
+		evidence.CloserTail,
+		evidence.ChannelFacts,
 	)
+	if statErr == nil {
+		r.rememberGateEvidence(path, info, evidence)
+	}
 	return evidence
+}
+
+// transcriptGateEvidenceCache is one cached evidence set and the file state it
+// describes. ⚠️ Facts only — no tail bytes.
+type transcriptGateEvidenceCache struct {
+	size     int64
+	mtime    time.Time
+	evidence TranscriptGateEvidence
+}
+
+// gateEvidenceCacheMax bounds the per-path evidence cache, for the same reason
+// compactionBoundaryCacheMax does: the process lives for weeks.
+const gateEvidenceCacheMax = 64
+
+// cachedGateEvidence serves one session's evidence when the transcript has not
+// changed since it was read.
+//
+// ⚠️ Keyed on BOTH size and mtime. Either alone can miss an append: a rewrite
+// that preserves size, or a filesystem with coarse mtime granularity. Both
+// moving together is what makes a stale closer impossible.
+func (r *transcriptReader) cachedGateEvidence(
+	path string,
+	info os.FileInfo,
+) (TranscriptGateEvidence, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cached, ok := r.gateEvidence[path]
+	if !ok || cached.size != info.Size() || !cached.mtime.Equal(info.ModTime()) {
+		return TranscriptGateEvidence{}, false
+	}
+	return cached.evidence, true
+}
+
+// rememberGateEvidence stores one evidence set against the file state it was
+// read at.
+func (r *transcriptReader) rememberGateEvidence(
+	path string,
+	info os.FileInfo,
+	evidence TranscriptGateEvidence,
+) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gateEvidence == nil {
+		r.gateEvidence = map[string]transcriptGateEvidenceCache{}
+	}
+	if len(r.gateEvidence) >= gateEvidenceCacheMax {
+		for stale := range r.gateEvidence {
+			delete(r.gateEvidence, stale)
+			break
+		}
+	}
+	// The tail bytes are not cached; a hit only needs the derived facts.
+	evidence.CloserTail = nil
+	r.gateEvidence[path] = transcriptGateEvidenceCache{
+		size:     info.Size(),
+		mtime:    info.ModTime(),
+		evidence: evidence,
+	}
 }
 
 // compactionBoundaryMarker is the substring every compaction record carries.
@@ -945,21 +1092,8 @@ func (r *transcriptReader) LastAssistantText(sessionID string) (string, bool) {
 // `user` tool-result record follows it. Stopping at the last line, or returning
 // the first assistant text, both report the wrong turn.
 func lastAssistantTextFromTail(tail []byte) (string, bool) {
-	text := ""
-	found := false
-	for _, line := range bytes.Split(tail, []byte("\n")) {
-		record, ok := decodeTranscriptRecord(line)
-		if !ok || record.Type != "assistant" || record.Message == nil {
-			continue
-		}
-		for _, block := range transcriptContentBlocks(record.Message.Content) {
-			if block.Type == "text" && block.Text != "" {
-				text = block.Text
-				found = true
-			}
-		}
-	}
-	return text, found
+	facts := closerTailFromTail(tail)
+	return facts.LastAssistantText, facts.AssistantTextKnown
 }
 
 // PendingToolCall returns the name of the last tool_use with no matching
@@ -988,35 +1122,166 @@ func (r *transcriptReader) PendingToolCall(sessionID string) (string, bool) {
 // still parked on tu-2. One slot, last-writer-wins; a set would report a call
 // that is already answered.
 func pendingToolCallFromTail(tail []byte) (string, bool) {
-	pending := false
-	pendingID := ""
-	pendingName := ""
-	for _, line := range bytes.Split(tail, []byte("\n")) {
-		record, ok := decodeTranscriptRecord(line)
-		if !ok || record.Message == nil {
-			continue
+	facts := closerTailFromTail(tail)
+	return facts.PendingToolCall, facts.PendingToolKnown
+}
+
+// closerTailFacts is the closer-tail evidence one pass over the tail yields.
+type closerTailFacts struct {
+	LastAssistantText  string
+	AssistantTextKnown bool
+	PendingToolCall    string
+	PendingToolKnown   bool
+}
+
+// walkTranscriptLines visits every line of a tail in order, without the
+// per-line slice header bytes.Split allocates.
+//
+// ⚠️ The line set is EXACTLY bytes.Split(tail, "\n")'s — same count, same order,
+// including the empty element after a trailing separator and the unterminated
+// final line. That equality is pinned by TestWalkTranscriptLinesMatchesSplit.
+// Do not "simplify" the terminating visit(rest) away: a tail that does not end
+// in a newline has a final line only that call delivers.
+//
+// ⚠️ bytes.Split allocates one []byte header per line before a single line is
+// filtered or decoded, and the closer tail is up to transcriptReaderScanMaxBytes
+// (measured 2026-12-09 on v0.134.0: 33 GB alloc_space per 10 minutes, with
+// jsontext.(*Value).UnmarshalJSON at rank 2 of 8.01 %). This walk pays one
+// stack-resident funcval and one indirect call per line instead.
+func walkTranscriptLines(tail []byte, visit func(line []byte)) {
+	rest := tail
+	for {
+		index := bytes.IndexByte(rest, '\n')
+		if index < 0 {
+			visit(rest)
+			return
 		}
-		for _, block := range transcriptContentBlocks(record.Message.Content) {
+		visit(rest[:index])
+		rest = rest[index+1:]
+	}
+}
+
+// closerTailFromTail reads BOTH closer-tail facts in one pass over the tail.
+//
+// ⚠️ GateEvidence used to run the two readers back to back over the SAME tail,
+// decoding every line twice — and the tail is up to transcriptReaderScanMaxBytes
+// (measured 2026-12-08 on v0.129.3: pendingToolCallFromTail 1.18 GB and
+// lastAssistantTextFromTail 0.77 GB of a 10-minute alloc delta). The second pass
+// was duplicated decode work, not a second read.
+func closerTailFromTail(tail []byte) closerTailFacts {
+	var facts closerTailFacts
+	pendingID := ""
+	walkTranscriptLines(tail, func(line []byte) {
+		record, ok := decodeCloserTailRecord(line)
+		if !ok || record.Message == nil {
+			return
+		}
+		for _, block := range record.Message.Content {
 			switch block.Type {
+			case "text":
+				if record.Type == "assistant" && block.Text != "" {
+					facts.LastAssistantText = block.Text
+					facts.AssistantTextKnown = true
+				}
 			case "tool_use":
 				pendingID = block.ID
-				pendingName = block.Name
-				pending = true
+				facts.PendingToolCall = block.Name
+				facts.PendingToolKnown = true
 			case "tool_result":
-				if pending && block.ToolUseID == pendingID {
-					pending = false
+				if facts.PendingToolKnown && block.ToolUseID == pendingID {
 					pendingID = ""
-					pendingName = ""
+					facts.PendingToolCall = ""
+					facts.PendingToolKnown = false
 				}
 			}
 		}
-	}
-	return pendingName, pending
+	})
+	return facts
 }
 
-// transcriptContentBlock is one element of a record's message.content. It is a
-// superset of transcriptBlock: the tool fields are read by PendingToolCall and
-// by the stuck detection, and text by LastAssistantText.
+// closerTailAssistantMark is the quoted record type an assistant record carries.
+// Only an assistant record can yield a closer text, so a line without these
+// bytes contributes none.
+const closerTailAssistantMark = `"assistant"`
+
+// closerTailToolUseMark and closerTailToolResultMark are the quoted block types
+// the pending slot moves on. A line carrying neither holds no tool block, so it
+// can neither open nor clear the slot.
+const closerTailToolUseMark = `"tool_use"`
+
+const closerTailToolResultMark = `"tool_result"`
+
+var (
+	closerTailAssistant  = []byte(closerTailAssistantMark)
+	closerTailToolUse    = []byte(closerTailToolUseMark)
+	closerTailToolResult = []byte(closerTailToolResultMark)
+)
+
+// closerTailRecord is the part of a transcript line the closer-tail readers use.
+//
+// ⚠️ `message.content` decodes STRAIGHT into blocks, never through a
+// json.RawMessage. The RawMessage form copies the whole content value once per
+// line and the block decode then reads it a second time; a tool_result carries
+// its tool output in that content, so that copy is the single largest wasted
+// allocation on the wake job's tail read.
+type closerTailRecord struct {
+	Type    string             `json:"type"`
+	Message *closerTailMessage `json:"message"`
+}
+
+type closerTailMessage struct {
+	Content []closerTailBlock `json:"content"`
+}
+
+// closerTailBlock is one element of message.content, narrowed to the fields the
+// closer-tail readers read. `content` and `is_error` are deliberately absent:
+// nothing on this path reads them, and `content` is where a tool_result's output
+// lives.
+type closerTailBlock struct {
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ToolUseID string `json:"tool_use_id"`
+}
+
+// decodeCloserTailRecord decodes one tail line only when it can contribute a
+// closer-tail fact.
+//
+// ⚠️ The prefilter is a byte scan over the quoted record and block types — the
+// same lever #450 used for the channel path. It rests on the transcript's shape:
+// a block's type is always a JSON string, so a line holding a tool_use block
+// always carries the bytes `"tool_use"`. A line with none of these marks cannot
+// yield a text or tool block, so decoding it would only allocate a content copy
+// that is thrown away. False positives are harmless; a false negative would not
+// be, which is why the marks are the quoted values rather than bare words.
+func decodeCloserTailRecord(line []byte) (closerTailRecord, bool) {
+	if !closerTailLineMatters(line) {
+		return closerTailRecord{}, false
+	}
+	if len(bytes.TrimSpace(line)) == 0 {
+		return closerTailRecord{}, false
+	}
+	var record closerTailRecord
+	if err := json.Unmarshal(line, &record); err != nil {
+		return closerTailRecord{}, false
+	}
+	return record, true
+}
+
+// closerTailLineMatters reports whether a line carries a byte sequence either
+// closer-tail reader can match.
+func closerTailLineMatters(line []byte) bool {
+	return bytes.Contains(line, closerTailAssistant) ||
+		bytes.Contains(line, closerTailToolUse) ||
+		bytes.Contains(line, closerTailToolResult)
+}
+
+// transcriptContentBlock is one element of a record's message.content, for the
+// readers that need a block's whole payload. It is a superset of transcriptBlock
+// and of closerTailBlock: the stuck detection reads the tool fields AND the
+// result `content`/`is_error`, which the closer-tail readers never touch and
+// therefore do not pay to copy.
 type transcriptContentBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
