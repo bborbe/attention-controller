@@ -131,11 +131,13 @@ func fetchHistory(ctx context.Context, store string, limit int, out io.Writer) (
 		limit,
 	)
 	client := &http.Client{Timeout: seconds(defaultTimeout)}
+	//nolint:gosec // the store URL is operator config (flag/env), not untrusted input
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", store, err)
 		return nil, exitFailed
 	}
+	//nolint:gosec // the store URL is operator config (flag/env), not untrusted input
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", store, err)
