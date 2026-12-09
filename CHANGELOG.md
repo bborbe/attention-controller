@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.133.0
 
 - feat: **the manager wake job's transcript arm is timed in four parts, because timing the arm was not enough.** `wakeTranscript` is four calls per manager — `GateStates`, `managerStoreViews`, `tracker.Observe`, `typeGateRecords` — and the pass instrumentation had named the arm at 93% of an 11.069 s pass without saying which call costs it. `pass_elapsed` now carries `gatereads_s`, `storeviews_s`, `observe_s` and `typing_s` alongside the arm total. ⚠️ A fix aimed at the arm rather than at the call is the mistake two earlier readings were withdrawn for — "pass cost is disproved" (from `pass_skipped = 0`) and "a pass costs 35 s" (a median over gaps pre-filtered to >20 s) — and the first cut of this instrument called the `newPass` span `read_s` when the cost was in the goal-page walk. Task: 7aaf430e-8a51-462e-b1f7-c56cdb8d051e
 
