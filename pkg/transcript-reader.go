@@ -175,6 +175,10 @@ type TranscriptGateEvidence struct {
 	ModifiedAt         time.Time
 	ModifiedAtKnown    bool
 	CloserTail         []byte
+	// StuckReason is the gate's stuck verdict, DERIVED here so the evidence
+	// cache can hold facts instead of tail bytes. ⚠️ Caching the bytes would
+	// reintroduce the 367 MB live heap the byte cache measured before v0.129.
+	StuckReason string
 	// ChannelFacts is the closed-channel read of the WIDE tail, cached as facts
 	// rather than bytes so the wake job's live heap does not grow with the
 	// transcripts it watches.
@@ -227,6 +231,8 @@ type transcriptReader struct {
 	// live heap. An append changes size and mtime, so stale facts can never hide a
 	// new record.
 	channelAborts map[string]transcriptChannelAborts
+	// gateEvidence caches one session's gate facts, keyed on (size, mtime).
+	gateEvidence map[string]transcriptGateEvidenceCache
 }
 
 // transcriptChannelAborts is one cached set of channel facts and the file state
@@ -623,6 +629,16 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 	if path == "" {
 		return evidence
 	}
+	// ⚠️ Stat FIRST and serve the cache before reading anything. The wake pass
+	// calls this once per manager per pass — measured 2026-12-09 at 16 managers
+	// and a 2.467 s median pass, of which GateStates was 99.9 % — and the tail
+	// read is the whole cost. An unchanged transcript costs one Stat here.
+	info, statErr := os.Stat(path)
+	if statErr == nil {
+		if cached, ok := r.cachedGateEvidence(path, info); ok {
+			return cached
+		}
+	}
 	if tail, ok := r.readWindow(path, nil); ok {
 		facts := closerTailFromTail(tail)
 		evidence.LastAssistantText = facts.LastAssistantText
@@ -631,11 +647,72 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 		evidence.PendingToolKnown = facts.PendingToolKnown
 		evidence.CloserTail = tail
 	}
-	if info, err := os.Stat(path); err == nil {
+	if statErr == nil {
 		evidence.ModifiedAt, evidence.ModifiedAtKnown = info.ModTime(), true
 	}
 	evidence.ChannelFacts, _ = r.recentChannelAborts(path)
+	// Derive the stuck verdict here, so the cache stores a fact rather than the
+	// tail bytes the caller would otherwise need.
+	evidence.StuckReason = managerStuckReasonFacts(
+		evidence.LastAssistantText,
+		evidence.CloserTail,
+		evidence.ChannelFacts,
+	)
+	if statErr == nil {
+		r.rememberGateEvidence(path, info, evidence)
+	}
 	return evidence
+}
+
+// transcriptGateEvidenceCache is one cached evidence set and the file state it
+// describes. ⚠️ Facts only — no tail bytes.
+type transcriptGateEvidenceCache struct {
+	size     int64
+	mtime    time.Time
+	evidence TranscriptGateEvidence
+}
+
+// gateEvidenceCacheMax bounds the per-path evidence cache, for the same reason
+// compactionBoundaryCacheMax does: the process lives for weeks.
+const gateEvidenceCacheMax = 64
+
+// cachedGateEvidence serves one session's evidence when the transcript has not
+// changed since it was read.
+//
+// ⚠️ Keyed on BOTH size and mtime. Either alone can miss an append: a rewrite
+// that preserves size, or a filesystem with coarse mtime granularity. Both
+// moving together is what makes a stale closer impossible.
+func (r *transcriptReader) cachedGateEvidence(path string, info os.FileInfo) (TranscriptGateEvidence, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cached, ok := r.gateEvidence[path]
+	if !ok || cached.size != info.Size() || !cached.mtime.Equal(info.ModTime()) {
+		return TranscriptGateEvidence{}, false
+	}
+	return cached.evidence, true
+}
+
+// rememberGateEvidence stores one evidence set against the file state it was
+// read at.
+func (r *transcriptReader) rememberGateEvidence(path string, info os.FileInfo, evidence TranscriptGateEvidence) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gateEvidence == nil {
+		r.gateEvidence = map[string]transcriptGateEvidenceCache{}
+	}
+	if len(r.gateEvidence) >= gateEvidenceCacheMax {
+		for stale := range r.gateEvidence {
+			delete(r.gateEvidence, stale)
+			break
+		}
+	}
+	// The tail bytes are not cached; a hit only needs the derived facts.
+	evidence.CloserTail = nil
+	r.gateEvidence[path] = transcriptGateEvidenceCache{
+		size:     info.Size(),
+		mtime:    info.ModTime(),
+		evidence: evidence,
+	}
 }
 
 // compactionBoundaryMarker is the substring every compaction record carries.
