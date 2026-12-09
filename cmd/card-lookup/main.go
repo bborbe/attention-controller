@@ -142,6 +142,19 @@ func fetchHistory(ctx context.Context, store string, limit int, out io.Writer) (
 		return nil, exitFailed
 	}
 	defer resp.Body.Close()
+	// ⚠️ A non-2xx is a store failure, never an empty history: the Python's
+	// urllib raises HTTPError on 4xx/5xx, so it lands in the FAILED branch
+	// (exit 1). Parsing an error body as "no cards" would report NO_CARDS (exit
+	// 3) and invite the caller to re-post the card this lookup exists to find.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fmt.Fprintf(
+			out,
+			"FAILED: attention store unreachable at %s (HTTP Error %d)\n",
+			store,
+			resp.StatusCode,
+		)
+		return nil, exitFailed
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", store, err)

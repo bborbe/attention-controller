@@ -6,6 +6,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -148,5 +151,33 @@ var _ = Describe("parseTS", func() {
 	})
 	It("returns nil for empty", func() {
 		Expect(parseTS("")).To(BeNil())
+	})
+})
+
+var _ = Describe("fetchHistory", func() {
+	It("reads items on 200", func() {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(
+				[]byte(
+					`[{"item_id":"a","dedup_key":"k","state":"answered","answered_at":"2026-12-01T10:00:00Z"}]`,
+				),
+			)
+		}))
+		defer srv.Close()
+		var buf bytes.Buffer
+		items, code := fetchHistory(context.Background(), srv.URL, 100, &buf)
+		Expect(code).To(Equal(exitOK))
+		Expect(items).To(HaveLen(1))
+	})
+	It("treats a non-2xx as FAILED, never as no-cards", func() {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		var buf bytes.Buffer
+		items, code := fetchHistory(context.Background(), srv.URL, 100, &buf)
+		Expect(code).To(Equal(exitFailed))
+		Expect(items).To(BeNil())
+		Expect(buf.String()).To(ContainSubstring("FAILED:"))
 	})
 })
