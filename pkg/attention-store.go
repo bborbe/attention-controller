@@ -670,9 +670,12 @@ type AttentionStore interface {
 		now libtime.DateTime,
 	) (bool, error)
 
-	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
-	// one read transaction — the deliver arm consults it for every item on every
-	// cycle.
+	// DeliveryAttemptCounts returns every attempt count, keyed by item id — the
+	// deliver arm consults it for every item on every cycle.
+	//
+	// ⚠️ The returned map is a shared, read-only snapshot: the store may serve it
+	// again to another caller without a read, so a caller that mutates it corrupts
+	// every other reader. Copy it before changing anything.
 	DeliveryAttemptCounts(ctx context.Context) (map[ItemID]DeliveryAttemptCount, error)
 
 	// ParkDelivery records that an item's answer stopped being attempted, naming
