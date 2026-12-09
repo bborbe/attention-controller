@@ -12,6 +12,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
+	"github.com/golang/glog"
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -25,7 +26,7 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
-	return NewAttentionAnswerHandlerWithObserver(store, nil)
+	return NewAttentionAnswerHandlerWithObserver(store, nil, nil)
 }
 
 // NewAttentionAnswerHandlerWithObserver creates the answer handler with an
@@ -39,11 +40,12 @@ func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
 func NewAttentionAnswerHandlerWithObserver(
 	store pkg.AttentionStore,
 	observer *AnswererObserver,
+	enforcement AnswererVerifier,
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store, observer)
+				return handleAttentionAnswer(ctx, resp, req, store, observer, enforcement)
 			},
 		),
 	)
@@ -55,6 +57,7 @@ func handleAttentionAnswer(
 	req *http.Request,
 	store pkg.AttentionStore,
 	observer *AnswererObserver,
+	enforcement AnswererVerifier,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -136,16 +139,23 @@ func handleAttentionAnswer(
 	// Hand the observation off and do not wait for it. A single non-blocking
 	// send: the queue is bounded and a full queue drops the audit line rather
 	// than delaying the settlement below.
-	observer.Observe(
-		itemID,
-		Presented{
-			BoardToken:   req.Header.Get(BoardTokenHeader),
-			Declared:     request.AnsweredBy,
-			ResolvedBy:   request.ResolvedBy,
-			ChildSession: req.Header.Get(ChildSessionHeader),
-			ChildToken:   req.Header.Get(ChildTokenHeader),
-		},
-	)
+	presented := Presented{
+		BoardToken:   req.Header.Get(BoardTokenHeader),
+		Declared:     request.AnsweredBy,
+		ResolvedBy:   request.ResolvedBy,
+		ChildSession: req.Header.Get(ChildSessionHeader),
+		ChildToken:   req.Header.Get(ChildTokenHeader),
+	}
+	// Enforcement runs ON the request path, unlike observation: a refusal has to
+	// happen before the transition, or the card has already settled. It is off
+	// unless a separate switch turned it on — the shipped observation flag keeps
+	// meaning observe, so an upgrade never silently starts refusing.
+	if enforcement != nil {
+		if err := refuseUnverified(ctx, enforcement, presented, itemID, store); err != nil {
+			return err
+		}
+	}
+	observer.Observe(itemID, presented)
 	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
 	if err != nil {
 		return err
@@ -222,6 +232,51 @@ func answerResolver(ctx context.Context, resolvedBy, invocationID string) (strin
 // decision or answer is deliberately not rejected: the schema declines to add
 // those rules, so an empty value stores an item with nothing recorded. Only a
 // present-and-wrong value fails.
+// refuseUnverified refuses an answer whose identity the controller could not
+// prove, when it is one that must be proven: a declared operator arm, or any
+// answer to an operator-tier card.
+//
+// It refuses only those two classes on purpose. A worker answering a routine
+// card has no operator identity to prove and must keep working — refusing every
+// unverified answer would take the board down for the callers release 2 has not
+// moved yet, which is the outage this whole rollout exists to avoid.
+func refuseUnverified(
+	ctx context.Context,
+	verifier AnswererVerifier,
+	presented Presented,
+	itemID pkg.ItemID,
+	store pkg.AttentionStore,
+) error {
+	identity := verifier.VerifyValues(presented)
+	if identity.Outcome == AnswererVerified {
+		return nil
+	}
+	operatorCard := false
+	if item, err := store.Get(ctx, itemID); err == nil {
+		operatorCard = pkg.IsOperatorTier(item)
+	}
+	if !pkg.IsOperatorArm(presented.Declared) && !operatorCard {
+		return nil
+	}
+	glog.V(1).Infof(
+		"answerer refused item=%q declared=%q outcome=%s reason=%q",
+		itemID.String(),
+		presented.Declared,
+		identity.Outcome.String(),
+		identity.Reason,
+	)
+	return libhttp.WrapWithDetails(
+		errors.New(ctx, "the answerer's identity could not be verified"),
+		libhttp.ErrorCodeValidation,
+		http.StatusForbidden,
+		map[string]any{
+			"item_id": itemID.String(),
+			"outcome": identity.Outcome.String(),
+			"reason":  identity.Reason,
+		},
+	)
+}
+
 func validateAnswerRequest(
 	ctx context.Context,
 	decision pkg.Decision,

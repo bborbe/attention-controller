@@ -146,6 +146,15 @@ func IsOperatorArm(arm string) bool {
 	return operatorArm(arm)
 }
 
+// IsOperatorTier reports whether a card belongs to the operator tier.
+//
+// Exported for the enforcement check: refusing an unverified answer depends on
+// the card's tier as well as the declared arm, and the answer path needs the
+// same judgement the store already applies rather than a second copy.
+func IsOperatorTier(item *Item) bool {
+	return operatorTier(item)
+}
+
 func operatorArm(arm string) bool {
 	for _, candidate := range OperatorTierArms {
 		switch candidate.Kind {
