@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the channel-abort cache's hit/delta/full outcomes and its per-pass touched-path count are now exported as `attention_` metrics.** `channelAbortCacheCounts()` was read by nothing and exposed nowhere, so production could not tell a working cache from one that full-scans every pass; three `CounterFunc`s now read the existing atomics at scrape time (the increment sites are unchanged) and a `GaugeFunc` reports the last wake pass's touched-path count — the reading `len(channelAborts)` cannot give, because that map is capped at 256 and evicts before every insert. The pass also logs `action=channel_abort_pass_touched touched=<n>`. Task: 207487cc-6020-4190-8918-c77836440ed4
+
 ## v0.134.1
 
 - perf: **`close` no longer invalidates the delivery-attempt counts cache.** The cache added in #462 was being discarded on every park retract (manager wake, 10 s cadence) although a close writes no attempt count, so the watcher rebuilt the whole bucket roughly every 6–10 s — measured on v0.134.0: `DeliveryAttemptCounts` **1.08 % cumulative** of a 10-minute `alloc_space` delta, above the < 1 % bar despite a 13.6× reduction from the 4,594 MB baseline. A close writes an attempt count only for an operator dismissal of a claimless permission gate, and that write touches `LastReason` alone; the watcher consumes only `Count`/`LastAttemptedAt` and `DeliveryReports` reads the DB directly, so no consumer of the cached population observes it. The invariant is stated at the invalidation site so a future consumer sees the assumption it would break. Task: e187a462-24fb-4d1f-be8e-76e62949e0df
