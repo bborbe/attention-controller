@@ -253,7 +253,7 @@ func refuseUnverified(
 	}
 	operatorCard := false
 	if item, err := store.Get(ctx, itemID); err == nil {
-		operatorCard = pkg.IsOperatorTier(item)
+		operatorCard = pkg.AnswerTargetsOperator(item)
 	}
 	if !pkg.IsOperatorArm(presented.Declared) && !operatorCard {
 		return nil
