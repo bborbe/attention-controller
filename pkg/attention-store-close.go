@@ -189,9 +189,16 @@ func (a *attentionStore) close(
 	// Every write drops the cached history page: the answer it would
 	// otherwise serve predates this change.
 	defer a.historyPage.invalidate()
-	// A close can write the attempt-count record's reason (an operator dismissal
-	// of a claimless permission gate), so the cached population is dropped too.
-	defer a.attemptCountsCache.invalidate()
+	// ⚠️ The attempt-counts cache is deliberately NOT invalidated here. A close
+	// writes an attempt count only for an operator dismissal of a claimless
+	// permission gate, and that write touches `LastReason` alone (plus
+	// `LastAttemptedAt` on a record with Count 0, which reads the same as an
+	// absent one). The watcher consumes only `Count` and `LastAttemptedAt`, and
+	// `DeliveryReports` reads the DB directly, so no consumer of the cached
+	// population can observe the dismissal. Invalidating here instead made the
+	// cache useless in practice: every park retract (manager wake, 10 s cadence)
+	// dropped it, and the watcher rebuilt the whole bucket roughly every 6–10 s
+	// — measured 1.08 % of the alloc_space delta on v0.134.0, above the < 1 % bar.
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent)
