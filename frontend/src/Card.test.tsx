@@ -290,35 +290,40 @@ describe("Card permission release gate", () => {
 });
 
 describe("Card undeliverable reason", () => {
-  // The card's own row must carry the delivery arm's words. The marker alone
-  // tells the operator their answer was lost; only the reason tells them why.
+  // SC5's three terminal-failure shapes, as their row data reaches the board.
+  // Each reason is the delivery arm's own text, not a placeholder: the marker
+  // alone tells the operator their answer was lost, and only the reason tells
+  // them why.
   //
   // ⚠️ The assertion is scoped to the marker inside this card's `li.item`, never
   // to the document. A document-wide text match would pass on the reason
   // rendered anywhere — an info panel, a toast — and the criterion is that the
   // operator reads it beside the card whose answer failed.
-  it("renders the delivery arm's own reason inside the card's own row", () => {
-    const item = boardItem("undeliverable", false);
-    item.board = {
-      ...item.board!,
-      undeliverable: true,
-      delivery_reason: "wrapper holds no question (gate already resolved)",
-    };
+  const terminalReasons = [
+    "no wrapper-keyable session id for session e2e",
+    "wrapper refused the answer (unsupported)",
+    "wrapper has no record (session gone) for session e2e",
+  ];
 
-    const { container } = renderCard(item);
+  for (const [index, reason] of terminalReasons.entries()) {
+    it(`renders the arm's own reason inside the card's row (terminal case ${index + 1})`, () => {
+      const itemID = `undeliverable-${index + 1}`;
+      const item = boardItem(itemID, false);
+      item.board = { ...item.board!, undeliverable: true, delivery_reason: reason };
 
-    const row = container.querySelector('li.item[data-item-id="undeliverable"]');
-    expect(row).not.toBeNull();
-    const marker = row!.querySelector(".delivery-undeliverable");
-    expect(marker).not.toBeNull();
-    expect(marker!.textContent).toContain("undeliverable");
-    expect(marker!.textContent).toContain(
-      "wrapper holds no question (gate already resolved)",
-    );
-  });
+      const { container } = renderCard(item);
+
+      const row = container.querySelector(`li.item[data-item-id="${itemID}"]`);
+      expect(row).not.toBeNull();
+      const marker = row!.querySelector(".delivery-undeliverable");
+      expect(marker).not.toBeNull();
+      expect(marker!.textContent).toContain("undeliverable");
+      expect(marker!.textContent).toContain(reason);
+    });
+  }
 
   // The negative half: a card whose delivery did not fail renders no marker at
-  // all, so the case above cannot pass on a marker every card draws.
+  // all, so the cases above cannot pass on a marker every card draws.
   it("renders no reason line for a card whose answer was delivered", () => {
     const { container } = renderCard(boardItem("delivered", false));
     expect(container.querySelector(".delivery-undeliverable")).toBeNull();
