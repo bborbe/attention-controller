@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.136.0
 
 - feat: **the channel-abort cache's hit/delta/full outcomes and its per-pass touched-path count are now exported as `attention_` metrics.** `channelAbortCacheCounts()` was read by nothing and exposed nowhere, so production could not tell a working cache from one that full-scans every pass; three `CounterFunc`s now read the existing atomics at scrape time (the increment sites are unchanged) and a `GaugeFunc` reports the last wake pass's touched-path count — the reading `len(channelAborts)` cannot give, because that map is capped at 256 and evicts before every insert. The pass also logs `action=channel_abort_pass_touched touched=<n>`. Task: 207487cc-6020-4190-8918-c77836440ed4
 
