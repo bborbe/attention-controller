@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.136.1
 
 - fix: **the channel-abort facts-cache cap is raised from 256 to 1024, because 256 sat under the real working set.** Measured 2026-12-09 on the operator's Mac on v0.136.0: `Paths()` returns **4,956** deduped sessions and a steady wake pass touches **317–334** distinct paths over 50 consecutive passes (`touched_per_pass` 325 > 256), so the old 256 evicted the entries every pass had just written and the delta path never took. **1024** is ~3× the observed max — a pass cannot evict its own writes, with room to grow, without paying for the full 4,956-session population only ~325 of which touch per pass. Memory: ~256 B/entry (136 B struct + key header + path bytes + carry) → **~256 KB at 1024**, negligible against the 150 MB bar. Task: 207487cc-6020-4190-8918-c77836440ed4
 
