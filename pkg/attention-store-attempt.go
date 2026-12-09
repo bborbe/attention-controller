@@ -580,6 +580,8 @@ func (a *attentionStore) RecordAttemptCount(
 	verdict DeliveryVerdict,
 	reason string,
 ) (int, error) {
+	// The count changed, so the cached population no longer answers the watcher.
+	defer a.attemptCountsCache.invalidate()
 	var count int
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
@@ -631,6 +633,8 @@ func (a *attentionStore) NoteAttemptReason(
 	if reason == "" {
 		return nil
 	}
+	// The stored reason changed, so the cached population is stale.
+	defer a.attemptCountsCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		existing, getErr := a.attemptCounts.Get(ctx, tx, itemID.String())
 		if getErr != nil {
@@ -656,10 +660,19 @@ func (a *attentionStore) NoteAttemptReason(
 // It mirrors DeliveryAttempts: one read transaction for the whole population,
 // because the deliver arm consults it for every item on every cycle and a
 // transaction per item would cost more than the attempts it is bounding.
+//
+// ⚠️ The population is cached across calls and rebuilt only after a write. The
+// returned map is shared with other readers and with the cache: treat it as
+// READ-ONLY. Mutating it would corrupt every other reader's snapshot, and the
+// next write's rebuild would silently discard the mutation.
 func (a *attentionStore) DeliveryAttemptCounts(
 	ctx context.Context,
 ) (map[ItemID]DeliveryAttemptCount, error) {
-	counts := make(map[ItemID]DeliveryAttemptCount)
+	counts, gen := a.attemptCountsCache.snapshot()
+	if counts != nil {
+		return counts, nil
+	}
+	counts = make(map[ItemID]DeliveryAttemptCount)
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.attemptCounts.Map(
 			ctx,
@@ -673,6 +686,7 @@ func (a *attentionStore) DeliveryAttemptCounts(
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "delivery attempt counts failed")
 	}
+	a.attemptCountsCache.store(gen, counts)
 	return counts, nil
 }
 
@@ -721,6 +735,9 @@ func (a *attentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) er
 // the threshold. The park record itself carried the count at park time, so the
 // history is not lost — it was read before this write.
 func (a *attentionStore) ClearDeliveryPark(ctx context.Context, itemID ItemID) error {
+	// The count was removed, so the cached population must not keep serving it —
+	// otherwise the item re-parks on the stale count the next time round.
+	defer a.attemptCountsCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		if err := a.parks.Remove(ctx, tx, itemID.String()); err != nil {
 			return errors.Wrap(ctx, err, "delete delivery park failed")

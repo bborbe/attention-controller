@@ -427,6 +427,27 @@ type AttentionStore interface {
 		answeredClient *AnsweredClient,
 	) (*Item, error)
 
+	// CloseIfOpen is the idempotent sibling of Close, for a caller whose intent
+	// is "this card must not be open" rather than "perform this transition". It
+	// closes an item that is open, answered or awaiting evidence and reports
+	// true; an item already closed is a no-op that reports false with no error.
+	//
+	// ⚠️ It exists because Close's ErrIllegalTransition on `closed -> closed` is
+	// a correct contract for an ARM and a wrong one for a WITHDRAWAL. The wake
+	// job reads the open set once per pass and closes park cards from that
+	// snapshot (manager-wake-job.go newPass → retractPark), so another closer —
+	// the board arm, the answered sweep, an expiry — can retire the card in the
+	// gap. The retract then asked to close a card that was already closed, which
+	// is the intent met, not a failure: measured 2026-12-07 on `park:d8c941d1`,
+	// the board closed the card 38 s before the retract ran, and the pass logged
+	// `transition closed -> closed` for a retract that had already succeeded.
+	//
+	// ⚠️ It deliberately does NOT widen Close. Close keeps its contract and the
+	// board's 409 on an already-closed card, because an arm closing a card it
+	// believes is live has lost a race it must report. Only the wake job's
+	// retract leg calls this.
+	CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error)
+
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
 	//
@@ -649,9 +670,12 @@ type AttentionStore interface {
 		now libtime.DateTime,
 	) (bool, error)
 
-	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
-	// one read transaction — the deliver arm consults it for every item on every
-	// cycle.
+	// DeliveryAttemptCounts returns every attempt count, keyed by item id — the
+	// deliver arm consults it for every item on every cycle.
+	//
+	// ⚠️ The returned map is a shared, read-only snapshot: the store may serve it
+	// again to another caller without a read, so a caller that mutates it corrupts
+	// every other reader. Copy it before changing anything.
 	DeliveryAttemptCounts(ctx context.Context) (map[ItemID]DeliveryAttemptCount, error)
 
 	// ParkDelivery records that an item's answer stopped being attempted, naming
