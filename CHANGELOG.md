@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the manager wake job's transcript arm is timed in four parts, because timing the arm was not enough.** `wakeTranscript` is four calls per manager — `GateStates`, `managerStoreViews`, `tracker.Observe`, `typeGateRecords` — and the pass instrumentation had named the arm at 93% of an 11.069 s pass without saying which call costs it. `pass_elapsed` now carries `gatereads_s`, `storeviews_s`, `observe_s` and `typing_s` alongside the arm total. ⚠️ A fix aimed at the arm rather than at the call is the mistake two earlier readings were withdrawn for — "pass cost is disproved" (from `pass_skipped = 0`) and "a pass costs 35 s" (a median over gaps pre-filtered to >20 s) — and the first cut of this instrument called the `newPass` span `read_s` when the cost was in the goal-page walk. Task: 7aaf430e-8a51-462e-b1f7-c56cdb8d051e
+
 ## v0.132.1
 
 - chore: **`golang.org/x/net` moves from v0.62.0 to v0.64.0, clearing two CVEs the `trivy` gate began refusing.** CVE-2026-97044 and CVE-2026-97047 (excessive CPU consumption in IDNA processing) are both fixed in v0.64.0; v0.62.0 arrived as an indirect dependency, so nothing in this repo's own code changes. Measured 2026-12-09: `make trivy` exits 0 with `go.mod` clean, where `master` at `bb43cbf` failed `Run precommit checks` on both CVEs — a repo-wide red that blocked every open PR, not a property of any one branch. Change set: `go.mod`, `go.sum`, `CHANGELOG.md`. Task: 7aaf430e-8a51-462e-b1f7-c56cdb8d051e
