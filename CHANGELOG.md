@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.133.2
 
 - perf: **the manager gate's per-session evidence is cached against the transcript's file state, because the wake pass was re-reading a tail per manager per pass.** Measured 2026-12-09 on v0.133.0 with the four-way split: `gatereads_s` was **99.9 % of the transcript arm and 88.2 % of a 2.467 s pass** over 34 passes (`storeviews_s` 0.000, `observe_s` 0.002 s, `typing_s` 0.000), and `GateEvidence` re-read a tail window for every session on every pass. It now serves a `(size, mtime)` cache hit, so an unchanged transcript costs one `Stat` — the same shape `CompactionBoundaries` and the channel-abort facts already use, and for the same reason. ⚠️ **The cache holds FACTS, never the tail bytes**: `CloserTail` fed the stuck verdict, so that verdict is now derived inside `GateEvidence` and carried as `StuckReason`; caching the bytes would reintroduce the 8 MiB-per-session cache that measured **367 MB of live heap** against a 128 MiB `GOMEMLIMIT` before v0.129. ⚠️ Keyed on BOTH size and mtime — either alone can miss an append. Two specs pin it: an unchanged transcript is scanned once across five reads, and a grown one is re-read. Change set: `pkg/transcript-reader.go`, `pkg/manager-transcript-source.go`, `pkg/transcript-reader_internal_test.go`, `CHANGELOG.md`. Task: 7aaf430e-8a51-462e-b1f7-c56cdb8d051e
 
