@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.134.0
 
 - feat: **a refused delivery write now leaves a durable trail naming the attempt that lost and the answer that survived.** Every attempt carries a store-generated id on its record, and a write refused as superseded (`ErrAnswerSuperseded` — the card was reopened, or re-answered, between the arm's read and its receipt) writes one refusal record carrying the attempt id, the `answered_at` it named, the `answered_at` the card carries now (or none after a reopen) and the refusal time, plus one log line carrying both ids, and the attempt id in the 409 body. The refusal outcome is unchanged and the trail is additive; a record written before the field existed still validates and reads as "id unknown". `GET /api/1.0/attention/{id}/attempt` returns the trail under `refused`. Change set: `pkg/delivery-attempt.go`, `pkg/attention-store-attempt.go`, `pkg/handler/attention-attempt.go`, `pkg/attempt-id-trail_test.go`, `pkg/handler/attention-attempt_test.go`, `CHANGELOG.md`. Task: 41e7ea7d-28c6-438b-b912-3fbc7f14a015
 
