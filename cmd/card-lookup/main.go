@@ -92,7 +92,7 @@ func run(ctx context.Context, argv []string, out io.Writer) int {
 	}
 	cmd := argv[0]
 	if cmd != "latest" && cmd != "recent" && cmd != "list" {
-		fmt.Fprintf(out, "REFUSED: unknown subcommand %q (latest|recent|list)\n", cmd)
+		fmt.Fprintf(out, "REFUSED: unknown subcommand '%s' (latest|recent|list)\n", cmd)
 		return exitRefused
 	}
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -196,7 +196,7 @@ func cardsForKey(items []item, want string) ([]item, string) {
 		}
 		sort.Strings(keys)
 		return nil, fmt.Sprintf(
-			"%q is a prefix of %d distinct dedup keys (%s) — their cards cannot be ordered against each other. Pass a full key.",
+			"'%s' is a prefix of %d distinct dedup keys (%s) — their cards cannot be ordered against each other. Pass a full key.",
 			want,
 			len(matched),
 			strings.Join(keys, ", "),
@@ -244,7 +244,7 @@ func cmdLatest(items []item, key string, out io.Writer) int {
 		return exitRefused
 	}
 	if len(cards) == 0 {
-		fmt.Fprintf(out, "NO_CARDS: no card carries dedup key %q\n", key)
+		fmt.Fprintf(out, "NO_CARDS: no card carries dedup key '%s'\n", key)
 		return exitNoCards
 	}
 	var leaders []item
@@ -265,7 +265,7 @@ func cmdLatest(items []item, key string, out io.Writer) int {
 		}
 	}
 	if top == nil {
-		fmt.Fprintf(out, "NO_ANSWERED: %d card(s) under %q, none answered\n", len(cards), key)
+		fmt.Fprintf(out, "NO_ANSWERED: %d card(s) under '%s', none answered\n", len(cards), key)
 		return exitNoCards
 	}
 	if len(leaders) > 1 {
@@ -298,7 +298,7 @@ func cmdRecent(items []item, key string, out io.Writer) int {
 		return exitRefused
 	}
 	if len(cards) == 0 {
-		fmt.Fprintf(out, "NO_CARDS: no card carries dedup key %q\n", key)
+		fmt.Fprintf(out, "NO_CARDS: no card carries dedup key '%s'\n", key)
 		return exitNoCards
 	}
 	type stamped struct {
@@ -314,7 +314,7 @@ func cmdRecent(items []item, key string, out io.Writer) int {
 	if len(have) == 0 {
 		fmt.Fprintf(
 			out,
-			"NO_CREATED_AT: %d card(s) under %q, none carrying a parseable created_at\n",
+			"NO_CREATED_AT: %d card(s) under '%s', none carrying a parseable created_at\n",
 			len(cards),
 			key,
 		)
@@ -365,7 +365,7 @@ func cmdList(items []item, key string, out io.Writer) int {
 		return exitRefused
 	}
 	if len(cards) == 0 {
-		fmt.Fprintf(out, "NO_CARDS: no card carries dedup key %q\n", key)
+		fmt.Fprintf(out, "NO_CARDS: no card carries dedup key '%s'\n", key)
 		return exitNoCards
 	}
 	ordered := make([]item, len(cards))
