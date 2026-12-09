@@ -232,6 +232,53 @@ var _ = Describe("transcript reader", func() {
 			Expect(scans).To(Equal(1))
 		})
 
+		It("scans an unchanged transcript once across repeated gate-evidence reads", func() {
+			// ⚠️ The wake pass calls GateEvidence once per manager per pass. Measured
+			// 2026-12-09 on v0.133.0: gatereads_s was 99.9 % of the transcript arm and
+			// 88.2 % of a 2.467 s pass, and every pass re-read the tail. This spec is
+			// the proof that an unchanged transcript now costs a Stat, not a read.
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":"something else"}}`+"\n")
+			concrete, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			scans := 0
+			countScans(concrete, &scans)
+			path := concrete.Path(sessionID)
+			Expect(path).NotTo(BeEmpty())
+
+			for i := 0; i < 5; i++ {
+				Expect(reader.GateEvidence(path)).NotTo(BeZero())
+			}
+			Expect(scans).To(Equal(1))
+		})
+
+		It("re-reads gate evidence once the transcript grows", func() {
+			// The cache is keyed on (size, mtime); an append must invalidate it or a
+			// closer that arrived after the last pass would never be seen.
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":"first"}}`+"\n")
+			concrete, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			scans := 0
+			countScans(concrete, &scans)
+			path := concrete.Path(sessionID)
+
+			first := reader.GateEvidence(path)
+			Expect(scans).To(Equal(1))
+
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = f.WriteString(
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n",
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Close()).To(Succeed())
+
+			second := reader.GateEvidence(path)
+			Expect(scans).To(Equal(2))
+			Expect(second.LastAssistantText).NotTo(Equal(first.LastAssistantText))
+		})
+
 		It("keeps one line's proof without evicting a sibling line's", func() {
 			writeTranscript(root, sessionID,
 				`{"type":"user","message":{"content":"something else"}}`+"\n")
