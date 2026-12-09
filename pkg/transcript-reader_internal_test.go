@@ -482,7 +482,223 @@ var _ = Describe("transcript reader", func() {
 			Expect(name).To(BeEmpty())
 		})
 	})
+
+	// ⚠️ These pin the prefiltered, one-pass closer-tail decode against the
+	// semantics the two separate readers documented. The prefilter skips lines
+	// by BYTES and the block struct drops `content`, so every shape below is a
+	// way that could silently change a closer without any test failing on the
+	// happy path.
+	Describe("closer-tail decode", func() {
+		It("reads both facts from one pass, agreeing with the per-fact readers", func() {
+			tail := strings.Join([]string{
+				`{"type":"system","subtype":"hook","content":"no closer bytes here"}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1",` +
+					`"content":[{"type":"text","text":"tool output that must not become the closer"}]}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"},` +
+					`{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`,
+				// ⚠️ An OLDER call's result must not clear the newer pending slot.
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}`,
+			}, "\n")
+
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeTrue())
+			Expect(facts.LastAssistantText).To(Equal("closing: pick"))
+			Expect(facts.PendingToolKnown).To(BeTrue())
+			Expect(facts.PendingToolCall).To(Equal("AskUserQuestion"))
+
+			text, textOK := lastAssistantTextFromTail([]byte(tail))
+			Expect(text).To(Equal(facts.LastAssistantText))
+			Expect(textOK).To(Equal(facts.AssistantTextKnown))
+			name, nameOK := pendingToolCallFromTail([]byte(tail))
+			Expect(name).To(Equal(facts.PendingToolCall))
+			Expect(nameOK).To(Equal(facts.PendingToolKnown))
+		})
+
+		It("feeds GateEvidence the same facts as the per-fact readers", func() {
+			path := writeTranscript(
+				root,
+				sessionID,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"},`+
+					`{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`+"\n",
+			)
+			evidence := reader.GateEvidence(path)
+			Expect(evidence.AssistantTextKnown).To(BeTrue())
+			Expect(evidence.LastAssistantText).To(Equal("closing: pick"))
+			Expect(evidence.PendingToolKnown).To(BeTrue())
+			Expect(evidence.PendingToolCall).To(Equal("AskUserQuestion"))
+		})
+
+		It("ignores a line the prefilter lets through but that holds no closer block", func() {
+			// `"assistant"` appears as a subtype, so the line passes the byte
+			// prefilter — but it is a `system` record with no message, so it
+			// contributes nothing.
+			tail := strings.Join([]string{
+				`{"type":"system","subtype":"assistant","text":"a system record naming the type"}`,
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-7"}]}}`,
+			}, "\n")
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.PendingToolKnown).To(BeFalse())
+		})
+
+		It("clears the pending slot without reading the tool result's output", func() {
+			// The block struct drops `content`, so a tool_result's payload is never
+			// copied — but the slot must still close on its tool_use_id.
+			big := strings.Repeat("x", 4096)
+			tail := strings.Join([]string{
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1",` +
+					`"is_error":true,"content":"` + big + `"}]}}`,
+			}, "\n")
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.PendingToolKnown).To(BeFalse())
+			Expect(facts.PendingToolCall).To(BeEmpty())
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+		})
+
+		It("treats a bare-string content as holding no closer block", func() {
+			facts := closerTailFromTail(
+				[]byte(`{"type":"assistant","message":{"content":"just a string"}}`),
+			)
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.PendingToolKnown).To(BeFalse())
+		})
+
+		It("rejects a text block on a non-assistant record", func() {
+			// ⚠️ The record carries a `tool_result` block so the line passes the
+			// byte prefilter; its `text` block must still be ignored, because only
+			// an assistant record can carry the closer.
+			tail := `{"type":"user","message":{"content":[{"type":"text","text":"user said"},` +
+				`{"type":"tool_result","tool_use_id":"tu-1"}]}}`
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.LastAssistantText).To(BeEmpty())
+		})
+
+		// ⚠️ The oracle is the pre-prefilter implementation, kept verbatim below.
+		// The pinning Its above name shapes a human thought of; this compares the
+		// new decode against the old one over shapes nobody named, which is what
+		// makes the equivalence claim evidence rather than assertion.
+		//
+		// The new decode is deliberately MORE lenient on fields it no longer reads
+		// (`is_error` typing, a block's `content`), so no shape here malforms one of
+		// those — a transcript cannot produce it.
+		It("agrees with the pre-prefilter implementation on every transcript shape", func() {
+			shapes := []struct {
+				name string
+				tail string
+			}{
+				{"assistant text then a user tool_result", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-9"}]}}`,
+				}, "\n")},
+				{"two calls, the older result must not clear the newer", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}`,
+				}, "\n")},
+				{"text and tool_use in one record, then its result", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"a"},` +
+						`{"type":"tool_use","id":"tu-3","name":"Bash"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-3"}]}}`,
+				}, "\n")},
+				{"a non-assistant text block", `{"type":"user","message":{"content":[` +
+					`{"type":"text","text":"user said"},{"type":"tool_result","tool_use_id":"tu-1"}]}}`},
+				{
+					"nested tool output holding a text block",
+					`{"type":"user","message":{"content":[` +
+						`{"type":"tool_result","tool_use_id":"tu-1","content":[{"type":"text","text":"out"}]}]}}`,
+				},
+				{"an empty text block after a non-empty one", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"kept"}]}}`,
+					`{"type":"assistant","message":{"content":[{"type":"text","text":""}]}}`,
+				}, "\n")},
+				{"message null", `{"type":"assistant","message":null}`},
+				{"empty content array", `{"type":"assistant","message":{"content":[]}}`},
+				{"object content", `{"type":"assistant","message":{"content":{}}}`},
+				{
+					"bare string content",
+					`{"type":"assistant","message":{"content":"just a string"}}`,
+				},
+				{"malformed block id", `{"type":"assistant","message":{"content":[` +
+					`{"type":"tool_use","id":5,"name":"Bash"}]}}`},
+				{"pretty-printed spacing", `{ "type" : "assistant" , "message" : { "content" : [ ` +
+					`{ "type" : "text" , "text" : "spaced" } ] } }`},
+				{
+					"crlf endings",
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"crlf"}]}}` +
+						"\r\n" +
+						`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}` +
+						"\r\n",
+				},
+				{"a system record naming the type", `{"type":"system","subtype":"assistant"}`},
+				{"a torn trailing line", `{"type":"assistant","message":{"content":[` +
+					`{"type":"text","text":"ok"}]}}` + "\n" + `{"type":"assistant","mess`},
+			}
+			for _, shape := range shapes {
+				facts := closerTailFromTail([]byte(shape.tail))
+				text, textOK := legacyLastAssistantTextFromTail([]byte(shape.tail))
+				name, nameOK := legacyPendingToolCallFromTail([]byte(shape.tail))
+				Expect(facts.LastAssistantText).To(Equal(text), shape.name)
+				Expect(facts.AssistantTextKnown).To(Equal(textOK), shape.name)
+				Expect(facts.PendingToolCall).To(Equal(name), shape.name)
+				Expect(facts.PendingToolKnown).To(Equal(nameOK), shape.name)
+			}
+		})
+	})
 })
+
+// legacyLastAssistantTextFromTail is the pre-prefilter implementation, kept
+// verbatim as the differential oracle for closerTailFromTail. Do not "improve"
+// it — its whole value is being the code the change replaced.
+func legacyLastAssistantTextFromTail(tail []byte) (string, bool) {
+	text := ""
+	found := false
+	for _, line := range bytes.Split(tail, []byte("\n")) {
+		record, ok := decodeTranscriptRecord(line)
+		if !ok || record.Type != "assistant" || record.Message == nil {
+			continue
+		}
+		for _, block := range transcriptContentBlocks(record.Message.Content) {
+			if block.Type == "text" && block.Text != "" {
+				text = block.Text
+				found = true
+			}
+		}
+	}
+	return text, found
+}
+
+// legacyPendingToolCallFromTail is the pre-prefilter implementation, kept
+// verbatim as the differential oracle for closerTailFromTail.
+func legacyPendingToolCallFromTail(tail []byte) (string, bool) {
+	pending := false
+	pendingID := ""
+	pendingName := ""
+	for _, line := range bytes.Split(tail, []byte("\n")) {
+		record, ok := decodeTranscriptRecord(line)
+		if !ok || record.Message == nil {
+			continue
+		}
+		for _, block := range transcriptContentBlocks(record.Message.Content) {
+			switch block.Type {
+			case "tool_use":
+				pendingID = block.ID
+				pendingName = block.Name
+				pending = true
+			case "tool_result":
+				if pending && block.ToolUseID == pendingID {
+					pending = false
+					pendingID = ""
+					pendingName = ""
+				}
+			}
+		}
+	}
+	return pendingName, pending
+}
 
 var _ = Describe("channel abort facts cache", func() {
 	const cacheSessionID = "22222222-3333-4444-5555-666666666666"
