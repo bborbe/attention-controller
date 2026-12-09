@@ -386,4 +386,30 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
 		Expect(wrapper.answers).To(BeEmpty())
 	})
+
+	// ⚠️ ORDER: a durable acceptance outranks a fresh rebind. An unbound card
+	// that was already accepted must resume confirmation of THAT gate. Rebinding
+	// first would compare the acceptance against a different park, miss, and post
+	// a second answer to a gate the operator never decided on.
+	It("confirms an existing acceptance instead of rebinding an unbound card", func() {
+		askedAt := libtime.DateTime(time.Now().Add(-10 * time.Second))
+		item := parkedPermissionItem("item-accepted", "")
+		item.AskedAt = &askedAt
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			Accepted: &pkg.DeliveryAcceptance{RequestID: gateRequestID},
+		}, nil)
+		wrapper.released = true
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "dnf-other-park",
+			ToolName:    "Bash",
+			RequestedAt: askedAt.Time().Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeTrue(),
+			"the accepted gate's release is the confirmation")
+		Expect(wrapper.answers).To(BeEmpty(),
+			"an accepted answer must never be posted a second time")
+	})
 })

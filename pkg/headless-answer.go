@@ -402,6 +402,15 @@ func (d *headlessAnswerDelivery) deliverPermission(
 	}
 	gate := strings.TrimSpace(item.RequestID)
 	if gate == "" {
+		// ⚠️ ORDER IS LOAD-BEARING, and it is why an acceptance is read before a
+		// rebind. A durable acceptance names the gate this answer ALREADY landed
+		// on, and the confirm branch below must resume exactly that one. Rebinding
+		// first would compare the acceptance against a freshly derived park, miss
+		// the match, and post a SECOND answer to a different gate — the double
+		// delivery the acceptance record exists to prevent.
+		gate = d.acceptedGate(ctx, item)
+	}
+	if gate == "" {
 		// ⚠️ The bind runs ONCE, when the card is created, by probing the
 		// wrapper's pending question. A card whose park was not registered at
 		// that instant is left unbound forever — measured 2026-12-09, 11 of 263
