@@ -208,16 +208,24 @@ var _ = Describe("approve card tiering by its fenced command", func() {
 			Expect(answered.AnsweredBy).To(Equal("manager"))
 		})
 
-		It("lets the manager close the card", func() {
+		It("refuses the manager closing the card unanswered", func() {
+			// ⚠️ The manager OWNS this card and may ANSWER it — that is the spec
+			// above, and it stays. Closing it is not settling it: the close route's
+			// arm-caused write records no answer, so it would acknowledge a live
+			// question out of existence. The refusal is the unanswered-question
+			// rule, deliberately NOT the operator-tier one: the manager is not a
+			// lower arm on this card, it is simply not entitled to retire the
+			// question without answering it.
 			tierer := &approveTier{operatorForms: approveTierOperatorForms}
 			store := buildStore(liveGoalOwner(), tierer)
 			item := pushApprove(store, routineCommand, "", "approve-routine-close")
 
-			closed, err := store.Close(ctx, item.ItemID, "manager", nil)
+			_, err := store.Close(ctx, item.ItemID, "manager", nil)
 			Expect(errors.Is(err, pkg.ErrOperatorTierLowerArm)).To(BeFalse())
-			Expect(err).To(BeNil())
-			Expect(closed.State).To(Equal(pkg.ClosedState))
-			Expect(closed.AnsweredBy).To(Equal("manager"))
+			Expect(errors.Is(err, pkg.ErrUnansweredQuestionClose)).To(BeTrue())
+			stored, getErr := store.Get(ctx, item.ItemID)
+			Expect(getErr).To(BeNil())
+			Expect(stored.State).To(Equal(pkg.OpenState))
 		})
 	})
 

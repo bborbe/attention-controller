@@ -152,25 +152,22 @@ func recordAttemptForRequest(
 	if request.Outcome == pkg.FailedOutcome && strings.TrimSpace(request.Reason) == "" {
 		request.Reason = "carrier " + request.Carrier + " reported failed without a reason"
 	}
-	if request.ExpectedAnsweredAt != nil {
-		return store.RecordAttemptForAnswerWithExecutor(
-			ctx,
-			itemID,
-			request.Carrier,
-			request.Outcome,
-			request.Reason,
-			request.TargetSession,
-			request.ExecutedBy,
-			request.ExpectedAnsweredAt,
-		)
-	}
-	return store.RecordAttemptWithReason(
+	// ⚠️ ONE call for both paths, with a nil expectedAnsweredAt meaning "no
+	// compare-and-set" — the store treats the two identically. Branching on it
+	// here used to send the unconditional case through RecordAttemptWithReason,
+	// which carries no executor, so an arm that posted `executed_by` without
+	// binding it to an answer had the field silently dropped. A field the route
+	// accepts must never be dropped in silence: an absent `executed_by` means
+	// "nobody acted beyond the asker", and a lost one reads exactly the same.
+	return store.RecordAttemptForAnswerWithExecutor(
 		ctx,
 		itemID,
 		request.Carrier,
 		request.Outcome,
 		request.Reason,
 		request.TargetSession,
+		request.ExecutedBy,
+		request.ExpectedAnsweredAt,
 	)
 }
 
@@ -188,11 +185,20 @@ func wrapAttemptError(ctx context.Context, err error, itemID pkg.ItemID) error {
 	// ⚠️ A superseded receipt is a CONFLICT, not a malformed body: the caller's
 	// request was well-formed, but the answer it named is gone. It must not retry.
 	if errors.Is(err, pkg.ErrAnswerSuperseded) {
+		details := map[string]any{"item_id": itemID.String()}
+		// ⚠️ The attempt id is the refused write's OWN id, generated before the
+		// guard. It is what lets the caller log which attempt lost, and it matches
+		// the refusal record the attempt report carries — so a 409 and the trail
+		// read back later name the same thing.
+		if attemptID, ok := errors.DataFromError(err)["attempt_id"].(string); ok &&
+			attemptID != "" {
+			details["attempt_id"] = attemptID
+		}
 		return libhttp.WrapWithDetails(
 			errors.Wrap(ctx, err, "attempt failed"),
 			libhttp.ErrorCodeValidation,
 			http.StatusConflict,
-			map[string]any{"item_id": itemID.String()},
+			details,
 		)
 	}
 	return libhttp.WrapWithDetails(
