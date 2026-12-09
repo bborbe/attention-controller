@@ -1134,6 +1134,33 @@ type closerTailFacts struct {
 	PendingToolKnown   bool
 }
 
+// walkTranscriptLines visits every line of a tail in order, without the
+// per-line slice header bytes.Split allocates.
+//
+// ⚠️ The line set is EXACTLY bytes.Split(tail, "\n")'s — same count, same order,
+// including the empty element after a trailing separator and the unterminated
+// final line. That equality is pinned by TestWalkTranscriptLinesMatchesSplit.
+// Do not "simplify" the terminating visit(rest) away: a tail that does not end
+// in a newline has a final line only that call delivers.
+//
+// ⚠️ bytes.Split allocates one []byte header per line before a single line is
+// filtered or decoded, and the closer tail is up to transcriptReaderScanMaxBytes
+// (measured 2026-12-09 on v0.134.0: 33 GB alloc_space per 10 minutes, with
+// jsontext.(*Value).UnmarshalJSON at rank 2 of 8.01 %). This walk pays one
+// stack-resident funcval and one indirect call per line instead.
+func walkTranscriptLines(tail []byte, visit func(line []byte)) {
+	rest := tail
+	for {
+		index := bytes.IndexByte(rest, '\n')
+		if index < 0 {
+			visit(rest)
+			return
+		}
+		visit(rest[:index])
+		rest = rest[index+1:]
+	}
+}
+
 // closerTailFromTail reads BOTH closer-tail facts in one pass over the tail.
 //
 // ⚠️ GateEvidence used to run the two readers back to back over the SAME tail,
@@ -1144,10 +1171,10 @@ type closerTailFacts struct {
 func closerTailFromTail(tail []byte) closerTailFacts {
 	var facts closerTailFacts
 	pendingID := ""
-	for _, line := range bytes.Split(tail, []byte("\n")) {
+	walkTranscriptLines(tail, func(line []byte) {
 		record, ok := decodeCloserTailRecord(line)
 		if !ok || record.Message == nil {
-			continue
+			return
 		}
 		for _, block := range record.Message.Content {
 			switch block.Type {
@@ -1168,7 +1195,7 @@ func closerTailFromTail(tail []byte) closerTailFacts {
 				}
 			}
 		}
-	}
+	})
 	return facts
 }
 
