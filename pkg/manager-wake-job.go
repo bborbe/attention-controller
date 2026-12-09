@@ -413,10 +413,14 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	}
 	pass.stats.pending = pending
 	glog.V(2).Infof(
-		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d",
+		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d",
 		setupAt.Sub(startedAt).Duration().Seconds(),
 		pass.stats.storeS,
 		pass.stats.transcriptS,
+		pass.stats.gateReadsS,
+		pass.stats.storeViewsS,
+		pass.stats.observeS,
+		pass.stats.typingS,
 		j.currentDateTimeGetter.Now().Sub(startedAt).Duration().Seconds(),
 		len(pass.managers),
 		len(pass.items),
@@ -507,6 +511,14 @@ type passStats struct {
 	// storeS and transcriptS are the two arms of `wake()`, summed over managers.
 	storeS      float64
 	transcriptS float64
+	// The transcript arm is four calls per manager. Timing the arm says it is
+	// expensive, not which call is — and a fix aimed at the arm rather than at
+	// the call repeats the mistake of fixing the stage above the one holding the
+	// time. These four split it.
+	gateReadsS  float64
+	storeViewsS float64
+	observeS    float64
+	typingS     float64
 }
 
 // tierResolution is one memoised OwnerTier answer.
@@ -1143,7 +1155,10 @@ func (p *wakePass) wakeTranscript(manager string) {
 	if _, parked := p.job.parks[manager]; parked {
 		return
 	}
+	gateReadsStartedAt := p.job.currentDateTimeGetter.Now()
 	states, err := source.GateStates(p.ctx, p.trackedFor(manager), managerOpenSessionSet(p.items))
+	storeViewsStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.gateReadsS += storeViewsStartedAt.Sub(gateReadsStartedAt).Duration().Seconds()
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=transcript_error manager=%s error=%v", manager, err,
@@ -1151,12 +1166,16 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	open, answered := p.managerStoreViews(states)
+	observeStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.storeViewsS += observeStartedAt.Sub(storeViewsStartedAt).Duration().Seconds()
 	outcome, err := tracker.Observe(p.ctx, ManagerGateObserveInput{
 		Manager:  manager,
 		States:   states,
 		Open:     open,
 		Answered: answered,
 	})
+	typingStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.observeS += typingStartedAt.Sub(observeStartedAt).Duration().Seconds()
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=gate_observe_error manager=%s error=%v", manager, err,
@@ -1164,6 +1183,8 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	p.typeGateRecords(manager, states, outcome.Records)
+	typingEndedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.typingS += typingEndedAt.Sub(typingStartedAt).Duration().Seconds()
 	for _, request := range outcome.Reposts {
 		p.postRepost(manager, request)
 	}
