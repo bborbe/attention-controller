@@ -790,6 +790,28 @@ func sessionIDFromItem(item Item) string {
 	return strings.TrimPrefix(string(item.ProducerID), sessionProducerPrefix)
 }
 
+// SessionIDOf returns the session an item belongs to, or "" when it names
+// none. It is the exported form of sessionIDFromItem for readers outside this
+// package — the board renderer resolves a manager's goal or topic from the same
+// id, and a second extractor would be a second place to get the liveness shapes
+// wrong.
+func SessionIDOf(item Item) string {
+	return sessionIDFromItem(item)
+}
+
+// OwnerRef reports whether the item's liveness ref names an OWNER session
+// rather than its own producer.
+//
+// ⚠️ It exists to keep one link out of the board. An `owner:` ref names the
+// session the answer belongs to — a worker's operator gate resolves its
+// manager's pane — so joining it to a goal page would stamp the MANAGER's body
+// of work onto a card about the worker's. That is the wrong-link failure the
+// board's absent-not-stand-in rule exists to prevent, and it is the shape a
+// flagged-row card takes when its subject is the row rather than the manager.
+func OwnerRef(item Item) bool {
+	return strings.HasPrefix(string(item.LivenessRef), ownerLivenessPrefix)
+}
+
 // sessionIDFromRef recovers the session a liveness ref names, or "" when it
 // names none. It is shared by sessionIDFromItem and the push-side owner
 // resolution, so an item and the request that minted it resolve the same

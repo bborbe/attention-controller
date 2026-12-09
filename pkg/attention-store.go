@@ -818,8 +818,12 @@ type PushRequest struct {
 	// the operator-tier classification for permission-class gates; a producer may
 	// also set it explicitly. The computed Target is never accepted from a
 	// producer (see Item.Target).
-	OperatorOnly bool              `json:"operator_only,omitempty"`
-	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
+	OperatorOnly bool `json:"operator_only,omitempty"`
+	// Subject names what the card is ABOUT when that is not the session that
+	// raised it — the task row a manager's blocker card refers to. Absent is the
+	// ordinary case. See [[Attention Item Schema]] § Fields.
+	Subject   *Subject          `json:"subject,omitempty"`
+	ExpiresAt *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.
@@ -873,7 +877,17 @@ func (p PushRequest) Validate(ctx context.Context) error {
 		validation.Name("AnswerMechanism", p.AnswerMechanism),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(p.validateExpiresAt)),
 		validation.Name("WorkerMode", p.WorkerMode),
+		validation.Name("Subject", validation.HasValidationFunc(p.validateSubject)),
 	}.Validate(ctx)
+}
+
+// validateSubject applies the subject rule to a push request. Absent is legal
+// and is the ordinary case: a card is usually about its own session.
+func (p PushRequest) validateSubject(ctx context.Context) error {
+	if p.Subject == nil {
+		return nil
+	}
+	return p.Subject.Validate()
 }
 
 // validateExpiresAt applies the shared deadline rule to a push request.

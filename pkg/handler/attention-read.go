@@ -86,6 +86,8 @@ func NewAttentionBoardReadHandler(
 					items,
 					speakEnabled,
 					vaultName,
+					vaultDir,
+					pkg.NewSessionPageIndex(vaultDir),
 				)
 				if err := libhttp.SendJSONResponse(ctx, resp, board, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
