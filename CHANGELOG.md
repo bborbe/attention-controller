@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **`close` no longer invalidates the delivery-attempt counts cache.** The cache added in #462 was being discarded on every park retract (manager wake, 10 s cadence) although a close writes no attempt count, so the watcher rebuilt the whole bucket roughly every 6–10 s — measured on v0.134.0: `DeliveryAttemptCounts` **1.08 % cumulative** of a 10-minute `alloc_space` delta, above the < 1 % bar despite a 13.6× reduction from the 4,594 MB baseline. A close writes an attempt count only for an operator dismissal of a claimless permission gate, and that write touches `LastReason` alone; the watcher consumes only `Count`/`LastAttemptedAt` and `DeliveryReports` reads the DB directly, so no consumer of the cached population observes it. The invariant is stated at the invalidation site so a future consumer sees the assumption it would break. Task: e187a462-24fb-4d1f-be8e-76e62949e0df
+
 ## v0.134.0
 
 - feat: **a refused delivery write now leaves a durable trail naming the attempt that lost and the answer that survived.** Every attempt carries a store-generated id on its record, and a write refused as superseded (`ErrAnswerSuperseded` — the card was reopened, or re-answered, between the arm's read and its receipt) writes one refusal record carrying the attempt id, the `answered_at` it named, the `answered_at` the card carries now (or none after a reopen) and the refusal time, plus one log line carrying both ids, and the attempt id in the 409 body. The refusal outcome is unchanged and the trail is additive; a record written before the field existed still validates and reads as "id unknown". `GET /api/1.0/attention/{id}/attempt` returns the trail under `refused`. Change set: `pkg/delivery-attempt.go`, `pkg/attention-store-attempt.go`, `pkg/handler/attention-attempt.go`, `pkg/attempt-id-trail_test.go`, `pkg/handler/attention-attempt_test.go`, `CHANGELOG.md`. Task: 41e7ea7d-28c6-438b-b912-3fbc7f14a015
