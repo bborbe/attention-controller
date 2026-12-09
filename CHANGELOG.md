@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **an unbound permission card is re-bound at delivery, so a late-created card is no longer undeliverable.** The gate id is bound once, at card creation, by probing the wrapper's pending question; a card whose park was not registered at that instant stayed unbound forever, and `DeliverHeadless` refused it with "the card carries no gate request id" — unfindable by the request-id join and undeliverable in one shape. Measured 2026-12-09: 11 of 263 permission cards (4.2%) carried no `request_id`, with a median `created_at − asked_at` of 76 s against 2 s for bound cards (late ingest consumes the event after the park is gone; a 0–3 s registration race covers the rest). The delivery arm now re-derives the bind with the same two predicates the creation-time bind uses — `gateToolNameMatches` and `gateAskTimeMatches` — so a late bind is admitted exactly when a creation-time bind would have been, and a park registered outside the card's ask window is still refused. Change set: `pkg/headless-answer.go`, `pkg/headless-answer_test.go`, `pkg/headless-permission_test.go`, `CHANGELOG.md`. Task: 092e6242-4e22-4bef-a7ce-b1c2712cc14a
+
 ## v0.135.0
 
 - feat: **the channel-abort cache's hit/delta/full outcomes and its per-pass touched-path count are now exported as `attention_` metrics.** `channelAbortCacheCounts()` was read by nothing and exposed nowhere, so production could not tell a working cache from one that full-scans every pass; three `CounterFunc`s now read the existing atomics at scrape time (the increment sites are unchanged) and a `GaugeFunc` reports the last wake pass's touched-path count — the reading `len(channelAborts)` cannot give, because that map is capped at 256 and evicts before every insert. The pass also logs `action=channel_abort_pass_touched touched=<n>`. Task: 207487cc-6020-4190-8918-c77836440ed4
