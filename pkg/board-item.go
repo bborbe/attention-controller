@@ -87,6 +87,11 @@ type BoardProvenance struct {
 	// TopicName and TopicHref link the topic page that lists that goal.
 	TopicName string `json:"topic_name"`
 	TopicHref string `json:"topic_href"`
+	// SubjectName and SubjectHref are the card's About line — what the card is
+	// ABOUT, which for a manager's blocker card is a row it does not own. Empty
+	// when the item declares no subject or the named page no longer exists.
+	SubjectName string `json:"subject_name"`
+	SubjectHref string `json:"subject_href"`
 	// SessionName is the session's registry name, empty when it repeats the
 	// task name the task link already carries.
 	SessionName string `json:"session_name"`

@@ -270,6 +270,43 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// MarkSentUnrecorded records that an answer was typed (and may have been
+	// submitted) but no delivery outcome was recorded, so the answer may have
+	// arrived. It sets AnswerDelivery to `sent_unrecorded` and leaves the card's
+	// answerable state untouched: it does NOT reopen, does NOT settle, and does
+	// NOT clear answered_at — an ambiguous delivery is not a failure.
+	//
+	// ⚠️ expectedAnsweredAt is a COMPARE-AND-SET, exactly like
+	// ReopenAfterFailedDelivery: the caller passes the answered_at it observed,
+	// and a stale cycle that saw an older answer is a no-op. It never downgrades
+	// a card already `delivered`, and it is idempotent.
+	//
+	// Nothing may resend a card marked `sent_unrecorded` before reconciliation;
+	// that is the caller's rule, not this method's. See [[Attention Item Schema]]
+	// § Delivery attempts → The reopen contract.
+	MarkSentUnrecorded(
+		ctx context.Context,
+		itemID ItemID,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+
+	// RecordSubmitIntent writes the line+offset a delivery typed, BEFORE the
+	// Enter, so a restart reads it instead of losing the in-process pending marker
+	// to a crash. See SubmitIntentStore.
+	RecordSubmitIntent(
+		ctx context.Context,
+		itemID ItemID,
+		line string,
+		offset int64,
+		hasOffset bool,
+	) error
+
+	// SubmitIntent reads the recorded submit-intent, or nil when none is recorded.
+	SubmitIntent(ctx context.Context, itemID ItemID) (*SubmitIntent, error)
+
+	// ClearSubmitIntent removes the submit-intent once the delivery is confirmed.
+	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read
@@ -390,6 +427,27 @@ type AttentionStore interface {
 		answeredClient *AnsweredClient,
 	) (*Item, error)
 
+	// CloseIfOpen is the idempotent sibling of Close, for a caller whose intent
+	// is "this card must not be open" rather than "perform this transition". It
+	// closes an item that is open, answered or awaiting evidence and reports
+	// true; an item already closed is a no-op that reports false with no error.
+	//
+	// ⚠️ It exists because Close's ErrIllegalTransition on `closed -> closed` is
+	// a correct contract for an ARM and a wrong one for a WITHDRAWAL. The wake
+	// job reads the open set once per pass and closes park cards from that
+	// snapshot (manager-wake-job.go newPass → retractPark), so another closer —
+	// the board arm, the answered sweep, an expiry — can retire the card in the
+	// gap. The retract then asked to close a card that was already closed, which
+	// is the intent met, not a failure: measured 2026-12-07 on `park:d8c941d1`,
+	// the board closed the card 38 s before the retract ran, and the pass logged
+	// `transition closed -> closed` for a retract that had already succeeded.
+	//
+	// ⚠️ It deliberately does NOT widen Close. Close keeps its contract and the
+	// board's 409 on an already-closed card, because an arm closing a card it
+	// believes is live has lost a race it must report. Only the wake job's
+	// retract leg calls this.
+	CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error)
+
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
 	//
@@ -441,6 +499,28 @@ type AttentionStore interface {
 		outcome DeliveryOutcome,
 		reason string,
 		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*DeliveryAttempt, error)
+
+	// RecordAttemptForAnswerWithExecutor is RecordAttemptForAnswer carrying the
+	// session that CONSUMED the answer, for an arm that acts on it from a session
+	// other than the asker's — `approve-run` executing an approved card.
+	//
+	// ⚠️ targetSession stays the ASKER. An arm that acts on the answer from
+	// elsewhere must not name itself there: the record answers "did the answer
+	// reach the session that asked", and naming the executor made a card answered
+	// by the operator read `delivered` to a session that never asked (measured
+	// 2026-12-08: 8 of 4,127 answered cards, all carrier `approve-run:client`).
+	// executedBy is where the executor goes, and it is empty for every pane-typing
+	// arm.
+	RecordAttemptForAnswerWithExecutor(
+		ctx context.Context,
+		itemID ItemID,
+		carrier string,
+		outcome DeliveryOutcome,
+		reason string,
+		targetSession string,
+		executedBy string,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*DeliveryAttempt, error)
 
@@ -590,9 +670,12 @@ type AttentionStore interface {
 		now libtime.DateTime,
 	) (bool, error)
 
-	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
-	// one read transaction — the deliver arm consults it for every item on every
-	// cycle.
+	// DeliveryAttemptCounts returns every attempt count, keyed by item id — the
+	// deliver arm consults it for every item on every cycle.
+	//
+	// ⚠️ The returned map is a shared, read-only snapshot: the store may serve it
+	// again to another caller without a read, so a caller that mutates it corrupts
+	// every other reader. Copy it before changing anything.
 	DeliveryAttemptCounts(ctx context.Context) (map[ItemID]DeliveryAttemptCount, error)
 
 	// ParkDelivery records that an item's answer stopped being attempted, naming
@@ -735,8 +818,12 @@ type PushRequest struct {
 	// the operator-tier classification for permission-class gates; a producer may
 	// also set it explicitly. The computed Target is never accepted from a
 	// producer (see Item.Target).
-	OperatorOnly bool              `json:"operator_only,omitempty"`
-	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
+	OperatorOnly bool `json:"operator_only,omitempty"`
+	// Subject names what the card is ABOUT when that is not the session that
+	// raised it — the task row a manager's blocker card refers to. Absent is the
+	// ordinary case. See [[Attention Item Schema]] § Fields.
+	Subject   *Subject          `json:"subject,omitempty"`
+	ExpiresAt *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.
@@ -790,7 +877,17 @@ func (p PushRequest) Validate(ctx context.Context) error {
 		validation.Name("AnswerMechanism", p.AnswerMechanism),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(p.validateExpiresAt)),
 		validation.Name("WorkerMode", p.WorkerMode),
+		validation.Name("Subject", validation.HasValidationFunc(p.validateSubject)),
 	}.Validate(ctx)
+}
+
+// validateSubject applies the subject rule to a push request. Absent is legal
+// and is the ordinary case: a card is usually about its own session.
+func (p PushRequest) validateSubject(ctx context.Context) error {
+	if p.Subject == nil {
+		return nil
+	}
+	return p.Subject.Validate()
 }
 
 // validateExpiresAt applies the shared deadline rule to a push request.
@@ -896,4 +993,18 @@ type HistoryFilter struct {
 	// removes. An unrated item carries no `rating` key at all, so the raw-byte
 	// pre-check can rule it out before the decode.
 	RatedOnly bool
+	// RequestID keeps items whose `request_id` is exactly this — the wrapper's
+	// own permission-gate id, not the store's item id.
+	//
+	// ⚠️ It exists because a park's request id is the ONLY identifier a
+	// permission-integrity investigation still holds after the fact: the wrapper
+	// logs the gate, and the item that carries the answer was until now
+	// unreachable once it closed. History is the read that includes closed items,
+	// so the join belongs here rather than on Read or ReadBoard, which exclude
+	// `closed` by design.
+	//
+	// It is an EXACT match, unlike DedupKeyPrefix: two gates are never the same
+	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
+	// `dnfc19wabg5s2` as well.
+	RequestID string
 }

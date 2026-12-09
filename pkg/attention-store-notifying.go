@@ -229,6 +229,24 @@ func (n *notifyingAttentionStore) Close(
 	return item, nil
 }
 
+// CloseIfOpen notifies only when it actually closed something. ⚠️ An
+// already-closed no-op is not a write, so signalling it would run a wake pass
+// for a store that did not change — the exact amplification the retract leg's
+// idempotency exists to stop.
+func (n *notifyingAttentionStore) CloseIfOpen(
+	ctx context.Context,
+	itemID ItemID,
+) (bool, error) {
+	closed, err := n.store.CloseIfOpen(ctx, itemID)
+	if err != nil {
+		return false, err
+	}
+	if closed {
+		n.notifier.Notify()
+	}
+	return closed, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to
@@ -279,6 +297,28 @@ func (n *notifyingAttentionStore) RecordAttemptForAnswer(
 ) (*DeliveryAttempt, error) {
 	attempt, err := n.store.RecordAttemptForAnswer(
 		ctx, itemID, carrier, outcome, reason, targetSession, expectedAnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return attempt, nil
+}
+
+// RecordAttemptForAnswerWithExecutor delegates and signals on success, for the
+// same reason RecordAttempt does.
+func (n *notifyingAttentionStore) RecordAttemptForAnswerWithExecutor(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+	executedBy string,
+	expectedAnsweredAt *libtime.DateTime,
+) (*DeliveryAttempt, error) {
+	attempt, err := n.store.RecordAttemptForAnswerWithExecutor(
+		ctx, itemID, carrier, outcome, reason, targetSession, executedBy, expectedAnsweredAt,
 	)
 	if err != nil {
 		return nil, err
@@ -502,6 +542,47 @@ func (n *notifyingAttentionStore) ReopenAfterFailedDelivery(
 	}
 	n.notifier.Notify()
 	return item, nil
+}
+
+// MarkSentUnrecorded delegates and signals on success: an answer becoming
+// `sent_unrecorded` changes the card's row, so a watching board must see it.
+func (n *notifyingAttentionStore) MarkSentUnrecorded(
+	ctx context.Context,
+	itemID ItemID,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	item, err := n.store.MarkSentUnrecorded(ctx, itemID, expectedAnsweredAt)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
+// RecordSubmitIntent delegates and never signals: the intent is delivery
+// bookkeeping, not item state, so no live view renders a difference.
+func (n *notifyingAttentionStore) RecordSubmitIntent(
+	ctx context.Context,
+	itemID ItemID,
+	line string,
+	offset int64,
+	hasOffset bool,
+) error {
+	return n.store.RecordSubmitIntent(ctx, itemID, line, offset, hasOffset)
+}
+
+// SubmitIntent delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) SubmitIntent(
+	ctx context.Context,
+	itemID ItemID,
+) (*SubmitIntent, error) {
+	return n.store.SubmitIntent(ctx, itemID)
+}
+
+// ClearSubmitIntent delegates and never signals, for the same reason
+// RecordSubmitIntent does not: it changes no rendered item.
+func (n *notifyingAttentionStore) ClearSubmitIntent(ctx context.Context, itemID ItemID) error {
+	return n.store.ClearSubmitIntent(ctx, itemID)
 }
 
 // SweepAnswered delegates and signals ONLY when it closed something.

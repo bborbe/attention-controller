@@ -68,7 +68,16 @@ func NewOwnerTier(
 // can answer, and adding it to GoalScope would break every existing fake for a
 // method most of them never need.
 type TierManager interface {
-	IsManagerOf(session string, target Target) bool
+	// IsManagerOf reports whether session is the manager of target's tier.
+	//
+	// ⚠️ `known` is false when the tier's page cannot be read. That is NOT the
+	// same answer as "not the manager", and collapsing the two is a live defect:
+	// the producer's own subject resolves from the in-memory task index, while
+	// the manager identity is read from the page, so a page the process is denied
+	// (macOS `operation not permitted` on the vault) made a goal manager's own
+	// card look like a worker's and left it on a tier nobody could answer.
+	// `NextTier` lifts on unknown.
+	IsManagerOf(session string, target Target) (isManager bool, known bool)
 }
 
 type ownerTier struct {
@@ -85,6 +94,14 @@ type ownerTier struct {
 // which is correct for a worker but leaves a manager's card on a tier nobody can
 // answer. `ownerTierOf` must not change — the wake job's `ownsTier` reads it —
 // so the lift happens here, on the push path only.
+//
+// ⚠️ An UNREADABLE tier page lifts too. "The page could not be read" cannot
+// prove the producer is a worker of that tier, and the two error directions are
+// not symmetric: a card lifted one rung too high is still answerable, while a
+// card on its producer's own tier has no answerer — the wake pass drops it
+// (`wakePass.keeps`) and it sits out the whole escalation window. Measured
+// 2026-12-06T23:29:12Z: the goal page read failed with `operation not permitted`
+// and a goal manager's re-registered park card was stored on `goal:<its own>`.
 func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Target) (Target, bool) {
 	if sessionID == "" || target.IsOperator() {
 		return "", false
@@ -96,7 +113,14 @@ func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Targe
 		return nextTarget(target, o.scope)
 	}
 	manager, ok := o.scope.(TierManager)
-	if !ok || !manager.IsManagerOf(sessionID, target) {
+	if !ok {
+		return "", false
+	}
+	isManager, known := manager.IsManagerOf(sessionID, target)
+	if !known {
+		return nextTarget(target, o.scope)
+	}
+	if !isManager {
 		return "", false
 	}
 	return nextTarget(target, o.scope)

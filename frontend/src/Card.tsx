@@ -525,11 +525,26 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         i
       </button>
 
-      {/* The navigation line leads the card: task, goal and topic links into
-          the vault, then the session name. Machine identity lives in the info
-          panel. */}
-      {prov.task_href || prov.goal_href || prov.topic_href || prov.session_name ? (
+      {/* The navigation line leads the card. `About:` names what the card is
+          ABOUT when that is not the session that raised it — a manager's card
+          about a row it does not own — and `Raised by:` names where it came
+          from. Both render only when they resolve; a card carrying neither
+          link nor a session name renders no line at all. */}
+      {prov.subject_href ||
+      prov.task_href ||
+      prov.goal_href ||
+      prov.topic_href ||
+      prov.session_name ? (
         <div className="provenance">
+          {prov.subject_href ? (
+            <span className="about">
+              <span className="about-label">About:</span>{" "}
+              <a href={prov.subject_href}>{prov.subject_name}</a>
+            </span>
+          ) : null}
+          {prov.subject_href && (prov.task_href || prov.goal_href || prov.topic_href) ? (
+            <span className="raised-by-label">Raised by:</span>
+          ) : null}
           {prov.task_href ? (
             <span className="task">
               <a href={prov.task_href}>{prov.task_name}</a>

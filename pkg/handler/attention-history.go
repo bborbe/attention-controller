@@ -32,6 +32,16 @@ const (
 	// with the value (`?dedup_key_prefix=park:`).
 	historyDedupPrefixParam = "dedup_key_prefix"
 
+	// historyRequestIDParam narrows the page to the ONE item whose `request_id`
+	// is exactly the value (`?request_id=dnfc19wabg5s`).
+	//
+	// ⚠️ It is the join a permission-integrity investigation needs: a park's
+	// request id is what the wrapper logs, and the item that carries the answer
+	// is unreachable by any other documented route once it closes. History is the
+	// read that includes closed items, which is why the filter lives here and not
+	// on the open-only read or board.
+	historyRequestIDParam = "request_id"
+
 	// historyRatedParam narrows the page to items the operator has rated
 	// (`?rated=true`). It exists for the ratings readout: the read is O(offset),
 	// so walking every page to find the rated rows is what made the daily
@@ -119,6 +129,7 @@ func NewAttentionHistoryHandler(store pkg.AttentionStore) http.Handler {
 					Producers:      historyProducers(req),
 					DedupKeyPrefix: pkg.DedupKey(req.URL.Query().Get(historyDedupPrefixParam)),
 					RatedOnly:      ratedOnly,
+					RequestID:      req.URL.Query().Get(historyRequestIDParam),
 				})
 				if err != nil {
 					return libhttp.WrapWithCode(

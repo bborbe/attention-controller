@@ -128,19 +128,25 @@ const (
 	sweepGateManagersEnv  = "SWEEP_GATE_MANAGERS"
 	sweepGatePythonBinary = "/usr/bin/python3"
 
-	// sweepGateGoBinaryRel is the daemon that carries the ported gate, relative to
-	// $HOME.
+	// sweepGateGoBinaryArm64 / sweepGateGoBinaryAMD64 are the Homebrew cask paths
+	// for the daemon that carries the ported gate.
 	//
 	// ⚠️ Two of the commands wired in NewDefaultSweepGateNotifyJob — the gate
 	// (`--tick`) and the checker (`--check`) — run this binary's one-shot modes
 	// instead of a Python script. The other five run *different* scripts and stay
 	// Python; the vault-side gate script is no longer spawned from here at all.
 	//
-	// ⚠️ Resolved to an absolute path at the wiring, never left bare: the launchd
-	// job carries the user's local bin directory on PATH today, and a bare name
-	// would break silently the day that plist changes — the defect the port
-	// already fixed once for its python binary.
-	sweepGateGoBinaryRel = ".local/bin/claude-wrapper"
+	// ⚠️ Absolute paths, never a bare name: the launchd job carries the user's
+	// local bin directory on PATH today, and a bare name would break silently the
+	// day that plist changes — the defect the port already fixed once for its
+	// python binary.
+	//
+	// ⚠️ `~/.local/bin/claude-wrapper` is deliberately not a candidate. That
+	// directory is the shadow pile the install channel is retiring: it held a
+	// stale local build once, and a lookup that reached it would run whatever copy
+	// happens to sit there instead of the cask the operator installed.
+	sweepGateGoBinaryArm64 = "/opt/homebrew/bin/claude-wrapper"
+	sweepGateGoBinaryAMD64 = "/usr/local/bin/claude-wrapper"
 
 	// sweepGateAdhocStateEnv is the ad-hoc pass's dedup ledger. ⚠️ It must sit
 	// under the tick's state dir like every other piece of tick state, or a
@@ -1827,6 +1833,21 @@ func (w *sweepGateCommandWaker) Wake(
 	return output.String(), nil
 }
 
+// sweepGateGoBinary resolves the daemon that carries the ported gate's one-shot
+// modes, returning the first Homebrew cask path that exists.
+//
+// ⚠️ Never ~/.local/bin/claude-wrapper: that directory is the shadow pile the
+// install channel is retiring, and a lookup reaching it would run whatever stale
+// copy happens to sit there instead of the cask the operator installed.
+func sweepGateGoBinary() string {
+	for _, candidate := range []string{sweepGateGoBinaryArm64, sweepGateGoBinaryAMD64} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return sweepGateGoBinaryArm64
+}
+
 // NewDefaultSweepGateNotifyJob builds the job against the paths the launchd job
 // used: the three scripts, the write script, the poster, and the state directory.
 //
@@ -1841,7 +1862,7 @@ func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
 	}
 	personal := filepath.Join(home, "Documents", "Obsidian", "private-personal")
 	scripts := filepath.Join(home, ".claude", "scripts")
-	goBinary := filepath.Join(home, sweepGateGoBinaryRel)
+	goBinary := sweepGateGoBinary()
 	return NewSweepGateNotifyJob(
 		NewSweepGateCommandSubjectLister(
 			sweepGatePythonBinary,

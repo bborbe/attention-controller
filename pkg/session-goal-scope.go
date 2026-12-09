@@ -171,7 +171,7 @@ func (s *goalScope) GoalOwner(session string) (string, bool) {
 		return "", false
 	}
 	for _, goal := range task.Goals {
-		if mgr := s.managerOfGoal(goal); mgr != "" {
+		if mgr, _ := s.managerOfGoal(goal); mgr != "" {
 			return mgr, true
 		}
 	}
@@ -235,33 +235,47 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 //
 // ⚠️ The goal rung reads `managerOfGoal`, not `GoalOwner`: the manager is the
 // session stamped on the goal page, whether or not it also anchors a task.
-func (s *goalScope) IsManagerOf(session string, target Target) bool {
-	if s.vaultDir == "" || session == "" {
-		return false
+//
+// ⚠️ `known` is false when the page cannot be read, which is NOT "not the
+// manager". `NextTier` lifts on unknown, because the alternative — treating an
+// unreadable page as a worker's — stores a manager's card on a tier nobody can
+// answer. Measured 2026-12-06: the board was denied the vault (`operation not
+// permitted`) while its in-memory task index still resolved the manager's goal.
+func (s *goalScope) IsManagerOf(session string, target Target) (bool, bool) {
+	if session == "" {
+		return false, true
+	}
+	if s.vaultDir == "" {
+		// No vault to read: nothing about the tier can be proven.
+		return false, false
 	}
 	value := string(target)
 	switch {
 	case strings.HasPrefix(value, GoalTargetPrefix):
-		return s.managerOfGoal(strings.TrimPrefix(value, GoalTargetPrefix)) == session
+		manager, known := s.managerOfGoal(strings.TrimPrefix(value, GoalTargetPrefix))
+		return manager == session, known
 	case strings.HasPrefix(value, TopicTargetPrefix):
-		return s.topicOf(session) == strings.TrimPrefix(value, TopicTargetPrefix)
+		name, known := s.topicPageNameOf(session)
+		return name == strings.TrimPrefix(value, TopicTargetPrefix), known
 	}
-	return false
+	return false, true
 }
 
-// managerOfGoal returns the session stamped on the goal's own page, or "".
+// managerOfGoal returns the session stamped on the goal's own page, and whether
+// the page could be read at all.
 //
 // ⚠️ It is the reverse of `goalOf` (session → goal): here the goal NAME is known
-// and the manager that serves it is what the caller needs. An unreadable or
-// unstamped page yields "", which the caller reads as "no goal owner", not as a
-// dead one.
-func (s *goalScope) managerOfGoal(goal string) string {
+// and the manager that serves it is what the caller needs. An unstamped page
+// yields ("", true) — read, and no owner — while an unreadable page yields
+// ("", false). The caller must not collapse the two: `IsManagerOf` lifts on the
+// second and keeps a worker's card on the first.
+func (s *goalScope) managerOfGoal(goal string) (string, bool) {
 	content, err := os.ReadFile(filepath.Join(s.vaultDir, goalDirName, goal+".md"))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read goal %s failed: %v", goal, err)
-		return ""
+		return "", false
 	}
-	return sweepGateOwnerID(frontmatterValue(content, taskSessionKey))
+	return sweepGateOwnerID(frontmatterValue(content, taskSessionKey)), true
 }
 
 // goalOf returns the title of the goal page stamped with sessionID, or "".
@@ -327,17 +341,14 @@ func (s *goalScope) topicGoalsOf(sessionID string) []string {
 
 // topicOf returns the title of the topic page stamped with sessionID, or "".
 func (s *goalScope) topicOf(sessionID string) string {
-	name, ok := s.topicPageNameOf(sessionID)
-	if !ok {
-		return ""
-	}
+	name, _ := s.topicPageNameOf(sessionID)
 	return name
 }
 
 // topicPageOf returns the content of the topic page stamped with sessionID.
 func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
-	name, ok := s.topicPageNameOf(sessionID)
-	if !ok {
+	name, known := s.topicPageNameOf(sessionID)
+	if !known || name == "" {
 		return nil, false
 	}
 	content, err := os.ReadFile(filepath.Join(s.vaultDir, topicDirName, name+".md"))
@@ -348,11 +359,16 @@ func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
 	return content, true
 }
 
-// topicPageNameOf returns the title of the topic page stamped with sessionID.
+// topicPageNameOf returns the title of the topic page stamped with sessionID,
+// and whether the topics could be read at all.
 //
 // ⚠️ It matches the stamp through `sweepGateOwnerID`, never raw: the vault
 // writes both `claude_session_id: abc` and `claude_session_id: "abc"`, and a
 // raw comparison under-fires on the quoted form — silently.
+//
+// ⚠️ known is false when the topics directory or any one page cannot be read:
+// an unread page might be the one stamped with sessionID, so its absence proves
+// nothing. `IsManagerOf` lifts on unknown rather than treating it as a worker.
 func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 	dir := filepath.Join(s.vaultDir, topicDirName)
 	entries, err := os.ReadDir(dir)
@@ -367,14 +383,15 @@ func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
-			continue
+			return "", false
 		}
 		if sweepGateOwnerID(frontmatterValue(content, taskSessionKey)) != sessionID {
 			continue
 		}
 		return strings.TrimSuffix(entry.Name(), ".md"), true
 	}
-	return "", false
+	// Every page was read and none carries the stamp: a real "no topic".
+	return "", true
 }
 
 // existingGoals keeps only the titles that name a file under `24 Goals/`.

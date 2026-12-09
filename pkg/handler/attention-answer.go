@@ -138,9 +138,13 @@ func handleAttentionAnswer(
 	// than delaying the settlement below.
 	observer.Observe(
 		itemID,
-		request.AnsweredBy,
-		request.ResolvedBy,
-		req.Header.Get(BoardTokenHeader),
+		Presented{
+			BoardToken:   req.Header.Get(BoardTokenHeader),
+			Declared:     request.AnsweredBy,
+			ResolvedBy:   request.ResolvedBy,
+			ChildSession: req.Header.Get(ChildSessionHeader),
+			ChildToken:   req.Header.Get(ChildTokenHeader),
+		},
 	)
 	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
 	if err != nil {
@@ -290,6 +294,33 @@ func wrapAnswerError(
 			http.StatusConflict,
 			map[string]any{
 				"reason":  "answer resolver does not match the live claim",
+				"item_id": itemID.String(),
+			},
+		)
+	case errors.Is(err, pkg.ErrNoLiveClaim):
+		// A tab card with no live invocation has no channel the board can deliver
+		// through: only its pane can release the prompt. Refused rather than
+		// recorded, so a stale board tab or a script cannot answer a gate that will
+		// never be delivered.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			pkg.ErrorCodeNoLiveClaim,
+			http.StatusConflict,
+			map[string]any{
+				"reason":  "no live invocation: answer in the pane",
+				"item_id": itemID.String(),
+			},
+		)
+	case errors.Is(err, pkg.ErrResolverWithoutVerdict):
+		// A caller CAN correct this body — send a `decision`, an `answer`, or drop
+		// `resolved_by` — so it is ErrorCodeValidation and 400, not a conflict. The
+		// rule itself is stated on pkg.ErrResolverWithoutVerdict.
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			libhttp.ErrorCodeValidation,
+			http.StatusBadRequest,
+			map[string]any{
+				"reason":  "resolved_by carries no decision, answer or answers",
 				"item_id": itemID.String(),
 			},
 		)

@@ -32,6 +32,37 @@ const (
 // failure that proves the permission channel itself is gone.
 const managerStuckStreamClosedMark = "Stream closed"
 
+// managerToolResultBlockMark is the block type every permission outcome is read
+// from. A transcript line that does not carry these bytes holds no `tool_result`
+// block, so it cannot contribute an outcome.
+const managerToolResultBlockMark = "tool_result"
+
+// managerStampRecord is the one field managerChannelAborts needs from a record
+// that cannot be an abort. Decoding into it lets the decoder skip
+// `message.content` instead of copying it into a json.RawMessage.
+//
+// ⚠️ That copy was the process's largest allocator (measured 2026-12-08 on
+// v0.128.0: jsontext.(*Value).UnmarshalJSON 14.35 % of 190 GB allocated in 58
+// minutes). The wake job decodes every session's wide tail — up to
+// managerStuckReadMaxBytes — once per pass, and nearly every record in it is
+// read only for its timestamp.
+type managerStampRecord struct {
+	Timestamp string `json:"timestamp"`
+}
+
+// managerLineStamp returns the record time of one transcript line without
+// materialising its message.
+func managerLineStamp(line []byte) (time.Time, bool) {
+	if len(bytes.TrimSpace(line)) == 0 {
+		return time.Time{}, false
+	}
+	var record managerStampRecord
+	if err := json.Unmarshal(line, &record); err != nil {
+		return time.Time{}, false
+	}
+	return managerRecordStamp(record.Timestamp)
+}
+
 // managerStuckReadChunkBytes is how much readRecentTail reads per backward step.
 // Each chunk boundary splits one record in half, so a larger chunk loses fewer
 // records and a smaller one costs more reads; 400 KB matches the tail window the
@@ -61,7 +92,13 @@ type managerPermissionOutcome struct {
 // whole wake job on its first poll instead of costing that session its gate.
 func managerPermissionOutcomes(tail []byte) []managerPermissionOutcome {
 	outcomes := make([]managerPermissionOutcome, 0)
+	blockMark := []byte(managerToolResultBlockMark)
 	for _, line := range bytes.Split(tail, []byte("\n")) {
+		// A line without the block type's bytes has no `tool_result` block, so
+		// decoding it would only allocate a content copy that is thrown away.
+		if !bytes.Contains(line, blockMark) {
+			continue
+		}
 		record, ok := decodeTranscriptRecord(line)
 		if !ok || record.Message == nil {
 			continue
@@ -127,51 +164,142 @@ func managerTrailingFailures(outcomes []managerPermissionOutcome) int {
 	return run
 }
 
-// managerChannelAborts counts the `Stream closed` aborts inside the last
-// `window` of the tail's own record time.
+// managerChannelAbortFacts is the whole of what the channel read needs from a
+// transcript: the record-time anchor and the closed-channel abort stamps inside
+// the window. It holds no transcript bytes, which is what lets the wake job cache
+// it instead of the tail itself.
+type managerChannelAbortFacts struct {
+	Anchor      time.Time
+	AnchorFound bool
+	Aborts      []time.Time
+}
+
+// managerScanChannelAborts folds transcript bytes into facts and returns the
+// bytes after the last complete line as carry, so a record split across two reads
+// is scanned once, whole, by the read that completes it.
 //
-// ⚠️ The anchor is the MAXIMUM stamp in the tail, never the tail's last stamp and
+// ⚠️ Aborts older than the window behind the anchor are dropped here. The window
+// is fixed per cache entry, so a dropped stamp can never count again, and the
+// retained facts then grow with the abort rate rather than with the transcript.
+func managerScanChannelAborts(
+	facts managerChannelAbortFacts,
+	data []byte,
+	window time.Duration,
+) (managerChannelAbortFacts, []byte) {
+	end := bytes.LastIndexByte(data, '\n')
+	if end < 0 {
+		return facts, managerBoundCarry(data)
+	}
+	complete, carry := data[:end+1], data[end+1:]
+	abortMark := []byte(managerStuckStreamClosedMark)
+	for _, line := range bytes.Split(complete, []byte("\n")) {
+		stamp, dated, abort := managerLineChannelAbort(line, abortMark)
+		if !dated {
+			continue
+		}
+		if !facts.AnchorFound || stamp.After(facts.Anchor) {
+			facts.Anchor, facts.AnchorFound = stamp, true
+		}
+		if abort {
+			facts.Aborts = append(facts.Aborts, stamp)
+		}
+	}
+	if facts.AnchorFound {
+		earliest := facts.Anchor.Add(-window)
+		// ⚠️ A FRESH slice, never `facts.Aborts[:0]`: the cache hands facts values
+		// out by value and the array is shared, so an in-place compaction would
+		// rewrite a slice another reader still holds.
+		kept := make([]time.Time, 0, len(facts.Aborts))
+		for _, abort := range facts.Aborts {
+			if !abort.Before(earliest) {
+				kept = append(kept, abort)
+			}
+		}
+		facts.Aborts = kept
+	}
+	return facts, managerBoundCarry(carry)
+}
+
+// managerBoundCarry caps the retained partial record. A record longer than the
+// read bound is one the scan could never complete anyway — the old byte cache
+// trimmed it away at the same bound — and an unbounded carry would re-retain
+// megabytes in the live heap this cache exists to empty.
+func managerBoundCarry(carry []byte) []byte {
+	if len(carry) == 0 {
+		return nil
+	}
+	if int64(len(carry)) > managerStuckReadMaxBytes {
+		return nil
+	}
+	// ⚠️ COPY, never keep the sub-slice. carry arrives as data[end+1:] of the read
+	// buffer, so retaining it as-is pins that buffer's whole backing array — up to
+	// 8 MiB per session — the very transcript-byte retention this cache exists to
+	// remove. A fresh slice also keeps the cached carry independent of a buffer the
+	// caller still holds.
+	return append([]byte(nil), carry...)
+}
+
+// managerChannelAbortsFromFacts counts the aborts inside the last `window` of the
+// facts' own record time.
+//
+// ⚠️ The anchor is the MAXIMUM stamp in the transcript, never the last stamp and
 // never the last abort: records can be out of order, and anchoring on the aborts
 // themselves would make the window self-referential — three aborts an hour ago
 // would always sit inside "the last 15 minutes of abort time" and the cause would
 // never clear. Recency is measured against the transcript's own now.
 //
-// It returns 0 when no stamp parses: an undated tail cannot establish recency,
-// and firing on one would mark every transcript whose clock field failed to
-// parse.
-func managerChannelAborts(tail []byte, window time.Duration) int {
-	aborts := make([]time.Time, 0)
-	anchor, found := time.Time{}, false
-	for _, line := range bytes.Split(tail, []byte("\n")) {
-		record, ok := decodeTranscriptRecord(line)
-		if !ok {
-			continue
-		}
-		stamp, parsed := managerRecordStamp(record.Timestamp)
-		if !parsed {
-			continue
-		}
-		if !found || stamp.After(anchor) {
-			anchor, found = stamp, true
-		}
-		if record.Message == nil {
-			continue
-		}
-		if managerRecordHasChannelAbort(transcriptContentBlocks(record.Message.Content)) {
-			aborts = append(aborts, stamp)
-		}
-	}
-	if !found {
+// It returns 0 when no stamp parses: an undated transcript cannot establish
+// recency, and firing on one would mark every transcript whose clock field failed
+// to parse.
+func managerChannelAbortsFromFacts(
+	facts managerChannelAbortFacts,
+	window time.Duration,
+) int {
+	if !facts.AnchorFound {
 		return 0
 	}
-	earliest := anchor.Add(-window)
+	earliest := facts.Anchor.Add(-window)
 	count := 0
-	for _, abort := range aborts {
+	for _, abort := range facts.Aborts {
 		if !abort.Before(earliest) {
 			count++
 		}
 	}
 	return count
+}
+
+// managerChannelAborts counts the `Stream closed` aborts inside the last `window`
+// of the tail's own record time. It is the byte form of the facts read; the wake
+// job uses the facts cache instead.
+func managerChannelAborts(tail []byte, window time.Duration) int {
+	facts, _ := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
+	return managerChannelAbortsFromFacts(facts, window)
+}
+
+// managerLineChannelAbort reads one transcript line for managerChannelAborts:
+// its record time, whether it has one, and whether it is a closed-channel abort.
+//
+// ⚠️ Every dated line still reports its stamp — only the message decode is
+// skipped. The harness writes an abort's closed-channel wording as one unescaped
+// run inside a single string, so a line without those bytes contributes only its
+// stamp. The prefilter rests on that shape: wording split across two text blocks
+// or spelled with JSON escapes would not be seen.
+func managerLineChannelAbort(line []byte, abortMark []byte) (time.Time, bool, bool) {
+	if !bytes.Contains(line, abortMark) {
+		stamp, dated := managerLineStamp(line)
+		return stamp, dated, false
+	}
+	record, ok := decodeTranscriptRecord(line)
+	if !ok {
+		return time.Time{}, false, false
+	}
+	stamp, dated := managerRecordStamp(record.Timestamp)
+	if !dated || record.Message == nil {
+		return stamp, dated, false
+	}
+	return stamp, true, managerRecordHasChannelAbort(
+		transcriptContentBlocks(record.Message.Content),
+	)
 }
 
 // managerRecordStamp parses a transcript record's timestamp.
@@ -211,13 +339,37 @@ func managerStuckReason(closerText string, tail []byte, channelTail []byte) stri
 		// reading the narrow tail gives.
 		channelTail = tail
 	}
+	facts, _ := managerScanChannelAborts(
+		managerChannelAbortFacts{},
+		channelTail,
+		managerStuckPermChannelWindow,
+	)
+	return managerStuckReasonFacts(closerText, tail, facts)
+}
+
+// managerStuckReasonFacts is managerStuckReason for a caller that already holds
+// the channel facts — the wake job, which caches them instead of the tail. Empty
+// facts fall back to the narrow tail, the same default the byte form takes for a
+// nil channel tail.
+func managerStuckReasonFacts(
+	closerText string,
+	tail []byte,
+	channel managerChannelAbortFacts,
+) string {
+	if !channel.AnchorFound && len(channel.Aborts) == 0 {
+		channel, _ = managerScanChannelAborts(
+			managerChannelAbortFacts{},
+			tail,
+			managerStuckPermChannelWindow,
+		)
+	}
 	outcomes := managerPermissionOutcomes(tail)
 	run := managerTrailingFailures(outcomes)
 	if run > 0 && managerRunHasStreamClosed(outcomes, run) {
 		return managerStuckCauseStreamClosed
 	}
-	if managerChannelAborts(
-		channelTail,
+	if managerChannelAbortsFromFacts(
+		channel,
 		managerStuckPermChannelWindow,
 	) >= managerStuckPermChannelMin {
 		return managerStuckCausePermissionChannel
@@ -299,14 +451,25 @@ func managerStuckGateReason(cause string, registered bool) string {
 // TranscriptReader method: the reader's interface must not grow a third read for
 // this.
 func readRecentTail(path string, window time.Duration) ([]byte, bool) {
+	tail, _, ok := readRecentTailWithInfo(path, window)
+	return tail, ok
+}
+
+// readRecentTailWithInfo is readRecentTail plus the FileInfo the read was based
+// on, so a caller caching the returned bytes can record the size they actually
+// cover — a stat taken before the read may describe a smaller file.
+func readRecentTailWithInfo(
+	path string,
+	window time.Duration,
+) ([]byte, os.FileInfo, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	size := info.Size()
 	chunks := make([][]byte, 0)
@@ -317,12 +480,12 @@ func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 			start = 0
 		}
 		if _, err := file.Seek(start, 0); err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		buffer := make([]byte, end-start)
 		read, err := file.Read(buffer)
 		if err != nil && read == 0 {
-			return nil, false
+			return nil, nil, false
 		}
 		chunks = append(chunks, buffer[:read])
 		end = start
@@ -330,7 +493,7 @@ func readRecentTail(path string, window time.Duration) ([]byte, bool) {
 			break
 		}
 	}
-	return managerJoinChunks(chunks), true
+	return managerJoinChunks(chunks), info, true
 }
 
 // managerJoinChunks joins backward-read chunks in file order with one newline

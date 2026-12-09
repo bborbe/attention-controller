@@ -27,6 +27,8 @@ func boardItemsOf(
 	items pkg.Items,
 	speakEnabled bool,
 	vaultName string,
+	vaultDir string,
+	pages *pkg.SessionPageIndex,
 ) []pkg.BoardItem {
 	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
 	// A manager-targeted item renders on that manager's gate feed, never here;
@@ -44,6 +46,8 @@ func boardItemsOf(
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
+			vaultDir,
+			pages,
 		)
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
 	}
@@ -118,8 +122,12 @@ func operatorTargetedItems(items pkg.Items) pkg.Items {
 
 // newBoardView projects a row onto the fields the React card renders.
 func newBoardView(row boardRow) pkg.BoardView {
+	// The invocation id is carried only when a LIVE claim holds the card. A
+	// headless or legacy card can be releasable with no claim at all, and the
+	// click then sends no id — the store derives nothing and admits the answer
+	// through the claimless path.
 	invocationID := ""
-	if row.CanRelease() {
+	if row.CanRelease() && row.Claim != nil {
 		invocationID = row.Claim.InvocationID
 	}
 	return pkg.BoardView{
@@ -155,6 +163,8 @@ func newBoardProvenance(row boardRow) pkg.BoardProvenance {
 		GoalHref:    row.GoalURL,
 		TopicName:   p.TopicName,
 		TopicHref:   row.TopicURL,
+		SubjectName: row.SubjectName,
+		SubjectHref: row.SubjectHref,
 		SessionName: p.SessionName,
 		Host:        p.Host,
 		Cwd:         p.Cwd,

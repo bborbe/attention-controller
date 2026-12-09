@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -217,4 +218,206 @@ var _ = Describe("wake budget", func() {
 		Expect(err).To(BeNil())
 		Expect(drained).To(BeEmpty())
 	})
+
+	// SC7: one lucky ordering must not pass the race. The read and the write share
+	// one transaction, so every round must grant exactly one racer and leave the
+	// durable count AT the cap — never above it, never below.
+	It("grants one racer at the last allowance every time, and lands exactly on the cap", func() {
+		// Six rounds: enough that a lucky ordering cannot survive them, cheap
+		// enough that each round's transactions do not dominate the suite — every
+		// reservation is a fsynced bbolt write.
+		const rounds = 6
+		for round := 0; round < rounds; round++ {
+			card := push(fmt.Sprintf("race-round-%d", round))
+			for i := 0; i < WakeBudgetCap-1; i++ {
+				Expect(reserve(card, "mgr-1")).To(BeTrue())
+			}
+			var (
+				wg      sync.WaitGroup
+				results = make(chan bool, 2)
+				errs    = make(chan error, 2)
+			)
+			wg.Add(2)
+			for i := 0; i < 2; i++ {
+				go func() {
+					defer wg.Done()
+					// The error is captured, not discarded: it travels on errs and is
+					// asserted after the wait. The rule that flags a bare call here is
+					// reading the multi-line call's closing paren, not its handling.
+					granted, err := store.ReserveWake(
+						ctx, card, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+					)
+					if err != nil {
+						errs <- err
+						return
+					}
+					results <- granted
+				}()
+			}
+			wg.Wait()
+			close(results)
+			close(errs)
+			for err := range errs {
+				Expect(err).To(BeNil())
+			}
+			granted := 0
+			for ok := range results {
+				if ok {
+					granted++
+				}
+			}
+			Expect(granted).To(Equal(1), "round %d granted %d", round, granted)
+
+			// The durable count is derived from the events, not from a return value.
+			used := 0
+			for _, event := range wakeEvents(ctx, store, card) {
+				switch event.Kind {
+				case WakeReserved:
+					used++
+				case WakeReleased:
+					used--
+				}
+			}
+			Expect(used).To(Equal(WakeBudgetCap), "round %d durable count", round)
+		}
+	})
+
+	// SC8: a crash AFTER the send but BEFORE the outcome is recorded. The
+	// reservation stays spent and the typed line stays on record, so the restarted
+	// process can neither refund the allowance nor retype the line.
+	It(
+		"counts a reservation whose send was attempted but never recorded, across a restart",
+		func() {
+			card := push("crash-after-send")
+			Expect(reserve(card, "mgr-1")).To(BeTrue())
+			Expect(store.AppendWakeEvent(ctx, WakeEvent{
+				ItemID: card, ManagerSession: "mgr-1", Carrier: WakeCarrierTypedLine,
+				Kind: WakeAttempted, Line: "attention gate: crash", At: clock.Now(),
+			})).To(Succeed())
+
+			restarted := NewAttentionStore(
+				db, NewItemIDGenerator(), fakeLiveness{},
+				clock, libtime.Duration(15*60*1e9),
+			)
+			// Only the cap minus the crashed reservation is still available.
+			for i := 0; i < WakeBudgetCap-1; i++ {
+				granted, err := restarted.ReserveWake(
+					ctx, card, "mgr-1", WakeCarrierStoreDrain, "open", clock.Now(),
+				)
+				Expect(err).To(BeNil())
+				Expect(granted).To(BeTrue())
+			}
+			granted, err := restarted.ReserveWake(
+				ctx, card, "mgr-1", WakeCarrierStoreDrain, "open", clock.Now(),
+			)
+			Expect(err).To(BeNil())
+			Expect(granted).To(BeFalse(), "the crashed reservation was refunded")
+
+			// The line is still replayable, so a restart cannot type it a second time.
+			line, ok, err := restarted.WakeReplayLine(ctx, card, "mgr-1")
+			Expect(err).To(BeNil())
+			Expect(ok).To(BeTrue())
+			Expect(line).To(Equal("attention gate: crash"))
+		},
+	)
+
+	// SC10: the count is rebuilt from the EVENTS, so a reopen that rewrites the
+	// card's own timestamps cannot change it.
+	It("rebuilds a card's count from the events alone after a reopen rewrites it", func() {
+		card := push("reopen")
+		Expect(reserve(card, "mgr-1")).To(BeTrue())
+		Expect(reserve(card, "mgr-1")).To(BeTrue())
+
+		_, err := store.Answer(ctx, card, "operator", "", "", nil, nil, nil)
+		Expect(err).To(BeNil())
+		reopened, err := store.ReopenAfterFailedDelivery(
+			ctx, card, "attempt-1", "delivery failed", nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(reopened.AnsweredAt).To(BeNil(), "the reopen must clear the answer")
+
+		events := wakeEvents(ctx, store, card)
+		Expect(events).To(HaveLen(2), "the reopen must not rewrite the wake record")
+		used := 0
+		for _, event := range events {
+			if event.Kind == WakeReserved {
+				used++
+			}
+		}
+		Expect(used).To(Equal(2))
+	})
+
+	// SC11's reopen rule, as re-scoped by the operator on the sibling task
+	// (2026-12-08): a reopened card is an ORDINARY open card under the same
+	// per-(card,target) cap — it stays silent until the window rolls, with no
+	// exempt allowance. The old default ("a reopen reserves one further wake")
+	// was declined in #392; this pins the rule that ships.
+	It("keeps a reopened card silent at its cap, with no exempt allowance", func() {
+		card := push("reopen-at-cap")
+		for i := 0; i < WakeBudgetCap; i++ {
+			Expect(reserve(card, "mgr-1")).To(BeTrue())
+		}
+
+		_, err := store.Answer(ctx, card, "operator", "", "", nil, nil, nil)
+		Expect(err).To(BeNil())
+		reopened, err := store.ReopenAfterFailedDelivery(
+			ctx, card, "attempt-1", "delivery failed", nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(reopened.State).To(Equal(OpenState), "the card is open again")
+		Expect(reopened.AnsweredAt).To(BeNil())
+
+		// ⚠️ The reopen grants NOTHING. A granted reservation here is the exempt
+		// allowance the re-scoped rule forbids — the card would gain a fifth wake
+		// per reopen cycle, and the reopen loop is exactly where the bound matters.
+		granted, err := store.ReserveWake(
+			ctx, card, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+		)
+		Expect(err).To(BeNil())
+		Expect(granted).To(BeFalse(), "the reopen granted an exempt allowance")
+	})
+
+	// SC9: the escalation opens a fresh budget for the new target while the old
+	// target's spent budget stays spent and gets nothing more.
+	It("wakes the new target once after the old target's budget is spent", func() {
+		climbStore, _ := newWakeSpecStore(ctx)
+		item := newWakeSpecItem(ctx, climbStore)
+		for i := 0; i < WakeBudgetCap; i++ {
+			granted, err := climbStore.ReserveWake(
+				ctx, item.ItemID, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+			)
+			Expect(err).To(BeNil())
+			Expect(granted).To(BeTrue())
+		}
+		spent, err := climbStore.ReserveWake(
+			ctx, item.ItemID, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+		)
+		Expect(err).To(BeNil())
+		Expect(spent).To(BeFalse(), "the old target's budget is spent")
+
+		moved, err := climbStore.AdvanceTarget(ctx, item.ItemID, item.Target, FleetTarget, nil)
+		Expect(err).To(BeNil())
+		Expect(moved).To(BeTrue())
+
+		// The new target's own count starts at one.
+		first, err := climbStore.ReserveWake(
+			ctx, item.ItemID, string(FleetTarget), WakeCarrierTypedLine, "open", clock.Now(),
+		)
+		Expect(err).To(BeNil())
+		Expect(first).To(BeTrue(), "the new target gets its first wake")
+
+		// And the old target still gets nothing after the escalation.
+		again, err := climbStore.ReserveWake(
+			ctx, item.ItemID, "mgr-1", WakeCarrierTypedLine, "open", clock.Now(),
+		)
+		Expect(err).To(BeNil())
+		Expect(again).To(BeFalse(), "the old target woke after the escalation")
+	})
 })
+
+// wakeEvents reads one card's wake record, failing the spec on a read error.
+func wakeEvents(ctx context.Context, store AttentionStore, itemID ItemID) []WakeEvent {
+	events, err := store.WakeEvents(ctx, itemID)
+	Expect(err).To(BeNil())
+	return events
+}

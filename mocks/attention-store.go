@@ -99,6 +99,18 @@ type AttentionStore struct {
 	clearPendingWakesReturnsOnCall map[int]struct {
 		result1 error
 	}
+	ClearSubmitIntentStub        func(context.Context, pkg.ItemID) error
+	clearSubmitIntentMutex       sync.RWMutex
+	clearSubmitIntentArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	clearSubmitIntentReturns struct {
+		result1 error
+	}
+	clearSubmitIntentReturnsOnCall map[int]struct {
+		result1 error
+	}
 	CloseStub        func(context.Context, pkg.ItemID, string, *pkg.AnsweredClient) (*pkg.Item, error)
 	closeMutex       sync.RWMutex
 	closeArgsForCall []struct {
@@ -113,6 +125,20 @@ type AttentionStore struct {
 	}
 	closeReturnsOnCall map[int]struct {
 		result1 *pkg.Item
+		result2 error
+	}
+	CloseIfOpenStub        func(context.Context, pkg.ItemID) (bool, error)
+	closeIfOpenMutex       sync.RWMutex
+	closeIfOpenArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	closeIfOpenReturns struct {
+		result1 bool
+		result2 error
+	}
+	closeIfOpenReturnsOnCall map[int]struct {
+		result1 bool
 		result2 error
 	}
 	DeliveryStub        func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
@@ -336,6 +362,21 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	MarkSentUnrecordedStub        func(context.Context, pkg.ItemID, *time.DateTime) (*pkg.Item, error)
+	markSentUnrecordedMutex       sync.RWMutex
+	markSentUnrecordedArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 *time.DateTime
+	}
+	markSentUnrecordedReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	markSentUnrecordedReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	NoteAttemptReasonStub        func(context.Context, pkg.ItemID, string) error
 	noteAttemptReasonMutex       sync.RWMutex
 	noteAttemptReasonArgsForCall []struct {
@@ -514,6 +555,26 @@ type AttentionStore struct {
 		result1 *pkg.DeliveryAttempt
 		result2 error
 	}
+	RecordAttemptForAnswerWithExecutorStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)
+	recordAttemptForAnswerWithExecutorMutex       sync.RWMutex
+	recordAttemptForAnswerWithExecutorArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 string
+		arg8 *time.DateTime
+	}
+	recordAttemptForAnswerWithExecutorReturns struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
+	recordAttemptForAnswerWithExecutorReturnsOnCall map[int]struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}
 	RecordAttemptWithReasonStub        func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string) (*pkg.DeliveryAttempt, error)
 	recordAttemptWithReasonMutex       sync.RWMutex
 	recordAttemptWithReasonArgsForCall []struct {
@@ -531,6 +592,21 @@ type AttentionStore struct {
 	recordAttemptWithReasonReturnsOnCall map[int]struct {
 		result1 *pkg.DeliveryAttempt
 		result2 error
+	}
+	RecordSubmitIntentStub        func(context.Context, pkg.ItemID, string, int64, bool) error
+	recordSubmitIntentMutex       sync.RWMutex
+	recordSubmitIntentArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 int64
+		arg5 bool
+	}
+	recordSubmitIntentReturns struct {
+		result1 error
+	}
+	recordSubmitIntentReturnsOnCall map[int]struct {
+		result1 error
 	}
 	RenewLiveStub        func(context.Context) (int, error)
 	renewLiveMutex       sync.RWMutex
@@ -605,6 +681,20 @@ type AttentionStore struct {
 	}
 	stageDeltaObservationsEachReturnsOnCall map[int]struct {
 		result1 error
+	}
+	SubmitIntentStub        func(context.Context, pkg.ItemID) (*pkg.SubmitIntent, error)
+	submitIntentMutex       sync.RWMutex
+	submitIntentArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	submitIntentReturns struct {
+		result1 *pkg.SubmitIntent
+		result2 error
+	}
+	submitIntentReturnsOnCall map[int]struct {
+		result1 *pkg.SubmitIntent
+		result2 error
 	}
 	SweepAnsweredStub        func(context.Context, time.Duration) (int, error)
 	sweepAnsweredMutex       sync.RWMutex
@@ -1082,6 +1172,68 @@ func (fake *AttentionStore) ClearPendingWakesReturnsOnCall(i int, result1 error)
 	}{result1}
 }
 
+func (fake *AttentionStore) ClearSubmitIntent(arg1 context.Context, arg2 pkg.ItemID) error {
+	fake.clearSubmitIntentMutex.Lock()
+	ret, specificReturn := fake.clearSubmitIntentReturnsOnCall[len(fake.clearSubmitIntentArgsForCall)]
+	fake.clearSubmitIntentArgsForCall = append(fake.clearSubmitIntentArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.ClearSubmitIntentStub
+	fakeReturns := fake.clearSubmitIntentReturns
+	fake.recordInvocation("ClearSubmitIntent", []interface{}{arg1, arg2})
+	fake.clearSubmitIntentMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) ClearSubmitIntentCallCount() int {
+	fake.clearSubmitIntentMutex.RLock()
+	defer fake.clearSubmitIntentMutex.RUnlock()
+	return len(fake.clearSubmitIntentArgsForCall)
+}
+
+func (fake *AttentionStore) ClearSubmitIntentCalls(stub func(context.Context, pkg.ItemID) error) {
+	fake.clearSubmitIntentMutex.Lock()
+	defer fake.clearSubmitIntentMutex.Unlock()
+	fake.ClearSubmitIntentStub = stub
+}
+
+func (fake *AttentionStore) ClearSubmitIntentArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.clearSubmitIntentMutex.RLock()
+	defer fake.clearSubmitIntentMutex.RUnlock()
+	argsForCall := fake.clearSubmitIntentArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) ClearSubmitIntentReturns(result1 error) {
+	fake.clearSubmitIntentMutex.Lock()
+	defer fake.clearSubmitIntentMutex.Unlock()
+	fake.ClearSubmitIntentStub = nil
+	fake.clearSubmitIntentReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) ClearSubmitIntentReturnsOnCall(i int, result1 error) {
+	fake.clearSubmitIntentMutex.Lock()
+	defer fake.clearSubmitIntentMutex.Unlock()
+	fake.ClearSubmitIntentStub = nil
+	if fake.clearSubmitIntentReturnsOnCall == nil {
+		fake.clearSubmitIntentReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.clearSubmitIntentReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *AttentionStore) Close(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 *pkg.AnsweredClient) (*pkg.Item, error) {
 	fake.closeMutex.Lock()
 	ret, specificReturn := fake.closeReturnsOnCall[len(fake.closeArgsForCall)]
@@ -1145,6 +1297,71 @@ func (fake *AttentionStore) CloseReturnsOnCall(i int, result1 *pkg.Item, result2
 	}
 	fake.closeReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseIfOpen(arg1 context.Context, arg2 pkg.ItemID) (bool, error) {
+	fake.closeIfOpenMutex.Lock()
+	ret, specificReturn := fake.closeIfOpenReturnsOnCall[len(fake.closeIfOpenArgsForCall)]
+	fake.closeIfOpenArgsForCall = append(fake.closeIfOpenArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.CloseIfOpenStub
+	fakeReturns := fake.closeIfOpenReturns
+	fake.recordInvocation("CloseIfOpen", []interface{}{arg1, arg2})
+	fake.closeIfOpenMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseIfOpenCallCount() int {
+	fake.closeIfOpenMutex.RLock()
+	defer fake.closeIfOpenMutex.RUnlock()
+	return len(fake.closeIfOpenArgsForCall)
+}
+
+func (fake *AttentionStore) CloseIfOpenCalls(stub func(context.Context, pkg.ItemID) (bool, error)) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = stub
+}
+
+func (fake *AttentionStore) CloseIfOpenArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.closeIfOpenMutex.RLock()
+	defer fake.closeIfOpenMutex.RUnlock()
+	argsForCall := fake.closeIfOpenArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) CloseIfOpenReturns(result1 bool, result2 error) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = nil
+	fake.closeIfOpenReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = nil
+	if fake.closeIfOpenReturnsOnCall == nil {
+		fake.closeIfOpenReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.closeIfOpenReturnsOnCall[i] = struct {
+		result1 bool
 		result2 error
 	}{result1, result2}
 }
@@ -2183,6 +2400,72 @@ func (fake *AttentionStore) MarkSeenReturnsOnCall(i int, result1 *pkg.Item, resu
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) MarkSentUnrecorded(arg1 context.Context, arg2 pkg.ItemID, arg3 *time.DateTime) (*pkg.Item, error) {
+	fake.markSentUnrecordedMutex.Lock()
+	ret, specificReturn := fake.markSentUnrecordedReturnsOnCall[len(fake.markSentUnrecordedArgsForCall)]
+	fake.markSentUnrecordedArgsForCall = append(fake.markSentUnrecordedArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 *time.DateTime
+	}{arg1, arg2, arg3})
+	stub := fake.MarkSentUnrecordedStub
+	fakeReturns := fake.markSentUnrecordedReturns
+	fake.recordInvocation("MarkSentUnrecorded", []interface{}{arg1, arg2, arg3})
+	fake.markSentUnrecordedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedCallCount() int {
+	fake.markSentUnrecordedMutex.RLock()
+	defer fake.markSentUnrecordedMutex.RUnlock()
+	return len(fake.markSentUnrecordedArgsForCall)
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedCalls(stub func(context.Context, pkg.ItemID, *time.DateTime) (*pkg.Item, error)) {
+	fake.markSentUnrecordedMutex.Lock()
+	defer fake.markSentUnrecordedMutex.Unlock()
+	fake.MarkSentUnrecordedStub = stub
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedArgsForCall(i int) (context.Context, pkg.ItemID, *time.DateTime) {
+	fake.markSentUnrecordedMutex.RLock()
+	defer fake.markSentUnrecordedMutex.RUnlock()
+	argsForCall := fake.markSentUnrecordedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedReturns(result1 *pkg.Item, result2 error) {
+	fake.markSentUnrecordedMutex.Lock()
+	defer fake.markSentUnrecordedMutex.Unlock()
+	fake.MarkSentUnrecordedStub = nil
+	fake.markSentUnrecordedReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) MarkSentUnrecordedReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.markSentUnrecordedMutex.Lock()
+	defer fake.markSentUnrecordedMutex.Unlock()
+	fake.MarkSentUnrecordedStub = nil
+	if fake.markSentUnrecordedReturnsOnCall == nil {
+		fake.markSentUnrecordedReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.markSentUnrecordedReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) NoteAttemptReason(arg1 context.Context, arg2 pkg.ItemID, arg3 string) error {
 	fake.noteAttemptReasonMutex.Lock()
 	ret, specificReturn := fake.noteAttemptReasonReturnsOnCall[len(fake.noteAttemptReasonArgsForCall)]
@@ -2970,6 +3253,77 @@ func (fake *AttentionStore) RecordAttemptForAnswerReturnsOnCall(i int, result1 *
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutor(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string, arg7 string, arg8 *time.DateTime) (*pkg.DeliveryAttempt, error) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	ret, specificReturn := fake.recordAttemptForAnswerWithExecutorReturnsOnCall[len(fake.recordAttemptForAnswerWithExecutorArgsForCall)]
+	fake.recordAttemptForAnswerWithExecutorArgsForCall = append(fake.recordAttemptForAnswerWithExecutorArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 pkg.DeliveryOutcome
+		arg5 string
+		arg6 string
+		arg7 string
+		arg8 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8})
+	stub := fake.RecordAttemptForAnswerWithExecutorStub
+	fakeReturns := fake.recordAttemptForAnswerWithExecutorReturns
+	fake.recordInvocation("RecordAttemptForAnswerWithExecutor", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8})
+	fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorCallCount() int {
+	fake.recordAttemptForAnswerWithExecutorMutex.RLock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.RUnlock()
+	return len(fake.recordAttemptForAnswerWithExecutorArgsForCall)
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorCalls(stub func(context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, string, *time.DateTime) (*pkg.DeliveryAttempt, error)) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	fake.RecordAttemptForAnswerWithExecutorStub = stub
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorArgsForCall(i int) (context.Context, pkg.ItemID, string, pkg.DeliveryOutcome, string, string, string, *time.DateTime) {
+	fake.recordAttemptForAnswerWithExecutorMutex.RLock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.RUnlock()
+	argsForCall := fake.recordAttemptForAnswerWithExecutorArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6, argsForCall.arg7, argsForCall.arg8
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorReturns(result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	fake.RecordAttemptForAnswerWithExecutorStub = nil
+	fake.recordAttemptForAnswerWithExecutorReturns = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordAttemptForAnswerWithExecutorReturnsOnCall(i int, result1 *pkg.DeliveryAttempt, result2 error) {
+	fake.recordAttemptForAnswerWithExecutorMutex.Lock()
+	defer fake.recordAttemptForAnswerWithExecutorMutex.Unlock()
+	fake.RecordAttemptForAnswerWithExecutorStub = nil
+	if fake.recordAttemptForAnswerWithExecutorReturnsOnCall == nil {
+		fake.recordAttemptForAnswerWithExecutorReturnsOnCall = make(map[int]struct {
+			result1 *pkg.DeliveryAttempt
+			result2 error
+		})
+	}
+	fake.recordAttemptForAnswerWithExecutorReturnsOnCall[i] = struct {
+		result1 *pkg.DeliveryAttempt
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) RecordAttemptWithReason(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 pkg.DeliveryOutcome, arg5 string, arg6 string) (*pkg.DeliveryAttempt, error) {
 	fake.recordAttemptWithReasonMutex.Lock()
 	ret, specificReturn := fake.recordAttemptWithReasonReturnsOnCall[len(fake.recordAttemptWithReasonArgsForCall)]
@@ -3037,6 +3391,71 @@ func (fake *AttentionStore) RecordAttemptWithReasonReturnsOnCall(i int, result1 
 		result1 *pkg.DeliveryAttempt
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *AttentionStore) RecordSubmitIntent(arg1 context.Context, arg2 pkg.ItemID, arg3 string, arg4 int64, arg5 bool) error {
+	fake.recordSubmitIntentMutex.Lock()
+	ret, specificReturn := fake.recordSubmitIntentReturnsOnCall[len(fake.recordSubmitIntentArgsForCall)]
+	fake.recordSubmitIntentArgsForCall = append(fake.recordSubmitIntentArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+		arg4 int64
+		arg5 bool
+	}{arg1, arg2, arg3, arg4, arg5})
+	stub := fake.RecordSubmitIntentStub
+	fakeReturns := fake.recordSubmitIntentReturns
+	fake.recordInvocation("RecordSubmitIntent", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.recordSubmitIntentMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) RecordSubmitIntentCallCount() int {
+	fake.recordSubmitIntentMutex.RLock()
+	defer fake.recordSubmitIntentMutex.RUnlock()
+	return len(fake.recordSubmitIntentArgsForCall)
+}
+
+func (fake *AttentionStore) RecordSubmitIntentCalls(stub func(context.Context, pkg.ItemID, string, int64, bool) error) {
+	fake.recordSubmitIntentMutex.Lock()
+	defer fake.recordSubmitIntentMutex.Unlock()
+	fake.RecordSubmitIntentStub = stub
+}
+
+func (fake *AttentionStore) RecordSubmitIntentArgsForCall(i int) (context.Context, pkg.ItemID, string, int64, bool) {
+	fake.recordSubmitIntentMutex.RLock()
+	defer fake.recordSubmitIntentMutex.RUnlock()
+	argsForCall := fake.recordSubmitIntentArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+}
+
+func (fake *AttentionStore) RecordSubmitIntentReturns(result1 error) {
+	fake.recordSubmitIntentMutex.Lock()
+	defer fake.recordSubmitIntentMutex.Unlock()
+	fake.RecordSubmitIntentStub = nil
+	fake.recordSubmitIntentReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) RecordSubmitIntentReturnsOnCall(i int, result1 error) {
+	fake.recordSubmitIntentMutex.Lock()
+	defer fake.recordSubmitIntentMutex.Unlock()
+	fake.RecordSubmitIntentStub = nil
+	if fake.recordSubmitIntentReturnsOnCall == nil {
+		fake.recordSubmitIntentReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.recordSubmitIntentReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *AttentionStore) RenewLive(arg1 context.Context) (int, error) {
@@ -3365,6 +3784,71 @@ func (fake *AttentionStore) StageDeltaObservationsEachReturnsOnCall(i int, resul
 	fake.stageDeltaObservationsEachReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *AttentionStore) SubmitIntent(arg1 context.Context, arg2 pkg.ItemID) (*pkg.SubmitIntent, error) {
+	fake.submitIntentMutex.Lock()
+	ret, specificReturn := fake.submitIntentReturnsOnCall[len(fake.submitIntentArgsForCall)]
+	fake.submitIntentArgsForCall = append(fake.submitIntentArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.SubmitIntentStub
+	fakeReturns := fake.submitIntentReturns
+	fake.recordInvocation("SubmitIntent", []interface{}{arg1, arg2})
+	fake.submitIntentMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) SubmitIntentCallCount() int {
+	fake.submitIntentMutex.RLock()
+	defer fake.submitIntentMutex.RUnlock()
+	return len(fake.submitIntentArgsForCall)
+}
+
+func (fake *AttentionStore) SubmitIntentCalls(stub func(context.Context, pkg.ItemID) (*pkg.SubmitIntent, error)) {
+	fake.submitIntentMutex.Lock()
+	defer fake.submitIntentMutex.Unlock()
+	fake.SubmitIntentStub = stub
+}
+
+func (fake *AttentionStore) SubmitIntentArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.submitIntentMutex.RLock()
+	defer fake.submitIntentMutex.RUnlock()
+	argsForCall := fake.submitIntentArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) SubmitIntentReturns(result1 *pkg.SubmitIntent, result2 error) {
+	fake.submitIntentMutex.Lock()
+	defer fake.submitIntentMutex.Unlock()
+	fake.SubmitIntentStub = nil
+	fake.submitIntentReturns = struct {
+		result1 *pkg.SubmitIntent
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) SubmitIntentReturnsOnCall(i int, result1 *pkg.SubmitIntent, result2 error) {
+	fake.submitIntentMutex.Lock()
+	defer fake.submitIntentMutex.Unlock()
+	fake.SubmitIntentStub = nil
+	if fake.submitIntentReturnsOnCall == nil {
+		fake.submitIntentReturnsOnCall = make(map[int]struct {
+			result1 *pkg.SubmitIntent
+			result2 error
+		})
+	}
+	fake.submitIntentReturnsOnCall[i] = struct {
+		result1 *pkg.SubmitIntent
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *AttentionStore) SweepAnswered(arg1 context.Context, arg2 time.Duration) (int, error) {

@@ -45,19 +45,29 @@ The claim also records the card's payload digest, and the guard compares it with
 item's current payload: a card re-pushed with different content under the same item id
 cannot inherit the claim.
 
-Three refusals, all `409` with nothing recorded:
+Four refusals, all `409` with nothing recorded:
 
 - a supplied `resolved_by` that does not equal the live claim's resolver;
 - an `invocation:`-prefixed `resolved_by` when **no** claim is live (a hook that has
   already given up, or a click queued for a prompt that has been replaced);
-- a live claim whose `expect_digest` does not match the item's current payload.
+- a live claim whose `expect_digest` does not match the item's current payload;
+- a board-shaped answer (no resolver, no invocation id) on an **interactive** card
+  with no live claim — there is no channel the board can deliver through, so the
+  refusal names the pane.
 
-**Known residual:** an answer carrying **no** resolver and no invocation id is still
-admitted with no claim, exactly as before this path existed. No stored field records
-whether a card came from a headless worker or a tab session, so refusing it would
-break the headless release path; closing it needs a push-time `worker_mode`. The
-board never produces that shape — it sends the `invocation_id` its row carried — so
-the residual is reachable only by an arm that already answers cards directly.
+The board's `can_release` and the store's admission are the SAME condition
+(`pkg.Item.AnswerDeliverableByBoard`): an open, unanswered `permission` card is
+answerable on the board when a live claim holds it **or** when the card's producer
+has no pane channel of its own. `worker_mode` (stamped at push time from the
+wrapper's own session mode) supplies the second half:
+
+- `headless` — no pane; the wrapper owns its stdin, so a claimless answer is its
+  only route. The board renders Allow/Deny with no invocation id.
+- `interactive` — a pane and an operator; a claimless answer is refused, and the
+  board renders "answer in the pane" with the jump link.
+- absent (legacy, created before `worker_mode` existed) — admitted and counted
+  rather than stranded, and rendered as answerable, so a pre-existing headless card
+  is not dead-ended at deploy time.
 
 **An arm that is not the board reads the invocation from the item.** The board is
 not the only surface that answers a `permission` card: a manager woken on a parked
@@ -93,6 +103,10 @@ worker that raised it.
   is live, not after it expired, not after the human answered in the pane.
 - A failed `delivered` receipt after stdout changes nothing about the release and is
   recorded, never retried.
+- The board renders Allow/Deny exactly where the store admits an answer: a live
+  claim, or a headless/legacy card. An interactive card with no live claim renders
+  the pane instruction and its jump link, and the store refuses a board-shaped
+  decision for it.
 
 ## Why the claim and not the item's state
 

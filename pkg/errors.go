@@ -79,6 +79,23 @@ var (
 	// place — they sit on closed items and are the schema page's counterexamples.
 	ErrInvalidSessionID = stderrors.New("invalid session id")
 
+	// ErrResolverWithoutVerdict refuses an answer that names a resolver but
+	// carries no verdict — `resolved_by` set with `decision`, `answer` and
+	// `answers` all empty.
+	//
+	// ⚠️ The COMBINATION is refused, not the individual fields. `Attention Item
+	// Schema` silences 9 and 11 deliberately accept an omitted `decision` and an
+	// omitted `provenance_class`, on the ground that an absent value reads as a
+	// pre-change item rather than as an error. That reasoning cannot reach this
+	// combination: `resolved_by` was added on 2026-09-23 (silence 10), so no item
+	// answered before the field existed can carry it. Silence 28 states the rule,
+	// and both narrower silences are marked narrowed rather than reversed.
+	//
+	// The record it prevents is the one measured on card 3b682a0d on 2026-12-06:
+	// `resolved_by` present, `decision: null · answer: null`, `state: answered` —
+	// a manager's "no" indistinguishable from an answer that was lost.
+	ErrResolverWithoutVerdict = stderrors.New("resolver recorded with no verdict")
+
 	// ErrInvalidLivenessRef is returned when a liveness ref is not one of the
 	// three models, or carries no value.
 	ErrInvalidLivenessRef = stderrors.New("invalid liveness ref")
@@ -203,6 +220,34 @@ var (
 	// of the schema's table. The transition exists; this caller is not entitled
 	// to it while an answer is undelivered.
 	ErrHeldCardCloseNeedsArm = stderrors.New("held card close needs arm")
+
+	// ErrUnansweredQuestionClose is returned when a close naming a NON-OPERATOR
+	// arm is attempted on an open, UNANSWERED card that carries `options`.
+	//
+	// Such a card is a live question put to the operator, and the close route's
+	// arm-caused write records no answer — it writes `answered_by` with
+	// `answered_at` unset, the schema's ACK row. On an ack item that row is the
+	// acknowledgement; on a question card it reads "acknowledged" while the
+	// question was never put to anyone, and `closed` is terminal, so the
+	// operator's only answer path is consumed. Measured 2026-12-01: a Fleet
+	// Manager session dismissed 11 `close-obsolete-decide:*` pick cards within
+	// 29–58 s of their posting, `answer: null`; eleven days later every one of
+	// those groups was still a live, operator-answerable question.
+	//
+	// ⚠️ TWO paths stay legal, and the refusal is keyed on neither. An EMPTY arm
+	// is a producer withdrawing its own card — it names no actor and answers
+	// nothing, so there is no acknowledgement to mistake for an answer. An
+	// OPERATOR arm (the board's corner X, `attention-board`) is the operator
+	// deliberately retiring the question. Neither may be refused here, or the
+	// producer-withdrawal route and the operator's own control both break.
+	//
+	// ⚠️ It is deliberately NOT ErrOperatorTierLowerArm. That gate is about who
+	// may settle a card whose tier is operator; this one fires on a card of ANY
+	// tier that carries a question, because an unanswered question is not the
+	// closer's to retire at all.
+	ErrUnansweredQuestionClose = stderrors.New(
+		"unanswered question card closed by a non-operator arm",
+	)
 
 	// ErrFlagReasonRequired is returned when a flag carries no usable reason —
 	// empty, absent or whitespace-only. The store refuses before writing

@@ -19,7 +19,9 @@ separate operator-tier class with its own producer path.
 An item is operator-tier when its `answer_mechanism` is **not** `permission` and one of these
 holds:
 
-- its `interrupt_class` is `approve` (or its `decision` alias), or
+- its `interrupt_class` is `approve` and the command its payload fences names one of
+  the operator words below, or the payload fences no command at all, or
+- its `interrupt_class` is `decision`, or
 - its `interrupt_class` is `pick` and its producer kind is `manager`, or
 - its `interrupt_class` is `pick`, its producer kind is `session`, and its payload matches one of
   the operator words below.
@@ -48,6 +50,43 @@ Any other producer kind is unrated.
 | 15 | approve: |
 
 Matching is case-insensitive and word-bounded, exactly as the probe's `re.I` + `\b`.
+
+## How an `approve` card is tiered
+
+An `approve` card carries the command the approve-run helper will execute, fenced in its
+payload. `resolveTarget` tiers it in this order, and the first step that decides wins:
+
+1. **The operator-word rule** (`approveCommandIsOperatorOnly`, `pkg/approve-command.go`) on the
+   **fenced command** — never the reason prose above it. A command naming an operator word is
+   the operator's, whatever the classifier says. An operator word anywhere in the command counts,
+   including inside a quoted argument: the rule can only move a card toward the operator, so the
+   coarser match is the safe direction.
+2. **The script-file rule** (`approveCommandRunsScriptFile`,
+   `pkg/approve-command-script-file.go`) on the same command. A command that runs a script file
+   — an interpreter handed a file, a path script, an inline program, or a launcher naming one —
+   is the operator's, because the script's body is code no answer-side check has read.
+   `claude-supervisor`'s `gate-answer-check.py` refuses exactly these cards in its clause 3
+   ("Bash runs a script file — unseen code"), so no manager may answer one; routing it to a
+   manager tier only parks it until the escalation window expires. The store's predicate is a
+   deliberate **superset** of that refusal: over-reserving costs the manager's convenience,
+   under-reserving restores the wait.
+3. **The classifier's verdict** (`approveCommandIsManager`) on the same command. Only a
+   `manager` or `allowlist` verdict lets the card fall through to its structural owner.
+4. **Anything else is the operator's** — no classifier attached, a failed or timed-out call, an
+   unknown tier, or a payload with no fenced command. This is the fail-closed direction: an
+   undetermined class never defaults to the structural owner.
+
+A `permission` card is excluded from all four steps — it is also `approve`-class but carries a
+`Tool: text` payload, and it is tiered by the permission rule above.
+
+Steps 1 and 2 are pure reads of the fenced command and run before step 3, which spawns a
+classifier subprocess with a timeout: a card either string rule already reserves for the operator
+never pays for the classifier's opinion.
+
+The two repos are kept in step by a drift test, not by this page:
+`pkg/approve-command-script-file_internal_test.go` imports the installed
+`gate-answer-check.py` and fails when it refuses a command the store would allow. The test skips
+where claude-supervisor is not installed, so it guards the operator's machine rather than CI.
 
 ## Which arms may settle one
 

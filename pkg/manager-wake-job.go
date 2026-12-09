@@ -103,10 +103,69 @@ type ManagerWakeEmission struct {
 	// ItemIDs is every attention item the wake named. It is empty for a
 	// transcript wake, which names no card.
 	ItemIDs []ItemID `json:"item_ids,omitempty"`
+	// ItemCreatedAt is each named item's own CreatedAt, in the same order as
+	// ItemIDs.
+	//
+	// ⚠️ "Same length as ItemIDs" holds only for records written after this field
+	// existed. Every earlier line in the log carries ItemIDs with no
+	// ItemCreatedAt, so a reader MUST tolerate a missing or short array and fall
+	// back to the id alone rather than indexing it.
+	//
+	// ⚠️ It exists because an item id is NOT unique across incarnations. The id
+	// is `sha256(session:kind:detail)`, so a card that is closed and later raised
+	// again reuses it, and a reopen or a duplicate-suppressed push rewrites the
+	// item's CreatedAt in place. A join keyed on the id alone therefore pairs an
+	// old emission with a new creation. Carrying the creation stamp the wake
+	// actually saw makes the pair unambiguous: (ItemID, CreatedAt) names one
+	// incarnation.
+	//
+	// It is parallel to ItemIDs rather than a struct per item so a reader that
+	// only wants ids keeps the existing `item_ids` shape. A record that names no
+	// card carries neither field.
+	ItemCreatedAt []libtime.DateTime `json:"item_created_at,omitempty"`
+	// Carrier is which path typed the wake: `typed_line` for the pane write the
+	// job makes itself, `store_drain` for the turn-boundary drain. Empty on
+	// records written before this field existed.
+	//
+	// ⚠️ It is what lets a latency measurement split the two populations. Without
+	// it a reader can see that a card was woken but not whether its composer was
+	// free (typed line) or busy past the budget (drain) — and those are the two
+	// distributions the defect is about.
+	Carrier string `json:"carrier,omitempty"`
 	// ManagerSession is the manager session the wake was typed into.
 	ManagerSession string `json:"manager_session"`
 	// EmittedAt is the clock reading the write was made at.
 	EmittedAt libtime.DateTime `json:"emitted_at"`
+}
+
+// newBatchEmission builds one emission naming every item in one delivery.
+//
+// ⚠️ It is the ONE place the parallel-array invariant lives: ids and creation
+// stamps are appended together, so they cannot drift apart, and the single-id
+// field is set only when the delivery named exactly one card.
+func newBatchEmission(
+	manager string,
+	carrier string,
+	at libtime.DateTime,
+	items []Item,
+) ManagerWakeEmission {
+	ids := make([]ItemID, 0, len(items))
+	createdAt := make([]libtime.DateTime, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ItemID)
+		createdAt = append(createdAt, item.CreatedAt)
+	}
+	emission := ManagerWakeEmission{
+		ManagerSession: manager,
+		Carrier:        carrier,
+		EmittedAt:      at,
+		ItemIDs:        ids,
+		ItemCreatedAt:  createdAt,
+	}
+	if len(ids) == 1 {
+		emission.ItemID = ids[0]
+	}
+	return emission
 }
 
 // ManagerWakeEmissionSink records one emission.
@@ -328,16 +387,61 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 		return nil
 	}
 	defer j.passMu.Unlock()
+	startedAt := j.currentDateTimeGetter.Now()
 	pass, err := j.newPass(ctx)
 	if err != nil {
 		return err
 	}
+	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
+	// resolveFleetManager, liveManagers, addLiveGoalOwners (a ReadDir walk over
+	// goal pages) and resolveProvenance. It is deliberately NOT called read_s:
+	// naming it after the store read is the misattribution that made two earlier
+	// readings wrong. store_s and transcript_s below are the arms that do the
+	// typing, and they are the ones that answer "where did the pass go".
+	setupAt := j.currentDateTimeGetter.Now()
+	// One pass over every manager. channelAbortTouched is a monotonic total, so the
+	// before/after delta is this pass's touched-path count — exact because WakeOnce
+	// holds passMu and overlapping passes are skipped. The cap is ONE global map, so
+	// the union across managers is the number the cap question needs, not any single
+	// manager's GateStates count.
+	touchedBefore := channelAbortTouched.Load()
 	for _, manager := range pass.managers {
 		if ctx.Err() != nil {
 			return nil
 		}
 		pass.wake(manager)
 	}
+	touched := channelAbortTouched.Load() - touchedBefore
+	channelAbortTouchedPerPass.Store(touched)
+	glog.V(2).Infof(
+		"job=manager-wake action=channel_abort_pass_touched touched=%d managers=%d",
+		touched, len(pass.managers),
+	)
+	pending := 0
+	for _, byProducer := range j.pending {
+		for _, batch := range byProducer {
+			pending += len(batch.items)
+		}
+	}
+	pass.stats.pending = pending
+	glog.V(2).Infof(
+		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d",
+		setupAt.Sub(startedAt).Duration().Seconds(),
+		pass.stats.storeS,
+		pass.stats.transcriptS,
+		pass.stats.gateReadsS,
+		pass.stats.storeViewsS,
+		pass.stats.observeS,
+		pass.stats.typingS,
+		j.currentDateTimeGetter.Now().Sub(startedAt).Duration().Seconds(),
+		len(pass.managers),
+		len(pass.items),
+		pass.stats.kept,
+		pass.stats.enqueued,
+		pass.stats.flushed,
+		pass.stats.pending,
+		pass.stats.parked,
+	)
 	return nil
 }
 
@@ -387,6 +491,46 @@ type wakePass struct {
 	// matches. Without this, one pass costs items × managers × goal pages.
 	tierCache map[string]tierResolution
 	now       libtime.DateTime
+	// stats is this pass's work tally and per-stage time, logged once at the end
+	// as action=pass_elapsed. ⚠️ It exists because the job could not say WHERE a
+	// pass's time went: between `keeps()`, the enqueue condition, the flush gate
+	// and the transcript arm, a pass was a black box, and every attempt to
+	// attribute its cost from the outside was an inference rather than a reading.
+	stats passStats
+}
+
+// passStats is one pass's countable work and its per-stage time.
+//
+// ⚠️ The counts alone cannot say where a pass's seconds went — two passes with
+// identical kept/enqueued/flushed can differ by tens of seconds depending on
+// typing and transcript cost — so the two arms of `wake()` carry their own
+// elapsed time as well.
+type passStats struct {
+	// kept is how many (manager, item) PAIRS `keeps()` admitted. It is not
+	// comparable with the pass's distinct item count.
+	kept int
+	// enqueued is how many entries entered a batch buffer this pass.
+	enqueued int
+	// flushed is how many entries a batch actually typed this pass.
+	flushed int
+	// parked is how many managers the pass skipped for a park.
+	parked int
+	// pending is how many entries were still buffered when the pass ended. A
+	// pass with enqueued > 0 and flushed == 0 is not necessarily slow: the batch
+	// may be waiting out its window, a park, or the wake budget, and this count
+	// is what tells those apart.
+	pending int
+	// storeS and transcriptS are the two arms of `wake()`, summed over managers.
+	storeS      float64
+	transcriptS float64
+	// The transcript arm is four calls per manager. Timing the arm says it is
+	// expensive, not which call is — and a fix aimed at the arm rather than at
+	// the call repeats the mistake of fixing the stage above the one holding the
+	// time. These four split it.
+	gateReadsS  float64
+	storeViewsS float64
+	observeS    float64
+	typingS     float64
 }
 
 // tierResolution is one memoised OwnerTier answer.
@@ -627,11 +771,21 @@ func (p *wakePass) resolveProvenance() Provenances {
 // the transcript-and-registry arm when it is wired.
 func (p *wakePass) wake(manager string) {
 	if reason, parked := p.job.parks[manager]; parked {
+		p.stats.parked++
 		glog.V(3).Infof("job=manager-wake action=parked manager=%s reason=%q", manager, reason)
 		return
 	}
+	// The two arms are timed apart because they have different fixes: the store
+	// arm is keeps() plus the flush gate, the transcript arm is GateStates,
+	// tracker.Observe and reposts. Counts alone cannot tell a pass that typed
+	// nothing from one that typed the same amount slowly.
+	storeStartedAt := p.job.currentDateTimeGetter.Now()
 	p.wakeStore(manager)
+	transcriptStartedAt := p.job.currentDateTimeGetter.Now()
 	p.wakeTranscript(manager)
+	transcriptEndedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.storeS += transcriptStartedAt.Sub(storeStartedAt).Duration().Seconds()
+	p.stats.transcriptS += transcriptEndedAt.Sub(transcriptStartedAt).Duration().Seconds()
 }
 
 // wakeStore computes one manager's kept set from the store and delivers the
@@ -653,6 +807,7 @@ func (p *wakePass) wakeStore(manager string) {
 			continue
 		}
 		kept[item.ItemID] = item
+		p.stats.kept++
 		if last, seen := previous[item.ItemID]; seen && !p.stale(last) {
 			next[item.ItemID] = last
 			continue
@@ -662,6 +817,7 @@ func (p *wakePass) wakeStore(manager string) {
 	p.prunePending(manager, kept)
 	for id := range p.flushPending(manager, kept) {
 		next[id] = p.now
+		p.stats.flushed++
 	}
 	p.commit(manager, next)
 }
@@ -687,6 +843,7 @@ func (p *wakePass) enqueue(manager string, item Item) {
 	}
 	batch.items = append(batch.items, item)
 	batch.lastSeen = p.now
+	p.stats.enqueued++
 }
 
 // managerOpenSessionSet is the set of sessions holding at least one open store
@@ -960,15 +1117,36 @@ func (p *wakePass) commit(manager string, next map[ItemID]libtime.DateTime) {
 
 // trackedFor returns the manager's own session plus every ledger row it spawned,
 // sorted so one pass is reproducible.
+//
+// ⚠️ **A child that is ITSELF a manager is not tracked by its spawner.** The
+// child already tracks its own session — it is the first entry of its own
+// trackedFor — so tracking it here as well makes TWO managers observe the same
+// `park:<sid>` and both hand it to `retractPark`: one closes the card, the
+// other fails `transition closed -> closed`. Measured 2026-12-08 in the
+// controller log: 18 `park_retract_error` lines across six keys, and five of
+// them (`4be01958`, `ccde8bc5`, `93e8988a`, `40837d6c`, `097534a3`) are exactly
+// this pair — a manager row spawned by another manager, retracted by both.
+// `ccde8bc5` is recorded from the child's side; its spawner `cb9bd67c` logged
+// five `park_retracted` on the same key.
+//
+// ⚠️ The session's own manager tier wins over its spawn edge, which is the same
+// precedence `keeps()` already applies when it routes a manager's own card to
+// that manager (`sessionID == manager`) rather than to its spawner. A
+// non-manager child stays here: it tracks nothing of its own, so its spawner is
+// the only manager that can withdraw its park.
 func (p *wakePass) trackedFor(manager string) []string {
 	sessions := []string{manager}
 	for sessionID, entry := range p.owners {
 		if sessionID == manager {
 			continue
 		}
-		if entry.SpawnerSessionID == manager {
-			sessions = append(sessions, sessionID)
+		if entry.SpawnerSessionID != manager {
+			continue
 		}
+		if entry.Role == managerLedgerRole {
+			continue
+		}
+		sessions = append(sessions, sessionID)
 	}
 	sort.Strings(sessions)
 	return sessions
@@ -989,7 +1167,10 @@ func (p *wakePass) wakeTranscript(manager string) {
 	if _, parked := p.job.parks[manager]; parked {
 		return
 	}
+	gateReadsStartedAt := p.job.currentDateTimeGetter.Now()
 	states, err := source.GateStates(p.ctx, p.trackedFor(manager), managerOpenSessionSet(p.items))
+	storeViewsStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.gateReadsS += storeViewsStartedAt.Sub(gateReadsStartedAt).Duration().Seconds()
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=transcript_error manager=%s error=%v", manager, err,
@@ -997,12 +1178,16 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	open, answered := p.managerStoreViews(states)
+	observeStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.storeViewsS += observeStartedAt.Sub(storeViewsStartedAt).Duration().Seconds()
 	outcome, err := tracker.Observe(p.ctx, ManagerGateObserveInput{
 		Manager:  manager,
 		States:   states,
 		Open:     open,
 		Answered: answered,
 	})
+	typingStartedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.observeS += typingStartedAt.Sub(observeStartedAt).Duration().Seconds()
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=gate_observe_error manager=%s error=%v", manager, err,
@@ -1010,6 +1195,8 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	p.typeGateRecords(manager, states, outcome.Records)
+	typingEndedAt := p.job.currentDateTimeGetter.Now()
+	p.stats.typingS += typingEndedAt.Sub(typingStartedAt).Duration().Seconds()
 	for _, request := range outcome.Reposts {
 		p.postRepost(manager, request)
 	}
@@ -1192,17 +1379,39 @@ func (p *wakePass) postRepost(manager string, request ManagerRepostRequest) {
 // retractPark closes one open park card whose session has stopped being parked.
 // A producer retract carries no answering arm — the manager is withdrawing its
 // own card, not recording an operator decision.
-func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) {
-	if _, err := p.job.store.Close(p.ctx, retract.ItemID, "", nil); err != nil {
+//
+// ⚠️ The close is IDEMPOTENT, because the card this pass selected may already be
+// closed. The pass reads the open set once (newPass) and closes from that
+// snapshot, so another closer — the board arm, the answered sweep, an expiry —
+// can retire the card in the gap. Measured 2026-12-07 on `park:d8c941d1`: the
+// board arm closed the card at 19:22:08 and this retract ran at 19:22:45, 38 s
+// into the pass, so the old Close logged `transition closed -> closed` for a
+// withdrawal whose intent was already satisfied. `park_retract_already_closed`
+// is that outcome, at the same verbosity as a successful retract; it is not an
+// error and must not be counted as one.
+//
+// It reports whether this call performed the close, so a spec can drive the
+// stale-snapshot shape directly instead of reading a log line.
+func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) bool {
+	closed, err := p.job.store.CloseIfOpen(p.ctx, retract.ItemID)
+	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=park_retract_error manager=%s key=%s error=%v",
 			manager, retract.DedupKey, err,
 		)
-		return
+		return false
+	}
+	if !closed {
+		glog.V(2).Infof(
+			"job=manager-wake action=park_retract_already_closed manager=%s key=%s",
+			manager, retract.DedupKey,
+		)
+		return false
 	}
 	glog.V(2).Infof(
 		"job=manager-wake action=park_retracted manager=%s key=%s", manager, retract.DedupKey,
 	)
+	return true
 }
 
 // stale reports whether an entry's last emission is old enough to re-type. The
@@ -1609,22 +1818,11 @@ func (p *wakePass) recordBatch(manager string, items []Item) {
 	if p.job.sink == nil {
 		return
 	}
-	ids := make([]ItemID, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ItemID)
-	}
-	emission := ManagerWakeEmission{
-		ManagerSession: manager,
-		EmittedAt:      p.now,
-		ItemIDs:        ids,
-	}
-	if len(ids) == 1 {
-		emission.ItemID = ids[0]
-	}
+	emission := newBatchEmission(manager, WakeCarrierTypedLine, p.now, items)
 	if err := p.job.sink.Append(p.ctx, emission); err != nil {
 		glog.Warningf(
 			"job=manager-wake action=emission_error items=%d manager=%s error=%v",
-			len(ids),
+			len(emission.ItemIDs),
 			manager,
 			err,
 		)

@@ -88,6 +88,26 @@ const (
 	// is still open, and no answer was routed.
 	ErrorCodeHeldCardCloseNeedsArm = "HELD_CARD_CLOSE_NEEDS_ARM"
 
+	// ErrorCodeUnansweredQuestionClose is the code a caller receives when it
+	// closes an open, unanswered card that carries `options` naming an arm that
+	// is not the operator's.
+	//
+	// Such a card is a live question, and the close route's arm-caused write
+	// records no answer: it stamps `answered_by` with `answered_at` unset — the
+	// schema's ACK row. On a question card that row reads "acknowledged" while
+	// the question was never put to anyone, and `closed` is terminal, so the
+	// operator's only answer path is consumed. Measured 2026-12-01: 11
+	// `close-obsolete-decide:*` cards dismissed by a manager's arm within a
+	// minute of posting, still live questions eleven days later.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed
+	// and named a real, open item, so the caller's fix is to leave the question
+	// to the operator (or to withdraw it naming no arm) rather than to correct a
+	// body. It is deliberately not ErrorCodeOperatorTierLowerArm either — that
+	// code is about who may settle a card whose TIER is operator, while this one
+	// refuses the retirement of a question on any tier.
+	ErrorCodeUnansweredQuestionClose = "UNANSWERED_QUESTION_CLOSE"
+
 	// ErrorCodeFlagReasonRequired is the code a caller receives when a flag
 	// carries no usable reason. Distinct from ErrorCodeValidation: the request
 	// may be well-formed JSON and still name no reason, and the caller's fix is
@@ -109,6 +129,17 @@ const (
 	// ITEM_CLOSED or ALREADY_ANSWERED either — the card is still open and no
 	// answer was routed.
 	ErrorCodeOperatorTierLowerArm = "OPERATOR_TIER_LOWER_ARM"
+
+	// ErrorCodeNoLiveClaim is the code a caller receives when it posts a
+	// board-shaped (resolver-less) decision for an interactive card that has no
+	// live hook invocation. There is no channel the board can deliver through, so
+	// only the pane can release the prompt.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed and
+	// named a real, open item, so the caller's fix is to answer in the pane rather
+	// than to correct a body. It is deliberately not ALREADY_ANSWERED or
+	// ITEM_CLOSED either — the card is still open and no answer was routed.
+	ErrorCodeNoLiveClaim = "NO_LIVE_CLAIM"
 
 	// ErrorCodeManagerTierAnswerGrace is the code a caller receives when an
 	// automated arm answers a `permission` card the routine policy held for a

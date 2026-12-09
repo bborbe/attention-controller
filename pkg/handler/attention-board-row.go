@@ -11,6 +11,7 @@ package handler
 import (
 	"context"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -69,6 +70,13 @@ type boardRow struct {
 	TaskURL  string
 	GoalURL  string
 	TopicURL string
+	// SubjectName and SubjectHref are the card's About line — what the card is
+	// ABOUT, which for a manager's blocker card is a row it does not own. Both
+	// are empty when the item declares no subject, when the named page no longer
+	// exists, or when it names another vault; a link already carried by the
+	// provenance line is dropped there rather than shown twice.
+	SubjectName string
+	SubjectHref string
 	// Claim is the live hook invocation holding this card, or nil when no
 	// invocation is waiting. It is what lets the board offer a decision only
 	// where the decision can actually be released.
@@ -76,16 +84,41 @@ type boardRow struct {
 }
 
 // CanRelease reports whether the board may offer a decision for this row: an
-// open, unanswered `permission` card whose hook invocation is live.
+// open, unanswered `permission` card the board can actually deliver.
 //
 // ⚠️ The AnsweredAt guard is load-bearing. A HELD card (open, answered_at set,
 // delivery not yet observed) already carries its verdict; offering a second
 // decision there would overwrite a binding the asking prompt is still waiting on.
+//
+// The claimless half is delegated to pkg.Item.AnswerDeliverableByBoard so the
+// page's control and the store's admission cannot disagree: a live claim can
+// release a tab prompt, a headless (or legacy) card has the wrapper's stdin as its
+// only channel, and an interactive card with no live claim has neither — only its
+// pane can release it.
+//
+// ⚠️ A LEGACY card carries no `worker_mode`, so "the store admits it" is not the
+// same as "the board can release it". Whether a pane was RECORDED is the signal,
+// not whether it resolved: a card with a recorded pane was raised in a tab
+// session and, with no live invocation, only the pane can release it (card
+// 049c338e's shape) — including a recorded-but-unroutable pane, where the listing
+// proved the pane is not this session's. Only a card with NO recorded pane is a
+// headless prompt whose claimless answer is its only channel (92d1eda6's shape).
+// A declared mode needs no guess.
+//
+// ⚠️ The narrowing applies ONLY when no claim is live: a live invocation can
+// deliver a legacy card's answer whatever pane was recorded, so hiding the
+// control there would refuse a decision the hook would actually release. The
+// board is deliberately STRICTER than the store only in the claimless case, never
+// looser anywhere: it never offers a control the store would refuse, and it never
+// withholds one the hook would deliver.
 func (r boardRow) CanRelease() bool {
-	return r.Claim != nil &&
-		r.Item.AnswerMechanism == pkg.PermissionAnswerMechanism &&
-		r.Item.State == pkg.OpenState &&
-		r.Item.AnsweredAt == nil
+	if !r.Item.AnswerDeliverableByBoard(r.Claim != nil) {
+		return false
+	}
+	if r.Item.IsLegacyWorkerMode() && r.Claim == nil && r.Provenance.PaneRecorded {
+		return false
+	}
+	return true
 }
 
 // Undeliverable reports whether this card's answer failed to reach the asking
@@ -126,7 +159,28 @@ func newBoardRow(
 	claim *pkg.Claim,
 	speak bool,
 	vaultName string,
+	vaultDir string,
+	pages *pkg.SessionPageIndex,
 ) boardRow {
+	// A session that anchors no task may still manage a goal or topic page, and
+	// that page is the only body of work its card can name. The task lookup
+	// missed, so the join is made here instead — once per row, against an index
+	// the caller built once per request.
+	provenance = withManagerPage(provenance, item, pages)
+	subjectName, subjectPath := resolveSubject(vaultName, vaultDir, item)
+	// Each distinct navigation value renders once: a subject already on the
+	// About line is dropped from the provenance line rather than repeated.
+	if subjectPath != "" {
+		if provenance.TaskPath == subjectPath {
+			provenance.TaskName, provenance.TaskPath = "", ""
+		}
+		if provenance.GoalPath == subjectPath {
+			provenance.GoalName, provenance.GoalPath = "", ""
+		}
+		if provenance.TopicPath == subjectPath {
+			provenance.TopicName, provenance.TopicPath = "", ""
+		}
+	}
 	row := boardRow{
 		Item:        item,
 		Provenance:  provenance,
@@ -137,6 +191,8 @@ func newBoardRow(
 		TaskURL:     vaultFileURL(vaultName, provenance.TaskPath),
 		GoalURL:     vaultFileURL(vaultName, provenance.GoalPath),
 		TopicURL:    vaultFileURL(vaultName, provenance.TopicPath),
+		SubjectName: subjectName,
+		SubjectHref: vaultFileURL(vaultName, subjectPath),
 		AnsweredAt:  item.AnsweredAt,
 		Risk:        pkg.RiskOf(item, provenance.ProductionTouching),
 		BlastRadius: pkg.BlastRadiusOf(item),
@@ -154,6 +210,65 @@ func newBoardRow(
 	// task title is cleared, because the task link already carries it.
 	row.Provenance.SessionName = navigationSessionName(row.Provenance)
 	return row
+}
+
+// withManagerPage fills a manager's goal or topic from the page whose
+// `claude_session_id` names its session, when that session anchors no task.
+//
+// ⚠️ Three guards, each load-bearing. No index (no configured vault) resolves
+// nothing. A row that already resolved a TASK keeps the task's own goal and
+// topic — a task's `goals:` list is the authoritative parent, and a page stamp
+// must never override it. And an `owner:` liveness ref is skipped outright: it
+// names the session the ANSWER belongs to, so joining it would stamp a manager's
+// body of work onto a card about somebody else's.
+func withManagerPage(
+	provenance pkg.Provenance,
+	item pkg.Item,
+	pages *pkg.SessionPageIndex,
+) pkg.Provenance {
+	if pages == nil || provenance.TaskPath != "" || pkg.OwnerRef(item) {
+		return provenance
+	}
+	goalName, goalPath, topicName, topicPath := pages.LookupPaths(pkg.SessionIDOf(item))
+	provenance.GoalName = goalName
+	provenance.GoalPath = goalPath
+	provenance.TopicName = topicName
+	provenance.TopicPath = topicPath
+	return provenance
+}
+
+// subjectDirs maps a subject kind to the vault directory its pages live in.
+var subjectDirs = map[pkg.SubjectKind]string{
+	pkg.SubjectTask:  "25 Tasks",
+	pkg.SubjectGoal:  "24 Goals",
+	pkg.SubjectTopic: "23 Topics",
+}
+
+// resolveSubject turns a card's declared subject into the page it names, or
+// into nothing at all.
+//
+// ⚠️ The existence check is what makes a stored NAME safe to render. A page
+// renamed or deleted since the push resolves to no link — silence 7's
+// absent-not-stand-in rule — so the stored value can never produce a wrong or
+// dangling `obsidian://` href. ⚠️ A subject naming a vault other than the
+// configured one also resolves nothing: the board can only open what it can
+// reach.
+func resolveSubject(vaultName, vaultDir string, item pkg.Item) (name string, path string) {
+	if item.Subject == nil || vaultDir == "" || vaultName == "" {
+		return "", ""
+	}
+	if item.Subject.Vault != vaultName {
+		return "", ""
+	}
+	dir, ok := subjectDirs[item.Subject.Kind]
+	if !ok {
+		return "", ""
+	}
+	pagePath := dir + "/" + item.Subject.Name + ".md"
+	if _, err := os.Stat(filepath.Join(vaultDir, pagePath)); err != nil {
+		return "", ""
+	}
+	return item.Subject.Name, pagePath
 }
 
 // recordClient renders the recorded answering client — user agent, then the
