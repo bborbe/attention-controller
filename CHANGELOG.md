@@ -10,7 +10,8 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: a permission card can no longer name a park that is asking about a different command. The creation-time binding now also compares the park's own `input` against the event's detail, so two concurrent parks of one session cannot cross-bind: without it the harness's payload carries no `tool_use_id` in the common case and the ask-time window (30 s) admits both calls, leaving a card that displays one command while its answer releases another. Task: 7eab0cb5-9f00-41df-8953-2f74eba6ff2e
+- fix: a permission card can no longer name a park that is asking about a different command. The creation-time binding now also compares the park's own `input` against the event's detail, so two concurrent parks of one session cannot cross-bind: without it the harness's payload carries no `tool_use_id` in the common case and the ask-time window (30 s) admits both calls, leaving a card that displays one command while its answer releases another. Task: 7eab0cb5-9f00-41df-8953-2f74eba6ff2e Both sides are scrubbed the same way before the comparison: the event's detail is stored redacted while the park carries the command raw, so comparing them unscrubbed would leave every credential-bearing command unbound and undeliverable. A detail the record truncated cannot prove identity and is left unbound rather than matched on a prefix.
+- chore: `golang.org/x/net` v0.62.0 → v0.64.0, clearing CVE-2026-97044 and CVE-2026-97047 (IDNA processing and ReverseProxy trailer handling) which turned `make trivy` red for every branch.
 
 ## v0.131.0
 

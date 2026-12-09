@@ -121,4 +121,32 @@ var _ = Describe("permission card identity for concurrent parks", func() {
 		Expect(store.requests).To(HaveLen(1))
 		Expect(store.requests[0].RequestID).To(BeEmpty())
 	})
+
+	It("binds a credential-bearing command whose stored detail is scrubbed", func() {
+		// The detail is scrubbed before it is stored; the park carries the raw
+		// command. Comparing them unscrubbed leaves the card unbound and
+		// undeliverable, which is a regression for every command holding a secret.
+		store := &toolUseIDStore{}
+		open(store, park("perm-A", "export TOKEN=abc123", time.Second),
+			event("iid-A", "export TOKEN=<redacted>"))
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("perm-A"),
+			"a scrubbed detail and its raw command are the same call")
+	})
+
+	It("leaves a truncated detail unbound rather than binding on a prefix", func() {
+		// A detail the record truncated cannot prove identity. Binding on a prefix
+		// is the defect; unbound is the fail-closed direction.
+		const stanza = "set +e\necho \"=== allow rules\"\n"
+		store := &toolUseIDStore{}
+		open(
+			store,
+			park("perm-A", stanza+"grep -cF \"Bash(touch:\" /tmp/allow-rules.txt", time.Second),
+			event("iid-A", stanza),
+		)
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(BeEmpty())
+	})
 })

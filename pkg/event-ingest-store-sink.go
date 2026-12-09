@@ -15,6 +15,8 @@ import (
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 )
 
 // eventIngestPayloadLimit bounds the detail forwarded as the item's payload.
@@ -541,10 +543,17 @@ func gateToolNameMatches(detail string, toolName string) bool {
 // tool-use-id guards have already run, and refusing here would leave every
 // non-Bash gate unbound and therefore undeliverable.
 //
-// The comparison is exact on the full command, never a prefix. Two long
-// commands in one session routinely share a leading `set +e\necho "=== …"`
-// stanza, so a prefix test would accept exactly the pair this guard exists to
-// separate — the shape every reported instance had.
+// The comparison is exact, never a prefix. Two long commands in one session
+// routinely share a leading `set +e\necho "=== …"` stanza, so a prefix test
+// would accept exactly the pair this guard exists to separate — the shape every
+// reported instance had. A detail the record truncated therefore cannot prove
+// identity and the card is left UNBOUND: undeliverable is the fail-closed
+// direction this whole binding already takes, while a prefix match is the defect.
+//
+// ⚠️ Both sides must be scrubbed the same way. The event's detail is scrubbed
+// before it is stored; the wrapper's park carries the command RAW. Comparing a
+// scrubbed detail against a raw command makes every credential-bearing command
+// look like a different command, which leaves its card unbound and undeliverable.
 func gateCommandMatches(detail string, input json.RawMessage) bool {
 	if len(input) == 0 {
 		return true
@@ -573,13 +582,7 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 	if !found {
 		return true
 	}
-	// A truncated detail is not evidence of a mismatch: the record caps the
-	// detail, so a long command's stored body is a prefix of the park's. Compare
-	// the stored body against the park's command at the same length.
-	if len(detailBody) < len(subject) {
-		return strings.HasPrefix(subject, detailBody)
-	}
-	return detailBody == subject
+	return detailBody == attnlog.ScrubDetail(subject)
 }
 
 // gateAskTimeMatches reports whether the park was registered around the event's
