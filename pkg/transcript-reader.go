@@ -260,6 +260,17 @@ var (
 	channelAbortCacheHits   atomic.Int64
 	channelAbortCacheDeltas atomic.Int64
 	channelAbortCacheFulls  atomic.Int64
+	// channelAbortTouched counts recentChannelAborts calls process-wide, monotonically.
+	// WakeOnce reads its before/after delta to size one pass — the number of distinct
+	// transcript paths whose facts this pass actually read. channelAbortTouchedPerPass
+	// holds the last pass's delta, which the touched_per_pass gauge reads.
+	//
+	// ⚠️ This is the reading len(r.channelAborts) CANNOT give: that map is capped at
+	// transcriptChannelAbortsMaxEntries and evicts before every insert, so it reads
+	// 256 whether a pass touched 300 paths or 3, and reads 256 on a full cache a pass
+	// touched 10 paths against.
+	channelAbortTouched        atomic.Int64
+	channelAbortTouchedPerPass atomic.Int64
 )
 
 // channelAbortCacheCounts returns the cache's outcome counts for this process.
@@ -320,6 +331,9 @@ func (r *transcriptReader) recentChannelAborts(
 	// The channel read has exactly one window; a parameter that always carried it
 	// is lint noise (unparam), so the constant is read here instead.
 	window := managerStuckPermChannelWindow
+	// One increment per call — the pass boundary in WakeOnce reads the delta. This
+	// is the touched-path count the cap question needs; see the var block above.
+	channelAbortTouched.Add(1)
 	info, err := os.Stat(path)
 	if err != nil {
 		channelAbortCacheFulls.Add(1)

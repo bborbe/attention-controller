@@ -399,12 +399,24 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// readings wrong. store_s and transcript_s below are the arms that do the
 	// typing, and they are the ones that answer "where did the pass go".
 	setupAt := j.currentDateTimeGetter.Now()
+	// One pass over every manager. channelAbortTouched is a monotonic total, so the
+	// before/after delta is this pass's touched-path count — exact because WakeOnce
+	// holds passMu and overlapping passes are skipped. The cap is ONE global map, so
+	// the union across managers is the number the cap question needs, not any single
+	// manager's GateStates count.
+	touchedBefore := channelAbortTouched.Load()
 	for _, manager := range pass.managers {
 		if ctx.Err() != nil {
 			return nil
 		}
 		pass.wake(manager)
 	}
+	touched := channelAbortTouched.Load() - touchedBefore
+	channelAbortTouchedPerPass.Store(touched)
+	glog.V(2).Infof(
+		"job=manager-wake action=channel_abort_pass_touched touched=%d managers=%d",
+		touched, len(pass.managers),
+	)
 	pending := 0
 	for _, byProducer := range j.pending {
 		for _, batch := range byProducer {
