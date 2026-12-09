@@ -248,3 +248,58 @@ describe("Card permission release gate", () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe("Card undeliverable reason", () => {
+  // The card's own row must carry the delivery arm's words. The marker alone
+  // tells the operator their answer was lost; only the reason tells them why.
+  //
+  // ⚠️ The assertion is scoped to the marker inside this card's `li.item`, never
+  // to the document. A document-wide text match would pass on the reason
+  // rendered anywhere — an info panel, a toast — and the criterion is that the
+  // operator reads it beside the card whose answer failed.
+  it("renders the delivery arm's own reason inside the card's own row", () => {
+    const item = boardItem("undeliverable", false);
+    item.board = {
+      ...item.board!,
+      undeliverable: true,
+      delivery_reason: "wrapper holds no question (gate already resolved)",
+    };
+
+    const { container } = renderCard(item);
+
+    const row = container.querySelector('li.item[data-item-id="undeliverable"]');
+    expect(row).not.toBeNull();
+    const marker = row!.querySelector(".delivery-undeliverable");
+    expect(marker).not.toBeNull();
+    expect(marker!.textContent).toContain("undeliverable");
+    expect(marker!.textContent).toContain(
+      "wrapper holds no question (gate already resolved)",
+    );
+  });
+
+  // The negative half: a card whose delivery did not fail renders no marker at
+  // all, so the case above cannot pass on a marker every card draws.
+  it("renders no reason line for a card whose answer was delivered", () => {
+    const { container } = renderCard(boardItem("delivered", false));
+    expect(container.querySelector(".delivery-undeliverable")).toBeNull();
+  });
+
+  // A reopened card carries the earlier failure on `failed_reason`; the marker
+  // prefers it over the current attempt's `delivery_reason`, so the operator
+  // sees why the card came back rather than why the latest attempt failed.
+  it("prefers the reopened card's failed_reason over the current delivery_reason", () => {
+    const item = boardItem("reopened", false);
+    item.board = {
+      ...item.board!,
+      undeliverable: true,
+      failed_reason: "answer not delivered: session ended its turn",
+      delivery_reason: "retrying",
+    };
+
+    const { container } = renderCard(item);
+
+    const marker = container.querySelector(".delivery-undeliverable");
+    expect(marker).not.toBeNull();
+    expect(marker!.textContent).toContain("session ended its turn");
+  });
+});
