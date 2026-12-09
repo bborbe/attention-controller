@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **`attention-controller-card-lookup` is the Go port of claude-supervisor's `scripts/attention-card-lookup.py`.** A new client binary (`cmd/card-lookup`) that resolves a dedup key to its latest-answered attention card, with the same three subcommands (`latest` / `recent` / `list`), flags (`--dedup-key` / `--store` / `--limit`), stdout lines and exit codes (0 ok · 3 no cards / none answered / no created_at · 2 refused · 1 store unreadable) as the Python. `latest` filters to answered cards by `answered_at` (which answer governs a row); `recent` takes the newest by `created_at` whatever its state (which card carries a hold); `list` prints every card oldest-answer-first. An undecidable ordering (tie on the max stamp, or a ≥8-char prefix matching more than one distinct key) is REFUSED, never guessed. The history read is paged with a raised default limit (50000) so a key whose cards fall outside the store's 1000-item default page does not read as `NO_CARDS`. Change set: `cmd/card-lookup/main.go`, `cmd/card-lookup/main_test.go`, `cmd/card-lookup/main_suite_test.go`, `Makefile`, `CHANGELOG.md`. Task: 8873a117-f1e3-471e-89fe-266f646a5c19
+
 ## v0.136.0
 
 - feat: **the channel-abort cache's hit/delta/full outcomes and its per-pass touched-path count are now exported as `attention_` metrics.** `channelAbortCacheCounts()` was read by nothing and exposed nowhere, so production could not tell a working cache from one that full-scans every pass; three `CounterFunc`s now read the existing atomics at scrape time (the increment sites are unchanged) and a `GaugeFunc` reports the last wake pass's touched-path count — the reading `len(channelAborts)` cannot give, because that map is capped at 256 and evicts before every insert. The pass also logs `action=channel_abort_pass_touched touched=<n>`. Task: 207487cc-6020-4190-8918-c77836440ed4
