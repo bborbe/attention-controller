@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the channel-abort facts-cache cap is raised from 256 to 1024, because 256 sat under the real working set.** Measured 2026-12-09 on the operator's Mac on v0.136.0: `Paths()` returns **4,956** deduped sessions and a steady wake pass touches **317–334** distinct paths over 50 consecutive passes (`touched_per_pass` 325 > 256), so the old 256 evicted the entries every pass had just written and the delta path never took. **1024** is ~3× the observed max — a pass cannot evict its own writes, with room to grow, without paying for the full 4,956-session population only ~325 of which touch per pass. Memory: ~256 B/entry (136 B struct + key header + path bytes + carry) → **~256 KB at 1024**, negligible against the 150 MB bar. Task: 207487cc-6020-4190-8918-c77836440ed4
+
 ## v0.136.0
 
 - feat: **the channel-abort cache's hit/delta/full outcomes and its per-pass touched-path count are now exported as `attention_` metrics.** `channelAbortCacheCounts()` was read by nothing and exposed nowhere, so production could not tell a working cache from one that full-scans every pass; three `CounterFunc`s now read the existing atomics at scrape time (the increment sites are unchanged) and a `GaugeFunc` reports the last wake pass's touched-path count — the reading `len(channelAborts)` cannot give, because that map is capped at 256 and evicts before every insert. The pass also logs `action=channel_abort_pass_touched touched=<n>`. Task: 207487cc-6020-4190-8918-c77836440ed4
