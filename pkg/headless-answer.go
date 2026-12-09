@@ -148,6 +148,11 @@ type HeadlessWrapperDeliverer interface {
 	// the session's pending question, within the arm's delivery bound. An accepted
 	// write is not a release: the answer must be observed to have closed the gate.
 	AwaitRelease(ctx context.Context, sessionID string, requestID string) bool
+	// Probe asks the wrapper what it holds for the session, so an UNBOUND card can
+	// be bound at delivery. It is the one read this arm needs from the wrapper
+	// beyond the answer route, and it exists because the creation-time bind is
+	// best-effort and never retried — see `rebindGate`.
+	Probe(ctx context.Context, sessionID string) (WrapperProbeState, *WrapperSession)
 }
 
 // NewHeadlessAnswerDelivery creates the headless delivery arm.
@@ -397,6 +402,27 @@ func (d *headlessAnswerDelivery) deliverPermission(
 	}
 	gate := strings.TrimSpace(item.RequestID)
 	if gate == "" {
+		// ⚠️ ORDER IS LOAD-BEARING, and it is why an acceptance is read before a
+		// rebind. A durable acceptance names the gate this answer ALREADY landed
+		// on, and the confirm branch below must resume exactly that one. Rebinding
+		// first would compare the acceptance against a freshly derived park, miss
+		// the match, and post a SECOND answer to a different gate — the double
+		// delivery the acceptance record exists to prevent.
+		gate = d.acceptedGate(ctx, item)
+	}
+	if gate == "" {
+		// ⚠️ The bind runs ONCE, when the card is created, by probing the
+		// wrapper's pending question. A card whose park was not registered at
+		// that instant is left unbound forever — measured 2026-12-09, 11 of 263
+		// permission cards (4.2%) carried no request_id, and their
+		// `created_at − asked_at` median was 76 s against 2 s for bound cards:
+		// late ingest consumes the event after the park is already gone, and a
+		// registration race does the same at 0–3 s. An unbound card is not just
+		// unfindable by request id, it is UNDELIVERABLE — so re-derive the bind
+		// here with the SAME windowed rule the creation-time bind uses.
+		gate = d.rebindGate(ctx, item, sessionID)
+	}
+	if gate == "" {
 		// Fail closed. Without the gate id the answer cannot be bound to the
 		// request it was decided for, and delivering it to whatever is parked now
 		// is the exact mis-delivery this arm exists to prevent.
@@ -480,6 +506,43 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		}
 		return HeadlessDeliveryResult{}
 	}
+}
+
+// rebindGate re-derives the park a card was created for, for a card the
+// creation-time bind left unbound.
+//
+// ⚠️ It applies the SAME two predicates the creation-time bind uses
+// (`gateToolNameMatches`, `gateAskTimeMatches`), so a late bind cannot land an
+// answer on a park the creation-time rule would have refused: the tool name must
+// agree with the card's payload, and the park's registration time must sit inside
+// `[asked − gateAskSkew, asked + gateAskLag]`. Everything else returns "" and the
+// caller fails closed exactly as before.
+//
+// It is safe on a card whose park was answered and replaced: the replacement's
+// `RequestedAt` is far outside this card's ask window, so it is refused.
+func (d *headlessAnswerDelivery) rebindGate(
+	ctx context.Context,
+	item Item,
+	sessionID string,
+) string {
+	if d.wrapper == nil || item.AskedAt == nil || sessionID == "" {
+		return ""
+	}
+	state, session := d.wrapper.Probe(ctx, sessionID)
+	if state != WrapperProbeOK || session == nil || session.Question == nil {
+		return ""
+	}
+	question := session.Question
+	if question.RequestID == "" {
+		return ""
+	}
+	if !gateToolNameMatches(string(item.Payload), question.ToolName) {
+		return ""
+	}
+	if !gateAskTimeMatches(float64(item.AskedAt.Time().Unix()), question.RequestedAt) {
+		return ""
+	}
+	return question.RequestID
 }
 
 // acceptedGate returns the request id an earlier cycle got accepted for this
