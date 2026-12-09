@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.133.1
 
 - perf: **the attention watcher's delivery-attempt read is cached instead of rebuilt on every pass.** `attentionStore.DeliveryAttemptCounts` was 12.57 % cumulative of a 10-minute `alloc_space` delta on v0.129.3 (pid 48792, 2026-12-08): the watcher ticks every two seconds and re-decoded the whole attempt-count bucket each time — a bucket with no delete path that grows with every card the store has ever attempted. The population is now held in an `attemptCountsCache` and rebuilt only after a write. Every writer that changes a count (`RecordAttemptCount`, `NoteAttemptReason`, `ClearDeliveryPark`, and `Close`'s operator-dismissal reason) invalidates it, and a generation check means a racing write costs one cache miss, never a stale answer. `DeliveryAttemptCounts` returns the shared snapshot, so callers must treat it as read-only. Task: e187a462-24fb-4d1f-be8e-76e62949e0df
 
