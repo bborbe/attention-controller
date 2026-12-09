@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the closer-tail walk no longer allocates a slice header per transcript line.** `closerTailFromTail` split the tail with `bytes.Split` before a single line was filtered or decoded, so it paid one `[]byte` header per line across a tail of up to 16 MiB on every pass; it now walks the same buffer with an `IndexByte` loop. Measured over a 16 MiB tail: **4.26 MB → 0.33 MB allocated per pass (13× less)**, 55.3 ms → 47.4 ms. The prefilter and the one-pass decode are unchanged, and a pinning test asserts the walk visits exactly the lines `bytes.Split` did — including an unterminated final line and a CRLF line. Task: 54bd9175-3216-4854-91d9-45d49c6a0f6a
+
 ## v0.134.1
 
 - perf: **`close` no longer invalidates the delivery-attempt counts cache.** The cache added in #462 was being discarded on every park retract (manager wake, 10 s cadence) although a close writes no attempt count, so the watcher rebuilt the whole bucket roughly every 6–10 s — measured on v0.134.0: `DeliveryAttemptCounts` **1.08 % cumulative** of a 10-minute `alloc_space` delta, above the < 1 % bar despite a 13.6× reduction from the 4,594 MB baseline. A close writes an attempt count only for an operator dismissal of a claimless permission gate, and that write touches `LastReason` alone; the watcher consumes only `Count`/`LastAttemptedAt` and `DeliveryReports` reads the DB directly, so no consumer of the cached population observes it. The invariant is stated at the invalidation site so a future consumer sees the assumption it would break. Task: e187a462-24fb-4d1f-be8e-76e62949e0df
