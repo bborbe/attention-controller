@@ -260,6 +260,17 @@ var (
 	channelAbortCacheHits   atomic.Int64
 	channelAbortCacheDeltas atomic.Int64
 	channelAbortCacheFulls  atomic.Int64
+	// channelAbortTouched counts recentChannelAborts calls process-wide, monotonically.
+	// WakeOnce reads its before/after delta to size one pass — the number of distinct
+	// transcript paths whose facts this pass actually read. channelAbortTouchedPerPass
+	// holds the last pass's delta, which the touched_per_pass gauge reads.
+	//
+	// ⚠️ This is the reading len(r.channelAborts) CANNOT give: that map is capped at
+	// transcriptChannelAbortsMaxEntries and evicts before every insert, so it reads
+	// 256 whether a pass touched 300 paths or 3, and reads 256 on a full cache a pass
+	// touched 10 paths against.
+	channelAbortTouched        atomic.Int64
+	channelAbortTouchedPerPass atomic.Int64
 )
 
 // channelAbortCacheCounts returns the cache's outcome counts for this process.
@@ -320,6 +331,9 @@ func (r *transcriptReader) recentChannelAborts(
 	// The channel read has exactly one window; a parameter that always carried it
 	// is lint noise (unparam), so the constant is read here instead.
 	window := managerStuckPermChannelWindow
+	// One increment per call — the pass boundary in WakeOnce reads the delta. This
+	// is the touched-path count the cap question needs; see the var block above.
+	channelAbortTouched.Add(1)
 	info, err := os.Stat(path)
 	if err != nil {
 		channelAbortCacheFulls.Add(1)
@@ -682,7 +696,10 @@ const gateEvidenceCacheMax = 64
 // ⚠️ Keyed on BOTH size and mtime. Either alone can miss an append: a rewrite
 // that preserves size, or a filesystem with coarse mtime granularity. Both
 // moving together is what makes a stale closer impossible.
-func (r *transcriptReader) cachedGateEvidence(path string, info os.FileInfo) (TranscriptGateEvidence, bool) {
+func (r *transcriptReader) cachedGateEvidence(
+	path string,
+	info os.FileInfo,
+) (TranscriptGateEvidence, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cached, ok := r.gateEvidence[path]
@@ -694,7 +711,11 @@ func (r *transcriptReader) cachedGateEvidence(path string, info os.FileInfo) (Tr
 
 // rememberGateEvidence stores one evidence set against the file state it was
 // read at.
-func (r *transcriptReader) rememberGateEvidence(path string, info os.FileInfo, evidence TranscriptGateEvidence) {
+func (r *transcriptReader) rememberGateEvidence(
+	path string,
+	info os.FileInfo,
+	evidence TranscriptGateEvidence,
+) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.gateEvidence == nil {
@@ -1113,6 +1134,33 @@ type closerTailFacts struct {
 	PendingToolKnown   bool
 }
 
+// walkTranscriptLines visits every line of a tail in order, without the
+// per-line slice header bytes.Split allocates.
+//
+// ⚠️ The line set is EXACTLY bytes.Split(tail, "\n")'s — same count, same order,
+// including the empty element after a trailing separator and the unterminated
+// final line. That equality is pinned by TestWalkTranscriptLinesMatchesSplit.
+// Do not "simplify" the terminating visit(rest) away: a tail that does not end
+// in a newline has a final line only that call delivers.
+//
+// ⚠️ bytes.Split allocates one []byte header per line before a single line is
+// filtered or decoded, and the closer tail is up to transcriptReaderScanMaxBytes
+// (measured 2026-12-09 on v0.134.0: 33 GB alloc_space per 10 minutes, with
+// jsontext.(*Value).UnmarshalJSON at rank 2 of 8.01 %). This walk pays one
+// stack-resident funcval and one indirect call per line instead.
+func walkTranscriptLines(tail []byte, visit func(line []byte)) {
+	rest := tail
+	for {
+		index := bytes.IndexByte(rest, '\n')
+		if index < 0 {
+			visit(rest)
+			return
+		}
+		visit(rest[:index])
+		rest = rest[index+1:]
+	}
+}
+
 // closerTailFromTail reads BOTH closer-tail facts in one pass over the tail.
 //
 // ⚠️ GateEvidence used to run the two readers back to back over the SAME tail,
@@ -1123,10 +1171,10 @@ type closerTailFacts struct {
 func closerTailFromTail(tail []byte) closerTailFacts {
 	var facts closerTailFacts
 	pendingID := ""
-	for _, line := range bytes.Split(tail, []byte("\n")) {
+	walkTranscriptLines(tail, func(line []byte) {
 		record, ok := decodeCloserTailRecord(line)
 		if !ok || record.Message == nil {
-			continue
+			return
 		}
 		for _, block := range record.Message.Content {
 			switch block.Type {
@@ -1147,7 +1195,7 @@ func closerTailFromTail(tail []byte) closerTailFacts {
 				}
 			}
 		}
-	}
+	})
 	return facts
 }
 

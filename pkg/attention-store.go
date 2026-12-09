@@ -993,4 +993,18 @@ type HistoryFilter struct {
 	// removes. An unrated item carries no `rating` key at all, so the raw-byte
 	// pre-check can rule it out before the decode.
 	RatedOnly bool
+	// RequestID keeps items whose `request_id` is exactly this — the wrapper's
+	// own permission-gate id, not the store's item id.
+	//
+	// ⚠️ It exists because a park's request id is the ONLY identifier a
+	// permission-integrity investigation still holds after the fact: the wrapper
+	// logs the gate, and the item that carries the answer was until now
+	// unreachable once it closed. History is the read that includes closed items,
+	// so the join belongs here rather than on Read or ReadBoard, which exclude
+	// `closed` by design.
+	//
+	// It is an EXACT match, unlike DedupKeyPrefix: two gates are never the same
+	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
+	// `dnfc19wabg5s2` as well.
+	RequestID string
 }
