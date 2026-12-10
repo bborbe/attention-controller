@@ -15,6 +15,8 @@ import (
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 )
 
 // eventIngestPayloadLimit bounds the detail forwarded as the item's payload.
@@ -472,6 +474,9 @@ func (s *StoreEventSink) bindGateRequestID(
 	if !gateToolNameMatches(record.Detail, question.ToolName) {
 		return
 	}
+	if !gateCommandMatches(record.Detail, question.Input) {
+		return
+	}
 	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
 		return
 	}
@@ -521,6 +526,63 @@ func gateToolNameMatches(detail string, toolName string) bool {
 		return !strings.Contains(detail, ": ")
 	}
 	return true
+}
+
+// gateCommandMatches reports whether the park is asking about the SAME command
+// the event describes.
+//
+// ⚠️ This is the guard that makes two concurrent parks of one session safe, and
+// it exists because the two cheaper guards cannot: the harness's permission
+// payload carries no `tool_use_id` in the common case (the hook's own note says
+// so), and the ask-time window is a heuristic with a 30 s margin — two Bash
+// calls a few seconds apart both fall inside it. The wrapper's question does
+// carry the call's `input`, so the command itself is an exact join: a card whose
+// event names one command must never be bound to a park asking about another.
+//
+// An unreadable or command-less input is not a mismatch: the tool-name and
+// tool-use-id guards have already run, and refusing here would leave every
+// non-Bash gate unbound and therefore undeliverable.
+//
+// The comparison is exact, never a prefix. Two long commands in one session
+// routinely share a leading `set +e\necho "=== …"` stanza, so a prefix test
+// would accept exactly the pair this guard exists to separate — the shape every
+// reported instance had. A detail the record truncated therefore cannot prove
+// identity and the card is left UNBOUND: undeliverable is the fail-closed
+// direction this whole binding already takes, while a prefix match is the defect.
+//
+// ⚠️ Both sides must be scrubbed the same way. The event's detail is scrubbed
+// before it is stored; the wrapper's park carries the command RAW. Comparing a
+// scrubbed detail against a raw command makes every credential-bearing command
+// look like a different command, which leaves its card unbound and undeliverable.
+func gateCommandMatches(detail string, input json.RawMessage) bool {
+	if len(input) == 0 {
+		return true
+	}
+	var parsed struct {
+		Command     string `json:"command"`
+		Description string `json:"description"`
+		FilePath    string `json:"file_path"`
+	}
+	if err := json.Unmarshal(input, &parsed); err != nil {
+		return true
+	}
+	subject := parsed.Command
+	if subject == "" {
+		subject = parsed.Description
+	}
+	if subject == "" {
+		subject = parsed.FilePath
+	}
+	if subject == "" {
+		return true
+	}
+	// The event's detail is `<tool>: <detail>`; the park's input carries the
+	// detail alone.
+	_, detailBody, found := strings.Cut(detail, ": ")
+	if !found {
+		return true
+	}
+	return detailBody == attnlog.ScrubDetail(subject)
 }
 
 // gateAskTimeMatches reports whether the park was registered around the event's
