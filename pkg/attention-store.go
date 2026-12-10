@@ -369,6 +369,22 @@ type AttentionStore interface {
 	// ErrItemNotFound.
 	Unflag(ctx context.Context, itemID ItemID) (*Item, error)
 
+	// Hide records that the operator took this card off their board, as a field
+	// write on an open item: HiddenAt is stamped from the store's own clock and
+	// nothing else changes — not the state, not the answer fields, not the flag
+	// pair. It is NOT a close (the item stays open and keeps suppressing the
+	// park re-post) and NOT a flag (a flag feeds the misroute count, and a
+	// correctly-routed park card is not a misroute). Hiding an item that is not
+	// open is rejected with ErrItemNotOpen. A re-hide is valid; the later stamp
+	// wins.
+	Hide(ctx context.Context, itemID ItemID) (*Item, error)
+
+	// Unhide clears HiddenAt and returns the item. Like Unflag it is not
+	// state-gated and not presence-gated: clearing a stamp on an answered item
+	// must stay possible, and unhiding an item that carries none succeeds and
+	// changes nothing. An unknown id is ErrItemNotFound.
+	Unhide(ctx context.Context, itemID ItemID) (*Item, error)
+
 	// Rate records the operator's 👍/👎 judgement of an item ("up" / "down"),
 	// or clears it ("" — NoRating). It is a measurement only: NOT a transition,
 	// NOT an answer, NOT a flag. State, the answer fields, the delivery trail
@@ -818,8 +834,12 @@ type PushRequest struct {
 	// the operator-tier classification for permission-class gates; a producer may
 	// also set it explicitly. The computed Target is never accepted from a
 	// producer (see Item.Target).
-	OperatorOnly bool              `json:"operator_only,omitempty"`
-	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
+	OperatorOnly bool `json:"operator_only,omitempty"`
+	// Subject names what the card is ABOUT when that is not the session that
+	// raised it — the task row a manager's blocker card refers to. Absent is the
+	// ordinary case. See [[Attention Item Schema]] § Fields.
+	Subject   *Subject          `json:"subject,omitempty"`
+	ExpiresAt *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.
@@ -873,7 +893,17 @@ func (p PushRequest) Validate(ctx context.Context) error {
 		validation.Name("AnswerMechanism", p.AnswerMechanism),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(p.validateExpiresAt)),
 		validation.Name("WorkerMode", p.WorkerMode),
+		validation.Name("Subject", validation.HasValidationFunc(p.validateSubject)),
 	}.Validate(ctx)
+}
+
+// validateSubject applies the subject rule to a push request. Absent is legal
+// and is the ordinary case: a card is usually about its own session.
+func (p PushRequest) validateSubject(ctx context.Context) error {
+	if p.Subject == nil {
+		return nil
+	}
+	return p.Subject.Validate()
 }
 
 // validateExpiresAt applies the shared deadline rule to a push request.
@@ -979,4 +1009,18 @@ type HistoryFilter struct {
 	// removes. An unrated item carries no `rating` key at all, so the raw-byte
 	// pre-check can rule it out before the decode.
 	RatedOnly bool
+	// RequestID keeps items whose `request_id` is exactly this — the wrapper's
+	// own permission-gate id, not the store's item id.
+	//
+	// ⚠️ It exists because a park's request id is the ONLY identifier a
+	// permission-integrity investigation still holds after the fact: the wrapper
+	// logs the gate, and the item that carries the answer was until now
+	// unreachable once it closed. History is the read that includes closed items,
+	// so the join belongs here rather than on Read or ReadBoard, which exclude
+	// `closed` by design.
+	//
+	// It is an EXACT match, unlike DedupKeyPrefix: two gates are never the same
+	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
+	// `dnfc19wabg5s2` as well.
+	RequestID string
 }

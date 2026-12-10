@@ -44,3 +44,20 @@ func managerRepostPushRequest(
 		ExpiresAt:       &expiresAt,
 	}
 }
+
+// managerParkCardArmClose reports whether a close naming answeredBy would retire
+// an open manager park card. Only the wake job's re-post produces `park:` keys,
+// and it produces them as a cron producer; the producer kind keeps a session
+// that happens to choose a `park:` dedup key out of this rule. Only the `ack`
+// shape is held: a `message` park card is answered, not closed, and its answer
+// is a real path to the session.
+//
+// ⚠️ The shape itself lives in orphanedParkCard, shared with the reaper: the two
+// differ ONLY in the arm, and a second copy of the predicate would let the
+// reaper's idea of "a park card" drift from the store's.
+func managerParkCardArmClose(item *Item, answeredBy string) bool {
+	return answeredBy != "" && orphanedParkCard(*item)
+}
+
+// managerParkDedupPrefix is the dedup-key prefix of every manager park card.
+const managerParkDedupPrefix = "park:"

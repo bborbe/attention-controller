@@ -145,6 +145,26 @@ var _ = Describe("menu answer job", func() {
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
+	It("picks the option when the footer is drawn in lower case", func() {
+		// ⚠️ Claude Code 2.1.341 (2026-12-09) began drawing the footer as
+		// `↑/↓ to navigate · enter to select · esc to cancel`. A verbatim match on
+		// `Enter to select` then read every open menu as absent: 0 menu deliveries
+		// in 17 h and 10 answers lost on the board (2026-12-10). The footer's case
+		// is the harness's, not ours — match it case-insensitively.
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		writer.texts = []string{
+			"pick one\n↑/↓ to navigate · enter to select · esc to cancel\n",
+			"working\n",
+		}
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(writer.sent).To(Equal([]string{"1"}))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+	})
+
 	It("submits a multi-question review screen with the row's own digit", func() {
 		item := answeredMenuItem("item-1", pkg.Questions{
 			{Tab: "A", Options: pkg.AnswerOptions{{Label: "x"}}},

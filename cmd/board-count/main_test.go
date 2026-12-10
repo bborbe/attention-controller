@@ -112,7 +112,15 @@ var _ = Describe("run", func() {
 
 	It("takes the same branch for every unreachable mode", func() {
 		fetch := stubFetcher("", errors.New("Connection refused"))
-		rc := run(context.Background(), fetch, "http://board.test", 5*time.Second, false, stdout, stderr)
+		rc := run(
+			context.Background(),
+			fetch,
+			"http://board.test",
+			5*time.Second,
+			false,
+			stdout,
+			stderr,
+		)
 		Expect(rc).To(Equal(exitUnavailable))
 		// The line is the contract; the reason is diagnostics and must not reach stdout.
 		Expect(stdout.String()).To(Equal("board unavailable\n"))

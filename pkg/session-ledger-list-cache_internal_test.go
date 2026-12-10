@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"context"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -12,48 +13,28 @@ import (
 )
 
 // The generation guard is the cache's whole correctness argument: a List that
-// started before a write must not publish its pre-write body. The race is
-// driven deterministically here — load, write, store — rather than by timing,
-// so the spec fails every run the guard is removed, not just the unlucky ones.
+// started before a write must not publish its pre-write rows. The race is driven
+// deterministically here — load, write, store — rather than by timing, so the
+// spec fails every run the guard is removed, not just the unlucky ones.
 var _ = Describe("ledgerListCache generation guard", func() {
-	It("refuses a body read under a generation a write has since replaced", func() {
-		c := &ledgerListCache{}
-		_, gen := c.load() // a ListJSON starts and reads the generation
-		c.invalidate()     // a write lands while it is listing
-		c.store(gen, []byte("pre-write body"))
-
-		body, _ := c.load()
-		Expect(body).To(BeNil())
-	})
-
-	It("keeps a body read under the current generation", func() {
-		c := &ledgerListCache{}
-		_, gen := c.load()
-		c.store(gen, []byte("current body"))
-
-		body, _ := c.load()
-		Expect(string(body)).To(Equal("current body"))
-	})
-
-	// The rows cache carries the same argument as the body cache: a List that
-	// started before a write must not publish rows that predate it, or the
-	// provenance resolver answers a mode for a session the ledger has moved on.
 	It("refuses rows read under a generation a write has since replaced", func() {
 		c := &ledgerListCache{}
-		_, gen := c.loadEntries()
-		c.invalidate()
+		_, gen, _ := c.loadEntries() // a List starts and reads the generation
+		c.invalidate()               // a write lands while it is listing
 		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "stale"}})
 
-		entries, _ := c.loadEntries()
+		entries, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeFalse())
 		Expect(entries).To(BeNil())
 	})
 
 	It("keeps rows read under the current generation", func() {
 		c := &ledgerListCache{}
-		_, gen := c.loadEntries()
+		_, gen, _ := c.loadEntries()
 		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1"}})
 
-		entries, _ := c.loadEntries()
+		entries, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeTrue())
 		Expect(entries).To(HaveLen(1))
 		Expect(entries[0].SessionID).To(Equal("s1"))
 	})
@@ -65,7 +46,7 @@ var _ = Describe("ledgerListCache generation guard", func() {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				_, gen := c.loadEntries()
+				_, gen, _ := c.loadEntries()
 				c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1"}})
 			}()
 			go func() {
@@ -75,30 +56,103 @@ var _ = Describe("ledgerListCache generation guard", func() {
 		}
 		wg.Wait()
 		c.invalidate()
-		entries, _ := c.loadEntries()
-		Expect(entries).To(BeNil())
+		_, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeFalse())
+	})
+})
+
+// The decoded rows are kept current across a write, so neither ListJSON nor the
+// provenance resolver re-lists the whole ledger on every write — the read that
+// was 37.6 % of allocation (measured 2026-11-03).
+var _ = Describe("ledgerListCache incremental writes", func() {
+	populated := func() *ledgerListCache {
+		c := &ledgerListCache{}
+		_, gen, _ := c.loadEntries()
+		c.storeEntries(gen, SessionLedgerEntries{
+			{SessionID: "a", Label: "one"},
+			{SessionID: "c", Label: "three"},
+		})
+		return c
+	}
+
+	It("inserts a posted row in session_id order", func() {
+		c := populated()
+		c.upsert(SessionLedgerEntry{SessionID: "b", Label: "two"})
+
+		entries, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeTrue())
+		Expect(entries).To(HaveLen(3))
+		Expect([]string{entries[0].SessionID, entries[1].SessionID, entries[2].SessionID}).
+			To(Equal([]string{"a", "b", "c"}))
 	})
 
-	It("never publishes a stale body under concurrent writes", func() {
+	It("replaces a patched row in place, preserving order", func() {
+		c := populated()
+		c.replace("c", SessionLedgerEntry{SessionID: "c", Label: "patched"})
+
+		entries, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeTrue())
+		Expect(entries).To(HaveLen(2))
+		Expect(entries[1].SessionID).To(Equal("c"))
+		Expect(entries[1].Label).To(Equal("patched"))
+	})
+
+	It("drops the snapshot when a patch names a row it does not hold", func() {
+		c := populated()
+		c.replace("missing", SessionLedgerEntry{SessionID: "missing"})
+
+		_, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeFalse())
+	})
+
+	It("leaves a reader's snapshot untouched when a later write replaces it", func() {
+		c := populated()
+		before, _, _ := c.loadEntries()
+
+		c.upsert(SessionLedgerEntry{SessionID: "b", Label: "two"})
+
+		// The slice handed out before the write is a distinct, unchanged snapshot —
+		// mutating it in place would race the provenance resolver's range.
+		Expect(before).To(HaveLen(2))
+		Expect(before[0].SessionID).To(Equal("a"))
+		Expect(before[1].SessionID).To(Equal("c"))
+	})
+})
+
+// snapshotFrags is what ListJSON streams: the ordered marshaled bytes of every
+// row, rebuilt only for the row a write touched.
+var _ = Describe("ledgerListCache snapshotFrags", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("reports a cold cache as not loaded, so ListJSON lists first", func() {
 		c := &ledgerListCache{}
-		var wg sync.WaitGroup
-		for i := 0; i < 200; i++ {
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				_, gen := c.load()
-				c.store(gen, []byte("body"))
-			}()
-			go func() {
-				defer wg.Done()
-				c.invalidate()
-			}()
-		}
-		wg.Wait()
-		// After the final write, a body may only be present if it was stored
-		// under the final generation — and an invalidate always clears it.
-		c.invalidate()
-		body, _ := c.load()
-		Expect(body).To(BeNil())
+		frags, ok, err := c.snapshotFrags(ctx)
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeFalse())
+		Expect(frags).To(BeNil())
+	})
+
+	It("marshals every row on first use, and reflects a later write", func() {
+		c := &ledgerListCache{}
+		_, gen, _ := c.loadEntries()
+		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "a", Label: "one"}})
+
+		frags, ok, err := c.snapshotFrags(ctx)
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(frags).To(HaveLen(1))
+		Expect(string(frags[0])).To(ContainSubstring(`"a"`))
+
+		c.upsert(SessionLedgerEntry{SessionID: "b", Label: "two"})
+
+		frags, ok, err = c.snapshotFrags(ctx)
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(frags).To(HaveLen(2))
+		Expect(string(frags[1])).To(ContainSubstring(`"b"`))
 	})
 })

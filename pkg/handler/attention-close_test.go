@@ -306,6 +306,31 @@ var _ = Describe("AttentionCloseHandler", func() {
 		},
 	)
 
+	// The wire proof for the park-card refusal: the board's own arm closing an
+	// open manager park card gets its OWN code on a 409, and the card stays open
+	// for the wake job's retract.
+	It("answers the park-card code when the board acknowledges an open park card", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "4046cac2-0000-0000-0000-000000000000",
+			ProducerKind:    pkg.CronProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:4046cac2-0000-0000-0000-000000000000"),
+			DedupKey:        "park:4046cac2",
+			InterruptClass:  pkg.PickInterruptClass,
+			Payload:         "parked on a prompt in its own pane",
+			AnswerMechanism: pkg.AckAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+
+		resp := closeItem(item.ItemID, `{"answered_by":"attention-board"}`)
+
+		Expect(resp.Code).To(Equal(http.StatusConflict))
+		Expect(resp.Body.String()).To(ContainSubstring(pkg.ErrorCodeParkCardCloseWhileParked))
+		Expect(resp.Body.String()).NotTo(ContainSubstring("VALIDATION_ERROR"))
+		stored, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.OpenState))
+	})
+
 	It("still closes an unanswered option card when the corner X names its arm", func() {
 		item := pushOptionQuestion()
 

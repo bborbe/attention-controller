@@ -520,7 +520,7 @@ func composerContent(line string) string {
 // selected row that carries the glyph.
 func hasDialogFooter(lines []string, composerAt int) bool {
 	for i := composerAt + 1; i < len(lines) && i <= composerAt+menuScanLines; i++ {
-		if strings.Contains(lines[i], menuMark) {
+		if hasMenuMark(lines[i]) {
 			return true
 		}
 	}

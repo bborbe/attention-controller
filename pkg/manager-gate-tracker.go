@@ -187,7 +187,11 @@ func managerObserveReposts(
 	reasons := make(map[string]string, len(in.States))
 	for _, state := range in.States {
 		prefix := managerSessionPrefix(state.SessionID)
-		entries[prefix] = managerTrackedEntry{FullID: state.SessionID, Label: state.Label}
+		entries[prefix] = managerTrackedEntry{
+			FullID: state.SessionID,
+			Label:  state.Label,
+			Prompt: state.Prompt,
+		}
 		reasons[prefix] = state.Reason
 	}
 	since := make(map[string]libtime.DateTime, len(ages))

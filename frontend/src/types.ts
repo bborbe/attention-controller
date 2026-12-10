@@ -556,6 +556,16 @@ export interface Item {
    */
   target?: Target;
   /**
+   * Subject names what this card is ABOUT when that is not the session that
+   * raised it — a manager's card about a task row it does not own. Stored as a
+   * kind, a vault and a page NAME; the path is resolved at render against the
+   * live vault, so a renamed or deleted page renders no link rather than a
+   * wrong one. ⚠️ It never feeds Target: a producer says what its card is
+   * about, never who answers it. Absent on the ordinary card, which is about
+   * its own session. See [[Attention Item Schema]] § Fields.
+   */
+  subject?: Subject;
+  /**
    * EscalateAt is when an unanswered item's Target moves one tier up (worker's
    * manager -> topic -> fleet -> operator). ⚠️ COMPUTED by the controller from
    * the target's tier — never producer-set: a deadline a producer could set is
@@ -586,6 +596,19 @@ export interface Item {
    * card's title rather than a question.
    */
   questions?: Questions;
+  /**
+   * AskTool is the harness tool whose call raised this item, as the producer's
+   * own hook record names it (`AskUserQuestion`, `Bash`, …). Empty when the
+   * event carried no tool — a `Stop` closer is the case that matters.
+   * ⚠️ It exists to make "a menu is open in this session" PROVEN rather than
+   * guessed. A closer `👤 You: pick — …` line and a single-question
+   * AskUserQuestion both reach the store as `message` + `hook` + `options`, so
+   * options alone cannot separate them: the menu arm waited for a menu a closer
+   * never shows, gave up after 15 cycles and lost the operator's answer. The
+   * Python watcher read `tool_name` off the hook record directly; this field is
+   * where the Go path carries the same fact.
+   */
+  ask_tool?: string;
   /**
    * State is where the item is in its lifecycle. Written by the store.
    */
@@ -684,6 +707,19 @@ export interface Item {
    * question was answered — a flag records that it should not have been asked.
    */
   flagged_at?: any /* libtime.DateTime */;
+  /**
+   * HiddenAt is when the operator took this card off their board without
+   * answering or closing it, stamped by the store from its own clock — never
+   * supplied by the caller. It is not an answer, not a close and not a flag:
+   * State, AnsweredAt, AnsweredBy and FlagReason are all left exactly as they
+   * were, so the item stays open, answerable and closeable. What it changes is
+   * one render decision — the board's `hidden` filter withholds the row by
+   * default. Distinct from FlaggedAt because a flag asserts "this should never
+   * have reached me" and feeds the weekly per-producer misroute count, while a
+   * live park card is correctly routed: hiding it is not a misroute claim.
+   * See the schema page's § The corner X's park row.
+   */
+  hidden_at?: any /* libtime.DateTime */;
   /**
    * Rating is the operator's 👍/👎 judgement of the card — "up", "down", or
    * empty for unrated. It is a measurement and nothing else: it is not an
@@ -893,6 +929,51 @@ export const ClosedState: State = "closed";
 export type States = State[];
 
 //////////
+// source: attention-subject.go
+
+/**
+ * SubjectKind is the kind of vault page a card's subject names.
+ */
+export type SubjectKind = string;
+/**
+ * SubjectTask names a page under `25 Tasks/`.
+ */
+export const SubjectTask: SubjectKind = "task";
+/**
+ * SubjectGoal names a page under `24 Goals/`.
+ */
+export const SubjectGoal: SubjectKind = "goal";
+/**
+ * SubjectTopic names a page under `23 Topics/`.
+ */
+export const SubjectTopic: SubjectKind = "topic";
+/**
+ * Subject names what a card is ABOUT when that is not the session that raised
+ * it — the row a manager's flagged-blocker card refers to, for instance.
+ * ⚠️ It carries a NAME, never a path. The controller builds the vault path at
+ * render time, so a page renamed or deleted since the push renders no link
+ * rather than a wrong one, and a producer-supplied path can never be injected
+ * into an `obsidian://` href. See [[Attention Item Schema]] § Fields and the
+ * 2026-12-09 amendment to silence 24.
+ */
+export interface Subject {
+  /**
+   * Kind is the vault page's kind.
+   */
+  kind: SubjectKind;
+  /**
+   * Vault is the vault the page lives in. A subject naming a vault other than
+   * the configured one resolves no link: the board renders only what it can
+   * open.
+   */
+  vault: string;
+  /**
+   * Name is the page title, without directory or extension.
+   */
+  name: string;
+}
+
+//////////
 // source: attention-target.go
 
 /**
@@ -926,12 +1007,11 @@ export const FleetTarget: Target = "fleet";
  * UndeterminedTarget is the target a card falls to when no tier can be
  * determined. It is OperatorTarget by the schema's fail-open direction: an
  * unresolvable card is the operator's, never nobody's.
- * ⚠️ It DOCUMENTS the current default; it does not change it. A `permission`
- * item has no tier classifier in the store — `permission-tier.py` is a
- * Bash-only bridge (`routine-bash-classifier.go`), not injected here — so a
- * permission gate resolves by ownership. Wiring the classifier into the store
- * is a separate row; until then this constant names the default so a reader
- * does not change it by accident.
+ * ⚠️ A `permission` card's tier comes from the classifier the store carries
+ * (WithPermissionTier): an operator-tier verdict targets the operator even when
+ * a manager owns the session, and an absent or failed verdict is this constant —
+ * never a silent fall-through to the structural owner. A non-permission card
+ * still resolves by ownership, as before.
  */
 export const UndeterminedTarget: Target = OperatorTarget;
 
@@ -1063,6 +1143,13 @@ export interface BoardProvenance {
    */
   topic_name: string;
   topic_href: string;
+  /**
+   * SubjectName and SubjectHref are the card's About line — what the card is
+   * ABOUT, which for a manager's blocker card is a row it does not own. Empty
+   * when the item declares no subject or the named page no longer exists.
+   */
+  subject_name: string;
+  subject_href: string;
   /**
    * SessionName is the session's registry name, empty when it repeats the
    * task name the task link already carries.

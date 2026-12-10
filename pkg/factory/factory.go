@@ -222,6 +222,18 @@ func CreateAttentionUnflagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionUnflagHandler(store)
 }
 
+// CreateAttentionHideHandler creates the handler that takes an item off the
+// operator's board without answering or closing it.
+func CreateAttentionHideHandler(store pkg.AttentionStore) http.Handler {
+	return handler.NewAttentionHideHandler(store)
+}
+
+// CreateAttentionUnhideHandler creates the handler that puts a hidden item back
+// on the operator's board.
+func CreateAttentionUnhideHandler(store pkg.AttentionStore) http.Handler {
+	return handler.NewAttentionUnhideHandler(store)
+}
+
 // CreatePendingWakesHandler creates the handler that drains the wakes owed to
 // one manager session. It is a POST because the drain deletes what it returns,
 // and it is the manager's only read path to the in-process store.

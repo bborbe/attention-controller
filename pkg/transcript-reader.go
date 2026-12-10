@@ -146,6 +146,17 @@ type TranscriptReader interface {
 	// transcript's mtime.
 	PendingToolCall(sessionID string) (string, bool)
 
+	// PendingToolInput returns the name AND input of the last tool_use with no
+	// matching tool_result, read from an ALREADY-RESOLVED path, and whether one
+	// is pending.
+	//
+	// ⚠️ It is deliberately NOT part of GateEvidence. A tool_use input can be
+	// large (a Write carries the whole file), and GateEvidence runs for every
+	// tracked session on every pass; decoding inputs there would put that copy
+	// on the hot path. This read runs only for a session parked on an ack-class
+	// gate, which is rare.
+	PendingToolInput(path string) (PendingToolInput, bool)
+
 	// GateEvidence returns the per-transcript facts the manager wake gate needs,
 	// read from an ALREADY-RESOLVED path.
 	//
@@ -260,6 +271,17 @@ var (
 	channelAbortCacheHits   atomic.Int64
 	channelAbortCacheDeltas atomic.Int64
 	channelAbortCacheFulls  atomic.Int64
+	// channelAbortTouched counts recentChannelAborts calls process-wide, monotonically.
+	// WakeOnce reads its before/after delta to size one pass — the number of distinct
+	// transcript paths whose facts this pass actually read. channelAbortTouchedPerPass
+	// holds the last pass's delta, which the touched_per_pass gauge reads.
+	//
+	// ⚠️ This is the reading len(r.channelAborts) CANNOT give: that map is capped at
+	// transcriptChannelAbortsMaxEntries and evicts before every insert, so it reads
+	// 256 whether a pass touched 300 paths or 3, and reads 256 on a full cache a pass
+	// touched 10 paths against.
+	channelAbortTouched        atomic.Int64
+	channelAbortTouchedPerPass atomic.Int64
 )
 
 // channelAbortCacheCounts returns the cache's outcome counts for this process.
@@ -320,6 +342,9 @@ func (r *transcriptReader) recentChannelAborts(
 	// The channel read has exactly one window; a parameter that always carried it
 	// is lint noise (unparam), so the constant is read here instead.
 	window := managerStuckPermChannelWindow
+	// One increment per call — the pass boundary in WakeOnce reads the delta. This
+	// is the touched-path count the cap question needs; see the var block above.
+	channelAbortTouched.Add(1)
 	info, err := os.Stat(path)
 	if err != nil {
 		channelAbortCacheFulls.Add(1)
@@ -425,10 +450,22 @@ func (r *transcriptReader) storeChannelAborts(path string, entry transcriptChann
 	r.channelAborts[path] = entry
 }
 
-// transcriptChannelAbortsMaxEntries bounds the facts cache. A real fleet holds far
-// fewer sessions than this, so the cap is a ceiling normal operation never
-// reaches; it exists so the map cannot grow without limit.
-const transcriptChannelAbortsMaxEntries = 256
+// transcriptChannelAbortsMaxEntries bounds the facts cache.
+//
+// ⚠️ The old value was 256, on the belief that "a real fleet holds far fewer sessions
+// than this". Measured 2026-12-09 on the operator's Mac: the deduped session
+// population is 4,956 (Paths()) and a steady wake pass touches 317–334 distinct paths
+// over 50 consecutive passes — 256 sat ~25 % under the working set, so every pass
+// evicted the entries it had just written and the delta path never took. The cap must
+// exceed the per-pass working set with headroom, never sit under it.
+//
+// 1024 is ~3x the observed max (334): a pass cannot evict its own writes, with room
+// for the working set to grow, without paying for the full 4,956-session population
+// only ~325 of which touch per pass. Memory: each entry is a 136 B struct plus a ~16 B
+// map-key header, ~60–100 B of path bytes and a small carry slice ≈ ~256 B/entry
+// including map overhead, so 1024 entries ≈ 256 KB worst case — negligible against the
+// 150 MB footprint bar.
+const transcriptChannelAbortsMaxEntries = 1024
 
 // evictOldestChannelAborts drops the entry whose file was least recently modified.
 func evictOldestChannelAborts(entries map[string]transcriptChannelAborts) {
@@ -672,9 +709,21 @@ type transcriptGateEvidenceCache struct {
 	evidence TranscriptGateEvidence
 }
 
-// gateEvidenceCacheMax bounds the per-path evidence cache, for the same reason
-// compactionBoundaryCacheMax does: the process lives for weeks.
-const gateEvidenceCacheMax = 64
+// gateEvidenceCacheMax bounds the per-path evidence cache.
+//
+// ⚠️ Sized to the TRACKED PATH COUNT, not to a round number. The wake pass reads
+// one evidence set per live session per pass, and 64 sat under the real working
+// set: measured 2026-12-10 on v0.137.1, `attention_channel_abort_cache_touched_
+// per_pass` read **322** distinct transcript paths, so a 64-entry cache evicted
+// roughly 80 % of its own writes every pass and the tail read ran again for
+// almost every session. The `alloc_space` delta over 19 m 22 s (pid 879,
+// 08:55:40 → 09:15:02) then put `pkg.readTranscriptWindow` at **8.81 GB /
+// 11.39 % flat, rank 2** — a re-read cost this cache exists to remove.
+//
+// 1024 is ~3× the observed maximum, the same headroom the channel-abort cache
+// took when 256 sat under 325 touched paths (v0.136.1). An entry holds derived
+// facts only, never tail bytes, so the whole map stays well under a megabyte.
+const gateEvidenceCacheMax = 1024
 
 // cachedGateEvidence serves one session's evidence when the transcript has not
 // changed since it was read.
@@ -682,7 +731,10 @@ const gateEvidenceCacheMax = 64
 // ⚠️ Keyed on BOTH size and mtime. Either alone can miss an append: a rewrite
 // that preserves size, or a filesystem with coarse mtime granularity. Both
 // moving together is what makes a stale closer impossible.
-func (r *transcriptReader) cachedGateEvidence(path string, info os.FileInfo) (TranscriptGateEvidence, bool) {
+func (r *transcriptReader) cachedGateEvidence(
+	path string,
+	info os.FileInfo,
+) (TranscriptGateEvidence, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cached, ok := r.gateEvidence[path]
@@ -694,7 +746,11 @@ func (r *transcriptReader) cachedGateEvidence(path string, info os.FileInfo) (Tr
 
 // rememberGateEvidence stores one evidence set against the file state it was
 // read at.
-func (r *transcriptReader) rememberGateEvidence(path string, info os.FileInfo, evidence TranscriptGateEvidence) {
+func (r *transcriptReader) rememberGateEvidence(
+	path string,
+	info os.FileInfo,
+	evidence TranscriptGateEvidence,
+) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.gateEvidence == nil {
@@ -1105,12 +1161,110 @@ func pendingToolCallFromTail(tail []byte) (string, bool) {
 	return facts.PendingToolCall, facts.PendingToolKnown
 }
 
+// PendingToolInput is the pending tool call a parked session is waiting on: its
+// name and its raw `input` object, exactly as the transcript recorded it.
+type PendingToolInput struct {
+	Name  string
+	Input json.RawMessage
+}
+
+// PendingToolInput reads the pending call's name and input from path.
+func (r *transcriptReader) PendingToolInput(path string) (PendingToolInput, bool) {
+	if path == "" {
+		return PendingToolInput{}, false
+	}
+	tail, ok := readTranscriptWindow(path, nil)
+	if !ok {
+		return PendingToolInput{}, false
+	}
+	return pendingToolInputFromTail(tail)
+}
+
+// pendingToolInputBlock is closerTailBlock plus the tool_use `input`. It is a
+// separate type so the closer-tail decode never pays for the input copy.
+type pendingToolInputBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	ToolUseID string          `json:"tool_use_id"`
+	Input     json.RawMessage `json:"input"`
+}
+
+type pendingToolInputMessage struct {
+	Content []pendingToolInputBlock `json:"content"`
+}
+
+type pendingToolInputRecord struct {
+	Message *pendingToolInputMessage `json:"message"`
+}
+
+// pendingToolInputFromTail walks the tail in ORDER holding ONE pending slot, the
+// same rule closerTailFromTail applies: a tool_result clears the slot only when
+// it answers the call the slot holds.
+func pendingToolInputFromTail(tail []byte) (PendingToolInput, bool) {
+	var pending PendingToolInput
+	pendingID := ""
+	known := false
+	walkTranscriptLines(tail, func(line []byte) {
+		if !bytes.Contains(line, closerTailToolUse) &&
+			!bytes.Contains(line, closerTailToolResult) {
+			return
+		}
+		var record pendingToolInputRecord
+		if err := json.Unmarshal(line, &record); err != nil || record.Message == nil {
+			return
+		}
+		for _, block := range record.Message.Content {
+			switch block.Type {
+			case "tool_use":
+				pendingID = block.ID
+				pending = PendingToolInput{Name: block.Name, Input: block.Input}
+				known = true
+			case "tool_result":
+				if known && block.ToolUseID == pendingID {
+					pendingID = ""
+					pending = PendingToolInput{}
+					known = false
+				}
+			}
+		}
+	})
+	return pending, known
+}
+
 // closerTailFacts is the closer-tail evidence one pass over the tail yields.
 type closerTailFacts struct {
 	LastAssistantText  string
 	AssistantTextKnown bool
 	PendingToolCall    string
 	PendingToolKnown   bool
+}
+
+// walkTranscriptLines visits every line of a tail in order, without the
+// per-line slice header bytes.Split allocates.
+//
+// ⚠️ The line set is EXACTLY bytes.Split(tail, "\n")'s — same count, same order,
+// including the empty element after a trailing separator and the unterminated
+// final line. That equality is pinned by TestWalkTranscriptLinesMatchesSplit.
+// Do not "simplify" the terminating visit(rest) away: a tail that does not end
+// in a newline has a final line only that call delivers.
+//
+// ⚠️ bytes.Split allocates one []byte header per line before a single line is
+// filtered or decoded, and the closer tail is up to transcriptReaderScanMaxBytes
+// (measured 2026-12-09 on v0.134.0: 33 GB alloc_space per 10 minutes, with
+// jsontext.(*Value).UnmarshalJSON at rank 2 of 8.01 %). This walk pays one
+// stack-resident funcval and one indirect call per line instead.
+func walkTranscriptLines(tail []byte, visit func(line []byte)) {
+	rest := tail
+	for {
+		index := bytes.IndexByte(rest, '\n')
+		if index < 0 {
+			visit(rest)
+			return
+		}
+		visit(rest[:index])
+		rest = rest[index+1:]
+	}
 }
 
 // closerTailFromTail reads BOTH closer-tail facts in one pass over the tail.
@@ -1123,10 +1277,10 @@ type closerTailFacts struct {
 func closerTailFromTail(tail []byte) closerTailFacts {
 	var facts closerTailFacts
 	pendingID := ""
-	for _, line := range bytes.Split(tail, []byte("\n")) {
+	walkTranscriptLines(tail, func(line []byte) {
 		record, ok := decodeCloserTailRecord(line)
 		if !ok || record.Message == nil {
-			continue
+			return
 		}
 		for _, block := range record.Message.Content {
 			switch block.Type {
@@ -1147,7 +1301,7 @@ func closerTailFromTail(tail []byte) closerTailFacts {
 				}
 			}
 		}
-	}
+	})
 	return facts
 }
 

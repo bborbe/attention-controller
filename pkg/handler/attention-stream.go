@@ -18,6 +18,12 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
+// sessionPageIndexWindow bounds how often the stream re-reads the goal and topic
+// directories for the session→page index. It matches the provenance resolver's
+// own host-snapshot window and exists for the same reason: this render runs
+// several times a second and every connected client wakes it.
+const sessionPageIndexWindow = 2 * time.Second
+
 // attentionStreamEvent is what a change is sent as: a change signal naming the
 // card, never the card itself. The React board re-fetches
 // `GET /api/1.0/attention/board` on every frame, and the permission-answer hook
@@ -72,6 +78,7 @@ func NewAttentionStreamHandler(
 		provenance:   provenance,
 		speakEnabled: speakEnabled,
 		vaultName:    vaultNameFromDir(vaultDir),
+		vaultDir:     vaultDir,
 	}
 	// ⚠️ One renderer per handler, and the handler is built once per process
 	// (`factory.CreateAttentionStreamHandler` is called from
@@ -89,7 +96,30 @@ type attentionStreamHandler struct {
 	provenance   pkg.ProvenanceResolver
 	speakEnabled bool
 	vaultName    string
-	board        *boardRenderer
+	// vaultDir is the configured vault directory, kept so the session→page index
+	// can be rebuilt. The index is not built per row: this render runs several
+	// times a second over every item the board holds, and a directory scan per
+	// row would re-read both page directories hundreds of times a second.
+	vaultDir string
+	pagesMu  sync.Mutex
+	pagesAt  time.Time
+	pages    *pkg.SessionPageIndex
+	board    *boardRenderer
+}
+
+// sessionPages returns the session→goal/topic index, rebuilt at most once per
+// provenanceCacheWindow — the same window the host snapshot uses, for the same
+// reason: a scan that runs on every stream wake multiplies by the number of
+// connected clients.
+func (a *attentionStreamHandler) sessionPages(now time.Time) *pkg.SessionPageIndex {
+	a.pagesMu.Lock()
+	defer a.pagesMu.Unlock()
+	if a.pages != nil && now.Sub(a.pagesAt) < sessionPageIndexWindow {
+		return a.pages
+	}
+	a.pages = pkg.NewSessionPageIndex(a.vaultDir)
+	a.pagesAt = now
+	return a.pages
 }
 
 // boardSnapshot is one rendered board, shared by every stream that receives it.
@@ -468,6 +498,7 @@ func (a *attentionStreamHandler) render(
 		views:  make(map[string]string, len(items)),
 		inputs: make(map[string]rowInput, len(items)),
 	}
+	pages := a.sessionPages(time.Now())
 	for _, item := range items {
 		key := item.ItemID.String()
 		input := rowInput{
@@ -490,6 +521,8 @@ func (a *attentionStreamHandler) render(
 			input.claim,
 			a.speakEnabled,
 			a.vaultName,
+			a.vaultDir,
+			pages,
 		)
 		view, err := json.Marshal(pkg.BoardItem{Item: item, Board: newBoardView(row)})
 		if err != nil {

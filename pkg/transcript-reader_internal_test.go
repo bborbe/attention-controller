@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -278,6 +279,42 @@ var _ = Describe("transcript reader", func() {
 			Expect(scans).To(Equal(2))
 			Expect(second.LastAssistantText).NotTo(Equal(first.LastAssistantText))
 		})
+
+		It(
+			"keeps a whole wake pass cached when the pass touches more paths than the old cap",
+			func() {
+				// ⚠️ The cap must exceed the touched-per-pass population, or the cache
+				// evicts its own writes and every session pays the tail read every pass.
+				// Measured 2026-12-10 on v0.137.1: touched_per_pass 322 against a cap of
+				// 64, and `readTranscriptWindow` read 8.81 GB / 11.39 % flat over 19 m.
+				concrete, ok := reader.(*transcriptReader)
+				Expect(ok).To(BeTrue())
+				scans := 0
+				countScans(concrete, &scans)
+
+				// 80 is above the old 64 cap and below the new one, so the second pass
+				// discriminates: every path must hit, not just the last 64 written.
+				const passSize = 80
+				paths := make([]string, 0, passSize)
+				for i := 0; i < passSize; i++ {
+					paths = append(paths, writeTranscript(
+						root,
+						fmt.Sprintf("%08d-2222-3333-4444-555555555555", i),
+						`{"type":"user","message":{"content":"x"}}`+"\n",
+					))
+				}
+
+				for _, path := range paths {
+					Expect(reader.GateEvidence(path)).NotTo(BeZero())
+				}
+				Expect(scans).To(Equal(passSize))
+
+				for _, path := range paths {
+					Expect(reader.GateEvidence(path)).NotTo(BeZero())
+				}
+				Expect(scans).To(Equal(passSize))
+			},
+		)
 
 		It("keeps one line's proof without evicting a sibling line's", func() {
 			writeTranscript(root, sessionID,
@@ -693,6 +730,56 @@ var _ = Describe("transcript reader", func() {
 				Expect(facts.PendingToolCall).To(Equal(name), shape.name)
 				Expect(facts.PendingToolKnown).To(Equal(nameOK), shape.name)
 			}
+		})
+	})
+
+	// ⚠️ walkTranscriptLines replaced bytes.Split only to drop the per-line slice
+	// header, so the ONE thing that can silently regress is its line set: a
+	// dropped unterminated final line, or a CRLF line cut one byte off, changes a
+	// closer with no other test failing. The oracle is bytes.Split itself — the
+	// call the walk replaced — not a restatement of what the walk does.
+	Describe("closer-tail line walk", func() {
+		It("visits exactly the lines bytes.Split visits", func() {
+			shapes := []struct {
+				name string
+				tail string
+			}{
+				{"empty tail", ""},
+				{"one unterminated line", "a"},
+				{"one terminated line", "a\n"},
+				{"trailing blank line", "a\n\n"},
+				{"no trailing newline", "a\nb"},
+				{"torn final line, no trailing newline", "a\nb\n{\"type\":\"assis"},
+				{"crlf endings", "a\r\nb\r\n"},
+				{"crlf, no trailing newline", "a\r\nb"},
+				{"lone cr", "a\rb"},
+				{"only newlines", "\n\n\n"},
+			}
+			for _, shape := range shapes {
+				var visited [][]byte
+				walkTranscriptLines([]byte(shape.tail), func(line []byte) {
+					visited = append(visited, line)
+				})
+				want := bytes.Split([]byte(shape.tail), []byte("\n"))
+				Expect(visited).To(HaveLen(len(want)), shape.name)
+				for i := range want {
+					Expect(visited[i]).To(Equal(want[i]), "%s: line %d", shape.name, i)
+				}
+			}
+		})
+
+		It("reads a closer out of an unterminated final line", func() {
+			// ⚠️ The behavioural half of the pin above: a walk that stopped at the
+			// last separator would still pass every terminated-line shape, and
+			// would report this transcript as carrying no pending call.
+			tail := `{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"}]}}` +
+				"\n" +
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-9","name":"Bash"}]}}`
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeTrue())
+			Expect(facts.LastAssistantText).To(Equal("closing: pick"))
+			Expect(facts.PendingToolKnown).To(BeTrue())
+			Expect(facts.PendingToolCall).To(Equal("Bash"))
 		})
 	})
 })

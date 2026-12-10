@@ -52,11 +52,17 @@ type question struct {
 // openItemRecord is the shape written to `.open.json` and, with `type:"open"`
 // added, appended to the event log.
 type openItemRecord struct {
-	ItemID            string     `json:"item_id"`
-	SessionID         string     `json:"session_id"`
-	Kind              string     `json:"kind"`
-	Detail            string     `json:"detail"`
-	ToolName          string     `json:"tool_name"`
+	ItemID    string `json:"item_id"`
+	SessionID string `json:"session_id"`
+	Kind      string `json:"kind"`
+	Detail    string `json:"detail"`
+	ToolName  string `json:"tool_name"`
+	// ToolUseID is the harness's own id for the gated tool call.
+	//
+	// ⚠️ Omitted when the harness sent none, because an absent id and a
+	// mismatched one are different facts: the store's binding treats absence as
+	// "cannot prove" and a mismatch as "definitely a different call".
+	ToolUseID         string     `json:"tool_use_id,omitempty"`
 	Context           string     `json:"context,omitempty"`
 	Options           []option   `json:"options,omitempty"`
 	AnswerCardinality string     `json:"answer_cardinality,omitempty"`
@@ -205,6 +211,7 @@ func (a *App) openItem(
 		Kind:       kind,
 		Detail:     truncateRunes(fullDetail, toolDetailLimit),
 		ToolName:   event.ToolName,
+		ToolUseID:  event.ToolUseID,
 		Context:    content.context,
 		Pane:       a.ownedPane(event),
 		Cwd:        event.Cwd,

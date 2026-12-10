@@ -5,6 +5,10 @@
 package pkg
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
 	libtime "github.com/bborbe/time"
 )
 
@@ -38,6 +42,8 @@ type ManagerAnswerView struct {
 type managerTrackedEntry struct {
 	FullID string
 	Label  string
+	// Prompt is what an ack-class park is waiting on (ManagerGateState.Prompt).
+	Prompt string
 }
 
 // managerRepostInput is one pass's re-post decision input.
@@ -171,9 +177,14 @@ func managerRepostPayload(candidate managerRepostCandidate, reason string) Paylo
 		label = candidate.session
 	}
 	if managerRepostMechanism(reason) == AckAnswerMechanism {
-		return Payload(label + ": this session is parked on a prompt in its own pane. " +
-			"Answer it in the pane — a board answer cannot release a prompt raised " +
-			"in another session.")
+		text := label + ": this session is parked on a prompt in its own pane. " +
+			"Answer it in the pane (the card's jump link opens it) — a board answer " +
+			"cannot release a prompt raised in another session. This card closes " +
+			"on its own once the prompt is answered."
+		if candidate.entry.Prompt != "" {
+			text += "\n\n" + candidate.entry.Prompt
+		}
+		return Payload(text)
 	}
 	return Payload(label + ": this session is parked on the operator and the attention " +
 		"store holds no open item for it. Re-registered by the tracked-set watcher — " +
@@ -209,4 +220,86 @@ func managerRepostMechanism(reason string) AnswerMechanism {
 		return AckAnswerMechanism
 	}
 	return MessageAnswerMechanism
+}
+
+// managerPendingPromptMax bounds the prompt text a park card carries, in runes.
+// A question card is a few hundred runes; the bound only stops a pathological
+// input (a Bash heredoc, a Write body) from becoming the card.
+const managerPendingPromptMax = 2000
+
+// managerPendingQuestion is the part of an AskUserQuestion input the card names.
+type managerPendingQuestion struct {
+	Question string `json:"question"`
+	Options  []struct {
+		Label string `json:"label"`
+	} `json:"options"`
+}
+
+// managerPendingPrompt renders a pending tool call as the text the operator
+// needs to decide without opening the pane.
+//
+// An AskUserQuestion names each question and every option label verbatim. Any
+// other call — a permission-class park — names the tool and its command (or the
+// file it targets). An input that does not decode still names the tool: the
+// card then says what is pending even when it cannot say more.
+func managerPendingPrompt(pending PendingToolInput) string {
+	if pending.Name == "" {
+		return ""
+	}
+	if pending.Name == "AskUserQuestion" {
+		if text := managerAskPrompt(pending.Input); text != "" {
+			return managerBoundPrompt(text)
+		}
+	}
+	var fields struct {
+		Command     string `json:"command"`
+		FilePath    string `json:"file_path"`
+		Description string `json:"description"`
+	}
+	text := "Pending: " + pending.Name
+	if err := json.Unmarshal(pending.Input, &fields); err == nil {
+		switch {
+		case fields.Command != "":
+			text += "\n" + fields.Command
+		case fields.FilePath != "":
+			text += " " + fields.FilePath
+		case fields.Description != "":
+			text += " — " + fields.Description
+		}
+	}
+	return managerBoundPrompt(text)
+}
+
+// managerAskPrompt renders an AskUserQuestion input, or "" when it carries no
+// question.
+func managerAskPrompt(input json.RawMessage) string {
+	var ask struct {
+		Questions []managerPendingQuestion `json:"questions"`
+	}
+	if err := json.Unmarshal(input, &ask); err != nil {
+		return ""
+	}
+	parts := make([]string, 0, len(ask.Questions))
+	for _, question := range ask.Questions {
+		if question.Question == "" {
+			continue
+		}
+		var b strings.Builder
+		b.WriteString("Question: ")
+		b.WriteString(question.Question)
+		for i, option := range question.Options {
+			fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
+		}
+		parts = append(parts, b.String())
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// managerBoundPrompt truncates text to managerPendingPromptMax runes.
+func managerBoundPrompt(text string) string {
+	runes := []rune(text)
+	if len(runes) <= managerPendingPromptMax {
+		return text
+	}
+	return string(runes[:managerPendingPromptMax]) + "…"
 }

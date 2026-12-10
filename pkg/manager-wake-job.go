@@ -236,6 +236,21 @@ func WithManagerWakeTranscriptSource(
 	}
 }
 
+// WithManagerWakeLiveness enables the orphaned-park reaper: an open `park:<sid8>`
+// card whose session is no longer live is closed with the empty
+// (producer-retract) arm. Without it the reaper is a no-op, which is the
+// behaviour before this change — a dead manager's park card sat until its 24 h
+// expiry with no control on the board that could clear it.
+//
+// ⚠️ Pass the same checker the store prunes through. With `session-liveness=off`
+// that is NewAlwaysLiveSessionLivenessChecker, whose every verdict is live, so
+// the reaper correctly closes nothing there.
+func WithManagerWakeLiveness(liveness SessionLivenessChecker) ManagerWakeOption {
+	return func(job *managerWakeJob) {
+		job.liveness = liveness
+	}
+}
+
 // NewManagerWakeJob creates the wake job.
 //
 // currentDateTimeGetter is injected rather than reached for, because both the
@@ -296,6 +311,16 @@ type managerWakeJob struct {
 	// fleet is the Fleet Manager registration list; nil disables the unowned
 	// routing, so a spec built without it keeps the pre-change behaviour.
 	fleet FleetManagerRegistry
+	// liveness is the job's own session-liveness probe, read only by the
+	// orphaned-park reaper. nil disables the reaper, so a spec built without the
+	// option keeps the pre-change behaviour: a dead manager's park card is left
+	// to expire.
+	//
+	// ⚠️ It is a checker of its own rather than store.IsSessionLive, which
+	// answers false BOTH for a nil checker and for an empty session id. A reaper
+	// reading that verdict could not tell "the session died" from "nobody wired a
+	// checker", and would close a live card in the second case.
+	liveness SessionLivenessChecker
 
 	// passMu serializes passes. It is TryLock'd rather than Lock'd so two
 	// overlapping passes cannot both diff against the same previous set and
@@ -392,6 +417,10 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The reaper runs before the per-manager loop and outside it. It is keyed on
+	// a session being GONE, and a gone session is never in `pass.managers` — so
+	// the loop below can never reach its card.
+	pass.reapOrphanedParkCards()
 	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
 	// resolveFleetManager, liveManagers, addLiveGoalOwners (a ReadDir walk over
 	// goal pages) and resolveProvenance. It is deliberately NOT called read_s:
@@ -399,12 +428,24 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// readings wrong. store_s and transcript_s below are the arms that do the
 	// typing, and they are the ones that answer "where did the pass go".
 	setupAt := j.currentDateTimeGetter.Now()
+	// One pass over every manager. channelAbortTouched is a monotonic total, so the
+	// before/after delta is this pass's touched-path count — exact because WakeOnce
+	// holds passMu and overlapping passes are skipped. The cap is ONE global map, so
+	// the union across managers is the number the cap question needs, not any single
+	// manager's GateStates count.
+	touchedBefore := channelAbortTouched.Load()
 	for _, manager := range pass.managers {
 		if ctx.Err() != nil {
 			return nil
 		}
 		pass.wake(manager)
 	}
+	touched := channelAbortTouched.Load() - touchedBefore
+	channelAbortTouchedPerPass.Store(touched)
+	glog.V(2).Infof(
+		"job=manager-wake action=channel_abort_pass_touched touched=%d managers=%d",
+		touched, len(pass.managers),
+	)
 	pending := 0
 	for _, byProducer := range j.pending {
 		for _, batch := range byProducer {

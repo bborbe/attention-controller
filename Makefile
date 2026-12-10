@@ -99,11 +99,25 @@ INSTALL_HOOK_BIN ?= $(HOME)/.local/bin/attention-controller-permission-answer-ho
 # the agent's own Bash call. It has its own target (install-approve-run) so a
 # client install never swaps the daemon binary.
 INSTALL_APPROVE_RUN_BIN ?= $(HOME)/.local/bin/attention-controller-approve-run
+# The attention-ask client is a fourth binary installed from this repo: the Go
+# replacement for claude-supervisor's attention-ask.py. It has its own target
+# (install-attention-ask) so installing it never swaps the daemon binary.
+INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
 # The board-count helper is a fourth binary installed from this repo: the Go port
 # of claude-supervisor's scripts/attention-board.py, printing the board's own
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The card-lookup helper is a fifth binary installed from this repo: the Go port
+# of claude-supervisor's scripts/attention-card-lookup.py, resolving a dedup key
+# to its latest-answered attention card. Its own target (install-card-lookup) so
+# a client install never swaps the daemon binary.
+INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
+# The operator-ask-card helper is a sixth binary installed from this repo: the Go
+# port of claude-supervisor's scripts/operator-ask-card.py, answering whether a
+# session's parked operator ask has a live card. Its own target so a client
+# install never swaps the daemon binary.
+INSTALL_OPERATOR_ASK_CARD_BIN ?= $(HOME)/.local/bin/attention-controller-operator-ask-card
 
 #
 # The binary is built and signed at a staging path and only moved into place
@@ -251,6 +265,22 @@ install-approve-run:
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_APPROVE_RUN_BIN)"
 
+# Builds, signs and installs ONLY the attention-ask client (the Go replacement
+# for attention-ask.py), so installing it never swaps the daemon binary. Mirrors
+# the approve-run staging block.
+.PHONY: install-attention-ask
+install-attention-ask:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_ATTENTION_ASK_BIN))"
+	@set -e; \
+		stage="$(INSTALL_ATTENTION_ASK_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/attention-ask; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_ATTENTION_ASK_BIN)"
+
 # Builds, signs and installs ONLY the board-count client, so installing it never
 # swaps the daemon binary. Mirrors the approve-run staging block.
 .PHONY: install-board-count
@@ -265,6 +295,36 @@ install-board-count:
 		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the card-lookup client, so installing it never
+# swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-card-lookup
+install-card-lookup:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_CARD_LOOKUP_BIN))"
+	@set -e; \
+		stage="$(INSTALL_CARD_LOOKUP_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/card-lookup; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_CARD_LOOKUP_BIN)"
+
+# Builds, signs and installs ONLY the operator-ask-card client, so installing it
+# never swaps the daemon binary. Mirrors the card-lookup staging block.
+.PHONY: install-operator-ask-card
+install-operator-ask-card:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_OPERATOR_ASK_CARD_BIN))"
+	@set -e; \
+		stage="$(INSTALL_OPERATOR_ASK_CARD_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/operator-ask-card; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_OPERATOR_ASK_CARD_BIN)"
 
 .PHONY: install
 install: install-bin
