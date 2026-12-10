@@ -209,6 +209,9 @@ type fakeTranscriptReader struct {
 	// ("", false), which is the fail-closed direction the real reader takes.
 	lastAssistantText map[string]string
 	pendingToolCall   map[string]string
+	// pendingToolInput scripts the pending call's name and input, keyed by
+	// session, for the ack-class park card's prompt text.
+	pendingToolInput map[string]PendingToolInput
 }
 
 func (f *fakeTranscriptReader) Path(sessionID string) string {
@@ -258,6 +261,16 @@ func (f *fakeTranscriptReader) LastAssistantText(sessionID string) (string, bool
 func (f *fakeTranscriptReader) PendingToolCall(sessionID string) (string, bool) {
 	name, ok := f.pendingToolCall[sessionID]
 	return name, ok
+}
+
+func (f *fakeTranscriptReader) PendingToolInput(path string) (PendingToolInput, bool) {
+	for id, sessionPath := range f.pathBySess {
+		if sessionPath == path {
+			input, ok := f.pendingToolInput[id]
+			return input, ok
+		}
+	}
+	return PendingToolInput{}, false
 }
 
 // GateEvidence answers from the same scripted maps as the sessionID methods,

@@ -146,6 +146,17 @@ type TranscriptReader interface {
 	// transcript's mtime.
 	PendingToolCall(sessionID string) (string, bool)
 
+	// PendingToolInput returns the name AND input of the last tool_use with no
+	// matching tool_result, read from an ALREADY-RESOLVED path, and whether one
+	// is pending.
+	//
+	// ⚠️ It is deliberately NOT part of GateEvidence. A tool_use input can be
+	// large (a Write carries the whole file), and GateEvidence runs for every
+	// tracked session on every pass; decoding inputs there would put that copy
+	// on the hot path. This read runs only for a session parked on an ack-class
+	// gate, which is rare.
+	PendingToolInput(path string) (PendingToolInput, bool)
+
 	// GateEvidence returns the per-transcript facts the manager wake gate needs,
 	// read from an ALREADY-RESOLVED path.
 	//
@@ -1136,6 +1147,77 @@ func (r *transcriptReader) PendingToolCall(sessionID string) (string, bool) {
 func pendingToolCallFromTail(tail []byte) (string, bool) {
 	facts := closerTailFromTail(tail)
 	return facts.PendingToolCall, facts.PendingToolKnown
+}
+
+// PendingToolInput is the pending tool call a parked session is waiting on: its
+// name and its raw `input` object, exactly as the transcript recorded it.
+type PendingToolInput struct {
+	Name  string
+	Input json.RawMessage
+}
+
+// PendingToolInput reads the pending call's name and input from path.
+func (r *transcriptReader) PendingToolInput(path string) (PendingToolInput, bool) {
+	if path == "" {
+		return PendingToolInput{}, false
+	}
+	tail, ok := readTranscriptWindow(path, nil)
+	if !ok {
+		return PendingToolInput{}, false
+	}
+	return pendingToolInputFromTail(tail)
+}
+
+// pendingToolInputBlock is closerTailBlock plus the tool_use `input`. It is a
+// separate type so the closer-tail decode never pays for the input copy.
+type pendingToolInputBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	ToolUseID string          `json:"tool_use_id"`
+	Input     json.RawMessage `json:"input"`
+}
+
+type pendingToolInputMessage struct {
+	Content []pendingToolInputBlock `json:"content"`
+}
+
+type pendingToolInputRecord struct {
+	Message *pendingToolInputMessage `json:"message"`
+}
+
+// pendingToolInputFromTail walks the tail in ORDER holding ONE pending slot, the
+// same rule closerTailFromTail applies: a tool_result clears the slot only when
+// it answers the call the slot holds.
+func pendingToolInputFromTail(tail []byte) (PendingToolInput, bool) {
+	var pending PendingToolInput
+	pendingID := ""
+	known := false
+	walkTranscriptLines(tail, func(line []byte) {
+		if !bytes.Contains(line, closerTailToolUse) &&
+			!bytes.Contains(line, closerTailToolResult) {
+			return
+		}
+		var record pendingToolInputRecord
+		if err := json.Unmarshal(line, &record); err != nil || record.Message == nil {
+			return
+		}
+		for _, block := range record.Message.Content {
+			switch block.Type {
+			case "tool_use":
+				pendingID = block.ID
+				pending = PendingToolInput{Name: block.Name, Input: block.Input}
+				known = true
+			case "tool_result":
+				if known && block.ToolUseID == pendingID {
+					pendingID = ""
+					pending = PendingToolInput{}
+					known = false
+				}
+			}
+		}
+	})
+	return pending, known
 }
 
 // closerTailFacts is the closer-tail evidence one pass over the tail yields.

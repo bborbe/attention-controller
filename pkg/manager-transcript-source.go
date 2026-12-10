@@ -161,7 +161,35 @@ func (s *managerTranscriptSource) gateState(
 		Decision:  decision,
 		Reason:    reason,
 		Detail:    managerGateDetail(reason, closerBody),
+		Prompt:    s.parkPrompt(path, sessionID, decision, reason, openItems),
 	}
+}
+
+// parkPrompt renders what an ack-class park is waiting on, for the park card.
+//
+// ⚠️ It reads the transcript a SECOND time, so it runs only when that read can
+// change a card: the session is gated on an ack-class reason AND holds no open
+// store item. Once the park card is posted its producer is this session, the
+// session is in openItems, and the read stops — so a long park costs one read,
+// not one per pass.
+func (s *managerTranscriptSource) parkPrompt(
+	path string,
+	sessionID string,
+	decision ManagerGateDecision,
+	reason string,
+	openItems map[string]struct{},
+) string {
+	if decision != ManagerGateGated || managerRepostMechanism(reason) != AckAnswerMechanism {
+		return ""
+	}
+	if _, open := openItems[sessionID]; open {
+		return ""
+	}
+	pending, ok := s.transcripts.PendingToolInput(path)
+	if !ok {
+		return ""
+	}
+	return managerPendingPrompt(pending)
 }
 
 // managerRegisteredStatus returns the registry status for a session, or nil when
