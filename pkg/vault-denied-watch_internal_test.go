@@ -187,15 +187,22 @@ func TestVaultDeniedWatch_NilPostDoesNotPanic(t *testing.T) {
 }
 
 // Only a permission failure reaches the handler; a missing path does not.
-func TestGoalScopeReportDenied_OnlyPermissionCounts(t *testing.T) {
+//
+// ⚠️ The hook lives on the shared page-stamp cache, not on goalScope, because
+// master moved the reads there — see pageStampsOnDenied.
+func TestPageStampsReportDenied_OnlyPermissionCounts(t *testing.T) {
+	previous := pageStampsOnDenied
+	defer func() { pageStampsOnDenied = previous }()
+
 	var got int
-	s := &goalScope{onDenied: func(error) { got++ }}
-	s.reportDenied(os.ErrNotExist)
-	s.reportDenied(errors.New("boom"))
+	pageStampsOnDenied = func(error) { got++ }
+
+	reportPageStampsDenied(os.ErrNotExist)
+	reportPageStampsDenied(errors.New("boom"))
 	if got != 0 {
 		t.Fatalf("handler called %d times for non-permission errors, want 0", got)
 	}
-	s.reportDenied(os.ErrPermission)
+	reportPageStampsDenied(os.ErrPermission)
 	if got != 1 {
 		t.Fatalf("handler called %d times for a permission error, want 1", got)
 	}
