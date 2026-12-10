@@ -24,9 +24,23 @@ import (
 // process. The bound turns that silent indefinite hang into an `action=failed`
 // line naming the step and a non-zero exit, so launchd's KeepAlive restarts
 // instead of an operator noticing hours later. It sits far above the measured
-// walk (2.2–2.9 s) so no healthy start is cut. A var, not a const, so a test
-// drives a cut deterministically — the same pattern as historyPageCacheBudget.
-var initStepTimeout = 60 * time.Second
+// walk so no healthy start is cut. A var, not a const, so a test drives a cut
+// deterministically — the same pattern as historyPageCacheBudget.
+//
+// ⚠️ The budget is FIVE MINUTES, not the 60 s a 2.2–2.9 s walk once justified.
+// Measured 2026-12-10 on the operator's Mac: `25 Tasks/` holds **15,255 files**,
+// and the same build-task-index that finishes in **1.5 s** from a terminal takes
+// **over 60 s** under the launchd agent — so the 60 s bound failed every start
+// with `init step build-task-index did not finish within 1m0s` and KeepAlive
+// crash-looped the board dark. The gap is not parsing, it is the per-file open:
+// a throwaway launchd agent measured `find` over the same directory at **1 s**
+// while reading one byte of each file took **44 s** (~2.9 ms/file), against
+// ~0.1 ms/file from the shell. That is macOS's protected-folder path, which the
+// agent pays and the terminal does not, so the shell measurement that sized the
+// old bound was never the number this process experiences. Five minutes leaves
+// ~3× headroom over the measured agent walk while still turning a true hang —
+// the 6 h 37 m openat(2) park this bound exists for — into a restart.
+var initStepTimeout = 5 * time.Minute
 
 // runInitStep runs one init step under its name: the gate names it as pending,
 // and its start, finish and duration are logged at default verbosity so a step
