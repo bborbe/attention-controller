@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.141.2
 
 - feat: **`-probe-mode` makes a second instance inert against the real machine, so a probe can no longer wake a manager or hold a gate.** `-datadir` redirects only the store; every other job kept running against the host, and on 2026-12-10 a "scratch" instance logged `event-ingest files=10271`, woke manager `d0cbb89c` and held gates with `rule=tier-operator` while reading the real `~/.claude/state/attention` — a probe meant to be side-effect free changed the fleet. The flag skips every arm that reads host state or acts on the host (`metrics-push`, `class-d-refusal`, `fleet-digest`, `heartbeat-48h`, `sweep-gate`, `unforwarded-closers`, `event-prune`, `event-ingest`, `answer-delivery`, `menu-answer`, `routine-gate-settle`, `manager-wake`, `compact-trio`, `watcher-reaper`, `context-crossing`, `session-heartbeat-store`), keeps the store, the board, the vault reads and the escalation job (which installs the vault-denial seam a probe needs), and logs one `V(0)` line naming what it skipped. A flag rather than a documented set of paths because `defaultTranscriptRoot` and `ownerTierFleetRegistry` are hardcoded, so `manager-wake` would still iterate the real fleet manager however the other settings were pointed. The skipped list is asserted exactly by a test, and `docs/probe-mode.md` carries the command and the three log assertions. Change set: `main.go`, `probe_mode_wiring.go`, `probe_mode_wiring_test.go`, `docs/probe-mode.md`, `CHANGELOG.md`. Task: db24596f-2c5d-4299-b7ea-c13639a000d0
 
