@@ -93,6 +93,17 @@ export function unflag(itemID: string): Promise<Response> {
   return postJSON(itemURL(itemID, "unflag"), {});
 }
 
+// hide takes a card off the operator's board without answering or closing it.
+// The item stays open, so a park card keeps suppressing its re-post and the
+// wake job's retract still closes it; unhide is reversible and idempotent.
+export function hide(itemID: string): Promise<Response> {
+  return postJSON(itemURL(itemID, "hide"), {});
+}
+
+export function unhide(itemID: string): Promise<Response> {
+  return postJSON(itemURL(itemID, "unhide"), {});
+}
+
 export function rate(itemID: string, rating: string): Promise<Response> {
   return postJSON(itemURL(itemID, "rate"), { rating });
 }

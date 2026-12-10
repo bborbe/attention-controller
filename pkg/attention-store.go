@@ -369,6 +369,22 @@ type AttentionStore interface {
 	// ErrItemNotFound.
 	Unflag(ctx context.Context, itemID ItemID) (*Item, error)
 
+	// Hide records that the operator took this card off their board, as a field
+	// write on an open item: HiddenAt is stamped from the store's own clock and
+	// nothing else changes — not the state, not the answer fields, not the flag
+	// pair. It is NOT a close (the item stays open and keeps suppressing the
+	// park re-post) and NOT a flag (a flag feeds the misroute count, and a
+	// correctly-routed park card is not a misroute). Hiding an item that is not
+	// open is rejected with ErrItemNotOpen. A re-hide is valid; the later stamp
+	// wins.
+	Hide(ctx context.Context, itemID ItemID) (*Item, error)
+
+	// Unhide clears HiddenAt and returns the item. Like Unflag it is not
+	// state-gated and not presence-gated: clearing a stamp on an answered item
+	// must stay possible, and unhiding an item that carries none succeeds and
+	// changes nothing. An unknown id is ErrItemNotFound.
+	Unhide(ctx context.Context, itemID ItemID) (*Item, error)
+
 	// Rate records the operator's 👍/👎 judgement of an item ("up" / "down"),
 	// or clears it ("" — NoRating). It is a measurement only: NOT a transition,
 	// NOT an answer, NOT a flag. State, the answer fields, the delivery trail
