@@ -89,6 +89,14 @@ type sessionLedgerStore struct {
 	db      libkv.DB
 	entries libkv.StoreTx[string, SessionLedgerEntry]
 	cache   *ledgerListCache
+	// writeMu serializes the DB commit and the cache update that follows it, so
+	// the cache is updated in the SAME order the DB commits. Without it, two
+	// concurrent writes to one session_id each commit under bbolt's own writer
+	// lock and then update the cache outside it, and a later commit's cache update
+	// can be overtaken by an earlier one's — leaving the cache serving a stale row
+	// until the next write to any row. Reads do not take it; they take the cache
+	// mutex.
+	writeMu sync.Mutex
 }
 
 // ledgerListCache holds the decoded rows and their per-row encoded bytes.
@@ -297,6 +305,8 @@ func (s *sessionLedgerStore) Post(ctx context.Context, entry SessionLedgerEntry)
 	if err := entry.Validate(ctx); err != nil {
 		return errors.Wrap(ctx, err, "validate session ledger entry failed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	err := s.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		if err := s.entries.Add(ctx, tx, entry.SessionID, entry); err != nil {
 			return errors.Wrap(ctx, err, "add session ledger entry failed")
@@ -322,6 +332,8 @@ func (s *sessionLedgerStore) Patch(
 	sessionID string,
 	patch SessionLedgerPatch,
 ) (SessionLedgerEntry, bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	var merged SessionLedgerEntry
 	found := false
 	err := s.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
@@ -528,6 +540,8 @@ func (s *sessionLedgerStore) Import(
 	ctx context.Context,
 	entries SessionLedgerEntries,
 ) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	added := 0
 	err := s.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		added = 0
