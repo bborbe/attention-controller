@@ -709,9 +709,21 @@ type transcriptGateEvidenceCache struct {
 	evidence TranscriptGateEvidence
 }
 
-// gateEvidenceCacheMax bounds the per-path evidence cache, for the same reason
-// compactionBoundaryCacheMax does: the process lives for weeks.
-const gateEvidenceCacheMax = 64
+// gateEvidenceCacheMax bounds the per-path evidence cache.
+//
+// ⚠️ Sized to the TRACKED PATH COUNT, not to a round number. The wake pass reads
+// one evidence set per live session per pass, and 64 sat under the real working
+// set: measured 2026-12-10 on v0.137.1, `attention_channel_abort_cache_touched_
+// per_pass` read **322** distinct transcript paths, so a 64-entry cache evicted
+// roughly 80 % of its own writes every pass and the tail read ran again for
+// almost every session. The `alloc_space` delta over 19 m 22 s (pid 879,
+// 08:55:40 → 09:15:02) then put `pkg.readTranscriptWindow` at **8.81 GB /
+// 11.39 % flat, rank 2** — a re-read cost this cache exists to remove.
+//
+// 1024 is ~3× the observed maximum, the same headroom the channel-abort cache
+// took when 256 sat under 325 touched paths (v0.136.1). An entry holds derived
+// facts only, never tail bytes, so the whole map stays well under a megabyte.
+const gateEvidenceCacheMax = 1024
 
 // cachedGateEvidence serves one session's evidence when the transcript has not
 // changed since it was read.
