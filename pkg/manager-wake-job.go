@@ -1488,9 +1488,9 @@ func (p *wakePass) reapOrphanedParkCards() {
 	}
 }
 
-// orphanedParkCard reports whether item is an open manager park card — the same
-// shape `managerParkCardArmClose` holds, minus the arm, because the reaper
-// closes with none.
+// orphanedParkCard reports whether item is an open manager park card. It is the
+// ONE definition of that shape: `managerParkCardArmClose` reads it too, adding
+// only the arm, so the store's refusal and the reaper's target cannot drift.
 func orphanedParkCard(item Item) bool {
 	return item.State == OpenState &&
 		item.AnsweredAt == nil &&

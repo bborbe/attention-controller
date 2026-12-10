@@ -5,7 +5,6 @@
 package pkg
 
 import (
-	"strings"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -52,13 +51,12 @@ func managerRepostPushRequest(
 // that happens to choose a `park:` dedup key out of this rule. Only the `ack`
 // shape is held: a `message` park card is answered, not closed, and its answer
 // is a real path to the session.
+//
+// ⚠️ The shape itself lives in orphanedParkCard, shared with the reaper: the two
+// differ ONLY in the arm, and a second copy of the predicate would let the
+// reaper's idea of "a park card" drift from the store's.
 func managerParkCardArmClose(item *Item, answeredBy string) bool {
-	return answeredBy != "" &&
-		item.State == OpenState &&
-		item.AnsweredAt == nil &&
-		item.ProducerKind == CronProducerKind &&
-		item.AnswerMechanism == AckAnswerMechanism &&
-		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
+	return answeredBy != "" && orphanedParkCard(*item)
 }
 
 // managerParkDedupPrefix is the dedup-key prefix of every manager park card.
