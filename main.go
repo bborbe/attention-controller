@@ -1647,7 +1647,11 @@ func (a *application) addAttentionWatcherJobs(
 		libtime.NewCurrentDateTime(), pkg.NewManagerWakeEmissionLog(),
 		a.managerWakeTranscriptOption(ctx, stateDir, transcriptRoot, heartbeats),
 		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(a.VaultDir, tasks)),
-		managerWakeFleetOption()).Run)
+		managerWakeFleetOption(),
+		// The same checker the store prunes through. With `session-liveness=off`
+		// it is the AlwaysLive checker, whose every verdict is live, so the
+		// orphaned-park reaper closes nothing there.
+		pkg.WithManagerWakeLiveness(liveness)).Run)
 	registerCompactTrio(ctx, runner, store, carrier, writer, transcriptRoot)
 	a.addWatcherReaperJob(ctx, runner)
 
