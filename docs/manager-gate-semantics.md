@@ -74,8 +74,8 @@ A gated session whose store holds no open item gets one re-posted card, dedup ke
 
 **An `ack` park card closes only through the wake job's empty arm.** The store refuses a close
 naming any arm, the operator's board arm included, with `PARK_CARD_CLOSE_WHILE_PARKED` (HTTP
-409), and the board shows neither Acknowledge nor the corner X on such a card while it is open.
-Two writers close it, both naming no arm:
+409), so the board renders no Acknowledge on such a card while it is open. Two writers close it,
+both naming no arm:
 
 - **The retract** (`managerObserveRetracts`) once the session stops being parked.
 - **The orphan reaper** (`reapOrphanedParkCards`) once the session is no longer live. It is the
@@ -87,6 +87,16 @@ Two writers close it, both naming no arm:
   a dead session and for a missing checker. It skips a card whose liveness ref names no session
   rather than reading that as dead, and under `session-liveness=off` the AlwaysLive checker
   reports every session live, so nothing is reaped.
+
+**Its corner control HIDES, and that is the one card where the X is not a close — 2026-12-10.**
+`POST /api/1.0/attention/{itemID}/hide` stamps `hidden_at` and leaves the item `open`; `/unhide`
+clears it. The card is the operator's only pointer to a gate in another session's pane, and an
+arm-caused close would silence the gate as well as remove the card: `managerAnswerSuppresses`
+reads a later `park:` row as "this park is answered", so `managerRepostCandidates` would never
+re-post. Hiding leaves the open item in place, which is what keeps the re-post suppressed
+without claiming the park was answered, and both writers above still close it. The hide is
+**not** a flag: a flag is the weekly per-producer misroute count's input, and a live park card
+is correctly routed. See `Attention Item Schema` § The corner X's park row.
 
 ## The measured incidents
 
