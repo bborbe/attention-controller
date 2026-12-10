@@ -21,6 +21,8 @@ type historyMatcher struct {
 	prefix          DedupKey
 	prefixNeedle    []byte
 	ratedOnly       bool
+	requestID       string
+	requestIDNeedle []byte
 }
 
 // newHistoryMatcher merges the filters and builds the raw-byte needles.
@@ -41,8 +43,12 @@ func newHistoryMatcher(filters []HistoryFilter) historyMatcher {
 		if f.RatedOnly {
 			m.ratedOnly = true
 		}
+		if f.RequestID != "" {
+			m.requestID = f.RequestID
+		}
 	}
 	m.prefixNeedle = dedupKeyPrefixNeedle(m.prefix)
+	m.requestIDNeedle = requestIDNeedle(m.requestID)
 	return m
 }
 
@@ -85,40 +91,77 @@ func dedupKeyPrefixNeedle(prefix DedupKey) []byte {
 	return append([]byte(`"dedup_key":`), value[:len(value)-1]...)
 }
 
+// requestIDNeedle is the field as the store encoded it, closing quote included,
+// so it matches only the exact request id.
+//
+// ⚠️ The closing quote is what makes this an exact match rather than the prefix
+// match dedupKeyPrefixNeedle deliberately is. Dropping it here would answer a
+// lookup for one gate with every gate that starts with the same characters.
+func requestIDNeedle(requestID string) []byte {
+	if requestID == "" {
+		return nil
+	}
+	value, err := json.Marshal(requestID)
+	if err != nil {
+		return nil
+	}
+	return append([]byte(`"request_id":`), value...)
+}
+
 // mayMatch reports whether the raw entry could pass every set filter. It can
 // only rule an entry OUT; a read error answers true so the decode that follows
 // reports it.
 func (m historyMatcher) mayMatch(it libkv.Item) bool {
-	if len(m.ids) == 0 && m.prefix == "" && !m.ratedOnly {
+	if !m.narrows() {
 		return true
 	}
 	ok := true
 	err := it.Value(func(v []byte) error {
-		// ⚠️ An unrated item omits the field entirely (`rating,omitempty`), so the
-		// needle is the KEY with its colon — matching `"rated_at":` would be wrong
-		// in both directions, and a bare `"rating"` would also match the key name
-		// inside `"rating":null` if a future encoder ever wrote it.
-		if m.ratedOnly && !bytes.Contains(v, []byte(`"rating":`)) {
-			ok = false
-			return nil
-		}
-		if m.prefixNeedle != nil && !bytes.Contains(v, m.prefixNeedle) {
-			ok = false
-			return nil
-		}
-		if len(m.producerNeedles) > 0 {
-			found := false
-			for _, needle := range m.producerNeedles {
-				if bytes.Contains(v, needle) {
-					found = true
-					break
-				}
-			}
-			ok = found
-		}
+		ok = m.mayMatchBytes(v)
 		return nil
 	})
 	return err != nil || ok
+}
+
+// narrows reports whether any filter is set. A matcher with none matches every
+// row, so the walk skips the read entirely rather than testing each needle.
+func (m historyMatcher) narrows() bool {
+	return len(m.ids) > 0 || m.prefix != "" || m.ratedOnly || m.requestID != ""
+}
+
+// mayMatchBytes is the raw-byte pre-check: every needle must appear in the entry
+// as the store encoded it.
+//
+// ⚠️ It is split from mayMatch because the per-needle rules are one concern and
+// the libkv iteration is another — merged, the function exceeded the cognitive
+// budget and the next filter added would have to fight the linter rather than
+// the problem.
+func (m historyMatcher) mayMatchBytes(v []byte) bool {
+	// ⚠️ An unrated item omits the field entirely (`rating,omitempty`), so the
+	// needle is the KEY with its colon — matching `"rated_at":` would be wrong
+	// in both directions, and a bare `"rating"` would also match the key name
+	// inside `"rating":null` if a future encoder ever wrote it.
+	if m.ratedOnly && !bytes.Contains(v, []byte(`"rating":`)) {
+		return false
+	}
+	if m.prefixNeedle != nil && !bytes.Contains(v, m.prefixNeedle) {
+		return false
+	}
+	// ⚠️ A permission card created before the field existed omits `request_id`
+	// entirely (`omitempty`), so this needle rules those rows out rather than
+	// matching an empty value — which is what a lookup for a real gate wants.
+	if m.requestIDNeedle != nil && !bytes.Contains(v, m.requestIDNeedle) {
+		return false
+	}
+	if len(m.producerNeedles) == 0 {
+		return true
+	}
+	for _, needle := range m.producerNeedles {
+		if bytes.Contains(v, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // matches is the exact check on the decoded item.
@@ -132,6 +175,9 @@ func (m historyMatcher) matches(item Item) bool {
 		return false
 	}
 	if m.ratedOnly && item.Rating == NoRating {
+		return false
+	}
+	if m.requestID != "" && item.RequestID != m.requestID {
 		return false
 	}
 	return true
