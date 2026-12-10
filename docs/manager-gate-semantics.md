@@ -56,6 +56,28 @@ session id and never on session + reason. A gate whose body changes under a stab
 whose content is unchanged emits nothing. A legacy membership-only entry is recorded in place
 rather than re-emitted once, and the next pass can then tell a change from a repeat.
 
+## The park card
+
+A gated session whose store holds no open item gets one re-posted card, dedup key
+`park:<sid8>`, producer kind `cron` (`pkg/manager-gate-repost.go`). Its shape follows the reason:
+
+- **`registry:waiting` and `busy+parked-modal`** post an `ack` card. The prompt lives in the
+  worker's own pane and no board answer can release it, so the card carries no options. Its
+  payload names what the pane is waiting on, read from the transcript's pending `tool_use`
+  (`TranscriptReader.PendingToolInput`):
+  - an `AskUserQuestion`: each question and every option label, verbatim;
+  - any other pending call: the tool name and its command (or the file it targets).
+  The board's own jump control on the card (`jump_url`, resolved from the producer session's
+  pane) opens the pane. The pending input is read only while the session holds no open item,
+  so a long park costs one extra transcript read, not one per pass.
+- **Every other reason** posts a `message` card whose free-text answer is the session's path.
+
+**An `ack` park card closes only through the wake job's retract.** The store refuses a close
+naming any arm, the operator's board arm included, with `PARK_CARD_CLOSE_WHILE_PARKED` (HTTP
+409), and the board shows neither Acknowledge nor the corner X on such a card while it is open.
+The retract (`managerObserveRetracts`, empty arm) closes it within one pass of the session
+stopping being parked; a card whose session leaves the tracked set expires after 24 h.
+
 ## The measured incidents
 
 - **The dead test ahead of the stall test** (2026-10-09, session `e4fd1919`). A dead session
@@ -72,3 +94,8 @@ rather than re-emitted once, and the next pass can then tell a change from a rep
   `AskUserQuestion`s inside 30 minutes delivered no escalation without a park clock. Only
   `ManagerParkedReasons` age, once per threshold per continuous park; a `stuck:` stall is not a
   park and never ages.
+- **The content-free park card** (2026-12-10). Four goal managers parked on `AskUserQuestion`
+  modals in their own panes. Each `park:` card said only "parked on a prompt in its own pane";
+  the operator acknowledged each within 15–30 s, the ack closed the card while the modal stayed
+  open, and the operator was left with no card for a live gate. The `ack` park card now names the
+  question and its option labels, and the store refuses an arm-named close on it.

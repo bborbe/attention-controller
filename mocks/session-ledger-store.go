@@ -3,6 +3,7 @@ package mocks
 
 import (
 	"context"
+	"io"
 	"sync"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -52,18 +53,17 @@ type SessionLedgerStore struct {
 		result1 pkg.SessionLedgerEntries
 		result2 error
 	}
-	ListJSONStub        func(context.Context) ([]byte, error)
+	ListJSONStub        func(context.Context, io.Writer) error
 	listJSONMutex       sync.RWMutex
 	listJSONArgsForCall []struct {
 		arg1 context.Context
+		arg2 io.Writer
 	}
 	listJSONReturns struct {
-		result1 []byte
-		result2 error
+		result1 error
 	}
 	listJSONReturnsOnCall map[int]struct {
-		result1 []byte
-		result2 error
+		result1 error
 	}
 	PatchStub        func(context.Context, string, pkg.SessionLedgerPatch) (pkg.SessionLedgerEntry, bool, error)
 	patchMutex       sync.RWMutex
@@ -295,23 +295,24 @@ func (fake *SessionLedgerStore) ListReturnsOnCall(i int, result1 pkg.SessionLedg
 	}{result1, result2}
 }
 
-func (fake *SessionLedgerStore) ListJSON(arg1 context.Context) ([]byte, error) {
+func (fake *SessionLedgerStore) ListJSON(arg1 context.Context, arg2 io.Writer) error {
 	fake.listJSONMutex.Lock()
 	ret, specificReturn := fake.listJSONReturnsOnCall[len(fake.listJSONArgsForCall)]
 	fake.listJSONArgsForCall = append(fake.listJSONArgsForCall, struct {
 		arg1 context.Context
-	}{arg1})
+		arg2 io.Writer
+	}{arg1, arg2})
 	stub := fake.ListJSONStub
 	fakeReturns := fake.listJSONReturns
-	fake.recordInvocation("ListJSON", []interface{}{arg1})
+	fake.recordInvocation("ListJSON", []interface{}{arg1, arg2})
 	fake.listJSONMutex.Unlock()
 	if stub != nil {
-		return stub(arg1)
+		return stub(arg1, arg2)
 	}
 	if specificReturn {
-		return ret.result1, ret.result2
+		return ret.result1
 	}
-	return fakeReturns.result1, fakeReturns.result2
+	return fakeReturns.result1
 }
 
 func (fake *SessionLedgerStore) ListJSONCallCount() int {
@@ -320,43 +321,40 @@ func (fake *SessionLedgerStore) ListJSONCallCount() int {
 	return len(fake.listJSONArgsForCall)
 }
 
-func (fake *SessionLedgerStore) ListJSONCalls(stub func(context.Context) ([]byte, error)) {
+func (fake *SessionLedgerStore) ListJSONCalls(stub func(context.Context, io.Writer) error) {
 	fake.listJSONMutex.Lock()
 	defer fake.listJSONMutex.Unlock()
 	fake.ListJSONStub = stub
 }
 
-func (fake *SessionLedgerStore) ListJSONArgsForCall(i int) context.Context {
+func (fake *SessionLedgerStore) ListJSONArgsForCall(i int) (context.Context, io.Writer) {
 	fake.listJSONMutex.RLock()
 	defer fake.listJSONMutex.RUnlock()
 	argsForCall := fake.listJSONArgsForCall[i]
-	return argsForCall.arg1
+	return argsForCall.arg1, argsForCall.arg2
 }
 
-func (fake *SessionLedgerStore) ListJSONReturns(result1 []byte, result2 error) {
+func (fake *SessionLedgerStore) ListJSONReturns(result1 error) {
 	fake.listJSONMutex.Lock()
 	defer fake.listJSONMutex.Unlock()
 	fake.ListJSONStub = nil
 	fake.listJSONReturns = struct {
-		result1 []byte
-		result2 error
-	}{result1, result2}
+		result1 error
+	}{result1}
 }
 
-func (fake *SessionLedgerStore) ListJSONReturnsOnCall(i int, result1 []byte, result2 error) {
+func (fake *SessionLedgerStore) ListJSONReturnsOnCall(i int, result1 error) {
 	fake.listJSONMutex.Lock()
 	defer fake.listJSONMutex.Unlock()
 	fake.ListJSONStub = nil
 	if fake.listJSONReturnsOnCall == nil {
 		fake.listJSONReturnsOnCall = make(map[int]struct {
-			result1 []byte
-			result2 error
+			result1 error
 		})
 	}
 	fake.listJSONReturnsOnCall[i] = struct {
-		result1 []byte
-		result2 error
-	}{result1, result2}
+		result1 error
+	}{result1}
 }
 
 func (fake *SessionLedgerStore) Patch(arg1 context.Context, arg2 string, arg3 pkg.SessionLedgerPatch) (pkg.SessionLedgerEntry, bool, error) {

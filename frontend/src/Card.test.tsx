@@ -348,3 +348,31 @@ describe("Card undeliverable reason", () => {
     expect(marker!.textContent).toContain("session ended its turn");
   });
 });
+
+// A manager park card reports a prompt parked in another session's pane; the
+// store refuses an arm-named close on it (PARK_CARD_CLOSE_WHILE_PARKED), so the
+// board must not offer the controls that would send one.
+describe("Card manager park card", () => {
+  function parkItem(itemID: string, producerKind: string, dedupKey: string): BoardItem {
+    const base = boardItem(itemID, false);
+    return {
+      ...base,
+      producer_kind: producerKind,
+      dedup_key: dedupKey,
+      answer_mechanism: "ack",
+      payload: "Question: Which fix ships first?\n1. Hook\n2. Card text",
+    } as BoardItem;
+  }
+
+  it("offers no Acknowledge and no corner X on an open cron park card", () => {
+    const { container } = renderCard(parkItem("park-open", "cron", "park:4046cac2"));
+    expect(container.querySelector("[data-ack]")).toBeNull();
+    expect(container.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("keeps Acknowledge on an ordinary ack card", () => {
+    const { container } = renderCard(parkItem("ack-other", "cron", "mcp-version-gap:x"));
+    expect(container.querySelector("[data-ack]")).not.toBeNull();
+    expect(container.querySelector("[data-corner-x]")).not.toBeNull();
+  });
+});
