@@ -183,13 +183,17 @@ export default function App() {
 
   // The rows the operator hid, counted the same way kindHidden is: a row parked
   // by another filter is already off the board, so counting it here would offer
-  // a restore for something the operator cannot see anyway.
+  // a restore for something the operator cannot see anyway. The kind filter
+  // counts too — a hidden `session` card under `producer_kind=manager` stays off
+  // the board with this switch off, so counting it would make the chip promise a
+  // card that turning the switch cannot bring back.
   const hiddenHidden = filters.hiddenOn
     ? items.filter(
         (item) =>
           !!item.hidden_at &&
           (!filters.hideOn || !isAnswered(item)) &&
-          (!filters.flagsOn || !item.flagged_at),
+          (!filters.flagsOn || !item.flagged_at) &&
+          kindMatches(item),
       ).length
     : 0;
 
