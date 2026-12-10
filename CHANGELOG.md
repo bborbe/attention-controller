@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.141.1
 
 - fix: **the per-path gate-evidence cache holds a whole wake pass, because 64 sat under the 322 paths a pass actually touches.** The cache exists so an unchanged transcript costs a Stat rather than a tail read, but its cap was smaller than the working set, so each pass evicted roughly 80 % of its own writes and the read ran again for almost every session. Measured 2026-12-10 on v0.137.1 (pid 879): `attention_channel_abort_cache_touched_per_pass` **322**, and the `alloc_space` delta over 19 m 22 s (08:55:40 → 09:15:02, `-sample_index=alloc_space -base a.pb b.pb`) put `pkg.readTranscriptWindow` at **8.81 GB / 11.39 % flat, rank 2** — above `slices.Grow` (5.96 %) and `jsontext.(*Value).UnmarshalJSON` (4.55 %). 1024 is ~3× the observed maximum, the same headroom the channel-abort cache took when 256 sat under 325 touched paths (v0.136.1); an entry holds derived facts only, never tail bytes. Change set: `pkg/transcript-reader.go`, `pkg/transcript-reader_internal_test.go`, `CHANGELOG.md`. Task: fc6afaff-4a4d-4eb6-8faf-ce4dfe9c9c9d
 
