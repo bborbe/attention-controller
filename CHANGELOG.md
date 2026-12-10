@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.140.1
 
 - fix: **an orphaned park card is reaped when its session dies, instead of sitting until expiry with no control on the board.** An open `ack` `park:<sid8>` card is deliberately unclosable from the board (`409 PARK_CARD_CLOSE_WHILE_PARKED`) and is retracted only by the wake job once its session stops being parked — but `liveManagers()` iterates only LIVE managers, so a manager that died while parked was never iterated again and its card stayed for the whole 24 h expiry. Measured 2026-12-10 on `park:98ebb7f4`: the fleet manager exited, the card had no pane to jump to, and no operator action could clear it. The wake job now runs `reapOrphanedParkCards` once per pass, outside the per-manager loop: an open `park:` card whose session is not live is closed with the empty (producer-retract) arm. It reads the job's own `SessionLivenessChecker` rather than `store.IsSessionLive` — which answers false both for a dead session and for a missing checker — skips a card whose liveness ref names no session instead of reading that as dead, and reaps nothing under `session-liveness=off` (the AlwaysLive checker). Change set: `pkg/manager-wake-job.go`, `main.go`, `docs/manager-gate-semantics.md`, tests. Task: 6d0a404a-8735-4c6f-975d-0540ac982e4d
 
