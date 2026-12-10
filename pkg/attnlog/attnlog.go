@@ -108,12 +108,20 @@ func (a *App) surfaceSupersededNotice(stateDir, sessionID string) {
 
 // payload is the subset of a Claude Code hook payload the hot path reads.
 type payload struct {
-	SessionID        string          `json:"session_id"`
-	HookEventName    string          `json:"hook_event_name"`
-	TranscriptPath   string          `json:"transcript_path"`
-	Cwd              string          `json:"cwd"`
-	ToolName         string          `json:"tool_name"`
-	ToolInput        json.RawMessage `json:"tool_input"`
+	SessionID      string          `json:"session_id"`
+	HookEventName  string          `json:"hook_event_name"`
+	TranscriptPath string          `json:"transcript_path"`
+	Cwd            string          `json:"cwd"`
+	ToolName       string          `json:"tool_name"`
+	ToolInput      json.RawMessage `json:"tool_input"`
+	// ToolUseID is the harness's own id for the gated tool call, when the
+	// payload carries one.
+	//
+	// ⚠️ Forward it, but do not rely on it: the harness's permission payload
+	// omits it in the common case, so the store's creation-time binding cannot
+	// treat it as its primary join. It is forwarded because when it IS present
+	// the join is exact, which is strictly better than the ask-time window.
+	ToolUseID        string          `json:"tool_use_id"`
 	AgentID          string          `json:"agent_id"`
 	Pane             json.RawMessage `json:"pane"`
 	NotificationType string          `json:"notification_type"`

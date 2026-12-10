@@ -43,6 +43,18 @@ func scrubDetail(text string) string {
 	return assignSecretPattern.ReplaceAllString(text, `${1}<redacted>`)
 }
 
+// ScrubDetail is the exported form of scrubDetail, for a caller that must
+// compare a raw value against a detail this package already scrubbed.
+//
+// ⚠️ The comparison it serves is exact, so both sides must be scrubbed the same
+// way. An event's detail is scrubbed before it is stored; the wrapper's park
+// carries the command RAW. Comparing them without this call makes every
+// credential-bearing command look like a different command, and the card is then
+// left unbound — and therefore undeliverable.
+func ScrubDetail(text string) string {
+	return scrubDetail(text)
+}
+
 // EventItemID is the event log's dedup key:
 // sha256(sessionID + ":" + kind + ":" + redact(detail)), hex, over the whole
 // untruncated detail.
