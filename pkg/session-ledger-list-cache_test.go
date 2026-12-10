@@ -34,6 +34,14 @@ var _ = Describe("SessionLedgerStore ListJSON cache", func() {
 		Expect(db.Close()).To(BeNil())
 	})
 
+	// listJSON streams the body into a buffer, which is what the handler does to
+	// the response writer — the store no longer returns a []byte.
+	listJSON := func() []byte {
+		var buf bytes.Buffer
+		Expect(store.ListJSON(ctx, &buf)).To(Succeed())
+		return buf.Bytes()
+	}
+
 	// encoded is what libhttp.SendJSONResponse writes for the same rows.
 	encoded := func() []byte {
 		entries, err := store.List(ctx)
@@ -43,71 +51,63 @@ var _ = Describe("SessionLedgerStore ListJSON cache", func() {
 		return buf.Bytes()
 	}
 
-	It("answers the same bytes SendJSONResponse would", func() {
+	It("answers the same bytes SendJSONResponse would, including raw-message fields", func() {
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionA, "2026-10-13T10:00:00Z"))).To(Succeed())
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T11:00:00Z"))).To(Succeed())
+		// The two json.RawMessage fields are where a per-row marshal could diverge
+		// from the slice encoder: both reformat a RawMessage, and the test must prove
+		// the streaming body keeps the same bytes for them.
+		withBlobs := ledgerEntry(ledgerSessionC, "2026-10-13T12:00:00Z")
+		withBlobs.Result = json.RawMessage(`{"subtype":"success","num_turns":7}`)
+		withBlobs.ParkedPermission = json.RawMessage(`{"requestId":"perm_1","toolName":"Bash"}`)
+		Expect(store.Post(ctx, withBlobs)).To(Succeed())
 
-		body, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
-		Expect(body).To(Equal(encoded()))
+		Expect(listJSON()).To(Equal(encoded()))
 	})
 
 	It("answers an empty array, never null, for an empty store", func() {
-		body, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
-		Expect(string(body)).To(MatchJSON("[]"))
+		Expect(string(listJSON())).To(MatchJSON("[]"))
 	})
 
-	It("serves a repeat read from the cache", func() {
+	It("serves a repeat read from the cache, byte for byte", func() {
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionA, "2026-10-13T10:00:00Z"))).To(Succeed())
 
-		first, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
-		second, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
-		// Same backing array: the second read did not re-list or re-encode.
-		Expect(&second[0]).To(BeIdenticalTo(&first[0]))
+		first := listJSON()
+		second := listJSON()
+		Expect(second).To(Equal(first))
 	})
 
 	It("drops the cache on Post", func() {
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionA, "2026-10-13T10:00:00Z"))).To(Succeed())
-		_, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
+		_ = listJSON()
 
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T11:00:00Z"))).To(Succeed())
-		body, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
+		body := listJSON()
 		Expect(string(body)).To(ContainSubstring(ledgerSessionB))
 		Expect(body).To(Equal(encoded()))
 	})
 
 	It("drops the cache on Patch", func() {
 		Expect(store.Post(ctx, ledgerEntry(ledgerSessionA, "2026-10-13T10:00:00Z"))).To(Succeed())
-		_, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
+		_ = listJSON()
 
 		_, found, err := store.Patch(ctx, ledgerSessionA, pkg.SessionLedgerPatch{
 			"label": json.RawMessage(`"a patched worker"`),
 		})
 		Expect(err).To(BeNil())
 		Expect(found).To(BeTrue())
-		body, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
-		Expect(string(body)).To(ContainSubstring("a patched worker"))
+		Expect(string(listJSON())).To(ContainSubstring("a patched worker"))
 	})
 
 	It("drops the cache on Import", func() {
-		_, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
+		_ = listJSON()
 
 		added, err := store.Import(ctx, pkg.SessionLedgerEntries{
 			ledgerEntry(ledgerSessionC, "2026-10-13T12:00:00Z"),
 		})
 		Expect(err).To(BeNil())
 		Expect(added).To(Equal(1))
-		body, err := store.ListJSON(ctx)
-		Expect(err).To(BeNil())
-		Expect(string(body)).To(ContainSubstring(ledgerSessionC))
+		Expect(string(listJSON())).To(ContainSubstring(ledgerSessionC))
 	})
 })
 

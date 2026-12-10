@@ -130,11 +130,20 @@ func (s *managerTranscriptSource) gateState(
 		now.Time(),
 		managerLiveWindow,
 	)
-	stuck := managerStuckReasonFacts(
-		evidence.LastAssistantText,
-		evidence.CloserTail,
-		evidence.ChannelFacts,
-	)
+	// ⚠️ The verdict is normally derived inside GateEvidence, because the
+	// evidence cache holds facts: on a cache hit the tail bytes are nil, and
+	// recomputing from them would silently report "not stuck" for every
+	// unchanged transcript. The fallback keeps any source that supplies only
+	// the tail working — it is unreachable for the real reader, which always
+	// sets StuckReason on a miss and returns nil CloserTail on a hit.
+	stuck := evidence.StuckReason
+	if stuck == "" {
+		stuck = managerStuckReasonFacts(
+			evidence.LastAssistantText,
+			evidence.CloserTail,
+			evidence.ChannelFacts,
+		)
+	}
 	decision, reason := managerGateVerdict(managerGateInput{
 		Status:       status,
 		HeadlessLive: headlessLive,

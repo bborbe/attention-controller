@@ -670,9 +670,12 @@ type AttentionStore interface {
 		now libtime.DateTime,
 	) (bool, error)
 
-	// DeliveryAttemptCounts returns every attempt count, keyed by item id, in
-	// one read transaction — the deliver arm consults it for every item on every
-	// cycle.
+	// DeliveryAttemptCounts returns every attempt count, keyed by item id — the
+	// deliver arm consults it for every item on every cycle.
+	//
+	// ⚠️ The returned map is a shared, read-only snapshot: the store may serve it
+	// again to another caller without a read, so a caller that mutates it corrupts
+	// every other reader. Copy it before changing anything.
 	DeliveryAttemptCounts(ctx context.Context) (map[ItemID]DeliveryAttemptCount, error)
 
 	// ParkDelivery records that an item's answer stopped being attempted, naming
@@ -815,8 +818,12 @@ type PushRequest struct {
 	// the operator-tier classification for permission-class gates; a producer may
 	// also set it explicitly. The computed Target is never accepted from a
 	// producer (see Item.Target).
-	OperatorOnly bool              `json:"operator_only,omitempty"`
-	ExpiresAt    *libtime.DateTime `json:"expires_at,omitempty"`
+	OperatorOnly bool `json:"operator_only,omitempty"`
+	// Subject names what the card is ABOUT when that is not the session that
+	// raised it — the task row a manager's blocker card refers to. Absent is the
+	// ordinary case. See [[Attention Item Schema]] § Fields.
+	Subject   *Subject          `json:"subject,omitempty"`
+	ExpiresAt *libtime.DateTime `json:"expires_at,omitempty"`
 	// AskedAt is when the producer's own hook event says the gate was asked.
 	// Supplied, never derived; absent is legal and means the producer carries no
 	// ask timestamp, which is what every producer predating the field does.
@@ -870,7 +877,17 @@ func (p PushRequest) Validate(ctx context.Context) error {
 		validation.Name("AnswerMechanism", p.AnswerMechanism),
 		validation.Name("ExpiresAt", validation.HasValidationFunc(p.validateExpiresAt)),
 		validation.Name("WorkerMode", p.WorkerMode),
+		validation.Name("Subject", validation.HasValidationFunc(p.validateSubject)),
 	}.Validate(ctx)
+}
+
+// validateSubject applies the subject rule to a push request. Absent is legal
+// and is the ordinary case: a card is usually about its own session.
+func (p PushRequest) validateSubject(ctx context.Context) error {
+	if p.Subject == nil {
+		return nil
+	}
+	return p.Subject.Validate()
 }
 
 // validateExpiresAt applies the shared deadline rule to a push request.
@@ -976,4 +993,18 @@ type HistoryFilter struct {
 	// removes. An unrated item carries no `rating` key at all, so the raw-byte
 	// pre-check can rule it out before the decode.
 	RatedOnly bool
+	// RequestID keeps items whose `request_id` is exactly this — the wrapper's
+	// own permission-gate id, not the store's item id.
+	//
+	// ⚠️ It exists because a park's request id is the ONLY identifier a
+	// permission-integrity investigation still holds after the fact: the wrapper
+	// logs the gate, and the item that carries the answer was until now
+	// unreachable once it closed. History is the read that includes closed items,
+	// so the join belongs here rather than on Read or ReadBoard, which exclude
+	// `closed` by design.
+	//
+	// It is an EXACT match, unlike DedupKeyPrefix: two gates are never the same
+	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
+	// `dnfc19wabg5s2` as well.
+	RequestID string
 }

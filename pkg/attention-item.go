@@ -146,6 +146,14 @@ type Item struct {
 	// Empty reads as operator (the fail-open default). Derived at raise and moved
 	// only by escalation. See the schema page.
 	Target Target `json:"target,omitempty"`
+	// Subject names what this card is ABOUT when that is not the session that
+	// raised it — a manager's card about a task row it does not own. Stored as a
+	// kind, a vault and a page NAME; the path is resolved at render against the
+	// live vault, so a renamed or deleted page renders no link rather than a
+	// wrong one. ⚠️ It never feeds Target: a producer says what its card is
+	// about, never who answers it. Absent on the ordinary card, which is about
+	// its own session. See [[Attention Item Schema]] § Fields.
+	Subject *Subject `json:"subject,omitempty"`
 	// EscalateAt is when an unanswered item's Target moves one tier up (worker's
 	// manager -> topic -> fleet -> operator). ⚠️ COMPUTED by the controller from
 	// the target's tier — never producer-set: a deadline a producer could set is

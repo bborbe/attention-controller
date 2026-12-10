@@ -52,6 +52,10 @@ func NewAttentionStore(
 		attemptCounts: libkv.NewStoreTx[string, DeliveryAttemptCount](
 			deliveryAttemptCountBucketName,
 		),
+		// The watcher reads this population every two seconds; the cache is what
+		// keeps that from re-decoding a bucket that grows with every card ever
+		// attempted. See attemptCountsCache.
+		attemptCountsCache: newAttemptCountsCache(),
 		parks: libkv.NewStoreTx[string, DeliveryPark](
 			deliveryParkBucketName,
 		),
@@ -232,6 +236,10 @@ type attentionStore struct {
 	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
 	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
 	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
+	// attemptCountsCache holds the decoded population so the watcher's
+	// every-two-seconds read does not re-decode the whole bucket. Every writer
+	// that changes a count invalidates it. See attemptCountsCache.
+	attemptCountsCache     *attemptCountsCache
 	parks                  libkv.StoreTx[string, DeliveryPark]
 	pendingWakes           libkv.StoreTx[string, Item]
 	claims                 libkv.StoreTx[string, Claim]

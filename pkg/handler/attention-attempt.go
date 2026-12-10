@@ -185,11 +185,20 @@ func wrapAttemptError(ctx context.Context, err error, itemID pkg.ItemID) error {
 	// ⚠️ A superseded receipt is a CONFLICT, not a malformed body: the caller's
 	// request was well-formed, but the answer it named is gone. It must not retry.
 	if errors.Is(err, pkg.ErrAnswerSuperseded) {
+		details := map[string]any{"item_id": itemID.String()}
+		// ⚠️ The attempt id is the refused write's OWN id, generated before the
+		// guard. It is what lets the caller log which attempt lost, and it matches
+		// the refusal record the attempt report carries — so a 409 and the trail
+		// read back later name the same thing.
+		if attemptID, ok := errors.DataFromError(err)["attempt_id"].(string); ok &&
+			attemptID != "" {
+			details["attempt_id"] = attemptID
+		}
 		return libhttp.WrapWithDetails(
 			errors.Wrap(ctx, err, "attempt failed"),
 			libhttp.ErrorCodeValidation,
 			http.StatusConflict,
-			map[string]any{"item_id": itemID.String()},
+			details,
 		)
 	}
 	return libhttp.WrapWithDetails(

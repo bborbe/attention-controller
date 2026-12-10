@@ -230,6 +230,7 @@ func (a *attentionStore) newItem(
 		AskedAt:           askedAtOrNil(request.AskedAt),
 		ExpiresAt:         expiresAt,
 		Target:            target,
+		Subject:           request.Subject,
 		EscalateAt:        escalateAt,
 		// Recorded so the renewal pass can tell this deadline from a producer's
 		// own TTL. See Item.ExpiresAtDefaulted.
