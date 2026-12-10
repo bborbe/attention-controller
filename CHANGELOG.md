@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the stuck detection reads a tool that ran by its block type alone.** `managerPermissionOutcomes` fully decoded every `tool_result` line in a session's closer tail on every wake pass, copying each tool's whole output just to learn it was not a permission failure. A line without the `permission request failed` wording now decodes only its blocks' `type` fields; lines that carry the wording still take the full decode. Measured 2026-12-10 on v0.137.1 (ten-minute `alloc_space` delta): `jsontext.(*Value).UnmarshalJSON` was rank 5 at 4.06 %, 0.90 of its 1.59 GB under `managerPermissionOutcomes`. Task: eb73078b-370d-4e0b-99e8-9d5680b62e56
+
 ## v0.138.0
 
 - fix: **the session-ledger list endpoint streams a cached body instead of re-encoding 19 MB per poll.** `sessionLedgerStore.ListJSON` rebuilt the whole body after every write — re-listing every row from BoltDB and re-encoding all 8,329 rows with the reflection encoder, ~244 MB of allocation per rebuild. Measured 2026-12-08 on the Mac board (v0.130.0, 8,329 rows / 19 MB body): `ListJSON` was **33.7 % of a ten-minute alloc_space delta** (9.8 GB of 29 GB). The store now keeps the decoded rows and each row's marshaled bytes, updates them copy-on-write on `Post`/`Patch`, and streams the cached bytes to the response — a read allocates nothing and a write re-encodes one row. `ListJSON` gains an `io.Writer` parameter and `SessionLedgerStore`'s signature changes with it. Change set: `pkg/session-ledger-store.go`, `pkg/session-ledger-list-cache_test.go`, `pkg/session-ledger-list-cache_internal_test.go`, `pkg/manager-wake-job_internal_test.go`, `pkg/handler/session-ledger-list.go`, `pkg/handler/session-ledger-list_test.go`, `mocks/session-ledger-store.go`, `CHANGELOG.md`. Task: 71ada45e-0530-4c54-9e77-59c1d4041c77
