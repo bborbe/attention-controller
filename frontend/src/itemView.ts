@@ -44,6 +44,8 @@ const EMPTY_VIEW: BoardView = {
     goal_href: "",
     topic_name: "",
     topic_href: "",
+    subject_name: "",
+    subject_href: "",
     session_name: "",
     host: "",
     cwd: "",

@@ -439,10 +439,22 @@ func (r *transcriptReader) storeChannelAborts(path string, entry transcriptChann
 	r.channelAborts[path] = entry
 }
 
-// transcriptChannelAbortsMaxEntries bounds the facts cache. A real fleet holds far
-// fewer sessions than this, so the cap is a ceiling normal operation never
-// reaches; it exists so the map cannot grow without limit.
-const transcriptChannelAbortsMaxEntries = 256
+// transcriptChannelAbortsMaxEntries bounds the facts cache.
+//
+// ⚠️ The old value was 256, on the belief that "a real fleet holds far fewer sessions
+// than this". Measured 2026-12-09 on the operator's Mac: the deduped session
+// population is 4,956 (Paths()) and a steady wake pass touches 317–334 distinct paths
+// over 50 consecutive passes — 256 sat ~25 % under the working set, so every pass
+// evicted the entries it had just written and the delta path never took. The cap must
+// exceed the per-pass working set with headroom, never sit under it.
+//
+// 1024 is ~3x the observed max (334): a pass cannot evict its own writes, with room
+// for the working set to grow, without paying for the full 4,956-session population
+// only ~325 of which touch per pass. Memory: each entry is a 136 B struct plus a ~16 B
+// map-key header, ~60–100 B of path bytes and a small carry slice ≈ ~256 B/entry
+// including map overhead, so 1024 entries ≈ 256 KB worst case — negligible against the
+// 150 MB footprint bar.
+const transcriptChannelAbortsMaxEntries = 1024
 
 // evictOldestChannelAborts drops the entry whose file was least recently modified.
 func evictOldestChannelAborts(entries map[string]transcriptChannelAborts) {

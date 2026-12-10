@@ -104,6 +104,11 @@ INSTALL_APPROVE_RUN_BIN ?= $(HOME)/.local/bin/attention-controller-approve-run
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The card-lookup helper is a fifth binary installed from this repo: the Go port
+# of claude-supervisor's scripts/attention-card-lookup.py, resolving a dedup key
+# to its latest-answered attention card. Its own target (install-card-lookup) so
+# a client install never swaps the daemon binary.
+INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
 
 #
 # The binary is built and signed at a staging path and only moved into place
@@ -265,6 +270,21 @@ install-board-count:
 		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the card-lookup client, so installing it never
+# swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-card-lookup
+install-card-lookup:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_CARD_LOOKUP_BIN))"
+	@set -e; \
+		stage="$(INSTALL_CARD_LOOKUP_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/card-lookup; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_CARD_LOOKUP_BIN)"
 
 .PHONY: install
 install: install-bin
