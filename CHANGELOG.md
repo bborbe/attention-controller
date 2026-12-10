@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.137.1
 
 - fix: **an init step's budget is five minutes, because the 60 s bound made every launchd start fail once `25 Tasks/` grew past ~15 k files.** Measured 2026-12-10 on the operator's Mac: the vault's `25 Tasks/` holds **15,255 files**, and `build-task-index` — the step that reads them all — finishes in **1.5 s** from a terminal but takes **over 60 s** under the launchd agent, so the bound failed every start with `init step build-task-index did not finish within 1m0s` and KeepAlive crash-looped the board dark. The gap is the per-file open, not parsing: a throwaway launchd agent timed `find` over the same directory at **1 s** while reading one byte of each file took **44 s** (~2.9 ms/file), against ~0.1 ms/file from the shell — macOS's protected-folder path, which the agent pays and the terminal does not, so the shell measurement that sized the old bound was never the number this process experiences. Five minutes keeps ~3x headroom over the measured agent walk while still turning a true hang — the 6 h 37 m `openat(2)` park this bound exists for — into a restart. Change set: `init_step.go`, `CHANGELOG.md`. Task: 7c1d2f84-3b6a-4e21-9a5d-0c8b4f6e2d13
 
