@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.140.0
 
 - feat: **port `attention-ask.py`'s `poll` verb to Go (`cmd/attention-ask`).** The read half of the board-answers pair now runs without a Python interpreter: `poll <item-id>` GETs the store and prints the same terminal tokens (`OPEN` / `ANSWERED:` / `DECLINED:` / `HIDDEN` / `NOT_OPERATOR_ANSWERED:` / `FAILED:` / `REFUSED:`), reusing the store-side `ClassifyAnswerAttribution` so the Go arm and the Python cannot drift. Pinned by a golden test of the exact output bytes. The `post` verb stays Python until its follow-up. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
 
