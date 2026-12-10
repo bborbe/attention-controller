@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.142.1
 
 - fix: **a permission card's `expires_at` is bound to its park's deadline, so the board stops offering an answer a dead park cannot apply.** A permission card carried the store's 24 h default while its park is denied after `windows.Default.HeadlessPark()` (~17 min), so an operator answering more than that after the ask had the answer silently discarded (`claude-wrapper:board:park-gone`) — a card inviting an answer nothing would take. The event-ingest sink now sets `PushRequest.ExpiresAt = asked_at + windows.Default.HeadlessPark()` for a `permission` record, the SAME value the wrapper uses for its permission timeout (`claude-supervisor` `DefaultPermissionTimeout`), so the two cannot drift; the store removes the card at the park deadline and the operator is never offered it. A `question` record is untouched — its park is the child tool's own hold. Change set: `pkg/event-ingest-store-sink.go`, `pkg/event-ingest-store-sink_test.go`, `CHANGELOG.md`. Task: a3cb44d0-2a23-4b3b-9d20-50bb4c542317
 
