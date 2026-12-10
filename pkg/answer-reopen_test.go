@@ -150,6 +150,40 @@ var _ = Describe("ReopenAfterFailedDelivery", func() {
 		Expect(answered.FailedAnswer).To(BeNil())
 	})
 
+	It("clears the attempt count and park so the second answer starts fresh (SC3)", func() {
+		item := pushPermission("gate-fresh-attempt")
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+
+		// The first answer accumulated retries and a park.
+		_, err = store.RecordAttemptCount(ctx, item.ItemID, pkg.DeliveryRetry, "composer busy")
+		Expect(err).To(BeNil())
+		Expect(store.ParkDelivery(ctx, pkg.DeliveryPark{
+			ItemID:   item.ItemID,
+			Verdict:  pkg.DeliveryRetry,
+			Reason:   "composer busy",
+			Attempts: 1,
+		})).To(Succeed())
+
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, item.ItemID, "attempt-3", "retry bound", held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		counts, err := store.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		_, hasCount := counts[item.ItemID]
+		Expect(hasCount).To(BeFalse(), "the reopened card must not inherit the attempt count")
+		parks, err := store.DeliveryParks(ctx)
+		Expect(err).To(BeNil())
+		_, hasPark := parks[item.ItemID]
+		Expect(hasPark).To(BeFalse(), "the reopened card must not inherit the park")
+	})
+
 	It("refuses to clear an answer when the observed answered_at does not match", func() {
 		item := pushPermission("gate-stale")
 		_, err := store.Answer(

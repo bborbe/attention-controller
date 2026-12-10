@@ -288,3 +288,41 @@ describe("Card permission release gate", () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe("Card failure reason", () => {
+  function undeliverableItem(itemID: string, failed: string, delivery: string): BoardItem {
+    const base = { item_id: itemID } as BoardItem;
+    return {
+      ...boardItem(itemID, false),
+      board: {
+        ...boardViewOf(base),
+        speak_enabled: false,
+        undeliverable: true,
+        failed_reason: failed,
+        delivery_reason: delivery,
+      },
+    } as BoardItem;
+  }
+
+  it("renders the failure reason inside the card's own row subtree", () => {
+    const { container } = renderCard(
+      undeliverableItem(
+        "reopen-1",
+        "pane 7 composer holds text this delivery did not type — no keystroke sent",
+        "",
+      ),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    const marker = row!.querySelector(".delivery-undeliverable");
+    expect(marker).not.toBeNull();
+    expect(marker!.textContent).toContain("no keystroke sent");
+  });
+
+  it("falls back to delivery_reason when failed_reason is empty", () => {
+    const { container } = renderCard(undeliverableItem("reopen-2", "", "delivery uncertain"));
+    const marker = container.querySelector("li.item .delivery-undeliverable");
+    expect(marker).not.toBeNull();
+    expect(marker!.textContent).toContain("delivery uncertain");
+  });
+});

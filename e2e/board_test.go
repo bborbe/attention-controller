@@ -1009,6 +1009,27 @@ var _ = Describe("the attention board", func() {
 		Consistently(func() int { return rowCount(page, answeredID) }).Should(Equal(0))
 	})
 
+	// ⚠️ The failure line (`.delivery-undeliverable`) is the ONLY failure signal a
+	// reopened card carries; a normal open card must render none. The POSITIVE half
+	// — a reopened card's reason inside its own row — is pinned by the frontend
+	// spec `frontend/src/Card.test.tsx` ("renders the failure reason inside the
+	// card's own row subtree"), because the e2e suite has no helper that seeds a
+	// reopened card (no reopen endpoint; `hold` is client-side only). Written
+	// 2026-12-08, NOT run (`make e2e` is forbidden on this Mac by a standing
+	// operator notice).
+	It("renders no failure line on a normal open card", func() {
+		openID := push("e2e: a normal open card", "e2e-no-failed-reason")
+		page := newPage("")
+		defer func() { _ = page.Close() }()
+
+		Eventually(func() int { return rowCount(page, openID) }).Should(Equal(1))
+		count, err := page.Locator(
+			fmt.Sprintf(rowSelectorFmt, openID) + " .delivery-undeliverable",
+		).Count()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(count).To(BeZero(), "a normal card must render no failure line")
+	})
+
 	// The cleanup helper must speak the shape a question-bearing card requires:
 	// one `answers` entry per question, each naming its own tab. A singular
 	// `answer` for such a card is rejected 409 by the guard in
