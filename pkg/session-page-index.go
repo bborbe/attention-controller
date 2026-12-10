@@ -5,11 +5,9 @@
 package pkg
 
 import (
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-
-	"github.com/golang/glog"
 )
 
 // sessionPageIndex maps a manager session to the goal or topic page whose
@@ -59,29 +57,23 @@ func NewSessionPageIndex(vaultDir string) *SessionPageIndex {
 }
 
 // collect appends every page in dir that stamps a session to into[session].
+//
+// ⚠️ The bytes come from the shared page-stamp cache, so an unchanged vault
+// costs one `os.ReadDir` plus one stat per page instead of a full read of every
+// page. Measured 2026-12-10 on v0.137.1: this function was 4.37 GB of
+// `alloc_space` in one profiling window.
 func (i *SessionPageIndex) collect(vaultDir, dir string, into map[string][]string) {
-	entries, err := os.ReadDir(filepath.Join(vaultDir, dir))
-	if err != nil {
-		glog.V(2).Infof("session page index: read %s failed: %v", dir, err)
-		return
+	stamps := defaultPageStamps.stamps(filepath.Join(vaultDir, dir))
+	names := make([]string, 0, len(stamps))
+	for name := range stamps {
+		names = append(names, name)
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(vaultDir, dir, entry.Name()))
-		if err != nil {
-			glog.V(2).Infof("session page index: read %s/%s failed: %v", dir, entry.Name(), err)
-			continue
-		}
-		// ⚠️ Normalised through sweepGateOwnerID, never compared raw: the vault
-		// writes both `claude_session_id: abc` and `claude_session_id: "abc"`,
-		// and a raw comparison under-fires on the quoted form — silently.
-		sessionID := sweepGateOwnerID(frontmatterValue(content, taskSessionKey))
-		if sessionID == "" {
-			continue
-		}
-		into[sessionID] = append(into[sessionID], strings.TrimSuffix(entry.Name(), ".md"))
+	// Sorted so the slice a session accumulates is deterministic: `Lookup`
+	// resolves nothing when a session has two claims, and a caller that reads
+	// the slice directly must not see map order.
+	slices.Sort(names)
+	for _, name := range names {
+		into[stamps[name]] = append(into[stamps[name]], strings.TrimSuffix(name, ".md"))
 	}
 }
 
