@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -129,6 +130,42 @@ func TestVaultDeniedWatch_LoopGuardPostsInsteadOfExiting(t *testing.T) {
 	}
 	if posts != 1 {
 		t.Fatalf("posts = %d, want 1", posts)
+	}
+}
+
+// A burst from ONE process records exactly one exit, however many denials land
+// past the threshold.
+//
+// ⚠️ Without this the guard is not atomic with the exit it records: denials
+// arrive concurrently, every one past the third would append another exit before
+// os.Exit lands, and the successor would read a full threshold and post instead
+// of restarting — stopping the loop after a single restart.
+func TestVaultDeniedWatch_OneBurstRecordsOneExit(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	var exits, posts int
+	w := newTestWatch(t, dir, now, &exits, &posts)
+	for i := 0; i < 9; i++ {
+		w.Denied(context.Background(), os.ErrPermission)
+	}
+	if exits != 1 {
+		t.Fatalf("exits = %d, want 1 (one burst, one exit)", exits)
+	}
+	if posts != 0 {
+		t.Fatalf("posts = %d, want 0", posts)
+	}
+
+	raw, err := os.ReadFile(dir + "/" + vaultDeniedStateFile)
+	if err != nil {
+		t.Fatalf("read state file: %v", err)
+	}
+	var stamps []string
+	if err := json.Unmarshal(raw, &stamps); err != nil {
+		t.Fatalf("parse state file: %v", err)
+	}
+	if len(stamps) != 1 {
+		t.Fatalf("persisted exits = %d, want 1", len(stamps))
 	}
 }
 

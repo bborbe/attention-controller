@@ -51,6 +51,14 @@ type VaultDeniedWatch struct {
 	exit    func()
 	post    func(ctx context.Context, err error)
 	denials []time.Time
+	// exited records that THIS process has already counted its one exit.
+	//
+	// ⚠️ **Without it a single burst can persist the whole threshold.** Denials
+	// arrive concurrently, and every denial past the third would otherwise append
+	// another exit before os.Exit lands — so one process writes three exits, the
+	// successor reads them, and the guard posts instead of restarting. The loop
+	// would then stop after ONE restart, which is the opposite of what it is for.
+	exited bool
 }
 
 // NewVaultDeniedWatch returns a watch persisting its exit count under dir.
@@ -117,7 +125,14 @@ func (w *VaultDeniedWatch) Denied(ctx context.Context, err error) {
 		}
 		return
 	}
+	if w.exited {
+		// This process has already counted its exit and os.Exit is on its way.
+		// A concurrent denial must not write a second one: see the field's comment.
+		w.mu.Unlock()
+		return
+	}
 
+	w.exited = true
 	exits = append(exits, now)
 	w.saveExits(exits)
 	w.mu.Unlock()
