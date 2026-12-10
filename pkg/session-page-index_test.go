@@ -119,4 +119,34 @@ var _ = Describe("SessionPageIndex", func() {
 
 		Expect(goal).To(BeEmpty())
 	})
+
+	// ⚠️ The criterion this test exists for: a page re-stamped in place is seen on
+	// the next read, with no restart. The two stamps are the same byte length on
+	// purpose, so a size-only cache key fails here and only `mtime` can detect the
+	// rewrite.
+	It("sees a page re-stamped in place", func() {
+		stamp("24 Goals", "Hold the Open PR Count", "sess-old", "")
+		goal, _, _, _ := pkg.NewSessionPageIndex(vault).LookupPaths("sess-old")
+		Expect(goal).To(Equal("Hold the Open PR Count"))
+
+		stamp("24 Goals", "Hold the Open PR Count", "sess-new", "")
+
+		goal, _, _, _ = pkg.NewSessionPageIndex(vault).LookupPaths("sess-new")
+		Expect(goal).To(Equal("Hold the Open PR Count"))
+		goal, _, _, _ = pkg.NewSessionPageIndex(vault).LookupPaths("sess-old")
+		Expect(goal).To(BeEmpty())
+	})
+
+	It("drops a page whose file is deleted", func() {
+		stamp("24 Goals", "Hold the Open PR Count", "sess-gone", "")
+		goal, _, _, _ := pkg.NewSessionPageIndex(vault).LookupPaths("sess-gone")
+		Expect(goal).To(Equal("Hold the Open PR Count"))
+
+		Expect(
+			os.Remove(filepath.Join(vault, "24 Goals", "Hold the Open PR Count.md")),
+		).To(Succeed())
+
+		goal, _, _, _ = pkg.NewSessionPageIndex(vault).LookupPaths("sess-gone")
+		Expect(goal).To(BeEmpty())
+	})
 })

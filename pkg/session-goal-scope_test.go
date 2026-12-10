@@ -227,4 +227,32 @@ var _ = Describe("session goal scope", func() {
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeTrue())
 	})
+
+	// ⚠️ The criterion this test exists for: the goal-page stamps are cached on
+	// (mtime, size), so a page re-stamped in place must be seen on the next read
+	// with no restart. The two stamps are the same byte length on purpose — only
+	// `mtime` can detect the rewrite, so a size-only key fails here.
+	It("TestGoalScopeSeesAReStampedGoalPage", func() {
+		writeGoal("Mine", "mgr-1")
+		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
+			"w-mine": {Goals: []string{"Mine"}},
+		}}
+		scope := pkg.NewGoalScope(dir, tasks)
+		goal, foreign, ok := scope.Foreign("mgr-1", "w-mine")
+		Expect(ok).To(BeTrue())
+		Expect(foreign).To(BeFalse())
+		Expect(goal).To(BeEmpty())
+
+		writeGoal("Mine", "mgr-2")
+
+		goal, foreign, ok = pkg.NewGoalScope(dir, tasks).Foreign("mgr-2", "w-mine")
+		Expect(ok).To(BeTrue())
+		Expect(foreign).To(BeFalse())
+		Expect(goal).To(BeEmpty())
+
+		// The old stamp no longer resolves: the cached page was replaced, not
+		// merged with what it held before.
+		_, _, ok = pkg.NewGoalScope(dir, tasks).Foreign("mgr-1", "w-mine")
+		Expect(ok).To(BeFalse())
+	})
 })

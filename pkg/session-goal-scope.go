@@ -79,10 +79,12 @@ type GoalScope interface {
 
 // NewGoalScope returns a GoalScope reading vaultDir's goal and task pages.
 //
-// ⚠️ It re-reads the goal pages on every call rather than caching them. The
-// vault holds a few dozen small files, this runs at most once per (manager, item)
-// pair per pass, and a cache would go stale exactly when a new manager opens —
-// the moment the answer matters most.
+// ⚠️ The goal pages' stamps come from the shared page-stamp cache, keyed on each
+// file's (mtime, size), so a page is re-read only when its bytes changed — never
+// on a TTL. A TTL would go stale exactly when a new manager opens, the moment
+// the answer matters most; an mtime key cannot, because stamping the page moves
+// its mtime. Measured 2026-12-10 on v0.137.1: the per-call re-read made
+// `goalOf` 1.31 GB of `alloc_space` in one profiling window.
 func NewGoalScope(vaultDir string, tasks TaskIndex) GoalScope {
 	return &goalScope{vaultDir: vaultDir, tasks: tasks}
 }
@@ -290,27 +292,21 @@ func (s *goalScope) managerOfGoal(goal string) (string, bool) {
 // a raw comparison under-fires on the quoted form — silently, because an
 // unmatched stamp reads as "this manager has no goal" rather than as an error.
 func (s *goalScope) goalOf(sessionID string) string {
-	dir := filepath.Join(s.vaultDir, goalDirName)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+	stamps := defaultPageStamps.stamps(filepath.Join(s.vaultDir, goalDirName))
+	names := make([]string, 0, len(stamps))
+	for name, stamp := range stamps {
+		if stamp == sessionID {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
 		return ""
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
-			continue
-		}
-		if sweepGateOwnerID(frontmatterValue(content, taskSessionKey)) != sessionID {
-			continue
-		}
-		return strings.TrimSuffix(entry.Name(), ".md")
-	}
-	return ""
+	// Sorted so "first in filename order" survives the map walk: the order is
+	// deterministic rather than meaningful, and it must not depend on Go's map
+	// iteration.
+	slices.Sort(names)
+	return strings.TrimSuffix(names[0], ".md")
 }
 
 // goalsOf returns every goal the manager session serves.
