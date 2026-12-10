@@ -52,22 +52,19 @@ func handleSessionLedgerList(
 	resp http.ResponseWriter,
 	store pkg.SessionLedgerStore,
 ) error {
-	// ⚠️ The cached body, not List + encode: the endpoint is polled two to three
-	// times a second and the ledger rarely changes, so rebuilding the same 3 MB
-	// response each time was most of the process's allocation (see
-	// ledgerListCache). The body is byte-identical to what SendJSONResponse wrote.
-	body, err := store.ListJSON(ctx)
-	if err != nil {
+	// ⚠️ It streams from the store's per-row cache rather than buffering a body:
+	// the endpoint is polled two to three times a second and each response is
+	// ~19 MB, so building a fresh buffer per poll was most of the process's
+	// allocation (see ledgerListCache). ListJSON does all fallible work — listing
+	// and marshaling uncached rows — before the first write, so a store failure
+	// still reaches the error handler as a 500 rather than a truncated 200.
+	resp.Header().Set(libhttp.ContentTypeHeaderName, libhttp.ApplicationJSONContentType)
+	if err := store.ListJSON(ctx, resp); err != nil {
 		return libhttp.WrapWithCode(
 			errors.Wrap(ctx, err, "list session ledger entries failed"),
 			libhttp.ErrorCodeInternal,
 			http.StatusInternalServerError,
 		)
-	}
-	resp.Header().Set(libhttp.ContentTypeHeaderName, libhttp.ApplicationJSONContentType)
-	resp.WriteHeader(http.StatusOK)
-	if _, err := resp.Write(body); err != nil {
-		return errors.Wrap(ctx, err, "send response failed")
 	}
 	return nil
 }
