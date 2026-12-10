@@ -49,10 +49,13 @@ type application struct {
 	// reporting rather than failing startup. This repo has no deployed stage
 	// yet, so nothing here depends on the flag; a future deploy supplies
 	// SENTRY_DSN from its own secret.
-	SentryDSN       string               `required:"false" arg:"sentry-dsn"                  env:"SENTRY_DSN"                  usage:"SentryDSN (empty disables error reporting)"                                                                                     display:"length"`
-	SentryProxy     string               `required:"false" arg:"sentry-proxy"                env:"SENTRY_PROXY"                usage:"Sentry Proxy"`
-	Listen          string               `required:"true"  arg:"listen"                      env:"LISTEN"                      usage:"address to listen to"`
-	DataDir         string               `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
+	SentryDSN   string `required:"false" arg:"sentry-dsn"                  env:"SENTRY_DSN"                  usage:"SentryDSN (empty disables error reporting)"                                                                                     display:"length"`
+	SentryProxy string `required:"false" arg:"sentry-proxy"                env:"SENTRY_PROXY"                usage:"Sentry Proxy"`
+	Listen      string `required:"true"  arg:"listen"                      env:"LISTEN"                      usage:"address to listen to"`
+	DataDir     string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
+	// ProbeMode skips every job that reads host state or acts on the host. See
+	// probe_mode_wiring.go for why it is a flag and what it keeps running.
+	ProbeMode       bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
 	deniedWatch     pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
 	HeartbeatWindow string               `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
 	// SessionHeartbeatWindow is how stale a SESSION heartbeat may be before the
@@ -1350,7 +1353,13 @@ func (a *application) addMaintenanceJobs(
 	// method exists. It is the read path's whole point: it keeps the snapshot
 	// current OFF the request path, so a loaded host cannot make a liveness read
 	// serialise behind 1,600 file reads.
-	runner.Add(ctx, sessionHeartbeatStore.Run)
+	//
+	// ⚠️ Probe mode skips it: it reads the supervisor's live store on this host,
+	// and an isolated probe must read nothing outside its own datadir. The
+	// heartbeat routes still serve, from an empty snapshot.
+	if !a.ProbeMode {
+		runner.Add(ctx, sessionHeartbeatStore.Run)
+	}
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks, claims,
@@ -1415,6 +1424,10 @@ func (a *application) addInProcessJobs(
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
+	if a.ProbeMode {
+		a.addProbeModeJobs(ctx, runner, store, tasks)
+		return nil
+	}
 	runner.Add(ctx, pkg.NewMetricsPushJob(
 		prometheus.DefaultGatherer,
 		pkg.MetricsPushDefaultEndpoint,
