@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -278,6 +279,42 @@ var _ = Describe("transcript reader", func() {
 			Expect(scans).To(Equal(2))
 			Expect(second.LastAssistantText).NotTo(Equal(first.LastAssistantText))
 		})
+
+		It(
+			"keeps a whole wake pass cached when the pass touches more paths than the old cap",
+			func() {
+				// ⚠️ The cap must exceed the touched-per-pass population, or the cache
+				// evicts its own writes and every session pays the tail read every pass.
+				// Measured 2026-12-10 on v0.137.1: touched_per_pass 322 against a cap of
+				// 64, and `readTranscriptWindow` read 8.81 GB / 11.39 % flat over 19 m.
+				concrete, ok := reader.(*transcriptReader)
+				Expect(ok).To(BeTrue())
+				scans := 0
+				countScans(concrete, &scans)
+
+				// 80 is above the old 64 cap and below the new one, so the second pass
+				// discriminates: every path must hit, not just the last 64 written.
+				const passSize = 80
+				paths := make([]string, 0, passSize)
+				for i := 0; i < passSize; i++ {
+					paths = append(paths, writeTranscript(
+						root,
+						fmt.Sprintf("%08d-2222-3333-4444-555555555555", i),
+						`{"type":"user","message":{"content":"x"}}`+"\n",
+					))
+				}
+
+				for _, path := range paths {
+					Expect(reader.GateEvidence(path)).NotTo(BeZero())
+				}
+				Expect(scans).To(Equal(passSize))
+
+				for _, path := range paths {
+					Expect(reader.GateEvidence(path)).NotTo(BeZero())
+				}
+				Expect(scans).To(Equal(passSize))
+			},
+		)
 
 		It("keeps one line's proof without evicting a sibling line's", func() {
 			writeTranscript(root, sessionID,
