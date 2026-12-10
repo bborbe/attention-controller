@@ -17,6 +17,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg/attnlog"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 // eventIngestPayloadLimit bounds the detail forwarded as the item's payload.
@@ -394,6 +395,22 @@ func (s *StoreEventSink) pushRequest(
 		// would report a zero forward lag and hide the very gap it measures.
 		askedAt := libtime.DateTime(time.Unix(int64(*record.TS), 0))
 		request.AskedAt = &askedAt
+	}
+	// ⚠️ A permission card's lifetime is bound to its park's, so the store removes
+	// the card when the park it belongs to is gone. Without this the card carried
+	// the store's 24 h default and outlived its park by ~23 h: an operator who
+	// answered it after the park's timeout had their answer silently discarded
+	// (`claude-wrapper:board:park-gone`) — a card that invites an answer it cannot
+	// apply. The deadline is the ask time plus `windows.Default.HeadlessPark()`,
+	// the SAME value the wrapper uses for its permission timeout
+	// (`claude-supervisor/pkg/supervisor.go` `DefaultPermissionTimeout`), so the
+	// two cannot drift. The ask time is the hook's own `ts`; the wrapper registers
+	// the park milliseconds later, so the card expires at or just before the park
+	// deadline — the safe direction. A `question` record is left untouched: its
+	// park is the child tool's own hold, not the wrapper timeout.
+	if record.Kind == "permission" && request.AskedAt != nil {
+		deadline := request.AskedAt.Add(libtime.Duration(windows.Default.HeadlessPark()))
+		request.ExpiresAt = &deadline
 	}
 	s.applyCarriedFields(record, &request)
 	s.bindGateRequestID(ctx, record, &request)
