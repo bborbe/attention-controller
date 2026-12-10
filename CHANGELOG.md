@@ -8,9 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.140.0
+## Unreleased
 
 - fix: **the menu-answer arm matches the `AskUserQuestion` footer case-insensitively, so a harness casing change can no longer stop every menu answer.** Claude Code 2.1.341 (2026-12-09) began drawing the footer as `↑/↓ to navigate · enter to select · esc to cancel`; `menuMark` was the verbatim `Enter to select`, so `answerOnce` read every open menu as absent and gave up after 15 cycles — 0 menu deliveries for 17 h, 44 failed attempts, 10 answers lost on the board (`gave up after 15 cycles: pane N shows no open menu`). The same constant feeds `hasDialogFooter`, so an open menu also stopped classifying as a dialog and the prose carrier refused with `composer is not drawn at the bottom of the pane`. Both now go through `hasMenuMark`, which lower-cases before matching. Change set: `pkg/menu-answer.go`, `pkg/pane-text-writer.go`, tests. Task: 0ffc0e5e-110d-4eef-9343-9fa3de497444
+
+## v0.140.0
+
 - feat: **port `attention-ask.py`'s `poll` verb to Go (`cmd/attention-ask`).** The read half of the board-answers pair now runs without a Python interpreter: `poll <item-id>` GETs the store and prints the same terminal tokens (`OPEN` / `ANSWERED:` / `DECLINED:` / `HIDDEN` / `NOT_OPERATOR_ANSWERED:` / `FAILED:` / `REFUSED:`), reusing the store-side `ClassifyAnswerAttribution` so the Go arm and the Python cannot drift. Pinned by a golden test of the exact output bytes. The `post` verb stays Python until its follow-up. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
 
 ## v0.139.0
