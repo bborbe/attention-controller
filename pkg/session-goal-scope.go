@@ -85,8 +85,37 @@ type GoalScope interface {
 // the answer matters most; an mtime key cannot, because stamping the page moves
 // its mtime. Measured 2026-12-10 on v0.137.1: the per-call re-read made
 // `goalOf` 1.31 GB of `alloc_space` in one profiling window.
-func NewGoalScope(vaultDir string, tasks TaskIndex) GoalScope {
-	return &goalScope{vaultDir: vaultDir, tasks: tasks}
+func NewGoalScope(vaultDir string, tasks TaskIndex, opts ...GoalScopeOption) GoalScope {
+	s := &goalScope{vaultDir: vaultDir, tasks: tasks}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+// GoalScopeOption configures a goalScope at construction.
+//
+// ⚠️ **It is an option on the concrete type, never a decorator.** A wrapper that
+// implemented only GoalScope would make the `TierManager` assertion in
+// `pkg/owner-tier.go` fail silently and NextTier would stop lifting — the
+// 2026-12-06T23:29:12Z incident, where a goal manager's own card was left on a
+// tier nobody answers.
+type GoalScopeOption func(*goalScope)
+
+// WithDeniedHandler reports a vault read that failed because access was denied
+// (`EPERM` / `EACCES`) — never a missing path.
+//
+// ⚠️ **The hook is installed on the shared page-stamp cache, not on goalScope,
+// because the cache is where the reads now happen.** Both readers go through it,
+// so this covers a denial whichever caller hit it. The per-call answer is
+// unchanged: GoalScope still fails open, and every caller keeps walking its
+// fallback chain.
+func WithDeniedHandler(fn func(error)) GoalScopeOption {
+	return func(s *goalScope) {
+		pageStampsOnDenied = fn
+	}
 }
 
 type goalScope struct {
@@ -212,6 +241,7 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+		reportPageStampsDenied(err)
 		return "", false
 	}
 	for _, entry := range entries {
@@ -221,6 +251,7 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
+			reportPageStampsDenied(err)
 			continue
 		}
 		if slices.Contains(goalSectionTitles(content), goal) {
@@ -275,6 +306,7 @@ func (s *goalScope) managerOfGoal(goal string) (string, bool) {
 	content, err := os.ReadFile(filepath.Join(s.vaultDir, goalDirName, goal+".md"))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read goal %s failed: %v", goal, err)
+		reportPageStampsDenied(err)
 		return "", false
 	}
 	return sweepGateOwnerID(frontmatterValue(content, taskSessionKey)), true
@@ -350,6 +382,7 @@ func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
 	content, err := os.ReadFile(filepath.Join(s.vaultDir, topicDirName, name+".md"))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read topic %s failed: %v", name, err)
+		reportPageStampsDenied(err)
 		return nil, false
 	}
 	return content, true
@@ -370,6 +403,7 @@ func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+		reportPageStampsDenied(err)
 		return "", false
 	}
 	for _, entry := range entries {
@@ -379,6 +413,7 @@ func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
+			reportPageStampsDenied(err)
 			return "", false
 		}
 		if sweepGateOwnerID(frontmatterValue(content, taskSessionKey)) != sessionID {
@@ -419,6 +454,7 @@ func (s *goalScope) goalNames() map[string]struct{} {
 	entries, err := os.ReadDir(filepath.Join(s.vaultDir, goalDirName))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read goals dir failed: %v", err)
+		reportPageStampsDenied(err)
 		return known
 	}
 	for _, entry := range entries {

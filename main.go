@@ -49,11 +49,12 @@ type application struct {
 	// reporting rather than failing startup. This repo has no deployed stage
 	// yet, so nothing here depends on the flag; a future deploy supplies
 	// SENTRY_DSN from its own secret.
-	SentryDSN       string `required:"false" arg:"sentry-dsn"                  env:"SENTRY_DSN"                  usage:"SentryDSN (empty disables error reporting)"                                                                                     display:"length"`
-	SentryProxy     string `required:"false" arg:"sentry-proxy"                env:"SENTRY_PROXY"                usage:"Sentry Proxy"`
-	Listen          string `required:"true"  arg:"listen"                      env:"LISTEN"                      usage:"address to listen to"`
-	DataDir         string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
-	HeartbeatWindow string `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
+	SentryDSN       string               `required:"false" arg:"sentry-dsn"                  env:"SENTRY_DSN"                  usage:"SentryDSN (empty disables error reporting)"                                                                                     display:"length"`
+	SentryProxy     string               `required:"false" arg:"sentry-proxy"                env:"SENTRY_PROXY"                usage:"Sentry Proxy"`
+	Listen          string               `required:"true"  arg:"listen"                      env:"LISTEN"                      usage:"address to listen to"`
+	DataDir         string               `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
+	deniedWatch     pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	HeartbeatWindow string               `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
 	// SessionHeartbeatWindow is how stale a SESSION heartbeat may be before the
 	// session counts as gone. ⚠️ It is deliberately NOT HeartbeatWindow, and
 	// the two must not be collapsed onto one number: this one bounds how long a
@@ -497,6 +498,11 @@ func (a *application) createStoreDeps(
 	store = pkg.NewEmittingAttentionStore(
 		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
 	)
+
+	// A sustained vault-read denial exits the process so launchd's successor is
+	// evaluated against the grant afresh; three exits inside ten minutes stop the
+	// loop and post one card naming the unreadable path.
+	a.initVaultDeniedWatch(ctx, store)
 
 	// The stage-delta histogram is registered on the same default registry, and
 	// takes the process context so a cancelled process stops its reads.
@@ -1316,28 +1322,6 @@ func (a *application) createHTTPServer(
 		a.openGate(gate, router)
 		return runner.Run(ctx)
 	}
-}
-
-// addEscalationJob registers the arm that makes `escalate_at` mean anything.
-//
-// ⚠️ Without it a card targeted at a dead manager sits open forever — off the
-// operator's board (target ≠ operator) and with no manager alive to answer it,
-// which is the hold's filter arrived at from a new direction. With it that card
-// is a LATE one: goal → topic → fleet → operator, one rung per deadline.
-//
-// It reads the SAME goal scope the wake job scopes with, so a hop and an
-// ownership answer cannot disagree.
-func (a *application) addEscalationJob(
-	ctx context.Context,
-	runner run.ConcurrentRunner,
-	store pkg.AttentionStore,
-	tasks pkg.TaskIndex,
-) {
-	runner.Add(ctx, pkg.NewEscalationJob(
-		store,
-		pkg.NewGoalScope(a.VaultDir, tasks),
-		libtime.NewCurrentDateTime(),
-	).Run)
 }
 
 // addMaintenanceJobs registers the answered sweep and the in-process jobs.

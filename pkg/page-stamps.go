@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +57,24 @@ type pageStamp struct {
 // test.
 var defaultPageStamps = newPageStamps()
 
+// pageStampsOnDenied reports a page read that failed because access was denied.
+//
+// ⚠️ **It lives here, not on goalScope, because the reads do.** Both readers go
+// through this cache, so hooking the cache is what makes a denial visible no
+// matter which caller hit it. Only a permission failure counts: a missing page
+// is a legal empty answer, not evidence that the grant is gone.
+var pageStampsOnDenied func(error)
+
+// reportPageStampsDenied hands a denied page read to the recovery watcher.
+func reportPageStampsDenied(err error) {
+	if pageStampsOnDenied == nil || err == nil {
+		return
+	}
+	if errors.Is(err, os.ErrPermission) {
+		pageStampsOnDenied(err)
+	}
+}
+
 func newPageStamps() *pageStamps {
 	return &pageStamps{dirs: map[string]map[string]pageStamp{}}
 }
@@ -69,6 +88,7 @@ func (p *pageStamps) stamps(dir string) map[string]string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		glog.V(2).Infof("page stamps: read %s failed: %v", dir, err)
+		reportPageStampsDenied(err)
 		p.mu.Lock()
 		delete(p.dirs, dir)
 		p.mu.Unlock()
@@ -88,6 +108,7 @@ func (p *pageStamps) stamps(dir string) map[string]string {
 		info, err := entry.Info()
 		if err != nil {
 			glog.V(2).Infof("page stamps: stat %s/%s failed: %v", dir, entry.Name(), err)
+			reportPageStampsDenied(err)
 			continue
 		}
 		name := entry.Name()
@@ -102,6 +123,7 @@ func (p *pageStamps) stamps(dir string) map[string]string {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			glog.V(2).Infof("page stamps: read %s/%s failed: %v", dir, name, err)
+			reportPageStampsDenied(err)
 			continue
 		}
 		// ⚠️ Normalised through sweepGateOwnerID, never compared raw: the vault

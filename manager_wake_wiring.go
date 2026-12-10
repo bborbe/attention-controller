@@ -100,7 +100,10 @@ func (a *application) managerWakeOptions(
 ) []pkg.ManagerWakeOption {
 	return []pkg.ManagerWakeOption{
 		a.managerWakeTranscriptOption(ctx, stateDir, transcriptRoot, heartbeats),
-		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(a.VaultDir, tasks)),
+		// ⚠️ The denied handler rides along: master's helper builds this
+		// GoalScope, and dropping the option here would leave the seam
+		// present in name only on this call site.
+		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(a.VaultDir, tasks, a.deniedHandlerOption())),
 		managerWakeFleetOption(),
 		pkg.WithManagerWakeLiveness(liveness),
 	}
