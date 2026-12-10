@@ -93,10 +93,18 @@ type managerPermissionOutcome struct {
 func managerPermissionOutcomes(tail []byte) []managerPermissionOutcome {
 	outcomes := make([]managerPermissionOutcome, 0)
 	blockMark := []byte(managerToolResultBlockMark)
+	failureMark := []byte(managerPermFailureMark)
 	for _, line := range bytes.Split(tail, []byte("\n")) {
 		// A line without the block type's bytes has no `tool_result` block, so
 		// decoding it would only allocate a content copy that is thrown away.
 		if !bytes.Contains(line, blockMark) {
+			continue
+		}
+		// A line without the failure wording can only yield outcomes that are not
+		// permission failures, and those need the block types alone — not the
+		// content copy a full decode makes of every tool's output.
+		if !bytes.Contains(line, failureMark) {
+			outcomes = appendManagerPlainOutcomes(outcomes, line)
 			continue
 		}
 		record, ok := decodeTranscriptRecord(line)
@@ -114,6 +122,40 @@ func managerPermissionOutcomes(tail []byte) []managerPermissionOutcome {
 				StreamClosed: permissionFailure &&
 					strings.Contains(text, managerStuckStreamClosedMark),
 			})
+		}
+	}
+	return outcomes
+}
+
+// managerBlockTypesRecord is the part of a record the plain-outcome path reads:
+// the type of each content block, and nothing a block carries.
+type managerBlockTypesRecord struct {
+	Message *struct {
+		Content []struct {
+			Type string `json:"type"`
+		} `json:"content"`
+	} `json:"message"`
+}
+
+// appendManagerPlainOutcomes appends one non-failure outcome per `tool_result`
+// block of a line that carries no permission failure wording.
+//
+// ⚠️ It must agree with the full decode on every line it is given: a bare-string
+// content, a nil message and a malformed line yield no outcome there and here.
+// Its one assumption is the one managerScanChannelAborts already makes — the
+// harness writes the failure wording as one unescaped run, so a line whose bytes
+// lack it cannot decode to a text containing it.
+func appendManagerPlainOutcomes(
+	outcomes []managerPermissionOutcome,
+	line []byte,
+) []managerPermissionOutcome {
+	var record managerBlockTypesRecord
+	if err := json.Unmarshal(line, &record); err != nil || record.Message == nil {
+		return outcomes
+	}
+	for _, block := range record.Message.Content {
+		if block.Type == "tool_result" {
+			outcomes = append(outcomes, managerPermissionOutcome{})
 		}
 	}
 	return outcomes
