@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"strings"
+
+	"github.com/golang/glog"
+)
+
+// reapOrphanedParkCards closes every open park card whose session is no longer
+// live.
+//
+// ⚠️ This is the only exit a `park:<sid8>` card has besides expiry that does not
+// depend on the session coming back. The retract leg (`managerObserveRetracts`)
+// is scoped to the sessions a manager still tracks, and `liveManagers()` only
+// iterates LIVE managers — so a manager that died while parked is never
+// iterated again and its card is never retracted. Measured 2026-12-10 on
+// `park:98ebb7f4`: the fleet manager exited, the card had no pane to jump to,
+// the store refused every arm's close, and the operator had no control on it
+// for the length of the expiry window.
+//
+// ⚠️ It closes with the EMPTY arm, which is the producer-retract the store
+// already permits (`managerParkCardArmClose` requires a non-empty arm). That
+// keeps the card's own rule intact: an operator's board answer still cannot
+// release a prompt in another session's pane, so the store still refuses one.
+//
+// ⚠️ It lives in its own file, not in manager-wake-job.go: that file sits at the
+// repo's 2000-line revive limit, and adding the reaper there pushed it over
+// (measured 2026-12-10, `file-length-limit` in CI).
+func (p *wakePass) reapOrphanedParkCards() {
+	if p.job.liveness == nil {
+		return
+	}
+	for _, item := range p.items {
+		if !orphanedParkCard(item) {
+			continue
+		}
+		session := sessionIDFromRef(string(item.LivenessRef))
+		if session == "" {
+			// ⚠️ No session is NOT a dead session. IsSessionLive("") answers
+			// false, so reading an unparsable card as gone would close a card
+			// whose session may be alive — the one outcome worse than leaving it.
+			// Push validates the ref, so this is unreachable for an item written
+			// through this store today; it is the guard for an item written
+			// before that validation, or by a writer that does not share it.
+			glog.V(2).Infof(
+				"job=manager-wake action=orphan_park_skipped key=%s reason=no_session",
+				item.DedupKey,
+			)
+			continue
+		}
+		if p.job.liveness.IsLive(p.ctx, session) {
+			continue
+		}
+		p.closeOrphanedPark(session, item)
+	}
+}
+
+// orphanedParkCard reports whether item is an open manager park card. It is the
+// ONE definition of that shape: `managerParkCardArmClose` reads it too, adding
+// only the arm, so the store's refusal and the reaper's target cannot drift.
+func orphanedParkCard(item Item) bool {
+	return item.State == OpenState &&
+		item.AnsweredAt == nil &&
+		item.ProducerKind == CronProducerKind &&
+		item.AnswerMechanism == AckAnswerMechanism &&
+		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
+}
+
+// closeOrphanedPark retires one reaped card, logging the outcome at the same
+// verbosity the retract leg uses.
+func (p *wakePass) closeOrphanedPark(session string, item Item) {
+	closed, err := p.job.store.CloseIfOpen(p.ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=manager-wake action=orphan_park_reap_error session=%s key=%s error=%v",
+			session, item.DedupKey, err,
+		)
+		return
+	}
+	if !closed {
+		glog.V(2).Infof(
+			"job=manager-wake action=orphan_park_already_closed session=%s key=%s",
+			session, item.DedupKey,
+		)
+		return
+	}
+	glog.V(2).Infof(
+		"job=manager-wake action=orphan_park_reaped session=%s key=%s", session, item.DedupKey,
+	)
+}

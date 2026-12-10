@@ -84,6 +84,28 @@ func (a *application) attentionSink(
 	return sink
 }
 
+// managerWakeOptions is the wake job's whole option set, assembled here rather
+// than in main.go so main.go stays under the repo's 2000-line revive limit.
+//
+// ⚠️ liveness is the SAME checker the store prunes through. With
+// `session-liveness=off` it is the AlwaysLive checker, whose every verdict is
+// live, so the orphaned-park reaper closes nothing there — the intended
+// behaviour, not a gap.
+func (a *application) managerWakeOptions(
+	ctx context.Context,
+	stateDir, transcriptRoot string,
+	heartbeats pkg.SessionHeartbeatStore,
+	tasks pkg.TaskIndex,
+	liveness pkg.SessionLivenessChecker,
+) []pkg.ManagerWakeOption {
+	return []pkg.ManagerWakeOption{
+		a.managerWakeTranscriptOption(ctx, stateDir, transcriptRoot, heartbeats),
+		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(a.VaultDir, tasks)),
+		managerWakeFleetOption(),
+		pkg.WithManagerWakeLiveness(liveness),
+	}
+}
+
 func managerWakeFleetOption() pkg.ManagerWakeOption {
 	home, err := os.UserHomeDir()
 	if err != nil {
