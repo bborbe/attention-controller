@@ -14,6 +14,13 @@ const HIDE_NONE = "none";
 const FLAGS_PARAM = "flags";
 const FLAGS_FLAGGED = "flagged";
 const FLAGS_NONE = "none";
+// The third filter, and the only one that hides rows the OPERATOR hid. Same
+// convention as the other two: the parameter names the set that is hidden, so
+// `hidden=none` is the spelling that brings them back. Independent of both
+// others — reading it must never touch `hide` or `flags`, which is the coupling
+// attention-item-flagging.md § Two filters records as a past defect.
+const HIDDEN_PARAM = "hidden";
+const HIDDEN_NONE = "none";
 const KIND_PARAM = "producer_kind";
 const KIND_ALL = "all";
 const KIND_DEFAULT = "manager";
@@ -26,6 +33,7 @@ const BOARD_NOTE_MS = 8000;
 interface Filters {
   hideOn: boolean;
   flagsOn: boolean;
+  hiddenOn: boolean;
   kind: string;
 }
 
@@ -34,6 +42,7 @@ function readFilters(): Filters {
   return {
     hideOn: p.get(HIDE_PARAM) !== HIDE_NONE,
     flagsOn: p.get(FLAGS_PARAM) !== FLAGS_NONE,
+    hiddenOn: p.get(HIDDEN_PARAM) !== HIDDEN_NONE,
     kind: p.get(KIND_PARAM) || KIND_DEFAULT,
   };
 }
@@ -167,9 +176,22 @@ export default function App() {
     if (held && item.item_id === held.itemID) return false;
     if (filters.hideOn && isAnswered(item)) return false;
     if (filters.flagsOn && flagged) return false;
+    if (filters.hiddenOn && item.hidden_at) return false;
     if (!kindMatches(item)) return false;
     return true;
   });
+
+  // The rows the operator hid, counted the same way kindHidden is: a row parked
+  // by another filter is already off the board, so counting it here would offer
+  // a restore for something the operator cannot see anyway.
+  const hiddenHidden = filters.hiddenOn
+    ? items.filter(
+        (item) =>
+          !!item.hidden_at &&
+          (!filters.hideOn || !isAnswered(item)) &&
+          (!filters.flagsOn || !item.flagged_at),
+      ).length
+    : 0;
 
   // The undo bar names what is held: the held card's ask, single-lined.
   const heldItem = held ? items?.find((item) => item.item_id === held.itemID) : undefined;
@@ -185,6 +207,14 @@ export default function App() {
     const next = !filters.flagsOn;
     writeFilter(FLAGS_PARAM, next ? FLAGS_FLAGGED : FLAGS_NONE);
     setFilters({ ...filters, flagsOn: next });
+  }
+
+  // Restoring is per filter, never a global unpark: this switch writes only its
+  // own parameter and leaves `hide` and `flags` exactly where they were.
+  function toggleHidden() {
+    const next = !filters.hiddenOn;
+    writeFilter(HIDDEN_PARAM, next ? null : HIDDEN_NONE);
+    setFilters({ ...filters, hiddenOn: next });
   }
 
   const kindHref = (() => {
@@ -231,6 +261,22 @@ export default function App() {
           {SWITCH}
           <span className="switch-label">Hide flagged</span>
         </button>
+        <button
+          type="button"
+          className="board-filter hidden-filter"
+          role="switch"
+          data-hidden-filter
+          aria-checked={filters.hiddenOn}
+          onClick={toggleHidden}
+        >
+          {SWITCH}
+          <span className="switch-label">Hide hidden cards</span>
+        </button>
+        {hiddenHidden > 0 ? (
+          <span className="hidden-count" data-hidden-count>
+            {hiddenHidden} hidden
+          </span>
+        ) : null}
         <span className="stream-stale" data-stream-stale hidden={tracking}>
           Not tracking the store - showing the last known state.
         </span>

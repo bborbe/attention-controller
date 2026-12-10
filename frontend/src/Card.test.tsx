@@ -351,7 +351,9 @@ describe("Card undeliverable reason", () => {
 
 // A manager park card reports a prompt parked in another session's pane; the
 // store refuses an arm-named close on it (PARK_CARD_CLOSE_WHILE_PARKED), so the
-// board must not offer the controls that would send one.
+// board must not offer the controls that would send one. It DOES carry the
+// corner X, whose act is HIDE — a card with no control at all read as broken
+// (operator report, 2026-12-10).
 describe("Card manager park card", () => {
   function parkItem(itemID: string, producerKind: string, dedupKey: string): BoardItem {
     const base = boardItem(itemID, false);
@@ -364,15 +366,23 @@ describe("Card manager park card", () => {
     } as BoardItem;
   }
 
-  it("offers no Acknowledge and no corner X on an open cron park card", () => {
+  it("carries the corner X as a HIDE on an open cron park card, and no Acknowledge", () => {
     const { container } = renderCard(parkItem("park-open", "cron", "park:4046cac2"));
+    // The close is what the store refuses, so Acknowledge must stay absent.
     expect(container.querySelector("[data-ack]")).toBeNull();
-    expect(container.querySelector("[data-corner-x]")).toBeNull();
+    // The control itself must be present — its absence is the reported bug.
+    const corner = container.querySelector("[data-corner-x]");
+    expect(corner).not.toBeNull();
+    // And its act must be the hide, never the close: a close here would both
+    // remove the card and silence the gate.
+    expect(corner?.getAttribute("data-corner-act")).toBe("hide");
   });
 
-  it("keeps Acknowledge on an ordinary ack card", () => {
+  it("keeps Acknowledge on an ordinary ack card, whose X is not a hide", () => {
     const { container } = renderCard(parkItem("ack-other", "cron", "mcp-version-gap:x"));
     expect(container.querySelector("[data-ack]")).not.toBeNull();
-    expect(container.querySelector("[data-corner-x]")).not.toBeNull();
+    const corner = container.querySelector("[data-corner-x]");
+    expect(corner).not.toBeNull();
+    expect(corner?.getAttribute("data-corner-act")).toBeNull();
   });
 });
