@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"strings"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -44,3 +45,21 @@ func managerRepostPushRequest(
 		ExpiresAt:       &expiresAt,
 	}
 }
+
+// managerParkCardArmClose reports whether a close naming answeredBy would retire
+// an open manager park card. Only the wake job's re-post produces `park:` keys,
+// and it produces them as a cron producer; the producer kind keeps a session
+// that happens to choose a `park:` dedup key out of this rule. Only the `ack`
+// shape is held: a `message` park card is answered, not closed, and its answer
+// is a real path to the session.
+func managerParkCardArmClose(item *Item, answeredBy string) bool {
+	return answeredBy != "" &&
+		item.State == OpenState &&
+		item.AnsweredAt == nil &&
+		item.ProducerKind == CronProducerKind &&
+		item.AnswerMechanism == AckAnswerMechanism &&
+		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
+}
+
+// managerParkDedupPrefix is the dedup-key prefix of every manager park card.
+const managerParkDedupPrefix = "park:"
