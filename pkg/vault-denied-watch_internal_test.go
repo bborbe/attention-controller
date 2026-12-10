@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -168,6 +169,42 @@ func TestVaultDeniedWatch_OneBurstRecordsOneExit(t *testing.T) {
 	if len(stamps) != 1 {
 		t.Fatalf("persisted exits = %d, want 1", len(stamps))
 	}
+}
+
+// Concurrent denials must not race on the watcher's own state.
+//
+// ⚠️ Denied() drops the mutex before it logs, so the denial count has to be
+// captured while the lock is still held. Reading len(w.denials) after the
+// Unlock races a concurrent append — a defect that only `-race` shows, which is
+// why this test drives the guard from many goroutines rather than asserting a
+// count.
+func TestVaultDeniedWatch_ConcurrentDenials(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// ⚠️ Seed three exits, or the guard branch never runs: with a fresh state
+	// every denial past the first returns early on `exited`, and the racy read
+	// stays unreached — a test that passes with the bug present.
+	if err := os.WriteFile(
+		dir+"/"+vaultDeniedStateFile,
+		[]byte(`["2026-12-10T11:51:00Z","2026-12-10T11:52:00Z","2026-12-10T11:53:00Z"]`),
+		0o600,
+	); err != nil {
+		t.Fatalf("seed exits: %v", err)
+	}
+
+	var exits, posts int
+	w := newTestWatch(t, dir, now, &exits, &posts)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.Denied(context.Background(), os.ErrPermission)
+		}()
+	}
+	wg.Wait()
 }
 
 // A nil post is legal: the guard logs and does not panic.

@@ -126,10 +126,14 @@ func (w *VaultDeniedWatch) Denied(ctx context.Context, err error) {
 			return
 		}
 		w.posted = true
+		// ⚠️ Capture the count WHILE STILL HOLDING THE LOCK. Reading len(w.denials)
+		// after the Unlock is a data race: a concurrent denial appends to the slice
+		// between the unlock and the read. Do not re-take the lock just to read it.
+		n := len(w.denials)
 		w.mu.Unlock()
 		glog.Errorf(
 			"vault read denied: %d denials and %d exits inside %s; not exiting again",
-			len(w.denials), len(exits), vaultDeniedWindow,
+			n, len(exits), vaultDeniedWindow,
 		)
 		if w.post != nil {
 			w.post(ctx, err)
