@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"context"
+	"os"
+
+	"github.com/bborbe/run"
+	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+// addEscalationJob registers the arm that makes `escalate_at` mean anything.
+//
+// ⚠️ Without it a card targeted at a dead manager sits open forever — off the
+// operator's board (target ≠ operator) and with no manager alive to answer it,
+// which is the hold's filter arrived at from a new direction. With it that card
+// is a LATE one: goal → topic → fleet → operator, one rung per deadline.
+//
+// It reads the SAME goal scope the wake job scopes with, so a hop and an
+// ownership answer cannot disagree.
+func (a *application) addEscalationJob(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.AttentionStore,
+	tasks pkg.TaskIndex,
+) {
+	runner.Add(ctx, pkg.NewEscalationJob(
+		store,
+		pkg.NewGoalScope(a.VaultDir, tasks, a.deniedHandlerOption()),
+		libtime.NewCurrentDateTime(),
+	).Run)
+}
+
+// initVaultDeniedWatch constructs the process's one vault-denial watcher.
+//
+// It must be exactly one per process: the exit count is a cross-process fact
+// persisted under DataDir, and a second watcher would double-count the exits it
+// records.
+func (a *application) initVaultDeniedWatch(store pkg.AttentionStore) {
+	a.deniedWatch = pkg.NewVaultDeniedWatch(
+		a.DataDir, nil, func() { os.Exit(1) }, a.postVaultDenied(store),
+	)
+}
+
+// deniedHandlerOption wires the vault-denial seam, or nothing when the watcher
+// was never constructed (a host with no data dir).
+//
+// ⚠️ **It is an option on NewGoalScope, never a wrapper around it.** A decorator
+// implementing only GoalScope would make the TierManager assertion in
+// pkg/owner-tier.go fail silently and NextTier would stop lifting.
+func (a *application) deniedHandlerOption() pkg.GoalScopeOption {
+	if a.deniedWatch == nil {
+		return nil
+	}
+	return pkg.WithDeniedHandler(a.deniedWatch.Handler())
+}
+
+// postVaultDenied returns the card push the loop guard makes once three exits
+// inside ten minutes have failed to restore the grant.
+//
+// The producer id is the CONTROLLER's, not the process's, and the dedup key is
+// the unreadable path: the store suppresses on producer_id + dedup_key, so a
+// per-process id would yield one card per exit however stable the key.
+func (a *application) postVaultDenied(store pkg.AttentionStore) func(context.Context, error) {
+	return func(ctx context.Context, err error) {
+		path := a.VaultDir
+		if path == "" {
+			path = "(unset -vault-dir)"
+		}
+		_, pushErr := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID("attention-controller"),
+			ProducerKind:    pkg.ProducerKind("cron"),
+			ProvenanceClass: pkg.ProvenanceClass("explicit"),
+			LivenessRef:     pkg.LivenessRef("owner:attention-controller"),
+			DedupKey:        pkg.DedupKey("vault-denied:" + path),
+			InterruptClass:  pkg.InterruptClass("pick"),
+			Risk:            pkg.Risk("risk"),
+			Payload: pkg.Payload(
+				"attention-controller cannot read the vault at " + path + ": " + err.Error() +
+					". It has restarted three times inside ten minutes and the reads still fail, " +
+					"so restarting is not recovering — the Documents grant is gone. Grant Full Disk " +
+					"Access to /opt/homebrew/bin/attention-controller per " +
+					"65 Runbooks/Attention Controller - Restart.md.",
+			),
+			AnswerMechanism: pkg.AnswerMechanism("message"),
+		})
+		if pushErr != nil {
+			glog.Errorf("vault denied: post card failed: %v", pushErr)
+		}
+	}
+}

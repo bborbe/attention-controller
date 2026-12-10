@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+)
+
+func newTestWatch(
+	t *testing.T,
+	dir string,
+	now time.Time,
+	exits *int,
+	posts *int,
+) *VaultDeniedWatch {
+	t.Helper()
+	return NewVaultDeniedWatch(
+		dir,
+		func() time.Time { return now },
+		func() { *exits++ },
+		func(ctx context.Context, err error) { *posts++ },
+	)
+}
+
+// Three denials inside the window exit once; the first two do not.
+func TestVaultDeniedWatch_ExitsOnThirdDenial(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var exits, posts int
+	w := newTestWatch(t, dir, now, &exits, &posts)
+
+	w.Denied(context.Background(), os.ErrPermission)
+	w.Denied(context.Background(), os.ErrPermission)
+	if exits != 0 {
+		t.Fatalf("exited after %d denials, want 0", exits)
+	}
+	w.Denied(context.Background(), os.ErrPermission)
+	if exits != 1 {
+		t.Fatalf("exits = %d, want 1", exits)
+	}
+	if posts != 0 {
+		t.Fatalf("posts = %d, want 0", posts)
+	}
+}
+
+// The exit count is durable: a fresh watcher from the same directory sees it and
+// accumulates rather than restarting the count at zero.
+func TestVaultDeniedWatch_ExitCountSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	var exitsA, postsA int
+	a := newTestWatch(t, dir, now, &exitsA, &postsA)
+	a.Denied(context.Background(), os.ErrPermission)
+	a.Denied(context.Background(), os.ErrPermission)
+	a.Denied(context.Background(), os.ErrPermission)
+	if exitsA != 1 {
+		t.Fatalf("watcher A exits = %d, want 1", exitsA)
+	}
+
+	var exitsB, postsB int
+	b := newTestWatch(t, dir, now.Add(time.Minute), &exitsB, &postsB)
+	b.Denied(context.Background(), os.ErrPermission)
+	b.Denied(context.Background(), os.ErrPermission)
+	b.Denied(context.Background(), os.ErrPermission)
+	if exitsB != 1 {
+		t.Fatalf("watcher B exits = %d, want 1 (second exit, count carried over)", exitsB)
+	}
+	if postsB != 0 {
+		t.Fatalf("watcher B posts = %d, want 0 before the threshold", postsB)
+	}
+
+	// A third process makes the third exit, then the guard posts instead of a
+	// fourth.
+	var exitsC, postsC int
+	c := newTestWatch(t, dir, now.Add(2*time.Minute), &exitsC, &postsC)
+	for i := 0; i < 3; i++ {
+		c.Denied(context.Background(), os.ErrPermission)
+	}
+	if exitsC != 1 {
+		t.Fatalf("watcher C exits = %d, want 1 (the third and last exit)", exitsC)
+	}
+	if postsC != 0 {
+		t.Fatalf("watcher C posts = %d, want 0 (it makes the third exit, not a post)", postsC)
+	}
+
+	// A fourth process must not exit at all.
+	var exitsD, postsD int
+	d := newTestWatch(t, dir, now.Add(3*time.Minute), &exitsD, &postsD)
+	for i := 0; i < 3; i++ {
+		d.Denied(context.Background(), os.ErrPermission)
+	}
+	if exitsD != 0 {
+		t.Fatalf("watcher D exits = %d, want 0 (no fourth exit)", exitsD)
+	}
+	if postsD != 1 {
+		t.Fatalf("watcher D posts = %d, want 1", postsD)
+	}
+}
+
+// Once the threshold of exits is reached inside the window, the guard posts and
+// never exits again.
+func TestVaultDeniedWatch_LoopGuardPostsInsteadOfExiting(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// Seed three exits inside the window.
+	if err := os.WriteFile(
+		dir+"/"+vaultDeniedStateFile,
+		[]byte(`["2026-12-10T11:51:00Z","2026-12-10T11:52:00Z","2026-12-10T11:53:00Z"]`),
+		0o600,
+	); err != nil {
+		t.Fatalf("seed exits: %v", err)
+	}
+
+	var exits, posts int
+	w := newTestWatch(t, dir, now, &exits, &posts)
+	for i := 0; i < 3; i++ {
+		w.Denied(context.Background(), os.ErrPermission)
+	}
+	if exits != 0 {
+		t.Fatalf("exits = %d, want 0 (guard must stop exiting)", exits)
+	}
+	if posts != 1 {
+		t.Fatalf("posts = %d, want 1", posts)
+	}
+}
+
+// A nil post is legal: the guard logs and does not panic.
+func TestVaultDeniedWatch_NilPostDoesNotPanic(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if err := os.WriteFile(
+		dir+"/"+vaultDeniedStateFile,
+		[]byte(`["2026-12-10T11:51:00Z","2026-12-10T11:52:00Z","2026-12-10T11:53:00Z"]`),
+		0o600,
+	); err != nil {
+		t.Fatalf("seed exits: %v", err)
+	}
+	w := NewVaultDeniedWatch(dir, func() time.Time { return now }, func() {}, nil)
+	for i := 0; i < 3; i++ {
+		w.Denied(context.Background(), os.ErrPermission)
+	}
+}
+
+// Only a permission failure reaches the handler; a missing path does not.
+func TestGoalScopeReportDenied_OnlyPermissionCounts(t *testing.T) {
+	var got int
+	s := &goalScope{onDenied: func(error) { got++ }}
+	s.reportDenied(os.ErrNotExist)
+	s.reportDenied(errors.New("boom"))
+	if got != 0 {
+		t.Fatalf("handler called %d times for non-permission errors, want 0", got)
+	}
+	s.reportDenied(os.ErrPermission)
+	if got != 1 {
+		t.Fatalf("handler called %d times for a permission error, want 1", got)
+	}
+}
+
+// A watcher built without the hook behaves exactly as before.
+func TestNewGoalScope_NoHookIsSilent(t *testing.T) {
+	s := NewGoalScope("/nonexistent", nil)
+	if s == nil {
+		t.Fatal("NewGoalScope returned nil")
+	}
+}
