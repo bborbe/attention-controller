@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.139.0
 
 - feat: **`attention-controller-operator-ask-card` is the Go port of claude-supervisor's `scripts/operator-ask-card.py`.** A new client binary (`cmd/operator-ask-card`) answering whether a session's parked operator ask has a live card, with the same flags (`--closer` / `--session` / `--store` / `--fixture`), the one output line `<verdict>\t<detail>`, and exit codes (0 any verdict · 2 usage error) as the Python. Resolves by SESSION (`producer_id` join), never by parsing an id out of the closer. The three cases hold: a waiting-verb closer naming no id with no card → `NO-CARD`; an id-less `pick` whose mirror card is in the store → `CARD`; a closer naming an id the store does not hold open → `NO-CARD`. An unreadable or malformed store is `UNKNOWN`, never `NO-CARD`; a plain status line is `NOT-AN-ASK`. `--fixture` reads items from a JSON file through the same `state == "open"` filter and shape check as the live path. Byte-identical parity verified against the Python across the five verdict cases. Change set: `cmd/operator-ask-card/main.go`, `cmd/operator-ask-card/main_test.go`, `cmd/operator-ask-card/main_suite_test.go`, `Makefile`, `CHANGELOG.md`. Task: 8873a117-f1e3-471e-89fe-266f646a5c19
 
