@@ -79,8 +79,11 @@ func (a *application) postVaultDenied(store pkg.AttentionStore) func(context.Con
 			ProvenanceClass: pkg.ProvenanceClass("explicit"),
 			LivenessRef:     pkg.LivenessRef("owner:attention-controller"),
 			DedupKey:        pkg.DedupKey("vault-denied:" + path),
-			InterruptClass:  pkg.InterruptClass("pick"),
-			Risk:            pkg.Risk("risk"),
+			// ⚠️ `ack`, not `pick`: this card REPORTS a condition and asks nothing.
+			// A `pick` with an empty option list renders a menu with nothing to
+			// choose, which is a known broken shape in this repo.
+			InterruptClass: pkg.InterruptClass("ack"),
+			Risk:           pkg.Risk("risk"),
 			Payload: pkg.Payload(
 				"attention-controller cannot read the vault at " + path + ": " + err.Error() +
 					". It has restarted three times inside ten minutes and the reads still fail, " +
@@ -88,7 +91,7 @@ func (a *application) postVaultDenied(store pkg.AttentionStore) func(context.Con
 					"Access to /opt/homebrew/bin/attention-controller per " +
 					"65 Runbooks/Attention Controller - Restart.md.",
 			),
-			AnswerMechanism: pkg.AnswerMechanism("message"),
+			AnswerMechanism: pkg.AnswerMechanism("ack"),
 		})
 		if pushErr != nil {
 			glog.Errorf("vault denied: post card failed: %v", pushErr)
