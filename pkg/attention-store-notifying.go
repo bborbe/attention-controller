@@ -186,6 +186,27 @@ func (n *notifyingAttentionStore) Unflag(ctx context.Context, itemID ItemID) (*I
 	return item, nil
 }
 
+// Hide delegates and signals on success, so the card leaves every open board
+// rather than only the one that clicked.
+func (n *notifyingAttentionStore) Hide(ctx context.Context, itemID ItemID) (*Item, error) {
+	item, err := n.store.Hide(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
+// Unhide delegates and signals on success.
+func (n *notifyingAttentionStore) Unhide(ctx context.Context, itemID ItemID) (*Item, error) {
+	item, err := n.store.Unhide(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
 // Rate delegates and signals on success. The signal re-renders the board row
 // so the highlight follows the stored value; it reaches the board's stream
 // only, never a producer.

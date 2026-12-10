@@ -94,6 +94,17 @@ func registerAttentionAPIRoutes(
 	router.Path("/api/1.0/attention/{itemID}/unflag").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionUnflagHandler(store))
+	// A hide takes a card off the operator's board without answering or closing
+	// it: the item stays open, so a park card keeps suppressing its re-post and
+	// the wake job's retract still closes it. It is not a close (which would
+	// silence the gate) and not a flag (which would count a misroute that did
+	// not occur). Unhide is reversible and idempotent.
+	router.Path("/api/1.0/attention/{itemID}/hide").
+		Methods(http.MethodPost).
+		Handler(factory.CreateAttentionHideHandler(store))
+	router.Path("/api/1.0/attention/{itemID}/unhide").
+		Methods(http.MethodPost).
+		Handler(factory.CreateAttentionUnhideHandler(store))
 	// A rating is a measurement on any item state, not a transition, not an
 	// answer and not a flag: it writes rating/rated_at and nothing else.
 	router.Path("/api/1.0/attention/{itemID}/rate").
