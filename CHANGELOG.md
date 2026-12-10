@@ -8,14 +8,13 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- docs: **adds the approved dark-factory spec for recovering from a sustained vault-read denial.** `specs/in-progress/027-vault-denied-recovery.md` specifies an `onDenied` callback on `NewGoalScope` plus a durable, `-datadir`-persisted exit counter: three denials inside ten minutes log `vault read denied: exiting` and exit, so launchd's `KeepAlive` successor is evaluated against the Documents grant afresh, and three exits inside the same window stop the loop and post one card naming the unreadable path. It keeps `GoalScope`'s documented fail-open contract — the seam is an optional callback, not a wrapper, so the `TierManager` assertion still holds. Measured 2026-12-08: 23,350 `operation not permitted` lines in three bursts, two of which cleared only at a process replacement. Change set: `specs/in-progress/027-vault-denied-recovery.md`, `CHANGELOG.md`. Task: ebcc1914-5c43-415a-94f4-8bbe5f874c86
+
 ## v0.138.1
 
 - fix: **the stuck detection reads a tool that ran by its block type alone.** `managerPermissionOutcomes` fully decoded every `tool_result` line in a session's closer tail on every wake pass, copying each tool's whole output just to learn it was not a permission failure. A line without the `permission request failed` wording now decodes only its blocks' `type` fields; lines that carry the wording still take the full decode. Measured 2026-12-10 on v0.137.1 (ten-minute `alloc_space` delta): `jsontext.(*Value).UnmarshalJSON` was rank 5 at 4.06 %, 0.90 of its 1.59 GB under `managerPermissionOutcomes`. Task: eb73078b-370d-4e0b-99e8-9d5680b62e56
-
-## v0.138.0
-
-- fix: **the stuck detection reads a tool that ran by its block type alone.** `managerPermissionOutcomes` fully decoded every `tool_result` line in a session's closer tail on every wake pass, copying each tool's whole output just to learn it was not a permission failure. A line without the `permission request failed` wording now decodes only its blocks' `type` fields; lines that carry the wording still take the full decode. Measured 2026-12-10 on v0.137.1 (ten-minute `alloc_space` delta): `jsontext.(*Value).UnmarshalJSON` was rank 5 at 4.06 %, 0.90 of its 1.59 GB under `managerPermissionOutcomes`. Task: eb73078b-370d-4e0b-99e8-9d5680b62e56
-- docs: **adds the approved dark-factory spec for recovering from a sustained vault-read denial.** `specs/in-progress/027-vault-denied-recovery.md` specifies an `onDenied` callback on `NewGoalScope` plus a durable, `-datadir`-persisted exit counter: three denials inside ten minutes log `vault read denied: exiting` and exit, so launchd's `KeepAlive` successor is evaluated against the Documents grant afresh, and three exits inside the same window stop the loop and post one card naming the unreadable path. It keeps `GoalScope`'s documented fail-open contract — the seam is an optional callback, not a wrapper, so the `TierManager` assertion still holds. Measured 2026-12-08: 23,350 `operation not permitted` lines in three bursts, two of which cleared only at a process replacement. Change set: `specs/in-progress/027-vault-denied-recovery.md`, `CHANGELOG.md`. Task: ebcc1914-5c43-415a-94f4-8bbe5f874c86
 
 ## v0.138.0
 
