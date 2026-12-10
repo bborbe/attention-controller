@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"os"
+	"time"
 
 	"github.com/bborbe/run"
 	libtime "github.com/bborbe/time"
@@ -14,6 +15,9 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg"
 )
+
+// vaultDeniedPostTimeout bounds the loop-guard card push. See postVaultDenied.
+const vaultDeniedPostTimeout = 30 * time.Second
 
 // addEscalationJob registers the arm that makes `escalate_at` mean anything.
 //
@@ -69,6 +73,13 @@ func (a *application) deniedHandlerOption() pkg.GoalScopeOption {
 // per-process id would yield one card per exit however stable the key.
 func (a *application) postVaultDenied(store pkg.AttentionStore) func(context.Context, error) {
 	return func(ctx context.Context, err error) {
+		// ⚠️ The caller's context is the seam's Background (WithDeniedHandler takes
+		// a bare `func(error)`), so it carries no deadline. Bound the push here:
+		// the denial arrives on a vault-reading goroutine, and a hung store would
+		// otherwise block that read rather than costing one card.
+		ctx, cancel := context.WithTimeout(ctx, vaultDeniedPostTimeout)
+		defer cancel()
+
 		path := a.VaultDir
 		if path == "" {
 			path = "(unset -vault-dir)"

@@ -123,6 +123,7 @@ func (p *pageStamps) stamps(dir string) map[string]string {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			glog.V(2).Infof("page stamps: read %s/%s failed: %v", dir, name, err)
+			reportPageStampsDenied(err)
 			continue
 		}
 		// ⚠️ Normalised through sweepGateOwnerID, never compared raw: the vault

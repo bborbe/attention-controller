@@ -241,6 +241,7 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+		reportPageStampsDenied(err)
 		return "", false
 	}
 	for _, entry := range entries {
@@ -250,6 +251,7 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
+			reportPageStampsDenied(err)
 			continue
 		}
 		if slices.Contains(goalSectionTitles(content), goal) {
@@ -304,6 +306,7 @@ func (s *goalScope) managerOfGoal(goal string) (string, bool) {
 	content, err := os.ReadFile(filepath.Join(s.vaultDir, goalDirName, goal+".md"))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read goal %s failed: %v", goal, err)
+		reportPageStampsDenied(err)
 		return "", false
 	}
 	return sweepGateOwnerID(frontmatterValue(content, taskSessionKey)), true
@@ -379,6 +382,7 @@ func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
 	content, err := os.ReadFile(filepath.Join(s.vaultDir, topicDirName, name+".md"))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read topic %s failed: %v", name, err)
+		reportPageStampsDenied(err)
 		return nil, false
 	}
 	return content, true
@@ -399,6 +403,7 @@ func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
+		reportPageStampsDenied(err)
 		return "", false
 	}
 	for _, entry := range entries {
@@ -408,6 +413,7 @@ func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
 		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
+			reportPageStampsDenied(err)
 			return "", false
 		}
 		if sweepGateOwnerID(frontmatterValue(content, taskSessionKey)) != sessionID {
@@ -448,6 +454,7 @@ func (s *goalScope) goalNames() map[string]struct{} {
 	entries, err := os.ReadDir(filepath.Join(s.vaultDir, goalDirName))
 	if err != nil {
 		glog.V(2).Infof("goal scope: read goals dir failed: %v", err)
+		reportPageStampsDenied(err)
 		return known
 	}
 	for _, entry := range entries {

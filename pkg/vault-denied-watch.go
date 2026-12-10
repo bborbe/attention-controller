@@ -59,6 +59,8 @@ type VaultDeniedWatch struct {
 	// successor reads them, and the guard posts instead of restarting. The loop
 	// would then stop after ONE restart, which is the opposite of what it is for.
 	exited bool
+	// posted records that THIS process has already pushed the loop-guard card.
+	posted bool
 }
 
 // NewVaultDeniedWatch returns a watch persisting its exit count under dir.
@@ -115,6 +117,15 @@ func (w *VaultDeniedWatch) Denied(ctx context.Context, err error) {
 	if len(exits) >= vaultDeniedThreshold {
 		// The loop guard: restarting has already been tried this window and the
 		// grant did not come back, so exiting again would only be kinetic.
+		//
+		// Post ONCE. The store dedups on producer_id + dedup_key, so a re-post is
+		// harmless but not free — every denial would pay a push round trip for a
+		// card that already exists.
+		if w.posted {
+			w.mu.Unlock()
+			return
+		}
+		w.posted = true
 		w.mu.Unlock()
 		glog.Errorf(
 			"vault read denied: %d denials and %d exits inside %s; not exiting again",

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -213,5 +214,35 @@ func TestNewGoalScope_NoHookIsSilent(t *testing.T) {
 	s := NewGoalScope("/nonexistent", nil)
 	if s == nil {
 		t.Fatal("NewGoalScope returned nil")
+	}
+}
+
+// TopicOf's OWN read of `23 Topics` must reach the hook, not only the shared
+// page-stamp cache.
+//
+// ⚠️ This is the case spec 027 exists for. A denied `23 Topics` makes TopicOf
+// answer ok=false, nextTarget climbs goal→fleet, and the card silently skips the
+// topic rung. Hooking only pageStamps leaves this path silent — the defect the
+// #494 review caught — so the assertion is on the handler firing, not merely on
+// TopicOf degrading gracefully.
+func TestNewGoalScope_TopicOfReportsDenied(t *testing.T) {
+	previous := pageStampsOnDenied
+	defer func() { pageStampsOnDenied = previous }()
+
+	root := t.TempDir()
+	topics := filepath.Join(root, topicDirName)
+	if err := os.Mkdir(topics, 0o000); err != nil {
+		t.Fatalf("mkdir %s: %v", topics, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(topics, 0o755) })
+
+	var got int
+	scope := NewGoalScope(root, nil, WithDeniedHandler(func(error) { got++ }))
+
+	if _, ok := scope.TopicOf("Any Goal"); ok {
+		t.Fatalf("TopicOf ok = true over an unreadable %s", topicDirName)
+	}
+	if got == 0 {
+		t.Fatalf("denied handler not called for TopicOf's unreadable %s", topicDirName)
 	}
 }
