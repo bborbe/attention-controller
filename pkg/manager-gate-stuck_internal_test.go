@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -326,10 +327,87 @@ func expectStuckDecodeSkipsPlainContent() {
 	Expect(after.TotalAlloc - before.TotalAlloc).To(BeNumerically("<", uint64(len(tail)/2)))
 }
 
+// expectStuckOutcomesSkipPlainResults proves the outcome walk reads a tool that
+// ran by its block type alone: a tail of large successful tool results yields
+// one outcome per result while allocating far less than its own size.
+func expectStuckOutcomesSkipPlainResults() {
+	By("counting large successful tool results without copying their output")
+	var fixture strings.Builder
+	padding := strings.Repeat("y", 4000)
+	for index := 0; index < 500; index++ {
+		fixture.WriteString(managerStuckToolResult(
+			managerStuckStamp(time.Duration(index)*time.Second), padding, false,
+		))
+	}
+	tail := []byte(fixture.String())
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	outcomes := managerPermissionOutcomes(tail)
+	runtime.ReadMemStats(&after)
+
+	Expect(outcomes).To(HaveLen(500))
+	Expect(managerTrailingFailures(outcomes)).To(Equal(0))
+	Expect(after.TotalAlloc - before.TotalAlloc).To(BeNumerically("<", uint64(len(tail)/2)))
+}
+
+// expectStuckPlainPathAgreesWithDecode proves the block-type path yields what
+// the full decode yields on every line shape it can be handed.
+func expectStuckPlainPathAgreesWithDecode() {
+	By("agreeing with the full decode on lines without the failure wording")
+	twoResults := managerStuckJSON(map[string]any{
+		"type": "user",
+		"message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "content": "a"},
+			map[string]any{"type": "text", "text": "tool_result"},
+			map[string]any{"type": "tool_result", "content": []any{
+				map[string]any{"type": "text", "text": "b"},
+			}, "is_error": true},
+		}},
+	})
+	for _, line := range []string{
+		managerStuckToolResult(managerStuckStamp(0), "ok", false),
+		managerStuckToolResult(managerStuckStamp(0), "denied for another reason", true),
+		twoResults,
+		managerStuckAssistant(managerStuckStamp(0), "the tool_result said ok"),
+		`{"type":"user","message":{"content":"a tool_result in a bare string"}}` + "\n",
+		`{"type":"summary","summary":"tool_result"}` + "\n",
+		`{"type":"user","message":null,"x":"tool_result"}` + "\n",
+		`{"type":"user","message":{"content":[{"type":"tool_result"` + "\n",
+	} {
+		Expect(appendManagerPlainOutcomes(nil, []byte(line))).
+			To(Equal(managerFullDecodeOutcomes([]byte(line))), line)
+	}
+}
+
+// managerFullDecodeOutcomes is the outcome walk without the block-type path —
+// the reference the plain path must match.
+func managerFullDecodeOutcomes(line []byte) []managerPermissionOutcome {
+	var outcomes []managerPermissionOutcome
+	record, ok := decodeTranscriptRecord(bytes.TrimRight(line, "\n"))
+	if !ok || record.Message == nil {
+		return outcomes
+	}
+	for _, block := range transcriptContentBlocks(record.Message.Content) {
+		if block.Type != "tool_result" {
+			continue
+		}
+		text := managerToolResultText(block.Content)
+		failure := block.IsError && strings.Contains(text, managerPermFailureMark)
+		outcomes = append(outcomes, managerPermissionOutcome{
+			PermissionFailure: failure,
+			StreamClosed:      failure && strings.Contains(text, managerStuckStreamClosedMark),
+		})
+	}
+	return outcomes
+}
+
 var _ = Describe("manager gate stuck", func() {
 	It("StuckDecodeCost", func() {
 		expectStuckAnchorMovesOnPlainRecords()
 		expectStuckDecodeSkipsPlainContent()
+		expectStuckOutcomesSkipPlainResults()
+		expectStuckPlainPathAgreesWithDecode()
 	})
 	It("StuckReasonCauses", func() {
 		expectStuckCausePerFixture()
