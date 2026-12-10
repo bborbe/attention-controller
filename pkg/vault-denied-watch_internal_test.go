@@ -21,10 +21,10 @@ func newTestWatch(
 	now time.Time,
 	exits *int,
 	posts *int,
-) *VaultDeniedWatch {
+) VaultDeniedWatch {
 	t.Helper()
 	return NewVaultDeniedWatch(
-		dir,
+		context.Background(), dir,
 		func() time.Time { return now },
 		func() { *exits++ },
 		func(ctx context.Context, err error) { *posts++ },
@@ -207,6 +207,44 @@ func TestVaultDeniedWatch_ConcurrentDenials(t *testing.T) {
 	wg.Wait()
 }
 
+// The process that records the threshold-crossing exit must EXIT, not post.
+//
+// ⚠️ The guard branch and the per-process `exited` check are one line apart and
+// their order is load-bearing. Reversed, the third-exiting process falls through
+// to the guard on its own next concurrent denial: it has just written the third
+// exit, so `len(exits) >= threshold` is true, and it posts a restart-storm card
+// for a storm that has not happened — while also exiting. Only a LATER process,
+// one that starts and finds the threshold already spent, may post.
+func TestVaultDeniedWatch_ThirdExitExitsAndDoesNotPost(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// Two exits already spent: the next one is the threshold-crossing third.
+	if err := os.WriteFile(
+		dir+"/"+vaultDeniedStateFile,
+		[]byte(`["2026-12-10T11:51:00Z","2026-12-10T11:52:00Z"]`),
+		0o600,
+	); err != nil {
+		t.Fatalf("seed exits: %v", err)
+	}
+
+	var exits, posts int
+	w := newTestWatch(t, dir, now, &exits, &posts)
+	// ⚠️ FOUR denials, not three. The third is the one that crosses the threshold
+	// and exits; the fourth is the concurrent-in-the-same-process case that must
+	// return on `exited` rather than fall into the guard. A three-denial loop
+	// passes with the bug present, because the guard is never reached.
+	for i := 0; i < 4; i++ {
+		w.Denied(context.Background(), os.ErrPermission)
+	}
+	if exits != 1 {
+		t.Fatalf("exits = %d, want 1 (this process records the third exit)", exits)
+	}
+	if posts != 0 {
+		t.Fatalf("posts = %d, want 0 (the third-exiting process must not post)", posts)
+	}
+}
+
 // A nil post is legal: the guard logs and does not panic.
 func TestVaultDeniedWatch_NilPostDoesNotPanic(t *testing.T) {
 	dir := t.TempDir()
@@ -218,7 +256,13 @@ func TestVaultDeniedWatch_NilPostDoesNotPanic(t *testing.T) {
 	); err != nil {
 		t.Fatalf("seed exits: %v", err)
 	}
-	w := NewVaultDeniedWatch(dir, func() time.Time { return now }, func() {}, nil)
+	w := NewVaultDeniedWatch(
+		context.Background(),
+		dir,
+		func() time.Time { return now },
+		func() {},
+		nil,
+	)
 	for i := 0; i < 3; i++ {
 		w.Denied(context.Background(), os.ErrPermission)
 	}

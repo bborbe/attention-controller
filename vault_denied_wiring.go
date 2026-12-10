@@ -46,9 +46,9 @@ func (a *application) addEscalationJob(
 // It must be exactly one per process: the exit count is a cross-process fact
 // persisted under DataDir, and a second watcher would double-count the exits it
 // records.
-func (a *application) initVaultDeniedWatch(store pkg.AttentionStore) {
+func (a *application) initVaultDeniedWatch(ctx context.Context, store pkg.AttentionStore) {
 	a.deniedWatch = pkg.NewVaultDeniedWatch(
-		a.DataDir, nil, func() { os.Exit(1) }, a.postVaultDenied(store),
+		ctx, a.DataDir, nil, func() { os.Exit(1) }, a.postVaultDenied(store),
 	)
 }
 
