@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.137.0
 
 - feat: **`attention-controller-card-lookup` is the Go port of claude-supervisor's `scripts/attention-card-lookup.py`.** A new client binary (`cmd/card-lookup`) that resolves a dedup key to its latest-answered attention card, with the same three subcommands (`latest` / `recent` / `list`), flags (`--dedup-key` / `--store` / `--limit`), stdout lines and exit codes (0 ok · 3 no cards / none answered / no created_at · 2 refused · 1 store unreadable) as the Python. `latest` filters to answered cards by `answered_at` (which answer governs a row); `recent` takes the newest by `created_at` whatever its state (which card carries a hold); `list` prints every card oldest-answer-first. An undecidable ordering (tie on the max stamp, or a ≥8-char prefix matching more than one distinct key) is REFUSED, never guessed. The history read is a single request with the same raised default limit (50000, which the store clamps to `historyMaxLimit` 10000) as the Python — identical behaviour: a key whose cards are all older than the newest 10000 rows reads as `NO_CARDS` exactly as the Python does (a pre-existing limitation of the endpoint's clamp, not introduced by this port; the raised limit still beats the store's 1000-item default page). Change set: `cmd/card-lookup/main.go`, `cmd/card-lookup/main_test.go`, `cmd/card-lookup/main_suite_test.go`, `Makefile`, `CHANGELOG.md`. Task: 8873a117-f1e3-471e-89fe-266f646a5c19
 
