@@ -23,10 +23,23 @@ import (
 // instead of closing the menu.
 const menuCancel = "\x1b"
 
-// menuMark is the footer an open AskUserQuestion menu draws. Its presence in the
-// pane is the only proof that the menu this card answers is actually showing —
-// without it the arm would type digits into an ordinary prompt.
-const menuMark = "Enter to select"
+// menuMark is the footer an open AskUserQuestion menu draws, in lower case. Its
+// presence in the pane is the only proof that the menu this card answers is
+// actually showing — without it the arm would type digits into an ordinary
+// prompt.
+//
+// ⚠️ Compared case-insensitively (hasMenuMark), never verbatim. The harness has
+// drawn this footer as both `Enter to select` and `enter to select`: Claude Code
+// 2.1.341 lowercased it on 2026-12-09, and a verbatim match then reported `pane N
+// shows no open menu` on every open menu until the arm gave up — 0 menu
+// deliveries for 17 h and 10 lost answers on the board (2026-12-10). A casing
+// change alone must never be able to disable delivery again.
+const menuMark = "enter to select"
+
+// hasMenuMark reports whether text carries an open menu's footer, ignoring case.
+func hasMenuMark(text string) bool {
+	return strings.Contains(strings.ToLower(text), menuMark)
+}
 
 // submitRowPattern finds the review screen's Submit row and the digit that
 // submits it. The digit is READ OFF THE SCREEN, never assumed: its value depends
@@ -699,7 +712,7 @@ func (j *menuAnswerJob) answerOnce(
 		// happened.
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) + " unreadable"
 	}
-	if !strings.Contains(text, menuMark) {
+	if !hasMenuMark(text) {
 		// Nothing typed: the menu is not showing (yet). Retry rather than refuse —
 		// the pane may still be drawing it, and a refusal would drop the answer.
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) + " shows no open menu"
@@ -935,7 +948,7 @@ func (j *menuAnswerJob) finishMenu(
 			if err := j.writer.SendText(ctx, pane, submit[len(submit)-1][1]); err != nil {
 				glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
 			}
-		} else if !strings.Contains(text, menuMark) {
+		} else if !hasMenuMark(text) {
 			if cancelled {
 				return DeliveryOK, "cancelled the menu in pane " + strconv.Itoa(
 					pane,

@@ -58,6 +58,15 @@ var observeComposerCases = []observeComposerCase{
 		state: ComposerDialog,
 	},
 	{
+		// ⚠️ Claude Code 2.1.341 (2026-12-09) lowercased this footer. A verbatim
+		// match stopped classifying an open menu as a dialog, so the prose carrier
+		// read the menu's selected row as a composer and refused with "composer is
+		// not drawn at the bottom of the pane" (2026-12-10).
+		name:  "a menu whose footer is lower case is still a dialog",
+		text:  "Pick one\n❯ 1. Rebase\n  2. Merge\n↑/↓ to navigate · enter to select · esc to cancel\n",
+		state: ComposerDialog,
+	},
+	{
 		name:  "a numbered answer alone is not a dialog",
 		text:  "some output\n❯ 1. Rebase\n",
 		state: ComposerBusy,
