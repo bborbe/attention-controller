@@ -108,6 +108,13 @@ const (
 	// refuses the retirement of a question on any tier.
 	ErrorCodeUnansweredQuestionClose = "UNANSWERED_QUESTION_CLOSE"
 
+	// ErrorCodeParkCardCloseWhileParked is the code a caller receives when it
+	// closes an open manager park card (`park:<sid8>`) naming an arm. The card
+	// reports a prompt that lives in another session's pane; acknowledging it
+	// answers nothing, so the card stays until the tracked-set watcher retracts
+	// it when the pane's prompt resolves.
+	ErrorCodeParkCardCloseWhileParked = "PARK_CARD_CLOSE_WHILE_PARKED"
+
 	// ErrorCodeFlagReasonRequired is the code a caller receives when a flag
 	// carries no usable reason. Distinct from ErrorCodeValidation: the request
 	// may be well-formed JSON and still name no reason, and the caller's fix is

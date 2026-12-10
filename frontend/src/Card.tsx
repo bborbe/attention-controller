@@ -89,6 +89,12 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const message = item.answer_mechanism === "message";
   const permission = item.answer_mechanism === "permission";
   const ack = item.answer_mechanism === "ack";
+  // A manager park card reports a prompt parked in another session's pane. The
+  // store refuses an arm-named close on it (PARK_CARD_CLOSE_WHILE_PARKED): it
+  // closes when the pane's prompt resolves, so the board offers no Acknowledge
+  // and no corner X while it is open.
+  const parkHeld =
+    ack && !dimmed && item.producer_kind === "cron" && (item.dedup_key ?? "").startsWith("park:");
   const view = boardViewOf(item);
   const prov = view.provenance;
   // The risk the card RENDERS is the server-derived level, which may be raised
@@ -470,15 +476,17 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       // The same field the board's Hide-flagged filter reads (App.tsx).
       data-flagged={item.flagged_at ? "true" : "false"}
     >
-      <button
-        type="button"
-        className="corner-x"
-        data-corner-x
-        onClick={cornerX}
-        aria-label={permission && !dimmed ? "Deny this request" : "Hide (handled elsewhere)"}
-      >
-        ✕
-      </button>
+      {parkHeld ? null : (
+        <button
+          type="button"
+          className="corner-x"
+          data-corner-x
+          onClick={cornerX}
+          aria-label={permission && !dimmed ? "Deny this request" : "Hide (handled elsewhere)"}
+        >
+          ✕
+        </button>
+      )}
       {/* No read-aloud control when the server has no tts server configured:
           its endpoint is unrouted, so the control could only fail. */}
       {!dimmed && view.speak_enabled ? (
@@ -692,7 +700,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && ack ? (
+      {!dimmed && ack && !parkHeld ? (
         <div className="actions">
           <button type="button" className="ack" data-ack onClick={() => closeCard(true)}>
             Acknowledge

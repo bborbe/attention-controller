@@ -249,6 +249,23 @@ var (
 		"unanswered question card closed by a non-operator arm",
 	)
 
+	// ErrParkCardCloseWhileParked is returned when a close naming ANY arm —
+	// the operator's board arm included — is attempted on an open manager park
+	// card (`park:<sid8>`, produced by the manager wake job).
+	//
+	// The card reports a prompt parked in another session's pane, which no board
+	// answer can release. An acknowledgement closed the card while the pane stayed
+	// parked, and the operator was left with no card for a live gate. Measured
+	// 2026-12-10: four goal managers' pane modals; each `park:` card was acked
+	// within 15–30 s and closed while its modal stayed open.
+	//
+	// ⚠️ The EMPTY arm stays legal: it is the wake job's own retract, which
+	// closes the card once the session stops being parked. That retract is the
+	// card's only exit besides expiry.
+	ErrParkCardCloseWhileParked = stderrors.New(
+		"park card closed by an arm while its session is parked",
+	)
+
 	// ErrFlagReasonRequired is returned when a flag carries no usable reason —
 	// empty, absent or whitespace-only. The store refuses before writing
 	// anything: a flag without a reason is indistinguishable from a grumble and

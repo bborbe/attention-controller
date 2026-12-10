@@ -53,6 +53,12 @@ type ManagerGateState struct {
 	Decision  ManagerGateDecision
 	Reason    string
 	Detail    string
+	// Prompt is the operator-facing text of what an ack-class park is waiting
+	// on — an AskUserQuestion's question and option labels, or a permission
+	// park's tool name and command. Empty when the park is not ack-class, when
+	// the session already holds an open store item, or when the transcript
+	// yielded no pending call.
+	Prompt string
 }
 
 // ManagerGateStates is a collection of ManagerGateState.
