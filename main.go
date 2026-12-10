@@ -1629,9 +1629,7 @@ func (a *application) addAttentionWatcherJobs(
 	// kept.
 	runner.Add(ctx, pkg.NewManagerWakeJob(store, sessionLedger, provenance, carrier, notifier,
 		libtime.NewCurrentDateTime(), pkg.NewManagerWakeEmissionLog(),
-		a.managerWakeTranscriptOption(ctx, stateDir, transcriptRoot, heartbeats),
-		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(a.VaultDir, tasks, a.deniedHandlerOption())),
-		managerWakeFleetOption()).Run)
+		a.managerWakeOptions(ctx, stateDir, transcriptRoot, heartbeats, tasks, liveness)...).Run)
 	registerCompactTrio(ctx, runner, store, carrier, writer, transcriptRoot)
 	a.addWatcherReaperJob(ctx, runner)
 
