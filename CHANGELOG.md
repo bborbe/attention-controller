@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.138.3
 
 - perf: **`SessionPageIndex.collect` and `goalScope.goalOf` stop re-reading every vault page on every call.** Both walked `24 Goals/` and `23 Topics/` and `os.ReadFile`-d each page — 458 goal files totalling 14 MB plus 27 topic files totalling 2.3 MB per board read, and the same scan per `goalOf` call. Measured 2026-12-10 on v0.137.1 (pid 38816, window 09:49:32 → 10:00:02): `os.ReadFile` was 5.95 GB of `alloc_space`, split `SessionPageIndex.collect` 4.37 GB and `goalScope.goalOf` 1.31 GB. A shared page-stamp cache keyed on each page's (mtime, size) now re-reads only the pages whose bytes changed; the per-directory map is replaced wholesale, so a deleted page drops out and a new one is read. Change set: `pkg/page-stamps.go`, `pkg/session-page-index.go`, `pkg/session-goal-scope.go`, tests. Task: 32179542-8860-4735-99da-cb3e214fc388
 
