@@ -108,6 +108,16 @@ INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The card-lookup helper is a fifth binary installed from this repo: the Go port
+# of claude-supervisor's scripts/attention-card-lookup.py, resolving a dedup key
+# to its latest-answered attention card. Its own target (install-card-lookup) so
+# a client install never swaps the daemon binary.
+INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
+# The operator-ask-card helper is a sixth binary installed from this repo: the Go
+# port of claude-supervisor's scripts/operator-ask-card.py, answering whether a
+# session's parked operator ask has a live card. Its own target so a client
+# install never swaps the daemon binary.
+INSTALL_OPERATOR_ASK_CARD_BIN ?= $(HOME)/.local/bin/attention-controller-operator-ask-card
 
 #
 # The binary is built and signed at a staging path and only moved into place
@@ -285,6 +295,36 @@ install-board-count:
 		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the card-lookup client, so installing it never
+# swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-card-lookup
+install-card-lookup:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_CARD_LOOKUP_BIN))"
+	@set -e; \
+		stage="$(INSTALL_CARD_LOOKUP_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/card-lookup; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_CARD_LOOKUP_BIN)"
+
+# Builds, signs and installs ONLY the operator-ask-card client, so installing it
+# never swaps the daemon binary. Mirrors the card-lookup staging block.
+.PHONY: install-operator-ask-card
+install-operator-ask-card:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_OPERATOR_ASK_CARD_BIN))"
+	@set -e; \
+		stage="$(INSTALL_OPERATOR_ASK_CARD_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/operator-ask-card; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_OPERATOR_ASK_CARD_BIN)"
 
 .PHONY: install
 install: install-bin

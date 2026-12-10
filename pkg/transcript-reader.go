@@ -146,6 +146,17 @@ type TranscriptReader interface {
 	// transcript's mtime.
 	PendingToolCall(sessionID string) (string, bool)
 
+	// PendingToolInput returns the name AND input of the last tool_use with no
+	// matching tool_result, read from an ALREADY-RESOLVED path, and whether one
+	// is pending.
+	//
+	// ⚠️ It is deliberately NOT part of GateEvidence. A tool_use input can be
+	// large (a Write carries the whole file), and GateEvidence runs for every
+	// tracked session on every pass; decoding inputs there would put that copy
+	// on the hot path. This read runs only for a session parked on an ack-class
+	// gate, which is rare.
+	PendingToolInput(path string) (PendingToolInput, bool)
+
 	// GateEvidence returns the per-transcript facts the manager wake gate needs,
 	// read from an ALREADY-RESOLVED path.
 	//
@@ -260,6 +271,17 @@ var (
 	channelAbortCacheHits   atomic.Int64
 	channelAbortCacheDeltas atomic.Int64
 	channelAbortCacheFulls  atomic.Int64
+	// channelAbortTouched counts recentChannelAborts calls process-wide, monotonically.
+	// WakeOnce reads its before/after delta to size one pass — the number of distinct
+	// transcript paths whose facts this pass actually read. channelAbortTouchedPerPass
+	// holds the last pass's delta, which the touched_per_pass gauge reads.
+	//
+	// ⚠️ This is the reading len(r.channelAborts) CANNOT give: that map is capped at
+	// transcriptChannelAbortsMaxEntries and evicts before every insert, so it reads
+	// 256 whether a pass touched 300 paths or 3, and reads 256 on a full cache a pass
+	// touched 10 paths against.
+	channelAbortTouched        atomic.Int64
+	channelAbortTouchedPerPass atomic.Int64
 )
 
 // channelAbortCacheCounts returns the cache's outcome counts for this process.
@@ -320,6 +342,9 @@ func (r *transcriptReader) recentChannelAborts(
 	// The channel read has exactly one window; a parameter that always carried it
 	// is lint noise (unparam), so the constant is read here instead.
 	window := managerStuckPermChannelWindow
+	// One increment per call — the pass boundary in WakeOnce reads the delta. This
+	// is the touched-path count the cap question needs; see the var block above.
+	channelAbortTouched.Add(1)
 	info, err := os.Stat(path)
 	if err != nil {
 		channelAbortCacheFulls.Add(1)
@@ -425,10 +450,22 @@ func (r *transcriptReader) storeChannelAborts(path string, entry transcriptChann
 	r.channelAborts[path] = entry
 }
 
-// transcriptChannelAbortsMaxEntries bounds the facts cache. A real fleet holds far
-// fewer sessions than this, so the cap is a ceiling normal operation never
-// reaches; it exists so the map cannot grow without limit.
-const transcriptChannelAbortsMaxEntries = 256
+// transcriptChannelAbortsMaxEntries bounds the facts cache.
+//
+// ⚠️ The old value was 256, on the belief that "a real fleet holds far fewer sessions
+// than this". Measured 2026-12-09 on the operator's Mac: the deduped session
+// population is 4,956 (Paths()) and a steady wake pass touches 317–334 distinct paths
+// over 50 consecutive passes — 256 sat ~25 % under the working set, so every pass
+// evicted the entries it had just written and the delta path never took. The cap must
+// exceed the per-pass working set with headroom, never sit under it.
+//
+// 1024 is ~3x the observed max (334): a pass cannot evict its own writes, with room
+// for the working set to grow, without paying for the full 4,956-session population
+// only ~325 of which touch per pass. Memory: each entry is a 136 B struct plus a ~16 B
+// map-key header, ~60–100 B of path bytes and a small carry slice ≈ ~256 B/entry
+// including map overhead, so 1024 entries ≈ 256 KB worst case — negligible against the
+// 150 MB footprint bar.
+const transcriptChannelAbortsMaxEntries = 1024
 
 // evictOldestChannelAborts drops the entry whose file was least recently modified.
 func evictOldestChannelAborts(entries map[string]transcriptChannelAborts) {
@@ -1110,6 +1147,77 @@ func (r *transcriptReader) PendingToolCall(sessionID string) (string, bool) {
 func pendingToolCallFromTail(tail []byte) (string, bool) {
 	facts := closerTailFromTail(tail)
 	return facts.PendingToolCall, facts.PendingToolKnown
+}
+
+// PendingToolInput is the pending tool call a parked session is waiting on: its
+// name and its raw `input` object, exactly as the transcript recorded it.
+type PendingToolInput struct {
+	Name  string
+	Input json.RawMessage
+}
+
+// PendingToolInput reads the pending call's name and input from path.
+func (r *transcriptReader) PendingToolInput(path string) (PendingToolInput, bool) {
+	if path == "" {
+		return PendingToolInput{}, false
+	}
+	tail, ok := readTranscriptWindow(path, nil)
+	if !ok {
+		return PendingToolInput{}, false
+	}
+	return pendingToolInputFromTail(tail)
+}
+
+// pendingToolInputBlock is closerTailBlock plus the tool_use `input`. It is a
+// separate type so the closer-tail decode never pays for the input copy.
+type pendingToolInputBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	ToolUseID string          `json:"tool_use_id"`
+	Input     json.RawMessage `json:"input"`
+}
+
+type pendingToolInputMessage struct {
+	Content []pendingToolInputBlock `json:"content"`
+}
+
+type pendingToolInputRecord struct {
+	Message *pendingToolInputMessage `json:"message"`
+}
+
+// pendingToolInputFromTail walks the tail in ORDER holding ONE pending slot, the
+// same rule closerTailFromTail applies: a tool_result clears the slot only when
+// it answers the call the slot holds.
+func pendingToolInputFromTail(tail []byte) (PendingToolInput, bool) {
+	var pending PendingToolInput
+	pendingID := ""
+	known := false
+	walkTranscriptLines(tail, func(line []byte) {
+		if !bytes.Contains(line, closerTailToolUse) &&
+			!bytes.Contains(line, closerTailToolResult) {
+			return
+		}
+		var record pendingToolInputRecord
+		if err := json.Unmarshal(line, &record); err != nil || record.Message == nil {
+			return
+		}
+		for _, block := range record.Message.Content {
+			switch block.Type {
+			case "tool_use":
+				pendingID = block.ID
+				pending = PendingToolInput{Name: block.Name, Input: block.Input}
+				known = true
+			case "tool_result":
+				if known && block.ToolUseID == pendingID {
+					pendingID = ""
+					pending = PendingToolInput{}
+					known = false
+				}
+			}
+		}
+	})
+	return pending, known
 }
 
 // closerTailFacts is the closer-tail evidence one pass over the tail yields.

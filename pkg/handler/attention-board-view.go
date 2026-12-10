@@ -27,6 +27,8 @@ func boardItemsOf(
 	items pkg.Items,
 	speakEnabled bool,
 	vaultName string,
+	vaultDir string,
+	pages *pkg.SessionPageIndex,
 ) []pkg.BoardItem {
 	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
 	// A manager-targeted item renders on that manager's gate feed, never here;
@@ -44,6 +46,8 @@ func boardItemsOf(
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
+			vaultDir,
+			pages,
 		)
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
 	}
@@ -159,6 +163,8 @@ func newBoardProvenance(row boardRow) pkg.BoardProvenance {
 		GoalHref:    row.GoalURL,
 		TopicName:   p.TopicName,
 		TopicHref:   row.TopicURL,
+		SubjectName: row.SubjectName,
+		SubjectHref: row.SubjectHref,
 		SessionName: p.SessionName,
 		Host:        p.Host,
 		Cwd:         p.Cwd,

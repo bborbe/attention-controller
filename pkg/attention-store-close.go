@@ -330,6 +330,17 @@ func stampCloseArm(
 			)
 		}
 	}
+	// A manager park card is closed only by its producer's retract (the empty
+	// arm), never acknowledged away: see ErrParkCardCloseWhileParked.
+	if managerParkCardArmClose(item, answeredBy) {
+		return errors.Wrapf(
+			ctx,
+			ErrParkCardCloseWhileParked,
+			"item %s is a park card and arm %q may not close it while the session is parked",
+			itemID,
+			answeredBy,
+		)
+	}
 	// An operator-tier message card may not be closed by a lower arm. The empty
 	// arm is allowed here: a producer withdrawing its own card names no actor and
 	// answers nothing.

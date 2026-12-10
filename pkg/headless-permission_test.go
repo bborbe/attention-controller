@@ -39,6 +39,20 @@ type fakeGateWrapper struct {
 	// spec performs a real request-id swap instead of scripting the verdict the
 	// arm is supposed to derive from one.
 	pending string
+	// probe is what the wrapper reports for an UNBOUND card's session. Nil
+	// reports `none`, so every existing spec keeps failing closed exactly as it
+	// did before the delivery-time rebind existed.
+	probe *pkg.WrapperSession
+}
+
+func (f *fakeGateWrapper) Probe(
+	_ context.Context,
+	_ string,
+) (pkg.WrapperProbeState, *pkg.WrapperSession) {
+	if f.probe == nil {
+		return pkg.WrapperProbeNone, nil
+	}
+	return pkg.WrapperProbeOK, f.probe
 }
 
 func (f *fakeGateWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
@@ -330,5 +344,72 @@ var _ = Describe("headless permission answer delivery", func() {
 		_, _, _, outcome, reason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
 		Expect(reason).To(ContainSubstring("board arm"))
+	})
+
+	// ⚠️ An unbound card — created before its park was registered, or by an
+	// ingest that ran late — used to be undeliverable forever. Measured
+	// 2026-12-09: 11 of 263 permission cards carried no request_id, median
+	// `created_at − asked_at` 76 s against 2 s for bound cards. The bind is
+	// re-derived at delivery with the SAME windowed rule the creation-time bind
+	// uses: the tool name must agree and the park must sit inside
+	// [asked − 5 s, asked + 30 s].
+	It("binds an unbound card at delivery when the park is inside the ask window", func() {
+		asked := time.Now().Add(-10 * time.Second)
+		askedAt := libtime.DateTime(asked)
+		item := parkedPermissionItem("item-unbound", "")
+		item.AskedAt = &askedAt
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "dnf-rebound-1",
+			ToolName:    "Bash",
+			RequestedAt: asked.Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeTrue(), "a late bind inside the window must deliver")
+		Expect(wrapper.answers).To(HaveLen(1))
+	})
+
+	It("refuses an unbound card whose current park is outside the ask window", func() {
+		askedAt := libtime.DateTime(time.Now().Add(-5 * time.Minute))
+		item := parkedPermissionItem("item-stale", "")
+		item.AskedAt = &askedAt
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "dnf-later-park",
+			ToolName:    "Bash",
+			RequestedAt: time.Now(),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeFalse(), "a later park must never be bound to an old card")
+		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
+		Expect(wrapper.answers).To(BeEmpty())
+	})
+
+	// ⚠️ ORDER: a durable acceptance outranks a fresh rebind. An unbound card
+	// that was already accepted must resume confirmation of THAT gate. Rebinding
+	// first would compare the acceptance against a different park, miss, and post
+	// a second answer to a gate the operator never decided on.
+	It("confirms an existing acceptance instead of rebinding an unbound card", func() {
+		askedAt := libtime.DateTime(time.Now().Add(-10 * time.Second))
+		item := parkedPermissionItem("item-accepted", "")
+		item.AskedAt = &askedAt
+		store.DeliveryReturns(&pkg.DeliveryReport{
+			Accepted: &pkg.DeliveryAcceptance{RequestID: gateRequestID},
+		}, nil)
+		wrapper.released = true
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "dnf-other-park",
+			ToolName:    "Bash",
+			RequestedAt: askedAt.Time().Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeTrue(),
+			"the accepted gate's release is the confirmation")
+		Expect(wrapper.answers).To(BeEmpty(),
+			"an accepted answer must never be posted a second time")
 	})
 })

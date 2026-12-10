@@ -83,6 +83,12 @@ func NewMetrics(
 		lostAnswers.Add(float64(initialLostAnswersTotal[0]))
 	}
 	registry.MustRegister(renders, rowsRendered, pageRequests, watcherCycle, lostAnswers)
+	// The channel-abort cache counters and the per-pass touched gauge ride the same
+	// registry — /metrics and the push job both read it — so production can tell a
+	// working cache from one that full-scans every pass. Registered here because this
+	// constructor is the one seam that receives the process's registry; main.go sits at
+	// revive's 2000-line limit and cannot take another call.
+	pkg.RegisterChannelAbortCacheMetrics(registry)
 	return &boardMetrics{
 		renders:      renders,
 		rowsRendered: rowsRendered,

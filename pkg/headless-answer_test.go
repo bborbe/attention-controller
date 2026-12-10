@@ -60,6 +60,15 @@ func (f *fakeMessageWrapper) SessionMode(_ context.Context, _ string) (string, b
 	return f.mode, f.mode != ""
 }
 
+// Probe reports no park: these specs exercise the message arm and the unbound
+// permission path must keep failing closed for them.
+func (f *fakeMessageWrapper) Probe(
+	_ context.Context,
+	_ string,
+) (pkg.WrapperProbeState, *pkg.WrapperSession) {
+	return pkg.WrapperProbeNone, nil
+}
+
 // AnswerViaWrapper and AwaitRelease satisfy the arm's wrapper surface. These
 // specs drive message cards, which take the turn route, so neither is called.
 func (f *fakeMessageWrapper) AnswerViaWrapper(
