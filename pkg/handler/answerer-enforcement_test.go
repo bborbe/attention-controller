@@ -95,7 +95,10 @@ var _ = Describe("answerer enforcement", func() {
 		item := push(pkg.ApproveInterruptClass)
 
 		rec := answer(h, item.ItemID, `{"answered_by":"operator","decision":"allow"}`)
-		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		// No credential at all: unauthenticated, not forbidden. SC4 names the two
+		// codes separately because the fixes differ — present a channel, vs stop
+		// claiming this arm.
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
 
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
@@ -118,6 +121,30 @@ var _ = Describe("answerer enforcement", func() {
 		h.ServeHTTP(rec, req)
 
 		Expect(rec.Code).To(Equal(http.StatusOK))
+	})
+
+	// The other half of SC4's split: a credential WAS presented and it does not
+	// authorize the declared arm. That is forbidden — the caller must stop
+	// claiming the operator arm, not go looking for a credential it already sent.
+	It("forbids an operator claim whose presented credential does not authorize it", func() {
+		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier, nil)
+		item := push(pkg.ApproveInterruptClass)
+
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
+			strings.NewReader(`{"answered_by":"operator","decision":"allow"}`),
+		)
+		req.Header.Set(handler.BoardTokenHeader, "not-the-token")
+		req = mux.SetURLVars(req, map[string]string{"itemID": item.ItemID.String()})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
 	})
 
 	// The scope limit, pinned: a routine card answered by an unverified worker
@@ -149,7 +176,7 @@ var _ = Describe("answerer enforcement", func() {
 		item := push(pkg.ApproveInterruptClass)
 
 		rec := answer(h, item.ItemID, `{"answered_by":"operator","decision":"allow"}`)
-		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
 		Expect(counter.calls).To(Equal(1))
 		Expect(counter.route).To(Equal("answer"))
 		Expect(counter.reason).To(Equal("unverified"))

@@ -292,16 +292,35 @@ func refuseUnverified(
 	if refusals != nil {
 		refusals.AnswerRefusedTotalCounterInc("answer", identity.Outcome.String(), "enforce")
 	}
+	// ⚠️ 401 and 403 are different failures with different fixes. A request that
+	// carried NO evidence at all is unauthenticated — the fix is to present the
+	// channel. One that carried evidence which did not authorize the declared arm
+	// is forbidden — the fix is to stop claiming that arm. Collapsing both into
+	// 403 tells a caller with no credential to re-examine a credential it never
+	// sent.
+	status, code, message := http.StatusForbidden, libhttp.ErrorCodeForbidden,
+		"the answerer's identity could not be verified"
+	if !presentedCredential(presented) {
+		status, code, message = http.StatusUnauthorized, libhttp.ErrorCodeUnauthorized,
+			"the answerer presented no identity"
+	}
 	return libhttp.WrapWithDetails(
-		errors.New(ctx, "the answerer's identity could not be verified"),
-		libhttp.ErrorCodeValidation,
-		http.StatusForbidden,
+		errors.New(ctx, message),
+		code,
+		status,
 		map[string]any{
 			"item_id": itemID.String(),
 			"outcome": identity.Outcome.String(),
 			"reason":  identity.Reason,
 		},
 	)
+}
+
+// presentedCredential reports whether the request carried any evidence of who
+// sent it. An operator arm with no board token, no child pair and no
+// resolved_by presented nothing at all.
+func presentedCredential(presented Presented) bool {
+	return presented.BoardToken != "" || presented.ChildToken != "" || presented.ResolvedBy != ""
 }
 
 func validateAnswerRequest(
