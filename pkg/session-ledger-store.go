@@ -175,6 +175,7 @@ func (c *ledgerListCache) loadEntries() (SessionLedgerEntries, uint64, bool) {
 // rows as the cache holds them — payloads nil — so the caller that populated the
 // cache and the callers that read it see the same shape.
 func (c *ledgerListCache) storeEntries(
+	ctx context.Context,
 	gen uint64,
 	entries SessionLedgerEntries,
 ) SessionLedgerEntries {
@@ -182,6 +183,11 @@ func (c *ledgerListCache) storeEntries(
 	fragments := make(map[string][]byte, len(entries))
 	frags := make([][]byte, len(entries))
 	for i, entry := range entries {
+		select {
+		case <-ctx.Done():
+			return entries
+		default:
+		}
 		encoded, err := json.Marshal(entry)
 		if err != nil {
 			// Hand the caller the rows it already had rather than a snapshot with
@@ -209,7 +215,7 @@ func (c *ledgerListCache) storeEntries(
 // caching them on first use. The returned slice is shared with the next reader
 // and must not be modified; a write replaces it wholesale rather than mutating it,
 // so a reader that already holds it streams a consistent point-in-time view.
-func (c *ledgerListCache) snapshotFrags() ([][]byte, bool, error) {
+func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.loaded {
@@ -223,6 +229,15 @@ func (c *ledgerListCache) snapshotFrags() ([][]byte, bool, error) {
 	}
 	frags := make([][]byte, len(c.entries))
 	for i, entry := range c.entries {
+		select {
+		case <-ctx.Done():
+			return nil, false, errors.Wrap(
+				ctx,
+				ctx.Err(),
+				"build session ledger list body cancelled",
+			)
+		default:
+		}
 		frag, ok := c.fragments[entry.SessionID]
 		if !ok {
 			// ⚠️ Do not encode here. `c.entries` is the payload-stripped snapshot,
@@ -493,7 +508,7 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list session ledger entries failed")
 	}
-	return s.cache.storeEntries(gen, entries), nil
+	return s.cache.storeEntries(ctx, gen, entries), nil
 }
 
 // ledgerListBufPool reuses the list stream's write buffer across requests, so a
@@ -554,7 +569,7 @@ func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
 // post-write generation and stores cleanly.
 func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		frags, ok, err := s.cache.snapshotFrags()
+		frags, ok, err := s.cache.snapshotFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
 		}

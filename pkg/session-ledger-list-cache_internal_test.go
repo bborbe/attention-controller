@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -22,7 +23,7 @@ var _ = Describe("ledgerListCache generation guard", func() {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries() // a List starts and reads the generation
 		c.invalidate()               // a write lands while it is listing
-		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "stale"}})
+		c.storeEntries(context.Background(), gen, SessionLedgerEntries{{SessionID: "stale"}})
 
 		entries, _, loaded := c.loadEntries()
 		Expect(loaded).To(BeFalse())
@@ -32,7 +33,7 @@ var _ = Describe("ledgerListCache generation guard", func() {
 	It("keeps rows read under the current generation", func() {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries()
-		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1"}})
+		c.storeEntries(context.Background(), gen, SessionLedgerEntries{{SessionID: "s1"}})
 
 		entries, _, loaded := c.loadEntries()
 		Expect(loaded).To(BeTrue())
@@ -48,7 +49,7 @@ var _ = Describe("ledgerListCache generation guard", func() {
 			go func() {
 				defer wg.Done()
 				_, gen, _ := c.loadEntries()
-				c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1"}})
+				c.storeEntries(context.Background(), gen, SessionLedgerEntries{{SessionID: "s1"}})
 			}()
 			go func() {
 				defer wg.Done()
@@ -69,7 +70,7 @@ var _ = Describe("ledgerListCache incremental writes", func() {
 	populated := func() *ledgerListCache {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries()
-		c.storeEntries(gen, SessionLedgerEntries{
+		c.storeEntries(context.Background(), gen, SessionLedgerEntries{
 			{SessionID: "a", Label: "one"},
 			{SessionID: "c", Label: "three"},
 		})
@@ -125,7 +126,7 @@ var _ = Describe("ledgerListCache incremental writes", func() {
 var _ = Describe("ledgerListCache snapshotFrags", func() {
 	It("reports a cold cache as not loaded, so ListJSON lists first", func() {
 		c := &ledgerListCache{}
-		frags, ok, err := c.snapshotFrags()
+		frags, ok, err := c.snapshotFrags(context.Background())
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeFalse())
 		Expect(frags).To(BeNil())
@@ -134,9 +135,13 @@ var _ = Describe("ledgerListCache snapshotFrags", func() {
 	It("marshals every row on first use, and reflects a later write", func() {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries()
-		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "a", Label: "one"}})
+		c.storeEntries(
+			context.Background(),
+			gen,
+			SessionLedgerEntries{{SessionID: "a", Label: "one"}},
+		)
 
-		frags, ok, err := c.snapshotFrags()
+		frags, ok, err := c.snapshotFrags(context.Background())
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeTrue())
 		Expect(frags).To(HaveLen(1))
@@ -144,7 +149,7 @@ var _ = Describe("ledgerListCache snapshotFrags", func() {
 
 		c.upsert(SessionLedgerEntry{SessionID: "b", Label: "two"})
 
-		frags, ok, err = c.snapshotFrags()
+		frags, ok, err = c.snapshotFrags(context.Background())
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeTrue())
 		Expect(frags).To(HaveLen(2))
@@ -171,7 +176,13 @@ var _ = Describe("ledgerListCache payload retention", func() {
 	It("drops the raw payloads from the decoded snapshot", func() {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries()
-		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1", Result: payload}})
+		Expect(
+			c.storeEntries(
+				context.Background(),
+				gen,
+				SessionLedgerEntries{{SessionID: "s1", Result: payload}},
+			),
+		).To(HaveLen(1))
 
 		entries, _, loaded := c.loadEntries()
 		Expect(loaded).To(BeTrue())
@@ -182,9 +193,15 @@ var _ = Describe("ledgerListCache payload retention", func() {
 	It("keeps the payload in the encoded fragments the list endpoint serves", func() {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries()
-		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1", Result: payload}})
+		Expect(
+			c.storeEntries(
+				context.Background(),
+				gen,
+				SessionLedgerEntries{{SessionID: "s1", Result: payload}},
+			),
+		).To(HaveLen(1))
 
-		frags, ok, err := c.snapshotFrags()
+		frags, ok, err := c.snapshotFrags(context.Background())
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeTrue())
 		Expect(frags).To(HaveLen(1))
@@ -195,14 +212,16 @@ var _ = Describe("ledgerListCache payload retention", func() {
 	It("drops the payload a write carries into the decoded snapshot", func() {
 		c := &ledgerListCache{}
 		_, gen, _ := c.loadEntries()
-		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1"}})
+		Expect(
+			c.storeEntries(context.Background(), gen, SessionLedgerEntries{{SessionID: "s1"}}),
+		).To(HaveLen(1))
 		c.replace("s1", SessionLedgerEntry{SessionID: "s1", Result: payload})
 
 		entries, _, _ := c.loadEntries()
 		Expect(entries).To(HaveLen(1))
 		Expect(entries[0].Result).To(BeEmpty())
 
-		frags, ok, err := c.snapshotFrags()
+		frags, ok, err := c.snapshotFrags(context.Background())
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeTrue())
 		Expect(string(frags[0])).To(ContainSubstring(`"output"`))
