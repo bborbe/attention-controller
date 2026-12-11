@@ -188,11 +188,11 @@ Multi-stage Docker build included. See `Dockerfile` and `Makefile.docker`.
 |---|---|---|---|
 | `state/attention` | **`attention-controller`** (`pkg/attnlog/store.go`) | `claude-wrapper`, the board | Producers (`~/.claude/hooks/attention-log.py`, `claude-supervisor`'s `scripts/attention-ask.py`) POST to the push handler instead of writing the files. **One exception:** when the controller is down or slower than 500 ms, a producer falls back to writing the file and appends a line to `state/attention-fallback.log` — a park is never dropped. |
 | `state/command-approval` | **`attention-controller`** (`cmd/approve-run`) | — | Single writer. |
-| `state/worker-manager` | **`claude-supervisor`** (`scripts/fleet-register.py`) | `claude-wrapper` (`pkg/subject_state.go`), `attention-controller` (`pkg/fleet-manager-registry.go`) | Single writer. Neither daemon writes it. |
+| `state/worker-manager` | **`claude-supervisor`** — currently by **two paths**: `scripts/fleet-register.py`, and its Go daemon's `manager-liveness --arm` (`pkg/managerliveness/effects.go:142`) | `claude-supervisor` (`pkg/managerliveness/liveness.go`), `attention-controller` (`pkg/fleet-manager-registry.go`) | ⚠️ Two writers in one repo, not one — the same defect `state/attention` has. `attention-controller` only reads it. |
 
 The claim is therefore **"one writer whenever the controller is up"**, not an unconditional one: the fallback branch is the only second writer, and an empty `state/attention-fallback.log` is the evidence that it is not in use.
 
-> **Status 2026-12-11 — converging.** The producer changes described above are in flight. Until they land, `~/.claude/hooks/attention-log.py` and `claude-supervisor`'s `scripts/attention-ask.py` still write `state/attention` directly, so that folder currently has three writers. The table states the target state; this note is removed once the producer PRs merge.
+> **Status 2026-12-11 — converging.** The producer changes described above are in flight. Until they land, `~/.claude/hooks/attention-log.py` and `claude-supervisor`'s `scripts/attention-ask.py` still write `state/attention` directly, so that folder currently has three writers; `state/worker-manager` still has two. The table states the target state; this note is removed once the producer PRs merge and the two `worker-manager` writers converge on one.
 
 ## Architecture
 
