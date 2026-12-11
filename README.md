@@ -192,6 +192,8 @@ Multi-stage Docker build included. See `Dockerfile` and `Makefile.docker`.
 
 The claim is therefore **"one writer whenever the controller is up"**, not an unconditional one: the fallback branch is the only second writer, and an empty `state/attention-fallback.log` is the evidence that it is not in use.
 
+> **Status 2026-12-11 — converging.** The producer changes described above are in flight. Until they land, `~/.claude/hooks/attention-log.py` and `claude-supervisor`'s `scripts/attention-ask.py` still write `state/attention` directly, so that folder currently has three writers. The table states the target state; this note is removed once the producer PRs merge.
+
 ## Architecture
 
 Standard Go microservice architecture:
