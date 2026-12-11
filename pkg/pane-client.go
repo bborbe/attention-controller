@@ -23,7 +23,7 @@ const paneClientTimeout = 10 * time.Second
 
 // PaneClient reaches WezTerm panes through the claude-wrapper HTTP API.
 //
-// It replaces the `wezterm cli` subprocesses this package used to run directly:
+// It replaces the direct pane subprocesses this package used to run:
 // claude-wrapper owns sessions and panes, so exactly one daemon drives a pane.
 // The client implements PaneLister and PaneActivator, and carries the text half
 // the PaneTextWriter needs, so one value serves every consumer.

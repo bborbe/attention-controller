@@ -65,6 +65,14 @@ var ownRouteAllowList = []string{
 	"/api/1.0/attention/stream",
 	"/api/1.0/metrics/watcher-cycle",
 	"/api/1.0/session-heartbeat/{sessionID}",
+
+	// The session-record reads. The write route is NOT here: it authenticates a
+	// child token, so it exists to be called across the daemon boundary and is
+	// listed in the interaction table instead. These three are read by this
+	// daemon's own board.
+	"/api/1.0/session-record",
+	"/api/1.0/session-record/{sessionID}",
+	"/api/1.0/session-record/stream",
 }
 
 var (
@@ -207,7 +215,11 @@ func skipDir(name string) bool {
 	return false
 }
 
-func collectFile(path, name string, literals, routes map[string]string, methods map[string][]string) error {
+func collectFile(
+	path, name string,
+	literals, routes map[string]string,
+	methods map[string][]string,
+) error {
 	re := fileRegex(name)
 	if re == nil {
 		return nil

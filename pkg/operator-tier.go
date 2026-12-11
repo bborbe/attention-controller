@@ -163,6 +163,34 @@ func AnswerTargetsOperator(item *Item) bool {
 	return operatorTier(item)
 }
 
+// AnswerTargetsManager reports whether an answer to this card must come from a
+// session the controller can verify.
+//
+// It reads the SAME stored decision `AnswerTargetsOperator` reads, and takes the
+// complement for the one class where that decision is made: an `approve` card
+// whose tier was resolved at PUSH time and stored on the item. An approve card
+// whose target is not the operator's was routed to a manager by the classifier
+// (`approveCommandIsManager`) or by ownership, so the answer that settles it must
+// name a session, and the controller must be able to prove that session is live.
+//
+// ⚠️ The `permission` mechanism is excluded, exactly as the operator case
+// excludes it: a permission gate's answer path is governed by
+// ManagerTierAnswerGrace, and adding a second refusal rule there would refuse
+// answers that gate deliberately lets through after its window.
+//
+// A card that is not an approve card is not manager-tier here: `pick` cards
+// produced by a manager are already operator-tier (`operatorTier`), and every
+// other class is routine, where an unverified arm must keep working.
+func AnswerTargetsManager(item *Item) bool {
+	if item.InterruptClass != ApproveInterruptClass {
+		return false
+	}
+	if item.AnswerMechanism == PermissionAnswerMechanism {
+		return false
+	}
+	return !item.Target.IsOperator()
+}
+
 func operatorArm(arm string) bool {
 	for _, candidate := range OperatorTierArms {
 		switch candidate.Kind {
