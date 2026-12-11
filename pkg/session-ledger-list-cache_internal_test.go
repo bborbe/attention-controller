@@ -155,6 +155,33 @@ var _ = Describe("ledgerListCache snapshotFrags", func() {
 		Expect(frags).To(HaveLen(2))
 		Expect(string(frags[1])).To(ContainSubstring(`"b"`))
 	})
+
+	// The cache keeps ONE copy of each row's encoded bytes: the ordered slice and
+	// the session_id map both point at the same allocation, never a second clone.
+	// That is the representation the process-level fix preserves — the profile
+	// measured the retained term as `bytes.Clone`, and a second copy anywhere
+	// (a second cache, or a map that cloned what the slice already held) is
+	// exactly what it counted. This spec fails the moment that copy returns.
+	It("shares one encoded copy between the ordered slice and the map", func() {
+		c := &ledgerListCache{}
+		_, gen, _ := c.loadEntries()
+		c.storeEntries(
+			context.Background(),
+			gen,
+			SessionLedgerEntries{{SessionID: "a", Label: "one"}},
+		)
+
+		frags, ok, err := c.snapshotFrags(context.Background())
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(frags).To(HaveLen(1))
+
+		c.mu.Lock()
+		mapped := c.fragments["a"]
+		c.mu.Unlock()
+		Expect(mapped).To(Equal(frags[0]))
+		Expect(&frags[0][0]).To(BeIdenticalTo(&mapped[0]))
+	})
 })
 
 // The cache keeps one copy of a row's payload, not two. `Result` and
