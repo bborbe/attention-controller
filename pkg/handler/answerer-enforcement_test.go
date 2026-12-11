@@ -22,6 +22,21 @@ import (
 	"github.com/bborbe/attention-controller/pkg/handler"
 )
 
+// refusalCounter records what the handler counted, so SC7's counter half is
+// asserted on the handler rather than inferred from a metric registry the spec
+// does not own.
+type refusalCounter struct {
+	route  string
+	reason string
+	mode   string
+	calls  int
+}
+
+func (c *refusalCounter) AnswerRefusedTotalCounterInc(route string, reason string, mode string) {
+	c.route, c.reason, c.mode = route, reason, mode
+	c.calls++
+}
+
 // Enforcement is the one place the controller stops trusting a declaration. It
 // must refuse exactly the classes that have to be proven and nothing else — a
 // refusal that also catches routine worker answers takes the board down for the
@@ -76,7 +91,7 @@ var _ = Describe("answerer enforcement", func() {
 
 	It("refuses an unverified operator claim when enforcement is on", func() {
 		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
-		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier)
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier, nil)
 		item := push(pkg.ApproveInterruptClass)
 
 		rec := answer(h, item.ItemID, `{"answered_by":"operator","decision":"allow"}`)
@@ -89,7 +104,7 @@ var _ = Describe("answerer enforcement", func() {
 
 	It("accepts an operator claim proved by the board token", func() {
 		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
-		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier)
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier, nil)
 		item := push(pkg.ApproveInterruptClass)
 
 		req := httptest.NewRequest(
@@ -109,7 +124,7 @@ var _ = Describe("answerer enforcement", func() {
 	// arm must still settle, or enforcement becomes the outage.
 	It("does not refuse a routine card answered by a non-operator arm", func() {
 		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
-		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier)
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier, nil)
 		item := push(pkg.AckInterruptClass)
 
 		rec := answer(h, item.ItemID, `{"answered_by":"some-worker"}`)
@@ -117,10 +132,51 @@ var _ = Describe("answerer enforcement", func() {
 	})
 
 	It("refuses nothing when enforcement is off", func() {
-		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, nil)
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, nil, nil)
 		item := push(pkg.ApproveInterruptClass)
 
 		rec := answer(h, item.ItemID, `{"answered_by":"operator","decision":"allow"}`)
 		Expect(rec.Code).To(Equal(http.StatusOK))
+	})
+
+	// SC7's counter half: the refusal is not only a log line, it is a count. A
+	// refusal nobody can count is a refusal nobody can read off the deployed
+	// build, which is what the 24 h window asks for.
+	It("counts one refusal per refused answer, and counts none for an accepted one", func() {
+		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
+		counter := &refusalCounter{}
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier, counter)
+		item := push(pkg.ApproveInterruptClass)
+
+		rec := answer(h, item.ItemID, `{"answered_by":"operator","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		Expect(counter.calls).To(Equal(1))
+		Expect(counter.route).To(Equal("answer"))
+		Expect(counter.reason).To(Equal("unverified"))
+		Expect(counter.mode).To(Equal("enforce"))
+	})
+
+	// SC6's control: the stored arm is the one the check proved, not the one the
+	// page declared. The board declares `attention-board`; the proof says the
+	// request came from the operator's own page, so the record reads `operator`.
+	It("stores the arm the proof established, not the declared arm", func() {
+		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
+		h := handler.NewAttentionAnswerHandlerWithObserver(store, nil, verifier, nil)
+		item := push(pkg.ApproveInterruptClass)
+
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
+			strings.NewReader(`{"answered_by":"attention-board","decision":"allow"}`),
+		)
+		req.Header.Set(handler.BoardTokenHeader, "s3cret")
+		req = mux.SetURLVars(req, map[string]string{"itemID": item.ItemID.String()})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredBy).To(Equal("operator"))
 	})
 })

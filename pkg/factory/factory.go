@@ -145,6 +145,7 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
 	childTokens *handler.ChildTokenRegistry,
+	refusals pkg.AnswerRefusalCounter,
 ) http.Handler {
 	observationOn := liveness != nil && answererObservationEnabled()
 	enforcementOn := liveness != nil && answererEnforcementEnabled()
@@ -168,7 +169,7 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	if enforcementOn {
 		enforcement = verifier
 	}
-	return handler.NewAttentionAnswerHandlerWithObserver(store, observer, enforcement)
+	return handler.NewAttentionAnswerHandlerWithObserver(store, observer, enforcement, refusals)
 }
 
 // answererEnforcementEnabled reads the ENFORCEMENT switch, which is deliberately

@@ -26,7 +26,7 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
-	return NewAttentionAnswerHandlerWithObserver(store, nil, nil)
+	return NewAttentionAnswerHandlerWithObserver(store, nil, nil, nil)
 }
 
 // NewAttentionAnswerHandlerWithObserver creates the answer handler with an
@@ -37,15 +37,20 @@ func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
 // registry, a blocking log sink or a panicking verifier cannot change which
 // answer wins the compare-and-set. A nil observer is the historical behaviour
 // and is what the transition tests use.
+//
+// refusals counts the answers enforcement refused. A nil counter is legal — a
+// spec that only reads the response does not need one — and a refusal is never
+// dropped for want of it: the log line is written either way.
 func NewAttentionAnswerHandlerWithObserver(
 	store pkg.AttentionStore,
 	observer *AnswererObserver,
 	enforcement AnswererVerifier,
+	refusals pkg.AnswerRefusalCounter,
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store, observer, enforcement)
+				return handleAttentionAnswer(ctx, resp, req, store, observer, enforcement, refusals)
 			},
 		),
 	)
@@ -58,6 +63,7 @@ func handleAttentionAnswer(
 	store pkg.AttentionStore,
 	observer *AnswererObserver,
 	enforcement AnswererVerifier,
+	refusals pkg.AnswerRefusalCounter,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -150,12 +156,28 @@ func handleAttentionAnswer(
 	// happen before the transition, or the card has already settled. It is off
 	// unless a separate switch turned it on — the shipped observation flag keeps
 	// meaning observe, so an upgrade never silently starts refusing.
+	//
+	// The identity is derived ONCE here and reused for the stored arm below.
+	// Deriving twice could disagree: the registry is live state, so a session
+	// that ends between the two reads would be refused by one and recorded by
+	// the other.
+	var proved *AnswererIdentity
 	if enforcement != nil {
-		if err := refuseUnverified(ctx, enforcement, presented, itemID, store); err != nil {
+		identity := enforcement.VerifyValues(presented)
+		proved = &identity
+		if err := refuseUnverified(ctx, identity, presented, itemID, store, refusals); err != nil {
 			return err
 		}
 	}
 	observer.Observe(itemID, presented)
+	// answered_by is the ARM, and under enforcement the only arm stored is one a
+	// check proved. A body's declaration is evidence, never the record: the
+	// operator channel stores `operator` even though the page declares
+	// `attention-board`, and a refused answer stores nothing at all.
+	answeredBy := request.AnsweredBy
+	if proved != nil && proved.Outcome == AnswererVerified {
+		answeredBy = proved.Arm
+	}
 	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
 	if err != nil {
 		return err
@@ -163,7 +185,7 @@ func handleAttentionAnswer(
 	item, err := store.Answer(
 		ctx,
 		itemID,
-		request.AnsweredBy,
+		answeredBy,
 		resolvedBy,
 		request.Decision,
 		request.Answer,
@@ -242,12 +264,12 @@ func answerResolver(ctx context.Context, resolvedBy, invocationID string) (strin
 // moved yet, which is the outage this whole rollout exists to avoid.
 func refuseUnverified(
 	ctx context.Context,
-	verifier AnswererVerifier,
+	identity AnswererIdentity,
 	presented Presented,
 	itemID pkg.ItemID,
 	store pkg.AttentionStore,
+	refusals pkg.AnswerRefusalCounter,
 ) error {
-	identity := verifier.VerifyValues(presented)
 	if identity.Outcome == AnswererVerified {
 		return nil
 	}
@@ -265,6 +287,11 @@ func refuseUnverified(
 		identity.Outcome.String(),
 		identity.Reason,
 	)
+	// The counter is evidence the refusal happened, never a reason to refuse:
+	// a nil sink is legal and a counter failure must not turn a 403 into a 500.
+	if refusals != nil {
+		refusals.AnswerRefusedTotalCounterInc("answer", identity.Outcome.String(), "enforce")
+	}
 	return libhttp.WrapWithDetails(
 		errors.New(ctx, "the answerer's identity could not be verified"),
 		libhttp.ErrorCodeValidation,

@@ -163,6 +163,18 @@ operator arm, or an unverified answer to an operator-tier card, is refused with 
 They are two switches on purpose — redefining the shipped one would turn every existing
 deployment from observe to enforce on upgrade, with no operator action.
 
+**The stored arm is the one the check proved.** Under enforcement `answered_by` is written
+from the channel that passed, not from the body: a board answer stores `operator` even
+though the page declares `attention-board`, and a refused answer stores nothing at all. The
+caller behind a manager answer is named where it already was — `resolved_by` — because
+`answered_by` names the ARM and the tier readers depend on that vocabulary.
+
+**Every refusal is counted, not only logged.** `attention_answer_refused_total` carries
+`route`, `reason` (`unverified` / `unavailable`) and `mode` (`enforce`), pre-initialised to
+zero so a quiet process reads 0 rather than "no data". The labels are closed vocabularies:
+the item id, the declared arm and the client stay in the log line, where an unbounded value
+cannot mint a series.
+
 The limit is deliberate and worth stating plainly: a process that reads the operator's
 own channel — the served page, the controller's memory, a browser profile — is not
 stopped by this. It stops a script that declares the arm and an agent session that calls

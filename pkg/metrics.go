@@ -26,6 +26,25 @@ type LostAnswerCounter interface {
 	LostAnswersTotalCounterInc()
 }
 
+// AnswerRefusalCounter counts answers the controller refused because it could
+// not prove the answerer's identity.
+//
+// It is a separate interface from Metrics for the same reason LostAnswerCounter
+// is: the answer handler depends on the one counter it writes, not on the
+// board's render port. boardMetrics satisfies both, so the process injects the
+// same value into each.
+type AnswerRefusalCounter interface {
+	// AnswerRefusedTotalCounterInc records one refused answer.
+	//
+	// ⚠️ Labels are the route, the verification outcome and the enforcement
+	// mode — all three bounded vocabularies owned by this package. The item id,
+	// the declared arm and the client are deliberately NOT labels: they are
+	// unbounded, and an item id per series would let a hostile caller mint
+	// series until the scrape endpoint falls over. They go in the log line
+	// instead.
+	AnswerRefusedTotalCounterInc(route string, reason string, mode string)
+}
+
 // Metrics counts what the board does — the shared renderer's work and the
 // per-client page requests — so the fan-out ratio and the request rate can be
 // read off the deployed binary's /metrics rather than only proven by a spec.
