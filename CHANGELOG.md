@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.146.1
 
 - fix: an ESCALATED ask is no longer withheld from the board — `suppressAnsweredTwins` drops every open item whose ask identity (dedup key + payload) is in the durable answered index, and that index is never pruned, so a byte-identical re-raise was hidden forever even after the store escalated it to the operator's tier. Measured 2026-12-11 on the live store: `2d0d8e01` (`fleet-keeper-lapse-1800000000-d0`) read open, operator-targeted, unexpired and escalated at 10:43:42Z, and was suppressed by a twin answered at 09:38:50Z — the only escalated-and-suppressed item among 16 open items. `closeRedundantReraises` carries the same exemption, or the read-side fix would be undone by the next sweep for a non-cron producer. The un-escalated byte-identical re-raise is still withheld, so the 2026-11-15 one-ask-one-card property is unchanged. Change set: `pkg/attention-store-answered-twins.go`, `pkg/attention-store-reraises.go`, `pkg/attention-store-escalated-twin_test.go`, `CHANGELOG.md`.
 
