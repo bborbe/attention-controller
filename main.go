@@ -735,39 +735,6 @@ func registerSessionHeartbeatRoutes(
 		Handler(factory.CreateSessionHeartbeatGetHandler(store, now, window))
 }
 
-// registerSessionRecordRoutes wires the session-record endpoints under
-// /api/1.0/.
-//
-// ⚠️ **The stream is registered BEFORE the /{sessionID} read, and the order is
-// load-bearing.** Gorilla mux matches in registration order and both patterns are
-// one segment wide, so a /{sessionID} route registered first would capture
-// `stream` as a session id and the change feed would answer 404 forever.
-//
-// ⚠️ The two reads answer different questions, exactly as the heartbeat's do: the
-// bare path lists every record (each with `age_seconds` and `live`), while
-// /{sessionID} answers one and returns 404 for an id never written. Collapsing
-// `absent` onto `stale` is the distinction the read endpoints exist to keep.
-func registerSessionRecordRoutes(
-	router *mux.Router,
-	store pkg.SessionRecordStore,
-	notifier pkg.AttentionChangeNotifier,
-	projector pkg.SessionRecordProjector,
-	tokens *handler.ChildTokenRegistry,
-) {
-	router.Path("/api/1.0/session-record").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionRecordListHandler(store, projector))
-	router.Path("/api/1.0/session-record/stream").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionRecordStreamHandler(store, notifier))
-	router.Path("/api/1.0/session-record/{sessionID}").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionRecordGetHandler(store, projector))
-	router.Path("/api/1.0/session-record/{sessionID}/observed").
-		Methods(http.MethodPost).
-		Handler(factory.CreateSessionRecordPostHandler(store, tokens))
-}
-
 // registerSessionLedgerRoutes wires the spawn-ledger endpoints under
 // /api/1.0/.
 //
@@ -1269,42 +1236,6 @@ func (a *application) createHTTPServer(
 		}
 		registerSessionHeartbeatRoutes(router, sessionHeartbeatStore, sessionHeartbeatWindow)
 
-		// The session-record surface — stage 1 of the session-state model.
-		//
-		// ⚠️ Registered on THIS router only, for the same reason the heartbeat
-		// surface above is: the store is a directory on this host, and the
-		// bearer-token listener is reachable from the cluster. Serving a local
-		// store remotely would widen the surface without widening what it can
-		// answer.
-		//
-		// ⚠️ The freshness window is the HEARTBEAT's, deliberately. The contract
-		// states the record's window "matches today's shipped
-		// SESSION_HEARTBEAT_WINDOW (default 60s)", so stage 1 changes no reader's
-		// timing and a second config field would be a second number that could
-		// drift from the first.
-		sessionRecordNotifier := pkg.NewAttentionChangeNotifier()
-		sessionRecordRetention, err := parseSessionHeartbeatRetention(
-			ctx, a.SessionHeartbeatRetention,
-		)
-		if err != nil {
-			return err
-		}
-		sessionRecordStore := pkg.NewSessionRecordStore(
-			filepath.Join(a.DataDir, "session-record"),
-			libtime.NewCurrentDateTime(),
-			*sessionRecordRetention,
-			sessionRecordNotifier,
-		)
-		registerSessionRecordRoutes(
-			router,
-			sessionRecordStore,
-			sessionRecordNotifier,
-			pkg.NewSessionRecordProjector(
-				libtime.NewCurrentDateTime(), sessionHeartbeatWindow,
-			),
-			deps.childTokens,
-		)
-
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what
 		// BoltDB refuses, and the refusal arrives as a lock timeout rather than a
@@ -1326,8 +1257,7 @@ func (a *application) createHTTPServer(
 		// job an eleventh, the unforwarded-closers check a twelfth, and the seven
 		// attention-watcher jobs (prune, ingest, answer delivery, menu answers, the
 		// routine-gate settle arm, expired manager holds and the context crossing
-		// scan) the remaining seven — twenty in total, the session-record watcher
-		// being the twentieth. The board listener itself
+		// scan) the remaining seven — twenty in total. The board listener itself
 		// left the runner when it moved ahead of init (runBoardListener); it still
 		// shares the process context through service.Run, so a failure in either
 		// half still takes the whole process down.
@@ -1371,6 +1301,10 @@ func (a *application) createHTTPServer(
 		// The board listener itself is NOT a runner slot: it was bound before
 		// init by runBoardListener, and the gate hands it this router below.
 		beginStartJobs(gate)
+		if err := a.addSessionRecordSurface(ctx, router, runner,
+			sessionHeartbeatWindow, deps.childTokens); err != nil {
+			return err
+		}
 		if err := a.addLegacyJumpListener(ctx, runner, jumpTokens, activator); err != nil {
 			return err
 		}
@@ -1388,7 +1322,7 @@ func (a *application) createHTTPServer(
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, sessionHeartbeatStore, sessionRecordStore, tasks,
+			sessionLedger, notifier, sessionHeartbeatStore, tasks,
 			deps.claims); err != nil {
 			return err
 		}
@@ -1412,7 +1346,6 @@ func (a *application) addMaintenanceJobs(
 	sessionLedger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
-	sessionRecordStore pkg.SessionRecordService,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1431,14 +1364,6 @@ func (a *application) addMaintenanceJobs(
 	// heartbeat routes still serve, from an empty snapshot.
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
-	}
-	// ⚠️ The record store's watcher, registered the same way and skipped in probe
-	// mode for the same reason: it keeps the read snapshot current OFF the request
-	// path, so a loaded host cannot make a record read serialise behind a
-	// directory scan. Probe mode reads nothing outside its own datadir, and its
-	// routes still serve from an empty snapshot.
-	if !a.ProbeMode {
-		runner.Add(ctx, sessionRecordStore.Run)
 	}
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
