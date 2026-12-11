@@ -53,36 +53,35 @@ func (a *application) initVaultDeniedWatch(ctx context.Context, store pkg.Attent
 	)
 }
 
-// vaultPages returns the process's ONE goal/topic snapshot, built on first use.
+// vaultPages returns the process's ONE goal/topic snapshot.
 //
-// ⚠️ It is lazy because the denial handler it carries needs `a.deniedWatch`,
-// which `initVaultDeniedWatch` sets during start-up. Building the snapshot at
-// flag-parse time would silently wire no handler and leave the vault-denial
-// watch blind — the failure it exists to prevent.
+// ⚠️ **It carries NO error handler, deliberately.** Wiring the vault-denial watch
+// here was tried and reverted: the watch exits the process after three denials
+// inside ten minutes, and a vault-api that is merely DOWN would supply three
+// failed refreshes in seconds — so an outage would become a restart loop, and a
+// restart cannot repair another service. The watch's original signal was a
+// permission denial on a vault file this process read itself; that read is gone
+// (see `# Progress` on the owning task), so the watch now has no source in this
+// process and is inert until its follow-up decides whether to delete or
+// re-source it.
 func (a *application) vaultPages() *vaultapi.Pages {
 	if a.vaultPagesValue == nil {
 		a.vaultPagesValue = vaultapi.NewPages(
 			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
-			a.deniedHandlerOption(),
 		)
 	}
 	return a.vaultPagesValue
 }
 
-// deniedHandlerOption wires the vault-denial seam onto the vault-api snapshot,
-// or nothing when the watcher was never constructed (a host with no data dir).
+// deniedHandlerOption is GONE, with its re-sourcing attempt.
 //
-// ⚠️ **The hook lives on `vaultapi.Pages`, not on the goal scope.** The reads
-// that can fail moved to vault-api, so the signal has to move with them or the
-// watch goes blind while the process can still be denied. Every consumer of the
-// same `Pages` value reports into one handler, which is what the watch wants: it
-// counts a sustained run, not a caller.
-func (a *application) deniedHandlerOption() vaultapi.PagesOption {
-	if a.deniedWatch == nil {
-		return nil
-	}
-	return vaultapi.WithPagesErrorHandler(a.deniedWatch.Handler())
-}
+// ⚠️ Wiring the watch onto vault-api failures was tried and reverted: three
+// failed refreshes inside ten minutes EXIT the process, and a vault-api that is
+// merely down supplies those in seconds — an outage would become a restart loop
+// that cannot repair another service. The watch's real signal was a permission
+// denial on a vault file this process read itself, and that read is gone. It is
+// inert until its follow-up decides whether to delete or re-source it; see the
+// owning task's `# Progress`.
 
 // postVaultDenied returns the card push the loop guard makes once three exits
 // inside ten minutes have failed to restore the grant.

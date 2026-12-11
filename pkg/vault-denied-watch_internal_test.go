@@ -295,24 +295,22 @@ func TestVaultDeniedWatch_NilPostDoesNotPanic(t *testing.T) {
 	}
 }
 
-// The hook reports every failed vault-api refresh, and only a failure.
+// A failed refresh reports the snapshot as NOT current, and keeps the previous
+// one rather than emptying it.
 //
-// ⚠️ The filter changed with the source. The old hook counted only `EPERM` /
-// `EACCES`, because a missing page was a legal answer. The reads now ask
-// vault-api, where "the page is not there" is not an error at all — it is a
-// shorter list — so anything that DOES surface as an error is a read the process
-// could not complete, which is exactly what the watch counts.
-func TestPagesReportFailedRefresh(t *testing.T) {
-	var got int
-	pages := vaultapi.NewPages(
-		failingVaultClient{},
-		vaultapi.WithPagesErrorHandler(func(error) { got++ }),
-	)
+// ⚠️ The vault-denial hook is NOT wired to this path, and that is deliberate:
+// three failed refreshes inside ten minutes EXIT the process, and a vault-api
+// that is merely down supplies those in seconds — an outage would become a
+// restart loop that cannot repair another service. The watch keeps its original
+// signal (a permission denial on a file this process read itself), which this
+// service no longer produces; see the owning task's `# Progress`.
+func TestPagesFailedRefreshIsNotCurrent(t *testing.T) {
+	pages := vaultapi.NewPages(failingVaultClient{})
 	if _, ok := pages.Goals(context.Background()); ok {
 		t.Fatal("Goals reported a current snapshot over a failing client")
 	}
-	if got == 0 {
-		t.Fatal("error handler not called for a failed refresh")
+	if _, ok := pages.Topics(context.Background()); ok {
+		t.Fatal("Topics reported a current snapshot over a failing client")
 	}
 }
 

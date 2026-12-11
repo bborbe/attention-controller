@@ -37,9 +37,8 @@ const pagesTTL = 5 * time.Second
 // own fallback, rather than an empty set that reads like "the vault has no
 // goals".
 type Pages struct {
-	client  Client
-	ttl     time.Duration
-	onError func(error)
+	client Client
+	ttl    time.Duration
 
 	mu       sync.Mutex
 	loadedAt time.Time
@@ -47,31 +46,9 @@ type Pages struct {
 	topics   []TopicItem
 }
 
-// PagesOption configures a Pages at construction.
-type PagesOption func(*Pages)
-
-// WithPagesErrorHandler reports every failed refresh to fn.
-//
-// ⚠️ It is the successor of the page reader's `pageStampsOnDenied` hook. That
-// hook existed so the vault-denied watch could see a sustained run of read
-// failures and restart the process; the reads have moved here, so the signal has
-// to move with them or the watch goes blind while the process can still be
-// denied.
-func WithPagesErrorHandler(fn func(error)) PagesOption {
-	return func(p *Pages) {
-		p.onError = fn
-	}
-}
-
 // NewPages returns a snapshot reader over client.
-func NewPages(client Client, opts ...PagesOption) *Pages {
-	pages := &Pages{client: client, ttl: pagesTTL}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(pages)
-		}
-	}
-	return pages
+func NewPages(client Client) *Pages {
+	return &Pages{client: client, ttl: pagesTTL}
 }
 
 // snapshot returns the cached goals and topics, refreshing them when the TTL has
@@ -92,27 +69,17 @@ func (p *Pages) snapshot(ctx context.Context) ([]GoalItem, []TopicItem, error) {
 	goals, err := p.client.ListGoals(ctx)
 	if err != nil {
 		glog.V(2).Infof("vault pages: list goals failed: %v", err)
-		p.report(err)
 		return p.goals, p.topics, err
 	}
 	topics, err := p.client.ListTopics(ctx)
 	if err != nil {
 		glog.V(2).Infof("vault pages: list topics failed: %v", err)
-		p.report(err)
 		return p.goals, p.topics, err
 	}
 	p.goals = goals
 	p.topics = topics
 	p.loadedAt = time.Now()
 	return p.goals, p.topics, nil
-}
-
-// report hands a failed refresh to the configured handler, if any.
-func (p *Pages) report(err error) {
-	if p.onError == nil || err == nil {
-		return
-	}
-	p.onError(err)
 }
 
 // Goals returns every goal page, and whether the snapshot is current.
