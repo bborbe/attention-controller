@@ -20,6 +20,7 @@
 * [Deployment](#deployment)
   * [Kubernetes](#kubernetes)
   * [Docker](#docker)
+* [State Folder Ownership](#state-folder-ownership)
 * [Architecture](#architecture)
 * [API Documentation](#api-documentation)
 * [Testing](#testing)
@@ -178,6 +179,18 @@ The plist lives at `~/Library/LaunchAgents/com.bborbe.attention-controller.plist
 ### Docker
 
 Multi-stage Docker build included. See `Dockerfile` and `Makefile.docker`.
+
+## State Folder Ownership
+
+`~/.claude/state` is shared by several programs. Each folder below has exactly **one** writer whenever the attention controller is up; everyone else is a reader.
+
+| Folder | Writer | Readers | Notes |
+|---|---|---|---|
+| `state/attention` | **`attention-controller`** (`pkg/attnlog/store.go`) | `claude-wrapper`, the board | Producers (`~/.claude/hooks/attention-log.py`, `claude-supervisor`'s `scripts/attention-ask.py`) POST to the push handler instead of writing the files. **One exception:** when the controller is down or slower than 500 ms, a producer falls back to writing the file and appends a line to `state/attention-fallback.log` — a park is never dropped. |
+| `state/command-approval` | **`attention-controller`** (`cmd/approve-run`) | — | Single writer. |
+| `state/worker-manager` | **`claude-supervisor`** (`scripts/fleet-register.py`) | `claude-wrapper` (`pkg/subject_state.go`), `attention-controller` (`pkg/fleet-manager-registry.go`) | Single writer. Neither daemon writes it. |
+
+The claim is therefore **"one writer whenever the controller is up"**, not an unconditional one: the fallback branch is the only second writer, and an empty `state/attention-fallback.log` is the evidence that it is not in use.
 
 ## Architecture
 
