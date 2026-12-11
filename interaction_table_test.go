@@ -42,6 +42,7 @@ var otherNamespace = []string{
 
 	"/api/1.0/sessions",
 	"/api/1.0/sweep",
+	"/api/1.0/panes",
 }
 
 // ownRouteAllowList names the routes this repo serves that are NOT cross-daemon
@@ -71,6 +72,8 @@ var (
 	pyLiteral = regexp.MustCompile(`(/api/1\.0/[A-Za-z0-9_{}?=&./%:+-]*)`)
 	goRoute   = regexp.MustCompile(`\.Path\("(/api/1\.0/[^"]*)"\)|mux\.Handle\("(/api/1\.0/[^"]*)"`)
 	varSeg    = regexp.MustCompile(`\{[^}]*\}`)
+	pathRe    = regexp.MustCompile(`\.Path\("(/api/1\.0/[^"]*)"\)`)
+	methodRe  = regexp.MustCompile(`http\.Method(Get|Post|Patch|Put|Delete|Head|Options)`)
 )
 
 type row struct {
@@ -173,10 +176,11 @@ func parseRow(line string) (row, bool) {
 
 // scan walks the repo and returns every path literal and every registered
 // route template, keyed by the file that holds it.
-func scan(t *testing.T) (literals map[string]string, routes map[string]string) {
+func scan(t *testing.T) (literals, routes map[string]string, methods map[string][]string) {
 	t.Helper()
 	literals = map[string]string{}
 	routes = map[string]string{}
+	methods = map[string][]string{}
 	err := filepath.Walk(".", func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -187,12 +191,12 @@ func scan(t *testing.T) (literals map[string]string, routes map[string]string) {
 			}
 			return nil
 		}
-		return collectFile(path, info.Name(), literals, routes)
+		return collectFile(path, info.Name(), literals, routes, methods)
 	})
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
-	return literals, routes
+	return literals, routes, methods
 }
 
 func skipDir(name string) bool {
@@ -203,7 +207,7 @@ func skipDir(name string) bool {
 	return false
 }
 
-func collectFile(path, name string, literals, routes map[string]string) error {
+func collectFile(path, name string, literals, routes map[string]string, methods map[string][]string) error {
 	re := fileRegex(name)
 	if re == nil {
 		return nil
@@ -221,7 +225,30 @@ func collectFile(path, name string, literals, routes map[string]string) error {
 	for _, m := range goRoute.FindAllStringSubmatch(string(raw), -1) {
 		routes[firstNonEmpty(m)] = path
 	}
+	collectMethods(string(raw), methods)
 	return nil
+}
+
+// collectMethods records the HTTP verbs a gorilla-mux registration declares with
+// .Methods(...). A registration that declares none (claude-supervisor's
+// mux.Handle handlers dispatch on the request themselves) contributes no entry,
+// and the method check skips it rather than guessing.
+func collectMethods(raw string, out map[string][]string) {
+	pending := ""
+	for _, line := range strings.Split(raw, "\n") {
+		if m := pathRe.FindStringSubmatch(line); m != nil {
+			pending = m[1]
+			if _, ok := out[pending]; !ok {
+				out[pending] = nil
+			}
+		}
+		if pending == "" {
+			continue
+		}
+		for _, m := range methodRe.FindAllStringSubmatch(line, -1) {
+			out[pending] = append(out[pending], strings.ToUpper(m[1]))
+		}
+	}
 }
 
 func fileRegex(name string) *regexp.Regexp {
@@ -243,11 +270,12 @@ func firstNonEmpty(m []string) string {
 
 func TestInteractionTableCoversEveryCrossDaemonCall(t *testing.T) {
 	rows := readTable(t)
-	literals, routes := scan(t)
+	literals, routes, methods := scan(t)
 	checkLiteralsAreListed(t, rows, literals)
 	checkServedRoutesExist(t, rows, routes)
 	checkCallerRowsExist(t, rows, literals)
 	checkServedRoutesAreClassified(t, rows, routes)
+	checkServedRouteMethods(t, rows, methods)
 }
 
 // checkLiteralsAreListed fails when this repo holds a cross-daemon path the
@@ -287,7 +315,7 @@ func checkServedRoutesExist(t *testing.T, rows []row, routes map[string]string) 
 func checkCallerRowsExist(t *testing.T, rows []row, literals map[string]string) {
 	t.Helper()
 	for _, r := range rows {
-		if r.direction != thisRepo+" → "+otherRepo {
+		if !strings.HasPrefix(r.direction, thisRepo+" → "+otherRepo) {
 			continue
 		}
 		called := false
@@ -333,9 +361,47 @@ func checkServedRoutesAreClassified(t *testing.T, rows []row, routes map[string]
 	}
 }
 
+// checkServedRouteMethods fails when a table row's method contradicts the verb
+// the route registration declares. Routes whose registration declares no method
+// are skipped: the code is the only source of truth here, and guessing would
+// report a defect that does not exist.
+func checkServedRouteMethods(t *testing.T, rows []row, methods map[string][]string) {
+	t.Helper()
+	for _, r := range rows {
+		if r.direction != otherRepo+" → "+thisRepo {
+			continue
+		}
+		declared := methodsFor(methods, r.route)
+		if len(declared) == 0 {
+			continue
+		}
+		ok := false
+		for _, m := range declared {
+			if m == r.method {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			t.Errorf("table row %s %s: the registration declares %v", r.method, r.route, declared)
+		}
+	}
+}
+
+func methodsFor(methods map[string][]string, rowRoute string) []string {
+	for rt, ms := range methods {
+		if serves(rt, rowRoute) {
+			return ms
+		}
+	}
+	return nil
+}
+
 func listedAsCall(rows []row, lit string) bool {
 	for _, r := range rows {
-		if r.direction == thisRepo+" → "+otherRepo && covers(r.route, lit) {
+		// A row whose serving side is not merged yet carries a suffix after the
+		// arrow ("... (serving side pending)"); the caller side is still this repo.
+		if strings.HasPrefix(r.direction, thisRepo+" → "+otherRepo) && covers(r.route, lit) {
 			return true
 		}
 	}

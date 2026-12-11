@@ -145,20 +145,47 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
 	childTokens *handler.ChildTokenRegistry,
+	refusals pkg.AnswerRefusalCounter,
 ) http.Handler {
-	if liveness == nil || !answererObservationEnabled() {
+	observationOn := liveness != nil && answererObservationEnabled()
+	enforcementOn := liveness != nil && answererEnforcementEnabled()
+	if !observationOn && !enforcementOn {
 		return handler.NewAttentionAnswerHandler(store)
 	}
-	observer := handler.NewAnswererObserver(
-		&handler.BoardTokenVerifier{
-			Liveness:    liveness,
-			BoardToken:  boardToken,
-			ChildTokens: childTokens,
-		},
-		0,
-	)
-	observer.Start(context.Background())
-	return handler.NewAttentionAnswerHandlerWithObserver(store, observer)
+	verifier := &handler.BoardTokenVerifier{
+		Liveness:    liveness,
+		BoardToken:  boardToken,
+		ChildTokens: childTokens,
+	}
+	var observer *handler.AnswererObserver
+	if observationOn {
+		observer = handler.NewAnswererObserver(verifier, 0)
+		observer.Start(context.Background())
+	}
+	// A nil enforcement leaves the request path untouched — observation and
+	// enforcement are separate switches, so turning one on never turns the other
+	// on, and an upgrade never starts refusing answers nobody opted to refuse.
+	var enforcement handler.AnswererVerifier
+	if enforcementOn {
+		enforcement = verifier
+	}
+	return handler.NewAttentionAnswerHandlerWithObserver(store, observer, enforcement, refusals)
+}
+
+// answererEnforcementEnabled reads the ENFORCEMENT switch, which is deliberately
+// not the observation switch.
+//
+// ⚠️ Redefining the shipped `ATTENTION_ENFORCE_ANSWERER` to mean enforce would
+// turn every existing deployment from observe to enforce on upgrade, with no
+// operator action — exactly the surprise this rollout exists to remove. Unset
+// and every unrecognised value mean off.
+func answererEnforcementEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ATTENTION_REFUSE_UNVERIFIED"))) {
+	case "1", "true", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // answererObservationEnabled reads the rollout switch. Unset, empty, `0` and

@@ -244,6 +244,7 @@ Every call between claude-supervisor and attention-controller is an HTTP route w
 | POST | /api/1.0/attention-child-token | claude-supervisor → attention-controller | Mint a child token |
 | GET | /api/1.0/session-ledger | claude-supervisor → attention-controller | Read spawn rows |
 | POST | /api/1.0/session-ledger | claude-supervisor → attention-controller | Publish a spawn row |
+| GET | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Read one spawn row |
 | PATCH | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Amend a spawn row |
 | GET | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Read live sessions |
 | POST | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Publish a heartbeat |
@@ -256,6 +257,10 @@ Every call between claude-supervisor and attention-controller is an HTTP route w
 | POST | /api/1.0/sessions/{sessionID}/message | attention-controller → claude-supervisor | Post a turn |
 | GET | /api/1.0/sweep/subjects | attention-controller → claude-supervisor | List sweep subjects |
 | GET | /api/1.0/sweep/verdict | attention-controller → claude-supervisor | Read a gate verdict |
+| GET | /api/1.0/panes | attention-controller → claude-supervisor (serving side pending) | List panes |
+| POST | /api/1.0/panes/{paneID}/activate | attention-controller → claude-supervisor (serving side pending) | Activate a pane |
+| GET | /api/1.0/panes/{paneID}/text | attention-controller → claude-supervisor (serving side pending) | Read a pane's text |
+| POST | /api/1.0/panes/{paneID}/text | attention-controller → claude-supervisor (serving side pending) | Type into a pane |
 <!-- interaction-table:end -->
 
 Non-HTTP channels are listed below. They are not part of the route contract; they are read by the grep probes in the same test and by `One Writer Owns the attention and worker-manager State Folders`.
