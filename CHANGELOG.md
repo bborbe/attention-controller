@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.143.0
 
 - feat: the sweep-gate notify job reads the claude-wrapper daemon instead of spawning a process per subject — subjects from `GET /api/1.0/sweep/subjects`, the gate verdict from `GET /api/1.0/sweep/verdict?subject=`, and the miss guard from the same route without recording what it read. Measured 2026-12-11: this job walked **169** subjects per pass against the daemon's **7**, one `-sweep-gate-mode` child at ~100 % CPU for 3-5 s at a time, so a full core stayed pinned on an idle fleet while the daemon itself sat at 0.1 %. The daemon owns the subject set (its configured subjects plus every subject a live manager has armed), so reading the same list is what keeps the two from classifying different sets; a topic with no armed manager is no longer alerted on, which is self-correcting — the daemon picks it up again once a manager arms. ⚠️ A daemon answer that is not a verdict (503 with no cache yet, an unreachable daemon) is a FAILED tick (127), never a quiet one, and a lister failure is an error rather than an empty list: either folded into EMPTY would report a healthy subject at the exact moment nothing is being classified. The change-wake keeps its meaning — the daemon's digest compared against the last one this job recorded, in the job's own state dir per subject — so the notification path is unchanged. Change set: `pkg/sweep-gate-daemon.go`, `pkg/sweep-gate-daemon_internal_test.go`, `pkg/sweep-gate-notify-job.go`, `CHANGELOG.md`.
 
