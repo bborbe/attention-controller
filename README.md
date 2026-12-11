@@ -226,6 +226,49 @@ Example tests are included to demonstrate testing patterns - copy and adapt thes
 
 ---
 
+## The daemon boundary
+
+Every call between claude-supervisor and attention-controller is an HTTP route with a named direction. This table is the contract: a route added on either side must be listed here, and `interaction_table_test.go` fails when it is not.
+
+<!-- interaction-table:start -->
+| Method | Route | Direction | Purpose |
+|--------|-------|-----------|---------|
+| GET | /api/1.0/attention | claude-supervisor → attention-controller | List open cards |
+| POST | /api/1.0/attention | claude-supervisor → attention-controller | Post a card |
+| GET | /api/1.0/attention/{itemID} | claude-supervisor → attention-controller | Read one card |
+| POST | /api/1.0/attention/{itemID}/answer | claude-supervisor → attention-controller | Answer a card |
+| POST | /api/1.0/attention/{itemID}/attempt | claude-supervisor → attention-controller | Record a delivery attempt |
+| POST | /api/1.0/attention/{itemID}/close | claude-supervisor → attention-controller | Close a card |
+| POST | /api/1.0/attention/{itemID}/escalate | claude-supervisor → attention-controller | Escalate a card |
+| GET | /api/1.0/attention/history | claude-supervisor → attention-controller | Read answered cards |
+| POST | /api/1.0/attention-child-token | claude-supervisor → attention-controller | Mint a child token |
+| GET | /api/1.0/session-ledger | claude-supervisor → attention-controller | Read spawn rows |
+| POST | /api/1.0/session-ledger | claude-supervisor → attention-controller | Publish a spawn row |
+| PATCH | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Amend a spawn row |
+| GET | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Read live sessions |
+| POST | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Publish a heartbeat |
+| GET | /api/1.0/who-needs-me | claude-supervisor → attention-controller | Read the needs-you feed |
+| POST | /api/1.0/pending-wakes/drain | claude-supervisor → attention-controller | Drain queued wakes |
+| GET | /api/1.0/sessions | attention-controller → claude-supervisor | List sessions |
+| POST | /api/1.0/sessions | attention-controller → claude-supervisor | Resume a session |
+| GET | /api/1.0/sessions/{sessionID} | attention-controller → claude-supervisor | Probe one session |
+| POST | /api/1.0/sessions/{sessionID}/answer | attention-controller → claude-supervisor | Deliver an answer |
+| POST | /api/1.0/sessions/{sessionID}/message | attention-controller → claude-supervisor | Post a turn |
+| GET | /api/1.0/sweep/subjects | attention-controller → claude-supervisor | List sweep subjects |
+| GET | /api/1.0/sweep/verdict | attention-controller → claude-supervisor | Read a gate verdict |
+<!-- interaction-table:end -->
+
+Non-HTTP channels are listed below. They are not part of the route contract; they are read by the grep probes in the same test and by `One Writer Owns the attention and worker-manager State Folders`.
+
+<!-- interaction-channels:start -->
+| Channel | Owner | Status |
+|---------|-------|--------|
+| `~/.claude/state/attention` | attention-controller | Converging — three writers until the sibling task lands |
+| `~/.claude/state/worker-manager` | claude-supervisor | Converging — two writers until the sibling task lands |
+| `~/.claude/state/command-approval` | attention-controller | Single writer (`cmd/approve-run`); no reader in either repo |
+| subprocess exec | none | No exec of one binary by the other, either direction |
+<!-- interaction-channels:end -->
+
 ## License
 
 BSD-style license. See [LICENSE](LICENSE) file for details.
