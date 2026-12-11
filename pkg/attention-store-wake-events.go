@@ -237,6 +237,11 @@ func (a *attentionStore) PruneWakeEvents(
 			expired = append(expired, append([]byte(nil), key...))
 		}
 		for _, key := range expired {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
 			if err := bucket.Delete(ctx, key); err != nil {
 				return errors.Wrapf(ctx, err, "delete %s failed", string(key))
 			}
