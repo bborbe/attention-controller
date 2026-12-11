@@ -1,0 +1,47 @@
+name: E2E
+
+# The browser suite in e2e/ builds the real binary, starts it in -probe-mode
+# (so it reaches nothing outside its temp dir) and drives the board in a real
+# Chromium.
+#
+# ⚠️ Scheduled, not per-PR, on purpose. The job takes ~7 minutes, and this
+# account's Actions budget is paced at ~100 minutes a day; wiring it into every
+# push would spend that budget on intermediate SHAs. A nightly run is the signal
+# that the suite still passes on master, and workflow_dispatch is the manual
+# lever. Making it a required PR check is a repo-settings decision for the
+# operator, not something this file can grant itself.
+#
+# ⚠️ EXPECTED RED until the delivery-stub follow-up lands: 10 specs settle a
+# permission card, and a permission card stays `open` until the answer-delivery
+# arm records a `delivered` attempt — an arm probe mode skips. 56 of 66 pass.
+# The red is the true signal for those 10, not a flake; do not silence it.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  board-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # Installs Chromium at the version the Makefile pins, builds the frontend
+      # into frontend/dist (go:embed needs it), then runs the suite.
+      - name: Run the board e2e suite
+        run: make e2e-go
