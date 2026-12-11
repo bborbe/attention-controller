@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bborbe/errors"
 	"github.com/golang/glog"
 )
 
@@ -153,55 +152,34 @@ type SessionEntry struct {
 	CWD string
 }
 
-// NewWeztermPaneTextWriter creates the text writer the delivery carrier uses.
-func NewWeztermPaneTextWriter(panes PaneLister) PaneTextWriter {
-	return &weztermPaneTextWriter{
-		panes:     panes,
-		activator: NewWeztermPaneActivator(panes),
-	}
+// NewWrapperPaneTextWriter creates the text writer the delivery carrier uses,
+// over the claude-wrapper pane client. The client owns the WezTerm CLI, so this
+// process holds no subprocess of its own.
+func NewWrapperPaneTextWriter(client *PaneClient) PaneTextWriter {
+	return &wrapperPaneTextWriter{client: client}
 }
 
-type weztermPaneTextWriter struct {
-	panes     PaneLister
-	activator PaneActivator
+type wrapperPaneTextWriter struct {
+	client *PaneClient
 }
 
-// Activate delegates to the existing activator, so the writer is a PaneActivator
-// by construction rather than by a parallel implementation.
-func (w *weztermPaneTextWriter) Activate(ctx context.Context, pane string) error {
-	return w.activator.Activate(ctx, pane)
+// Activate delegates to the client, so the writer is a PaneActivator by
+// construction rather than by a parallel implementation.
+func (w *wrapperPaneTextWriter) Activate(ctx context.Context, pane string) error {
+	return w.client.Activate(ctx, pane)
 }
 
 // SendText writes text into the pane without submitting it.
 //
-// ⚠️ `--no-paste` is load-bearing: without it WezTerm routes the text through
-// the paste path, which the TUI renders differently and which a bracketed-paste
-// guard can swallow.
-func (w *weztermPaneTextWriter) SendText(ctx context.Context, pane int, text string) error {
-	ctx, cancel := context.WithTimeout(ctx, paneTextTimeout)
-	defer cancel()
-	binary, err := resolveWezterm(ctx)
-	if err != nil {
-		return err
-	}
-	// #nosec G204 -- the reported risk is "subprocess launched with a variable",
-	// and `binary` is resolved by resolveWezterm from the fixed, compile-time
-	// candidate list via exec.LookPath, so neither a caller nor any request input
-	// can reach it. Same provenance as the pane lister's own call.
-	cmd := exec.CommandContext(
-		ctx,
-		binary,
-		"cli", "--no-auto-start", "send-text", "--pane-id", strconv.Itoa(pane), "--no-paste", text,
-	)
-	cmd.WaitDelay = paneListingWaitDelay
-	if err := cmd.Run(); err != nil {
-		return errors.Wrapf(ctx, err, "send-text into pane %d failed", pane)
-	}
-	return nil
+// ⚠️ The wrapper sends it with `--no-paste`: without it WezTerm routes the text
+// through the paste path, which the TUI renders differently and which a
+// bracketed-paste guard can swallow.
+func (w *wrapperPaneTextWriter) SendText(ctx context.Context, pane int, text string) error {
+	return w.client.SendText(ctx, pane, text)
 }
 
 // ComposerState reads the pane's input line.
-func (w *weztermPaneTextWriter) ComposerState(ctx context.Context, pane int) ComposerState {
+func (w *wrapperPaneTextWriter) ComposerState(ctx context.Context, pane int) ComposerState {
 	return w.ObserveComposer(ctx, pane).State
 }
 
@@ -211,7 +189,7 @@ func (w *weztermPaneTextWriter) ComposerState(ctx context.Context, pane int) Com
 // carries the `❯` glyph on its selected row (`❯ 1. Yes`), so the plain composer
 // parse reports `busy` and Enter would select an option instead of submitting
 // anything.
-func (w *weztermPaneTextWriter) ObserveComposer(
+func (w *wrapperPaneTextWriter) ObserveComposer(
 	ctx context.Context,
 	pane int,
 ) ComposerObservation {
@@ -581,38 +559,24 @@ const composerScanLines = 40
 const liveComposerRows = 12
 
 // Text returns the pane's visible text.
-func (w *weztermPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {
+func (w *wrapperPaneTextWriter) Text(ctx context.Context, pane int) (string, bool) {
 	return w.text(ctx, pane, false)
 }
 
 // text returns the pane's visible text, with its SGR/OSC escapes when escapes is
 // set.
-func (w *weztermPaneTextWriter) text(ctx context.Context, pane int, escapes bool) (string, bool) {
-	ctx, cancel := context.WithTimeout(ctx, paneTextTimeout)
-	defer cancel()
-	binary, err := resolveWezterm(ctx)
+func (w *wrapperPaneTextWriter) text(ctx context.Context, pane int, escapes bool) (string, bool) {
+	raw, err := w.client.ReadText(ctx, pane, escapes)
 	if err != nil {
+		glog.V(2).Infof("read pane %d failed: %v", pane, err)
 		return "", false
 	}
-	args := []string{"cli", "--no-auto-start", "get-text", "--pane-id", strconv.Itoa(pane)}
-	if escapes {
-		args = append(args, "--escapes")
-	}
-	// #nosec G204 -- see SendText: `binary` comes from the fixed candidate list
-	// via exec.LookPath, never from caller or request input.
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.WaitDelay = paneListingWaitDelay
-	raw, err := cmd.Output()
-	if err != nil {
-		glog.V(2).Infof("get-text pane %d failed: %v", pane, err)
-		return "", false
-	}
-	return string(raw), true
+	return raw, true
 }
 
 // PaneTTY returns the pane's tty device, or "".
-func (w *weztermPaneTextWriter) PaneTTY(ctx context.Context, pane int) string {
-	panes, err := w.panes.List(ctx)
+func (w *wrapperPaneTextWriter) PaneTTY(ctx context.Context, pane int) string {
+	panes, err := w.client.List(ctx)
 	if err != nil {
 		return ""
 	}
@@ -624,12 +588,12 @@ func (w *weztermPaneTextWriter) PaneTTY(ctx context.Context, pane int) string {
 }
 
 // ListPanes returns the live pane listing.
-func (w *weztermPaneTextWriter) ListPanes(ctx context.Context) (map[int]Pane, error) {
-	return w.panes.List(ctx)
+func (w *wrapperPaneTextWriter) ListPanes(ctx context.Context) (map[int]Pane, error) {
+	return w.client.List(ctx)
 }
 
 // SessionEntry returns the session's registry record.
-func (w *weztermPaneTextWriter) SessionEntry(
+func (w *wrapperPaneTextWriter) SessionEntry(
 	ctx context.Context,
 	sessionID string,
 ) (SessionEntry, bool) {
@@ -649,7 +613,7 @@ func (w *weztermPaneTextWriter) SessionEntry(
 // state must stay distinguishable from "a live process with no tty" at the
 // caller, so this returns "" for both and the caller consults the registry
 // itself.
-func (w *weztermPaneTextWriter) SessionTTY(ctx context.Context, sessionID string) string {
+func (w *wrapperPaneTextWriter) SessionTTY(ctx context.Context, sessionID string) string {
 	record, ok := readSessionProcessRecord(ctx, w.sessionsDir(), sessionID)
 	if !ok || record.PID <= 0 {
 		return ""
@@ -677,7 +641,7 @@ func (w *weztermPaneTextWriter) SessionTTY(ctx context.Context, sessionID string
 // sessionsDir is where the session registry lives. It is a method so a spec can
 // construct the writer without touching the real registry when it only exercises
 // the pane half.
-func (w *weztermPaneTextWriter) sessionsDir() string {
+func (w *wrapperPaneTextWriter) sessionsDir() string {
 	return defaultSessionRegistryDir()
 }
 
@@ -742,4 +706,4 @@ func defaultSessionRegistryDir() string {
 }
 
 // Compile-time guard: the writer must satisfy its own interface.
-var _ PaneTextWriter = (*weztermPaneTextWriter)(nil)
+var _ PaneTextWriter = (*wrapperPaneTextWriter)(nil)
