@@ -78,6 +78,42 @@ func CreateSessionHeartbeatListHandler(
 	return handler.NewSessionHeartbeatListHandler(store, now, window)
 }
 
+// CreateSessionRecordPostHandler creates the handler a session's own writer
+// calls to store the observed half of its record.
+func CreateSessionRecordPostHandler(
+	store pkg.SessionRecordStore,
+	tokens *handler.ChildTokenRegistry,
+) http.Handler {
+	return handler.NewSessionRecordPostHandler(store, tokens)
+}
+
+// CreateSessionRecordGetHandler creates the handler that answers one session's
+// record.
+func CreateSessionRecordGetHandler(
+	store pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) http.Handler {
+	return handler.NewSessionRecordGetHandler(store, projector)
+}
+
+// CreateSessionRecordListHandler creates the handler that answers every
+// session's record at once.
+func CreateSessionRecordListHandler(
+	store pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) http.Handler {
+	return handler.NewSessionRecordListHandler(store, projector)
+}
+
+// CreateSessionRecordStreamHandler creates the handler that pushes a change
+// event when a record is written.
+func CreateSessionRecordStreamHandler(
+	store pkg.SessionRecordStore,
+	notifier pkg.AttentionChangeNotifier,
+) http.Handler {
+	return handler.NewSessionRecordStreamHandler(store, notifier)
+}
+
 // CreateSessionLedgerPostHandler creates the handler a supervisor calls to
 // record one spawn.
 func CreateSessionLedgerPostHandler(store pkg.SessionLedgerStore) http.Handler {
