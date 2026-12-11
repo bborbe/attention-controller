@@ -83,7 +83,7 @@ func (c *PaneClient) Activate(ctx context.Context, pane string) error {
 	if c.baseURL == "" {
 		return errors.New(ctx, "no claude-wrapper configured (ATTENTION_WRAPPER_URL unset)")
 	}
-	status, _, err := c.post(ctx, "/api/1.0/panes/"+strconv.Itoa(paneID)+"/activate", nil)
+	status, err := c.post(ctx, "/api/1.0/panes/"+strconv.Itoa(paneID)+"/activate", nil)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "activate pane %d failed", paneID)
 	}
@@ -106,7 +106,7 @@ func (c *PaneClient) SendText(ctx context.Context, pane int, text string) error 
 	if err != nil {
 		return errors.Wrapf(ctx, err, "encode send-text into pane %d failed", pane)
 	}
-	status, _, err := c.post(ctx, "/api/1.0/panes/"+strconv.Itoa(pane)+"/text", payload)
+	status, err := c.post(ctx, "/api/1.0/panes/"+strconv.Itoa(pane)+"/text", payload)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "send-text into pane %d failed", pane)
 	}
@@ -149,19 +149,20 @@ func (c *PaneClient) get(ctx context.Context, path string) (int, []byte, error) 
 	return c.do(req)
 }
 
-func (c *PaneClient) post(ctx context.Context, path string, body []byte) (int, []byte, error) {
+func (c *PaneClient) post(ctx context.Context, path string, body []byte) (int, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, reader)
 	if err != nil {
-		return 0, nil, errors.Wrapf(ctx, err, "build request for %s failed", path)
+		return 0, errors.Wrapf(ctx, err, "build request for %s failed", path)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return c.do(req)
+	status, _, err := c.do(req)
+	return status, err
 }
 
 func (c *PaneClient) do(req *http.Request) (int, []byte, error) {
