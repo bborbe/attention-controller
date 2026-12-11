@@ -402,12 +402,54 @@ func managerFullDecodeOutcomes(line []byte) []managerPermissionOutcome {
 	return outcomes
 }
 
+// expectStuckTailReadAllocatesOncePerChunk pins the full tail read to ONE decode
+// pass over the bytes it reads, plus a join sized up front.
+//
+// Measured on a synthetic 8 MB tail whose records all share one stamp, so the
+// stamp range never spans the window and the walk reaches managerStuckReadMaxBytes:
+// 146.54 MB allocated per read before the change — a full decode of the
+// accumulated chunks once per step (20 steps over the same bytes), plus an
+// append-grown join — and 16.16 MB after: one stamp-only pass and a join that
+// allocates its destination once. The bar sits between the two, so a regression
+// to either the per-step re-walk or the append-grown join clears it.
+func expectStuckTailReadAllocatesOncePerChunk() {
+	By("allocating one pass over the tail, not one per chunk step")
+	path := filepath.Join(GinkgoT().TempDir(), "tail.jsonl")
+	fh, err := os.Create(path)
+	Expect(err).NotTo(HaveOccurred())
+	payload := strings.Repeat("x", 1024)
+	stamp := managerStuckStamp(0)
+	for written := 0; written < 8<<20; {
+		line := managerStuckToolResult(stamp, payload, false)
+		_, err := fh.WriteString(line)
+		Expect(err).NotTo(HaveOccurred())
+		written += len(line)
+	}
+	Expect(fh.Close()).To(Succeed())
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	tail, _, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
+	runtime.ReadMemStats(&after)
+	Expect(ok).To(BeTrue())
+	Expect(len(tail)).To(BeNumerically(">", 7<<20))
+
+	const bar = 48 << 20
+	Expect(after.TotalAlloc-before.TotalAlloc).To(
+		BeNumerically("<", uint64(bar)),
+		"one 8 MB tail read allocated %d bytes; it must decode each byte once",
+		after.TotalAlloc-before.TotalAlloc,
+	)
+}
+
 var _ = Describe("manager gate stuck", func() {
 	It("StuckDecodeCost", func() {
 		expectStuckAnchorMovesOnPlainRecords()
 		expectStuckDecodeSkipsPlainContent()
 		expectStuckOutcomesSkipPlainResults()
 		expectStuckPlainPathAgreesWithDecode()
+		expectStuckTailReadAllocatesOncePerChunk()
 	})
 	It("StuckReasonCauses", func() {
 		expectStuckCausePerFixture()
