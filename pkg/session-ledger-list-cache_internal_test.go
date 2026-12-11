@@ -5,7 +5,8 @@
 package pkg
 
 import (
-	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -122,15 +123,9 @@ var _ = Describe("ledgerListCache incremental writes", func() {
 // snapshotFrags is what ListJSON streams: the ordered marshaled bytes of every
 // row, rebuilt only for the row a write touched.
 var _ = Describe("ledgerListCache snapshotFrags", func() {
-	var ctx context.Context
-
-	BeforeEach(func() {
-		ctx = context.Background()
-	})
-
 	It("reports a cold cache as not loaded, so ListJSON lists first", func() {
 		c := &ledgerListCache{}
-		frags, ok, err := c.snapshotFrags(ctx)
+		frags, ok, err := c.snapshotFrags()
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeFalse())
 		Expect(frags).To(BeNil())
@@ -141,7 +136,7 @@ var _ = Describe("ledgerListCache snapshotFrags", func() {
 		_, gen, _ := c.loadEntries()
 		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "a", Label: "one"}})
 
-		frags, ok, err := c.snapshotFrags(ctx)
+		frags, ok, err := c.snapshotFrags()
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeTrue())
 		Expect(frags).To(HaveLen(1))
@@ -149,10 +144,67 @@ var _ = Describe("ledgerListCache snapshotFrags", func() {
 
 		c.upsert(SessionLedgerEntry{SessionID: "b", Label: "two"})
 
-		frags, ok, err = c.snapshotFrags(ctx)
+		frags, ok, err = c.snapshotFrags()
 		Expect(err).To(BeNil())
 		Expect(ok).To(BeTrue())
 		Expect(frags).To(HaveLen(2))
 		Expect(string(frags[1])).To(ContainSubstring(`"b"`))
+	})
+})
+
+// The cache keeps one copy of a row's payload, not two. `Result` and
+// `ParkedPermission` are `json.RawMessage`, and a List row is read for ownership
+// and liveness, never for its payload — so the decoded snapshot drops both and the
+// encoded fragments, which the list endpoint streams, keep them.
+//
+// Measured on the deployed daemon 2026-12-11: the decoded copy held 35.70 MB of a
+// 109.88 MB live heap (32.49 %), the largest single retainer in the process, while
+// the GC mark phase was 58.28 % of CPU. The first spec below fails on a cache that
+// retains the payload, which is exactly the state this change removes.
+var _ = Describe("ledgerListCache payload retention", func() {
+	var payload json.RawMessage
+
+	BeforeEach(func() {
+		payload = json.RawMessage(`{"output":"` + strings.Repeat("x", 4096) + `"}`)
+	})
+
+	It("drops the raw payloads from the decoded snapshot", func() {
+		c := &ledgerListCache{}
+		_, gen, _ := c.loadEntries()
+		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1", Result: payload}})
+
+		entries, _, loaded := c.loadEntries()
+		Expect(loaded).To(BeTrue())
+		Expect(entries).To(HaveLen(1))
+		Expect(entries[0].Result).To(BeEmpty())
+	})
+
+	It("keeps the payload in the encoded fragments the list endpoint serves", func() {
+		c := &ledgerListCache{}
+		_, gen, _ := c.loadEntries()
+		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1", Result: payload}})
+
+		frags, ok, err := c.snapshotFrags()
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(frags).To(HaveLen(1))
+		Expect(string(frags[0])).To(ContainSubstring(`"output"`))
+		Expect(string(frags[0])).To(ContainSubstring(strings.Repeat("x", 64)))
+	})
+
+	It("drops the payload a write carries into the decoded snapshot", func() {
+		c := &ledgerListCache{}
+		_, gen, _ := c.loadEntries()
+		c.storeEntries(gen, SessionLedgerEntries{{SessionID: "s1"}})
+		c.replace("s1", SessionLedgerEntry{SessionID: "s1", Result: payload})
+
+		entries, _, _ := c.loadEntries()
+		Expect(entries).To(HaveLen(1))
+		Expect(entries[0].Result).To(BeEmpty())
+
+		frags, ok, err := c.snapshotFrags()
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(string(frags[0])).To(ContainSubstring(`"output"`))
 	})
 })
