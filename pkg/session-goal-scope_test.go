@@ -61,12 +61,12 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-no-goal": {Goals: nil},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 
 		Expect(scope.SessionResolved("w-no-goal")).To(BeTrue())
 		Expect(scope.SessionResolved("exit-observer-keeper")).To(BeFalse())
 		Expect(scope.SessionResolved("")).To(BeFalse())
-		Expect(pkg.NewGoalScope(dir, nil).SessionResolved("w-no-goal")).To(BeFalse())
+		Expect(pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), nil).SessionResolved("w-no-goal")).To(BeFalse())
 	})
 
 	It("TestGoalScopeResolvesTheManagersGoalFromItsPage", func() {
@@ -75,7 +75,7 @@ var _ = Describe("session goal scope", func() {
 			"w-mine":    {Goals: []string{"Mine"}},
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 
 		goal, foreign, ok := scope.Foreign("mgr-1", "w-mine")
 		Expect(ok).To(BeTrue())
@@ -95,7 +95,7 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		_, foreign, ok := pkg.NewGoalScope(dir, tasks).Foreign("mgr-1", "w-foreign")
+		_, foreign, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("mgr-1", "w-foreign")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeTrue())
 	})
@@ -112,7 +112,7 @@ var _ = Describe("session goal scope", func() {
 			"w-member":  {Goals: []string{"World 1 Plays"}},
 			"w-foreign": {Goals: []string{"Someone Elses Goal"}},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 
 		goal, foreign, ok := scope.Foreign("topic-mgr", "w-member")
 		Expect(ok).To(BeTrue())
@@ -135,7 +135,7 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		_, _, ok := pkg.NewGoalScope(dir, tasks).Foreign("topic-mgr", "w-foreign")
+		_, _, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("topic-mgr", "w-foreign")
 		Expect(ok).To(BeFalse())
 	})
 
@@ -144,7 +144,7 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		_, _, ok := pkg.NewGoalScope(dir, tasks).Foreign("topic-mgr", "w-foreign")
+		_, _, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("topic-mgr", "w-foreign")
 		Expect(ok).To(BeFalse())
 	})
 
@@ -153,7 +153,7 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-nogoal": {},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 
 		// An unstamped manager.
 		_, _, ok := scope.Foreign("nobody", "w-nogoal")
@@ -168,11 +168,11 @@ var _ = Describe("session goal scope", func() {
 		Expect(ok).To(BeFalse())
 
 		// An unconfigured vault.
-		_, _, ok = pkg.NewGoalScope("", tasks).Foreign("mgr-1", "w-nogoal")
+		_, _, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(""), tasks).Foreign("mgr-1", "w-nogoal")
 		Expect(ok).To(BeFalse())
 
 		// A vault directory that does not exist.
-		_, _, ok = pkg.NewGoalScope(filepath.Join(dir, "absent"), tasks).
+		_, _, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(filepath.Join(dir, "absent")), tasks).
 			Foreign("mgr-1", "w-nogoal")
 		Expect(ok).To(BeFalse())
 	})
@@ -189,7 +189,7 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-factory": {Goals: []string{"Strategy Development Factory MVP"}},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 
 		// The topic manager's card, seen by a goal manager whose goal the topic
 		// does NOT declare: foreign, and resolved — the misroute W1 recorded.
@@ -215,7 +215,7 @@ var _ = Describe("session goal scope", func() {
 		// turn a manager's own cards against it.
 		writeGoal("Flagged Work", "goal-mgr")
 		tasks := &stubTaskIndex{}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 
 		_, foreign, ok := scope.Foreign("goal-mgr", "goal-mgr")
 		Expect(ok).To(BeTrue())
@@ -223,7 +223,7 @@ var _ = Describe("session goal scope", func() {
 
 		// And another goal's manager sees it as foreign.
 		writeGoal("Keep Vuln Lists", "other-mgr")
-		_, foreign, ok = pkg.NewGoalScope(dir, tasks).Foreign("other-mgr", "goal-mgr")
+		_, foreign, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("other-mgr", "goal-mgr")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeTrue())
 	})
@@ -237,7 +237,7 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-mine": {Goals: []string{"Mine"}},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 		goal, foreign, ok := scope.Foreign("mgr-1", "w-mine")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeFalse())
@@ -245,14 +245,14 @@ var _ = Describe("session goal scope", func() {
 
 		writeGoal("Mine", "mgr-2")
 
-		goal, foreign, ok = pkg.NewGoalScope(dir, tasks).Foreign("mgr-2", "w-mine")
+		goal, foreign, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("mgr-2", "w-mine")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeFalse())
 		Expect(goal).To(BeEmpty())
 
 		// The old stamp no longer resolves: the cached page was replaced, not
 		// merged with what it held before.
-		_, _, ok = pkg.NewGoalScope(dir, tasks).Foreign("mgr-1", "w-mine")
+		_, _, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("mgr-1", "w-mine")
 		Expect(ok).To(BeFalse())
 	})
 })

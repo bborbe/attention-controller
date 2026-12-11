@@ -14,6 +14,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // vaultDeniedPostTimeout bounds the loop-guard card push. See postVaultDenied.
@@ -36,7 +37,7 @@ func (a *application) addEscalationJob(
 ) {
 	runner.Add(ctx, pkg.NewEscalationJob(
 		store,
-		pkg.NewGoalScope(a.VaultDir, tasks, a.deniedHandlerOption()),
+		pkg.NewGoalScope(ctx, a.vaultPages(), tasks),
 		libtime.NewCurrentDateTime(),
 	).Run)
 }
@@ -52,17 +53,35 @@ func (a *application) initVaultDeniedWatch(ctx context.Context, store pkg.Attent
 	)
 }
 
-// deniedHandlerOption wires the vault-denial seam, or nothing when the watcher
-// was never constructed (a host with no data dir).
+// vaultPages returns the process's ONE goal/topic snapshot, built on first use.
 //
-// ⚠️ **It is an option on NewGoalScope, never a wrapper around it.** A decorator
-// implementing only GoalScope would make the TierManager assertion in
-// pkg/owner-tier.go fail silently and NextTier would stop lifting.
-func (a *application) deniedHandlerOption() pkg.GoalScopeOption {
+// ⚠️ It is lazy because the denial handler it carries needs `a.deniedWatch`,
+// which `initVaultDeniedWatch` sets during start-up. Building the snapshot at
+// flag-parse time would silently wire no handler and leave the vault-denial
+// watch blind — the failure it exists to prevent.
+func (a *application) vaultPages() *vaultapi.Pages {
+	if a.vaultPagesValue == nil {
+		a.vaultPagesValue = vaultapi.NewPages(
+			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+			a.deniedHandlerOption(),
+		)
+	}
+	return a.vaultPagesValue
+}
+
+// deniedHandlerOption wires the vault-denial seam onto the vault-api snapshot,
+// or nothing when the watcher was never constructed (a host with no data dir).
+//
+// ⚠️ **The hook lives on `vaultapi.Pages`, not on the goal scope.** The reads
+// that can fail moved to vault-api, so the signal has to move with them or the
+// watch goes blind while the process can still be denied. Every consumer of the
+// same `Pages` value reports into one handler, which is what the watch wants: it
+// counts a sustained run, not a caller.
+func (a *application) deniedHandlerOption() vaultapi.PagesOption {
 	if a.deniedWatch == nil {
 		return nil
 	}
-	return pkg.WithDeniedHandler(a.deniedWatch.Handler())
+	return vaultapi.WithPagesErrorHandler(a.deniedWatch.Handler())
 }
 
 // postVaultDenied returns the card push the loop guard makes once three exits

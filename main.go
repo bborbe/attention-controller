@@ -58,6 +58,9 @@ type application struct {
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
 	ProbeMode       bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
 	deniedWatch     pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
+	// vaultPages() so it can carry the denial handler that start-up installs.
+	vaultPagesValue *vaultapi.Pages
 	HeartbeatWindow string               `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
 	// SessionHeartbeatWindow is how stale a SESSION heartbeat may be before the
 	// session counts as gone. ⚠️ It is deliberately NOT HeartbeatWindow, and
@@ -627,7 +630,7 @@ func (a *application) createAttentionStore(
 	// decides owns it cannot disagree. A vault-less host still gets the seam:
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
-	options = append(options, ownerTierStoreOption(sessionLedger, a.VaultDir, tasks))
+	options = append(options, ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks))
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
 	return pkg.NewAttentionStore(
 		db,
