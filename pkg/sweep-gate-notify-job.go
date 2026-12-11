@@ -20,6 +20,8 @@ import (
 	"github.com/bborbe/run"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 const (
@@ -422,6 +424,8 @@ func NewSweepGateNotifyJob(
 	poster SweepGateCardPoster,
 	waker SweepGateWaker,
 	stateDir string,
+	vaultPages *vaultapi.Pages,
+	vaultName string,
 	interval time.Duration,
 	now libtime.CurrentDateTimeGetter,
 ) run.Func {
@@ -435,6 +439,8 @@ func NewSweepGateNotifyJob(
 		poster:     poster,
 		waker:      waker,
 		stateDir:   stateDir,
+		vaultPages: vaultPages,
+		vaultName:  vaultName,
 		interval:   interval,
 		now:        now,
 	}
@@ -451,6 +457,12 @@ type sweepGateNotifyJob struct {
 	poster     SweepGateCardPoster
 	waker      SweepGateWaker
 	stateDir   string
+	// vaultPages is the goal/topic snapshot the owner stamp is resolved from.
+	// Nil resolves no owner, which is the same answer an unreadable page gave.
+	vaultPages *vaultapi.Pages
+	// vaultName is the vault-api name this process reads. A subject whose page
+	// lives in another vault resolves no owner rather than a wrong one.
+	vaultName string
 	// liveRegistryDir is the session registry the owner filter reads. Empty
 	// falls back to sweepGateLiveRegistryDir(); it is a field so a spec can
 	// point it at a temp dir instead of the machine's own registry.
@@ -1005,7 +1017,7 @@ func (j *sweepGateNotifyJob) postCard(
 		subject.Name,
 	)
 
-	owner := sweepGateOwnerSession(subject)
+	owner := j.sweepGateOwnerSession(ctx, subject)
 	registryDir := j.liveRegistryDir
 	if registryDir == "" {
 		registryDir = sweepGateLiveRegistryDir()
@@ -1698,7 +1710,11 @@ func (w *sweepGateCommandWaker) Wake(
 // job's semantics, and returns an error instead of a job with an unresolvable
 // home directory — a job armed on a guessed path would tick nothing and look
 // exactly like a quiet pass.
-func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
+func NewDefaultSweepGateNotifyJob(
+	ctx context.Context,
+	vaultPages *vaultapi.Pages,
+	vaultName string,
+) (run.Func, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
@@ -1754,6 +1770,8 @@ func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
 			),
 		),
 		filepath.Join(home, ".claude", "state", "sweep-gate-loop"),
+		vaultPages,
+		vaultName,
 		SweepGateNotifyDefaultInterval,
 		libtime.NewCurrentDateTime(),
 	), nil

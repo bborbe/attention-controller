@@ -18,6 +18,8 @@ import (
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // errSweepGateTestEnumeration is the failure the enumeration spec injects.
@@ -505,6 +507,11 @@ var _ = Describe("sweep gate notify job", func() {
 		subjects.subjects = []SweepGateSubject{{
 			Name: "My Topic", Vault: vault, Branch: "goal",
 		}}
+		// The owner stamp now comes from the snapshot, not from the page.
+		job.vaultPages = vaultapi.NewPages(staticVaultClient{
+			goals: []vaultapi.GoalItem{{Title: "My Topic", ClaudeSessionID: "aaaa1111"}},
+		})
+		job.vaultName = filepath.Base(vault)
 		registry := GinkgoT().TempDir()
 		Expect(os.WriteFile(
 			filepath.Join(registry, "1.json"),
@@ -541,6 +548,11 @@ var _ = Describe("sweep gate notify job", func() {
 		subjects.subjects = []SweepGateSubject{{
 			Name: "My Topic", Vault: vault, Branch: "goal",
 		}}
+		// The owner stamp now comes from the snapshot, not from the page.
+		job.vaultPages = vaultapi.NewPages(staticVaultClient{
+			goals: []vaultapi.GoalItem{{Title: "My Topic", ClaudeSessionID: "aaaa1111"}},
+		})
+		job.vaultName = filepath.Base(vault)
 		// No registry entry for aaaa1111: naming a manager that is not live would
 		// misattribute a card the filter reads as unowned anyway.
 		job.liveRegistryDir = GinkgoT().TempDir()
@@ -804,6 +816,8 @@ var _ = Describe("sweep gate notify job", func() {
 				poster,
 				waker,
 				baseDir,
+				nil,
+				"",
 				job.interval,
 				job.now,
 			)(runCtx)
@@ -815,62 +829,119 @@ var _ = Describe("sweep gate notify job", func() {
 	})
 })
 
+// staticVaultClient is a vault-api client over fixed goal/topic pages.
+//
+// ⚠️ It is a local fake, not the counterfeiter mock: this file is an INTERNAL
+// test of package pkg, and mocks imports pkg, so the mock would close an import
+// cycle.
+type staticVaultClient struct {
+	goals  []vaultapi.GoalItem
+	topics []vaultapi.TopicItem
+}
+
+func (c staticVaultClient) ListTasks(
+	context.Context,
+	vaultapi.TaskFilter,
+) ([]vaultapi.TaskItem, error) {
+	return nil, nil
+}
+
+func (c staticVaultClient) GetTask(context.Context, string) (vaultapi.TaskDocument, error) {
+	return vaultapi.TaskDocument{}, nil
+}
+
+func (c staticVaultClient) ListGoals(context.Context) ([]vaultapi.GoalItem, error) {
+	return c.goals, nil
+}
+
+func (c staticVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, error) {
+	return c.topics, nil
+}
+
 var _ = Describe("sweepGateOwnerSession", func() {
-	var vault string
+	const vaultName = "v"
 
-	BeforeEach(func() {
-		vault = GinkgoT().TempDir()
-	})
+	// owner resolves a subject against a job holding exactly these pages.
+	owner := func(
+		goals []vaultapi.GoalItem,
+		topics []vaultapi.TopicItem,
+		subject SweepGateSubject,
+	) string {
+		job := &sweepGateNotifyJob{
+			vaultPages: vaultapi.NewPages(staticVaultClient{goals: goals, topics: topics}),
+			vaultName:  vaultName,
+		}
+		return job.sweepGateOwnerSession(context.Background(), subject)
+	}
 
-	writePage := func(dir, name, frontmatter string) {
-		Expect(os.MkdirAll(filepath.Join(vault, dir), 0o750)).To(Succeed())
-		Expect(os.WriteFile(
-			filepath.Join(vault, dir, name+".md"),
-			[]byte("---\n"+frontmatter+"---\n\nbody\n"),
-			0o600,
-		)).To(Succeed())
+	goalPage := func(title, stamp string) vaultapi.GoalItem {
+		return vaultapi.GoalItem{Title: title, ClaudeSessionID: stamp}
+	}
+	topicPage := func(title, stamp string) vaultapi.TopicItem {
+		return vaultapi.TopicItem{Title: title, ClaudeSessionID: stamp}
+	}
+	subjectOf := func(name string) SweepGateSubject {
+		return SweepGateSubject{Name: name, Vault: "/vaults/" + vaultName, Branch: "goal"}
 	}
 
 	It("returns the goal page's claude_session_id", func() {
-		writePage(goalDirName, "Owned Goal", "claude_session_id: aaaa1111\n")
-		Expect(sweepGateOwnerSession(SweepGateSubject{
-			Name: "Owned Goal", Vault: vault, Branch: "goal",
-		})).To(Equal("aaaa1111"))
+		Expect(owner(
+			[]vaultapi.GoalItem{goalPage("Owned Goal", "aaaa1111")},
+			nil,
+			subjectOf("Owned Goal"),
+		)).To(Equal("aaaa1111"))
 	})
 
 	It("strips surrounding quotes from the value", func() {
-		writePage(goalDirName, "Quoted Goal", "claude_session_id: \"bbbb2222\"\n")
-		Expect(sweepGateOwnerSession(SweepGateSubject{
-			Name: "Quoted Goal", Vault: vault,
-		})).To(Equal("bbbb2222"))
+		Expect(owner(
+			[]vaultapi.GoalItem{goalPage("Quoted Goal", `"bbbb2222"`)},
+			nil,
+			subjectOf("Quoted Goal"),
+		)).To(Equal("bbbb2222"))
 	})
 
 	It("resolves a topic page too", func() {
-		writePage(topicDirName, "Some Topic", "claude_session_id: cccc3333\n")
-		Expect(sweepGateOwnerSession(SweepGateSubject{
-			Name: "Some Topic", Vault: vault, Branch: "topic",
-		})).To(Equal("cccc3333"))
+		Expect(owner(
+			nil,
+			[]vaultapi.TopicItem{topicPage("Some Topic", "cccc3333")},
+			SweepGateSubject{Name: "Some Topic", Vault: "/vaults/" + vaultName, Branch: "topic"},
+		)).To(Equal("cccc3333"))
 	})
 
 	It("prefers the goal page when both folders hold the title", func() {
-		writePage(goalDirName, "Shared", "claude_session_id: goal1111\n")
-		writePage(topicDirName, "Shared", "claude_session_id: topic2222\n")
-		Expect(sweepGateOwnerSession(SweepGateSubject{
-			Name: "Shared", Vault: vault,
-		})).To(Equal("goal1111"))
+		Expect(owner(
+			[]vaultapi.GoalItem{goalPage("Shared", "goal1111")},
+			[]vaultapi.TopicItem{topicPage("Shared", "topic2222")},
+			subjectOf("Shared"),
+		)).To(Equal("goal1111"))
 	})
 
 	It("returns empty for a page carrying no claude_session_id", func() {
-		writePage(goalDirName, "Unmanaged Goal", "status: in_progress\n")
-		Expect(sweepGateOwnerSession(SweepGateSubject{
-			Name: "Unmanaged Goal", Vault: vault,
-		})).To(BeEmpty())
+		Expect(owner(
+			[]vaultapi.GoalItem{goalPage("Unmanaged Goal", "")},
+			nil,
+			subjectOf("Unmanaged Goal"),
+		)).To(BeEmpty())
 	})
 
 	It("returns empty when no page exists", func() {
-		Expect(sweepGateOwnerSession(SweepGateSubject{
-			Name: "Missing", Vault: vault,
-		})).To(BeEmpty())
+		Expect(owner(nil, nil, subjectOf("Missing"))).To(BeEmpty())
+	})
+
+	// ⚠️ The snapshot answers for ONE vault. A subject whose page lives in
+	// another must resolve no owner rather than a manager from the wrong vault.
+	It("returns empty for a subject in another vault", func() {
+		Expect(owner(
+			[]vaultapi.GoalItem{goalPage("Owned Goal", "aaaa1111")},
+			nil,
+			SweepGateSubject{Name: "Owned Goal", Vault: "/vaults/some-other-vault"},
+		)).To(BeEmpty())
+	})
+
+	It("returns empty when the job holds no snapshot", func() {
+		job := &sweepGateNotifyJob{}
+		Expect(job.sweepGateOwnerSession(context.Background(), subjectOf("Owned Goal"))).
+			To(BeEmpty())
 	})
 })
 

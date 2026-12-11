@@ -1493,7 +1493,9 @@ func (a *application) addInProcessJobs(
 	// armed on a guessed path, which would tick nothing and look exactly like a
 	// quiet pass. The gate's rules stay in the Personal vault and ~/.claude —
 	// only the 3600 s lifecycle moves in here.
-	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(ctx)
+	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
+		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
+	)
 	if err != nil {
 		return errors.Wrap(ctx, err, "create sweep gate notify job failed")
 	}
