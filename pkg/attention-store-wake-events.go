@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	stdtime "time"
@@ -31,6 +32,16 @@ const WakeBudgetCap = 3
 
 // WakeBudgetWindow is the rolling window the cap is counted over.
 const WakeBudgetWindow = 24 * stdtime.Hour
+
+// WakeEventRetention is how long a wake event is kept before the prune removes
+// it.
+//
+// ⚠️ It is 2 × WakeBudgetWindow, not one window. 24 h is the widest span any
+// reader asks about — wakeAllowanceUsed's cutoff — and the second day covers an
+// attempt left open across a restart: WakeReplayLine answers for the last
+// attempt however old it is, so pruning inside that window would lose the line
+// the replay guard exists to return.
+const WakeEventRetention = 2 * WakeBudgetWindow
 
 // WakeEventKind names one event in the wake record.
 type WakeEventKind string
@@ -185,6 +196,83 @@ func (a *attentionStore) AppendWakeEvent(ctx context.Context, event WakeEvent) e
 	return a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.wakeEvents.Add(ctx, tx, wakeEventKey(event), event)
 	})
+}
+
+// PruneWakeEvents deletes the events older than WakeEventRetention and returns
+// how many it removed.
+//
+// ⚠️ It reads the timestamp out of the KEY, not the value: wakeEventKey carries
+// the same nanosecond stamp as WakeEvent.At, so the prune decodes nothing. Keys
+// are ordered by item first, so there is no global chronological cursor to stop
+// at — the walk visits every key, which is why the wake pass calls it once and
+// no delivery check ever does.
+func (a *attentionStore) PruneWakeEvents(
+	ctx context.Context,
+	now libtime.DateTime,
+) (int, error) {
+	cutoff := now.Add(libtime.Duration(-WakeEventRetention))
+	pruned := 0
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		bucket, err := tx.Bucket(ctx, wakeEventBucketName)
+		if err != nil {
+			if errors.Is(err, libkv.BucketNotFoundError) {
+				return nil
+			}
+			return errors.Wrapf(ctx, err, "get bucket failed")
+		}
+		var expired [][]byte
+		it := bucket.Iterator()
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			key := it.Item().Key()
+			at, ok := wakeEventAtFromKey(string(key))
+			if !ok || !at.Before(cutoff) {
+				continue
+			}
+			expired = append(expired, append([]byte(nil), key...))
+		}
+		for _, key := range expired {
+			if err := bucket.Delete(ctx, key); err != nil {
+				return errors.Wrapf(ctx, err, "delete %s failed", string(key))
+			}
+			pruned++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "prune wake events failed")
+	}
+	return pruned, nil
+}
+
+// wakeEventAtFromKey reads the timestamp out of a wake-event key.
+//
+// ⚠️ The stamp is the third field from the right — `<item>/<target>/<nanos>/<seq>/<kind>`
+// — and it is located from the END, so an item id or a target containing a slash
+// cannot shift it.
+func wakeEventAtFromKey(key string) (libtime.DateTime, bool) {
+	rest := key
+	for i := 0; i < 2; i++ {
+		slash := strings.LastIndex(rest, "/")
+		if slash < 0 {
+			return libtime.DateTime(stdtime.Time{}), false
+		}
+		rest = rest[:slash]
+	}
+	slash := strings.LastIndex(rest, "/")
+	if slash < 0 {
+		return libtime.DateTime(stdtime.Time{}), false
+	}
+	nanos, err := strconv.ParseInt(rest[slash+1:], 10, 64)
+	if err != nil {
+		return libtime.DateTime(stdtime.Time{}), false
+	}
+	return libtime.DateTime(stdtime.Unix(0, nanos)), true
 }
 
 // WakeEvents returns one item's record, oldest first.
