@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- ci: run the `-tags e2e` suite as its own workflow (`.github/workflows/e2e.yml`), triggered on a version tag (`v*`) and on `workflow_dispatch`, never on pull requests. The suite polls the board's UI with fixed 1 s timeouts and needs a quiet machine: five runs on the fleet-loaded dev host (2026-12-08..11) failed 60/66 Go specs on those 1 s polls, so the criterion is produced on a quiet CI runner instead. Change set: `.github/workflows/e2e.yml`, `CHANGELOG.md`.
+
 ## v0.143.1
 
 - docs: `docs/session-record.md` is the contract for the observed half of the per-session record — the twenty fields with their allowed values and their source per session type, the one writer per session type and the token that identifies it, the endpoints and the change-stream event, the 60 s freshness window past which a reader derives `unknown`, the question id per kind (the harness `tool_use_id` for `permission` and `choice`, the session id plus the closing turn for `closer`), the close evidence and who may close, and the mapping from today's heartbeat, ledger, hook `.open.json`, attention item and wrapper session state onto the record with every vocabulary translation (`interactive` → `tab`, `generating` → `busy`, `waiting-on-operator` → `busy` with an open question, the `agent`/`human` role strings). Its `## Open Questions` section lists seven questions by deciding repo. Code references were re-read at `bborbe/attention-controller@b90854e` and `bborbe/claude-wrapper@e668a12`; three line-level leads from the 2026-12-03 gap analysis had moved, so the page cites symbols rather than line numbers. Change set: `docs/session-record.md`, `CHANGELOG.md`.
