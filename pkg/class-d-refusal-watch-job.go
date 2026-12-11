@@ -24,6 +24,9 @@ const (
 	// A probe binds the job's effect to a line by grepping it, so it is a stable
 	// identifier rather than a label that happens to read well.
 	classDRefusalWatchJobName = "class-d-refusal-watch"
+	// classDRefusalWatchStateDirName names the state directory, deliberately separate
+	// from the log label above so the two can be changed for their own reasons.
+	classDRefusalWatchStateDirName = "class-d-refusal-watch"
 
 	// ClassDRefusalWatchDefaultInterval is the cadence the launchd job ran at,
 	// under `StartInterval 60` in com.bborbe.class-d-refusal-watch.
@@ -647,7 +650,9 @@ func NewDefaultClassDRefusalWatchJob(
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
 	}
-	stateDir := filepath.Join(DefaultStateRoot(home), classDRefusalWatchJobName)
+	// The state directory's name is its own constant, not the `job=` label: renaming the
+	// label is a logging change and must not silently relocate (and so discard) the ledger.
+	stateDir := filepath.Join(DefaultStateRoot(home), classDRefusalWatchStateDirName)
 	now := libtime.NewCurrentDateTime()
 	return NewClassDRefusalWatchJob(
 		store,
