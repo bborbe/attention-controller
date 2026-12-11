@@ -972,4 +972,3 @@ var _ = DescribeTable("sweepGateWakeField",
 		"",
 		"wake=UNKNOWN session=- live=unknown"),
 )
-
