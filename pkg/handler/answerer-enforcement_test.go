@@ -37,6 +37,17 @@ func (c *refusalCounter) AnswerRefusedTotalCounterInc(route string, reason strin
 	c.calls++
 }
 
+// refusalLog captures the refusal entries, so a spec can assert what the line
+// says. Without the port there is nothing to assert against — glog's files are
+// not readable from a spec, which is why the port exists.
+type refusalLog struct {
+	entries []handler.RefusalEntry
+}
+
+func (l *refusalLog) Refused(entry handler.RefusalEntry) {
+	l.entries = append(l.entries, entry)
+}
+
 // Enforcement is the one place the controller stops trusting a declaration. It
 // must refuse exactly the classes that have to be proven and nothing else — a
 // refusal that also catches routine worker answers takes the board down for the
@@ -181,6 +192,62 @@ var _ = Describe("answerer enforcement", func() {
 		Expect(counter.route).To(Equal("answer"))
 		Expect(counter.reason).To(Equal("unverified"))
 		Expect(counter.mode).To(Equal("enforce"))
+	})
+
+	// SC7: the refusal names the recorded client, not only the item and the arm.
+	// "Who tried" is the question a refusal raises, and the client is the part of
+	// the request the caller cannot be trusted to have written for us.
+	It("records the refused answer's client, item, declared arm and reason", func() {
+		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
+		counter := &refusalCounter{}
+		log := &refusalLog{}
+		h := handler.NewAttentionAnswerHandlerWithRefusals(store, nil, verifier, counter, log)
+		item := push(pkg.ApproveInterruptClass)
+
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
+			strings.NewReader(`{"answered_by":"operator","decision":"allow"}`),
+		)
+		req.Header.Set("User-Agent", "probe-agent/1.0")
+		req.RemoteAddr = "192.0.2.7:51515"
+		req = mux.SetURLVars(req, map[string]string{"itemID": item.ItemID.String()})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
+		Expect(log.entries).To(HaveLen(1))
+		entry := log.entries[0]
+		Expect(entry.ItemID).To(Equal(item.ItemID))
+		Expect(entry.Declared).To(Equal("operator"))
+		Expect(entry.Outcome).To(Equal(handler.AnswererUnverified))
+		Expect(entry.Reason).NotTo(BeEmpty())
+		Expect(entry.UserAgent).To(Equal("probe-agent/1.0"))
+		Expect(entry.RemoteAddr).To(Equal("192.0.2.7:51515"))
+		// The counter and the line agree about the same refusal.
+		Expect(counter.calls).To(Equal(1))
+	})
+
+	// An accepted answer writes no refusal entry, so the sink cannot read as a
+	// refusal that did not happen.
+	It("records no refusal entry for an accepted answer", func() {
+		verifier := &handler.BoardTokenVerifier{BoardToken: "s3cret"}
+		log := &refusalLog{}
+		h := handler.NewAttentionAnswerHandlerWithRefusals(store, nil, verifier, nil, log)
+		item := push(pkg.ApproveInterruptClass)
+
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
+			strings.NewReader(`{"answered_by":"operator","decision":"allow"}`),
+		)
+		req.Header.Set(handler.BoardTokenHeader, "s3cret")
+		req = mux.SetURLVars(req, map[string]string{"itemID": item.ItemID.String()})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(log.entries).To(BeEmpty())
 	})
 
 	// SC6's control: the stored arm is the one the check proved, not the one the
