@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.143.4
 
 - test: **the interaction table's Method column is now enforced, and the missing `GET /api/1.0/session-ledger/{sessionID}` row is added.** A table that named the right path with the wrong verb used to pass, because the Method column was parsed and never compared. `checkServedRouteMethods` now compares each served row's method against the verb its `.Methods(http.MethodGet)` registration declares; a registration that declares no method contributes no entry and is skipped rather than guessed. The review that prompted it found the row missing entirely — `scripts/reap-idle-headless.py` and `scripts/session-role.py` both GET that route and only the PATCH variant was listed. Verified falsifiable: changing the `session-heartbeat` row from `GET` to `DELETE` fails with `the registration declares [POST GET]`. The four pane routes this repo now calls (`GET /api/1.0/panes`, `POST /api/1.0/panes/{paneID}/activate`, `GET|POST /api/1.0/panes/{paneID}/text`) are listed with a `(serving side pending)` suffix: claude-supervisor master does not serve them yet, so the row documents the caller without asserting a server that does not exist, and the served-side check skips it until that PR lands. Task: dfccb9ae-ebce-4ad4-a0ee-ef1124dec24a
 
