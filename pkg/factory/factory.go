@@ -15,6 +15,7 @@ import (
 	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/handler"
 )
@@ -41,8 +42,16 @@ func CreateAttentionBoardReadHandler(
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
+	pages *vaultapi.Pages,
 ) http.Handler {
-	return handler.NewAttentionBoardReadHandler(store, claims, provenance, speakEnabled, vaultDir)
+	return handler.NewAttentionBoardReadHandler(
+		store,
+		claims,
+		provenance,
+		speakEnabled,
+		vaultDir,
+		handler.WithVaultPages(pages),
+	)
 }
 
 // CreateWhoNeedsMeHandler creates the handler that returns who-needs-me's answer
@@ -313,6 +322,7 @@ func CreateAttentionStreamHandler(
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
+	pages *vaultapi.Pages,
 	metrics pkg.Metrics,
 ) http.Handler {
 	return handler.NewAttentionStreamHandler(
@@ -323,6 +333,7 @@ func CreateAttentionStreamHandler(
 		speakEnabled,
 		vaultDir,
 		metrics,
+		handler.WithVaultPages(pages),
 	)
 }
 

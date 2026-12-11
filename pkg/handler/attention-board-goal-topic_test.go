@@ -156,6 +156,10 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 			),
 			false,
 			vault,
+			// No vault-api snapshot: every case here resolves its links from the
+			// task index's own `goals:` rung, not from a page stamp, so the
+			// session→page index has nothing to contribute.
+			nil,
 		)
 	}
 
@@ -341,6 +345,7 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 			),
 			false,
 			"",
+			nil,
 		)
 
 		row := rowOf(page, item.ItemID)

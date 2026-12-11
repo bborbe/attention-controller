@@ -16,6 +16,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // sessionPageIndexWindow bounds how often the stream re-reads the goal and topic
@@ -70,7 +71,9 @@ func NewAttentionStreamHandler(
 	speakEnabled bool,
 	vaultDir string,
 	metrics pkg.Metrics,
+	opts ...Option,
 ) http.Handler {
+	options := applyOptions(opts)
 	handler := &attentionStreamHandler{
 		store:        store,
 		claims:       claims,
@@ -79,6 +82,7 @@ func NewAttentionStreamHandler(
 		speakEnabled: speakEnabled,
 		vaultName:    vaultNameFromDir(vaultDir),
 		vaultDir:     vaultDir,
+		vaultPages:   options.pages,
 	}
 	// ⚠️ One renderer per handler, and the handler is built once per process
 	// (`factory.CreateAttentionStreamHandler` is called from
@@ -101,7 +105,11 @@ type attentionStreamHandler struct {
 	// times a second over every item the board holds, and a directory scan per
 	// row would re-read both page directories hundreds of times a second.
 	vaultDir string
-	pagesMu  sync.Mutex
+	// vaultPages is the shared goal/topic snapshot the session→page index is
+	// built from. It carries its own TTL, so the window below only bounds how
+	// often the map is rebuilt, not how often the vault is asked.
+	vaultPages *vaultapi.Pages
+	pagesMu    sync.Mutex
 	pagesAt  time.Time
 	pages    *pkg.SessionPageIndex
 	board    *boardRenderer
@@ -111,13 +119,14 @@ type attentionStreamHandler struct {
 // provenanceCacheWindow — the same window the host snapshot uses, for the same
 // reason: a scan that runs on every stream wake multiplies by the number of
 // connected clients.
-func (a *attentionStreamHandler) sessionPages(now time.Time) *pkg.SessionPageIndex {
+func (a *attentionStreamHandler) sessionPages(ctx context.Context) *pkg.SessionPageIndex {
 	a.pagesMu.Lock()
 	defer a.pagesMu.Unlock()
+	now := time.Now()
 	if a.pages != nil && now.Sub(a.pagesAt) < sessionPageIndexWindow {
 		return a.pages
 	}
-	a.pages = pkg.NewSessionPageIndex(a.vaultDir)
+	a.pages = pkg.NewSessionPageIndex(ctx, a.vaultPages)
 	a.pagesAt = now
 	return a.pages
 }
@@ -498,7 +507,7 @@ func (a *attentionStreamHandler) render(
 		views:  make(map[string]string, len(items)),
 		inputs: make(map[string]rowInput, len(items)),
 	}
-	pages := a.sessionPages(time.Now())
+	pages := a.sessionPages(ctx)
 	for _, item := range items {
 		key := item.ItemID.String()
 		input := rowInput{

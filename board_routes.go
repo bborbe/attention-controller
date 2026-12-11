@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
@@ -75,6 +76,12 @@ func (a *application) registerBoardRoutes(
 	// ⚠️ Wrapped so each stream ends when this process's context does:
 	// Shutdown never cancels a request context, so an open stream would
 	// otherwise outlive the graceful drain and hold SIGTERM up.
+	// One goal/topic snapshot for the whole process: it carries its own TTL, so
+	// every board render and every stream wake shares one list call per window
+	// rather than one per row. Built here because this is the one place both
+	// handlers are wired, and they must read the same snapshot.
+	vaultPages := vaultapi.NewPages(vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret))
+
 	router.Path("/api/1.0/attention/stream").
 		Methods(http.MethodGet).
 		Handler(handler.NewShutdownAwareHandler(ctx.Done(), factory.CreateAttentionStreamHandler(
@@ -84,6 +91,7 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultPages,
 			boardMetrics,
 		)))
 
@@ -102,6 +110,7 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultPages,
 		))
 	return nil
 }

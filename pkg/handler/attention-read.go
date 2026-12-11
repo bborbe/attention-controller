@@ -65,7 +65,9 @@ func NewAttentionBoardReadHandler(
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
+	opts ...Option,
 ) http.Handler {
+	options := applyOptions(opts)
 	vaultName := vaultNameFromDir(vaultDir)
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
@@ -87,7 +89,7 @@ func NewAttentionBoardReadHandler(
 					speakEnabled,
 					vaultName,
 					vaultDir,
-					pkg.NewSessionPageIndex(vaultDir),
+					pkg.NewSessionPageIndex(ctx, options.pages),
 				)
 				if err := libhttp.SendJSONResponse(ctx, resp, board, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
