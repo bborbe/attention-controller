@@ -38,6 +38,7 @@ var otherNamespace = []string{
 
 	"/api/1.0/sessions",
 	"/api/1.0/sweep",
+	"/api/1.0/panes",
 }
 
 // ownRouteAllowList names the routes this repo serves that are NOT cross-daemon
@@ -306,7 +307,7 @@ func checkServedRoutesExist(t *testing.T, rows []row, routes map[string]string) 
 func checkCallerRowsExist(t *testing.T, rows []row, literals map[string]string) {
 	t.Helper()
 	for _, r := range rows {
-		if r.direction != thisRepo+" → "+otherRepo {
+		if !strings.HasPrefix(r.direction, thisRepo+" → "+otherRepo) {
 			continue
 		}
 		called := false
@@ -382,7 +383,9 @@ func methodsFor(methods map[string][]string, rowRoute string) []string {
 
 func listedAsCall(rows []row, lit string) bool {
 	for _, r := range rows {
-		if r.direction == thisRepo+" → "+otherRepo && covers(r.route, lit) {
+		// A row whose serving side is not merged yet carries a suffix after the
+		// arrow ("... (serving side pending)"); the caller side is still this repo.
+		if strings.HasPrefix(r.direction, thisRepo+" → "+otherRepo) && covers(r.route, lit) {
 			return true
 		}
 	}
