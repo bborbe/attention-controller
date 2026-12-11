@@ -25,7 +25,7 @@ import (
 // as already answered — it must not retry, and it must not route its own answer
 // anyway, which would reinstate the duplicate the guard exists to prevent.
 func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
-	return NewAttentionAnswerHandlerWithObserver(store, nil)
+	return NewAttentionAnswerHandlerWithObserver(store, nil, nil, nil)
 }
 
 // NewAttentionAnswerHandlerWithObserver creates the answer handler with an
@@ -36,14 +36,41 @@ func NewAttentionAnswerHandler(store pkg.AttentionStore) http.Handler {
 // registry, a blocking log sink or a panicking verifier cannot change which
 // answer wins the compare-and-set. A nil observer is the historical behaviour
 // and is what the transition tests use.
+//
+// refusals counts the answers enforcement refused. A nil counter is legal — a
+// spec that only reads the response does not need one — and a refusal is never
+// dropped for want of it: the log line is written either way.
 func NewAttentionAnswerHandlerWithObserver(
 	store pkg.AttentionStore,
 	observer *AnswererObserver,
+	enforcement AnswererVerifier,
+	refusals pkg.AnswerRefusalCounter,
 ) http.Handler {
+	return NewAttentionAnswerHandlerWithRefusals(store, observer, enforcement, refusals, nil)
+}
+
+// NewAttentionAnswerHandlerWithRefusals creates the answer handler with both
+// refusal sinks injectable: the counter and the line.
+//
+// A nil refusalsLog falls back to the glog sink, which is what the process
+// uses. The port exists so a spec can assert what the line says — the refusal's
+// content is a criterion, and glog's files are not readable from a spec.
+func NewAttentionAnswerHandlerWithRefusals(
+	store pkg.AttentionStore,
+	observer *AnswererObserver,
+	enforcement AnswererVerifier,
+	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
+) http.Handler {
+	if refusalsLog == nil {
+		refusalsLog = NewGlogRefusalLogger()
+	}
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store, observer)
+				return handleAttentionAnswer(
+					ctx, resp, req, store, observer, enforcement, refusals, refusalsLog,
+				)
 			},
 		),
 	)
@@ -55,6 +82,9 @@ func handleAttentionAnswer(
 	req *http.Request,
 	store pkg.AttentionStore,
 	observer *AnswererObserver,
+	enforcement AnswererVerifier,
+	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -136,16 +166,36 @@ func handleAttentionAnswer(
 	// Hand the observation off and do not wait for it. A single non-blocking
 	// send: the queue is bounded and a full queue drops the audit line rather
 	// than delaying the settlement below.
-	observer.Observe(
-		itemID,
-		Presented{
-			BoardToken:   req.Header.Get(BoardTokenHeader),
-			Declared:     request.AnsweredBy,
-			ResolvedBy:   request.ResolvedBy,
-			ChildSession: req.Header.Get(ChildSessionHeader),
-			ChildToken:   req.Header.Get(ChildTokenHeader),
-		},
+	presented := Presented{
+		BoardToken:   req.Header.Get(BoardTokenHeader),
+		Declared:     request.AnsweredBy,
+		ResolvedBy:   request.ResolvedBy,
+		ChildSession: req.Header.Get(ChildSessionHeader),
+		ChildToken:   req.Header.Get(ChildTokenHeader),
+	}
+	// The recorded client is built here, once, because two callers need it: the
+	// refusal line (which must name it) and the stored answer (which records it).
+	// Building it twice from the same request would be two reads of one fact.
+	client := answeredClientFromRequest(req, request.Automation)
+	// Enforcement runs ON the request path, unlike observation: a refusal has to
+	// happen before the transition, or the card has already settled. It is off
+	// unless a separate switch turned it on — the shipped observation flag keeps
+	// meaning observe, so an upgrade never silently starts refusing.
+	proved, err := deriveAndEnforce(
+		ctx, enforcement, presented, itemID, store, refusals, refusalsLog, client,
 	)
+	if err != nil {
+		return err
+	}
+	observer.Observe(itemID, presented)
+	// answered_by is the ARM, and under enforcement the only arm stored is one a
+	// check proved. A body's declaration is evidence, never the record: the
+	// operator channel stores `operator` even though the page declares
+	// `attention-board`, and a refused answer stores nothing at all.
+	answeredBy := request.AnsweredBy
+	if proved != nil && proved.Outcome == AnswererVerified {
+		answeredBy = proved.Arm
+	}
 	resolvedBy, err := answerResolver(ctx, request.ResolvedBy, request.InvocationID)
 	if err != nil {
 		return err
@@ -153,15 +203,16 @@ func handleAttentionAnswer(
 	item, err := store.Answer(
 		ctx,
 		itemID,
-		request.AnsweredBy,
+		answeredBy,
 		resolvedBy,
 		request.Decision,
 		request.Answer,
 		request.Answers,
 		// Composed here rather than accepted from the body: the two derived
 		// members come from the request itself, and only the automation hint
-		// comes from what the page posted.
-		answeredClientFromRequest(req, request.Automation),
+		// comes from what the page posted. Built above, once, so the refusal line
+		// and the stored record cannot disagree about who the client was.
+		client,
 		// The route lands WITH the transition, never beside it — the whole point
 		// of carrying it through Answer rather than through a field-write route.
 		pkg.AnswerRoute{RequestID: request.RequestID, Policy: request.Policy},
@@ -222,6 +273,125 @@ func answerResolver(ctx context.Context, resolvedBy, invocationID string) (strin
 // decision or answer is deliberately not rejected: the schema declines to add
 // those rules, so an empty value stores an item with nothing recorded. Only a
 // present-and-wrong value fails.
+// deriveAndEnforce derives the answerer's identity once and, when enforcement is
+// on, refuses an answer that must be proved and is not.
+//
+// The identity is returned so the caller stores the arm the check proved rather
+// than the body's declaration. Deriving it twice could disagree: the session
+// registry is live state, so a session that ends between the two reads would be
+// refused by one and recorded by the other.
+//
+// A nil enforcement is the observe-only build and does no work at all.
+func deriveAndEnforce(
+	ctx context.Context,
+	enforcement AnswererVerifier,
+	presented Presented,
+	itemID pkg.ItemID,
+	store pkg.AttentionStore,
+	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
+	client *pkg.AnsweredClient,
+) (*AnswererIdentity, error) {
+	if enforcement == nil {
+		return nil, nil
+	}
+	identity := enforcement.VerifyValues(presented)
+	if err := refuseUnverified(
+		ctx, identity, presented, itemID, store, refusals, refusalsLog, client,
+	); err != nil {
+		return nil, err
+	}
+	return &identity, nil
+}
+
+// refuseUnverified refuses an answer whose identity the controller could not
+// prove, when it is one that must be proven: a declared operator arm, an answer
+// to an operator-tier card, or an answer to a manager-tier card.
+//
+// It refuses only those classes on purpose. A worker answering a routine card has
+// no operator identity to prove and must keep working — refusing every unverified
+// answer would take the board down for the callers release 2 has not moved yet,
+// which is the outage this whole rollout exists to avoid.
+//
+// The manager-tier class is the second half of the same rule: an approve card
+// the classifier routed to a manager was routed there BECAUSE the command is not
+// the operator's, so an answer that settles it must name a session the
+// controller can prove is live. Without this the manager tier was a routing
+// decision with no verification behind it.
+func refuseUnverified(
+	ctx context.Context,
+	identity AnswererIdentity,
+	presented Presented,
+	itemID pkg.ItemID,
+	store pkg.AttentionStore,
+	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
+	client *pkg.AnsweredClient,
+) error {
+	if identity.Outcome == AnswererVerified {
+		return nil
+	}
+	operatorCard := false
+	managerCard := false
+	if item, err := store.Get(ctx, itemID); err == nil {
+		operatorCard = pkg.AnswerTargetsOperator(item)
+		managerCard = pkg.AnswerTargetsManager(item)
+	}
+	if !pkg.IsOperatorArm(presented.Declared) && !operatorCard && !managerCard {
+		return nil
+	}
+	// ⚠️ The line names the recorded client as well as the item, the declared arm
+	// and the reason: "who tried" is the whole question a refusal raises, and the
+	// client is the one part of it the request cannot be trusted to have written
+	// for us (RemoteAddr is server-read). A refusal that omits it leaves a reader
+	// unable to tell a script from a stale browser tab.
+	entry := RefusalEntry{
+		ItemID:   itemID,
+		Declared: presented.Declared,
+		Outcome:  identity.Outcome,
+		Reason:   identity.Reason,
+	}
+	if client != nil {
+		entry.UserAgent = client.UserAgent
+		entry.RemoteAddr = client.RemoteAddr
+	}
+	refusalsLog.Refused(entry)
+	// The counter is evidence the refusal happened, never a reason to refuse:
+	// a nil sink is legal and a counter failure must not turn a 403 into a 500.
+	if refusals != nil {
+		refusals.AnswerRefusedTotalCounterInc("answer", identity.Outcome.String(), "enforce")
+	}
+	// ⚠️ 401 and 403 are different failures with different fixes. A request that
+	// carried NO evidence at all is unauthenticated — the fix is to present the
+	// channel. One that carried evidence which did not authorize the declared arm
+	// is forbidden — the fix is to stop claiming that arm. Collapsing both into
+	// 403 tells a caller with no credential to re-examine a credential it never
+	// sent.
+	status, code, message := http.StatusForbidden, libhttp.ErrorCodeForbidden,
+		"the answerer's identity could not be verified"
+	if !presentedCredential(presented) {
+		status, code, message = http.StatusUnauthorized, libhttp.ErrorCodeUnauthorized,
+			"the answerer presented no identity"
+	}
+	return libhttp.WrapWithDetails(
+		errors.New(ctx, message),
+		code,
+		status,
+		map[string]any{
+			"item_id": itemID.String(),
+			"outcome": identity.Outcome.String(),
+			"reason":  identity.Reason,
+		},
+	)
+}
+
+// presentedCredential reports whether the request carried any evidence of who
+// sent it. An operator arm with no board token, no child pair and no
+// resolved_by presented nothing at all.
+func presentedCredential(presented Presented) bool {
+	return presented.BoardToken != "" || presented.ChildToken != "" || presented.ResolvedBy != ""
+}
+
 func validateAnswerRequest(
 	ctx context.Context,
 	decision pkg.Decision,
