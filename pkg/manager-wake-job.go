@@ -421,6 +421,15 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// a session being GONE, and a gone session is never in `pass.managers` — so
 	// the loop below can never reach its card.
 	pass.reapOrphanedParkCards()
+	// The wake record is pruned once per pass and never on a delivery check's
+	// path: the prune walks every key, so pruning per item would put the
+	// full-bucket cost straight back where the prefix scan just removed it.
+	// ⚠️ Fail-open: an unpruned bucket costs disk, a failed pass costs a wake.
+	if pruned, err := pass.job.store.PruneWakeEvents(ctx, j.currentDateTimeGetter.Now()); err != nil {
+		glog.Warningf("job=manager-wake action=wake_prune_failed error=%v", err)
+	} else if pruned > 0 {
+		glog.V(2).Infof("job=manager-wake action=wake_prune pruned=%d", pruned)
+	}
 	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
 	// resolveFleetManager, liveManagers, addLiveGoalOwners (a ReadDir walk over
 	// goal pages) and resolveProvenance. It is deliberately NOT called read_s:
