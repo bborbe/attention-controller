@@ -22,6 +22,7 @@ import (
 	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/factory"
+	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
 // recordingIngestStore is a scripted store that records what the sink asked it
@@ -109,6 +110,31 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(request.AnswerMechanism).To(Equal(pkg.AnswerMechanism("permission")))
 		Expect(request.Payload).To(Equal(pkg.Payload("run rm -rf")))
 		Expect(request.AskedAt).NotTo(BeNil())
+	})
+
+	It("binds a permission card's expiry to its park deadline", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		Expect(sink.Open(ctx, record("permission", "run rm -rf", `{}`))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		request := store.requests[0]
+		Expect(request.AskedAt).NotTo(BeNil())
+		Expect(request.ExpiresAt).NotTo(BeNil(),
+			"a permission card must not carry the store's 24 h default — it outlives its park")
+		want := request.AskedAt.Add(libtime.Duration(windows.Default.HeadlessPark()))
+		Expect(request.ExpiresAt.Time().Equal(want.Time())).To(BeTrue(),
+			"the card must expire at its park deadline, not ~24 h later")
+	})
+
+	It("leaves a question card's expiry to the store default", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		Expect(sink.Open(ctx, record("question", "which option?", `{}`))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].ExpiresAt).To(BeNil(),
+			"a question's park is the child tool's own hold, not the wrapper timeout")
 	})
 
 	It("binds a permission card to the wrapper's pending request at creation", func() {
@@ -706,7 +732,10 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 	})
 
 	It("keeps a manager's permission gate at session kind (out of scope)", func() {
-		ts := float64(1700000000)
+		// A live ask: the sink binds a permission card's `expires_at` to its park
+		// deadline (ask time + HeadlessPark), so a fixed 2023 `ts` would expire the
+		// card before this read and the kind assertion would never run.
+		ts := float64(time.Now().Unix())
 		permission := pkg.EventIngestRecord{
 			ItemID: "manager-permission", SessionID: goalManager, Kind: "permission",
 			TS: &ts, Open: true, Detail: "Bash: ls",

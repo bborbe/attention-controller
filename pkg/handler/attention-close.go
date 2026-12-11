@@ -140,6 +140,20 @@ func wrapItemError(ctx context.Context, err error, itemID pkg.ItemID, what strin
 		return wrapItemResponse(
 			ctx, err, what, pkg.ErrorCodeHeldCardCloseNeedsArm, http.StatusConflict, itemID,
 		)
+	case errors.Is(err, pkg.ErrUnansweredQuestionClose):
+		// The card is open, unanswered and carries options: it is a live question
+		// put to the operator, and a non-operator arm may not retire it. The fix
+		// is to leave it to the operator (or withdraw it naming no arm), not to
+		// correct a body — so this is its own code, not ErrorCodeValidation.
+		return wrapItemResponse(
+			ctx, err, what, pkg.ErrorCodeUnansweredQuestionClose, http.StatusConflict, itemID,
+		)
+	case errors.Is(err, pkg.ErrParkCardCloseWhileParked):
+		// The card reports a prompt in another session's pane. It closes when
+		// that prompt resolves, so the fix is to answer in the pane.
+		return wrapItemResponse(
+			ctx, err, what, pkg.ErrorCodeParkCardCloseWhileParked, http.StatusConflict, itemID,
+		)
 	default:
 		return wrapItemResponse(
 			ctx,

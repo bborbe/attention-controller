@@ -146,6 +146,14 @@ type Item struct {
 	// Empty reads as operator (the fail-open default). Derived at raise and moved
 	// only by escalation. See the schema page.
 	Target Target `json:"target,omitempty"`
+	// Subject names what this card is ABOUT when that is not the session that
+	// raised it — a manager's card about a task row it does not own. Stored as a
+	// kind, a vault and a page NAME; the path is resolved at render against the
+	// live vault, so a renamed or deleted page renders no link rather than a
+	// wrong one. ⚠️ It never feeds Target: a producer says what its card is
+	// about, never who answers it. Absent on the ordinary card, which is about
+	// its own session. See [[Attention Item Schema]] § Fields.
+	Subject *Subject `json:"subject,omitempty"`
 	// EscalateAt is when an unanswered item's Target moves one tier up (worker's
 	// manager -> topic -> fleet -> operator). ⚠️ COMPUTED by the controller from
 	// the target's tier — never producer-set: a deadline a producer could set is
@@ -265,6 +273,17 @@ type Item struct {
 	// unflagging clears both. Distinct from AnsweredAt, which records that a
 	// question was answered — a flag records that it should not have been asked.
 	FlaggedAt *libtime.DateTime `json:"flagged_at,omitempty"`
+	// HiddenAt is when the operator took this card off their board without
+	// answering or closing it, stamped by the store from its own clock — never
+	// supplied by the caller. It is not an answer, not a close and not a flag:
+	// State, AnsweredAt, AnsweredBy and FlagReason are all left exactly as they
+	// were, so the item stays open, answerable and closeable. What it changes is
+	// one render decision — the board's `hidden` filter withholds the row by
+	// default. Distinct from FlaggedAt because a flag asserts "this should never
+	// have reached me" and feeds the weekly per-producer misroute count, while a
+	// live park card is correctly routed: hiding it is not a misroute claim.
+	// See the schema page's § The corner X's park row.
+	HiddenAt *libtime.DateTime `json:"hidden_at,omitempty"`
 	// Rating is the operator's 👍/👎 judgement of the card — "up", "down", or
 	// empty for unrated. It is a measurement and nothing else: it is not an
 	// answer, not a transition and not a flag, it may be written in any state

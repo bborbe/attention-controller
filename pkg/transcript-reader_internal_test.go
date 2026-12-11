@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -231,6 +232,89 @@ var _ = Describe("transcript reader", func() {
 			}
 			Expect(scans).To(Equal(1))
 		})
+
+		It("scans an unchanged transcript once across repeated gate-evidence reads", func() {
+			// ⚠️ The wake pass calls GateEvidence once per manager per pass. Measured
+			// 2026-12-09 on v0.133.0: gatereads_s was 99.9 % of the transcript arm and
+			// 88.2 % of a 2.467 s pass, and every pass re-read the tail. This spec is
+			// the proof that an unchanged transcript now costs a Stat, not a read.
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":"something else"}}`+"\n")
+			concrete, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			scans := 0
+			countScans(concrete, &scans)
+			path := concrete.Path(sessionID)
+			Expect(path).NotTo(BeEmpty())
+
+			for i := 0; i < 5; i++ {
+				Expect(reader.GateEvidence(path)).NotTo(BeZero())
+			}
+			Expect(scans).To(Equal(1))
+		})
+
+		It("re-reads gate evidence once the transcript grows", func() {
+			// The cache is keyed on (size, mtime); an append must invalidate it or a
+			// closer that arrived after the last pass would never be seen.
+			writeTranscript(root, sessionID,
+				`{"type":"user","message":{"content":"first"}}`+"\n")
+			concrete, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			scans := 0
+			countScans(concrete, &scans)
+			path := concrete.Path(sessionID)
+
+			first := reader.GateEvidence(path)
+			Expect(scans).To(Equal(1))
+
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = f.WriteString(
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n",
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Close()).To(Succeed())
+
+			second := reader.GateEvidence(path)
+			Expect(scans).To(Equal(2))
+			Expect(second.LastAssistantText).NotTo(Equal(first.LastAssistantText))
+		})
+
+		It(
+			"keeps a whole wake pass cached when the pass touches more paths than the old cap",
+			func() {
+				// ⚠️ The cap must exceed the touched-per-pass population, or the cache
+				// evicts its own writes and every session pays the tail read every pass.
+				// Measured 2026-12-10 on v0.137.1: touched_per_pass 322 against a cap of
+				// 64, and `readTranscriptWindow` read 8.81 GB / 11.39 % flat over 19 m.
+				concrete, ok := reader.(*transcriptReader)
+				Expect(ok).To(BeTrue())
+				scans := 0
+				countScans(concrete, &scans)
+
+				// 80 is above the old 64 cap and below the new one, so the second pass
+				// discriminates: every path must hit, not just the last 64 written.
+				const passSize = 80
+				paths := make([]string, 0, passSize)
+				for i := 0; i < passSize; i++ {
+					paths = append(paths, writeTranscript(
+						root,
+						fmt.Sprintf("%08d-2222-3333-4444-555555555555", i),
+						`{"type":"user","message":{"content":"x"}}`+"\n",
+					))
+				}
+
+				for _, path := range paths {
+					Expect(reader.GateEvidence(path)).NotTo(BeZero())
+				}
+				Expect(scans).To(Equal(passSize))
+
+				for _, path := range paths {
+					Expect(reader.GateEvidence(path)).NotTo(BeZero())
+				}
+				Expect(scans).To(Equal(passSize))
+			},
+		)
 
 		It("keeps one line's proof without evicting a sibling line's", func() {
 			writeTranscript(root, sessionID,
@@ -482,9 +566,275 @@ var _ = Describe("transcript reader", func() {
 			Expect(name).To(BeEmpty())
 		})
 	})
+
+	// ⚠️ These pin the prefiltered, one-pass closer-tail decode against the
+	// semantics the two separate readers documented. The prefilter skips lines
+	// by BYTES and the block struct drops `content`, so every shape below is a
+	// way that could silently change a closer without any test failing on the
+	// happy path.
+	Describe("closer-tail decode", func() {
+		It("reads both facts from one pass, agreeing with the per-fact readers", func() {
+			tail := strings.Join([]string{
+				`{"type":"system","subtype":"hook","content":"no closer bytes here"}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1",` +
+					`"content":[{"type":"text","text":"tool output that must not become the closer"}]}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"},` +
+					`{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`,
+				// ⚠️ An OLDER call's result must not clear the newer pending slot.
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}`,
+			}, "\n")
+
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeTrue())
+			Expect(facts.LastAssistantText).To(Equal("closing: pick"))
+			Expect(facts.PendingToolKnown).To(BeTrue())
+			Expect(facts.PendingToolCall).To(Equal("AskUserQuestion"))
+
+			text, textOK := lastAssistantTextFromTail([]byte(tail))
+			Expect(text).To(Equal(facts.LastAssistantText))
+			Expect(textOK).To(Equal(facts.AssistantTextKnown))
+			name, nameOK := pendingToolCallFromTail([]byte(tail))
+			Expect(name).To(Equal(facts.PendingToolCall))
+			Expect(nameOK).To(Equal(facts.PendingToolKnown))
+		})
+
+		It("feeds GateEvidence the same facts as the per-fact readers", func() {
+			path := writeTranscript(
+				root,
+				sessionID,
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"},`+
+					`{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`+"\n",
+			)
+			evidence := reader.GateEvidence(path)
+			Expect(evidence.AssistantTextKnown).To(BeTrue())
+			Expect(evidence.LastAssistantText).To(Equal("closing: pick"))
+			Expect(evidence.PendingToolKnown).To(BeTrue())
+			Expect(evidence.PendingToolCall).To(Equal("AskUserQuestion"))
+		})
+
+		It("ignores a line the prefilter lets through but that holds no closer block", func() {
+			// `"assistant"` appears as a subtype, so the line passes the byte
+			// prefilter — but it is a `system` record with no message, so it
+			// contributes nothing.
+			tail := strings.Join([]string{
+				`{"type":"system","subtype":"assistant","text":"a system record naming the type"}`,
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-7"}]}}`,
+			}, "\n")
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.PendingToolKnown).To(BeFalse())
+		})
+
+		It("clears the pending slot without reading the tool result's output", func() {
+			// The block struct drops `content`, so a tool_result's payload is never
+			// copied — but the slot must still close on its tool_use_id.
+			big := strings.Repeat("x", 4096)
+			tail := strings.Join([]string{
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+				`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1",` +
+					`"is_error":true,"content":"` + big + `"}]}}`,
+			}, "\n")
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.PendingToolKnown).To(BeFalse())
+			Expect(facts.PendingToolCall).To(BeEmpty())
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+		})
+
+		It("treats a bare-string content as holding no closer block", func() {
+			facts := closerTailFromTail(
+				[]byte(`{"type":"assistant","message":{"content":"just a string"}}`),
+			)
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.PendingToolKnown).To(BeFalse())
+		})
+
+		It("rejects a text block on a non-assistant record", func() {
+			// ⚠️ The record carries a `tool_result` block so the line passes the
+			// byte prefilter; its `text` block must still be ignored, because only
+			// an assistant record can carry the closer.
+			tail := `{"type":"user","message":{"content":[{"type":"text","text":"user said"},` +
+				`{"type":"tool_result","tool_use_id":"tu-1"}]}}`
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeFalse())
+			Expect(facts.LastAssistantText).To(BeEmpty())
+		})
+
+		// ⚠️ The oracle is the pre-prefilter implementation, kept verbatim below.
+		// The pinning Its above name shapes a human thought of; this compares the
+		// new decode against the old one over shapes nobody named, which is what
+		// makes the equivalence claim evidence rather than assertion.
+		//
+		// The new decode is deliberately MORE lenient on fields it no longer reads
+		// (`is_error` typing, a block's `content`), so no shape here malforms one of
+		// those — a transcript cannot produce it.
+		It("agrees with the pre-prefilter implementation on every transcript shape", func() {
+			shapes := []struct {
+				name string
+				tail string
+			}{
+				{"assistant text then a user tool_result", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-9"}]}}`,
+				}, "\n")},
+				{"two calls, the older result must not clear the newer", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash"}]}}`,
+					`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-2","name":"AskUserQuestion"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}`,
+				}, "\n")},
+				{"text and tool_use in one record, then its result", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"a"},` +
+						`{"type":"tool_use","id":"tu-3","name":"Bash"}]}}`,
+					`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-3"}]}}`,
+				}, "\n")},
+				{"a non-assistant text block", `{"type":"user","message":{"content":[` +
+					`{"type":"text","text":"user said"},{"type":"tool_result","tool_use_id":"tu-1"}]}}`},
+				{
+					"nested tool output holding a text block",
+					`{"type":"user","message":{"content":[` +
+						`{"type":"tool_result","tool_use_id":"tu-1","content":[{"type":"text","text":"out"}]}]}}`,
+				},
+				{"an empty text block after a non-empty one", strings.Join([]string{
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"kept"}]}}`,
+					`{"type":"assistant","message":{"content":[{"type":"text","text":""}]}}`,
+				}, "\n")},
+				{"message null", `{"type":"assistant","message":null}`},
+				{"empty content array", `{"type":"assistant","message":{"content":[]}}`},
+				{"object content", `{"type":"assistant","message":{"content":{}}}`},
+				{
+					"bare string content",
+					`{"type":"assistant","message":{"content":"just a string"}}`,
+				},
+				{"malformed block id", `{"type":"assistant","message":{"content":[` +
+					`{"type":"tool_use","id":5,"name":"Bash"}]}}`},
+				{"pretty-printed spacing", `{ "type" : "assistant" , "message" : { "content" : [ ` +
+					`{ "type" : "text" , "text" : "spaced" } ] } }`},
+				{
+					"crlf endings",
+					`{"type":"assistant","message":{"content":[{"type":"text","text":"crlf"}]}}` +
+						"\r\n" +
+						`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1"}]}}` +
+						"\r\n",
+				},
+				{"a system record naming the type", `{"type":"system","subtype":"assistant"}`},
+				{"a torn trailing line", `{"type":"assistant","message":{"content":[` +
+					`{"type":"text","text":"ok"}]}}` + "\n" + `{"type":"assistant","mess`},
+			}
+			for _, shape := range shapes {
+				facts := closerTailFromTail([]byte(shape.tail))
+				text, textOK := legacyLastAssistantTextFromTail([]byte(shape.tail))
+				name, nameOK := legacyPendingToolCallFromTail([]byte(shape.tail))
+				Expect(facts.LastAssistantText).To(Equal(text), shape.name)
+				Expect(facts.AssistantTextKnown).To(Equal(textOK), shape.name)
+				Expect(facts.PendingToolCall).To(Equal(name), shape.name)
+				Expect(facts.PendingToolKnown).To(Equal(nameOK), shape.name)
+			}
+		})
+	})
+
+	// ⚠️ walkTranscriptLines replaced bytes.Split only to drop the per-line slice
+	// header, so the ONE thing that can silently regress is its line set: a
+	// dropped unterminated final line, or a CRLF line cut one byte off, changes a
+	// closer with no other test failing. The oracle is bytes.Split itself — the
+	// call the walk replaced — not a restatement of what the walk does.
+	Describe("closer-tail line walk", func() {
+		It("visits exactly the lines bytes.Split visits", func() {
+			shapes := []struct {
+				name string
+				tail string
+			}{
+				{"empty tail", ""},
+				{"one unterminated line", "a"},
+				{"one terminated line", "a\n"},
+				{"trailing blank line", "a\n\n"},
+				{"no trailing newline", "a\nb"},
+				{"torn final line, no trailing newline", "a\nb\n{\"type\":\"assis"},
+				{"crlf endings", "a\r\nb\r\n"},
+				{"crlf, no trailing newline", "a\r\nb"},
+				{"lone cr", "a\rb"},
+				{"only newlines", "\n\n\n"},
+			}
+			for _, shape := range shapes {
+				var visited [][]byte
+				walkTranscriptLines([]byte(shape.tail), func(line []byte) {
+					visited = append(visited, line)
+				})
+				want := bytes.Split([]byte(shape.tail), []byte("\n"))
+				Expect(visited).To(HaveLen(len(want)), shape.name)
+				for i := range want {
+					Expect(visited[i]).To(Equal(want[i]), "%s: line %d", shape.name, i)
+				}
+			}
+		})
+
+		It("reads a closer out of an unterminated final line", func() {
+			// ⚠️ The behavioural half of the pin above: a walk that stopped at the
+			// last separator would still pass every terminated-line shape, and
+			// would report this transcript as carrying no pending call.
+			tail := `{"type":"assistant","message":{"content":[{"type":"text","text":"closing: pick"}]}}` +
+				"\n" +
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-9","name":"Bash"}]}}`
+			facts := closerTailFromTail([]byte(tail))
+			Expect(facts.AssistantTextKnown).To(BeTrue())
+			Expect(facts.LastAssistantText).To(Equal("closing: pick"))
+			Expect(facts.PendingToolKnown).To(BeTrue())
+			Expect(facts.PendingToolCall).To(Equal("Bash"))
+		})
+	})
 })
 
-var _ = Describe("recent tail cache", func() {
+// legacyLastAssistantTextFromTail is the pre-prefilter implementation, kept
+// verbatim as the differential oracle for closerTailFromTail. Do not "improve"
+// it — its whole value is being the code the change replaced.
+func legacyLastAssistantTextFromTail(tail []byte) (string, bool) {
+	text := ""
+	found := false
+	for _, line := range bytes.Split(tail, []byte("\n")) {
+		record, ok := decodeTranscriptRecord(line)
+		if !ok || record.Type != "assistant" || record.Message == nil {
+			continue
+		}
+		for _, block := range transcriptContentBlocks(record.Message.Content) {
+			if block.Type == "text" && block.Text != "" {
+				text = block.Text
+				found = true
+			}
+		}
+	}
+	return text, found
+}
+
+// legacyPendingToolCallFromTail is the pre-prefilter implementation, kept
+// verbatim as the differential oracle for closerTailFromTail.
+func legacyPendingToolCallFromTail(tail []byte) (string, bool) {
+	pending := false
+	pendingID := ""
+	pendingName := ""
+	for _, line := range bytes.Split(tail, []byte("\n")) {
+		record, ok := decodeTranscriptRecord(line)
+		if !ok || record.Message == nil {
+			continue
+		}
+		for _, block := range transcriptContentBlocks(record.Message.Content) {
+			switch block.Type {
+			case "tool_use":
+				pendingID = block.ID
+				pendingName = block.Name
+				pending = true
+			case "tool_result":
+				if pending && block.ToolUseID == pendingID {
+					pending = false
+					pendingID = ""
+					pendingName = ""
+				}
+			}
+		}
+	}
+	return pendingName, pending
+}
+
+var _ = Describe("channel abort facts cache", func() {
 	const cacheSessionID = "22222222-3333-4444-5555-666666666666"
 
 	var root string
@@ -497,120 +847,293 @@ var _ = Describe("recent tail cache", func() {
 		concrete = cast
 	})
 
-	It("serves the same tail while the transcript is unchanged", func() {
-		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
+	// channelAbortLine renders one tool_result record carrying the closed-channel
+	// wording at a fixed stamp.
+	channelAbortLine := func(stamp string) string {
+		return `{"type":"user","timestamp":"` + stamp + `","message":{"content":[` +
+			`{"type":"tool_result","is_error":true,"content":` +
+			`"Tool permission request failed: AbortError: Stream closed"}]}}` + "\n"
+	}
+	plainLine := func(stamp string) string {
+		return `{"type":"assistant","timestamp":"` + stamp + `","message":{"content":` +
+			`[{"type":"text","text":"working"}]}}` + "\n"
+	}
 
-		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("serves the same facts while the transcript is unchanged", func() {
+		path := writeTranscript(root, cacheSessionID, channelAbortLine("2026-11-19T12:00:00Z"))
+
+		first, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		second, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		Expect(first.AnchorFound).To(BeTrue())
+		Expect(first.Aborts).To(HaveLen(1))
+		second, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
-		Expect(second).To(Equal(first))
+		Expect(second.Aborts).To(Equal(first.Aborts))
+		Expect(second.Anchor).To(Equal(first.Anchor))
 	})
 
-	It("invalidates the cache when the transcript grows", func() {
-		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("scans only the appended delta and equals a fresh scan of the grown file", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		Expect(os.WriteFile(
 			path,
-			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
 			0o600,
 		)).To(Succeed())
 
-		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		grown, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(grown)).To(ContainSubstring(`"assistant"`))
-	})
-
-	It("keeps the cached tail a superset of a fresh read after the window rolls", func() {
-		// ⚠️ readRecentTail stops on managerTailSpansWindow, so its result depends
-		// on wall-clock as well as the file. The cache is safe only because a tail
-		// read EARLIER spans a window that started earlier, making it a superset of
-		// whatever a later read would return — which is what lets the window roll
-		// without the cached answer going stale in the direction that matters.
-		path := writeTranscript(
-			root,
-			cacheSessionID,
-			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
+		fresh, _ := managerScanChannelAborts(
+			managerChannelAbortFacts{},
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
+			managerStuckPermChannelWindow,
 		)
 
-		cached, ok := concrete.recentTail(path, 50*time.Millisecond)
-		Expect(ok).To(BeTrue())
-
-		// Let the window roll past the only records in the file.
-		time.Sleep(150 * time.Millisecond)
-
-		served, ok := concrete.recentTail(path, 50*time.Millisecond)
-		Expect(ok).To(BeTrue())
-		Expect(served).To(Equal(cached))
-
-		fresh, ok := readRecentTail(path, 50*time.Millisecond)
-		Expect(ok).To(BeTrue())
-		// A fresh read at the rolled window is a SUFFIX of the cached one: the
-		// cached tail still covers everything the window can still see, so serving
-		// it cannot hide a record the caller would otherwise count.
-		Expect(strings.HasSuffix(string(served), string(fresh))).To(BeTrue())
+		Expect(grown.Aborts).To(Equal(fresh.Aborts))
+		Expect(grown.Anchor).To(Equal(fresh.Anchor))
+		Expect(grown.Aborts).To(HaveLen(2))
 	})
 
-	It("appends only the delta and equals a fresh read of the grown file", func() {
-		path := writeTranscript(root, cacheSessionID, "{\"type\":\"user\"}\n")
-		first, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("reads only the appended range when the transcript grows", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
+
+		var ranges [][2]int64
+		concrete.readDelta = func(_ string, from int64, to int64) ([]byte, bool) {
+			ranges = append(ranges, [2]int64{from, to})
+			return readTailDelta(path, from, to)
+		}
 
 		Expect(os.WriteFile(
 			path,
-			[]byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"),
+			[]byte(first+channelAbortLine("2026-11-19T12:01:00Z")),
+			0o600,
+		)).To(Succeed())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// ⚠️ Without the seam, a regression to an unconditional full scan passes
+		// every other spec in this block — the facts come out identical.
+		Expect(ranges).To(HaveLen(1))
+		Expect(ranges[0][0]).To(Equal(int64(len(first))))
+	})
+
+	It("folds a delta larger than one read bound in chunks instead of rescanning", func() {
+		// ⚠️ Measured 2026-12-08 on v0.131.0: the manager transcripts reach 0.4–1.2 GB
+		// and a busy one appends tens of MB between passes. A hard "growth under one
+		// read bound" guard sent every such session to the full scan, and the wide
+		// tail was re-read on every pass.
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// A VALID padded record: malformed filler would let a carry regression across
+		// the chunk boundary pass, because the straddling line would be skipped either
+		// way.
+		padded := `{"type":"assistant","timestamp":"2026-11-19T12:00:30Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` +
+			strings.Repeat("x", 4000) + `"}}` + "\n"
+		splitAbort := channelAbortLine("2026-11-19T12:01:00Z")
+
+		// Size the filler EXACTLY so the first chunk ends in the middle of the
+		// trailing abort record, which only the carry can complete on the second
+		// chunk.
+		target := managerStuckReadMaxBytes - int64(len(splitAbort)/2)
+		filler := strings.Builder{}
+		for int64(filler.Len()+len(padded)) <= target-5000 {
+			filler.WriteString(padded)
+		}
+		tail := `{"type":"assistant","timestamp":"2026-11-19T12:00:31Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` + `"}}` + "\n"
+		pad := target - int64(filler.Len()) - int64(len(tail))
+		Expect(pad).To(BeNumerically(">", 0))
+		filler.WriteString(`{"type":"assistant","timestamp":"2026-11-19T12:00:31Z","message":` +
+			`{"content":[{"type":"text","text":"working"}],"padding":"` +
+			strings.Repeat("x", int(pad)) + `"}}` + "\n")
+		Expect(int64(filler.Len())).To(Equal(target))
+		content := first + filler.String() + splitAbort
+		Expect(int64(len(content) - len(first))).To(BeNumerically(">", managerStuckReadMaxBytes))
+		Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
+
+		var ranges [][2]int64
+		concrete.readDelta = func(_ string, from int64, to int64) ([]byte, bool) {
+			ranges = append(ranges, [2]int64{from, to})
+			return readTailDelta(path, from, to)
+		}
+		_, _, fullsBefore := channelAbortCacheCounts()
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		_, _, fullsAfter := channelAbortCacheCounts()
+
+		Expect(ranges).To(HaveLen(2))
+		Expect(fullsAfter).To(Equal(fullsBefore))
+
+		fresh, _ := managerScanChannelAborts(
+			managerChannelAbortFacts{},
+			[]byte(content),
+			managerStuckPermChannelWindow,
+		)
+		Expect(facts.Aborts).To(Equal(fresh.Aborts))
+		Expect(facts.Anchor).To(Equal(fresh.Anchor))
+	})
+
+	It("counts cache hits, delta folds and full scans", func() {
+		path := writeTranscript(root, cacheSessionID, channelAbortLine("2026-11-19T12:00:00Z"))
+		hitsBefore, deltasBefore, fullsBefore := channelAbortCacheCounts()
+
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(os.WriteFile(
+			path,
+			[]byte(channelAbortLine("2026-11-19T12:00:00Z")+
+				channelAbortLine("2026-11-19T12:01:00Z")),
+			0o600,
+		)).To(Succeed())
+		_, ok = concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		hits, deltas, fulls := channelAbortCacheCounts()
+		Expect(hits - hitsBefore).To(Equal(int64(1)))
+		Expect(deltas - deltasBefore).To(Equal(int64(1)))
+		Expect(fulls - fullsBefore).To(Equal(int64(1)))
+	})
+
+	It("keeps an abort that more than a read bound of bytes has pushed back", func() {
+		// ⚠️ Retention here is TIME-bounded (the window behind the anchor), where the
+		// byte cache was BYTE-bounded (8 MiB, front-trimmed). A transcript that
+		// writes more than the read bound inside the window keeps its abort, so
+		// `permission-channel` can fire where the old cache had already trimmed the
+		// evidence away. That is the intended reading: the window is the rule.
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		var filler strings.Builder
+		line := plainLine("2026-11-19T12:00:30Z")
+		line = line[:len(line)-2] + `,"padding":"` + strings.Repeat("x", 4000) + `"}}` + "\n"
+		for int64(filler.Len()) <= managerStuckReadMaxBytes {
+			filler.WriteString(line)
+		}
+		path := writeTranscript(root, cacheSessionID, first+filler.String())
+
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(facts.Aborts).To(HaveLen(1))
+	})
+
+	It("scans a record split across two appends once, whole", func() {
+		// ⚠️ A facts cache cannot heal a split record by concatenating retained
+		// bytes the way the old tail cache did; the carry is what makes the second
+		// read see the whole record.
+		head := `{"type":"user","timestamp":"2026-11-19T12:00:00Z","message":`
+		path := writeTranscript(root, cacheSessionID, head)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		// The half record is held as carry, and it must be a COPY: a carry that
+		// aliases the read buffer passes a length check while pinning that buffer's
+		// whole array.
+		concrete.mu.Lock()
+		partial := concrete.channelAborts[path]
+		concrete.mu.Unlock()
+		Expect(len(partial.carry)).To(BeNumerically(">", 0))
+		// Capacity is the discriminator, not length: a copy carries a capacity of
+		// the same order as its length, while an aliasing sub-slice carries the read
+		// buffer's whole capacity.
+		Expect(cap(partial.carry)).To(BeNumerically("<", 1024))
+
+		Expect(os.WriteFile(
+			path,
+			[]byte(head+`{"content":[{"type":"tool_result","is_error":true,`+
+				`"content":"Tool permission request failed: Stream closed"}]}}`+"\n"),
 			0o600,
 		)).To(Succeed())
 
-		grown, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		facts, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		fresh, ok := readRecentTail(path, managerStuckPermChannelWindow)
-		Expect(ok).To(BeTrue())
-
-		Expect(string(grown)).To(Equal(string(fresh)))
-		Expect(len(grown)).To(BeNumerically(">", len(first)))
+		Expect(facts.Aborts).To(HaveLen(1))
 	})
 
-	It("falls back to a full read when the transcript shrinks", func() {
-		path := writeTranscript(
-			root,
-			cacheSessionID,
-			"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
-		)
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+	It("drops aborts that fall out of the window as the anchor advances", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		later := "2026-11-19T13:00:00Z"
+		Expect(os.WriteFile(path, []byte(first+plainLine(later)), 0o600)).To(Succeed())
+
+		facts, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(facts.Aborts).To(BeEmpty())
+		Expect(managerChannelAbortsFromFacts(facts, managerStuckPermChannelWindow)).To(Equal(0))
+	})
+
+	It("retains no transcript bytes", func() {
+		// ⚠️ The whole point of the facts cache: a large transcript must not leave a
+		// large buffer in the live heap, which is what kept the collector running
+		// flat out on v0.129.3.
+		padding := strings.Repeat("x", 4000)
+		content := channelAbortLine("2026-11-19T12:00:00Z")
+		for index := 0; index < 200; index++ {
+			content += plainLine("2026-11-19T12:00:00Z")[:len(plainLine("2026-11-19T12:00:00Z"))-2] +
+				`,"padding":"` + padding + `"}}` + "\n"
+		}
+		path := writeTranscript(root, cacheSessionID, content)
+		_, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+
+		concrete.mu.Lock()
+		entry, hit := concrete.channelAborts[path]
+		concrete.mu.Unlock()
+		Expect(hit).To(BeTrue())
+		Expect(len(entry.carry)).To(BeNumerically("<", 1024))
+		// ⚠️ Capacity, not just length: a carry that is a sub-slice of the read
+		// buffer passes a length check while pinning that buffer's whole array.
+		Expect(cap(entry.carry)).To(BeNumerically("<", 1024))
+		Expect(len(entry.facts.Aborts)).To(Equal(1))
+	})
+
+	It("falls back to a full scan when the transcript shrinks", func() {
+		first := channelAbortLine("2026-11-19T12:00:00Z")
+		path := writeTranscript(root, cacheSessionID, first+plainLine("2026-11-19T12:01:00Z"))
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		// A shrunk file is not an append: reading [cached.size, newSize) would be
-		// nonsense, so the cache must fall back to a full read.
-		Expect(os.WriteFile(path, []byte("{\"type\":\"user\"}\n"), 0o600)).To(Succeed())
+		// nonsense, so the cache must fall back to a full scan.
+		Expect(os.WriteFile(path, []byte(plainLine("2026-11-19T12:02:00Z")), 0o600)).
+			To(Succeed())
 
-		shrunk, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		shrunk, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(shrunk)).NotTo(ContainSubstring("assistant"))
+		Expect(shrunk.Aborts).To(BeEmpty())
 	})
 
-	It("falls back to a full read when the file is rewritten larger in place", func() {
+	It("falls back to a full scan when the file is rewritten larger in place", func() {
 		// Growth alone is not proof of an append: an in-place rewrite keeps the
 		// inode and can be larger. The boundary byte must still match, or the old
-		// tail would be prepended to unrelated new bytes.
+		// facts would be folded into unrelated new bytes.
 		path := writeTranscript(root, cacheSessionID, "aaaa\n")
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		Expect(os.WriteFile(path, []byte("bbbbbbbbbb\n"), 0o600)).To(Succeed())
 
-		rewritten, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		rewritten, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(rewritten)).NotTo(ContainSubstring("aaaa"))
-		Expect(string(rewritten)).To(ContainSubstring("bbbb"))
+		Expect(rewritten.AnchorFound).To(BeFalse())
 	})
 
-	It("falls back to a full read when the file is replaced at the same path", func() {
+	It("falls back to a full scan when the file is replaced at the same path", func() {
 		path := writeTranscript(root, cacheSessionID, "aaaa\n")
-		_, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		_, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
 
 		// A rename installs a different inode at the same path.
@@ -618,10 +1141,9 @@ var _ = Describe("recent tail cache", func() {
 		Expect(os.WriteFile(replacement, []byte("cccccccccc\n"), 0o600)).To(Succeed())
 		Expect(os.Rename(replacement, path)).To(Succeed())
 
-		replaced, ok := concrete.recentTail(path, managerStuckPermChannelWindow)
+		replaced, ok := concrete.recentChannelAborts(path)
 		Expect(ok).To(BeTrue())
-		Expect(string(replaced)).NotTo(ContainSubstring("aaaa"))
-		Expect(string(replaced)).To(ContainSubstring("cccc"))
+		Expect(replaced.AnchorFound).To(BeFalse())
 	})
 })
 
@@ -645,53 +1167,6 @@ var _ = Describe("tail delta helpers", func() {
 		Expect(ok).To(BeFalse())
 	})
 
-	It("appends in place while the buffer has capacity", func() {
-		buf := make([]byte, 0, 64)
-		buf = append(buf, []byte("head\n")...)
-		base := &buf[0]
-
-		grown, start := appendTailDelta(buf, 0, []byte("tail\n"))
-		Expect(start).To(Equal(0))
-		Expect(string(grown)).To(Equal("head\ntail\n"))
-		// The retained window was not copied: the same backing array served it.
-		Expect(&grown[0] == base).To(BeTrue())
-	})
-
-	It("compacts into a fresh buffer when it must grow", func() {
-		buf := make([]byte, 0, 4)
-		buf = append(buf, []byte("abcd")...)
-		base := &buf[0]
-
-		grown, start := appendTailDelta(buf, 0, []byte("ef"))
-		Expect(start).To(Equal(0))
-		Expect(string(grown)).To(Equal("abcdef"))
-		// A fresh buffer keeps a tail already handed to a caller valid.
-		Expect(&grown[0] == base).To(BeFalse())
-	})
-
-	It("appends in place after a compaction rather than copying every pass", func() {
-		// ⚠️ A compaction that sized its buffer to exactly the retained bytes left
-		// no headroom, so the NEXT pass compacted again — copying the retained
-		// window on every pass, the very shape this fix removes.
-		buf := make([]byte, 0, 4)
-		buf = append(buf, []byte("abcd")...)
-		buf, start := appendTailDelta(buf, 0, []byte("ef"))
-		base := &buf[0]
-
-		buf, start = appendTailDelta(buf, start, []byte("gh"))
-		Expect(string(buf[start:])).To(Equal("abcdefgh"))
-		Expect(&buf[0] == base).To(BeTrue())
-	})
-
-	It("trims from the front past the retained bound", func() {
-		big := bytes.Repeat([]byte("a"), int(managerStuckReadMaxBytes))
-		buf, start := appendTailDelta(nil, 0, big)
-		Expect(int64(len(buf) - start)).To(Equal(managerStuckReadMaxBytes))
-
-		buf, start = appendTailDelta(buf, start, []byte("b"))
-		Expect(int64(len(buf) - start)).To(Equal(managerStuckReadMaxBytes))
-		Expect(buf[len(buf)-1]).To(Equal(byte('b')))
-	})
 })
 
 // shortReaderAt returns at most limit bytes per ReadAt call and reports io.EOF on

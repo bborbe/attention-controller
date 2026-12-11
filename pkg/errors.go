@@ -221,6 +221,51 @@ var (
 	// to it while an answer is undelivered.
 	ErrHeldCardCloseNeedsArm = stderrors.New("held card close needs arm")
 
+	// ErrUnansweredQuestionClose is returned when a close naming a NON-OPERATOR
+	// arm is attempted on an open, UNANSWERED card that carries `options`.
+	//
+	// Such a card is a live question put to the operator, and the close route's
+	// arm-caused write records no answer — it writes `answered_by` with
+	// `answered_at` unset, the schema's ACK row. On an ack item that row is the
+	// acknowledgement; on a question card it reads "acknowledged" while the
+	// question was never put to anyone, and `closed` is terminal, so the
+	// operator's only answer path is consumed. Measured 2026-12-01: a Fleet
+	// Manager session dismissed 11 `close-obsolete-decide:*` pick cards within
+	// 29–58 s of their posting, `answer: null`; eleven days later every one of
+	// those groups was still a live, operator-answerable question.
+	//
+	// ⚠️ TWO paths stay legal, and the refusal is keyed on neither. An EMPTY arm
+	// is a producer withdrawing its own card — it names no actor and answers
+	// nothing, so there is no acknowledgement to mistake for an answer. An
+	// OPERATOR arm (the board's corner X, `attention-board`) is the operator
+	// deliberately retiring the question. Neither may be refused here, or the
+	// producer-withdrawal route and the operator's own control both break.
+	//
+	// ⚠️ It is deliberately NOT ErrOperatorTierLowerArm. That gate is about who
+	// may settle a card whose tier is operator; this one fires on a card of ANY
+	// tier that carries a question, because an unanswered question is not the
+	// closer's to retire at all.
+	ErrUnansweredQuestionClose = stderrors.New(
+		"unanswered question card closed by a non-operator arm",
+	)
+
+	// ErrParkCardCloseWhileParked is returned when a close naming ANY arm —
+	// the operator's board arm included — is attempted on an open manager park
+	// card (`park:<sid8>`, produced by the manager wake job).
+	//
+	// The card reports a prompt parked in another session's pane, which no board
+	// answer can release. An acknowledgement closed the card while the pane stayed
+	// parked, and the operator was left with no card for a live gate. Measured
+	// 2026-12-10: four goal managers' pane modals; each `park:` card was acked
+	// within 15–30 s and closed while its modal stayed open.
+	//
+	// ⚠️ The EMPTY arm stays legal: it is the wake job's own retract, which
+	// closes the card once the session stops being parked. That retract is the
+	// card's only exit besides expiry.
+	ErrParkCardCloseWhileParked = stderrors.New(
+		"park card closed by an arm while its session is parked",
+	)
+
 	// ErrFlagReasonRequired is returned when a flag carries no usable reason —
 	// empty, absent or whitespace-only. The store refuses before writing
 	// anything: a flag without a reason is indistinguishable from a grumble and

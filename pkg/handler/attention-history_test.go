@@ -185,6 +185,58 @@ var _ = Describe("Attention history over HTTP", func() {
 		Expect(get("?rated=ture").Code).To(Equal(http.StatusBadRequest))
 	})
 
+	// The join a permission-integrity investigation starts from: the wrapper logs
+	// a park's request id, and the card carrying the answer must still be
+	// reachable by it after the card closes. Read and the board exclude `closed`
+	// by design, so history is the only route — and it must be reachable over
+	// HTTP, not only through the store.
+	It("narrows to one request_id, including a closed item", func() {
+		body := `{
+			"producer_id": "session-a",
+			"producer_kind": "session",
+			"liveness_ref": "session:session-a",
+			"dedup_key": "park:1",
+			"interrupt_class": "approve",
+			"payload": "Bash: kubectl delete pod",
+			"answer_mechanism": "permission",
+			"request_id": "dnfc19wabg5s"
+		}`
+		rec := httptest.NewRecorder()
+		pushHandler.ServeHTTP(rec, httptest.NewRequest(
+			http.MethodPost, "/api/1.0/attention", strings.NewReader(body),
+		))
+		Expect(rec.Code).To(Equal(http.StatusCreated))
+
+		// ⚠️ The unfiltered read runs FIRST. The history page cache keys on the
+		// bounds and filters, so a key that omitted request_id would answer the
+		// filtered read below from this unfiltered page — and the spec would fail
+		// here rather than in production.
+		Expect(itemsOf(get(""))).To(HaveLen(1))
+		Expect(itemsOf(get("?request_id=dnfc19wabg5s"))).To(HaveLen(1))
+
+		open := itemsOf(get("?request_id=dnfc19wabg5s"))[0]
+		_, err := store.Answer(
+			ctx, open.ItemID, "attention-board", "session-a",
+			pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.Close(ctx, open.ItemID, "attention-board", nil)
+		Expect(err).To(BeNil())
+
+		// The closed item has left the open-only read and is still resolvable by
+		// request id — the whole point of the filter.
+		openItems, err := store.Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(openItems).To(BeEmpty())
+
+		closed := itemsOf(get("?request_id=dnfc19wabg5s"))
+		Expect(closed).To(HaveLen(1))
+		Expect(closed[0].State).To(Equal(pkg.ClosedState))
+		Expect(closed[0].AnsweredAt).NotTo(BeNil())
+
+		Expect(itemsOf(get("?request_id=dnfc19wabg5"))).To(BeEmpty())
+	})
+
 	It("skips the first offset", func() {
 		seed(3)
 		all := itemsOf(get(""))

@@ -11,6 +11,7 @@ package pkg
 
 import (
 	"context"
+	"io"
 	stdtime "time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -97,7 +98,7 @@ func (f *fakeLedger) List(ctx context.Context) (SessionLedgerEntries, error) {
 	return f.entries, nil
 }
 
-func (f *fakeLedger) ListJSON(ctx context.Context) ([]byte, error) { return nil, nil }
+func (f *fakeLedger) ListJSON(ctx context.Context, w io.Writer) error { return nil }
 
 // fakeDelivery is one call the fake carrier received: the line it was asked to
 // type and the pending marker the delivery arrived carrying.

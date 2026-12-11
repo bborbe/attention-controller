@@ -119,6 +119,15 @@ func CreateAttentionClaimReleaseHandler(claims pkg.ClaimStore) http.Handler {
 	return handler.NewAttentionClaimReleaseHandler(claims)
 }
 
+// CreateChildTokenPostHandler creates the handler a spawner calls to bind a
+// token to the child session it just created.
+func CreateChildTokenPostHandler(
+	registry *handler.ChildTokenRegistry,
+	spawnerToken string,
+) http.Handler {
+	return handler.NewChildTokenPostHandler(registry, spawnerToken)
+}
+
 // CreateAttentionAnswerHandlerWithLiveness creates the answer handler with the
 // answerer derivation wired to the session registry.
 //
@@ -135,12 +144,17 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	store pkg.AttentionStore,
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
+	childTokens *handler.ChildTokenRegistry,
 ) http.Handler {
 	if liveness == nil || !answererObservationEnabled() {
 		return handler.NewAttentionAnswerHandler(store)
 	}
 	observer := handler.NewAnswererObserver(
-		&handler.BoardTokenVerifier{Liveness: liveness, BoardToken: boardToken},
+		&handler.BoardTokenVerifier{
+			Liveness:    liveness,
+			BoardToken:  boardToken,
+			ChildTokens: childTokens,
+		},
 		0,
 	)
 	observer.Start(context.Background())
@@ -180,6 +194,18 @@ func CreateAttentionFlagHandler(store pkg.AttentionStore) http.Handler {
 // CreateAttentionUnflagHandler creates the handler that clears an item's flag.
 func CreateAttentionUnflagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionUnflagHandler(store)
+}
+
+// CreateAttentionHideHandler creates the handler that takes an item off the
+// operator's board without answering or closing it.
+func CreateAttentionHideHandler(store pkg.AttentionStore) http.Handler {
+	return handler.NewAttentionHideHandler(store)
+}
+
+// CreateAttentionUnhideHandler creates the handler that puts a hidden item back
+// on the operator's board.
+func CreateAttentionUnhideHandler(store pkg.AttentionStore) http.Handler {
+	return handler.NewAttentionUnhideHandler(store)
 }
 
 // CreatePendingWakesHandler creates the handler that drains the wakes owed to

@@ -127,6 +127,20 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	CloseIfOpenStub        func(context.Context, pkg.ItemID) (bool, error)
+	closeIfOpenMutex       sync.RWMutex
+	closeIfOpenArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	closeIfOpenReturns struct {
+		result1 bool
+		result2 error
+	}
+	closeIfOpenReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
+	}
 	DeliveryStub        func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
 	deliveryMutex       sync.RWMutex
 	deliveryArgsForCall []struct {
@@ -261,6 +275,20 @@ type AttentionStore struct {
 		result2 error
 	}
 	getReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	HideStub        func(context.Context, pkg.ItemID) (*pkg.Item, error)
+	hideMutex       sync.RWMutex
+	hideArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	hideReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	hideReturnsOnCall map[int]struct {
 		result1 *pkg.Item
 		result2 error
 	}
@@ -707,6 +735,20 @@ type AttentionStore struct {
 		result2 error
 	}
 	unflagReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	UnhideStub        func(context.Context, pkg.ItemID) (*pkg.Item, error)
+	unhideMutex       sync.RWMutex
+	unhideArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	unhideReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	unhideReturnsOnCall map[int]struct {
 		result1 *pkg.Item
 		result2 error
 	}
@@ -1283,6 +1325,71 @@ func (fake *AttentionStore) CloseReturnsOnCall(i int, result1 *pkg.Item, result2
 	}
 	fake.closeReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseIfOpen(arg1 context.Context, arg2 pkg.ItemID) (bool, error) {
+	fake.closeIfOpenMutex.Lock()
+	ret, specificReturn := fake.closeIfOpenReturnsOnCall[len(fake.closeIfOpenArgsForCall)]
+	fake.closeIfOpenArgsForCall = append(fake.closeIfOpenArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.CloseIfOpenStub
+	fakeReturns := fake.closeIfOpenReturns
+	fake.recordInvocation("CloseIfOpen", []interface{}{arg1, arg2})
+	fake.closeIfOpenMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseIfOpenCallCount() int {
+	fake.closeIfOpenMutex.RLock()
+	defer fake.closeIfOpenMutex.RUnlock()
+	return len(fake.closeIfOpenArgsForCall)
+}
+
+func (fake *AttentionStore) CloseIfOpenCalls(stub func(context.Context, pkg.ItemID) (bool, error)) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = stub
+}
+
+func (fake *AttentionStore) CloseIfOpenArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.closeIfOpenMutex.RLock()
+	defer fake.closeIfOpenMutex.RUnlock()
+	argsForCall := fake.closeIfOpenArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) CloseIfOpenReturns(result1 bool, result2 error) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = nil
+	fake.closeIfOpenReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.closeIfOpenMutex.Lock()
+	defer fake.closeIfOpenMutex.Unlock()
+	fake.CloseIfOpenStub = nil
+	if fake.closeIfOpenReturnsOnCall == nil {
+		fake.closeIfOpenReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.closeIfOpenReturnsOnCall[i] = struct {
+		result1 bool
 		result2 error
 	}{result1, result2}
 }
@@ -1928,6 +2035,71 @@ func (fake *AttentionStore) GetReturnsOnCall(i int, result1 *pkg.Item, result2 e
 		})
 	}
 	fake.getReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) Hide(arg1 context.Context, arg2 pkg.ItemID) (*pkg.Item, error) {
+	fake.hideMutex.Lock()
+	ret, specificReturn := fake.hideReturnsOnCall[len(fake.hideArgsForCall)]
+	fake.hideArgsForCall = append(fake.hideArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.HideStub
+	fakeReturns := fake.hideReturns
+	fake.recordInvocation("Hide", []interface{}{arg1, arg2})
+	fake.hideMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) HideCallCount() int {
+	fake.hideMutex.RLock()
+	defer fake.hideMutex.RUnlock()
+	return len(fake.hideArgsForCall)
+}
+
+func (fake *AttentionStore) HideCalls(stub func(context.Context, pkg.ItemID) (*pkg.Item, error)) {
+	fake.hideMutex.Lock()
+	defer fake.hideMutex.Unlock()
+	fake.HideStub = stub
+}
+
+func (fake *AttentionStore) HideArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.hideMutex.RLock()
+	defer fake.hideMutex.RUnlock()
+	argsForCall := fake.hideArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) HideReturns(result1 *pkg.Item, result2 error) {
+	fake.hideMutex.Lock()
+	defer fake.hideMutex.Unlock()
+	fake.HideStub = nil
+	fake.hideReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) HideReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.hideMutex.Lock()
+	defer fake.hideMutex.Unlock()
+	fake.HideStub = nil
+	if fake.hideReturnsOnCall == nil {
+		fake.hideReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.hideReturnsOnCall[i] = struct {
 		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
@@ -3897,6 +4069,71 @@ func (fake *AttentionStore) UnflagReturnsOnCall(i int, result1 *pkg.Item, result
 		})
 	}
 	fake.unflagReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) Unhide(arg1 context.Context, arg2 pkg.ItemID) (*pkg.Item, error) {
+	fake.unhideMutex.Lock()
+	ret, specificReturn := fake.unhideReturnsOnCall[len(fake.unhideArgsForCall)]
+	fake.unhideArgsForCall = append(fake.unhideArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.UnhideStub
+	fakeReturns := fake.unhideReturns
+	fake.recordInvocation("Unhide", []interface{}{arg1, arg2})
+	fake.unhideMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) UnhideCallCount() int {
+	fake.unhideMutex.RLock()
+	defer fake.unhideMutex.RUnlock()
+	return len(fake.unhideArgsForCall)
+}
+
+func (fake *AttentionStore) UnhideCalls(stub func(context.Context, pkg.ItemID) (*pkg.Item, error)) {
+	fake.unhideMutex.Lock()
+	defer fake.unhideMutex.Unlock()
+	fake.UnhideStub = stub
+}
+
+func (fake *AttentionStore) UnhideArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.unhideMutex.RLock()
+	defer fake.unhideMutex.RUnlock()
+	argsForCall := fake.unhideArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) UnhideReturns(result1 *pkg.Item, result2 error) {
+	fake.unhideMutex.Lock()
+	defer fake.unhideMutex.Unlock()
+	fake.UnhideStub = nil
+	fake.unhideReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) UnhideReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.unhideMutex.Lock()
+	defer fake.unhideMutex.Unlock()
+	fake.UnhideStub = nil
+	if fake.unhideReturnsOnCall == nil {
+		fake.unhideReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.unhideReturnsOnCall[i] = struct {
 		result1 *pkg.Item
 		result2 error
 	}{result1, result2}

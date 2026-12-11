@@ -148,6 +148,11 @@ type HeadlessWrapperDeliverer interface {
 	// the session's pending question, within the arm's delivery bound. An accepted
 	// write is not a release: the answer must be observed to have closed the gate.
 	AwaitRelease(ctx context.Context, sessionID string, requestID string) bool
+	// Probe asks the wrapper what it holds for the session, so an UNBOUND card can
+	// be bound at delivery. It is the one read this arm needs from the wrapper
+	// beyond the answer route, and it exists because the creation-time bind is
+	// best-effort and never retried — see `rebindGate`.
+	Probe(ctx context.Context, sessionID string) (WrapperProbeState, *WrapperSession)
 }
 
 // NewHeadlessAnswerDelivery creates the headless delivery arm.
@@ -397,6 +402,27 @@ func (d *headlessAnswerDelivery) deliverPermission(
 	}
 	gate := strings.TrimSpace(item.RequestID)
 	if gate == "" {
+		// ⚠️ ORDER IS LOAD-BEARING, and it is why an acceptance is read before a
+		// rebind. A durable acceptance names the gate this answer ALREADY landed
+		// on, and the confirm branch below must resume exactly that one. Rebinding
+		// first would compare the acceptance against a freshly derived park, miss
+		// the match, and post a SECOND answer to a different gate — the double
+		// delivery the acceptance record exists to prevent.
+		gate = d.acceptedGate(ctx, item)
+	}
+	if gate == "" {
+		// ⚠️ The bind runs ONCE, when the card is created, by probing the
+		// wrapper's pending question. A card whose park was not registered at
+		// that instant is left unbound forever — measured 2026-12-09, 11 of 263
+		// permission cards (4.2%) carried no request_id, and their
+		// `created_at − asked_at` median was 76 s against 2 s for bound cards:
+		// late ingest consumes the event after the park is already gone, and a
+		// registration race does the same at 0–3 s. An unbound card is not just
+		// unfindable by request id, it is UNDELIVERABLE — so re-derive the bind
+		// here with the SAME windowed rule the creation-time bind uses.
+		gate = d.rebindGate(ctx, item, sessionID)
+	}
+	if gate == "" {
 		// Fail closed. Without the gate id the answer cannot be bound to the
 		// request it was decided for, and delivering it to whatever is parked now
 		// is the exact mis-delivery this arm exists to prevent.
@@ -450,6 +476,22 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		d.retry(ctx, item, "answer accepted, release not confirmed: "+reason, sessionID)
 		return HeadlessDeliveryResult{}
 	case DeliveryRefuse:
+		// ⚠️ A tier refusal is not a failed delivery. The wrapper's answer route
+		// refuses an operator-tier park by design, and the operator's own board
+		// answer reaches that park through the wrapper's BOARD arm instead — that
+		// arm carries no tier guard, because the operator is the one actor entitled
+		// to settle the gate. Recording `failed` here marks the card dead while the
+		// operator channel can still settle it, and it is what made a held card read
+		// as an answer no carrier ever carried in the 2026-12-08 measurement.
+		// `held` is the honest outcome: nothing went wrong, and this arm is not the
+		// one that carries it. The card stays open for the board arm.
+		if isTierRefusal(reason) {
+			d.settle(
+				ctx, item, HeldOutcome,
+				reason+" — the wrapper's board arm owns an operator-tier park", sessionID,
+			)
+			return d.result(item.ItemID)
+		}
 		d.settle(ctx, item, FailedOutcome, reason, sessionID)
 		return d.result(item.ItemID)
 	case DeliveryResolved:
@@ -464,6 +506,43 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		}
 		return HeadlessDeliveryResult{}
 	}
+}
+
+// rebindGate re-derives the park a card was created for, for a card the
+// creation-time bind left unbound.
+//
+// ⚠️ It applies the SAME two predicates the creation-time bind uses
+// (`gateToolNameMatches`, `gateAskTimeMatches`), so a late bind cannot land an
+// answer on a park the creation-time rule would have refused: the tool name must
+// agree with the card's payload, and the park's registration time must sit inside
+// `[asked − gateAskSkew, asked + gateAskLag]`. Everything else returns "" and the
+// caller fails closed exactly as before.
+//
+// It is safe on a card whose park was answered and replaced: the replacement's
+// `RequestedAt` is far outside this card's ask window, so it is refused.
+func (d *headlessAnswerDelivery) rebindGate(
+	ctx context.Context,
+	item Item,
+	sessionID string,
+) string {
+	if d.wrapper == nil || item.AskedAt == nil || sessionID == "" {
+		return ""
+	}
+	state, session := d.wrapper.Probe(ctx, sessionID)
+	if state != WrapperProbeOK || session == nil || session.Question == nil {
+		return ""
+	}
+	question := session.Question
+	if question.RequestID == "" {
+		return ""
+	}
+	if !gateToolNameMatches(string(item.Payload), question.ToolName) {
+		return ""
+	}
+	if !gateAskTimeMatches(float64(item.AskedAt.Time().Unix()), question.RequestedAt) {
+		return ""
+	}
+	return question.RequestID
 }
 
 // acceptedGate returns the request id an earlier cycle got accepted for this
@@ -655,6 +734,21 @@ func (d *headlessAnswerDelivery) settleUndeliverable(
 		)
 	}
 	d.noteReason(ctx, item, reason)
+}
+
+// tierRefusalReason is what `AnswerViaWrapper` returns for the wrapper's 403: its
+// permission-tier guard refusing a park this route may not settle.
+const tierRefusalReason = "wrapper refused the answer (tier)"
+
+// isTierRefusal reports whether the wrapper refused this answer on TIER rather
+// than on anything this arm can fix.
+//
+// ⚠️ It matters because the two refusals need opposite outcomes. A tier refusal
+// is permanent for THIS route and says the operator channel owns the park, so it
+// is recorded `held` and the card stays open; every other refusal is a failure
+// this arm reports.
+func isTierRefusal(reason string) bool {
+	return strings.Contains(reason, tierRefusalReason)
 }
 
 // isSessionGoneReason reports whether the arm's own reason PROVES the session is

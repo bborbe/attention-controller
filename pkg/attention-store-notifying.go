@@ -186,6 +186,27 @@ func (n *notifyingAttentionStore) Unflag(ctx context.Context, itemID ItemID) (*I
 	return item, nil
 }
 
+// Hide delegates and signals on success, so the card leaves every open board
+// rather than only the one that clicked.
+func (n *notifyingAttentionStore) Hide(ctx context.Context, itemID ItemID) (*Item, error) {
+	item, err := n.store.Hide(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
+// Unhide delegates and signals on success.
+func (n *notifyingAttentionStore) Unhide(ctx context.Context, itemID ItemID) (*Item, error) {
+	item, err := n.store.Unhide(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return item, nil
+}
+
 // Rate delegates and signals on success. The signal re-renders the board row
 // so the highlight follows the stored value; it reaches the board's stream
 // only, never a producer.
@@ -227,6 +248,24 @@ func (n *notifyingAttentionStore) Close(
 	}
 	n.notifier.Notify()
 	return item, nil
+}
+
+// CloseIfOpen notifies only when it actually closed something. ⚠️ An
+// already-closed no-op is not a write, so signalling it would run a wake pass
+// for a store that did not change — the exact amplification the retract leg's
+// idempotency exists to stop.
+func (n *notifyingAttentionStore) CloseIfOpen(
+	ctx context.Context,
+	itemID ItemID,
+) (bool, error) {
+	closed, err := n.store.CloseIfOpen(ctx, itemID)
+	if err != nil {
+		return false, err
+	}
+	if closed {
+		n.notifier.Notify()
+	}
+	return closed, nil
 }
 
 // RecordAttempt delegates and signals on success. It is a write, so it wakes

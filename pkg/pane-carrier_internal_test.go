@@ -209,6 +209,9 @@ type fakeTranscriptReader struct {
 	// ("", false), which is the fail-closed direction the real reader takes.
 	lastAssistantText map[string]string
 	pendingToolCall   map[string]string
+	// pendingToolInput scripts the pending call's name and input, keyed by
+	// session, for the ack-class park card's prompt text.
+	pendingToolInput map[string]PendingToolInput
 }
 
 func (f *fakeTranscriptReader) Path(sessionID string) string {
@@ -260,6 +263,16 @@ func (f *fakeTranscriptReader) PendingToolCall(sessionID string) (string, bool) 
 	return name, ok
 }
 
+func (f *fakeTranscriptReader) PendingToolInput(path string) (PendingToolInput, bool) {
+	for id, sessionPath := range f.pathBySess {
+		if sessionPath == path {
+			input, ok := f.pendingToolInput[id]
+			return input, ok
+		}
+	}
+	return PendingToolInput{}, false
+}
+
 // GateEvidence answers from the same scripted maps as the sessionID methods,
 // reverse-resolving the path the caller got from Paths(). The two tails are read
 // from the path exactly as the real reader reads them, so a spec that writes a
@@ -282,7 +295,12 @@ func (f *fakeTranscriptReader) GateEvidence(path string) TranscriptGateEvidence 
 	evidence.PendingToolCall, evidence.PendingToolKnown = f.PendingToolCall(sessionID)
 	evidence.ModifiedAt, evidence.ModifiedAtKnown = f.ModifiedAt(sessionID)
 	evidence.CloserTail, _ = readTranscriptWindow(path, nil)
-	evidence.ChannelTail, _ = readRecentTail(path, managerStuckPermChannelWindow)
+	wideTail, _ := readRecentTail(path, managerStuckPermChannelWindow)
+	evidence.ChannelFacts, _ = managerScanChannelAborts(
+		managerChannelAbortFacts{},
+		wideTail,
+		managerStuckPermChannelWindow,
+	)
 	return evidence
 }
 

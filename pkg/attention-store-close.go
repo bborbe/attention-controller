@@ -84,6 +84,27 @@ func answerCarriesDelivery(item Item) bool {
 	return len(item.Answers) > 0 && !menuHandledElsewhere(item)
 }
 
+// itemOffersSelectableOptions reports whether the stored item offers the
+// operator at least one choice — its single top-level option set, or any
+// per-tab question's options.
+//
+// ⚠️ It mirrors hasSelectableOptions, which makes the same decision on a
+// PushRequest at mint time. The two must agree: a card the push path keeps a
+// `pick` because its questions carry choices is exactly a card this predicate
+// must call a question, or a multi-tab card would be normalised into the pick
+// class and then treated as option-less on close.
+func itemOffersSelectableOptions(item Item) bool {
+	if len(item.Options) > 0 {
+		return true
+	}
+	for _, question := range item.Questions {
+		if len(question.Options) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // closeItem performs the shared close transition: it stamps ClosedAt, persists
 // the item, records the lost-answer candidate when the item was answered but
 // never attempted, and writes the terminal delivery record that says so.
@@ -122,6 +143,140 @@ func (a *attentionStore) closeItem(
 		return err
 	}
 	return a.recordCloseAttempt(ctx, tx, item, now, closeArm)
+}
+
+// Close applies open -> closed or answered -> closed. Closing an item that is
+// already closed is rejected with ErrIllegalTransition — see CloseIfOpen for the
+// idempotent variant a producer-side withdrawal uses.
+func (a *attentionStore) Close(
+	ctx context.Context,
+	itemID ItemID,
+	answeredBy string,
+	answeredClient *AnsweredClient,
+) (*Item, error) {
+	return a.close(ctx, itemID, answeredBy, answeredClient, false)
+}
+
+// CloseIfOpen closes an item that is still open, answered or awaiting evidence,
+// and reports whether it performed the close. An item already closed is a no-op
+// that reports false with no error.
+//
+// ⚠️ The already-closed case is a SUCCESS, not a suppressed failure. The caller
+// that reaches it is a producer-side withdrawal whose intent is "this card must
+// not be open", and another closer reaching the card first satisfies that intent
+// rather than racing it. Measured 2026-12-07 on `park:d8c941d1`: the board arm
+// closed the card at 19:22:08 and the wake job's retract, holding a snapshot
+// taken before it, ran at 19:22:45 — logging `transition closed -> closed` for a
+// card the retract had, in effect, already closed.
+func (a *attentionStore) CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error) {
+	item, err := a.close(ctx, itemID, "", nil, true)
+	if err != nil {
+		return false, err
+	}
+	return item != nil, nil
+}
+
+// close is the shared body of Close and CloseIfOpen. idempotent is the ONLY
+// difference between them: when it is set, an item already in ClosedState ends
+// the transaction successfully with a nil result instead of a transition error.
+func (a *attentionStore) close(
+	ctx context.Context,
+	itemID ItemID,
+	answeredBy string,
+	answeredClient *AnsweredClient,
+	idempotent bool,
+) (*Item, error) {
+	// Every write drops the cached history page: the answer it would
+	// otherwise serve predates this change.
+	defer a.historyPage.invalidate()
+	// ⚠️ The attempt-counts cache is deliberately NOT invalidated here. A close
+	// writes an attempt count only for an operator dismissal of a claimless
+	// permission gate, and that write touches `LastReason` alone (plus
+	// `LastAttemptedAt` on a record with Count 0, which reads the same as an
+	// absent one). The watcher consumes only `Count` and `LastAttemptedAt`, and
+	// `DeliveryReports` reads the DB directly, so no consumer of the cached
+	// population can observe the dismissal. Invalidating here instead made the
+	// cache useless in practice: every park retract (manager wake, 10 s cadence)
+	// dropped it, and the watcher rebuilt the whole bucket roughly every 6–10 s
+	// — measured 1.08 % of the alloc_space delta on v0.134.0, above the < 1 % bar.
+	var result *Item
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent)
+		if err != nil || done {
+			return err
+		}
+		if err := a.stampArmForClose(ctx, tx, item, itemID, answeredBy, answeredClient); err != nil {
+			return err
+		}
+		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {
+			return errors.Wrap(ctx, err, "update item failed")
+		}
+		result = item
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "close failed")
+	}
+	return result, nil
+}
+
+// closeTarget reads the item and applies every refusal that must run BEFORE the
+// transition. done reports that an idempotent close has nothing left to do.
+func (a *attentionStore) closeTarget(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	answeredBy string,
+	idempotent bool,
+) (*Item, bool, error) {
+	item, err := a.store.Get(ctx, tx, itemID.String())
+	if err != nil {
+		if isNotFound(err) {
+			return nil, false, errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
+		}
+		return nil, false, errors.Wrap(ctx, err, "get item failed")
+	}
+	// ⚠️ The already-closed no-op sits BEFORE the transition check, because that
+	// check is exactly what refuses it. It widens nothing: only CloseIfOpen
+	// passes idempotent, and Close keeps its contract.
+	if idempotent && item.State == ClosedState {
+		return nil, true, nil
+	}
+	if err := ValidateTransition(ctx, item.State, ClosedState); err != nil {
+		return nil, false, err
+	}
+	// A HELD card is retired only by an ARM-CAUSED close — see heldCloseAllowed
+	// for why the no-arm paths must not retire one.
+	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
+		return nil, false, err
+	}
+	return item, false, nil
+}
+
+// stampArmForClose reads the item's claim and stamps the close arm.
+//
+// ⚠️ A permission gate is closeable by the OPERATOR's arm only. A live claim
+// means the prompt can still be released (the board offers Deny); a claimless
+// gate is closed by the operator's own X — a headless card is claimless for its
+// whole life, so this is the operator dismissing it, and any other arm is still
+// refused. Measured 2026-12-04: a permission card whose 15-minute park was long
+// gone could not be dismissed — the frontend X was inert and the server refused
+// the close.
+func (a *attentionStore) stampArmForClose(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	itemID ItemID,
+	answeredBy string,
+	answeredClient *AnsweredClient,
+) error {
+	claim, claimErr := a.claims.Get(ctx, tx, itemID.String())
+	if claimErr != nil && !isNotFound(claimErr) {
+		return errors.Wrap(ctx, claimErr, "get claim failed")
+	}
+	hasClaim := claimErr == nil && claim != nil &&
+		a.currentDateTimeGetter.Now().Time().Before(claim.ExpiresAt.Time())
+	return stampCloseArm(ctx, item, itemID, answeredBy, answeredClient, hasClaim)
 }
 
 // stampCloseArm records the arm on the open -> closed row only — that row is
@@ -175,6 +330,17 @@ func stampCloseArm(
 			)
 		}
 	}
+	// A manager park card is closed only by its producer's retract (the empty
+	// arm), never acknowledged away: see ErrParkCardCloseWhileParked.
+	if managerParkCardArmClose(item, answeredBy) {
+		return errors.Wrapf(
+			ctx,
+			ErrParkCardCloseWhileParked,
+			"item %s is a park card and arm %q may not close it while the session is parked",
+			itemID,
+			answeredBy,
+		)
+	}
 	// An operator-tier message card may not be closed by a lower arm. The empty
 	// arm is allowed here: a producer withdrawing its own card names no actor and
 	// answers nothing.
@@ -183,6 +349,40 @@ func stampCloseArm(
 			ctx,
 			ErrOperatorTierLowerArm,
 			"item %s is operator-tier and arm %q may not close it",
+			itemID,
+			answeredBy,
+		)
+	}
+	// ⚠️ An UNANSWERED card that carries a selectable choice is a live question,
+	// and the arm-caused close below records no answer — it stamps answered_by
+	// with answered_at unset, the schema's ACK row. On a question card that row
+	// reads "acknowledged" while the question was never put to anyone, and
+	// `closed` is terminal, so the operator's only answer path is consumed.
+	// Measured 2026-12-01: a manager's arm dismissed 11 close-obsolete-decide:*
+	// pick cards within a minute of posting, answer: null; all eleven were still
+	// live questions eleven days later.
+	//
+	// ⚠️ The choice is tested at BOTH levels a card can carry one: the item's own
+	// Options and any per-tab Question's Options. A multi-question card keeps its
+	// choices on the questions (`Item.Questions` supersedes the item-level set),
+	// and normalizeInterruptClass keeps it a pick for exactly that reason — so a
+	// guard reading only item.Options would leave the same defect open for that
+	// shape.
+	//
+	// ⚠️ Keyed on a NON-EMPTY, NON-OPERATOR arm only. The empty arm is a producer
+	// withdrawing its own card — it answers nothing, so there is no
+	// acknowledgement to mistake for an answer. An operator arm (the board's
+	// corner X, `attention-board`) is the operator deliberately retiring the
+	// question and keeps working unchanged.
+	if item.State == OpenState &&
+		item.AnsweredAt == nil &&
+		itemOffersSelectableOptions(*item) &&
+		answeredBy != "" &&
+		!operatorArm(answeredBy) {
+		return errors.Wrapf(
+			ctx,
+			ErrUnansweredQuestionClose,
+			"item %s is an unanswered question card and arm %q may not close it",
 			itemID,
 			answeredBy,
 		)

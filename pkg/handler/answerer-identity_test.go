@@ -26,10 +26,10 @@ type fakeVerifier struct {
 }
 
 func (f *fakeVerifier) Verify(*http.Request, string, string) handler.AnswererIdentity {
-	return f.VerifyValues("", "", "")
+	return f.VerifyValues(handler.Presented{})
 }
 
-func (f *fakeVerifier) VerifyValues(_, _, _ string) handler.AnswererIdentity {
+func (f *fakeVerifier) VerifyValues(_ handler.Presented) handler.AnswererIdentity {
 	if f.panicOnVerify {
 		panic("boom")
 	}
@@ -116,7 +116,7 @@ var _ = Describe("AnswererObserver", func() {
 
 		done := make(chan struct{})
 		go func() {
-			observer.Observe(pkg.ItemID("i1"), "operator", "", "")
+			observer.Observe(pkg.ItemID("i1"), handler.Presented{Declared: "operator"})
 			close(done)
 		}()
 		Eventually(done, time.Second).Should(BeClosed())
@@ -128,7 +128,7 @@ var _ = Describe("AnswererObserver", func() {
 		observer.Start(context.Background())
 		// A panic inside the worker must not take the process down; if it did,
 		// this spec would never reach its assertion.
-		observer.Observe(pkg.ItemID("i2"), "operator", "", "")
+		observer.Observe(pkg.ItemID("i2"), handler.Presented{Declared: "operator"})
 		Consistently(func() bool { return true }, 100*time.Millisecond).Should(BeTrue())
 	})
 })

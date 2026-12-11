@@ -63,21 +63,28 @@ func (a *attentionStore) resolveTarget(
 	// direction the rest of this function uses.
 	//
 	// ⚠️ The classifier's verdict is NOT sufficient on its own: it rates a Bash
-	// command's blast radius, and it does not recognise every operator-only form.
-	// A prod deploy run through a `*-publish.sh` script, for instance, rates
-	// `manager` — so trusting the verdict alone sent a prod-deploy card to the
-	// producer's goal manager, where it hopped goal → fleet → operator twelve
-	// minutes late (card 41528a34…, 2026-12-08). The store's own operator-word
-	// rule (`approveCommandIsOperatorOnly`) therefore wins over a manager verdict:
-	// a command naming an operator-only form is the operator's regardless of what
-	// the classifier made of it.
+	// command's blast radius, and it does not recognise every form the answer side
+	// refuses. Two store-side rules therefore win over a manager verdict.
+	//
+	// The first is the operator-word rule (`approveCommandIsOperatorOnly`): a prod
+	// deploy run through a `*-publish.sh` script rates `manager`, so trusting the
+	// verdict alone sent a prod-deploy card to the producer's goal manager, where it
+	// hopped goal → fleet → operator twelve minutes late (card 41528a34…,
+	// 2026-12-08).
+	//
+	// The second is the script-file rule (`approveCommandRunsScriptFile`): a routine
+	// `bash …/upgrade-sun.sh` also rates `manager`, but the answer side refuses it
+	// because the script's body is code no check there has read, so the card was
+	// routed to a tier forbidden to answer it and waited out the escalation window
+	// (card 15e69dd4…, 2026-12-08).
 	if request.InterruptClass == ApproveInterruptClass &&
 		request.AnswerMechanism != PermissionAnswerMechanism {
-		// ⚠️ The operator-word rule runs FIRST and short-circuits: it is a pure
-		// string match on the fenced command, while the classifier is a subprocess
-		// with a timeout, so a card the rule already reserves for the operator
-		// never needs the classifier's opinion.
+		// ⚠️ The two string rules run FIRST and short-circuit: each is a pure read of
+		// the fenced command, while the classifier is a subprocess with a timeout, so
+		// a card either rule already reserves for the operator never needs the
+		// classifier's opinion.
 		if approveCommandIsOperatorOnly(request.Payload) ||
+			approveCommandRunsScriptFile(request.Payload) ||
 			!a.approveCommandIsManager(ctx, request.Payload) {
 			return OperatorTarget, nil
 		}
@@ -223,6 +230,7 @@ func (a *attentionStore) newItem(
 		AskedAt:           askedAtOrNil(request.AskedAt),
 		ExpiresAt:         expiresAt,
 		Target:            target,
+		Subject:           request.Subject,
 		EscalateAt:        escalateAt,
 		// Recorded so the renewal pass can tell this deadline from a producer's
 		// own TTL. See Item.ExpiresAtDefaulted.

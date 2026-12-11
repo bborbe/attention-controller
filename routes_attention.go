@@ -11,6 +11,7 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/factory"
+	"github.com/bborbe/attention-controller/pkg/handler"
 )
 
 // registerAttentionAPIRoutes wires the JSON business endpoints under
@@ -31,7 +32,19 @@ func registerAttentionAPIRoutes(
 	ttsURL string,
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
+	childTokens *handler.ChildTokenRegistry,
+	spawnerToken string,
 ) {
+	// The spawner binds a token to the child it just created. Registered only when
+	// both the registry and the spawner credential exist: a route that answers 200
+	// for a registration that cannot happen is a control presented as working that
+	// is not, and on the bearer-gated listener (which passes no registry) it would
+	// also be dead.
+	if childTokens != nil && spawnerToken != "" {
+		router.Path("/api/1.0/attention-child-token").
+			Methods(http.MethodPost).
+			Handler(factory.CreateChildTokenPostHandler(childTokens, spawnerToken))
+	}
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionPushHandler(store))
@@ -53,7 +66,7 @@ func registerAttentionAPIRoutes(
 		Handler(factory.CreateAttentionMisroutesHandler(store))
 	router.Path("/api/1.0/attention/{itemID}/answer").
 		Methods(http.MethodPost).
-		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness, boardToken))
+		Handler(factory.CreateAttentionAnswerHandlerWithLiveness(store, liveness, boardToken, childTokens))
 	// The live-invocation claim. A hook registers here before it waits, so the
 	// answer route can tell a board answer with a waiting prompt from one
 	// without — the condition behind "the board cannot release this prompt".
@@ -81,6 +94,17 @@ func registerAttentionAPIRoutes(
 	router.Path("/api/1.0/attention/{itemID}/unflag").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionUnflagHandler(store))
+	// A hide takes a card off the operator's board without answering or closing
+	// it: the item stays open, so a park card keeps suppressing its re-post and
+	// the wake job's retract still closes it. It is not a close (which would
+	// silence the gate) and not a flag (which would count a misroute that did
+	// not occur). Unhide is reversible and idempotent.
+	router.Path("/api/1.0/attention/{itemID}/hide").
+		Methods(http.MethodPost).
+		Handler(factory.CreateAttentionHideHandler(store))
+	router.Path("/api/1.0/attention/{itemID}/unhide").
+		Methods(http.MethodPost).
+		Handler(factory.CreateAttentionUnhideHandler(store))
 	// A rating is a measurement on any item state, not a transition, not an
 	// answer and not a flag: it writes rating/rated_at and nothing else.
 	router.Path("/api/1.0/attention/{itemID}/rate").

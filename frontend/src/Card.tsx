@@ -1,6 +1,6 @@
 import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import type { BoardItem, Item, Question } from "./types";
-import { answer, boardClient, close, flag, jump, rate, speak, speakMessageID, cancel, unflag } from "./api";
+import { answer, boardClient, close, flag, hide, jump, rate, speak, speakMessageID, cancel, unflag } from "./api";
 import { updateCardState, useCardState } from "./cardState";
 import type { CardState, Note } from "./cardState";
 import { renderCardText } from "./cardText";
@@ -89,6 +89,19 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const message = item.answer_mechanism === "message";
   const permission = item.answer_mechanism === "permission";
   const ack = item.answer_mechanism === "ack";
+  // A manager park card reports a prompt parked in another session's pane. The
+  // store refuses an arm-named close on it (PARK_CARD_CLOSE_WHILE_PARKED): it
+  // closes when the pane's prompt resolves, so the board offers no Acknowledge.
+  // ⚠️ It DOES carry a corner control, and that control HIDES rather than
+  // closes — 2026-12-10. Withholding the control entirely left the operator
+  // with a card they could not clear and read as broken ("3 cards without X
+  // buttons"). A close would be worse than useless: it removes the card AND
+  // silences the gate, because managerAnswerSuppresses reads a later park: row
+  // as "this park is answered" and the wake job never re-posts. Hiding leaves
+  // the item open, so the re-post stays suppressed by the open item existing
+  // and the retract still closes it when the pane resolves.
+  const parkHeld =
+    ack && !dimmed && item.producer_kind === "cron" && (item.dedup_key ?? "").startsWith("park:");
   const view = boardViewOf(item);
   const prov = view.provenance;
   // The risk the card RENDERS is the server-derived level, which may be raised
@@ -225,10 +238,34 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
     }
   }
 
+  // hideCard takes the card off the operator's board and answers nothing. It is
+  // the park card's corner act, and the only act on a card the board may not
+  // close: the item stays open, so the gate keeps its pointer in the store and
+  // the wake job's retract still ends it.
+  async function hideCard() {
+    try {
+      const res = await hide(itemID);
+      if (res.ok) {
+        setNote(null);
+        onClosed("Hidden.", false);
+        onChanged();
+        return;
+      }
+      setNote({ text: `Hide failed - HTTP ${res.status} - ${await res.text()}`, error: true });
+    } catch (err) {
+      setNote({ text: `Hide failed - ${String(err)}`, error: true });
+    }
+  }
+
   // The corner X is the mechanism's own dominant act: on a record (answered or
   // store-held) it closes; on a permission card it is Deny (through the hold); on
-  // an ack card it is Acknowledge; on a message card it is the hidden answer.
+  // an ack card it is Acknowledge; on a message card it is the hidden answer; on
+  // a park card it HIDES, because a close there would silence a live gate.
   function cornerX() {
+    if (parkHeld) {
+      void hideCard();
+      return;
+    }
     if (dimmed) {
       void closeCard(false);
       return;
@@ -470,12 +507,22 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       // The same field the board's Hide-flagged filter reads (App.tsx).
       data-flagged={item.flagged_at ? "true" : "false"}
     >
+      {/* Every card carries the corner X. On a park card its act is HIDE, not
+          close — see parkHeld above; `data-corner-act` lets a spec tell the two
+          apart without inferring it from the label. */}
       <button
         type="button"
         className="corner-x"
         data-corner-x
+        data-corner-act={parkHeld ? "hide" : undefined}
         onClick={cornerX}
-        aria-label={permission && !dimmed ? "Deny this request" : "Hide (handled elsewhere)"}
+        aria-label={
+          parkHeld
+            ? "Hide this card from the board (the gate stays open)"
+            : permission && !dimmed
+              ? "Deny this request"
+              : "Hide (handled elsewhere)"
+        }
       >
         ✕
       </button>
@@ -525,11 +572,26 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         i
       </button>
 
-      {/* The navigation line leads the card: task, goal and topic links into
-          the vault, then the session name. Machine identity lives in the info
-          panel. */}
-      {prov.task_href || prov.goal_href || prov.topic_href || prov.session_name ? (
+      {/* The navigation line leads the card. `About:` names what the card is
+          ABOUT when that is not the session that raised it — a manager's card
+          about a row it does not own — and `Raised by:` names where it came
+          from. Both render only when they resolve; a card carrying neither
+          link nor a session name renders no line at all. */}
+      {prov.subject_href ||
+      prov.task_href ||
+      prov.goal_href ||
+      prov.topic_href ||
+      prov.session_name ? (
         <div className="provenance">
+          {prov.subject_href ? (
+            <span className="about">
+              <span className="about-label">About:</span>{" "}
+              <a href={prov.subject_href}>{prov.subject_name}</a>
+            </span>
+          ) : null}
+          {prov.subject_href && (prov.task_href || prov.goal_href || prov.topic_href) ? (
+            <span className="raised-by-label">Raised by:</span>
+          ) : null}
           {prov.task_href ? (
             <span className="task">
               <a href={prov.task_href}>{prov.task_name}</a>
@@ -677,7 +739,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && ack ? (
+      {!dimmed && ack && !parkHeld ? (
         <div className="actions">
           <button type="button" className="ack" data-ack onClick={() => closeCard(true)}>
             Acknowledge

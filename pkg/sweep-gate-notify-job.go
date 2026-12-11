@@ -128,26 +128,6 @@ const (
 	sweepGateManagersEnv  = "SWEEP_GATE_MANAGERS"
 	sweepGatePythonBinary = "/usr/bin/python3"
 
-	// sweepGateGoBinaryArm64 / sweepGateGoBinaryAMD64 are the Homebrew cask paths
-	// for the daemon that carries the ported gate.
-	//
-	// ⚠️ Two of the commands wired in NewDefaultSweepGateNotifyJob — the gate
-	// (`--tick`) and the checker (`--check`) — run this binary's one-shot modes
-	// instead of a Python script. The other five run *different* scripts and stay
-	// Python; the vault-side gate script is no longer spawned from here at all.
-	//
-	// ⚠️ Absolute paths, never a bare name: the launchd job carries the user's
-	// local bin directory on PATH today, and a bare name would break silently the
-	// day that plist changes — the defect the port already fixed once for its
-	// python binary.
-	//
-	// ⚠️ `~/.local/bin/claude-wrapper` is deliberately not a candidate. That
-	// directory is the shadow pile the install channel is retiring: it held a
-	// stale local build once, and a lookup that reached it would run whatever copy
-	// happens to sit there instead of the cask the operator installed.
-	sweepGateGoBinaryArm64 = "/opt/homebrew/bin/claude-wrapper"
-	sweepGateGoBinaryAMD64 = "/usr/local/bin/claude-wrapper"
-
 	// sweepGateAdhocStateEnv is the ad-hoc pass's dedup ledger. ⚠️ It must sit
 	// under the tick's state dir like every other piece of tick state, or a
 	// SWEEP_GATE_BASE-isolated run (the induced-failure E2E, or any probe) would
@@ -1518,128 +1498,6 @@ func sweepGateRunScript(
 	return 0, output.String(), errors.Wrapf(ctx, err, "run '%s' failed", script)
 }
 
-// sweepGateRunBinary runs one no-script subprocess with the gate's state dir in
-// its environment, returning its exit code and combined output.
-//
-// ⚠️ The ported gate is a daemon binary with one-shot modes, not a script, so
-// there is no operand to prepend: the mode flags are the whole argv. Every other
-// command in this file still goes through sweepGateRunScript.
-//
-// ⚠️ A non-zero exit is a RESULT, never an error, exactly as sweepGateRunScript
-// treats it: `-sweep-gate-mode tick` answers 10 for a changed digest. Only a
-// launch failure — no binary on PATH — is an error.
-func sweepGateRunBinary(
-	ctx context.Context,
-	binary string,
-	args []string,
-	stateDir string,
-	timeout time.Duration,
-) (int, string, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	// #nosec G204 -- the binary is a compile-time constant and every argument is
-	// an argv word, never a shell word.
-	cmd := exec.CommandContext(commandCtx, binary, args...)
-	cmd.Env = childEnv(sweepGateStateDirEnv + "=" + stateDir)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
-	if err == nil {
-		return sweepGateTickEmptyCode, output.String(), nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		// ⚠️ A process killed by the deadline is NOT a verdict: its exit code says
-		// nothing about the digest, so it must never reach a caller as one.
-		if commandCtx.Err() != nil {
-			return 0, output.String(), errors.Wrapf(
-				ctx,
-				commandCtx.Err(),
-				"'%s' did not complete",
-				binary,
-			)
-		}
-		return exitErr.ExitCode(), output.String(), nil
-	}
-	return 0, output.String(), errors.Wrapf(ctx, err, "run '%s' failed", binary)
-}
-
-// NewSweepGateCommandGate builds the gate over the daemon's one-shot mode.
-func NewSweepGateCommandGate(binary string) SweepGateGate {
-	return &sweepGateCommandGate{binary: binary}
-}
-
-type sweepGateCommandGate struct {
-	binary string
-}
-
-// Tick runs `--tick` for one subject and returns its verdict.
-//
-// ⚠️ A non-zero exit is a RESULT, not an error: `--tick` answers 10 for a changed
-// digest, and that is the whole point of calling it. Only a launch failure — no
-// interpreter, no script — is an error, and the job folds it back into a 127
-// result.
-func (g *sweepGateCommandGate) Tick(
-	ctx context.Context,
-	subject string,
-	vault string,
-	stateDir string,
-) (SweepGateTickResult, error) {
-	code, output, err := sweepGateRunBinary(
-		ctx,
-		g.binary,
-		[]string{
-			"-sweep-gate-mode", "tick",
-			"-sweep-gate-topic", subject,
-			"-sweep-gate-vault", vault,
-		},
-		stateDir,
-		sweepGateTickTimeout,
-	)
-	if err != nil {
-		return SweepGateTickResult{}, err
-	}
-	return SweepGateTickResult{ExitCode: code, Output: output}, nil
-}
-
-// NewSweepGateCommandChecker builds the verdict-only gate over the daemon's
-// one-shot mode.
-func NewSweepGateCommandChecker(binary string) SweepGateChecker {
-	return &sweepGateCommandChecker{binary: binary}
-}
-
-type sweepGateCommandChecker struct {
-	binary string
-}
-
-// Check runs `--check` for one subject and returns its verdict.
-//
-// ⚠️ A non-zero exit is a RESULT, not an error, exactly as `Tick` treats it: 10 is
-// the verdict the miss guard is looking for. Only a launch failure is an error.
-func (c *sweepGateCommandChecker) Check(
-	ctx context.Context,
-	subject string,
-	vault string,
-	stateDir string,
-) (SweepGateCheckResult, error) {
-	code, output, err := sweepGateRunBinary(
-		ctx,
-		c.binary,
-		[]string{
-			"-sweep-gate-mode", "check",
-			"-sweep-gate-topic", subject,
-			"-sweep-gate-vault", vault,
-		},
-		stateDir,
-		sweepGateClassifyTimeout,
-	)
-	if err != nil {
-		return SweepGateCheckResult{}, err
-	}
-	return SweepGateCheckResult{ExitCode: code, Output: output}, nil
-}
-
 // NewSweepGateCommandClassifier builds the change classifier over its script.
 func NewSweepGateCommandClassifier(python, script string) SweepGateClassifier {
 	return &sweepGateCommandClassifier{python: python, script: script}
@@ -1833,21 +1691,6 @@ func (w *sweepGateCommandWaker) Wake(
 	return output.String(), nil
 }
 
-// sweepGateGoBinary resolves the daemon that carries the ported gate's one-shot
-// modes, returning the first Homebrew cask path that exists.
-//
-// ⚠️ Never ~/.local/bin/claude-wrapper: that directory is the shadow pile the
-// install channel is retiring, and a lookup reaching it would run whatever stale
-// copy happens to sit there instead of the cask the operator installed.
-func sweepGateGoBinary() string {
-	for _, candidate := range []string{sweepGateGoBinaryArm64, sweepGateGoBinaryAMD64} {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
-	}
-	return sweepGateGoBinaryArm64
-}
-
 // NewDefaultSweepGateNotifyJob builds the job against the paths the launchd job
 // used: the three scripts, the write script, the poster, and the state directory.
 //
@@ -1862,18 +1705,15 @@ func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
 	}
 	personal := filepath.Join(home, "Documents", "Obsidian", "private-personal")
 	scripts := filepath.Join(home, ".claude", "scripts")
-	goBinary := sweepGateGoBinary()
 	return NewSweepGateNotifyJob(
-		NewSweepGateCommandSubjectLister(
-			sweepGatePythonBinary,
-			filepath.Join(scripts, "sweep-gate-subjects.py"),
-			filepath.Join(home, ".claude", "state", "worker-manager"),
-		),
-		// ⚠️ The gate and the checker run the ported daemon binary, not a script.
-		// The vault-side gate script stays on disk until this repoint is deployed
-		// and verified, so this is a repoint, not a deletion.
-		NewSweepGateCommandGate(goBinary),
-		NewSweepGateCommandChecker(goBinary),
+		// ⚠️ Subjects, gate and checker all read the DAEMON, not a subprocess.
+		// The daemon already ticks the gate for the subjects it owns, so
+		// enumerating and classifying them here again was the duplicate work:
+		// measured 2026-12-11, this job walked 169 subjects per pass against the
+		// daemon's 7, one full-core child process at a time.
+		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, personal),
+		NewSweepGateDaemonGate(sweepGateDaemonBaseURL),
+		NewSweepGateDaemonChecker(sweepGateDaemonBaseURL),
 		NewSweepGateCommandClassifier(
 			sweepGatePythonBinary,
 			filepath.Join(scripts, "sweep-gate-classify.py"),
