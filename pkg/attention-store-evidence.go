@@ -36,10 +36,11 @@ type evidenceVerdict struct {
 	observed bool
 	// targetGone is whether the card's pane and session are BOTH provably gone.
 	// ⚠️ It is computed in the PROBE phase, never in the apply phase: resolving
-	// it shells out to `wezterm cli list`, and bbolt admits one writer, so doing
-	// it inside the write transaction would hold the store's write lock across a
-	// subprocess and block every Push/Answer/Close for the duration — the same
-	// defect this file's two-phase split exists to prevent for `gh` probes.
+	// it asks claude-wrapper for the pane listing, and bbolt admits one writer,
+	// so doing it inside the write transaction would hold the store's write lock
+	// across a network round trip and block every Push/Answer/Close for the
+	// duration — the same defect this file's two-phase split exists to prevent
+	// for `gh` probes.
 	targetGone bool
 	// deadline is the deadline the item carried when it was probed. The apply
 	// pass re-checks it so a RE-ANSWER of the parked item during the probe
