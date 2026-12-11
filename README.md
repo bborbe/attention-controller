@@ -244,6 +244,7 @@ Every call between claude-supervisor and attention-controller is an HTTP route w
 | POST | /api/1.0/attention-child-token | claude-supervisor → attention-controller | Mint a child token |
 | GET | /api/1.0/session-ledger | claude-supervisor → attention-controller | Read spawn rows |
 | POST | /api/1.0/session-ledger | claude-supervisor → attention-controller | Publish a spawn row |
+| GET | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Read one spawn row |
 | PATCH | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Amend a spawn row |
 | GET | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Read live sessions |
 | POST | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Publish a heartbeat |

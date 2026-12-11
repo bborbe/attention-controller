@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- test: **the interaction table's Method column is now enforced, and the missing `GET /api/1.0/session-ledger/{sessionID}` row is added.** A table that named the right path with the wrong verb used to pass, because the Method column was parsed and never compared. `checkServedRouteMethods` now compares each served row's method against the verb its `.Methods(http.MethodGet)` registration declares; a registration that declares no method contributes no entry and is skipped rather than guessed. The review that prompted it found the row missing entirely — `scripts/reap-idle-headless.py` and `scripts/session-role.py` both GET that route and only the PATCH variant was listed. Verified falsifiable: changing the `session-heartbeat` row from `GET` to `DELETE` fails with `the registration declares [POST GET]`. Task: dfccb9ae-ebce-4ad4-a0ee-ef1124dec24a
+
 ## v0.143.2
 
 - docs: **the daemon-boundary interaction table and its contract test.** `README.md` now carries one table of every HTTP route between claude-supervisor and attention-controller, each row naming its direction, plus a non-HTTP block listing the `~/.claude/state` folders with their owners. `interaction_table_test.go` parses that table and fails when this repo holds a cross-daemon path it does not list, when it registers a route no row covers, when a row names a call it never makes, or when a newly registered route is neither documented nor classified as not-cross-daemon in `ownRouteAllowList` — so a route added later fails the test instead of shipping undocumented. Verified falsifiable both ways: a stub `"/api/1.0/sessions/stub-probe/xyz"` literal turns it red and removing it turns it green, and a phantom `/api/1.0/phantom-probe/xyz` row turns it red in both repos. Known limit, recorded in the file: a new SUFFIX on an already-listed path prefix is not caught, a new prefix is. Task: dfccb9ae-ebce-4ad4-a0ee-ef1124dec24a
