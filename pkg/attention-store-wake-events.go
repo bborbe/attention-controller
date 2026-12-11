@@ -220,21 +220,9 @@ func (a *attentionStore) PruneWakeEvents(
 			}
 			return errors.Wrapf(ctx, err, "get bucket failed")
 		}
-		var expired [][]byte
-		it := bucket.Iterator()
-		defer it.Close()
-		for it.Rewind(); it.Valid(); it.Next() {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-			key := it.Item().Key()
-			at, ok := wakeEventAtFromKey(string(key))
-			if !ok || !at.Before(cutoff) {
-				continue
-			}
-			expired = append(expired, append([]byte(nil), key...))
+		expired, err := expiredWakeEventKeys(ctx, bucket, cutoff)
+		if err != nil {
+			return err
 		}
 		for _, key := range expired {
 			select {
@@ -253,6 +241,33 @@ func (a *attentionStore) PruneWakeEvents(
 		return 0, errors.Wrap(ctx, err, "prune wake events failed")
 	}
 	return pruned, nil
+}
+
+// expiredWakeEventKeys collects the keys whose stamped event is older than
+// cutoff. It collects rather than deletes because a bolt cursor may not be
+// mutated while it is walking.
+func expiredWakeEventKeys(
+	ctx context.Context,
+	bucket libkv.Bucket,
+	cutoff libtime.DateTime,
+) ([][]byte, error) {
+	var expired [][]byte
+	it := bucket.Iterator()
+	defer it.Close()
+	for it.Rewind(); it.Valid(); it.Next() {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		key := it.Item().Key()
+		at, ok := wakeEventAtFromKey(string(key))
+		if !ok || !at.Before(cutoff) {
+			continue
+		}
+		expired = append(expired, append([]byte(nil), key...))
+	}
+	return expired, nil
 }
 
 // wakeEventAtFromKey reads the timestamp out of a wake-event key.

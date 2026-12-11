@@ -596,14 +596,17 @@ var _ = Describe("wake event retention", func() {
 		Expect(after).To(Equal(before), "the prune changed a live verdict")
 	})
 
-	It("reads the key's timestamp from the end, so a slash in the id or target cannot shift it", func() {
-		at := clock.Now()
-		key := "item/with/slash/mgr/1" + fmt.Sprintf(
-			"/%019d/%012d/%s", stdtime.Time(at).UnixNano(), 1, WakeDelivered,
-		)
+	It(
+		"reads the key's timestamp from the end, so a slash in the id or target cannot shift it",
+		func() {
+			at := clock.Now()
+			key := "item/with/slash/mgr/1" + fmt.Sprintf(
+				"/%019d/%012d/%s", stdtime.Time(at).UnixNano(), 1, WakeDelivered,
+			)
 
-		got, ok := wakeEventAtFromKey(key)
-		Expect(ok).To(BeTrue())
-		Expect(stdtime.Time(got).UnixNano()).To(Equal(stdtime.Time(at).UnixNano()))
-	})
+			got, ok := wakeEventAtFromKey(key)
+			Expect(ok).To(BeTrue())
+			Expect(stdtime.Time(got).UnixNano()).To(Equal(stdtime.Time(at).UnixNano()))
+		},
+	)
 })
