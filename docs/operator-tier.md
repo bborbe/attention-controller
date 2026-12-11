@@ -159,11 +159,20 @@ controller rather than about the caller. Both are recorded, and neither is proof
 
 **Enforcement is a separate switch.** `ATTENTION_ENFORCE_ANSWERER` turns observation on
 and refuses nothing. `ATTENTION_REFUSE_UNVERIFIED` turns refusal on: an unverified
-operator arm, or an unverified answer to an operator-tier card, is refused — `401` when the
-caller presented no identity at all, `403` when it presented one that does not authorize the
-declared arm, because those two failures have different fixes.
+operator arm, an unverified answer to an operator-tier card, or an unverified answer to a
+**manager-tier** card is refused — `401` when the caller presented no identity at all, `403`
+when it presented one that does not authorize the declared arm, because those two failures
+have different fixes.
 They are two switches on purpose — redefining the shipped one would turn every existing
 deployment from observe to enforce on upgrade, with no operator action.
+
+**The manager tier is verified too.** An `approve` card is routed to a manager because its
+command is not the operator's (`approveCommandIsManager`), and that verdict is stored as the
+item's `Target`. The answer gate reads that same stored decision: a card whose target is not
+the operator's must be answered by a session the controller can prove is live, so the
+routing decision and the verification cannot drift apart. The `permission` mechanism is
+excluded, because its answer path is governed by `ManagerTierAnswerGrace` rather than by
+this rule.
 
 **The stored arm is the one the check proved.** Under enforcement `answered_by` is written
 from the channel that passed, not from the body: a board answer stores `operator` even

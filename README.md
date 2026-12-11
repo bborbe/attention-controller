@@ -248,6 +248,7 @@ Every call between claude-supervisor and attention-controller is an HTTP route w
 | PATCH | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Amend a spawn row |
 | GET | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Read live sessions |
 | POST | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Publish a heartbeat |
+| POST | /api/1.0/session-record/{sessionID}/observed | claude-supervisor → attention-controller | Publish a session's observed record. The writer is claude-wrapper for a headless session (a separate repo boundary, not listed here) and the tab's own hook writer — claude-supervisor's — for a tab. Refused with 403 for any caller that does not hold the token minted for the session id in the path. |
 | GET | /api/1.0/who-needs-me | claude-supervisor → attention-controller | Read the needs-you feed |
 | POST | /api/1.0/pending-wakes/drain | claude-supervisor → attention-controller | Drain queued wakes |
 | GET | /api/1.0/sessions | attention-controller → claude-supervisor | List sessions |
