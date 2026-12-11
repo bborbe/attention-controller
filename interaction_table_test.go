@@ -60,6 +60,14 @@ var ownRouteAllowList = []string{
 	"/api/1.0/attention/stream",
 	"/api/1.0/metrics/watcher-cycle",
 	"/api/1.0/session-heartbeat/{sessionID}",
+
+	// The session-record reads. The write route is NOT here: it authenticates a
+	// child token, so it exists to be called across the daemon boundary and is
+	// listed in the interaction table instead. These three are read by this
+	// daemon's own board.
+	"/api/1.0/session-record",
+	"/api/1.0/session-record/{sessionID}",
+	"/api/1.0/session-record/stream",
 }
 
 var (
