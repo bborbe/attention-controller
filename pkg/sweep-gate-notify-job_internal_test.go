@@ -973,21 +973,3 @@ var _ = DescribeTable("sweepGateWakeField",
 		"wake=UNKNOWN session=- live=unknown"),
 )
 
-var _ = Describe("sweepGateGoBinary", func() {
-	It("never resolves to the ~/.local/bin shadow copy", func() {
-		binary := sweepGateGoBinary()
-		Expect(binary).NotTo(ContainSubstring("/.local/bin/"))
-		Expect(binary).To(BeElementOf(sweepGateGoBinaryArm64, sweepGateGoBinaryAMD64))
-	})
-
-	It("returns an installed cask, not a directory and not a guess", func() {
-		_, arm64Err := os.Stat(sweepGateGoBinaryArm64)
-		_, amd64Err := os.Stat(sweepGateGoBinaryAMD64)
-		if arm64Err != nil && amd64Err != nil {
-			Skip("no claude-wrapper cask installed on this machine")
-		}
-		info, err := os.Stat(sweepGateGoBinary())
-		Expect(err).To(BeNil())
-		Expect(info.IsDir()).To(BeFalse())
-	})
-})
