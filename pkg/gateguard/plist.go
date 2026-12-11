@@ -18,7 +18,6 @@ package gateguard
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -42,22 +41,34 @@ const plistMode = 0o600
 //
 // The value is extracted to os.DevNull: only the exit code is read, so the
 // secret never reaches this process's stdout, its log, or an error message.
-// plutil exits 1 when the key path is absent, which is the answer rather than a
-// failure; any other non-zero exit is a real probe failure.
+//
+// ⚠️ Only plutil's own "No value at that key path" answer means absent. Every
+// other non-zero exit — a malformed plist, an unreadable one, a missing plutil —
+// is a real error. Reading those as "absent" would fail open: the tick would
+// clear the recorded window and report the gate off while it is blind to a gate
+// that is actually on.
 func KeyPresent(ctx context.Context, run deploy.CommandRunner, plist string) (bool, error) {
 	if _, err := os.Stat(plist); err != nil {
 		return false, errors.Wrapf(ctx, err, "stat plist %s failed", plist)
 	}
-	_, err := run(ctx, "plutil", "-extract", envKeyPath, "raw", "-o", os.DevNull, plist)
+	out, err := run(ctx, "plutil", "-extract", envKeyPath, "raw", "-o", os.DevNull, plist)
 	if err == nil {
 		return true, nil
 	}
-	var exitErr *exec.ExitError
-	if stderrors.As(err, &exitErr) {
-		// plutil answers "no value at that key path" with exit 1.
+	if isAbsentAnswer(out) {
 		return false, nil
 	}
-	return false, errors.Wrapf(ctx, err, "probe %s failed", plist)
+	return false, errors.Wrapf(
+		ctx, err, "probe %s failed: %s", plist, strings.TrimSpace(string(out)),
+	)
+}
+
+// absentAnswer is plutil's own message for a key path with no value.
+const absentAnswer = "No value at that key path"
+
+// isAbsentAnswer reports whether plutil's output is its absent-key answer.
+func isAbsentAnswer(out []byte) bool {
+	return strings.Contains(string(out), absentAnswer)
 }
 
 // RemoveKey backs the plist up and then removes the GATEWAY_SECRET key.

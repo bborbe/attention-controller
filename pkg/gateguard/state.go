@@ -27,6 +27,11 @@ type State struct {
 	EnabledAt time.Time `json:"enabled_at"`
 	Deadline  time.Time `json:"deadline"`
 	Ceiling   time.Time `json:"ceiling"`
+	// ReloadPending marks a window whose key was already removed but whose job
+	// reload did not complete. The running job still carries GATEWAY_SECRET in
+	// its environment until that reload succeeds, so the window is kept and the
+	// next tick retries rather than reporting the gate off.
+	ReloadPending bool `json:"reload_pending,omitempty"`
 }
 
 // Store persists the window between ticks.

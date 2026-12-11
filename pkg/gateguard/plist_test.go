@@ -6,6 +6,7 @@ package gateguard_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,15 +21,22 @@ import (
 // fakeRunner simulates plutil and launchctl. It never holds a secret: presence
 // is a boolean, exactly as the guard treats it.
 type fakeRunner struct {
-	present   bool
-	calls     []string
-	removeErr error
+	present      bool
+	calls        []string
+	removeErr    error
+	extractErr   error
+	bootstrapErr error
 }
 
 func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
 	switch {
 	case name == "plutil" && contains(args, "-extract"):
+		if f.extractErr != nil {
+			// A malformed or unreadable plist: plutil fails, but NOT with its
+			// absent-key answer. The probe must not read this as "gate off".
+			return []byte("Could not extract value, error: parse error"), exitTwo()
+		}
 		if f.present {
 			return nil, nil
 		}
@@ -42,6 +50,11 @@ func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte
 	case name == "launchctl" && contains(args, "print"):
 		// The job is gone: bootout's poll ends on the first read.
 		return nil, exitOne()
+	case name == "launchctl" && contains(args, "bootstrap"):
+		if f.bootstrapErr != nil {
+			return nil, f.bootstrapErr
+		}
+		return nil, nil
 	case name == "launchctl":
 		return nil, nil
 	}
@@ -52,6 +65,12 @@ func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte
 // answer a missing key or an unloaded job with.
 func exitOne() error {
 	return exec.Command("sh", "-c", "exit 1").Run()
+}
+
+// exitTwo returns a real *exec.ExitError for a failure that is NOT the
+// absent-key answer.
+func exitTwo() error {
+	return exec.Command("sh", "-c", "exit 2").Run()
 }
 
 // contains reports whether args carries value.
@@ -87,6 +106,14 @@ var _ = Describe("KeyPresent", func() {
 		present, err := gateguard.KeyPresent(context.Background(), run.run, tempPlist())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(present).To(BeFalse())
+	})
+
+	It("fails on a plist it cannot read rather than reporting the key absent", func() {
+		// A malformed plist makes plutil exit non-zero with a message that is NOT
+		// its absent-key answer. Reading that as "absent" would fail open.
+		run := &fakeRunner{extractErr: errors.New("parse error")}
+		_, err := gateguard.KeyPresent(context.Background(), run.run, tempPlist())
+		Expect(err).To(HaveOccurred())
 	})
 
 	It("fails when the plist does not exist", func() {

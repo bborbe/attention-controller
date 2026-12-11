@@ -6,6 +6,7 @@ package gateguard_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -167,5 +168,24 @@ var _ = Describe("Guard.Remove", func() {
 		outcome, err := h.guard.Remove(context.Background())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Kind).To(Equal(gateguard.OutcomeOff))
+	})
+
+	It("keeps the window and cards when the reload fails", func() {
+		// The key is gone but the running job still carries it: the gate is
+		// still on. The window must survive so the next tick retries.
+		h := newHarness(true)
+		Expect(h.store.Save(context.Background(), gateguard.State{
+			Owner: "session-abc", EnabledAt: h.now, Deadline: h.now, Ceiling: h.now,
+		})).To(Succeed())
+		h.run.bootstrapErr = errors.New("bootstrap failed")
+		_, err := h.guard.Remove(context.Background())
+		Expect(err).To(HaveOccurred())
+		Expect(h.run.present).To(BeFalse())
+		window, err := h.store.Load(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(window).NotTo(BeNil())
+		Expect(window.ReloadPending).To(BeTrue())
+		Expect(h.poster.posted).To(HaveLen(1))
+		Expect(string(h.poster.posted[0].Payload)).To(ContainSubstring("still on"))
 	})
 })

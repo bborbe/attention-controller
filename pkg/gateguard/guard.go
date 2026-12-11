@@ -99,13 +99,7 @@ func (g *Guard) Tick(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	if !present {
-		if window != nil {
-			if err := g.Store.Clear(ctx); err != nil {
-				return Outcome{}, err
-			}
-			g.logf("gate off — cleared window owned by %s", window.Owner)
-		}
-		return Outcome{Kind: OutcomeOff}, nil
+		return g.settleOff(ctx, window)
 	}
 	if window == nil {
 		window = &State{
@@ -134,6 +128,27 @@ func (g *Guard) Tick(ctx context.Context) (Outcome, error) {
 		return Outcome{Kind: OutcomeOverdue, Window: window, Age: age}, nil
 	}
 	return Outcome{Kind: OutcomeWithin, Window: window, Age: age}, nil
+}
+
+// settleOff handles the gate being off: retry a reload a previous heal could not
+// finish, then clear the window.
+func (g *Guard) settleOff(ctx context.Context, window *State) (Outcome, error) {
+	if window == nil {
+		return Outcome{Kind: OutcomeOff}, nil
+	}
+	if window.ReloadPending {
+		// A previous heal removed the key but never reloaded the job, so the
+		// running process still carries the gate. Retry before reporting it off.
+		if err := g.reload(ctx); err != nil {
+			return Outcome{}, errors.Wrapf(ctx, err, "retry reload of %s failed", g.Label)
+		}
+		g.logf("reload completed after an earlier failure")
+	}
+	if err := g.Store.Clear(ctx); err != nil {
+		return Outcome{}, err
+	}
+	g.logf("gate off — cleared window owned by %s", window.Owner)
+	return Outcome{Kind: OutcomeOff}, nil
 }
 
 // Record records a window a cooperative enabler claimed. It refuses when the
@@ -191,7 +206,29 @@ func (g *Guard) Remove(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	if err := g.reload(ctx); err != nil {
-		return Outcome{}, err
+		// ⚠️ The key is gone from the plist but the running job still carries it
+		// in its environment — the gate is still on until the reload succeeds.
+		// Keep a window marked pending so the next tick retries, and say so on
+		// the board; returning here silently would report a heal that did not
+		// happen.
+		pending := State{
+			Owner:         "unknown",
+			EnabledAt:     now,
+			Deadline:      now.Add(g.ttl()),
+			Ceiling:       now.Add(g.ceiling()),
+			ReloadPending: true,
+		}
+		if window != nil {
+			pending = *window
+			pending.ReloadPending = true
+		}
+		if saveErr := g.Store.Save(ctx, pending); saveErr != nil {
+			return Outcome{}, errors.Wrapf(ctx, saveErr, "record pending reload failed")
+		}
+		if postErr := g.postReloadFailed(ctx, pending, err); postErr != nil {
+			return Outcome{}, errors.Wrapf(ctx, postErr, "post reload-failed card failed")
+		}
+		return Outcome{}, errors.Wrapf(ctx, err, "reload %s after removing the key failed", g.Label)
 	}
 	if err := g.Store.Clear(ctx); err != nil {
 		return Outcome{}, err
@@ -290,6 +327,34 @@ func (g *Guard) postHealed(
 	})
 }
 
+// postReloadFailed pushes the card a failed reload raises: the key is gone but
+// the running job still carries it, so the gate is still on.
+func (g *Guard) postReloadFailed(ctx context.Context, window State, cause error) error {
+	now := g.now()
+	return g.Cards.Post(ctx, pkg.PushRequest{
+		ProducerID:      producerID,
+		ProducerKind:    pkg.CronProducerKind,
+		ProvenanceClass: pkg.ExplicitProvenanceClass,
+		LivenessRef:     pkg.LivenessRef("heartbeat:" + g.Plist),
+		DedupKey: pkg.DedupKey(
+			fmt.Sprintf("gate-reload-failed-%s-%s", window.Owner, now.Format("20060102T15")),
+		),
+		InterruptClass: pkg.PickInterruptClass,
+		Risk:           pkg.ElevatedRisk,
+		Payload: pkg.Payload(fmt.Sprintf(
+			"The vault-api GATEWAY_SECRET key was removed but the job did not reload, so the gate is still on. Owner: %s.",
+			window.Owner,
+		)),
+		Context: pkg.ItemContext(fmt.Sprintf(
+			"launchd did not reload %s: %s. The next tick retries; the window stays recorded until a reload succeeds. Plist: %s.",
+			g.Label,
+			cause,
+			g.Plist,
+		)),
+		AnswerMechanism: pkg.AckAnswerMechanism,
+	})
+}
+
 // now reads the clock.
 func (g *Guard) now() time.Time {
 	if g.Now != nil {
@@ -320,6 +385,13 @@ func (g *Guard) run() deploy.CommandRunner {
 		return g.Run
 	}
 	return defaultRunner
+}
+
+// Runner returns the command runner the guard uses. A caller that probes the
+// plist without a Guard (the `status` verb) must use this rather than passing
+// nil: a nil runner has no fallback and panics on first use.
+func (g *Guard) Runner() deploy.CommandRunner {
+	return g.run()
 }
 
 // logf logs one line, or does nothing.

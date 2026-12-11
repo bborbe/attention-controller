@@ -354,7 +354,9 @@ install-gate-guard:
 .PHONY: install
 install: install-bin
 	$(MAKE) launchd-baseline
-	$(MAKE) launchd-reload DEPLOY_MODE=install EXPECT="$(shell git rev-parse HEAD)"deps:
+	$(MAKE) launchd-reload DEPLOY_MODE=install EXPECT="$(shell git rev-parse HEAD)"
+
+deps:
 	go install github.com/bborbe/teamvault-utils/cmd/teamvault-config-parser@latest
 	go install github.com/bborbe/teamvault-utils/cmd/teamvault-file@latest
 	go install github.com/bborbe/teamvault-utils/cmd/teamvault-url@latest

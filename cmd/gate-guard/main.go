@@ -162,7 +162,7 @@ func run(ctx context.Context, cfg config, stdout, stderr io.Writer) int {
 
 // status prints presence and the window, changing nothing.
 func status(ctx context.Context, guard *gateguard.Guard, stdout, stderr io.Writer) int {
-	present, err := gateguard.KeyPresent(ctx, nil, guard.Plist)
+	present, err := gateguard.KeyPresent(ctx, guard.Runner(), guard.Plist)
 	if err != nil {
 		fmt.Fprintf(stderr, "gate-guard: %v\n", err)
 		return exitFailed
