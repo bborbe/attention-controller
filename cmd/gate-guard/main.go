@@ -7,9 +7,9 @@
 //
 // The gate is a security toggle: while the key is set on the job's plist, every
 // unauthenticated client of the vault-api gets 401. It has no expiry and no
-// owner, so a window nobody reverts stays open — measured 2026-12-11, six
-// gate-on windows in one afternoon and one window open for 34 minutes with no
-// owner.
+// owner, so a window nobody reverts stays open — measured 2026-12-11, eight
+// gate-on windows in one day, six of them unowned, the longest two running 34
+// and 31 minutes.
 //
 // Four verbs:
 //
