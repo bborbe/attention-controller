@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.143.3
 
 - refactor: attention-controller no longer drives WezTerm panes itself. Pane list, activate, read-text and type-text now go through claude-wrapper's HTTP pane routes (`GET /api/1.0/panes`, `POST /api/1.0/panes/{id}/activate`, `GET|POST /api/1.0/panes/{id}/text`), and the `wezterm cli` exec helpers (`resolveWezterm`, `weztermBinaryCandidates`, the per-call subprocesses) are deleted. `pkg/pane-client.go` implements `PaneLister` and `PaneActivator`; the `attnlogpanes` lister reads the same route. Change set: `pkg/pane-client.go`, `pkg/pane-lister.go`, `pkg/pane-activator.go`, `pkg/pane-text-writer.go`, `pkg/attnlogpanes/lister.go`, `pkg/routine-gate-settle-job.go`, `cmd/attention-log-event/main.go`, `main.go`, tests, `CHANGELOG.md`. Task: 4ca7d9e6-cded-4e79-802d-357d3beb1bcc
 
