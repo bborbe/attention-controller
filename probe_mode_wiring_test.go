@@ -67,6 +67,7 @@ var _ = Describe("probe mode", func() {
 				nil, // sessionLedger
 				nil, // notifier
 				nil, // heartbeat store
+				nil, // session-record store
 				nil, // tasks
 				nil, // claims
 			)
