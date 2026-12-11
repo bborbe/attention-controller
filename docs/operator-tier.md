@@ -159,7 +159,9 @@ controller rather than about the caller. Both are recorded, and neither is proof
 
 **Enforcement is a separate switch.** `ATTENTION_ENFORCE_ANSWERER` turns observation on
 and refuses nothing. `ATTENTION_REFUSE_UNVERIFIED` turns refusal on: an unverified
-operator arm, or an unverified answer to an operator-tier card, is refused with `403`.
+operator arm, or an unverified answer to an operator-tier card, is refused — `401` when the
+caller presented no identity at all, `403` when it presented one that does not authorize the
+declared arm, because those two failures have different fixes.
 They are two switches on purpose — redefining the shipped one would turn every existing
 deployment from observe to enforce on upgrade, with no operator action.
 
