@@ -647,7 +647,7 @@ func NewDefaultClassDRefusalWatchJob(
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
 	}
-	stateDir := filepath.Join(home, ".claude", "state", "class-d-refusal-watch")
+	stateDir := filepath.Join(DefaultStateRoot(home), classDRefusalWatchJobName)
 	now := libtime.NewCurrentDateTime()
 	return NewClassDRefusalWatchJob(
 		store,

@@ -861,7 +861,7 @@ func NewDefaultHeartbeat48hWatchJob(ctx context.Context, store AttentionStore) (
 	return NewHeartbeat48hWatchJob(
 		NewKubectlHeartbeatJobLister(filepath.Join(home, ".kube", "nuke-prod")),
 		store,
-		filepath.Join(home, ".claude", "state", "heartbeat-48h-watch"),
+		filepath.Join(DefaultStateRoot(home), heartbeat48hWatchJobName),
 		Heartbeat48hWatchDefaultInterval,
 		libtime.NewCurrentDateTime(),
 	), nil
