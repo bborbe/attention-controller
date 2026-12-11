@@ -57,11 +57,14 @@ const ManagerWakeBatchWindow = ManagerWakeInterval / 2
 
 // ManagerWakeEmissionLogPath is where every pane write is recorded.
 //
-// ⚠️ It is a constant beside the job, not a config knob: the emission record is
-// what makes the owning task's `raised_at → woken_at` measurable, so a path a
-// deployment could repoint would make the measurement a property of the host
-// rather than of the change.
-const ManagerWakeEmissionLogPath = "~/.claude/state/manager-wake/emissions.jsonl"
+// ⚠️ It is fixed beside the job, not a config knob: the emission record is what
+// makes the owning task's `raised_at → woken_at` measurable, so a path a deployment
+// could repoint would make the measurement a property of the host rather than of the
+// change. It sits under this service's own state root, outside `~/.claude/state`,
+// which belongs to the claude-wrapper daemon.
+var ManagerWakeEmissionLogPath = filepath.Join(
+	DefaultStateRoot(os.Getenv("HOME")), "manager-wake", "emissions.jsonl",
+)
 
 // managerWakeLinePrefix opens a wake line. A wake is not an answer, so the line
 // is typed bare — it carries no delivery prefix and no card id.
