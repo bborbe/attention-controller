@@ -57,11 +57,11 @@ const ManagerWakeBatchWindow = ManagerWakeInterval / 2
 
 // ManagerWakeEmissionLogPath is where every pane write is recorded.
 //
-// ⚠️ It is a constant beside the job, not a config knob: the emission record is
-// what makes the owning task's `raised_at → woken_at` measurable, so a path a
-// deployment could repoint would make the measurement a property of the host
-// rather than of the change.
-const ManagerWakeEmissionLogPath = "~/.claude/state/manager-wake/emissions.jsonl"
+// ⚠️ Fixed beside the job, not a config knob: the emission record is what makes
+// `raised_at → woken_at` measurable, so a repointable path would make the measurement
+// a property of the host. A `const` enforces that; a `var` would not. It sits outside
+// `~/.claude/state` (the daemon's tree); `resolvedPath` expands the `~/` at use.
+const ManagerWakeEmissionLogPath = "~/Library/Application Support/attention-controller/manager-wake/emissions.jsonl"
 
 // managerWakeLinePrefix opens a wake line. A wake is not an answer, so the line
 // is typed bare — it carries no delivery prefix and no card id.
