@@ -49,6 +49,11 @@ func registerAttentionAPIRoutes(
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodPost).
 		Handler(factory.CreateAttentionPushHandler(store))
+	// The arms' open read: every OPEN item, any target (operator, fleet, a
+	// `goal:`/`topic:` manager), excluding `answered`. ⚠️ It is NOT the operator
+	// board's population — the board renders `GET /api/1.0/attention/board`
+	// (operator-targeted open rows plus the answered records it dims). The two
+	// sets differ by design; see docs/attention-board.md.
 	router.Path("/api/1.0/attention").
 		Methods(http.MethodGet).
 		Handler(factory.CreateAttentionReadHandler(store))

@@ -87,13 +87,20 @@ func (a *application) registerBoardRoutes(
 			boardMetrics,
 		)))
 
-	// The board page's own read: open items plus the answered records it
-	// renders dimmed, each with its render data (jump target, navigation line,
-	// uncovered marker, timeline). Registered here, before the shared table's
-	// `/{itemID}` routes so "board" is never read as an id, and ⚠️ on the
-	// board's router only, like the stream: it resolves host-local provenance
-	// (panes, the session registry, the vault), which the cluster-reachable
-	// bearer listener built from registerAttentionAPIRoutes does not carry.
+	// The operator board's population: operator-targeted OPEN items plus the
+	// ANSWERED records the board renders dimmed, each with its render data (jump
+	// target, navigation line, uncovered marker, timeline). ⚠️ It is not the
+	// store's full open set — a manager-targeted row, a synthetic probe and a
+	// re-raise whose twin was answered are withheld — and `/attention` (the
+	// arms' read) is not the board's set either. The SPA fetches this endpoint
+	// for its population and uses the stream only to re-read it. See
+	// docs/attention-board.md.
+	//
+	// Registered here, before the shared table's `/{itemID}` routes so "board" is
+	// never read as an id, and ⚠️ on the board's router only, like the stream: it
+	// resolves host-local provenance (panes, the session registry, the vault),
+	// which the cluster-reachable bearer listener built from
+	// registerAttentionAPIRoutes does not carry.
 	router.Path("/api/1.0/attention/board").
 		Methods(http.MethodGet).
 		Handler(factory.CreateAttentionBoardReadHandler(
