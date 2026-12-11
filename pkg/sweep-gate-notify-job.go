@@ -1862,18 +1862,15 @@ func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
 	}
 	personal := filepath.Join(home, "Documents", "Obsidian", "private-personal")
 	scripts := filepath.Join(home, ".claude", "scripts")
-	goBinary := sweepGateGoBinary()
 	return NewSweepGateNotifyJob(
-		NewSweepGateCommandSubjectLister(
-			sweepGatePythonBinary,
-			filepath.Join(scripts, "sweep-gate-subjects.py"),
-			filepath.Join(home, ".claude", "state", "worker-manager"),
-		),
-		// ⚠️ The gate and the checker run the ported daemon binary, not a script.
-		// The vault-side gate script stays on disk until this repoint is deployed
-		// and verified, so this is a repoint, not a deletion.
-		NewSweepGateCommandGate(goBinary),
-		NewSweepGateCommandChecker(goBinary),
+		// ⚠️ Subjects, gate and checker all read the DAEMON, not a subprocess.
+		// The daemon already ticks the gate for the subjects it owns, so
+		// enumerating and classifying them here again was the duplicate work:
+		// measured 2026-12-11, this job walked 169 subjects per pass against the
+		// daemon's 7, one full-core child process at a time.
+		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, personal),
+		NewSweepGateDaemonGate(sweepGateDaemonBaseURL),
+		NewSweepGateDaemonChecker(sweepGateDaemonBaseURL),
 		NewSweepGateCommandClassifier(
 			sweepGatePythonBinary,
 			filepath.Join(scripts, "sweep-gate-classify.py"),
