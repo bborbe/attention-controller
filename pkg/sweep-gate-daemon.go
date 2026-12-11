@@ -78,6 +78,9 @@ func (l *sweepGateDaemonSubjectLister) List(ctx context.Context) ([]SweepGateSub
 	}
 	subjects := make([]SweepGateSubject, 0, len(body.Subjects))
 	for _, name := range body.Subjects {
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Wrapf(ctx, err, "subject enumeration abandoned")
+		}
 		if name == "" {
 			continue
 		}
@@ -218,6 +221,16 @@ func sweepGateDaemonGet(ctx context.Context, baseURL string, path string, into a
 	if err != nil {
 		return errors.Wrapf(ctx, err, "read daemon response %s failed", path)
 	}
+	// The outcome of every boundary call is logged: the job's effects are files
+	// and a remote notification no in-process assertion can read back, so the
+	// call line is what binds a pass to what the daemon actually answered.
+	sweepGateNotifyInfof(
+		"job=%s action=daemon_call path=%s status=%d bytes=%d",
+		sweepGateNotifyJobName,
+		path,
+		resp.StatusCode,
+		len(body),
+	)
 	if resp.StatusCode != http.StatusOK {
 		return errors.Errorf(
 			ctx,
