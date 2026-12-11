@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the sweep-gate classifier runs the daemon binary's `classify` mode, so the last Python subprocess in the notify job is gone.** `NewSweepGateBinaryClassifier` spawns `claude-wrapper --sweep-gate-mode classify` with the subject, the vault and the gate's verdict line, resolving the binary from the Homebrew cask rather than the `~/.local/bin` shadow. The subprocess runner is split into `sweepGateRunArgv`, shared with the script path, so both keep the same timeout and deadline-is-not-a-verdict handling. Task: 7c1e9d42-8b3a-4f6e-9c21-5d0a7b3e6f18
+
 ## v0.146.0
 
 - fix: **the process now builds one session-ledger store instead of two, halving the list cache's retained ledger copy.** `createStoreDeps` and `createHTTPServer` each called `pkg.NewSessionLedgerStore(db)`, so the process held two `ledgerListCache` instances — and each retains the encoded bytes of every row. Measured 2026-12-11 on v0.145.0 (pid 18091): `ledgerListCache.storeEntries` → `bytes.Clone` held **42.79 MB (42.6 % of a 100.49 MB live heap)**, half of it the duplicate cache, and `heap_inuse` 127 MB sat above `next_gc` 94 MB, so the collector could not reach its target and ran continuously (56–72 % GC share). The store is now built once in `createStoreDeps` and carried through `storeDeps` to the HTTP server, so the attention store's owner-tier resolver and the provenance/ledger routes share one cache — one representation of the ledger. No behaviour change; the existing cache specs pass, and a new spec pins the single encoded copy. Change set: `main.go`, `pkg/session-ledger-list-cache_internal_test.go`, `CHANGELOG.md`. Task: 76bea41c-1375-4d64-8fac-56e8c2540b7f
