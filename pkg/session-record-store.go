@@ -282,8 +282,14 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "load session-record snapshot failed")
 	}
 	s.mu.Lock()
-	s.rows = rows
-	s.loaded = true
+	// ⚠️ Publish only if nothing else has loaded in the meantime — the same
+	// lost-update guard the heartbeat store carries. `tick` publishes a PRUNED
+	// snapshot concurrently with this load, and an unconditional write here
+	// would clobber it with the unpruned rows this call just read.
+	if !s.loaded {
+		s.rows = rows
+		s.loaded = true
+	}
 	s.mu.Unlock()
 	return nil
 }

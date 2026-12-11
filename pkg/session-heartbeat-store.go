@@ -364,8 +364,17 @@ func (s *sessionHeartbeatStore) ensureLoaded(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "load heartbeat snapshot failed")
 	}
 	s.mu.Lock()
-	s.rows = rows
-	s.loaded = true
+	// ⚠️ Publish only if nothing else has loaded in the meantime. `reconcile`
+	// runs concurrently with this on the watcher's first pass and publishes a
+	// PRUNED snapshot; an unconditional write here would clobber it with the
+	// unpruned rows this call just read, and the next reconcile is a full tick
+	// (30 s) away — long enough for a reader to see a row the retention bound
+	// had already removed. Measured 2026-12-11 on the session-record branch:
+	// `Session heartbeat cache` timed out at 10 s with the list stuck at 2.
+	if !s.loaded {
+		s.rows = rows
+		s.loaded = true
+	}
 	s.mu.Unlock()
 	return nil
 }
