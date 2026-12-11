@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.144.0
 
 - feat: **a manager-tier answer must now come from a session the controller can verify.** An `approve` card the classifier routed to a manager was routed there *because* the command is not the operator's, but nothing checked the answer: the manager tier was a routing decision with no verification behind it. `pkg.AnswerTargetsManager` reads the same stored `Target` the operator case reads and takes its complement for the one class whose tier is decided at push time, so the two rules cannot disagree. Enforcement refuses an unverified answer to such a card — `401` with no credential, `403` with one that does not name a live session — and the refusal happens before the compare-and-set, so the card stays open. The `permission` mechanism is excluded exactly as the operator rule excludes it: its answer path is governed by `ManagerTierAnswerGrace`, and a second refusal rule there would refuse answers that gate deliberately lets through after its window. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
 
