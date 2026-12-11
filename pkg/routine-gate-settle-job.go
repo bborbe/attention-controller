@@ -324,5 +324,5 @@ func (j *routineGateSettleJob) recordAttempt(
 // Compile-time guards.
 var (
 	_ RoutineGateSettleJob     = (*routineGateSettleJob)(nil)
-	_ RoutineGateSessionReader = (*weztermPaneTextWriter)(nil)
+	_ RoutineGateSessionReader = (*wrapperPaneTextWriter)(nil)
 )

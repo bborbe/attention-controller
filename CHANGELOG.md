@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- refactor: attention-controller no longer drives WezTerm panes itself. Pane list, activate, read-text and type-text now go through claude-wrapper's HTTP pane routes (`GET /api/1.0/panes`, `POST /api/1.0/panes/{id}/activate`, `GET|POST /api/1.0/panes/{id}/text`), and the `wezterm cli` exec helpers (`resolveWezterm`, `weztermBinaryCandidates`, the per-call subprocesses) are deleted. `pkg/pane-client.go` implements `PaneLister` and `PaneActivator`; the `attnlogpanes` lister reads the same route. Change set: `pkg/pane-client.go`, `pkg/pane-lister.go`, `pkg/pane-activator.go`, `pkg/pane-text-writer.go`, `pkg/attnlogpanes/lister.go`, `pkg/routine-gate-settle-job.go`, `cmd/attention-log-event/main.go`, `main.go`, tests, `CHANGELOG.md`. Task: 4ca7d9e6-cded-4e79-802d-357d3beb1bcc
+
 ## v0.143.2
 
 - docs: **the daemon-boundary interaction table and its contract test.** `README.md` now carries one table of every HTTP route between claude-supervisor and attention-controller, each row naming its direction, plus a non-HTTP block listing the `~/.claude/state` folders with their owners. `interaction_table_test.go` parses that table and fails when this repo holds a cross-daemon path it does not list, when it registers a route no row covers, when a row names a call it never makes, or when a newly registered route is neither documented nor classified as not-cross-daemon in `ownRouteAllowList` — so a route added later fails the test instead of shipping undocumented. Verified falsifiable both ways: a stub `"/api/1.0/sessions/stub-probe/xyz"` literal turns it red and removing it turns it green, and a phantom `/api/1.0/phantom-probe/xyz` row turns it red in both repos. Known limit, recorded in the file: a new SUFFIX on an already-listed path prefix is not caught, a new prefix is. Task: dfccb9ae-ebce-4ad4-a0ee-ef1124dec24a
