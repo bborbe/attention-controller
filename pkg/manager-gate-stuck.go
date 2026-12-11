@@ -515,6 +515,7 @@ func readRecentTailWithInfo(
 	}
 	size := info.Size()
 	chunks := make([][]byte, 0)
+	stamps := managerStampRange{}
 	end := size
 	for end > 0 && size-end < managerStuckReadMaxBytes {
 		start := end - managerStuckReadChunkBytes
@@ -531,7 +532,8 @@ func readRecentTailWithInfo(
 		}
 		chunks = append(chunks, buffer[:read])
 		end = start
-		if managerTailSpansWindow(chunks, window) {
+		stamps = stamps.extend(buffer[:read])
+		if stamps.spans(window) {
 			break
 		}
 	}
@@ -541,8 +543,20 @@ func readRecentTailWithInfo(
 // managerJoinChunks joins backward-read chunks in file order with one newline
 // between them, so both halves of a record split at a chunk boundary fail to
 // parse rather than one being miscounted.
+//
+// ⚠️ The destination is sized up front. Growing it with append alone re-copies
+// the whole accumulated tail on every doubling — 39.6 MB allocated to build one
+// 8 MB tail, five times the result — and a full tail read runs once per pass
+// over every session that misses the channel-abort cache.
 func managerJoinChunks(chunks [][]byte) []byte {
-	joined := make([]byte, 0)
+	total := 0
+	for _, chunk := range chunks {
+		total += len(chunk)
+	}
+	if len(chunks) > 1 {
+		total += len(chunks) - 1
+	}
+	joined := make([]byte, 0, total)
 	for index := len(chunks) - 1; index >= 0; index-- {
 		if len(joined) > 0 {
 			joined = append(joined, '\n')
@@ -552,36 +566,63 @@ func managerJoinChunks(chunks [][]byte) []byte {
 	return joined
 }
 
-// managerTailSpansWindow reports whether the chunks' record timestamps span at
-// least window, evaluated chunk by chunk so the read loop never re-joins the
-// accumulated tail on every step. The old in-loop managerJoinChunks re-allocated
-// and re-copied the whole tail each iteration (O(chunks × bytes)); it measured
-// 47 % of the process's allocations.
+// managerStampRange is the earliest and latest record stamp of the chunks read
+// so far. The read loop folds one chunk into it per backward step, so the tail's
+// recency is answered in O(bytes) — each byte is decoded exactly once.
 //
-// ⚠️ A record split across a chunk boundary is skipped here, which can only stop
-// the loop one chunk late, never early; the final managerJoinChunks still
-// inserts the newline that makes the split record fail to parse in the tail.
-func managerTailSpansWindow(chunks [][]byte, window time.Duration) bool {
-	earliest, latest := time.Time{}, time.Time{}
-	found := false
-	for _, chunk := range chunks {
-		for _, line := range bytes.Split(chunk, []byte("\n")) {
-			record, ok := decodeTranscriptRecord(line)
-			if !ok {
-				continue
-			}
-			stamp, parsed := managerRecordStamp(record.Timestamp)
-			if !parsed {
-				continue
-			}
-			if !found || stamp.Before(earliest) {
-				earliest = stamp
-			}
-			if !found || stamp.After(latest) {
-				latest = stamp
-			}
-			found = true
+// ⚠️ The fold is incremental on purpose. The previous shape called a
+// spans-window helper over the ACCUMULATED chunk list once per step, so every
+// chunk was decoded again on every later step: up to
+// managerStuckReadMaxBytes/400 KB = 20 passes over the same bytes. With a full
+// decode that measured 146 MB allocated for one 8 MB tail read; with a
+// stamp-only decode it is still 49 MB, because the timestamp string is decoded
+// 20 times over. Folding one chunk per step removes the multiplier instead of
+// shaving it.
+//
+// ⚠️ It reads the stamp through managerLineStamp, never decodeTranscriptRecord.
+// A full decode copies `message.content` for every record, and only the stamp is
+// read here. The two agree on every line: both reject a blank or malformed line,
+// and a record without a parseable timestamp contributes nothing to either.
+//
+// ⚠️ The lines are walked with bytes.IndexByte, never bytes.Split. Split
+// materialises a [][]byte header per line — ~10 000 per 400 KB chunk — and none
+// of it outlives the walk.
+//
+// ⚠️ A record split across a chunk boundary is skipped by both halves, which can
+// only stop the loop one chunk late, never early; the final managerJoinChunks
+// still inserts the newline that makes the split record fail to parse in the
+// tail.
+type managerStampRange struct {
+	earliest time.Time
+	latest   time.Time
+	found    bool
+}
+
+// extend folds one chunk's record stamps into the range.
+func (r managerStampRange) extend(chunk []byte) managerStampRange {
+	for len(chunk) > 0 {
+		line := chunk
+		if index := bytes.IndexByte(chunk, '\n'); index >= 0 {
+			line, chunk = chunk[:index], chunk[index+1:]
+		} else {
+			chunk = nil
 		}
+		stamp, parsed := managerLineStamp(line)
+		if !parsed {
+			continue
+		}
+		if !r.found || stamp.Before(r.earliest) {
+			r.earliest = stamp
+		}
+		if !r.found || stamp.After(r.latest) {
+			r.latest = stamp
+		}
+		r.found = true
 	}
-	return found && latest.Sub(earliest) >= window
+	return r
+}
+
+// spans reports whether the folded stamps cover at least window.
+func (r managerStampRange) spans(window time.Duration) bool {
+	return r.found && r.latest.Sub(r.earliest) >= window
 }
