@@ -44,11 +44,31 @@ type Pages struct {
 	loadedAt time.Time
 	goals    []GoalItem
 	topics   []TopicItem
+	// lastErr is the failure of the most recent refresh attempt, or nil when the
+	// last attempt succeeded. It is what Stale() reports.
+	lastErr error
 }
 
 // NewPages returns a snapshot reader over client.
 func NewPages(client Client) *Pages {
 	return &Pages{client: client, ttl: pagesTTL}
+}
+
+// Stale reports whether the most recent refresh attempt failed, so callers can
+// mark what they render as derived from an older view.
+//
+// ⚠️ It is the degraded-state signal, NOT a failure signal: the snapshot keeps
+// serving its previous contents, so a stale snapshot is a correct answer that is
+// merely older. Nothing restarts on it — the vault-denial watch deliberately
+// does not listen here (see `deniedHandlerOption`'s note), because a vault-api
+// outage must not become a restart loop.
+func (p *Pages) Stale() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastErr != nil
 }
 
 // snapshot returns the cached goals and topics, refreshing them when the TTL has
@@ -69,13 +89,16 @@ func (p *Pages) snapshot(ctx context.Context) ([]GoalItem, []TopicItem, error) {
 	goals, err := p.client.ListGoals(ctx)
 	if err != nil {
 		glog.V(2).Infof("vault pages: list goals failed: %v", err)
+		p.lastErr = err
 		return p.goals, p.topics, err
 	}
 	topics, err := p.client.ListTopics(ctx)
 	if err != nil {
 		glog.V(2).Infof("vault pages: list topics failed: %v", err)
+		p.lastErr = err
 		return p.goals, p.topics, err
 	}
+	p.lastErr = nil
 	p.goals = goals
 	p.topics = topics
 	p.loadedAt = time.Now()

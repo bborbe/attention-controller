@@ -91,6 +91,15 @@ func NewAttentionBoardReadHandler(
 					vaultDir,
 					pkg.NewSessionPageIndex(ctx, options.pages),
 				)
+				// ⚠️ The degraded marker is set after the rows are built rather
+				// than threaded through boardItemsOf: it is one value for the
+				// whole response, and every row that carries a goal or topic link
+				// is derived from the same snapshot.
+				if options.pages != nil && options.pages.Stale() {
+					for i := range board {
+						board[i].Board.VaultStale = true
+					}
+				}
 				if err := libhttp.SendJSONResponse(ctx, resp, board, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
 				}
