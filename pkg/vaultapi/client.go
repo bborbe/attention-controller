@@ -150,6 +150,8 @@ type TopicItem struct {
 }
 
 // Client reads the vault through vault-api.
+//
+//counterfeiter:generate -o ../../mocks/vaultapi-client.go --fake-name VaultAPIClient . Client
 type Client interface {
 	// ListTasks returns the tasks matching filter.
 	ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, error)
@@ -274,6 +276,10 @@ func getJSON[T any](
 	request.Header.Set("Accept", "application/json")
 	response, err := c.httpClient.Do(request)
 	if err != nil {
+		// One line per boundary call, on both outcomes: the error is returned
+		// with context, but a caller that swallows it would otherwise leave no
+		// trace that vault-api was ever asked.
+		glog.V(2).Infof("vault-api %s failed: %v", path, err)
 		return zero, errors.Wrapf(ctx, err, "request %s failed", path)
 	}
 	defer response.Body.Close()

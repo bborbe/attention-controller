@@ -151,7 +151,7 @@ type application struct {
 	VaultAPIURL string `required:"false" arg:"vault-api-url"          env:"VAULT_API_URL"          usage:"base URL of the vault-api service the controller reads the vault through"                                                   default:"http://127.0.0.1:9091"`
 	// VaultAPISecret is the shared secret sent as X-Gateway-Secret. Empty sends
 	// none, which is what the unauthenticated local service expects.
-	VaultAPISecret string `required:"false" arg:"vault-api-secret"       env:"VAULT_API_SECRET"       usage:"shared secret sent as X-Gateway-Secret to vault-api (empty sends none)"`
+	VaultAPISecret string `required:"false" arg:"vault-api-secret"       env:"VAULT_API_SECRET"       usage:"shared secret sent as X-Gateway-Secret to vault-api (empty sends none)"                                                                                      display:"length"`
 	// JumpListen is the address of the legacy pane-addressed jump listener.
 	//
 	// ⚠️ It is NOT the fleet-jump server's origin any more — that server is
