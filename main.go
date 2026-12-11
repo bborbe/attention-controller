@@ -600,7 +600,7 @@ func (a *application) createAttentionStore(
 	options = append(
 		options,
 		pkg.WithSessionPaneLookup(pkg.NewLedgerSessionPaneLookup(sessionLedger)),
-		pkg.WithPaneLister(pkg.NewWeztermPaneLister(libtime.NewCurrentDateTime())),
+		pkg.WithPaneLister(pkg.NewPaneClient(a.AttentionWrapperURL)),
 	)
 	// ⚠️ The Decision Record writer is attached only when a vault is configured.
 	// See decisionRecordStoreOptions.
@@ -828,7 +828,7 @@ func defaultSessionsDir(ctx context.Context) (string, error) {
 // not a startup failure.
 func (a *application) createProvenanceResolver(
 	ctx context.Context,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	tasks pkg.TaskIndex,
 	sessionLedger pkg.SessionLedgerStore,
 	liveness pkg.SessionLivenessChecker,
@@ -888,7 +888,7 @@ func (a *application) createWhoNeedsMeReader(
 	ctx context.Context,
 	store pkg.AttentionStore,
 	provenance pkg.ProvenanceResolver,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 ) pkg.WhoNeedsMeReader {
 	stateDir := a.AttentionStateDir
 	if stateDir == "" {
@@ -931,7 +931,7 @@ func (a *application) registerWhoNeedsMeRoute(
 	router *mux.Router,
 	store pkg.AttentionStore,
 	provenance pkg.ProvenanceResolver,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 ) {
 	router.Path("/api/1.0/who-needs-me").
 		Methods(http.MethodGet).
@@ -1048,8 +1048,8 @@ func (a *application) createJumpTokenReader(ctx context.Context) pkg.JumpTokenRe
 // paths whose failure semantics could drift, and the activator's whole
 // correctness rests on resolving a pane against the LIVE list before touching
 // the terminal.
-func (a *application) createPaneActivator(panes pkg.PaneLister) pkg.PaneActivator {
-	return pkg.NewWeztermPaneActivator(panes)
+func (a *application) createPaneActivator(panes *pkg.PaneClient) pkg.PaneActivator {
+	return pkg.NewWrapperPaneActivator(panes)
 }
 
 // isLoopbackListen reports whether a `host:port` listen address binds to a
@@ -1127,7 +1127,7 @@ func (a *application) createHTTPServer(
 		// refuse a stale pane id before touching the terminal. Two listers would
 		// be two subprocess paths whose failure semantics could drift — and the
 		// activator's correctness rests on resolving against the LIVE list.
-		panes := pkg.NewWeztermPaneLister(libtime.NewCurrentDateTime())
+		panes := pkg.NewPaneClient(a.AttentionWrapperURL)
 		// ⚠️ One index, three consumers: the store computes every item's target
 		// from it, the resolver reads it on every render, and the watcher
 		// rebuilds it on every vault change. It is built in the `build-task-index`
@@ -1336,7 +1336,7 @@ func (a *application) addMaintenanceJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	liveness pkg.SessionLivenessChecker,
 	provenance pkg.ProvenanceResolver,
 	sessionLedger pkg.SessionLedgerStore,
@@ -1416,7 +1416,7 @@ func (a *application) addInProcessJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	liveness pkg.SessionLivenessChecker,
 	provenance pkg.ProvenanceResolver,
 	sessionLedger pkg.SessionLedgerStore,
@@ -1536,7 +1536,7 @@ func (a *application) addAttentionWatcherJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	liveness pkg.SessionLivenessChecker,
 	provenance pkg.ProvenanceResolver,
 	sessionLedger pkg.SessionLedgerStore,
@@ -1553,7 +1553,7 @@ func (a *application) addAttentionWatcherJobs(
 	// menu arm sends its key sequence, and the settle arm reads a session's tty.
 	// Two writers would be two subprocess paths whose failure semantics could
 	// drift — the same reason the pane lister is built once above.
-	writer := pkg.NewWeztermPaneTextWriter(panes)
+	writer := pkg.NewWrapperPaneTextWriter(panes)
 	carrier := pkg.NewPaneCarrier(
 		writer,
 		pkg.NewTranscriptReader(transcriptRoot),
