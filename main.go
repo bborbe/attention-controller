@@ -438,13 +438,8 @@ type storeDeps struct {
 	// the same bucket the attention store's own guard writes through.
 	claims pkg.ClaimStore
 	// sessionLedger is the ONE session-ledger store this process hands to every
-	// reader: the attention store's evidence sweep and owner-tier resolver, the
-	// provenance resolver, and the /api/1.0/session-ledger endpoints. ⚠️ A second
-	// instance is not merely a second view — each carries its own list cache, and
-	// that cache retains the encoded bytes of every row. Two instances held two
-	// full copies of the ledger body: measured 2026-12-11 at 42.79 MB of a
-	// 100.49 MB live heap in `bytes.Clone`, half of it the duplicate. Sharing one
-	// store keeps a single representation.
+	// reader. A second instance carries a second ledgerListCache — a second
+	// retained copy of every encoded row.
 	sessionLedger pkg.SessionLedgerStore
 }
 
@@ -480,14 +475,9 @@ func (a *application) createStoreDeps(
 	)
 
 	// ⚠️ The ONE session-ledger store for this process, built here so the
-	// attention store (whose evidence sweep and owner-tier resolver read it) and
-	// the HTTP server (the provenance resolver and the /api/1.0/session-ledger
-	// endpoints) share it. It is carried through storeDeps rather than rebuilt in
-	// createHTTPServer: each store carries its own ledgerListCache, and that cache
-	// retains the encoded bytes of every row, so a second instance is a second
-	// full copy of the ledger body. Measured 2026-12-11: `bytes.Clone` held
-	// 42.79 MB of a 100.49 MB live heap, two caches' worth — the duplicate is what
-	// pushed the live heap above `next_gc` and kept the collector running.
+	// attention store and the HTTP server share it. A second instance would
+	// carry a second ledgerListCache — a second retained copy of every encoded
+	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
 	sessionLedger := pkg.NewSessionLedgerStore(db)
 
 	rawStore, err := a.createAttentionStore(
@@ -560,11 +550,8 @@ func (a *application) createStoreDeps(
 		// write when it is the zero value — the store got the index, the struct
 		// did not.
 		tasks: tasks,
-		// ⚠️ The ledger store rides in the deps for the same reason: the HTTP
-		// server builds the provenance resolver and mounts the ledger endpoints,
-		// and a second NewSessionLedgerStore there would carry a second list cache
-		// — a second retained copy of every encoded row. One instance, every
-		// reader.
+		// The ledger store rides in the deps so the HTTP server shares the one
+		// instance rather than building a second cache.
 		sessionLedger: sessionLedger,
 	}, nil
 }
@@ -1165,13 +1152,8 @@ func (a *application) createHTTPServer(
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
 		// decide a session's headless / interactive mode. It is the SAME instance
-		// the store deps built — ⚠️ NOT a second NewSessionLedgerStore: each store
-		// carries its own ledgerListCache, and that cache retains the encoded bytes
-		// of every row, so a second instance is a second full copy of the ledger
-		// body (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches, half
-		// of it the duplicate). The store shares this process's single BoltDB handle
-		// either way, so sharing the instance also keeps the two views from
-		// disagreeing about the same session.
+		// the store deps built — a second NewSessionLedgerStore would carry a
+		// second ledgerListCache, a second retained copy of every encoded row.
 		sessionLedger := deps.sessionLedger
 		provenance := a.createProvenanceResolver(ctx, panes, tasks, sessionLedger, livenessChecker)
 		jumpTokens := a.createJumpTokenReader(ctx)
