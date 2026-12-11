@@ -37,6 +37,36 @@ func (c *refusalCounter) AnswerRefusedTotalCounterInc(route string, reason strin
 	c.calls++
 }
 
+// readableLiveness is the readable-aware listing the verifier prefers, so a spec
+// can tell "not a member of the registry" from "the registry could not be read"
+// instead of collapsing both into an unavailable verdict.
+type readableLiveness struct {
+	ids      pkg.SessionIDs
+	readable bool
+}
+
+func (l readableLiveness) IsLive(_ context.Context, sessionID string) bool {
+	return l.ids.Contains(sessionID)
+}
+
+func (l readableLiveness) LiveSessions(_ context.Context) (pkg.SessionIDs, bool) {
+	return l.ids, l.readable
+}
+
+// managerTierCard is an approve card whose tier was resolved to a manager at push
+// time. The spec sets the stored Target directly because that is exactly what the
+// answer gate reads — driving the classifier to produce it would test the
+// classifier, not this rule.
+func managerTierCard() *pkg.Item {
+	return &pkg.Item{
+		ItemID:          pkg.ItemID("manager-tier-card"),
+		State:           pkg.OpenState,
+		InterruptClass:  pkg.ApproveInterruptClass,
+		AnswerMechanism: pkg.MessageAnswerMechanism,
+		Target:          pkg.Target("goal:demo-goal"),
+	}
+}
+
 // Enforcement is the one place the controller stops trusting a declaration. It
 // must refuse exactly the classes that have to be proven and nothing else — a
 // refusal that also catches routine worker answers takes the board down for the
@@ -181,6 +211,52 @@ var _ = Describe("answerer enforcement", func() {
 		Expect(counter.route).To(Equal("answer"))
 		Expect(counter.reason).To(Equal("unverified"))
 		Expect(counter.mode).To(Equal("enforce"))
+	})
+
+	// SC5: the manager tier was a routing decision with no verification behind
+	// it. An approve card the classifier routed to a manager must be answered by
+	// a session the controller can prove is live.
+	It("accepts a manager-tier answer from a live session", func() {
+		managerCard := managerTierCard()
+		mockStore := &mocks.AttentionStore{}
+		mockStore.GetReturns(managerCard, nil)
+		mockStore.AnswerReturns(managerCard, nil)
+		verifier := &handler.BoardTokenVerifier{
+			BoardToken: "s3cret",
+			Liveness:   readableLiveness{ids: pkg.SessionIDs{"sess-live"}, readable: true},
+		}
+		h := handler.NewAttentionAnswerHandlerWithObserver(mockStore, nil, verifier, nil)
+
+		rec := answer(
+			h,
+			managerCard.ItemID,
+			`{"answered_by":"supervisor","resolved_by":"sess-live","decision":"allow"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(mockStore.AnswerCallCount()).To(Equal(1))
+	})
+
+	It("refuses a manager-tier answer whose session it cannot verify", func() {
+		managerCard := managerTierCard()
+		mockStore := &mocks.AttentionStore{}
+		mockStore.GetReturns(managerCard, nil)
+		verifier := &handler.BoardTokenVerifier{
+			BoardToken: "s3cret",
+			Liveness:   readableLiveness{ids: pkg.SessionIDs{"sess-live"}, readable: true},
+		}
+		h := handler.NewAttentionAnswerHandlerWithObserver(mockStore, nil, verifier, nil)
+
+		rec := answer(
+			h,
+			managerCard.ItemID,
+			`{"answered_by":"supervisor","resolved_by":"sess-ghost","decision":"allow"}`,
+		)
+		// A credential WAS presented and it does not name a live session: forbidden,
+		// not unauthenticated.
+		Expect(rec.Code).To(Equal(http.StatusForbidden))
+		// The store was never asked to transition the card — the refusal happens
+		// before the compare-and-set, so the card is still open by construction.
+		Expect(mockStore.AnswerCallCount()).To(Equal(0))
 	})
 
 	// SC6's control: the stored arm is the one the check proved, not the one the

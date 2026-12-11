@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 package main
 
 import (
@@ -211,7 +215,11 @@ func skipDir(name string) bool {
 	return false
 }
 
-func collectFile(path, name string, literals, routes map[string]string, methods map[string][]string) error {
+func collectFile(
+	path, name string,
+	literals, routes map[string]string,
+	methods map[string][]string,
+) error {
 	re := fileRegex(name)
 	if re == nil {
 		return nil
@@ -305,7 +313,11 @@ func checkServedRoutesExist(t *testing.T, rows []row, routes map[string]string) 
 			continue
 		}
 		if !registered(routes, r.route) {
-			t.Errorf("table row %s %s is served by this repo but no registered route matches it", r.method, r.route)
+			t.Errorf(
+				"table row %s %s is served by this repo but no registered route matches it",
+				r.method,
+				r.route,
+			)
 		}
 	}
 }
@@ -326,7 +338,11 @@ func checkCallerRowsExist(t *testing.T, rows []row, literals map[string]string) 
 			}
 		}
 		if !called {
-			t.Errorf("table row %s %s names this repo as the caller but no call site matches it", r.method, r.route)
+			t.Errorf(
+				"table row %s %s names this repo as the caller but no call site matches it",
+				r.method,
+				r.route,
+			)
 		}
 	}
 }
@@ -349,7 +365,11 @@ func checkServedRoutesAreClassified(t *testing.T, rows []row, routes map[string]
 		if allowListed(rt) {
 			continue
 		}
-		t.Errorf("route %q (%s) is neither in the interaction table nor in ownRouteAllowList", rt, file)
+		t.Errorf(
+			"route %q (%s) is neither in the interaction table nor in ownRouteAllowList",
+			rt,
+			file,
+		)
 	}
 }
 
