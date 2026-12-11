@@ -421,7 +421,7 @@ func (a *application) initAndServe(
 type storeDeps struct {
 	store           pkg.AttentionStore
 	notifier        pkg.AttentionChangeNotifier
-	boardMetrics    pkg.Metrics
+	boardMetrics    boardmetrics.Metrics
 	livenessChecker pkg.SessionLivenessChecker
 	// boardToken is the per-process token the page carries; minted once so page
 	// and verifier cannot disagree.
@@ -1214,6 +1214,7 @@ func (a *application) createHTTPServer(
 			deps.boardToken,
 			deps.childTokens,
 			deps.spawnerToken,
+			deps.boardMetrics,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1956,7 +1957,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "")
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "", nil)
 	return router
 }
 

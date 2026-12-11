@@ -146,6 +146,23 @@ func IsOperatorArm(arm string) bool {
 	return operatorArm(arm)
 }
 
+// AnswerTargetsOperator reports whether an answer to this card must carry an
+// operator identity.
+//
+// ⚠️ It applies the SAME rule the store's answer gate applies, including the
+// approve-card special case: an `approve` card's tier is decided at PUSH time
+// from the command it carries and stored on the item, so re-deriving it here
+// would classify a manager-tier approve card as operator-tier and refuse an
+// answer the store would have settled. Reading the stored decision is the only
+// way the two agree.
+func AnswerTargetsOperator(item *Item) bool {
+	if item.InterruptClass == ApproveInterruptClass &&
+		item.AnswerMechanism != PermissionAnswerMechanism {
+		return item.Target.IsOperator()
+	}
+	return operatorTier(item)
+}
+
 func operatorArm(arm string) bool {
 	for _, candidate := range OperatorTierArms {
 		switch candidate.Kind {
