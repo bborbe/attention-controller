@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -125,6 +126,52 @@ func wakeEventKey(event WakeEvent) string {
 	)
 }
 
+// wakeEventsInPrefix visits only the events whose key starts with prefix.
+//
+// ⚠️ It replaces a Map over the whole bucket. Map decodes every value in the
+// bucket before the caller's prefix filter runs, so one delivery check paid for
+// every event the daemon had ever written. wakeEventKey orders by item, then
+// target, then time, so one item's record is a single contiguous run: Seek lands
+// on the first key at or after the prefix and the walk stops at the first key
+// that leaves it.
+func (a *attentionStore) wakeEventsInPrefix(
+	ctx context.Context,
+	tx libkv.Tx,
+	prefix string,
+	visit func(ctx context.Context, event WakeEvent) error,
+) error {
+	bucket, err := tx.Bucket(ctx, wakeEventBucketName)
+	if err != nil {
+		if errors.Is(err, libkv.BucketNotFoundError) {
+			return nil
+		}
+		return errors.Wrapf(ctx, err, "get bucket failed")
+	}
+	it := bucket.Iterator()
+	defer it.Close()
+	for it.Seek([]byte(prefix)); it.Valid(); it.Next() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		key := string(it.Item().Key())
+		if !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		var event WakeEvent
+		if err := it.Item().Value(func(value []byte) error {
+			return json.Unmarshal(value, &event)
+		}); err != nil {
+			return errors.Wrapf(ctx, err, "unmarshal %s failed", key)
+		}
+		if err := visit(ctx, event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // AppendWakeEvent writes one event to the append-only record.
 func (a *attentionStore) AppendWakeEvent(ctx context.Context, event WakeEvent) error {
 	if event.ItemID == "" {
@@ -145,12 +192,10 @@ func (a *attentionStore) WakeEvents(ctx context.Context, itemID ItemID) ([]WakeE
 	var events []WakeEvent
 	prefix := itemID.String() + "/"
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.wakeEvents.Map(
-			ctx, tx,
-			func(ctx context.Context, key string, event WakeEvent) error {
-				if strings.HasPrefix(key, prefix) {
-					events = append(events, event)
-				}
+		return a.wakeEventsInPrefix(
+			ctx, tx, prefix,
+			func(ctx context.Context, event WakeEvent) error {
+				events = append(events, event)
 				return nil
 			},
 		)
@@ -201,12 +246,10 @@ func (a *attentionStore) wakeDeliveredSinceTx(
 ) (bool, error) {
 	delivered := false
 	prefix := itemID.String() + "/" + managerSession + "/"
-	err := a.wakeEvents.Map(
-		ctx, tx,
-		func(ctx context.Context, key string, event WakeEvent) error {
-			if strings.HasPrefix(key, prefix) &&
-				event.Kind == WakeDelivered &&
-				!event.At.Before(since) {
+	err := a.wakeEventsInPrefix(
+		ctx, tx, prefix,
+		func(ctx context.Context, event WakeEvent) error {
+			if event.Kind == WakeDelivered && !event.At.Before(since) {
 				delivered = true
 			}
 			return nil
@@ -243,12 +286,9 @@ func (a *attentionStore) WakeReplayLine(
 	// reservation and lose the line it exists to return.
 	line := ""
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.wakeEvents.Map(
-			ctx, tx,
-			func(ctx context.Context, key string, event WakeEvent) error {
-				if !strings.HasPrefix(key, prefix) {
-					return nil
-				}
+		return a.wakeEventsInPrefix(
+			ctx, tx, prefix,
+			func(ctx context.Context, event WakeEvent) error {
 				switch event.Kind {
 				case WakeAttempted, WakeUncertain:
 					line = event.Line
@@ -348,10 +388,10 @@ func (a *attentionStore) wakeAllowanceUsed(
 	used := 0
 	prefix := itemID.String() + "/" + managerSession + "/"
 	cutoff := now.Add(libtime.Duration(-WakeBudgetWindow))
-	err := a.wakeEvents.Map(
-		ctx, tx,
-		func(ctx context.Context, key string, event WakeEvent) error {
-			if !strings.HasPrefix(key, prefix) || event.At.Before(cutoff) {
+	err := a.wakeEventsInPrefix(
+		ctx, tx, prefix,
+		func(ctx context.Context, event WakeEvent) error {
+			if event.At.Before(cutoff) {
 				return nil
 			}
 			switch event.Kind {

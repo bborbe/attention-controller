@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: a wake read touches only its own card's events instead of decoding the whole wake-events bucket — `WakeEvents`, `wakeDeliveredSinceTx`, `WakeReplayLine` and `wakeAllowanceUsed` each ran `wakeEvents.Map` over every key and filtered the prefix in Go, and `Map` unmarshals every value before the filter runs, so a delivery check paid for every event the daemon had ever written. On the deployed v0.142.1 that walk was **1.32 GB of a 1.44 GB / 45 s allocation window (92 %)**. Each read now walks `tx.Bucket(wakeEventBucketName)` from `Iterator().Seek(prefix)` and stops at the first key outside the prefix; `wakeEventKey` orders by item, then target, then time, so one card's record is a contiguous run. A corrupt value under another card's prefix no longer fails this card's read, which is the spec that fails on the old shape. Change set: `pkg/attention-store-wake-events.go`, `pkg/attention-store-wake-events_test.go`, `CHANGELOG.md`.
+
 ## v0.143.1
 
 - fix: a full transcript-tail read allocates once per byte instead of once per chunk step — `readRecentTailWithInfo` folded every accumulated chunk into the stamp range on each backward step (up to 20 passes over the same 8 MB) and decoded each line in full for one field, and `managerJoinChunks` grew its destination by append. Measured on an 8 MB synthetic tail: **146.54 MB → 16.16 MB** allocated per read (9.1×), pinned by the new `StuckDecodeCost` spec, which fails on the old shape (153,637,392 bytes) and passes on the new. The read walks one chunk per step into a `managerStampRange`, takes each stamp through `managerLineStamp` rather than `decodeTranscriptRecord` (no `message.content` copy), scans lines with `bytes.IndexByte` rather than `bytes.Split`, and sizes the join up front. Change set: `pkg/manager-gate-stuck.go`, `pkg/manager-gate-stuck_internal_test.go`, `CHANGELOG.md`.
