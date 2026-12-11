@@ -255,13 +255,19 @@ func answerResolver(ctx context.Context, resolvedBy, invocationID string) (strin
 // those rules, so an empty value stores an item with nothing recorded. Only a
 // present-and-wrong value fails.
 // refuseUnverified refuses an answer whose identity the controller could not
-// prove, when it is one that must be proven: a declared operator arm, or any
-// answer to an operator-tier card.
+// prove, when it is one that must be proven: a declared operator arm, an answer
+// to an operator-tier card, or an answer to a manager-tier card.
 //
-// It refuses only those two classes on purpose. A worker answering a routine
-// card has no operator identity to prove and must keep working — refusing every
-// unverified answer would take the board down for the callers release 2 has not
-// moved yet, which is the outage this whole rollout exists to avoid.
+// It refuses only those classes on purpose. A worker answering a routine card has
+// no operator identity to prove and must keep working — refusing every unverified
+// answer would take the board down for the callers release 2 has not moved yet,
+// which is the outage this whole rollout exists to avoid.
+//
+// The manager-tier class is the second half of the same rule: an approve card
+// the classifier routed to a manager was routed there BECAUSE the command is not
+// the operator's, so an answer that settles it must name a session the
+// controller can prove is live. Without this the manager tier was a routing
+// decision with no verification behind it.
 func refuseUnverified(
 	ctx context.Context,
 	identity AnswererIdentity,
@@ -274,10 +280,12 @@ func refuseUnverified(
 		return nil
 	}
 	operatorCard := false
+	managerCard := false
 	if item, err := store.Get(ctx, itemID); err == nil {
 		operatorCard = pkg.AnswerTargetsOperator(item)
+		managerCard = pkg.AnswerTargetsManager(item)
 	}
-	if !pkg.IsOperatorArm(presented.Declared) && !operatorCard {
+	if !pkg.IsOperatorArm(presented.Declared) && !operatorCard && !managerCard {
 		return nil
 	}
 	glog.V(1).Infof(
