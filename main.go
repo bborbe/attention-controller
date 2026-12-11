@@ -437,6 +437,10 @@ type storeDeps struct {
 	// the watcher's hold sweep. It shares the process's db handle, so it reads
 	// the same bucket the attention store's own guard writes through.
 	claims pkg.ClaimStore
+	// sessionLedger is the ONE session-ledger store this process hands to every
+	// reader. A second instance carries a second ledgerListCache — a second
+	// retained copy of every encoded row.
+	sessionLedger pkg.SessionLedgerStore
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -470,12 +474,10 @@ func (a *application) createStoreDeps(
 		initialLostAnswersTotal,
 	)
 
-	// ⚠️ The ONE session-ledger store for this process, built here so both the
-	// attention store (whose evidence sweep reads a session's pane) and the
-	// /api/1.0/session-ledger endpoints share it. A second
-	// NewSessionLedgerStore over the same db is a second handle on the same
-	// BoltDB file, which BoltDB refuses with a lock timeout rather than a
-	// readable error.
+	// ⚠️ The ONE session-ledger store for this process, built here so the
+	// attention store and the HTTP server share it. A second instance would
+	// carry a second ledgerListCache — a second retained copy of every encoded
+	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
 	sessionLedger := pkg.NewSessionLedgerStore(db)
 
 	rawStore, err := a.createAttentionStore(
@@ -548,6 +550,9 @@ func (a *application) createStoreDeps(
 		// write when it is the zero value — the store got the index, the struct
 		// did not.
 		tasks: tasks,
+		// The ledger store rides in the deps so the HTTP server shares the one
+		// instance rather than building a second cache.
+		sessionLedger: sessionLedger,
 	}, nil
 }
 
@@ -1146,13 +1151,10 @@ func (a *application) createHTTPServer(
 		watcher := pkg.NewTaskIndexWatcher(tasks, a.VaultDir)
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
-		// decide a session's headless / interactive mode. Constructed HERE, once,
-		// for the same reason the index above is: the store shares this process's
-		// single BoltDB handle, so a second NewSessionLedgerStore over the same db
-		// would be a second handle on the same file — which BoltDB refuses with a
-		// lock timeout rather than a readable error — and two stores would also be
-		// two views that could disagree about the same session.
-		sessionLedger := pkg.NewSessionLedgerStore(db)
+		// decide a session's headless / interactive mode. It is the SAME instance
+		// the store deps built — a second NewSessionLedgerStore would carry a
+		// second ledgerListCache, a second retained copy of every encoded row.
+		sessionLedger := deps.sessionLedger
 		provenance := a.createProvenanceResolver(ctx, panes, tasks, sessionLedger, livenessChecker)
 		jumpTokens := a.createJumpTokenReader(ctx)
 		activator := a.createPaneActivator(panes)
