@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.143.2
 
 - fix: a wake read touches only its own card's events instead of decoding the whole wake-events bucket — `WakeEvents`, `wakeDeliveredSinceTx`, `WakeReplayLine` and `wakeAllowanceUsed` each ran `wakeEvents.Map` over every key and filtered the prefix in Go, and `Map` unmarshals every value before the filter runs, so a delivery check paid for every event the daemon had ever written. On the deployed v0.142.1 that walk was **1.32 GB of a 1.44 GB / 45 s allocation window (92 %)**. Each read now walks `tx.Bucket(wakeEventBucketName)` from `Iterator().Seek(prefix)` and stops at the first key outside the prefix; `wakeEventKey` orders by item, then target, then time, so one card's record is a contiguous run. A corrupt value under another card's prefix no longer fails this card's read, which is the spec that fails on the old shape. Change set: `pkg/attention-store-wake-events.go`, `pkg/attention-store-wake-events_test.go`, `CHANGELOG.md`.
 
