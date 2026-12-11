@@ -118,6 +118,16 @@ type sessionLedgerStore struct {
 // writes the cached bytes straight to the response. A read now allocates nothing;
 // a write allocates one row plus a copy-on-write of the row slice.
 //
+// ⚠️ **The decoded rows carry no payload.** `Result` and `ParkedPermission` are
+// `json.RawMessage`, and a `List` row is read for ownership and liveness — its
+// session id, status, mode and timestamps. Nothing reads either payload off a
+// `List` row; they are written by the importer and served to callers from the
+// encoded fragments, which keep them. Holding them here as well put a second copy
+// of every row's payload in memory for the collector to walk: measured
+// 2026-12-11 at 35.70 MB of a 109.88 MB live heap (32.49 %), the single largest
+// retainer in the process, on a daemon whose GC mark phase was 58.28 % of CPU.
+// The snapshot is therefore stored with both fields nil — see `cacheEntry`.
+//
 // ⚠️ **The generation counter is what makes the cache safe, not the mutex.** A
 // List that started before a write would otherwise publish rows that predate it,
 // and the next reader would be answered a ledger missing the write. Every write
@@ -128,9 +138,22 @@ type ledgerListCache struct {
 	mu        sync.Mutex
 	gen       uint64
 	loaded    bool                 // entries have been listed at least once
-	entries   SessionLedgerEntries // immutable snapshot, replaced wholesale on write
+	entries   SessionLedgerEntries // immutable snapshot, replaced wholesale on write; payloads nil
 	frags     [][]byte             // entries[i]'s marshaled JSON; nil when a write invalidated it
-	fragments map[string][]byte    // session_id -> marshaled row
+	fragments map[string][]byte    // session_id -> marshaled row, payloads included
+}
+
+// cacheEntry returns the row as the cache keeps it: the two raw JSON payloads
+// dropped. They are served from the encoded fragments, never from the decoded
+// snapshot, and no `List` caller reads them — so retaining them here only held a
+// second copy of every row's payload for the collector to mark.
+//
+// `Get` does not use this cache and still returns the payloads, as does the list
+// endpoint, whose body is streamed from the fragments.
+func cacheEntry(entry SessionLedgerEntry) SessionLedgerEntry {
+	entry.Result = nil
+	entry.ParkedPermission = nil
+	return entry
 }
 
 // loadEntries returns the cached rows, the generation they were read under, and
@@ -146,16 +169,46 @@ func (c *ledgerListCache) loadEntries() (SessionLedgerEntries, uint64, bool) {
 // storeEntries caches a freshly listed snapshot, only when no write landed since
 // it was read. A write that landed first has already updated the cache, and this
 // pre-write snapshot must not overwrite it.
-func (c *ledgerListCache) storeEntries(gen uint64, entries SessionLedgerEntries) {
+//
+// It encodes every row before dropping its payload, because the fragments are the
+// only copy of `Result` / `ParkedPermission` this cache keeps, and it returns the
+// rows as the cache holds them — payloads nil — so the caller that populated the
+// cache and the callers that read it see the same shape.
+func (c *ledgerListCache) storeEntries(
+	ctx context.Context,
+	gen uint64,
+	entries SessionLedgerEntries,
+) SessionLedgerEntries {
+	stripped := make(SessionLedgerEntries, len(entries))
+	fragments := make(map[string][]byte, len(entries))
+	frags := make([][]byte, len(entries))
+	for i, entry := range entries {
+		select {
+		case <-ctx.Done():
+			return entries
+		default:
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			// Hand the caller the rows it already had rather than a snapshot with
+			// holes in it, and leave the cache untouched so the next read re-lists
+			// and re-encodes there.
+			return entries
+		}
+		fragments[entry.SessionID] = encoded
+		frags[i] = encoded
+		stripped[i] = cacheEntry(entry)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
-		return
+		return stripped
 	}
-	c.entries = entries
+	c.entries = stripped
 	c.loaded = true
-	c.frags = nil
-	c.fragments = nil
+	c.frags = frags
+	c.fragments = fragments
+	return stripped
 }
 
 // snapshotFrags returns the ordered marshaled bytes of every row, building and
@@ -176,14 +229,27 @@ func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, er
 	}
 	frags := make([][]byte, len(c.entries))
 	for i, entry := range c.entries {
+		select {
+		case <-ctx.Done():
+			return nil, false, errors.Wrap(
+				ctx,
+				ctx.Err(),
+				"build session ledger list body cancelled",
+			)
+		default:
+		}
 		frag, ok := c.fragments[entry.SessionID]
 		if !ok {
-			encoded, err := json.Marshal(entry)
-			if err != nil {
-				return nil, false, errors.Wrap(ctx, err, "encode session ledger entry failed")
-			}
-			c.fragments[entry.SessionID] = encoded
-			frag = encoded
+			// ⚠️ Do not encode here. `c.entries` is the payload-stripped snapshot,
+			// so an encoding built from it would silently drop `Result` and
+			// `ParkedPermission` from the list body. Every row the cache holds was
+			// encoded by storeEntries or by the write that followed it, so a miss
+			// means the map and the snapshot disagree: drop the snapshot and let the
+			// next read re-list, which re-encodes every row in full.
+			c.loaded = false
+			c.entries = nil
+			c.fragments = nil
+			return nil, false, nil
 		}
 		frags[i] = frag
 	}
@@ -207,7 +273,7 @@ func (c *ledgerListCache) upsert(entry SessionLedgerEntry) {
 	if !c.loaded {
 		return
 	}
-	c.entries = upsertSorted(c.entries, entry)
+	c.entries = upsertSorted(c.entries, cacheEntry(entry))
 	c.setFragmentLocked(entry)
 }
 
@@ -234,7 +300,7 @@ func (c *ledgerListCache) replace(sessionID string, entry SessionLedgerEntry) {
 	}
 	next := make(SessionLedgerEntries, len(c.entries))
 	copy(next, c.entries)
-	next[idx] = entry
+	next[idx] = cacheEntry(entry)
 	c.entries = next
 	c.setFragmentLocked(entry)
 }
@@ -442,8 +508,7 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list session ledger entries failed")
 	}
-	s.cache.storeEntries(gen, entries)
-	return entries, nil
+	return s.cache.storeEntries(ctx, gen, entries), nil
 }
 
 // ledgerListBufPool reuses the list stream's write buffer across requests, so a

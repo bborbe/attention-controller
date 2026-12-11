@@ -712,6 +712,14 @@ func parseSessionHeartbeatRetention(
 // registerSessionHeartbeatRoutes wires the session-heartbeat endpoints under
 // /api/1.0/.
 //
+// ⚠️ It is called on THIS router only, deliberately not from inside
+// registerAttentionAPIRoutes. That function is shared with the cluster-reachable
+// bearer-token listener, and this surface's scope is local and headless liveness
+// only — the store is a directory on this host, so serving it on a
+// remote-reachable listener would widen the surface without widening what the
+// store can actually answer. The pod task that adds a non-Mac poster owns that
+// decision.
+//
 // ⚠️ The read is TWO routes and they answer different questions: the bare path
 // lists every row (each carrying its own `live` flag, so a caller can count the
 // live ones AND still see a session that recently died), while the
@@ -1222,20 +1230,10 @@ func (a *application) createHTTPServer(
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
 
-		// The session-heartbeat surface.
-		//
-		// ⚠️ It is registered on THIS router only, deliberately not inside
-		// registerAttentionAPIRoutes. That function is shared with the
-		// cluster-reachable bearer-token listener, and this task's scope is local
-		// and headless liveness only — the store is a directory on this host, so
-		// serving it on a remote-reachable listener would widen the surface
-		// without widening what the store can actually answer. The pod task that
-		// adds a non-Mac poster owns that decision.
-		sessionHeartbeatStore, sessionHeartbeatWindow, err := a.createSessionHeartbeatStore(ctx)
+		heartbeat, recordStore, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
 		if err != nil {
 			return err
 		}
-		registerSessionHeartbeatRoutes(router, sessionHeartbeatStore, sessionHeartbeatWindow)
 
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what
@@ -1258,7 +1256,7 @@ func (a *application) createHTTPServer(
 		// job an eleventh, the unforwarded-closers check a twelfth, and the seven
 		// attention-watcher jobs (prune, ingest, answer delivery, menu answers, the
 		// routine-gate settle arm, expired manager holds and the context crossing
-		// scan) the remaining seven — nineteen in total. The board listener itself
+		// scan) the remaining seven — twenty in total. The board listener itself
 		// left the runner when it moved ahead of init (runBoardListener); it still
 		// shares the process context through service.Run, so a failure in either
 		// half still takes the whole process down.
@@ -1296,7 +1294,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(24)
+		runner := run.NewConcurrentRunner(25)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1319,7 +1317,8 @@ func (a *application) createHTTPServer(
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, sessionHeartbeatStore, tasks, deps.claims); err != nil {
+			sessionLedger, notifier, heartbeat, recordStore, tasks,
+			deps.claims); err != nil {
 			return err
 		}
 
@@ -1342,6 +1341,7 @@ func (a *application) addMaintenanceJobs(
 	sessionLedger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
+	sessionRecordStore pkg.SessionRecordService,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1361,6 +1361,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
+	a.addSessionRecordWatcher(ctx, runner, sessionRecordStore)
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks, claims,

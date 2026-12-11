@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+
+	"github.com/bborbe/run"
+	libtime "github.com/bborbe/time"
+	"github.com/gorilla/mux"
+
+	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/factory"
+	"github.com/bborbe/attention-controller/pkg/handler"
+)
+
+// registerSessionRecordRoutes wires the session-record endpoints under
+// /api/1.0/.
+//
+// ⚠️ **The stream is registered BEFORE the /{sessionID} read, and the order is
+// load-bearing.** Gorilla mux matches in registration order and both patterns are
+// one segment wide, so a /{sessionID} route registered first would capture
+// `stream` as a session id and the change feed would answer 404 forever.
+//
+// ⚠️ The two reads answer different questions, exactly as the heartbeat's do: the
+// bare path lists every record (each with `age_seconds` and `live`), while
+// /{sessionID} answers one and returns 404 for an id never written. Collapsing
+// `absent` onto `stale` is the distinction the read endpoints exist to keep.
+func registerSessionRecordRoutes(
+	router *mux.Router,
+	store pkg.SessionRecordStore,
+	notifier pkg.AttentionChangeNotifier,
+	projector pkg.SessionRecordProjector,
+	tokens *handler.ChildTokenRegistry,
+) {
+	router.Path("/api/1.0/session-record").
+		Methods(http.MethodGet).
+		Handler(factory.CreateSessionRecordListHandler(store, projector))
+	router.Path("/api/1.0/session-record/stream").
+		Methods(http.MethodGet).
+		Handler(factory.CreateSessionRecordStreamHandler(store, notifier))
+	router.Path("/api/1.0/session-record/{sessionID}").
+		Methods(http.MethodGet).
+		Handler(factory.CreateSessionRecordGetHandler(store, projector))
+	router.Path("/api/1.0/session-record/{sessionID}/observed").
+		Methods(http.MethodPost).
+		Handler(factory.CreateSessionRecordPostHandler(store, tokens))
+}
+
+// addSessionSurfaces builds the two session stores, registers their endpoints and
+// returns the stores so `main` can hand the same instances to the router and to
+// the runner.
+//
+// ⚠️ It exists because createHTTPServer is at the linter's length bound, and it
+// groups the two surfaces that share one property: both are local to this host,
+// so neither is registered on the cluster-reachable bearer-token listener.
+//
+// ⚠️ The record's freshness window is the HEARTBEAT's, deliberately. The contract
+// states the record's window "matches today's shipped SESSION_HEARTBEAT_WINDOW
+// (default 60s)", so stage 1 changes no reader's timing and a second config field
+// would be a second number that could drift from the first.
+func (a *application) addSessionSurfaces(
+	ctx context.Context,
+	router *mux.Router,
+	tokens *handler.ChildTokenRegistry,
+) (pkg.SessionHeartbeatService, pkg.SessionRecordService, error) {
+	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	registerSessionHeartbeatRoutes(router, heartbeatStore, window)
+
+	recordStore, err := a.createSessionRecordStore(ctx, window, tokens, router)
+	if err != nil {
+		return nil, nil, err
+	}
+	return heartbeatStore, recordStore, nil
+}
+
+// createSessionRecordStore builds the session-record store and registers its
+// endpoints.
+func (a *application) createSessionRecordStore(
+	ctx context.Context,
+	window libtime.Duration,
+	tokens *handler.ChildTokenRegistry,
+	router *mux.Router,
+) (pkg.SessionRecordService, error) {
+	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
+	if err != nil {
+		return nil, err
+	}
+	notifier := pkg.NewAttentionChangeNotifier()
+	store := pkg.NewSessionRecordStore(
+		filepath.Join(a.DataDir, "session-record"),
+		libtime.NewCurrentDateTime(),
+		*retention,
+		notifier,
+	)
+	registerSessionRecordRoutes(
+		router,
+		store,
+		notifier,
+		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
+		tokens,
+	)
+	return store, nil
+}
+
+// addSessionRecordWatcher registers the record store's watcher.
+//
+// ⚠️ Probe mode skips it: it reads the supervisor's live store on this host, and
+// an isolated probe must read nothing outside its own datadir. The routes still
+// serve, from an empty snapshot.
+func (a *application) addSessionRecordWatcher(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.SessionRecordService,
+) {
+	if !a.ProbeMode {
+		runner.Add(ctx, store.Run)
+	}
+}
