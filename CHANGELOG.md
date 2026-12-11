@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **a refused answer's log line now names the recorded client, and the line has a sink a spec can assert against.** The line read `item`, `declared`, `outcome`, `reason` and nothing else, so a reader could not tell a script from a stale browser tab — and no spec could read it at all, because it went straight to glog. It now carries `client=` (user agent) and `remote=` (remote address), both read from the request rather than accepted from it; `RemoteAddr` is the one member a caller cannot write for itself. The write goes through a new `handler.RefusalLogger` port with a `RefusalEntry` value, `NewGlogRefusalLogger` as the production sink, and `NewAttentionAnswerHandlerWithRefusals` so a spec can inject a capturing sink; the four-argument constructor is unchanged and defaults to glog. The client is built once per request and shared with the stored answer, so the line and the record cannot disagree about who the client was. Falsifiable: deleting the sink call turns the new spec red. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
+
 ## v0.145.0
 
 - fix: a heartbeat snapshot load no longer clobbers the watcher's pruned one — `ensureLoaded` published the rows it had just read unconditionally, so a load racing `reconcile`'s first pass could overwrite the pruned snapshot with the unpruned rows, and the next reconcile is a full tick (30 s) away, long enough for a reader to see a row the retention bound had already removed. Measured 2026-12-11: `Session heartbeat cache` timed out at 10 s with the list stuck at 2. It now publishes only if nothing else loaded first; the new session-record store carries the same guard. Change set: `pkg/session-heartbeat-store.go`, `pkg/session-record-store.go`, `CHANGELOG.md`.

@@ -186,6 +186,14 @@ zero so a quiet process reads 0 rather than "no data". The labels are closed voc
 the item id, the declared arm and the client stay in the log line, where an unbounded value
 cannot mint a series.
 
+**The line names the client.** A refusal records the item, the declared arm, the outcome,
+the reason and the **recorded client** — user agent and remote address, read from the
+request rather than accepted from it. "Who tried" is the question a refusal raises, and
+`RemoteAddr` is the one part of the answer the caller cannot write for itself; a line
+without it cannot tell a script from a stale browser tab. The line is written through a
+port (`handler.RefusalLogger`) so a spec can assert its content — a log line nobody can
+assert against is a log line nobody can prove.
+
 The limit is deliberate and worth stating plainly: a process that reads the operator's
 own channel — the served page, the controller's memory, a browser profile — is not
 stopped by this. It stops a script that declares the arm and an agent session that calls
