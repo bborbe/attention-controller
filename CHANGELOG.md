@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- docs: **the remaining prose that still quoted the removed `wezterm` command is reworded, so the ownership grep is a clean regression gate again.** Pane control has been served by claude-wrapper's HTTP pane routes since `1aa7910`, but five files still mentioned the retired command in comments — and the ownership check is a line-based `git grep` that cannot tell a comment from a call, so a real second implementation would have been invisible in a count that already read non-zero. Every rationale is kept; only the quoted command is replaced by what the code now does (a pane-listing request, a network round trip). No behaviour change. Change set: `pkg/attention-store-evidence.go`, `pkg/attnlogpanes/lister.go`, `pkg/pane-activator.go`, `pkg/pane-client.go`, `pkg/provenance.go`, `CHANGELOG.md`.
+
 ## v0.145.0
 
 - fix: a heartbeat snapshot load no longer clobbers the watcher's pruned one — `ensureLoaded` published the rows it had just read unconditionally, so a load racing `reconcile`'s first pass could overwrite the pruned snapshot with the unpruned rows, and the next reconcile is a full tick (30 s) away, long enough for a reader to see a row the retention bound had already removed. Measured 2026-12-11: `Session heartbeat cache` timed out at 10 s with the list stuck at 2. It now publishes only if nothing else loaded first; the new session-record store carries the same guard. Change set: `pkg/session-heartbeat-store.go`, `pkg/session-record-store.go`, `CHANGELOG.md`.
