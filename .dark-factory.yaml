@@ -16,7 +16,7 @@ env:
   # MaxBytesReader header race, fixed in 1.27.4), so `make vulncheck` — and
   # therefore `make precommit` — fails in the container regardless of the tree.
   # Pin the toolchain to the version the repo's gate requires.
-  GOTOOLCHAIN: go1.27.4
+  GOTOOLCHAIN: go1.27.5
 extraMounts:
   - src: ${GOPATH}/pkg
     dst: /home/node/go/pkg
