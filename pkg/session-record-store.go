@@ -142,7 +142,9 @@ func (s *sessionRecordStore) WriteObserved(
 	if err != nil {
 		return SessionRecord{}, errors.Wrap(ctx, err, "marshal session record failed")
 	}
-	if err := s.writeAtomic(ctx, record.SessionID, content); err != nil {
+	if err := writeFileAtomic(
+		ctx, s.dir, ".session-record-*.tmp", s.path(record.SessionID), content,
+	); err != nil {
 		return SessionRecord{}, errors.Wrap(ctx, err, "write session record failed")
 	}
 	s.mu.Lock()
@@ -156,46 +158,6 @@ func (s *sessionRecordStore) WriteObserved(
 	// nothing, then miss the change entirely.
 	s.notifier.Notify()
 	return record, nil
-}
-
-// writeAtomic writes the record to a temp file in the store directory and
-// renames it over the target.
-//
-// ⚠️ The rename is load-bearing: a stream re-reads the directory on every wake,
-// and a half-written file read at that moment would parse as absent — the one
-// answer that authorises a caller to treat a live session as never having
-// existed.
-func (s *sessionRecordStore) writeAtomic(
-	ctx context.Context,
-	sessionID string,
-	content []byte,
-) error {
-	temp, err := os.CreateTemp(s.dir, ".session-record-*.tmp")
-	if err != nil {
-		return errors.Wrapf(
-			ctx, err, "create temp session-record file in '%s' failed", s.dir,
-		)
-	}
-	tempName := temp.Name()
-	// Best-effort cleanup: after a successful rename the temp name no longer
-	// exists, and Remove's error is therefore not worth reporting.
-	defer func() { _ = os.Remove(tempName) }()
-
-	if _, err := temp.Write(content); err != nil {
-		_ = temp.Close()
-		return errors.Wrapf(ctx, err, "write temp session-record file '%s' failed", tempName)
-	}
-	if err := temp.Close(); err != nil {
-		return errors.Wrapf(ctx, err, "close temp session-record file '%s' failed", tempName)
-	}
-	if err := os.Chmod(tempName, 0600); err != nil {
-		return errors.Wrapf(ctx, err, "chmod temp session-record file '%s' failed", tempName)
-	}
-	target := s.path(sessionID)
-	if err := os.Rename(tempName, target); err != nil {
-		return errors.Wrapf(ctx, err, "rename session-record file to '%s' failed", target)
-	}
-	return nil
 }
 
 // Get returns the record for one session id, and false when there is none.

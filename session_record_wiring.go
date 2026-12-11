@@ -51,31 +51,49 @@ func registerSessionRecordRoutes(
 		Handler(factory.CreateSessionRecordPostHandler(store, tokens))
 }
 
-// addSessionRecordSurface builds the session-record store, registers its
-// endpoints and starts its watcher.
+// addSessionSurfaces builds the two session stores, registers their endpoints and
+// returns the stores so `main` can hand the same instances to the router and to
+// the runner.
 //
-// ⚠️ It lives in this file rather than in createHTTPServer because that function
-// is at the linter's length bound and main.go is at its file-length bound. The
-// split is structural, not cosmetic: the store's construction, its routes and its
-// watcher registration are one concern, and keeping them together is what lets
-// `main` hand the SAME store to both the router and the runner.
+// ⚠️ It exists because createHTTPServer is at the linter's length bound, and it
+// groups the two surfaces that share one property: both are local to this host,
+// so neither is registered on the cluster-reachable bearer-token listener.
 //
-// ⚠️ The freshness window is the HEARTBEAT's, deliberately. The contract states
-// the record's window "matches today's shipped SESSION_HEARTBEAT_WINDOW (default
-// 60s)", so stage 1 changes no reader's timing and a second config field would be
-// a second number that could drift from the first.
-func (a *application) addSessionRecordSurface(
+// ⚠️ The record's freshness window is the HEARTBEAT's, deliberately. The contract
+// states the record's window "matches today's shipped SESSION_HEARTBEAT_WINDOW
+// (default 60s)", so stage 1 changes no reader's timing and a second config field
+// would be a second number that could drift from the first.
+func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
-	runner run.ConcurrentRunner,
+	tokens *handler.ChildTokenRegistry,
+) (pkg.SessionHeartbeatService, pkg.SessionRecordService, error) {
+	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	registerSessionHeartbeatRoutes(router, heartbeatStore, window)
+
+	recordStore, err := a.createSessionRecordStore(ctx, window, tokens, router)
+	if err != nil {
+		return nil, nil, err
+	}
+	return heartbeatStore, recordStore, nil
+}
+
+// createSessionRecordStore builds the session-record store and registers its
+// endpoints.
+func (a *application) createSessionRecordStore(
+	ctx context.Context,
 	window libtime.Duration,
 	tokens *handler.ChildTokenRegistry,
-) error {
-	notifier := pkg.NewAttentionChangeNotifier()
+	router *mux.Router,
+) (pkg.SessionRecordService, error) {
 	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	notifier := pkg.NewAttentionChangeNotifier()
 	store := pkg.NewSessionRecordStore(
 		filepath.Join(a.DataDir, "session-record"),
 		libtime.NewCurrentDateTime(),
@@ -89,11 +107,20 @@ func (a *application) addSessionRecordSurface(
 		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
 		tokens,
 	)
-	// ⚠️ Probe mode skips the watcher: it reads the supervisor's live store on this
-	// host, and an isolated probe must read nothing outside its own datadir. The
-	// routes still serve, from an empty snapshot.
+	return store, nil
+}
+
+// addSessionRecordWatcher registers the record store's watcher.
+//
+// ⚠️ Probe mode skips it: it reads the supervisor's live store on this host, and
+// an isolated probe must read nothing outside its own datadir. The routes still
+// serve, from an empty snapshot.
+func (a *application) addSessionRecordWatcher(
+	ctx context.Context,
+	runner run.ConcurrentRunner,
+	store pkg.SessionRecordService,
+) {
 	if !a.ProbeMode {
 		runner.Add(ctx, store.Run)
 	}
-	return nil
 }

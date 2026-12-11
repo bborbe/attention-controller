@@ -712,6 +712,14 @@ func parseSessionHeartbeatRetention(
 // registerSessionHeartbeatRoutes wires the session-heartbeat endpoints under
 // /api/1.0/.
 //
+// ⚠️ It is called on THIS router only, deliberately not from inside
+// registerAttentionAPIRoutes. That function is shared with the cluster-reachable
+// bearer-token listener, and this surface's scope is local and headless liveness
+// only — the store is a directory on this host, so serving it on a
+// remote-reachable listener would widen the surface without widening what the
+// store can actually answer. The pod task that adds a non-Mac poster owns that
+// decision.
+//
 // ⚠️ The read is TWO routes and they answer different questions: the bare path
 // lists every row (each carrying its own `live` flag, so a caller can count the
 // live ones AND still see a session that recently died), while the
@@ -1221,20 +1229,10 @@ func (a *application) createHTTPServer(
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
 
-		// The session-heartbeat surface.
-		//
-		// ⚠️ It is registered on THIS router only, deliberately not inside
-		// registerAttentionAPIRoutes. That function is shared with the
-		// cluster-reachable bearer-token listener, and this task's scope is local
-		// and headless liveness only — the store is a directory on this host, so
-		// serving it on a remote-reachable listener would widen the surface
-		// without widening what the store can actually answer. The pod task that
-		// adds a non-Mac poster owns that decision.
-		sessionHeartbeatStore, sessionHeartbeatWindow, err := a.createSessionHeartbeatStore(ctx)
+		heartbeat, recordStore, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
 		if err != nil {
 			return err
 		}
-		registerSessionHeartbeatRoutes(router, sessionHeartbeatStore, sessionHeartbeatWindow)
 
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what
@@ -1301,10 +1299,6 @@ func (a *application) createHTTPServer(
 		// The board listener itself is NOT a runner slot: it was bound before
 		// init by runBoardListener, and the gate hands it this router below.
 		beginStartJobs(gate)
-		if err := a.addSessionRecordSurface(ctx, router, runner,
-			sessionHeartbeatWindow, deps.childTokens); err != nil {
-			return err
-		}
 		if err := a.addLegacyJumpListener(ctx, runner, jumpTokens, activator); err != nil {
 			return err
 		}
@@ -1322,7 +1316,7 @@ func (a *application) createHTTPServer(
 		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, sessionHeartbeatStore, tasks,
+			sessionLedger, notifier, heartbeat, recordStore, tasks,
 			deps.claims); err != nil {
 			return err
 		}
@@ -1346,6 +1340,7 @@ func (a *application) addMaintenanceJobs(
 	sessionLedger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
+	sessionRecordStore pkg.SessionRecordService,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1365,6 +1360,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
+	a.addSessionRecordWatcher(ctx, runner, sessionRecordStore)
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks, claims,
