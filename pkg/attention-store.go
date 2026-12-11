@@ -647,6 +647,11 @@ type AttentionStore interface {
 	// record: a reservation, a release, a delivery or an uncertain send.
 	AppendWakeEvent(ctx context.Context, event WakeEvent) error
 
+	// PruneWakeEvents deletes the wake events older than WakeEventRetention and
+	// returns how many it removed. The wake pass calls it once per pass; a
+	// delivery check must not, because the walk visits every key in the bucket.
+	PruneWakeEvents(ctx context.Context, now libtime.DateTime) (int, error)
+
 	// WakeEvents returns one card's wake record, oldest first.
 	WakeEvents(ctx context.Context, itemID ItemID) ([]WakeEvent, error)
 

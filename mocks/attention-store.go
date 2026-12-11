@@ -430,6 +430,20 @@ type AttentionStore struct {
 		result1 pkg.Items
 		result2 error
 	}
+	PruneWakeEventsStub        func(context.Context, time.DateTime) (int, error)
+	pruneWakeEventsMutex       sync.RWMutex
+	pruneWakeEventsArgsForCall []struct {
+		arg1 context.Context
+		arg2 time.DateTime
+	}
+	pruneWakeEventsReturns struct {
+		result1 int
+		result2 error
+	}
+	pruneWakeEventsReturnsOnCall map[int]struct {
+		result1 int
+		result2 error
+	}
 	PushStub        func(context.Context, pkg.PushRequest) (*pkg.Item, error)
 	pushMutex       sync.RWMutex
 	pushArgsForCall []struct {
@@ -2745,6 +2759,71 @@ func (fake *AttentionStore) PendingWakesReturnsOnCall(i int, result1 pkg.Items, 
 	}
 	fake.pendingWakesReturnsOnCall[i] = struct {
 		result1 pkg.Items
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PruneWakeEvents(arg1 context.Context, arg2 time.DateTime) (int, error) {
+	fake.pruneWakeEventsMutex.Lock()
+	ret, specificReturn := fake.pruneWakeEventsReturnsOnCall[len(fake.pruneWakeEventsArgsForCall)]
+	fake.pruneWakeEventsArgsForCall = append(fake.pruneWakeEventsArgsForCall, struct {
+		arg1 context.Context
+		arg2 time.DateTime
+	}{arg1, arg2})
+	stub := fake.PruneWakeEventsStub
+	fakeReturns := fake.pruneWakeEventsReturns
+	fake.recordInvocation("PruneWakeEvents", []interface{}{arg1, arg2})
+	fake.pruneWakeEventsMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) PruneWakeEventsCallCount() int {
+	fake.pruneWakeEventsMutex.RLock()
+	defer fake.pruneWakeEventsMutex.RUnlock()
+	return len(fake.pruneWakeEventsArgsForCall)
+}
+
+func (fake *AttentionStore) PruneWakeEventsCalls(stub func(context.Context, time.DateTime) (int, error)) {
+	fake.pruneWakeEventsMutex.Lock()
+	defer fake.pruneWakeEventsMutex.Unlock()
+	fake.PruneWakeEventsStub = stub
+}
+
+func (fake *AttentionStore) PruneWakeEventsArgsForCall(i int) (context.Context, time.DateTime) {
+	fake.pruneWakeEventsMutex.RLock()
+	defer fake.pruneWakeEventsMutex.RUnlock()
+	argsForCall := fake.pruneWakeEventsArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) PruneWakeEventsReturns(result1 int, result2 error) {
+	fake.pruneWakeEventsMutex.Lock()
+	defer fake.pruneWakeEventsMutex.Unlock()
+	fake.PruneWakeEventsStub = nil
+	fake.pruneWakeEventsReturns = struct {
+		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PruneWakeEventsReturnsOnCall(i int, result1 int, result2 error) {
+	fake.pruneWakeEventsMutex.Lock()
+	defer fake.pruneWakeEventsMutex.Unlock()
+	fake.PruneWakeEventsStub = nil
+	if fake.pruneWakeEventsReturnsOnCall == nil {
+		fake.pruneWakeEventsReturnsOnCall = make(map[int]struct {
+			result1 int
+			result2 error
+		})
+	}
+	fake.pruneWakeEventsReturnsOnCall[i] = struct {
+		result1 int
 		result2 error
 	}{result1, result2}
 }
