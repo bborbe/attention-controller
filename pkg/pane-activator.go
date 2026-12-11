@@ -15,7 +15,7 @@ import (
 // one interface rather than a call buried in a handler, which is also what makes
 // it testable without a live WezTerm. The implementation lives in claude-wrapper,
 // which owns sessions and panes; this process reaches it over HTTP (see
-// PaneClient) rather than shelling out to `wezterm cli` itself.
+// PaneClient) rather than driving the mux itself.
 //
 //counterfeiter:generate -o ../mocks/pane-activator.go --fake-name PaneActivator . PaneActivator
 type PaneActivator interface {

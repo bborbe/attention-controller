@@ -4,7 +4,7 @@
 
 // Package attnlogpanes reads the live pane listing for the attention-log hook's
 // owned-pane check. It reaches claude-wrapper's pane route over HTTP rather than
-// shelling out to `wezterm cli`: claude-wrapper owns sessions and panes, so
+// driving the mux itself: claude-wrapper owns sessions and panes, so
 // exactly one daemon drives a pane. It lives outside `pkg/attnlog` so the hook's
 // hot path and the writer package carry no HTTP client of their own; the lister
 // is consulted only when an item opens.
