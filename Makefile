@@ -47,17 +47,6 @@ e2e: frontend
 		echo "e2e: go suite rc=$$go_rc, frontend suite rc=$$fe_rc"; \
 		[ $$go_rc -eq 0 ] && [ $$fe_rc -eq 0 ]
 
-# The Go half alone — the browser suite in e2e/, which builds the binary and
-# drives the board. CI calls this on a schedule (see .github/workflows/e2e.yml);
-# `make e2e` remains the local target that runs both halves.
-#
-# ⚠️ It is separate rather than a flag on `e2e` because the two halves report
-# their own rc there, and a CI job needs the Go half's exit status on its own.
-.PHONY: e2e-go
-e2e-go: frontend
-	go run $(PLAYWRIGHT_GO_MODULE)/cmd/playwright@$(PLAYWRIGHT_GO_VERSION) install chromium
-	go test -mod=mod -tags e2e -count=1 -timeout 25m ./e2e/
-
 # The React frontend (frontend/), built into frontend/dist and embedded with
 # go:embed. types first: tsc imports ./types, which tygo generates from pkg.
 FRONTEND_DIR ?= frontend
