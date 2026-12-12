@@ -1034,29 +1034,10 @@ func applyCountReason(report *DeliveryReport, count *DeliveryAttemptCount) {
 // with no answer reads `never_attempted` or `pre_trail_unknown`, which is the
 // truth: nothing was routed, so nothing was delivered.
 func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport {
-	report := &DeliveryReport{ItemID: item.ItemID}
 	if attempt == nil {
-		// No record. Which absence this is turns on whether a record could have
-		// existed at all — and that is a question about when the item's answer
-		// was ROUTED, not when the item was created.
-		//
-		// ⚠️ The attempting arm is not the answering arm, so an attempt can only
-		// happen strictly AFTER an answer. An item created before the epoch and
-		// answered after it was inside the trail's window: reading it
-		// `pre_trail_unknown` would hide a real, actionable `never_attempted`,
-		// which is the failure this record exists to remove. An unanswered item
-		// has no answer time, so it falls back to CreatedAt.
-		since := item.CreatedAt.Time()
-		if item.AnsweredAt != nil {
-			since = item.AnsweredAt.Time()
-		}
-		if since.Before(DeliveryTrailEpoch) {
-			report.Status = PreTrailUnknownStatus
-		} else {
-			report.Status = NeverAttemptedStatus
-		}
-		return report
+		return deriveAbsentReport(item)
 	}
+	report := &DeliveryReport{ItemID: item.ItemID}
 	attemptedAt := attempt.EffectiveAttemptedAt()
 	report.Carrier = attempt.EffectiveCarrier()
 	report.AttemptedAt = &attemptedAt
@@ -1080,6 +1061,11 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 		// in). The default below still catches an unknown outcome, which is the
 		// conservative answer for a value this build does not know.
 		report.Status = RetryingStatus
+	case ExpiredOutcome:
+		// ⚠️ Explicit for the same reason: an expired park is an ordinary end,
+		// not a fault, and the default's `failed` is the reading this outcome
+		// exists to remove.
+		report.Status = ExpiredStatus
 	default:
 		report.Status = FailedStatus
 	}
@@ -1090,6 +1076,87 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	// the operator asked for.
 	if attempt.Accepted != nil && report.Status != DeliveredStatus {
 		report.Status = AcceptedStatus
+	}
+	// ⚠️ A cron producer's card is drained by its PRODUCER, never typed into a
+	// pane: `decide-cards.sh drain` reads the answer back through the history
+	// route. Its target is the producer label, which cannot be a session id, so
+	// the arm's refusal is the design working. Classified from the producer kind
+	// and the recorded target, never from the outcome, so it holds whatever the
+	// arm wrote — including an arm that never ran. Last, so it also overrides the
+	// acceptance branch above: a cron card has no session to accept into.
+	//
+	// ⚠️ The recorded target is resolved the same way the absence branch resolves
+	// the liveness ref, so the two branches cannot disagree. An arm that wrote
+	// nothing, or wrote a prefixed `owner:<id>` ref, would otherwise read as
+	// "not a session id" and mark a deliverable card not_deliverable — the same
+	// asymmetry one branch over (caught in review round 2, 2026-12-12).
+	target := report.TargetSession
+	if !isUUID(target) {
+		if resolved := sessionIDFromRef(target); resolved != "" {
+			target = resolved
+		} else {
+			// Nothing usable was recorded: fall back to the same ref the absence
+			// branch reads, so an arm that wrote no target cannot mark a
+			// deliverable card not_deliverable.
+			target = sessionIDFromRef(string(item.LivenessRef))
+		}
+	}
+	if notDeliverableByDesign(item, target) {
+		report.Status = NotDeliverableStatus
+	}
+	return report
+}
+
+// notDeliverableByDesign reports whether the card's answer is drained by its own
+// producer instead of typed into a pane.
+//
+// ⚠️ A cron producer's target is its own label, so no session id can exist for
+// it and an arm's refusal is the design working. Classified from the producer
+// kind and the recorded target, never from an outcome, so it holds whether the
+// arm refused, never ran, or ran and wrote nothing. Reading these cards `failed`
+// painted the undeliverable badge red on correct behaviour and trained the
+// operator to ignore it (2026-12-11: 11 of the board's 14 `failed` cards were
+// exactly this).
+func notDeliverableByDesign(item *Item, targetSession string) bool {
+	return item.ProducerKind == CronProducerKind && !isUUID(targetSession)
+}
+
+// deriveAbsentReport is the "no arm wrote a record" half of
+// deriveDeliveryReport, split out so the absence branch stays flat.
+func deriveAbsentReport(item *Item) *DeliveryReport {
+	report := &DeliveryReport{ItemID: item.ItemID}
+	// No record. Which absence this is turns on whether a record could have
+	// existed at all — and that is a question about when the item's answer
+	// was ROUTED, not when the item was created.
+	//
+	// ⚠️ The attempting arm is not the answering arm, so an attempt can only
+	// happen strictly AFTER an answer. An item created before the epoch and
+	// answered after it was inside the trail's window: reading it
+	// `pre_trail_unknown` would hide a real, actionable `never_attempted`,
+	// which is the failure this record exists to remove. An unanswered item
+	// has no answer time, so it falls back to CreatedAt.
+	since := item.CreatedAt.Time()
+	if item.AnsweredAt != nil {
+		since = item.AnsweredAt.Time()
+	}
+	switch {
+	case notDeliverableByDesign(item, sessionIDFromRef(string(item.LivenessRef))):
+		// ⚠️ "No arm ever picked its answer up" is not the truth for a card the
+		// producer itself drains through the history route, and the undeliverable
+		// marker counts `never_attempted`.
+		//
+		// ⚠️ The target comes from LivenessRef, never from Item.Target. Target is
+		// the ESCALATION tier (`operator`, or a manager tier) — who must answer —
+		// and it is never a session id, so testing it here made the guard
+		// vacuous and swallowed every no-attempt cron card, including one whose
+		// `owner:<uuid>` ref a session could still be delivered to (caught in
+		// review, 2026-12-11). sessionIDFromRef is the same resolution the arm
+		// performs, so the two cannot disagree about which session a card names.
+		report.Status = NotDeliverableStatus
+	case since.Before(DeliveryTrailEpoch):
+		report.Status = PreTrailUnknownStatus
+	default:
+		report.Status = NeverAttemptedStatus
 	}
 	return report
 }
