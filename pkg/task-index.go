@@ -101,6 +101,12 @@ type taskIndex struct {
 	// the common path and many renders read it concurrently, while only a
 	// refresh's swap takes the write side.
 	mu sync.RWMutex
+	// refreshMu serialises refreshes so a burst of lookups that all observe a
+	// lapsed window performs ONE read of the vault. It is taken before the window
+	// is re-checked, so the waiters that queue behind the winner return as soon as
+	// it installs. It is never held while a reader takes mu: install takes mu
+	// inside it, in that order only.
+	refreshMu sync.Mutex
 	// builtAt is the clock reading at which the serving index was published.
 	builtAt libtime.DateTime
 	// bySession maps a session id to the task it anchors.

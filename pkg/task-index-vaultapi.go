@@ -330,6 +330,17 @@ func (t *taskIndex) Stale() bool {
 // ⚠️ full is decided by the resync window, not by the caller: a delta read cannot
 // see a delete or a rename, so every fifth minute's refresh must be complete.
 func (t *taskIndex) refreshFromAPI(ctx context.Context) {
+	// ⚠️ ONE refresh per window, not one per caller. Lookup is reached once per
+	// board row, so a burst of renders that all observe the lapsed window would
+	// otherwise each start a full `ListTasks` plus one `GetTask` per anchored task.
+	// The second waiter re-checks the window under the lock and returns, so the
+	// single flight costs one extra clock read rather than a duplicated read of
+	// the vault.
+	t.refreshMu.Lock()
+	defer t.refreshMu.Unlock()
+	if !t.refreshDue() {
+		return
+	}
 	full := t.resyncDue()
 	fresh, ok := t.buildFromAPI(ctx, full)
 	if !ok {

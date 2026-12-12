@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	stderrors "errors"
+	"sync"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -59,6 +60,35 @@ var _ = Describe("vault-api task index refresh", func() {
 		Expect(ok).To(BeTrue())
 		Expect(client.ListTasksCallCount()).To(Equal(1),
 			"a lookup inside the window must be a map hit, not a read")
+	})
+
+	It("performs one refresh when concurrent lookups observe a lapsed window", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+		Expect(client.ListTasksCallCount()).To(Equal(1), "the boot build reads once")
+
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+
+		// ⚠️ The guard the render path depends on. Lookup is reached once per board
+		// row, so a burst that all observes the lapsed window would otherwise start
+		// one full read of the vault per caller.
+		const workers = 8
+		var wg sync.WaitGroup
+		oks := make([]bool, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(slot int) {
+				defer wg.Done()
+				_, oks[slot] = index.Lookup("sess-a")
+			}(i)
+		}
+		wg.Wait()
+
+		Expect(client.ListTasksCallCount()).To(Equal(2),
+			"concurrent lookups past the window must share one refresh")
+		for i := 0; i < workers; i++ {
+			Expect(oks[i]).To(BeTrue(), "a lookup served no index while a refresh ran")
+		}
 	})
 
 	It("refreshes with a delta read past the refresh window", func() {
