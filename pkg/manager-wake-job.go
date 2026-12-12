@@ -1256,7 +1256,17 @@ func (p *wakePass) managerStoreViews(
 	// nothing is parked, so it is built unconditionally; the answered view (an
 	// extra history read) stays gated on a park, since only the mint path reads it.
 	open := managerOpenView(p.items)
-	if len(managerParkedSessions(states)) == 0 {
+	parked := managerParkedSessions(states)
+	if len(parked) == 0 {
+		return open, nil
+	}
+	// ⚠️ Filtered by PRODUCER, not by `park:` dedup key. A `park:` prefix filter
+	// answers only rows the re-post itself wrote, so the operator's answer to the
+	// session's QUESTION card (a hashed dedup key) never reaches the view and the
+	// suppression it feeds is a no-op — the defect measured 2026-12-12: five of
+	// six park cards were re-posted AFTER their question had been answered.
+	fullIDs := managerParkedProducers(states, parked)
+	if len(fullIDs) == 0 {
 		return open, nil
 	}
 	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
@@ -1266,7 +1276,7 @@ func (p *wakePass) managerStoreViews(
 	// 20.73 % of the wake path (v0.147.3, pid 54249); HistoryJSON serves the cached
 	// body with no decode at all, so the only decode left is the narrow row below.
 	body, err := p.job.store.HistoryJSON(
-		p.ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"},
+		p.ctx, 0, 0, HistoryFilter{Producers: fullIDs},
 	)
 	if err != nil {
 		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
