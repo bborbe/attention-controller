@@ -19,15 +19,24 @@ import (
 // transcript's assistant messages are the decoded form here — one string per
 // message — so the budget is measured on the text it keeps.
 //
-// ⚠️ 50 MB, against a `< 150 MB` footprint bar on the goal page and a 384 MiB
-// GOMEMLIMIT in the launchd plist. The cautionary case is the sweep gate's fold
-// cache, which retained 214 MB and pinned `heap_inuse` above `next_gc`. This
-// cache holds one entry per transcript and the unforwarded-closers window is
-// 900 s, so only transcripts with activity in that window are ever read; 50 MB
-// is several times the measured working set and a fraction of the bar. It is a
-// `var` only so a spec can lower it — the bound is the cache's whole contract,
-// and a spec that had to build 50 MB to exercise it would not run.
-var transcriptMessagesCacheBudget = 50 << 20
+// ⚠️ 22 MB — a fraction of GOMEMLIMIT, not a flat value chosen for comfort. The
+// live `GOMEMLIMIT` is **128 MiB** (read from the running process's own
+// environment, 2026-12-12), and this is **≈ 17 %** of it. The ratio is the whole
+// point: the completed precedent — the history page cache — reached a GC share
+// under 20 % at 64 MiB against a 384 MiB limit, also ≈ 17 %. A budget that
+// ignores the limit is what let that cache outgrow its own ceiling once already,
+// and the transcript cache sits in the same live set the collector is measuring.
+//
+// ⚠️ It still bounds BYTES rather than entries: a row count says nothing about
+// how much text those rows hold. A transcript's assistant messages are the
+// decoded form here — one string per message — so the budget is measured on the
+// text it keeps. The cautionary case is the sweep gate's fold cache, which
+// retained 214 MB and pinned `heap_inuse` above `next_gc`; this cache holds one
+// entry per transcript and the unforwarded-closers window is 900 s, so only
+// transcripts with activity in that window are ever read. It is a `var` only so
+// a spec can lower it — the bound is the cache's whole contract, and a spec that
+// had to build 22 MB to exercise it would not run.
+var transcriptMessagesCacheBudget = 22 << 20
 
 // transcriptMessagesEntryOverhead is what one cached message costs beyond its
 // text: the struct's two fields and its place in the backing array.
