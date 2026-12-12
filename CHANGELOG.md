@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.148.4
 
 - fix: **the vault-api client decodes `warnings` as the count vault-api actually sends, so a list read no longer dies on the envelope and the attention board stays up.** The producer declares `Warnings int` and documents it as "files excluded from the index because they could not be parsed or carry a value outside the enum" (`vault-api pkg/model.go`), while this client declared `[]string` from the day it was written — so every `/api/v1/goals`, `/api/v1/tasks` and `/api/v1/topics` decode failed with `json: cannot unmarshal number into Go struct field listResponse[...].warnings of type []string`. The task index then held nothing, and `/api/1.0/attention/board` answered 500 and timed out writing the response, leaving the whole attention surface dark from 20:37 on 2026-12-12 (18 459 log lines in ~1h15). The new `Warnings` type accepts a number, a string list and null and never returns an error: the value is diagnostic and nothing reads it, so no shape of it may cost the items beside it. Falsifiable: `pkg/vaultapi/client_test.go` reproduces the production error verbatim against the old field type, and asserts the items survive every shape on all three list endpoints. Change set: `pkg/vaultapi/client.go`, `pkg/vaultapi/client_test.go`, `CHANGELOG.md`. Task: b1fe1237-b92c-41e3-926d-2da9b770604c
 
