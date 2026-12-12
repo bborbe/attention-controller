@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.147.6
 
 - fix: the manager wake job decodes only the fields its answered view reads, instead of unmarshalling the whole park page. `managerStoreViews` called `store.History(ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"})`, and `History` is `HistoryJSON` plus a whole-body `json.Unmarshal` into `Items` — the page is **~7.2 MB of ~10,000 rows** (measured on the live board 2026-12-12, `bytes=7195476`) while `Item` carries ~30 fields and `managerAnswerView` keeps four of them for a few hundred sessions. That unmarshal measured **20.73 %** of the wake path (v0.147.3, pid 54249). The read now takes `HistoryJSON` — the cached body, which writes bytes it already holds and decodes nothing — and stream-decodes each row into a four-field projection. Rows, order and the last-write-wins fold are unchanged: `History` is `HistoryJSON` plus exactly the half this replaces, and a spec pins the reduced read against the pre-change `History` read on a non-empty park set. Change set: `pkg/manager-wake-job.go`, `pkg/manager-answer-view.go`, `pkg/manager-answer-view_internal_test.go`, `CHANGELOG.md`. Task: f4846653-b009-4b33-b1aa-8a3baf1f46e2
 
