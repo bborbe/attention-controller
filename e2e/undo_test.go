@@ -38,6 +38,9 @@ func pushPermission(payload, dedupKey string) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.PermissionAnswerMechanism,
+		// OperatorOnly for the reason pushOfKind gives: an unowned fixture session
+		// routes to the fleet, and the operator board renders only operator items.
+		OperatorOnly: true,
 	}
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
