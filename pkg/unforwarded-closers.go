@@ -776,20 +776,23 @@ func finalAssistantMessage(
 	return messages[index-1].Text
 }
 
-// readAssistantMessages parses a transcript's assistant text messages, sorted by
-// timestamp. A transcript is JSONL and grows after the fact, so it is read once
-// per scan rather than cached across cycles.
-func readAssistantMessages(ctx context.Context, path string) []unforwardedTranscriptMessage {
-	fh, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer fh.Close()
+// readAssistantMessagesFrom parses one open transcript's assistant text
+// messages, sorted by timestamp.
+//
+// ⚠️ `complete` is false when the scan could not finish — a canceled context or
+// a scanner error. The caller still receives the messages parsed so far, but must
+// not retain them: a partial reading cached under a `(size, mtime)` stamp would
+// answer every later pass with an incomplete list, and a truncated list reads as
+// "nothing was lost", which is the one failure this job exists to prevent.
+func readAssistantMessagesFrom(
+	ctx context.Context,
+	fh *os.File,
+) ([]unforwardedTranscriptMessage, bool) {
 	messages := make([]unforwardedTranscriptMessage, 0, 8)
 	scanner := newLineScanner(fh)
 	for scanner.Scan() {
 		if err := checkCanceled(ctx); err != nil {
-			return nil
+			return messages, false
 		}
 		line := scanner.Bytes()
 		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"text"`)) {
@@ -812,10 +815,13 @@ func readAssistantMessages(ctx context.Context, path string) []unforwardedTransc
 		}
 		messages = append(messages, unforwardedTranscriptMessage{At: at, Text: text})
 	}
+	if err := scanner.Err(); err != nil {
+		return messages, false
+	}
 	sort.SliceStable(messages, func(i int, j int) bool {
 		return messages[i].At < messages[j].At
 	})
-	return messages
+	return messages, true
 }
 
 // messageText joins a transcript record's assistant text content blocks.

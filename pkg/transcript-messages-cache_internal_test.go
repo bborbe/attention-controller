@@ -108,4 +108,51 @@ var _ = Describe("transcript messages cache", func() {
 		Expect(cache.Messages(ctx, path)).To(HaveLen(1), "the read still answers")
 		Expect(cache.entries).To(BeEmpty(), "an oversized reading must not be retained")
 	})
+
+	It("does not cache a failed read, and the next pass retries it", func() {
+		previous := transcriptMessagesReader
+		DeferCleanup(func() { transcriptMessagesReader = previous })
+		calls := 0
+		transcriptMessagesReader = func(
+			_ context.Context,
+			_ *os.File,
+		) ([]unforwardedTranscriptMessage, bool) {
+			calls++
+			if calls == 1 {
+				return nil, false
+			}
+			return []unforwardedTranscriptMessage{{At: 1, Text: "recovered"}}, true
+		}
+
+		path := writeTranscript("ignored")
+		cache := newTranscriptMessagesCache()
+
+		Expect(cache.Messages(ctx, path)).To(BeEmpty())
+		Expect(cache.entries).To(BeEmpty(),
+			"a failed read must not be cached — an empty answer would read as nothing lost")
+
+		Expect(cache.Messages(ctx, path)).To(HaveLen(1))
+		Expect(calls).To(Equal(2), "the second pass must attempt the read again")
+	})
+
+	It("does not cache a reading whose file changed while it was read", func() {
+		previous := transcriptMessagesReader
+		DeferCleanup(func() { transcriptMessagesReader = previous })
+
+		path := writeTranscript("first")
+		transcriptMessagesReader = func(
+			_ context.Context,
+			_ *os.File,
+		) ([]unforwardedTranscriptMessage, bool) {
+			// The transcript grows between the stat that named the key and the
+			// end of the read, so this reading belongs to no stamp.
+			Expect(os.WriteFile(path, []byte(transcriptLine("second")), 0o600)).To(Succeed())
+			return []unforwardedTranscriptMessage{{At: 1, Text: "second"}}, true
+		}
+
+		cache := newTranscriptMessagesCache()
+		Expect(cache.Messages(ctx, path)).To(HaveLen(1))
+		Expect(cache.entries).To(BeEmpty(),
+			"a reading taken across a size change must not be retained")
+	})
 })

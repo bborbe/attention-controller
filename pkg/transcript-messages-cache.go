@@ -33,6 +33,12 @@ var transcriptMessagesCacheBudget = 50 << 20
 // text: the struct's two fields and its place in the backing array.
 const transcriptMessagesEntryOverhead = 24
 
+// transcriptMessagesReader is the read the cache retains. It is a `var` so a spec
+// can substitute a failing or partial read and pin that neither is cached — the
+// production value is the real parser, and the cache stores nothing it did not
+// report as complete.
+var transcriptMessagesReader = readAssistantMessagesFrom
+
 // transcriptMessagesKey identifies one reading of one transcript file.
 //
 // ⚠️ The stamp IS the invalidation rule, not a heuristic. A transcript is
@@ -89,11 +95,23 @@ func newTranscriptMessagesCache() *transcriptMessagesCache {
 
 // Messages returns a transcript's assistant messages, reading the file only when
 // its `(size, mtime)` stamp differs from the one already cached.
+//
+// ⚠️ **Only a successful, complete read may populate the cache.** A read that
+// fails to open, errors partway, is canceled, or finds the file changed under it
+// returns its messages (usually none) and stores NOTHING, so the next pass
+// retries. Caching a failed read would freeze a transient I/O error into a
+// permanent empty answer — and an empty answer is exactly what this job reads as
+// "nothing was lost", which is the one failure it exists to prevent.
 func (c *transcriptMessagesCache) Messages(
 	ctx context.Context,
 	path string,
 ) []unforwardedTranscriptMessage {
-	info, err := os.Stat(path)
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer fh.Close()
+	info, err := fh.Stat()
 	if err != nil {
 		return nil
 	}
@@ -109,7 +127,16 @@ func (c *transcriptMessagesCache) Messages(
 		return messages
 	}
 	c.mu.Unlock()
-	messages := readAssistantMessages(ctx, path)
+	messages, complete := transcriptMessagesReader(ctx, fh)
+	if !complete {
+		return messages
+	}
+	// The handle's own stat is the completeness test: a file that grew or shrank
+	// while it was being read did not produce the reading this key names.
+	after, err := fh.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return messages
+	}
 	c.store(ctx, key, messages)
 	return messages
 }
