@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved: "2026-12-12T22:19:40Z"
+branch: dark-factory/ledger-identity-projection
 ---
 
 ## Summary
