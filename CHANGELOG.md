@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.148.3
 
 - docs: **the session-record contract records what the headless writer now actually produces, and points at the repo the code lives in.** `closed.question_id` and `closed.by` were `open` for a headless session; they are now sourced from the close path that fired (`answer`, `forget`, `rejected`, `replaced`, `exit`), and `question.channel` is sourced from `Session.Controls` (`permission-tool` when the `answer` control is present, else `none`). `closed.evidence` stays `open` — nothing reads the released tool call's result after an answer, so the writer leaves it empty rather than inventing one. Open Question 3 is marked answered to that extent. ⚠️ **Every `CW/` reference is now `CS/`:** `bborbe/claude-wrapper` was archived on 2026-12-08 and its Go source moved to `bborbe/claude-supervisor`, so the old prefix named a repository that accepts no code. The page states the move and the revision the references were re-read at. Change set: `docs/session-record.md`, `CHANGELOG.md`. Task: 15ebf228-cafe-4276-ae46-55afb7df8dae
 
