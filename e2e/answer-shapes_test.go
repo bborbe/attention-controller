@@ -49,6 +49,10 @@ func pushCardFor(sessionID string, request pkg.PushRequest) string {
 	request.ProducerID = pkg.ProducerID(e2eProducerID)
 	request.ProducerKind = pkg.SessionProducerKind
 	request.LivenessRef = pkg.LivenessRef("session:" + sessionID)
+	// See pushOfKind: an untargeted fixture card resolves to `fleet` and is
+	// filtered off the operator board, so it never renders and every case that
+	// waits for its row times out.
+	request.OperatorOnly = true
 	if request.InterruptClass == "" {
 		request.InterruptClass = pkg.InterruptClass("pick")
 	}
@@ -78,12 +82,19 @@ func storedItem(itemID string) pkg.Item {
 }
 
 // answeredItem waits until the store records the item as answered and returns it.
+//
+// ⚠️ The window is wider than Gomega's 1 s default because a permission card's
+// Allow/Deny is HELD client-side for 4.5 s before the answer is sent
+// (frontend/src/useHeldAnswer.ts HOLD_MS). A 1 s window timed out on a card the
+// board was answering correctly, so the assertion named the hold rather than the
+// stored shape it exists to check. Every other card answers on the click and
+// still returns immediately.
 func answeredItem(itemID string) pkg.Item {
 	var item pkg.Item
 	Eventually(func() pkg.State {
 		item = storedItem(itemID)
 		return item.State
-	}).Should(Equal(pkg.AnsweredState))
+	}, "15s").Should(Equal(pkg.AnsweredState))
 	return item
 }
 
@@ -724,6 +735,13 @@ var _ = Describe("an answer given on the rendered board", func() {
 			// Deny control's only while that control renders, so a fixture whose
 			// `Decide` were false would test the other class and pass for the
 			// wrong reason.
+			//
+			// ⚠️ The row is waited for first. The React board renders its rows
+			// after its own board read, not at `load` (the vanilla page this case
+			// was written against inlined them into the served markup), so a bare
+			// Count() right after newPage() reads the pre-fetch DOM and returns 0
+			// on a board that renders the control perfectly.
+			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 			Expect(page.Locator(rowSelector(itemID)+` button[data-decision="deny"]`).Count()).
 				To(Equal(1), "the %s fixture must render the Deny control the X dispatches", fixture.class)
 

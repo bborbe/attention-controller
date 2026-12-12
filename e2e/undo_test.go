@@ -38,6 +38,9 @@ func pushPermission(payload, dedupKey string) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.PermissionAnswerMechanism,
+		// See pushOfKind in board_test.go: without this the row is
+		// fleet-targeted and the operator board never renders it.
+		OperatorOnly: true,
 	}
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
