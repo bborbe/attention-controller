@@ -137,7 +137,7 @@ var _ = Describe("ProvenanceResolver", func() {
 			sessionsDir,
 			sessionLedger,
 			paneLister,
-			pkg.NewTaskIndex(ctx, GinkgoT().TempDir(), clock),
+			fixtureTaskIndex(GinkgoT().TempDir(), clock),
 			clock,
 		)
 	})
@@ -466,7 +466,7 @@ var _ = Describe("ProvenanceResolver", func() {
 			filepath.Join(sessionsDir, "does-not-exist"),
 			sessionLedger,
 			paneLister,
-			pkg.NewTaskIndex(ctx, GinkgoT().TempDir(), clock),
+			fixtureTaskIndex(GinkgoT().TempDir(), clock),
 			clock,
 		)
 
@@ -995,7 +995,7 @@ var _ = Describe("ProvenanceResolver", func() {
 			sessionsDir,
 			sessionLedger,
 			paneLister,
-			pkg.NewTaskIndex(ctx, vault, clock),
+			fixtureTaskIndex(vault, clock),
 			clock,
 		)
 	}
@@ -1422,7 +1422,7 @@ var _ = Describe("ProvenanceResolver", func() {
 			filepath.Join(sessionsDir, "does-not-exist"),
 			sessionLedger,
 			paneLister,
-			pkg.NewTaskIndex(ctx, GinkgoT().TempDir(), clock),
+			fixtureTaskIndex(GinkgoT().TempDir(), clock),
 			clock,
 		)
 
@@ -1544,7 +1544,7 @@ var _ = Describe("ProvenanceResolver", func() {
 			sessionsDir,
 			nil,
 			paneLister,
-			pkg.NewTaskIndex(ctx, GinkgoT().TempDir(), clock),
+			fixtureTaskIndex(GinkgoT().TempDir(), clock),
 			clock,
 		)
 
@@ -1579,7 +1579,7 @@ var _ = Describe("ProvenanceResolver", func() {
 			sessionsDir,
 			failing,
 			paneLister,
-			pkg.NewTaskIndex(ctx, GinkgoT().TempDir(), clock),
+			fixtureTaskIndex(GinkgoT().TempDir(), clock),
 			clock,
 		)
 

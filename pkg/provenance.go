@@ -565,6 +565,19 @@ func (f *flexString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// VaultStale reports whether the vault picture behind this resolver's task
+// answers is degraded — the vault-api read behind the task index failed and the
+// previous answer is still being served. It is an OPTIONAL capability the board
+// reads by type assertion, so a resolver that does not implement it (a mock, a
+// resolver with no vault) simply reports fresh.
+func (r *provenanceResolver) VaultStale() bool {
+	stale, ok := r.tasks.(interface{ Stale() bool })
+	if !ok {
+		return false
+	}
+	return stale.Stale()
+}
+
 // Resolve resolves provenance for every item in one pass.
 //
 // ⚠️ The join key is the item's **DedupKey**, not its ProducerID. Both were

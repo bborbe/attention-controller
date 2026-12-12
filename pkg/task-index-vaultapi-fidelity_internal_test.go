@@ -40,6 +40,8 @@ func indexOver(t *testing.T, root string) TaskIndex {
 // file-backed index already handles, so the vault-api-backed index must answer
 // identically. They are here rather than in the file-backed suite because they
 // are what makes a later "green" mean something.
+//
+//nolint:funlen // the fixture matrix is the point; splitting it would hide the cases
 func TestVaultAPIIndexFidelity(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -93,8 +95,13 @@ func TestVaultAPIIndexFidelity(t *testing.T) {
 			fixture: func(root string) {
 				writeFixture(t, root, goalDirName, "First Goal", "---\ntitle: First Goal\n---\n")
 				writeFixture(t, root, goalDirName, "Second Goal", "---\ntitle: Second Goal\n---\n")
-				writeFixture(t, root, taskDirName, "Two Goals",
-					"---\nclaude_session_id: session-f\ngoals:\n  - \"[[First Goal]]\"\n  - \"[[Second Goal]]\"\n---\n")
+				writeFixture(
+					t,
+					root,
+					taskDirName,
+					"Two Goals",
+					"---\nclaude_session_id: session-f\ngoals:\n  - \"[[First Goal]]\"\n  - \"[[Second Goal]]\"\n---\n",
+				)
 			},
 			session: "session-f", want: "Two Goals", wantOK: true,
 		},
@@ -133,7 +140,13 @@ func TestVaultAPIIndexFidelityUnreadableTopicEntry(t *testing.T) {
 	writeFixture(t, root, goalDirName, "A Goal", "---\ntitle: A Goal\n---\n")
 	writeFixture(t, root, taskDirName, "A Task",
 		"---\nclaude_session_id: session-h\ngoals:\n  - \"[[A Goal]]\"\n---\n")
-	writeFixture(t, root, topicDirName, "A Topic", "---\ntitle: A Topic\n---\n\n## Goals\n\n- [[A Goal]]\n")
+	writeFixture(
+		t,
+		root,
+		topicDirName,
+		"A Topic",
+		"---\ntitle: A Topic\n---\n\n## Goals\n\n- [[A Goal]]\n",
+	)
 	// An unreadable .md entry beside it.
 	bad := filepath.Join(root, topicDirName, "Bad Topic.md")
 	if err := os.WriteFile(bad, []byte("---\n"), 0o000); err != nil {

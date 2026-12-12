@@ -110,9 +110,9 @@ type attentionStreamHandler struct {
 	// often the map is rebuilt, not how often the vault is asked.
 	vaultPages *vaultapi.Pages
 	pagesMu    sync.Mutex
-	pagesAt  time.Time
-	pages    *pkg.SessionPageIndex
-	board    *boardRenderer
+	pagesAt    time.Time
+	pages      *pkg.SessionPageIndex
+	board      *boardRenderer
 }
 
 // sessionPages returns the session→goal/topic index, rebuilt at most once per

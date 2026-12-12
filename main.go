@@ -56,12 +56,12 @@ type application struct {
 	DataDir     string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
-	ProbeMode       bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
-	deniedWatch     pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	ProbeMode   bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	deniedWatch pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
 	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
 	// vaultPages() so it can carry the denial handler that start-up installs.
 	vaultPagesValue *vaultapi.Pages
-	HeartbeatWindow string               `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
+	HeartbeatWindow string `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
 	// SessionHeartbeatWindow is how stale a SESSION heartbeat may be before the
 	// session counts as gone. ⚠️ It is deliberately NOT HeartbeatWindow, and
 	// the two must not be collapsed onto one number: this one bounds how long a
@@ -415,11 +415,11 @@ func (a *application) initAndServe(
 		var tasks pkg.TaskIndex
 		err = runInitStep(ctx, gate, now, "build-task-index", func(ctx context.Context) error {
 			tasks = pkg.NewVaultAPITaskIndex(
-			ctx,
-			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
-			vaultName(a.VaultDir, a.VaultName),
-			libtime.NewCurrentDateTime(),
-		)
+				ctx,
+				vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+				vaultName(a.VaultDir, a.VaultName),
+				libtime.NewCurrentDateTime(),
+			)
 			return nil
 		})
 		if err != nil {

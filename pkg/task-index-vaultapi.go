@@ -6,7 +6,6 @@ package pkg
 
 import (
 	"context"
-	"strings"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -34,10 +33,9 @@ const vaultAPIIndexResyncWindow = libtime.Duration(5 * 60 * 1e9)
 
 // NewVaultAPITaskIndex builds the vault-api-backed task index.
 //
-// ⚠️ It is built BESIDE the file-backed index rather than replacing it, so the
-// conversion can land one verifiable piece at a time: both satisfy the same
-// TaskIndex interface, and the wiring picks one. The file-backed index keeps
-// serving until this one is green.
+// ⚠️ It is the ONLY index: the file-backed reader it replaced was deleted once
+// this one passed its fidelity and parity specs, because two parsers of the same
+// frontmatter are two definitions of a task and they drift.
 func NewVaultAPITaskIndex(
 	ctx context.Context,
 	client vaultapi.Client,
@@ -49,7 +47,6 @@ func NewVaultAPITaskIndex(
 		client:                client,
 		vaultName:             vaultName,
 		currentDateTimeGetter: currentDateTimeGetter,
-		apiBacked:             true,
 	}
 	fresh, _ := index.buildFromAPI(ctx, true)
 	index.install(fresh)
@@ -66,19 +63,59 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		bySession:             map[string]taskEntry{},
 		byPath:                map[string]taskCandidate{},
 		bySessionPaths:        map[string]map[string]struct{}{},
-		fileStamps:            map[string]fileStamp{},
 		goals:                 map[string]struct{}{},
 		goalTopics:            map[string]goalTopic{},
 		topics:                map[string]struct{}{},
 		client:                t.client,
 		vaultName:             t.vaultName,
-		apiBacked:             true,
 		ctx:                   t.ctx,
 		currentDateTimeGetter: t.currentDateTimeGetter,
 	}
 	fresh.readGoalTitlesFromItems(t.listGoals(ctx))
 	fresh.readGoalTopicsFromItems(ctx, t.listTopics(ctx))
+	// ⚠️ The delta window is measured from the SERVING index's build, so it must
+	// be carried onto fresh before readTasksFromAPI asks for it: fresh has no
+	// build time of its own yet, and a zero one would silently ask for the
+	// complete list on every refresh.
+	fresh.builtAt = t.lastBuildTime()
+	if !full {
+		// ⚠️ A delta read returns ONLY the rows that changed, so the unchanged
+		// ones must be carried forward or the refresh would wipe the index and a
+		// task that did not change would stop resolving. The goal and topic rungs
+		// are re-resolved against the fresh lists, because those are read whole
+		// on every refresh.
+		t.carryForwardInto(fresh)
+	}
 	return fresh, fresh.readTasksFromAPI(ctx, full)
+}
+
+// carryForwardInto seeds fresh with the serving index's tasks, re-resolving each
+// one's goal and topic against fresh's rungs.
+func (t *taskIndex) carryForwardInto(fresh *taskIndex) {
+	t.mu.RLock()
+	carried := make([]taskCandidate, 0, len(t.byPath))
+	paths := make([]string, 0, len(t.byPath))
+	for path, candidate := range t.byPath {
+		paths = append(paths, path)
+		carried = append(carried, candidate)
+	}
+	t.mu.RUnlock()
+	for i, path := range paths {
+		entry := carried[i].entry
+		goalName, goalPath := resolveGoal(entry.declaredGoals, fresh.goals)
+		entry.task.GoalName = goalName
+		entry.task.GoalPath = goalPath
+		entry.task.Goals = existingGoals(entry.declaredGoals, fresh.goals)
+		entry.task.TopicName = ""
+		entry.task.TopicPath = ""
+		if goalName != "" {
+			if topic, ok := fresh.goalTopics[goalName]; ok {
+				entry.task.TopicName = topic.name
+				entry.task.TopicPath = topic.path
+			}
+		}
+		fresh.addCandidate(path, carried[i].stampID, carried[i].sessionIDs, entry)
+	}
 }
 
 // readTasksFromAPI populates the index from `ListTasks`.
@@ -261,29 +298,6 @@ func (t *taskIndex) lastBuildTime() libtime.DateTime {
 	return t.builtAt
 }
 
-// subjectTitlesFromItems returns every goal and topic title the lists hold.
-func subjectTitlesFromItems(
-	goals []vaultapi.GoalItem,
-	topics []vaultapi.TopicItem,
-) []string {
-	seen := make(map[string]struct{}, len(goals)+len(topics))
-	for _, goal := range goals {
-		if goal.Title != "" {
-			seen[goal.Title] = struct{}{}
-		}
-	}
-	for _, topic := range topics {
-		if topic.Title != "" {
-			seen[topic.Title] = struct{}{}
-		}
-	}
-	titles := make([]string, 0, len(seen))
-	for title := range seen {
-		titles = append(titles, strings.Clone(title))
-	}
-	return titles
-}
-
 // markStale records that the last refresh failed, so a caller can render the
 // picture as degraded.
 func (t *taskIndex) markStale() {
@@ -303,6 +317,9 @@ func (t *taskIndex) clearStale() {
 // keeps its previous contents, so a stale index is a correct answer that is merely
 // older.
 func (t *taskIndex) Stale() bool {
+	if t == nil {
+		return false
+	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.stale

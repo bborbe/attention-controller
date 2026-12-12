@@ -1,0 +1,222 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg_test
+
+import (
+	"context"
+	stderrors "errors"
+	"time"
+
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/mocks"
+	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
+)
+
+// These specs pin the two refresh windows and what each one can and cannot see.
+//
+// ⚠️ The windows are not interchangeable. The 30 s delta read returns only the
+// rows that changed, so it must be merged into the serving index and it can never
+// notice a delete or a rename. The 5 min complete read is what makes those
+// correct. A spec that only exercised the delta would pass while every deleted
+// task stayed resolvable forever.
+var _ = Describe("vault-api task index refresh", func() {
+	var ctx context.Context
+	var client *mocks.VaultAPIClient
+	var clock libtime.CurrentDateTime
+
+	taskItem := func(id, sessionID string) vaultapi.TaskItem {
+		return vaultapi.TaskItem{
+			ID:              id,
+			Title:           id,
+			Path:            "25 Tasks/" + id + ".md",
+			Status:          "in_progress",
+			ClaudeSessionID: sessionID,
+		}
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		clock = libtime.NewCurrentDateTime()
+		clock.SetNow(clock.Now())
+		client = &mocks.VaultAPIClient{}
+		client.ListGoalsReturns(nil, nil)
+		client.ListTopicsReturns(nil, nil)
+		client.GetTaskReturns(vaultapi.TaskDocument{Body: "no marker"}, nil)
+	})
+
+	It("makes no vault-api call on a lookup inside the refresh window", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+		Expect(client.ListTasksCallCount()).To(Equal(1), "the boot build reads once")
+
+		_, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeTrue())
+		Expect(client.ListTasksCallCount()).To(Equal(1),
+			"a lookup inside the window must be a map hit, not a read")
+	})
+
+	It("refreshes with a delta read past the refresh window", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+
+		Expect(client.ListTasksCallCount()).To(Equal(2))
+		_, filter := client.ListTasksArgsForCall(1)
+		Expect(filter.UpdatedSince.IsZero()).To(BeFalse(),
+			"a refresh before the resync window must ask only for changed rows")
+	})
+
+	It("keeps a task the delta read does not mention", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		// Only a different task changed, so the delta read returns only that one.
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("B", "sess-b")}, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-b")
+
+		// ⚠️ The unchanged task must survive: a delta refresh that replaced the
+		// index would wipe every task the API did not mention.
+		task, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeTrue(), "the delta read wiped a task it did not mention")
+		Expect(task.Name).To(Equal("A"))
+		_, ok = index.Lookup("sess-b")
+		Expect(ok).To(BeTrue())
+	})
+
+	It("drops the previous session when a delta row changes its session id", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-old")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+		_, ok := index.Lookup("sess-old")
+		Expect(ok).To(BeTrue())
+
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-new")}, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-new")
+
+		_, ok = index.Lookup("sess-old")
+		Expect(ok).To(BeFalse(), "a task that changed its session kept the old anchor")
+		task, ok := index.Lookup("sess-new")
+		Expect(ok).To(BeTrue())
+		Expect(task.Name).To(Equal("A"))
+	})
+
+	It("resyncs with a complete read past the resync window", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		clock.SetNow(clock.Now().Add(libtime.Duration(5 * time.Minute)))
+		index.Lookup("sess-a")
+
+		Expect(client.ListTasksCallCount()).To(Equal(2))
+		_, filter := client.ListTasksArgsForCall(1)
+		Expect(filter.UpdatedSince.IsZero()).To(BeTrue(),
+			"a refresh past the resync window must read the complete list")
+	})
+
+	It("drops a task the complete read no longer lists", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{
+			taskItem("A", "sess-a"),
+			taskItem("B", "sess-b"),
+		}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		// A is deleted from the vault: the complete list no longer carries it.
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("B", "sess-b")}, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(5 * time.Minute)))
+		index.Lookup("sess-b")
+
+		_, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeFalse(), "a deleted task stayed resolvable after the resync")
+		_, ok = index.Lookup("sess-b")
+		Expect(ok).To(BeTrue())
+	})
+
+	It("drops the old path and serves the new one when a task is renamed", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("Old Title", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		// Renamed: same session, new title and path, old path gone.
+		renamed := taskItem("New Title", "sess-a")
+		client.ListTasksReturns([]vaultapi.TaskItem{renamed}, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(5 * time.Minute)))
+		index.Lookup("sess-a")
+
+		task, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeTrue())
+		Expect(task.Name).To(Equal("New Title"))
+		Expect(task.Path).To(Equal("25 Tasks/New Title.md"))
+	})
+
+	It("keeps the previous index and marks itself stale when the read fails", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		stale, ok := index.(interface{ Stale() bool })
+		Expect(ok).To(BeTrue(), "the task index must expose its stale bit")
+		Expect(stale.Stale()).To(BeFalse())
+
+		client.ListTasksReturns(nil, stderrors.New("vault-api unreachable"))
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		task, ok := index.Lookup("sess-a")
+
+		Expect(ok).To(BeTrue(), "a failed refresh must keep the previous answer")
+		Expect(task.Name).To(Equal("A"))
+		Expect(stale.Stale()).To(BeTrue(), "a failed refresh must mark the index degraded")
+	})
+
+	It("clears the stale bit when a later refresh succeeds", func() {
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+		stale, ok := index.(interface{ Stale() bool })
+		Expect(ok).To(BeTrue(), "the task index must expose its stale bit")
+
+		client.ListTasksReturns(nil, stderrors.New("vault-api unreachable"))
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+		Expect(stale.Stale()).To(BeTrue())
+
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+		Expect(stale.Stale()).To(BeFalse(), "a successful refresh must clear the stale bit")
+	})
+
+	It("re-resolves a carried task's goal when the goal list gains the file", func() {
+		client.ListGoalsReturns(nil, nil)
+		client.ListTasksReturns([]vaultapi.TaskItem{{
+			ID:              "A",
+			Title:           "A",
+			Path:            "25 Tasks/A.md",
+			Status:          "in_progress",
+			ClaudeSessionID: "sess-a",
+			Goals:           []string{"[[Later Goal]]"},
+		}}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		task, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeTrue())
+		Expect(task.GoalName).To(BeEmpty(), "the goal file did not exist at the boot build")
+
+		// The goal file appears, and the delta read does not mention the task.
+		client.ListGoalsReturns([]vaultapi.GoalItem{
+			{Title: "Later Goal", Path: "24 Goals/Later Goal.md"},
+		}, nil)
+		client.ListTasksReturns(nil, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+
+		task, ok = index.Lookup("sess-a")
+		Expect(ok).To(BeTrue())
+		Expect(task.GoalName).To(Equal("Later Goal"),
+			"a carried task must be re-resolved against the refreshed goal list")
+	})
+})

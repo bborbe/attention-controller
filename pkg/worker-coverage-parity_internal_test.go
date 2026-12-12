@@ -17,6 +17,8 @@ import (
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // The parity spec: this file's coverage rule against claude-supervisor's own,
@@ -57,7 +59,14 @@ var _ = Describe("worker coverage parity with fleet-board.py", func() {
 		)
 		sessionsDir := filepath.Join(home, ".claude", "sessions")
 
-		tasks := NewTaskIndex(ctx, vaultDir, libtime.NewCurrentDateTime())
+		// ⚠️ The real vault-api client, exactly as main wires it: this spec runs
+		// against the LIVE vault, so it must read it the way the fleet does.
+		tasks := NewVaultAPITaskIndex(
+			ctx,
+			vaultapi.NewClient("", ""),
+			filepath.Base(vaultDir),
+			libtime.NewCurrentDateTime(),
+		)
 		names := readSessionNames(ctx, sessionsDir)
 		Expect(names).NotTo(BeEmpty(), "registry unreadable — the probe is blind")
 		registry := make(map[string]string, len(names))

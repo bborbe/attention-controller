@@ -64,7 +64,7 @@ func (c *fixtureVault) GetTask(_ context.Context, id string) (vaultapi.TaskDocum
 
 // ListGoals implements vaultapi.Client from `<dir>/24 Goals/*.md`.
 func (c *fixtureVault) ListGoals(_ context.Context) ([]vaultapi.GoalItem, error) {
-	items := make([]vaultapi.GoalItem, 0)
+	items := make([]vaultapi.GoalItem, 0, len(fixtureMarkdownNames(filepath.Join(c.dir, goalDirName))))
 	for _, name := range fixtureMarkdownNames(filepath.Join(c.dir, goalDirName)) {
 		items = append(items, vaultapi.GoalItem{
 			Title: strings.TrimSuffix(name, ".md"),
