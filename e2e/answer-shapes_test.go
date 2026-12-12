@@ -677,6 +677,9 @@ var _ = Describe("an answer given on the rendered board", func() {
 		click(page, itemID, `button[data-decision="allow"]`)
 
 		Expect(answeredItem(itemID).Decision).To(Equal(pkg.Decision("allow")))
+		// SC2: the answer reached the wrapper through the PRODUCT's delivery arm — a
+		// probe-only shim that wrote `delivered` directly would leave the stub at zero.
+		Expect(wrapper.deliveries()).To(Equal(1))
 	})
 
 	It("stores Deny on a permission card as decision deny", func() {

@@ -486,6 +486,13 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 })
 
+var _ = BeforeEach(func() {
+	// ⚠️ Reset the wrapper stub per spec so a spec's delivery count is its own.
+	// SC2 asserts `wrapper.deliveries()` after one answered permission card; without
+	// this reset the counter accumulates across specs and the assertion is meaningless.
+	wrapper.reset()
+})
+
 var _ = AfterSuite(func() {
 	if browser != nil {
 		_ = browser.Close()
