@@ -15,9 +15,9 @@ import (
 	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/attention-controller/pkg"
-	"github.com/bborbe/attention-controller/pkg/vaultapi"
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/handler"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // CreateAttentionPushHandler creates the handler a producer calls to declare

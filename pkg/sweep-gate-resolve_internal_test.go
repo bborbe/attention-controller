@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
+)
+
+// sweepGateFixture is the page the oracle was taken over. Every expected value in
+// this file was produced by running `sweep-gate-classify.py`'s own `progress_hash`,
+// `checkbox_count` and `open_box_count` against this exact text — not by reasoning
+// about what they ought to return.
+const sweepGateFixture = `---
+status: in_progress
+phase: execution
+---
+Tags: [[Task]]
+
+---
+
+# Success Criteria
+
+- [ ] one
+- [x] two
+- [ ] ~~[[Struck Task]]~~ — removed
+- [x] ~~[[Struck Task]]~~ — already done
+- [/] three
+
+# Progress
+
+- 2026-12-11: filed
+- 2026-12-12: more
+
+# Tasks
+
+- [ ] a
+`
+
+// sweepGateFakeClient is a hand-written vaultapi.Client.
+//
+// ⚠️ It is local on purpose: the generated `mocks` package fakes types from this
+// package too, so importing it from a `pkg` test closes an import cycle.
+type sweepGateFakeClient struct {
+	goals        []vaultapi.GoalItem
+	topics       []vaultapi.TopicItem
+	tasks        []vaultapi.TaskItem
+	documents    map[string]vaultapi.TaskDocument
+	getTaskCalls int
+}
+
+func (f *sweepGateFakeClient) ListTasks(
+	_ context.Context,
+	_ vaultapi.TaskFilter,
+) ([]vaultapi.TaskItem, error) {
+	return f.tasks, nil
+}
+
+func (f *sweepGateFakeClient) GetTask(
+	_ context.Context,
+	id string,
+) (vaultapi.TaskDocument, error) {
+	f.getTaskCalls++
+	return f.documents[id], nil
+}
+
+func (f *sweepGateFakeClient) ListGoals(_ context.Context) ([]vaultapi.GoalItem, error) {
+	return f.goals, nil
+}
+
+func (f *sweepGateFakeClient) ListTopics(_ context.Context) ([]vaultapi.TopicItem, error) {
+	return f.topics, nil
+}
+
+var _ = Describe("sweep gate classifier port", func() {
+	ctx := context.Background()
+
+	Describe("SweepGateProgressHash", func() {
+		It("reproduces the script's hash for the fixture page", func() {
+			// Oracle: progress_hash(sweepGateFixture) == 62c631d60f791cf8.
+			Expect(SweepGateProgressHash(sweepGateFixture)).To(Equal("62c631d60f791cf8"))
+		})
+
+		It("skips the blank lines after the heading, as the script's \\s* does", func() {
+			// The fixture's `# Progress` is followed by a blank line. A naive
+			// join-the-lines port folds that blank line into the hash and moves
+			// every recorded digest.
+			section, ok := sweepGateSection(sweepGateFixture, "Progress")
+			Expect(ok).To(BeTrue())
+			Expect(section).To(Equal("- 2026-12-11: filed\n- 2026-12-12: more\n"))
+		})
+
+		It("hashes the empty string when the page has no Progress section", func() {
+			// The script returns sha256("")[:16] rather than skipping the row, so a
+			// page without Progress still carries a stable digest.
+			Expect(SweepGateProgressHash("# Tasks\n\n- [ ] a\n")).To(Equal(
+				SweepGateProgressHash(""),
+			))
+		})
+	})
+
+	Describe("SweepGateCheckboxCount", func() {
+		It("reproduces the script's reading for the fixture page", func() {
+			// Oracle: checkbox_count(sweepGateFixture) == "2/5". The unticked struck
+			// row is excluded; the ticked struck row is kept, because a struck row
+			// that was already ticked is a met box.
+			Expect(SweepGateCheckboxCount(sweepGateFixture)).To(Equal("2/5"))
+		})
+
+		It("returns the em dash for a page with no boxes", func() {
+			Expect(SweepGateCheckboxCount("# Progress\n\n- a note\n")).To(Equal("—"))
+		})
+	})
+
+	Describe("SweepGateOpenBoxCount", func() {
+		It("reads open boxes out of the n/m shape", func() {
+			// Oracle: open_box_count("2/5") == 3.
+			Expect(SweepGateOpenBoxCount("2/5")).To(Equal(3))
+		})
+
+		It("reads the em dash as zero open boxes, not a parse failure", func() {
+			Expect(SweepGateOpenBoxCount("—")).To(Equal(0))
+		})
+	})
+
+	Describe("SweepGateResolveSubject", func() {
+		It("resolves a goal subject to its own name", func() {
+			client := &sweepGateFakeClient{
+				goals: []vaultapi.GoalItem{{Title: "Some Goal", Vault: "private-personal"}},
+			}
+
+			branch, members, err := SweepGateResolveSubject(
+				ctx, client, "private-personal", "Some Goal",
+			)
+			Expect(err).To(BeNil())
+			Expect(branch).To(Equal(SweepGateSubjectGoal))
+			Expect(members).To(Equal([]string{"Some Goal"}))
+		})
+
+		It("resolves a topic subject to its declared goals", func() {
+			client := &sweepGateFakeClient{
+				topics: []vaultapi.TopicItem{{
+					Title: "Some Topic", Vault: "private-personal", Goals: []string{"A", "B"},
+				}},
+			}
+
+			branch, members, err := SweepGateResolveSubject(
+				ctx, client, "private-personal", "Some Topic",
+			)
+			Expect(err).To(BeNil())
+			Expect(branch).To(Equal(SweepGateSubjectTopic))
+			Expect(members).To(Equal([]string{"A", "B"}))
+		})
+
+		It("refuses a name that is both a goal and a topic", func() {
+			// Both-match is a refusal, never a silent preference: the two titles are
+			// not namespaced, so picking one would gate a tree the operator did not
+			// name.
+			client := &sweepGateFakeClient{
+				goals:  []vaultapi.GoalItem{{Title: "Same Name", Vault: "private-personal"}},
+				topics: []vaultapi.TopicItem{{Title: "Same Name", Vault: "private-personal"}},
+			}
+
+			_, _, err := SweepGateResolveSubject(ctx, client, "private-personal", "Same Name")
+			Expect(err).NotTo(BeNil())
+			Expect(err.Error()).To(ContainSubstring("ambiguous subject"))
+		})
+
+		It("refuses a subject with no page", func() {
+			client := &sweepGateFakeClient{}
+
+			_, _, err := SweepGateResolveSubject(ctx, client, "private-personal", "Nothing")
+			Expect(err).NotTo(BeNil())
+			Expect(err.Error()).To(ContainSubstring("no subject page"))
+		})
+
+		It("ignores a same-named page in another vault", func() {
+			// Two vaults may hold a task of the same title; the gate must resolve
+			// against the vault it was asked about.
+			client := &sweepGateFakeClient{
+				goals: []vaultapi.GoalItem{{Title: "Some Goal", Vault: "seibert-personal"}},
+			}
+
+			_, _, err := SweepGateResolveSubject(ctx, client, "private-personal", "Some Goal")
+			Expect(err).NotTo(BeNil())
+		})
+	})
+
+	Describe("SweepGateResolveTracked", func() {
+		It("selects a task whose goals name a member, and a task named directly", func() {
+			client := &sweepGateFakeClient{
+				tasks: []vaultapi.TaskItem{
+					{
+						ID: "1", Title: "By Goal", Goals: []string{"Some Goal"},
+						Status: "in_progress", Phase: "execution",
+					},
+					{ID: "2", Title: "By Name", Goals: []string{"Other"}},
+					{ID: "3", Title: "Unrelated", Goals: []string{"Other"}},
+				},
+				documents: map[string]vaultapi.TaskDocument{
+					"1": {ID: "1", Body: sweepGateFixture},
+					"2": {ID: "2", Body: "# Progress\n\n- x\n"},
+				},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal", "By Name"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(2))
+			// Sorted by name, as the script's final sort does.
+			Expect(tracked[0].Name).To(Equal("By Goal"))
+			Expect(tracked[1].Name).To(Equal("By Name"))
+			// The row carries the body-derived fields the verdict reads.
+			Expect(tracked[0].ProgressHash).To(Equal("62c631d60f791cf8"))
+			Expect(tracked[0].Met).To(Equal("2/5"))
+			Expect(tracked[0].Status).To(Equal("in_progress"))
+			Expect(tracked[0].Phase).To(Equal("execution"))
+			Expect(tracked[0].Liveness).To(Equal(SweepGateLivenessNone))
+		})
+
+		It("reads no row it did not select", func() {
+			client := &sweepGateFakeClient{
+				tasks: []vaultapi.TaskItem{
+					{ID: "3", Title: "Unrelated", Goals: []string{"Other"}},
+				},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(BeEmpty())
+			// One GetTask per selected row means zero here — the list projection
+			// answers membership on its own.
+			Expect(client.getTaskCalls).To(Equal(0))
+		})
+	})
+})

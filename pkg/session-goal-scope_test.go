@@ -66,7 +66,9 @@ var _ = Describe("session goal scope", func() {
 		Expect(scope.SessionResolved("w-no-goal")).To(BeTrue())
 		Expect(scope.SessionResolved("exit-observer-keeper")).To(BeFalse())
 		Expect(scope.SessionResolved("")).To(BeFalse())
-		Expect(pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), nil).SessionResolved("w-no-goal")).To(BeFalse())
+		Expect(
+			pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), nil).SessionResolved("w-no-goal"),
+		).To(BeFalse())
 	})
 
 	It("TestGoalScopeResolvesTheManagersGoalFromItsPage", func() {
@@ -95,7 +97,8 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		_, foreign, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("mgr-1", "w-foreign")
+		_, foreign, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).
+			Foreign("mgr-1", "w-foreign")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeTrue())
 	})
@@ -135,7 +138,8 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		_, _, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("topic-mgr", "w-foreign")
+		_, _, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).
+			Foreign("topic-mgr", "w-foreign")
 		Expect(ok).To(BeFalse())
 	})
 
@@ -144,7 +148,8 @@ var _ = Describe("session goal scope", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"w-foreign": {Goals: []string{"Other"}},
 		}}
-		_, _, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("topic-mgr", "w-foreign")
+		_, _, ok := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).
+			Foreign("topic-mgr", "w-foreign")
 		Expect(ok).To(BeFalse())
 	})
 
@@ -223,7 +228,8 @@ var _ = Describe("session goal scope", func() {
 
 		// And another goal's manager sees it as foreign.
 		writeGoal("Keep Vuln Lists", "other-mgr")
-		_, foreign, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("other-mgr", "goal-mgr")
+		_, foreign, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).
+			Foreign("other-mgr", "goal-mgr")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeTrue())
 	})
@@ -245,7 +251,8 @@ var _ = Describe("session goal scope", func() {
 
 		writeGoal("Mine", "mgr-2")
 
-		goal, foreign, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).Foreign("mgr-2", "w-mine")
+		goal, foreign, ok = pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks).
+			Foreign("mgr-2", "w-mine")
 		Expect(ok).To(BeTrue())
 		Expect(foreign).To(BeFalse())
 		Expect(goal).To(BeEmpty())

@@ -165,7 +165,10 @@ func (p *Pages) GoalBySession(ctx context.Context, session string) (GoalItem, bo
 	if len(candidates) == 0 {
 		return GoalItem{}, false
 	}
-	slices.SortFunc(candidates, func(a, b GoalItem) int { return strings.Compare(a.Title, b.Title) })
+	slices.SortFunc(
+		candidates,
+		func(a, b GoalItem) int { return strings.Compare(a.Title, b.Title) },
+	)
 	return candidates[0], true
 }
 

@@ -121,12 +121,9 @@ const (
 	sweepGateCardProducerID   = "sweep-gate"
 	sweepGateCardProducerKind = "cron"
 
-	// The two environment variables the subprocesses read. ⚠️ The gate writes its
-	// tick file and card into SWEEP_GATE_STATE_DIR, and the classifier keeps its
-	// once-per-error marker there, so the value must be the per-vault state dir —
-	// a subject whose card landed in a shared dir would be posted from another
-	// subject's verdict.
-	sweepGateStateDirEnv  = "SWEEP_GATE_STATE_DIR"
+	// The environment variables the remaining subprocesses read. ⚠️ The ad-hoc
+	// pass's ledger must be the per-vault state dir — a subject whose card landed in
+	// a shared dir would be posted from another subject's verdict.
 	sweepGateManagersEnv  = "SWEEP_GATE_MANAGERS"
 	sweepGatePythonBinary = "/usr/bin/python3"
 
@@ -140,10 +137,9 @@ const (
 	// measured ~17 s per-subject cost while still bounding a hung interpreter; the
 	// three others sit under the interval so a stalled far end costs one subject
 	// instead of wedging the pass.
-	sweepGateTickTimeout     = 10 * time.Minute
-	sweepGateClassifyTimeout = 60 * time.Second
-	sweepGatePublishTimeout  = 60 * time.Second
-	sweepGateCardTimeout     = 60 * time.Second
+	sweepGateTickTimeout    = 10 * time.Minute
+	sweepGatePublishTimeout = 60 * time.Second
+	sweepGateCardTimeout    = 60 * time.Second
 
 	// sweepGateWakeTimeout bounds one manager-wake.py run. The wake types one prompt
 	// into a pane and returns in a few seconds; the bound exists so a hung pane
@@ -1464,88 +1460,6 @@ func parseSweepGateSubjects(output string) []SweepGateSubject {
 	return subjects
 }
 
-// sweepGateRunScript runs one sweep-gate subprocess with the gate's state dir in its
-// environment, returning its exit code and combined output.
-//
-// ⚠️ A non-zero exit is a RESULT, never an error: `--tick` answers 10 for a changed
-// digest, `--check` answers 10 for the same reason, and the classifier answers
-// non-zero for anything the operator should see. Only a launch failure — no
-// interpreter, no script — is an error.
-func sweepGateRunScript(
-	ctx context.Context,
-	python string,
-	script string,
-	args []string,
-	stateDir string,
-	timeout time.Duration,
-) (int, string, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	// #nosec G204 -- the interpreter and the script are compile-time constants;
-	// every variable argument is an argv word, never a shell word.
-	cmd := exec.CommandContext(commandCtx, python, append([]string{script}, args...)...)
-	cmd.Env = childEnv(sweepGateStateDirEnv + "=" + stateDir)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
-	if err == nil {
-		return sweepGateTickEmptyCode, output.String(), nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		// ⚠️ A process killed by the deadline is NOT a verdict: its exit code says
-		// nothing about the digest, so it must never reach a caller as one (a killed
-		// `--check` would otherwise read as a MISS).
-		if commandCtx.Err() != nil {
-			return 0, output.String(), errors.Wrapf(
-				ctx,
-				commandCtx.Err(),
-				"'%s' did not complete",
-				script,
-			)
-		}
-		return exitErr.ExitCode(), output.String(), nil
-	}
-	return 0, output.String(), errors.Wrapf(ctx, err, "run '%s' failed", script)
-}
-
-// NewSweepGateCommandClassifier builds the change classifier over its script.
-func NewSweepGateCommandClassifier(python, script string) SweepGateClassifier {
-	return &sweepGateCommandClassifier{python: python, script: script}
-}
-
-type sweepGateCommandClassifier struct {
-	python string
-	script string
-}
-
-// Classify runs the classifier once for one subject.
-//
-// ⚠️ It receives the same state dir as the gate: the classifier keeps its
-// once-per-error marker there, so a shared dir would let one subject's crash
-// silence another's report.
-func (c *sweepGateCommandClassifier) Classify(
-	ctx context.Context,
-	subject string,
-	vault string,
-	gateVerdict string,
-	stateDir string,
-) (SweepGateClassifyResult, error) {
-	code, output, err := sweepGateRunScript(
-		ctx,
-		c.python,
-		c.script,
-		[]string{"--topic", subject, "--vault", vault, "--gate-verdict", gateVerdict},
-		stateDir,
-		sweepGateClassifyTimeout,
-	)
-	if err != nil {
-		return SweepGateClassifyResult{}, err
-	}
-	return SweepGateClassifyResult{ExitCode: code, Output: output}, nil
-}
-
 // NewSweepGateCommandAdhocPass builds the ad-hoc park pass over its script.
 func NewSweepGateCommandAdhocPass(python, script string) SweepGateAdhocPass {
 	return &sweepGateCommandAdhocPass{python: python, script: script}
@@ -1714,6 +1628,8 @@ func NewDefaultSweepGateNotifyJob(
 	ctx context.Context,
 	vaultPages *vaultapi.Pages,
 	vaultName string,
+	store AttentionStore,
+	client vaultapi.Client,
 ) (run.Func, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1730,9 +1646,16 @@ func NewDefaultSweepGateNotifyJob(
 		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, personal),
 		NewSweepGateDaemonGate(sweepGateDaemonBaseURL),
 		NewSweepGateDaemonChecker(sweepGateDaemonBaseURL),
-		NewSweepGateCommandClassifier(
-			sweepGatePythonBinary,
-			filepath.Join(scripts, "sweep-gate-classify.py"),
+		// ⚠️ The classifier is IN-PROCESS. It was the last caller spawning a
+		// subprocess copy of the gate's rules, and those rules now live in this
+		// package: it reads the vault through vault-api and the gate's own state
+		// from the store, so no child process and no second frontmatter parse
+		// remain. The ad-hoc pass below still spawns its script — that one is a
+		// different task's boundary.
+		NewSweepGateGoClassifier(
+			client,
+			store,
+			libtime.NewCurrentDateTime(),
 		),
 		NewSweepGateCommandAdhocPass(
 			sweepGatePythonBinary,

@@ -1,0 +1,411 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
+)
+
+// sweepGateClassifyActionableCode is the classifier's "the operator must see this"
+// exit code, unchanged from the script.
+const sweepGateClassifyActionableCode = 10
+
+// sweepGateClassifierErrorMarker is the once-per-distinct-line marker for the
+// crash path. It lives in the pass's own state dir, exactly as the script's did.
+const sweepGateClassifierErrorMarker = "classifier-error.txt"
+
+// sweepGateSnapshotTask is one row as the snapshot records it.
+//
+// ⚠️ These are the seven fields the diff reads, and only those. The snapshot is
+// compared across ticks, so adding a field here changes what a later tick can
+// detect — a field the script did not record cannot start producing events.
+type sweepGateSnapshotTask struct {
+	Status       string `json:"status"`
+	Phase        string `json:"phase"`
+	Session      string `json:"session"`
+	Liveness     string `json:"liveness"`
+	Stuck        bool   `json:"stuck"`
+	ProgressHash string `json:"progress_hash"`
+	Met          string `json:"met"`
+}
+
+// sweepGateSnapshot is the per-tick record the next tick diffs against.
+type sweepGateSnapshot struct {
+	RecordedAt string                           `json:"recorded_at"`
+	FailOpen   *string                          `json:"fail_open"`
+	Events     []string                         `json:"events"`
+	Tasks      map[string]sweepGateSnapshotTask `json:"tasks"`
+}
+
+// SweepGateFailOpenReason returns the reason a gate verdict carries after the
+// `fail-open` marker, or the empty string when the verdict is not a fail-open.
+//
+// ⚠️ The strip set is ` :)` — the same characters the script trimmed. Widening it
+// would change the reason text and therefore the once-per-distinct-reason
+// suppression key.
+func SweepGateFailOpenReason(verdict string) string {
+	if !strings.Contains(verdict, "fail-open") {
+		return ""
+	}
+	_, after, found := strings.Cut(verdict, "fail-open")
+	if !found {
+		return ""
+	}
+	return strings.Trim(after, " :)")
+}
+
+// SweepGateClassifyDiff produces the actionable events between two snapshots.
+//
+// A row absent from prev is progress-only: a new member's later transitions count,
+// but its arrival does not.
+func SweepGateClassifyDiff(
+	prev map[string]sweepGateSnapshotTask,
+	cur map[string]sweepGateSnapshotTask,
+) []string {
+	names := make([]string, 0, len(cur))
+	for name := range cur {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	events := make([]string, 0, 4)
+	for _, name := range names {
+		previous, known := prev[name]
+		if !known {
+			// A new member is progress-only; its later transitions count.
+			continue
+		}
+		events = append(events, sweepGateRowEvents(name, previous, cur[name])...)
+	}
+	return events
+}
+
+// sweepGateRowEvents is the per-row half of the diff: the five transitions the
+// classifier calls actionable, in the order it tests them.
+func sweepGateRowEvents(name string, p, c sweepGateSnapshotTask) []string {
+	events := make([]string, 0, 2)
+	if c.Status != p.Status && (c.Status == "completed" || c.Status == "aborted") {
+		events = append(events, c.Status+": "+name)
+	}
+	if c.Phase != p.Phase && c.Phase == "human_review" {
+		events = append(events, "human_review: "+name)
+	}
+	if c.Liveness != p.Liveness && c.Liveness == string(SweepGateLivenessParked) {
+		events = append(events, "gate raised: "+name)
+	}
+	if c.Stuck && !p.Stuck {
+		events = append(events, "stuck: "+name)
+	}
+	if sweepGateWorkerGone(p, c) {
+		events = append(events, "worker gone: "+name)
+	}
+	return events
+}
+
+// sweepGateWorkerGone is the fifth transition: a session that was live or parked
+// is gone while the task still reads in_progress — a worker that died mid-task.
+func sweepGateWorkerGone(p, c sweepGateSnapshotTask) bool {
+	wasOwned := p.Liveness == string(SweepGateLivenessLive) ||
+		p.Liveness == string(SweepGateLivenessParked)
+	return wasOwned &&
+		c.Liveness == string(SweepGateLivenessNone) &&
+		c.Status == "in_progress"
+}
+
+// SweepGateSnapshotPath is where one subject's snapshot lives.
+func SweepGateSnapshotPath(stateDir, subject string) string {
+	return filepath.Join(stateDir, sweepGateSlug(subject)+".snapshot.json")
+}
+
+// SweepGateLoadSnapshot reads one snapshot, or nil when it is absent or unusable.
+//
+// ⚠️ A snapshot without a `tasks` key is NOT a baseline: the script refused it, so
+// a corrupt file cannot be diffed against and cannot invent events.
+func SweepGateLoadSnapshot(path string) *sweepGateSnapshot {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var snapshot sweepGateSnapshot
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil
+	}
+	if snapshot.Tasks == nil {
+		return nil
+	}
+	return &snapshot
+}
+
+// SweepGateSaveSnapshot writes the snapshot atomically and appends to the history.
+func SweepGateSaveSnapshot(
+	path string,
+	tasks map[string]sweepGateSnapshotTask,
+	failOpen string,
+	events []string,
+	now libtime.DateTime,
+) error {
+	if tasks == nil {
+		tasks = map[string]sweepGateSnapshotTask{}
+	}
+	snapshot := sweepGateSnapshot{
+		RecordedAt: now.String(),
+		Events:     events,
+		Tasks:      tasks,
+	}
+	if failOpen != "" {
+		reason := failOpen
+		snapshot.FailOpen = &reason
+	}
+	payload, err := json.MarshalIndent(snapshot, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// Append-only history: the replay record the equivalence check reads.
+	history, err := os.OpenFile(
+		strings.TrimSuffix(path, ".json")+".history.jsonl",
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
+		0o600,
+	)
+	if err != nil {
+		return nil // best effort, as the script's was
+	}
+	defer history.Close()
+	compact, err := json.Marshal(snapshot)
+	if err != nil {
+		return nil
+	}
+	_, _ = history.Write(append(compact, '\n'))
+	return nil
+}
+
+// SweepGateGoClassifier classifies a change-wake in-process, replacing the script
+// spawn.
+//
+// ⚠️ It is the script's `main()`: read the previous snapshot, decide whether this
+// wake is a fail-open, otherwise compute the current state and diff it, persist,
+// and print one line per event. The exit code carries the verdict, so the caller
+// needs no second signal.
+type SweepGateGoClassifier struct {
+	client       vaultapi.Client
+	store        AttentionStore
+	now          libtime.CurrentDateTimeGetter
+	registryDir  string
+	heartbeatDir string
+}
+
+// NewSweepGateGoClassifier builds the in-process classifier.
+func NewSweepGateGoClassifier(
+	client vaultapi.Client,
+	store AttentionStore,
+	now libtime.CurrentDateTimeGetter,
+) *SweepGateGoClassifier {
+	return &SweepGateGoClassifier{
+		client:       client,
+		store:        store,
+		now:          now,
+		registryDir:  SweepGateRegistryDir(),
+		heartbeatDir: SweepGateHeartbeatDir(),
+	}
+}
+
+// Classify implements SweepGateClassifier.
+func (c *SweepGateGoClassifier) Classify(
+	ctx context.Context,
+	subject string,
+	vault string,
+	gateVerdict string,
+	stateDir string,
+) (SweepGateClassifyResult, error) {
+	result, err := c.classify(ctx, subject, vault, gateVerdict, stateDir)
+	if err == nil {
+		return result, nil
+	}
+	// ⚠️ Fail OPEN, matching the script: an unreadable state must never read as
+	// "nothing to tell". The line is emitted once per distinct text, so a persistent
+	// crash cannot page on every tick.
+	line := "fail-open: classifier error: " + err.Error()
+	if c.errorAlreadyReported(stateDir, line) {
+		return SweepGateClassifyResult{ExitCode: 0}, nil
+	}
+	return SweepGateClassifyResult{
+		ExitCode: sweepGateClassifyActionableCode,
+		Output:   line,
+	}, nil
+}
+
+// classify is the happy path.
+func (c *SweepGateGoClassifier) classify(
+	ctx context.Context,
+	subject string,
+	vault string,
+	gateVerdict string,
+	stateDir string,
+) (SweepGateClassifyResult, error) {
+	path := SweepGateSnapshotPath(stateDir, subject)
+	prev := SweepGateLoadSnapshot(path)
+	now := c.now.Now().Time()
+
+	if reason := SweepGateFailOpenReason(gateVerdict); reason != "" {
+		// Once per distinct reason; the task state is unreadable, so keep the old
+		// one rather than diffing against a state that was never read.
+		var events []string
+		if prev == nil || prev.FailOpen == nil || *prev.FailOpen != reason {
+			events = []string{"fail-open: " + reason}
+		}
+		var tasks map[string]sweepGateSnapshotTask
+		if prev != nil {
+			tasks = prev.Tasks
+		}
+		if err := SweepGateSaveSnapshot(
+			path, tasks, reason, events, libtime.DateTime(now),
+		); err != nil {
+			return SweepGateClassifyResult{}, errors.Wrap(ctx, err, "save snapshot failed")
+		}
+		c.clearErrorMarker(stateDir)
+		return sweepGateEventsResult(events), nil
+	}
+
+	current, err := c.currentState(ctx, subject, vault, stateDir, libtime.DateTime(now))
+	if err != nil {
+		return SweepGateClassifyResult{}, err
+	}
+	var events []string
+	if prev != nil {
+		events = SweepGateClassifyDiff(prev.Tasks, current)
+	}
+	if err := SweepGateSaveSnapshot(
+		path, current, "", events, libtime.DateTime(now),
+	); err != nil {
+		return SweepGateClassifyResult{}, errors.Wrap(ctx, err, "save snapshot failed")
+	}
+	// A clean run clears a recorded crash, so a recurrence notifies again.
+	c.clearErrorMarker(stateDir)
+	return sweepGateEventsResult(events), nil
+}
+
+// currentState resolves the subject's tracked rows and applies both enrichment
+// rules, mirroring the script's `current_state`.
+func (c *SweepGateGoClassifier) currentState(
+	ctx context.Context,
+	subject string,
+	vault string,
+	stateDir string,
+	now libtime.DateTime,
+) (map[string]sweepGateSnapshotTask, error) {
+	_, members, err := SweepGateResolveSubject(ctx, c.client, vault, subject)
+	if err != nil {
+		return nil, err
+	}
+	tracked, err := SweepGateResolveTracked(ctx, c.client, vault, members)
+	if err != nil {
+		return nil, err
+	}
+	feed, err := SweepGateOpenGates(ctx, c.store)
+	if err != nil {
+		return nil, err
+	}
+	registry := SweepGateReadRegistry(c.registryDir)
+	instant := now.Time()
+	SweepGateEnrichLiveness(tracked, registry, feed, c.heartbeatDir, instant)
+
+	busy := SweepGateReadBusySince(stateDir, subject)
+	SweepGateApplyStuck(tracked, registry, busy, instant)
+
+	out := make(map[string]sweepGateSnapshotTask, len(tracked))
+	for _, task := range tracked {
+		if task == nil {
+			continue
+		}
+		out[task.Name] = sweepGateSnapshotTask{
+			Status:       task.Status,
+			Phase:        task.Phase,
+			Session:      task.Session,
+			Liveness:     string(task.Liveness),
+			Stuck:        task.Stuck,
+			ProgressHash: task.ProgressHash,
+			Met:          task.Met,
+		}
+	}
+	return out, nil
+}
+
+// SweepGateReadBusySince reads the gate's cross-tick busy map for one subject.
+//
+// The gate has already persisted `busy_since` for this tick; replaying it yields
+// the same stuck flags without writing anything back.
+func SweepGateReadBusySince(stateDir, subject string) map[string]SweepGateBusy {
+	path := filepath.Join(stateDir, sweepGateSlug(subject)+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var state struct {
+		BusySince map[string]struct {
+			Since    string `json:"since"`
+			Progress string `json:"progress"`
+		} `json:"busy_since"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil
+	}
+	out := make(map[string]SweepGateBusy, len(state.BusySince))
+	for name, entry := range state.BusySince {
+		instant, err := libtime.ParseDateTime(context.Background(), entry.Since)
+		if err != nil {
+			continue
+		}
+		out[name] = SweepGateBusy{Since: instant.Time(), Progress: entry.Progress}
+	}
+	return out
+}
+
+// errorAlreadyReported reports whether this exact crash line was already emitted,
+// recording it when it was not.
+func (c *SweepGateGoClassifier) errorAlreadyReported(stateDir, line string) bool {
+	path := filepath.Join(stateDir, sweepGateClassifierErrorMarker)
+	raw, err := os.ReadFile(path)
+	if err == nil && strings.TrimSpace(string(raw)) == line {
+		return true
+	}
+	_ = os.MkdirAll(stateDir, 0o750)
+	_ = os.WriteFile(path, []byte(line+"\n"), 0o600)
+	return false
+}
+
+// clearErrorMarker drops the marker after a clean run.
+func (c *SweepGateGoClassifier) clearErrorMarker(stateDir string) {
+	_ = os.Remove(filepath.Join(stateDir, sweepGateClassifierErrorMarker))
+}
+
+// sweepGateEventsResult renders one stdout line per event, as the script did.
+func sweepGateEventsResult(events []string) SweepGateClassifyResult {
+	if len(events) == 0 {
+		return SweepGateClassifyResult{ExitCode: 0}
+	}
+	return SweepGateClassifyResult{
+		ExitCode: sweepGateClassifyActionableCode,
+		Output:   strings.Join(events, "\n"),
+	}
+}

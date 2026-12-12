@@ -63,7 +63,14 @@ var _ = Describe("the board JSON's per-card data", func() {
 		)
 		provenance = &mocks.ProvenanceResolver{}
 		vaultDir = filepath.Join(GinkgoT().TempDir(), "Personal")
-		httpHandler = handler.NewAttentionBoardReadHandler(store, nil, provenance, false, vaultDir, nil)
+		httpHandler = handler.NewAttentionBoardReadHandler(
+			store,
+			nil,
+			provenance,
+			false,
+			vaultDir,
+			nil,
+		)
 	})
 
 	AfterEach(func() {
@@ -668,7 +675,14 @@ var _ = Describe("the board JSON's per-card data", func() {
 				}
 
 				enabled := readBoardByID(
-					handler.NewAttentionBoardReadHandler(store, nil, provenance, true, vaultDir, nil),
+					handler.NewAttentionBoardReadHandler(
+						store,
+						nil,
+						provenance,
+						true,
+						vaultDir,
+						nil,
+					),
 				)
 				Expect(enabled[first.ItemID].Board.SpeakEnabled).To(BeTrue())
 				Expect(enabled[second.ItemID].Board.SpeakEnabled).To(BeTrue())
