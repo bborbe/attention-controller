@@ -43,6 +43,40 @@ var _ = Describe("probe mode", func() {
 		Expect(runner.added).To(Equal(1))
 	})
 
+	// ⚠️ The structural control for the arms registered OUTSIDE
+	// addInProcessJobs. Probe mode returns before that function's non-probe
+	// branch, so a new arm added there cannot run in probe mode by construction.
+	// But the maintenance path registers jobs that DO run in probe mode — the
+	// answered sweep, the expiry renewal and the escalation job — and a new
+	// outward arm added beside them would reach the host with every other test
+	// still green. Asserting the exact count is what turns that into a failure
+	// here instead of a side effect in the operator's fleet.
+	It(
+		"registers exactly three jobs through the maintenance path: two store sweeps and the escalation job",
+		func() {
+			runner := &recordingRunner{}
+			app := &application{ProbeMode: true, AnsweredMaxAge: "1h"}
+
+			err := app.addMaintenanceJobs(
+				context.Background(),
+				runner,
+				&mocks.AttentionStore{},
+				nil, // panes
+				nil, // liveness
+				nil, // provenance
+				nil, // sessionLedger
+				nil, // notifier
+				nil, // heartbeat store
+				nil, // session-record store
+				nil, // tasks
+				nil, // claims
+			)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(runner.added).To(Equal(3))
+		},
+	)
+
 	// ⚠️ The list is asserted exactly, so an arm added to the binary without
 	// being accounted for here fails this test rather than silently running
 	// inside every future probe.
