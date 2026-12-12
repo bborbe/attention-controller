@@ -170,11 +170,17 @@ var _ = Describe("sweep gate classifier equivalence", func() {
 		// The oracle is the script itself. If it is not on this machine the harness
 		// cannot make its claim, and a silent pass would be a false equivalence.
 		script := filepath.Join(os.Getenv("HOME"), ".claude", "scripts", "sweep-gate-classify.py")
+		// ⚠️ A missing interpreter is a HARD FAILURE, not a skip. Ginkgo reports a
+		// skipped spec as a pass, so a green suite here would claim an equivalence it
+		// never measured — and this is the criterion's only evidence. python3 is
+		// present on macOS and on the CI runner, so the requirement costs nothing
+		// that the comparison is not worth.
+		_, pythonErr := exec.LookPath("python3")
+		Expect(pythonErr).To(BeNil(), "python3 is required for the equivalence comparison")
+		// The script is different: it is machine-local, absent from a bare CI image,
+		// and its absence is a real "cannot compare here" rather than a broken setup.
 		if _, err := os.Stat(script); err != nil {
 			Skip("classifier script not present: " + script)
-		}
-		if _, err := exec.LookPath("python3"); err != nil {
-			Skip("python3 not present")
 		}
 
 		ctx := context.Background()
