@@ -33,6 +33,9 @@ const (
 	// stuckDefaultMinutes is the script's `--stuck-min` default: a tool call
 	// open longer than this is `Probably stuck`.
 	stuckDefaultMinutes = 20
+	// stallTranscriptSeconds is the script's STALL_TRANSCRIPT_SECONDS: a
+	// transcript quiet for at least this long classifies `quiet`.
+	stallTranscriptSeconds = 30 * 60
 	// postedCloserTTL bounds a `posted.json` record's authority, matching the
 	// script's default (24 h).
 	postedCloserTTL = 24 * time.Hour
@@ -61,6 +64,10 @@ var (
 	)
 	// entityRE matches the HTML entities a closer pads itself with.
 	entityRE = regexp.MustCompile(`(?i)&(?:nbsp|#160|#xa0);`)
+	// destructiveRE lists the verbs a `nothing …` closer must not name.
+	destructiveRE = regexp.MustCompile(
+		`(?i)\b(push|merge|deploy|release|tag|apply|buca|kubectl|delete|trade|session-close|prod)`,
+	)
 )
 
 // whoNeedsMeEvent is one folded attention record — an event-log `open` item, a
@@ -91,10 +98,13 @@ type whoNeedsMeEventLine struct {
 	ToolName  string   `json:"tool_name"`
 }
 
-// whoNeedsMeSections is the rendered sections, each a typed list.
+// whoNeedsMeSections is the six rendered sections, each a typed list.
 type whoNeedsMeSections struct {
 	RenderedPanels []WhoNeedsMeSectionRow
 	Stuck          []WhoNeedsMeSectionRow
+	Reapable       []WhoNeedsMeSectionRow
+	IdleTurnEnded  []WhoNeedsMeSectionRow
+	LastClosers    []WhoNeedsMeSectionRow
 	BoardMissing   []WhoNeedsMeSectionRow
 }
 
@@ -117,8 +127,11 @@ func (r *whoNeedsMeReader) buildSections(
 	enriched := r.enrichAll(ctx, needs)
 	openPanes := openPaneSet(enriched)
 	sections := whoNeedsMeSections{
+		IdleTurnEnded:  collectIdle(enriched, now),
+		Reapable:       collectReapable(enriched, now),
 		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
 		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
+		LastClosers:    collectLastClosers(enriched, now),
 		Stuck:          collectStuck(r.loadTools(), now),
 	}
 	sortSections(&sections)
@@ -167,6 +180,28 @@ func openPaneSet(enriched []enrichedNeed) map[string]struct{} {
 	return openPanes
 }
 
+// collectIdle is the `Idle, turn ended` section.
+func collectIdle(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if e.ev.Kind == "idle" && !e.answered() {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectReapable is the `Reapable` section: close gates on finished tasks.
+func collectReapable(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if !e.answered() && e.isReapable() {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
 // collectRenderedPanels is the `Rendered panels` section.
 func collectRenderedPanels(
 	enriched []enrichedNeed,
@@ -203,6 +238,25 @@ func collectBoardMissing(
 	return out
 }
 
+// collectLastClosers is the `Last closers` section: one row per session, newest
+// wins — the digest's CLOSERS source.
+func collectLastClosers(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	bySession := map[string]enrichedNeed{}
+	for _, e := range enriched {
+		if e.answered() || e.ev.SessionID == "" {
+			continue
+		}
+		if prior, ok := bySession[e.ev.SessionID]; !ok || e.tsSeconds() > prior.tsSeconds() {
+			bySession[e.ev.SessionID] = e
+		}
+	}
+	out := make([]WhoNeedsMeSectionRow, 0, len(bySession))
+	for _, e := range bySession {
+		out = append(out, e.row(now, e.closerClass()))
+	}
+	return out
+}
+
 // collectStuck is the `Probably stuck > Nm` section: tool calls open past the
 // threshold.
 func collectStuck(tools []whoNeedsMeEvent, now time.Time) []WhoNeedsMeSectionRow {
@@ -219,6 +273,9 @@ func collectStuck(tools []whoNeedsMeEvent, now time.Time) []WhoNeedsMeSectionRow
 // sortSections orders every section oldest-first, the script's ordering.
 func sortSections(sections *whoNeedsMeSections) {
 	sortSectionRows(sections.RenderedPanels)
+	sortSectionRows(sections.Reapable)
+	sortSectionRows(sections.IdleTurnEnded)
+	sortSectionRows(sections.LastClosers)
 	sortSectionRows(sections.Stuck)
 	sortSectionRows(sections.BoardMissing)
 }
@@ -375,6 +432,31 @@ func (e enrichedNeed) isOpenGate(openPanes map[string]struct{}, includePanels bo
 func (e enrichedNeed) cardedIn(carded map[string]struct{}) bool {
 	_, ok := carded[e.ev.SessionID]
 	return ok
+}
+
+// closerClass is the script's `closer_class`: ask | routine | parked-wait | none.
+func (e enrichedNeed) closerClass() string {
+	if e.closer == "" {
+		return "none"
+	}
+	if isParkedVerb(e.closer) {
+		return "parked-wait"
+	}
+	if strings.HasPrefix(e.closer, "nothing") {
+		if destructiveRE.MatchString(e.closer) {
+			return "ask"
+		}
+		return "routine"
+	}
+	return "ask"
+}
+
+// tsSeconds is the record's epoch seconds, or 0 when it carried none.
+func (e enrichedNeed) tsSeconds() float64 {
+	if e.ev.TS == nil {
+		return 0
+	}
+	return *e.ev.TS
 }
 
 // row projects one enriched record into a typed section row.
@@ -812,9 +894,12 @@ func transcriptHasToolUse(record transcriptTurnRecord) bool {
 // blind read from an empty one.
 func logSectionCounts(sections whoNeedsMeSections) {
 	glog.V(3).Infof(
-		"who-needs-me sections: panels=%d stuck=%d boardMissing=%d",
+		"who-needs-me sections: panels=%d stuck=%d reapable=%d idle=%d lastClosers=%d boardMissing=%d",
 		len(sections.RenderedPanels),
 		len(sections.Stuck),
+		len(sections.Reapable),
+		len(sections.IdleTurnEnded),
+		len(sections.LastClosers),
 		len(sections.BoardMissing),
 	)
 }

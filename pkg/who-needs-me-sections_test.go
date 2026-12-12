@@ -107,16 +107,28 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	It("serves every section non-empty on a populated datadir, and empty on an empty one", func() {
 		nowUnix := stdtime.Now().Unix()
 
-		// Sessions A (carded, Stop panel), B (uncarded, board-missing) and
-		// E (stuck tool). One events file per session.
-		writeFile(
-			filepath.Join(sessionsDir, "sess-aaaa.json"),
-			registryEntry("sess-aaaa", "name-sess-aaaa", "idle"),
-		)
+		// Sessions A (carded, Stop panel), B (uncarded, board-missing), C (idle),
+		// D (reapable), E (stuck tool). One events file per session.
+		for _, id := range []string{"sess-aaaa", "sess-cccc", "sess-dddd"} {
+			writeFile(
+				filepath.Join(sessionsDir, id+".json"),
+				registryEntry(id, "name-"+id, "idle"),
+			)
+		}
 		// A: a Stop panel whose transcript carries a closer but no task link.
 		writeFile(
 			filepath.Join(transcriptsRoot, "proj", "sess-aaaa.jsonl"),
 			transcriptWith("working\n👤 You: approve: /vault-cli:session-close"),
+		)
+		// D: a close gate whose transcript links a COMPLETED task.
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-dddd.jsonl"),
+			transcriptWith("done\n👤 You: approve: /vault-cli:session-close\n"+
+				"📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"),
+		)
+		writeFile(
+			filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+			"---\nstatus: completed\n---\n\n# Task\n",
 		)
 
 		writeEvent("sess-aaaa", fmt.Sprintf(
@@ -127,6 +139,14 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			`{"type":"open","item_id":"b1","session_id":"sess-bbbb","kind":"question","detail":"Answer me","pane":"20","ts":%d}`,
 			nowUnix-200,
 		))
+		writeEvent("sess-cccc", fmt.Sprintf(
+			`{"type":"open","item_id":"c1","session_id":"sess-cccc","kind":"idle","detail":"idle","ts":%d}`,
+			nowUnix-300,
+		))
+		writeEvent("sess-dddd", fmt.Sprintf(
+			`{"type":"open","item_id":"d1","session_id":"sess-dddd","kind":"question","detail":"approve: /vault-cli:session-close","pane":"40","ts":%d}`,
+			nowUnix-400,
+		))
 		writeFile(
 			filepath.Join(stateDir, "sess-eeee.tool.json"),
 			fmt.Sprintf(`{"session_id":"sess-eeee","kind":"tool","detail":"Bash","ts":%d}`,
@@ -136,6 +156,8 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{
 			storeItem("sess-aaaa", "a1"),
+			storeItem("sess-cccc", "c1"),
+			storeItem("sess-dddd", "d1"),
 		}, nil)
 
 		feed, err := newReader(store).Read(ctx)
@@ -143,16 +165,35 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 
 		Expect(feed.RenderedPanels).To(HaveLen(1), "A's Stop panel")
 		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-aaaa"))
+		Expect(feed.IdleTurnEnded).To(HaveLen(1), "C's idle record")
+		Expect(feed.IdleTurnEnded[0].SessionID).To(Equal("sess-cccc"))
+		Expect(feed.Reapable).To(HaveLen(1), "D's close gate on a completed task")
+		Expect(feed.Reapable[0].SessionID).To(Equal("sess-dddd"))
 		Expect(feed.Stuck).To(HaveLen(1), "E's stale tool marker")
 		Expect(feed.Stuck[0].SessionID).To(Equal("sess-eeee"))
 		Expect(feed.BoardMissing).To(HaveLen(1), "B is uncarded")
 		Expect(feed.BoardMissing[0].SessionID).To(Equal("sess-bbbb"))
+
+		// last_closers: one row per session. A and D carry an approve closer
+		// (ask); B (a question with no transcript) and C (idle) read none.
+		Expect(feed.LastClosers).To(HaveLen(4))
+		classes := map[string]string{}
+		for _, row := range feed.LastClosers {
+			classes[row.SessionID] = row.Class
+		}
+		Expect(classes).To(HaveKeyWithValue("sess-aaaa", "ask"))
+		Expect(classes).To(HaveKeyWithValue("sess-dddd", "ask"))
+		Expect(classes).To(HaveKeyWithValue("sess-bbbb", "none"))
+		Expect(classes).To(HaveKeyWithValue("sess-cccc", "none"))
 
 		// Shape (SC5): every section is a typed list, and no row carries a
 		// pre-rendered table row or a newline.
 		expectSectionShape(map[string][]pkg.WhoNeedsMeSectionRow{
 			"rendered_panels": feed.RenderedPanels,
 			"stuck":           feed.Stuck,
+			"reapable":        feed.Reapable,
+			"idle_turn_ended": feed.IdleTurnEnded,
+			"last_closers":    feed.LastClosers,
 			"board_missing":   feed.BoardMissing,
 		})
 
@@ -167,15 +208,99 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		empty, err := newReader(emptyStore).Read(ctx)
 		Expect(err).To(BeNil())
 		Expect(empty.RenderedPanels).To(BeEmpty())
+		Expect(empty.IdleTurnEnded).To(BeEmpty())
+		Expect(empty.Reapable).To(BeEmpty())
 		Expect(empty.Stuck).To(BeEmpty())
+		Expect(empty.LastClosers).To(BeEmpty())
 		Expect(empty.BoardMissing).To(BeEmpty())
 		expectSectionShape(map[string][]pkg.WhoNeedsMeSectionRow{
 			"rendered_panels": empty.RenderedPanels,
 			"stuck":           empty.Stuck,
+			"reapable":        empty.Reapable,
+			"idle_turn_ended": empty.IdleTurnEnded,
+			"last_closers":    empty.LastClosers,
 			"board_missing":   empty.BoardMissing,
 		})
 	})
 
+	It("classifies fresh active, absent quiet, and stale quiet (SC2, SC3)", func() {
+		writeFile(
+			filepath.Join(sessionsDir, "sess-fresh.json"),
+			registryEntry("sess-fresh", "fresh", "idle"),
+		)
+		writeFile(
+			filepath.Join(sessionsDir, "sess-absent.json"),
+			registryEntry("sess-absent", "absent", "idle"),
+		)
+		writeFile(
+			filepath.Join(sessionsDir, "sess-stale.json"),
+			registryEntry("sess-stale", "stale", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-fresh.jsonl"),
+			transcriptWith("👤 You: nothing — continuing"),
+		)
+		stalePath := filepath.Join(transcriptsRoot, "proj", "sess-stale.jsonl")
+		writeFile(stalePath, transcriptWith("👤 You: nothing — continuing"))
+		// Push the stale transcript's mtime past STALL_TRANSCRIPT_SECONDS (1800 s).
+		staleAt := stdtime.Now().Add(-31 * stdtime.Minute)
+		Expect(os.Chtimes(stalePath, staleAt, staleAt)).To(Succeed())
+
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.Sessions).To(HaveLen(3))
+
+		byID := map[string]pkg.WhoNeedsMeSession{}
+		for _, session := range feed.Sessions {
+			byID[session.SessionID] = session
+		}
+		Expect(byID["sess-fresh"].Classification).To(Equal("active"))
+		Expect(byID["sess-fresh"].AgeState).To(Equal("active"))
+		Expect(byID["sess-fresh"].AgeSeconds).To(BeNumerically("<", 1800))
+		Expect(byID["sess-absent"].Classification).To(Equal("quiet"))
+		Expect(byID["sess-stale"].Classification).To(Equal("quiet"))
+		Expect(byID["sess-stale"].AgeSeconds).To(BeNumerically(">=", 1800))
+	})
+
+	It("folds a store-only gate into the sections (fidelity gap #1)", func() {
+		// The session has a transcript with a close gate on a completed task, but
+		// NO event-log record — the gate lives only in the store.
+		writeFile(
+			filepath.Join(sessionsDir, "sess-storeonly.json"),
+			registryEntry("sess-storeonly", "storeonly", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-storeonly.jsonl"),
+			transcriptWith("done\n👤 You: approve: /vault-cli:session-close\n"+
+				"📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"),
+		)
+		writeFile(
+			filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+			"---\nstatus: completed\n---\n\n# Task\n",
+		)
+
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{storeItem("sess-storeonly", "storeonly-dedup")}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(store.ReadCallCount()).To(BeNumerically(">", 0))
+
+		// Without the store-merge this gate is absent from every section, because
+		// the event log carries no record for it.
+		Expect(feed.Reapable).To(HaveLen(1), "store-only close gate must reach reapable")
+		Expect(feed.Reapable[0].SessionID).To(Equal("sess-storeonly"))
+		Expect(feed.BoardMissing).To(BeEmpty(), "the gate is carded")
+
+		// Negative control: the SAME transcript with an EMPTY store yields no
+		// reapable row, so the row is proven to come from the store merge.
+		emptyStore := &mocks.AttentionStore{}
+		emptyStore.ReadReturns(pkg.Items{}, nil)
+		emptyFeed, err := newReader(emptyStore).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(emptyFeed.Reapable).To(BeEmpty())
+	})
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row
