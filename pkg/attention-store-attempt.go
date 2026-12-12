@@ -1123,10 +1123,18 @@ func deriveAbsentReport(item *Item) *DeliveryReport {
 		since = item.AnsweredAt.Time()
 	}
 	switch {
-	case notDeliverableByDesign(item, string(item.Target)):
+	case notDeliverableByDesign(item, sessionIDFromRef(string(item.LivenessRef))):
 		// ⚠️ "No arm ever picked its answer up" is not the truth for a card the
 		// producer itself drains through the history route, and the undeliverable
 		// marker counts `never_attempted`.
+		//
+		// ⚠️ The target comes from LivenessRef, never from Item.Target. Target is
+		// the ESCALATION tier (`operator`, or a manager tier) — who must answer —
+		// and it is never a session id, so testing it here made the guard
+		// vacuous and swallowed every no-attempt cron card, including one whose
+		// `owner:<uuid>` ref a session could still be delivered to (caught in
+		// review, 2026-12-11). sessionIDFromRef is the same resolution the arm
+		// performs, so the two cannot disagree about which session a card names.
 		report.Status = NotDeliverableStatus
 	case since.Before(DeliveryTrailEpoch):
 		report.Status = PreTrailUnknownStatus

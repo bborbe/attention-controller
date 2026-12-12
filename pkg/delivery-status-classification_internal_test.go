@@ -32,12 +32,15 @@ var _ = Describe("Delivery status classification", func() {
 		now = stdtime.Date(2026, 12, 11, 12, 0, 0, 0, stdtime.UTC)
 	})
 
-	newItem := func(kind ProducerKind, target Target) *Item {
+	// ⚠️ The delivery target lives in LivenessRef, never in Target: Target is the
+	// escalation tier (`operator`), the same on every card here.
+	newItem := func(kind ProducerKind, livenessRef LivenessRef) *Item {
 		return &Item{
 			ItemID:       "item-1",
 			ProducerID:   "producer-1",
 			ProducerKind: kind,
-			Target:       target,
+			LivenessRef:  livenessRef,
+			Target:       Target("operator"),
 			CreatedAt:    libtime.DateTime(now),
 			AnsweredAt:   ptrDateTime(libtime.DateTime(now)),
 		}
@@ -56,7 +59,7 @@ var _ = Describe("Delivery status classification", func() {
 	Context("a cron producer's card", func() {
 		It("reads not_deliverable when the arm refused a label target", func() {
 			report := deriveDeliveryReport(
-				newItem(CronProducerKind, Target("operator")),
+				newItem(CronProducerKind, LivenessRef("owner:close-obsolete-agent-tasks")),
 				newAttempt(FailedOutcome, "close-obsolete-agent-tasks"),
 			)
 
@@ -68,17 +71,29 @@ var _ = Describe("Delivery status classification", func() {
 			// reasonless absence reads never_attempted, which the undeliverable
 			// marker counts, so the badge would still alarm on a card that is
 			// working as designed.
-			report := deriveDeliveryReport(newItem(CronProducerKind, Target("operator")), nil)
+			report := deriveDeliveryReport(
+				newItem(CronProducerKind, LivenessRef("owner:close-obsolete-agent-tasks")),
+				nil,
+			)
 
 			Expect(report.Status).To(Equal(NotDeliverableStatus))
 		})
 
-		It("keeps the delivery status when the card names a real session", func() {
-			// A cron producer may legitimately target a live session; the
-			// classification is keyed on the target shape, never on the producer
-			// kind alone.
+		It("keeps never_attempted when its owner ref names a real session", func() {
+			// ⚠️ The regression the first cut shipped: testing Item.Target (always
+			// `operator`) instead of the liveness ref made the guard vacuous and
+			// swallowed this card too, hiding a genuine never-attempted answer.
 			report := deriveDeliveryReport(
-				newItem(CronProducerKind, Target("operator")),
+				newItem(CronProducerKind, LivenessRef("owner:"+liveSession)),
+				nil,
+			)
+
+			Expect(report.Status).To(Equal(NeverAttemptedStatus))
+		})
+
+		It("keeps the delivery status when the card names a real session", func() {
+			report := deriveDeliveryReport(
+				newItem(CronProducerKind, LivenessRef("owner:"+liveSession)),
 				newAttempt(DeliveredOutcome, liveSession),
 			)
 
@@ -90,7 +105,7 @@ var _ = Describe("Delivery status classification", func() {
 		It("still reads failed for the same label target", func() {
 			// The control: the new class must not swallow a genuine failure.
 			report := deriveDeliveryReport(
-				newItem(SessionProducerKind, Target("operator")),
+				newItem(SessionProducerKind, LivenessRef("owner:some-label")),
 				newAttempt(FailedOutcome, "some-label"),
 			)
 
@@ -104,7 +119,7 @@ var _ = Describe("Delivery status classification", func() {
 			attempt.Reason = "park gone — owner holds no park"
 
 			report := deriveDeliveryReport(
-				newItem(SessionProducerKind, Target(liveSession)),
+				newItem(SessionProducerKind, LivenessRef("session:"+liveSession)),
 				attempt,
 			)
 
