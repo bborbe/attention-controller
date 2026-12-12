@@ -15,6 +15,8 @@ import (
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 //counterfeiter:generate -o ../mocks/task-index.go --fake-name TaskIndex . TaskIndex
@@ -188,6 +190,17 @@ type taskIndex struct {
 	// vaultDir is the vault the index reads. It is fixed for the process's life;
 	// a rebuild re-reads the same directory rather than being re-pointed.
 	vaultDir string
+	// client reads the vault through vault-api. Nil on the file-backed index,
+	// which ignores it; set on the vault-api-backed one.
+	client vaultapi.Client
+	// vaultName is the vault-api name tasks are filtered on.
+	vaultName string
+	// apiBacked marks an index whose rungs come from vault-api rather than the
+	// filesystem, so a caller can tell the two apart.
+	apiBacked bool
+	// stale records that the last vault-api refresh failed. It is read by the
+	// board row so a degraded picture is visible rather than silently old.
+	stale bool
 	// reconcileBudget bounds one reconcile walk. It defaults to
 	// taskIndexReconcileBudget and exists as a field so a spec can drive a cut
 	// deterministically instead of waiting out the real thirty seconds. A zero
@@ -1018,7 +1031,16 @@ func (t *taskIndex) Lookup(sessionID string) (Task, bool) {
 	if t == nil {
 		return Task{}, false
 	}
-	t.reconcileIfBackstopLapsed()
+	if t.apiBacked {
+		// ⚠️ The vault-api-backed index refreshes from the API on the render path
+		// rather than from a directory walk; the window check is the same shape the
+		// file-backed backstop uses, so a lookup inside the window is still a map hit.
+		if t.refreshDue() {
+			t.refreshFromAPI(t.ctx)
+		}
+	} else {
+		t.reconcileIfBackstopLapsed()
+	}
 	t.mu.RLock()
 	entry, ok := t.bySession[sessionID]
 	t.mu.RUnlock()
