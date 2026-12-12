@@ -1533,37 +1533,6 @@ func (a *application) addInProcessJobs(
 	)
 }
 
-// addAttentionWatcherDeliveryJob registers the answer-delivery arm: the one job
-// that carries an answered card toward its session.
-//
-// ⚠️ It is a function rather than an inline call because addAttentionWatcherJobs
-// sits at the linter's length bound, and the registration's argument list is the
-// part that grows.
-//
-// ⚠️ `interval` is a parameter, not `AttentionWatcherDeliveryInterval` inline, so
-// a probe can tick faster than the fleet's 2 s: the e2e specs wait on a 1 s
-// Eventually, and a 2 s arm would settle after every one of them gave up.
-func addAttentionWatcherDeliveryJob(
-	ctx context.Context,
-	runner run.ConcurrentRunner,
-	store pkg.AttentionStore,
-	carrier pkg.PaneCarrier,
-	headless pkg.HeadlessAnswerDeliverer,
-	signaller pkg.AnsweredSignaller,
-	claims pkg.ClaimStore,
-	interval time.Duration,
-) {
-	runner.Add(ctx, pkg.NewAttentionWatcherJob(
-		store,
-		carrier,
-		headless,
-		interval,
-		libtime.NewCurrentDateTime(),
-		pkg.WithAttentionWatcherSignaller(signaller),
-		pkg.WithAttentionWatcherClaims(claims),
-	).Run)
-}
-
 // addAttentionWatcherJobs registers the jobs ported from the Python
 // attention-watcher: event ingest, event prune, answer delivery, menu answers,
 // the routine-gate settle arm, expired manager holds, the context crossing scan
@@ -1631,30 +1600,11 @@ func (a *application) addAttentionWatcherJobs(
 		)),
 		pkg.EventIngestInterval,
 	).Run)
-	// The ANSWERED line goes to the process's own stdout because that is where
-	// the Python watcher's `ANSWERED <id>` line came from. ONE signaller serves
-	// all four arms, so the vocabulary and the in-process dedupe map are shared.
-	signaller := pkg.NewAnsweredSignaller(pkg.NewAnsweredSignalRecorder(os.Stdout))
-	// The headless delivery arm carries an answer into a session with no pane,
-	// which is the normal shape for every `sdk-cli` worker. Its cwd and task come
-	// from the item's own provenance, resolved through the SAME resolver the board
-	// renders from, so the turn cannot name a task the board does not show.
-	headless := pkg.NewHeadlessAnswerDelivery(
-		store,
-		wrapper,
-		pkg.NewProvenanceAnswerContext(provenance),
-		libtime.NewCurrentDateTime(),
-		pkg.WithHeadlessAnswerSignaller(signaller),
-	)
-	addAttentionWatcherDeliveryJob(
-		ctx,
-		runner,
-		store,
-		carrier,
-		headless,
-		signaller,
-		claims,
-		pkg.AttentionWatcherDeliveryInterval,
+	// The ONE signaller and headless deliverer are shared by the delivery arm and
+	// the menu arm; the helper builds them, registers the delivery job, and hands
+	// both back so the menu arm wires the same instances.
+	signaller, headless := addAnswerDeliveryArms(
+		ctx, runner, store, wrapper, provenance, carrier, claims,
 	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
