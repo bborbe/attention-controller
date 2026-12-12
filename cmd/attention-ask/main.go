@@ -31,9 +31,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -73,14 +75,19 @@ func main() {
 // writer so a golden test can capture the exact bytes each terminal prints.
 func run(args []string, out io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: attention-ask poll <item-id> [--answered-at]")
+		fmt.Fprintln(
+			os.Stderr,
+			"usage: attention-ask {poll <item-id> [--answered-at] | post --dedup-key … --payload …}",
+		)
 		return 2
 	}
 	switch args[0] {
 	case "poll":
 		return runPoll(args[1:], out)
+	case "post":
+		return runPost(args[1:], out)
 	default:
-		fmt.Fprintf(os.Stderr, "attention-ask: unknown subcommand %q (have: poll)\n", args[0])
+		fmt.Fprintf(os.Stderr, "attention-ask: unknown subcommand %q (have: poll, post)\n", args[0])
 		return 2
 	}
 }
@@ -412,4 +419,326 @@ func isStoreItemID(candidate string) bool {
 		}
 	}
 	return true
+}
+
+// defaultAskTTLHours mirrors attention-ask.py's DEFAULT_ASK_TTL_HOURS: a card
+// posted without --expires-at is bounded to now + 24 h, so it cannot outlive a
+// dead producer forever.
+const defaultAskTTLHours = 24.0
+
+// multiFlag collects a repeated string flag (--option a --option b).
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+
+func (m *multiFlag) Set(value string) error {
+	*m = append(*m, value)
+	return nil
+}
+
+// postOption is one entry of the store's `options` list.
+type postOption struct {
+	Label       string `json:"label"`
+	Recommended bool   `json:"recommended"`
+}
+
+// postBody is the POST /api/1.0/attention request body. Omitted fields match
+// attention-ask.py's post_question: risk/context/options/expires_at are sent
+// only when present, so an absent field reads as "declared nothing" rather than
+// a present field holding "".
+type postBody struct {
+	ProducerID      string       `json:"producer_id"`
+	ProducerKind    string       `json:"producer_kind"`
+	LivenessRef     string       `json:"liveness_ref"`
+	DedupKey        string       `json:"dedup_key"`
+	InterruptClass  string       `json:"interrupt_class"`
+	Payload         string       `json:"payload"`
+	AnswerMechanism string       `json:"answer_mechanism"`
+	Risk            string       `json:"risk,omitempty"`
+	Context         string       `json:"context,omitempty"`
+	Options         []postOption `json:"options,omitempty"`
+	ExpiresAt       string       `json:"expires_at,omitempty"`
+}
+
+// postedItem is the store's reply to a create — only the id is read.
+type postedItem struct {
+	ItemID string `json:"item_id"`
+}
+
+// runPost implements `post --dedup-key … --payload …`. It posts one card and
+// prints `ITEM_ID:` + `POLL:` on success. This is the core store POST; the
+// manager-first routing guards (manager-first gate, decline verification,
+// wide-reach and pane-ask refusals) that attention-ask.py layers on top are the
+// next slice and are not yet ported — the store still resolves `target` from the
+// producer and payload, so a card posts to its structural owner as before.
+func runPost(args []string, out io.Writer) int {
+	pa, err := parsePostArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "attention-ask post: %v\n", err)
+		return 2
+	}
+	body, refusal := buildPostBody(pa)
+	if refusal != "" {
+		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
+		return 2
+	}
+	itemID, code := postItem(loadConfig(), body, out)
+	if code != 0 {
+		return code
+	}
+	fmt.Fprintf(out, "ITEM_ID: %s\n", itemID)
+	fmt.Fprintf(out, "POLL: attention-ask poll %s\n", itemID)
+	return 0
+}
+
+// postArgs is the parsed command line for `post`.
+type postArgs struct {
+	dedupKey       string
+	payload        string
+	context        string
+	recommend      string
+	producerID     string
+	producerKind   string
+	livenessRef    string
+	interruptClass string
+	risk           string
+	mechanism      string
+	expiresAt      string
+	optionLabels   []string
+}
+
+// parsePostArgs parses the flag vector. A parse error (or a stray positional) is
+// returned to the caller as a refused argument.
+func parsePostArgs(args []string) (postArgs, error) {
+	flags := flag.NewFlagSet("post", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var pa postArgs
+	flags.StringVar(&pa.dedupKey, "dedup-key", "", "")
+	flags.StringVar(&pa.payload, "payload", "", "")
+	flags.StringVar(&pa.context, "context", "", "")
+	flags.StringVar(&pa.recommend, "recommend", "", "")
+	flags.StringVar(&pa.producerID, "producer-id", "", "")
+	flags.StringVar(&pa.producerKind, "producer-kind", "session", "")
+	flags.StringVar(&pa.livenessRef, "liveness-ref", "", "")
+	flags.StringVar(&pa.interruptClass, "interrupt-class", "pick", "")
+	flags.StringVar(&pa.risk, "risk", "", "")
+	flags.StringVar(&pa.mechanism, "mechanism", "message", "")
+	flags.StringVar(&pa.expiresAt, "expires-at", "", "")
+	var opts multiFlag
+	flags.Var(&opts, "option", "")
+	if err := flags.Parse(args); err != nil {
+		return postArgs{}, err
+	}
+	if flags.NArg() != 0 {
+		return postArgs{}, errors.New("unexpected positional argument")
+	}
+	pa.optionLabels = opts
+	return pa, nil
+}
+
+// buildPostBody validates the parsed args and assembles the store request, or
+// returns a refusal message ("" when the body is ready).
+func buildPostBody(pa postArgs) (postBody, string) {
+	if pa.dedupKey == "" {
+		return postBody{}, "--dedup-key is required"
+	}
+	if pa.payload == "" {
+		return postBody{}, "--payload is required"
+	}
+	pid := strings.TrimSpace(pa.producerID)
+	if pid == "" {
+		pid = strings.TrimSpace(os.Getenv("CLAUDE_CODE_SESSION_ID"))
+	}
+	if pid == "" {
+		return postBody{}, "no --producer-id and CLAUDE_CODE_SESSION_ID is unset, " +
+			"so this item would have no producer to poll it back. Pass " +
+			"--producer-id explicitly."
+	}
+	if refusal := validatePostEnums(pa); refusal != "" {
+		return postBody{}, refusal
+	}
+	options, refusal := buildOptions(pa.optionLabels, pa.recommend)
+	if refusal != "" {
+		return postBody{}, refusal
+	}
+	expires, refusal := expiresAtOrDefault(pa.expiresAt)
+	if refusal != "" {
+		return postBody{}, refusal
+	}
+	lref := pa.livenessRef
+	if lref == "" {
+		lref = "owner:" + pid
+	}
+	return postBody{
+		ProducerID:      pid,
+		ProducerKind:    pa.producerKind,
+		LivenessRef:     lref,
+		DedupKey:        pa.dedupKey,
+		InterruptClass:  pa.interruptClass,
+		Payload:         pa.payload,
+		AnswerMechanism: pa.mechanism,
+		Risk:            pa.risk,
+		Context:         pa.context,
+		Options:         options,
+		ExpiresAt:       expires,
+	}, ""
+}
+
+// validatePostEnums checks the closed-enum flags (producer-kind, mechanism,
+// risk) and the ack-has-no-choices rule. It returns a refusal message, or "".
+func validatePostEnums(pa postArgs) string {
+	switch pa.producerKind {
+	case "session", "manager", "agent", "cron", "dark-factory":
+	default:
+		return fmt.Sprintf("--producer-kind %q is not one of session, manager, agent, "+
+			"cron, dark-factory", pa.producerKind)
+	}
+	switch pa.mechanism {
+	case "message", "ack":
+	default:
+		return fmt.Sprintf("--mechanism %q is not one of message, ack", pa.mechanism)
+	}
+	if pa.mechanism == "ack" && (len(pa.optionLabels) > 0 || pa.recommend != "") {
+		return "--mechanism ack asks nothing, so --option and --recommend are not " +
+			"allowed — post the card with no choices, or drop the --mechanism flag " +
+			"to ask a message question."
+	}
+	switch pa.risk {
+	case "", "routine", "decision", "risk":
+	default:
+		return fmt.Sprintf("--risk %q is not one of routine, decision, risk", pa.risk)
+	}
+	return ""
+}
+
+// buildOptions returns the store `options` list, or a refusal message ("" when
+// ok). It mirrors attention-ask.py's build_options: an empty label is refused,
+// and a --recommend naming a label not in --option is refused.
+func buildOptions(labels []string, recommend string) ([]postOption, string) {
+	options := make([]postOption, 0, len(labels))
+	for _, label := range labels {
+		if strings.TrimSpace(label) == "" {
+			return nil, "--option must not be empty"
+		}
+		options = append(options, postOption{Label: label, Recommended: label == recommend})
+	}
+	if recommend != "" {
+		found := false
+		for _, label := range labels {
+			if label == recommend {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Sprintf("--recommend %q is not one of the --option labels", recommend)
+		}
+	}
+	return options, ""
+}
+
+// expiresAtOrDefault returns the caller's --expires-at, or now + the TTL
+// (ATTENTION_ASK_TTL_HOURS, default 24 h). A bad --expires-at is a refusal.
+func expiresAtOrDefault(raw string) (string, string) {
+	if raw != "" {
+		if _, err := time.Parse(time.RFC3339, raw); err != nil {
+			return "", fmt.Sprintf("--expires-at %q is not an RFC3339 timestamp.", raw)
+		}
+		return raw, ""
+	}
+	hours := askTTLHours()
+	return time.Now().UTC().
+		Add(time.Duration(hours * float64(time.Hour))).
+		Format(time.RFC3339), ""
+}
+
+// askTTLHours reads ATTENTION_ASK_TTL_HOURS (float) and falls back to the 24 h
+// default on any unparseable or non-positive value.
+func askTTLHours() float64 {
+	raw := strings.TrimSpace(os.Getenv("ATTENTION_ASK_TTL_HOURS"))
+	if raw == "" {
+		return defaultAskTTLHours
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || value <= 0 {
+		return defaultAskTTLHours
+	}
+	return value
+}
+
+// postItem POSTs one card and returns its id, or a non-zero code after printing
+// a FAILED line. On a transport timeout it names the item's existence as
+// UNKNOWN — the store may have committed the card before the client gave up.
+func postItem(cfg config, body postBody, out io.Writer) (string, int) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: encoding the request failed -- %v\n", err)
+		return "", 1
+	}
+	req, err := http.NewRequestWithContext( // #nosec G704 -- host is trusted env config
+		context.Background(),
+		http.MethodPost,
+		cfg.baseURL+"/api/1.0/attention",
+		bytes.NewReader(data),
+	)
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", cfg.baseURL, err)
+		return "", 1
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if cfg.token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.token)
+	}
+
+	client := &http.Client{Timeout: cfg.timeout}
+	resp, err := client.Do(req) // #nosec G704 -- host is trusted env config
+	if err != nil {
+		printPostTransportFailure(cfg, err, out)
+		return "", 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	glog.V(2).
+		Infof("job=attention-ask action=post dedup=%s status=%d", body.DedupKey, resp.StatusCode)
+
+	respBody, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		fmt.Fprintf(out, "FAILED: reading store response failed -- %v\n", readErr)
+		return "", 1
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fmt.Fprintf(out, "FAILED: store returned %d for the push -- %s\n",
+			resp.StatusCode, sanitizeOneLine(string(respBody), 300))
+		return "", 1
+	}
+	var item postedItem
+	if err := json.Unmarshal(respBody, &item); err != nil {
+		fmt.Fprintf(out, "FAILED: store returned an unreadable item -- %v\n", err)
+		return "", 1
+	}
+	if item.ItemID == "" {
+		fmt.Fprintln(out, "FAILED: store returned no item id")
+		return "", 1
+	}
+	return item.ItemID, 0
+}
+
+// printPostTransportFailure names a timeout as a timeout AND, on the POST path,
+// names the item's existence as UNKNOWN — the store may have committed the card
+// before the client gave up. The retry is safe (same producer_id + dedup_key is
+// suppressed), so the message says to re-post the same key.
+func printPostTransportFailure(cfg config, err error, out io.Writer) {
+	if isTimeout(err) {
+		fmt.Fprintf(out,
+			"FAILED: attention store at %s did not answer within %gs "+
+				"(timed out — which is NOT proof the store is unreachable).\n",
+			cfg.baseURL, cfg.timeout.Seconds())
+		fmt.Fprintln(out,
+			"  ⚠️ The item's existence is UNKNOWN: the store may have created the "+
+				"card before this client gave up waiting. Re-post the SAME "+
+				"--dedup-key to retry — the store suppresses a duplicate push on "+
+				"the same producer_id + dedup_key, so the retry cannot post twice.")
+		return
+	}
+	fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", cfg.baseURL, err)
 }
