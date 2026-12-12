@@ -8,9 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.148.0
+## Unreleased
 
 - fix: **an answer is no longer settled `answered` before it is delivered.** The hold that keeps a `permission` card open until an arm observes delivery now covers **every** answer that carries something to type — a `message` pick card was settled `answered` at answer time, so item `6365e5cd…` read `answered` at 12:00:26 while its carrier returned `verdict=retry reason="pane 5 composer holds text this delivery did not type"` at 12:01:17. `answered` now means the asking session has it: a deliverable answer is HELD (open + answered_at) and only `SettleAnswer` on a `delivered` attempt moves it. An answer with nothing to carry (an `ack`, a hidden dismissal) still settles immediately. The menu arm and the compact trio now ask `cardAnswered`, so a held card's answer is still executed. An undelivered answer therefore can never be closed by the answered sweep or a producer withdrawal, and `attention_lost_answers_total` cannot count it. A re-answer to a card parked in `awaiting_evidence` now leaves the park and is delivered: the state write follows the park decision (`stateAfterAnswer`), so an answer that claims nothing no longer strands the card with its stale claim and deadline for the next sweep to reopen. Change set: `pkg/attention-store-impl.go`, `pkg/attention-store-hold.go`, `pkg/attention-evidence.go`, `pkg/menu-answer.go`, `pkg/compact-trio.go`, `pkg/answer-undeliverable-hold_test.go`, `CHANGELOG.md`. Task: ec905340-d8d5-4aa4-92a8-536c909dbf5b
+
+## v0.148.0
+
 - feat: **the sweep-gate classifier runs the daemon binary's `classify` mode, so the last Python subprocess in the notify job is gone.** `NewSweepGateBinaryClassifier` spawns `claude-wrapper --sweep-gate-mode classify` with the subject, the vault and the gate's verdict line, resolving the binary from the Homebrew cask rather than the `~/.local/bin` shadow. The subprocess runner is split into `sweepGateRunArgv`, shared with the script path, so both keep the same timeout and deadline-is-not-a-verdict handling. Task: 7c1e9d42-8b3a-4f6e-9c21-5d0a7b3e6f18
 
 ## v0.147.6
