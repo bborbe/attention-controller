@@ -93,6 +93,14 @@ type TaskItem struct {
 	DueDate         *string  `json:"due_date"`
 	PlannedDate     *string  `json:"planned_date"`
 	ClaudeSessionID string   `json:"claude_session_id"`
+	// MetricsSessions is every session id the page records in its `metrics_sessions` list, in
+	// declaration order.
+	//
+	// ⚠️ The task index anchors a task under EVERY session it records, not only
+	// `claude_session_id`: a worker whose run appears only in `metrics_sessions` still
+	// resolves to its task. Without this field a list-only index silently drops those
+	// anchors.
+	MetricsSessions []string `json:"metrics_sessions"`
 	Mode            string   `json:"mode"`
 	Role            string   `json:"role"`
 	Stopped         bool     `json:"stopped"`
