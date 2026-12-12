@@ -24,15 +24,18 @@ import (
 func managerAnswerViewReference(items Items) map[string]ManagerParkAnswer {
 	want := make(map[string]ManagerParkAnswer, len(items))
 	for _, item := range items {
-		session := strings.TrimPrefix(string(item.DedupKey), "park:")
-		if session == "" || session == string(item.DedupKey) {
+		if item.Answer == nil {
 			continue
 		}
 		answer := ManagerParkAnswer{ItemID: item.ItemID, CreatedAt: item.CreatedAt}
-		if item.Answer != nil {
-			answer.Answer = item.Answer.Value
+		answer.Answer = item.Answer.Value
+		if item.ProducerID != "" {
+			want[string(item.ProducerID)] = answer
 		}
-		want[session] = answer
+		session := strings.TrimPrefix(string(item.DedupKey), "park:")
+		if session != "" && session != string(item.DedupKey) {
+			want[session] = answer
+		}
 	}
 	return want
 }
@@ -104,8 +107,8 @@ var _ = Describe("managerAnswerView", func() {
 
 		got, err := managerAnswerView(ctx, body)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(got.BySession).To(HaveLen(3))
-		Expect(got.BySession).To(Equal(managerAnswerViewReference(items)))
+		Expect(got.ByProducer).To(HaveLen(6)) // three producers + their three aliases
+		Expect(got.ByProducer).To(Equal(managerAnswerViewReference(items)))
 	})
 
 	It("keeps the last-write-wins fold when one session parks twice", func() {
@@ -121,25 +124,28 @@ var _ = Describe("managerAnswerView", func() {
 		got, err := managerAnswerView(ctx, body)
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(got.BySession).To(HaveLen(1))
-		Expect(got.BySession).To(Equal(managerAnswerViewReference(items)))
+		Expect(got.ByProducer).To(HaveLen(2)) // the producer id and its 8-char alias
+		Expect(got.ByProducer).To(Equal(managerAnswerViewReference(items)))
 		// The fold is oldest-row-wins, which is what the pre-change code did and
 		// what this read must keep doing: changing it would change which card the
 		// mint path re-posts.
-		Expect(got.BySession["eeeeeeee"].ItemID).To(Equal(first.ItemID))
-		Expect(got.BySession["eeeeeeee"].ItemID).NotTo(Equal(second.ItemID))
+		Expect(got.ByProducer["eeeeeeee"].ItemID).To(Equal(first.ItemID))
+		Expect(got.ByProducer["eeeeeeee"].ItemID).NotTo(Equal(second.ItemID))
 	})
 
-	It("skips a row whose dedup key is not park-prefixed", func() {
+	It("keys a non-park answered row by its producer, never by an 8-char alias", func() {
+		// ⚠️ Inverted 2026-12-12. This used to assert that a non-`park:` row was
+		// SKIPPED, which is the defect: the operator's answer to a session's
+		// question card carries a hashed dedup key, so a view that skips it cannot
+		// suppress the park re-post and the board shows the answered question
+		// beside an open, unanswerable park card.
 		parkAndAnswer("dddddddd")
-		// An UNFILTERED page also carries non-park rows; the view must ignore them
-		// rather than answering for the empty session.
 		body, err := store.HistoryJSON(ctx, 0, 0)
 		Expect(err).NotTo(HaveOccurred())
 		got, err := managerAnswerView(ctx, body)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(got.BySession).To(HaveLen(1))
-		Expect(got.BySession).To(HaveKey("dddddddd"))
+		Expect(got.ByProducer).To(HaveKey("session-dddddddd"))
+		Expect(got.ByProducer).To(HaveKey("dddddddd"))
 	})
 
 	It("fails on a body that is not a JSON array", func() {

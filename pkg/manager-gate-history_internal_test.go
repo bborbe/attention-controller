@@ -44,7 +44,7 @@ func managerGateHistoryInput(
 			Producers: map[string]struct{}{},
 			DedupKeys: map[string]struct{}{},
 		},
-		Answered: &ManagerAnswerView{BySession: map[string]ManagerParkAnswer{}},
+		Answered: &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{}},
 	}
 }
 
@@ -71,7 +71,7 @@ func managerGateHistoryRepostInput() managerRepostInput {
 			Producers: map[string]struct{}{},
 			DedupKeys: map[string]struct{}{},
 		},
-		Answered:  &ManagerAnswerView{BySession: map[string]ManagerParkAnswer{}},
+		Answered:  &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{}},
 		ParkSince: map[string]libtime.DateTime{},
 		Reasons:   map[string]string{"abcdef12": "idle+closer"},
 	}
@@ -252,6 +252,38 @@ func expectRepostOnlyWhenNoCardOpen() {
 	Expect(managerRepostPlan(question)[0].AnswerMechanism).To(Equal(MessageAnswerMechanism))
 }
 
+// expectQuestionCardAnswerSuppressesRepost proves the 2026-12-12 defect: the
+// operator's answer to a session's QUESTION card carries a hashed dedup key, so
+// it reaches the answered view only by producer id. A suppression that reads
+// `park:` rows alone cannot see it and re-posts the park as if unanswered —
+// measured on six sessions, each showing an answered question card beside an
+// open, unanswerable park card.
+func expectQuestionCardAnswerSuppressesRepost() {
+	since := managerGateHistoryStart
+
+	By("suppressing a re-post on the answer to the question card, keyed by producer")
+	byProducer := managerGateHistoryRepostInput()
+	byProducer.ParkSince["abcdef12"] = since
+	byProducer.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
+		"abcdef12-3456-4789-8abc-def012345678": {
+			ItemID:    "item-1",
+			CreatedAt: since.Add(libtime.Duration(time.Minute)),
+		},
+	}}
+	Expect(managerRepostPlan(byProducer)).To(BeEmpty())
+
+	By("re-posting when only ANOTHER session was answered")
+	other := managerGateHistoryRepostInput()
+	other.ParkSince["abcdef12"] = since
+	other.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
+		"99999999-3456-4789-8abc-def012345678": {
+			ItemID:    "item-2",
+			CreatedAt: since.Add(libtime.Duration(time.Minute)),
+		},
+	}}
+	Expect(managerRepostPlan(other)).To(HaveLen(1))
+}
+
 // expectAnswerPredatingParkDoesNotSuppress proves the direction that keeps the
 // answered read from silencing a later park.
 func expectAnswerPredatingParkDoesNotSuppress() {
@@ -260,7 +292,7 @@ func expectAnswerPredatingParkDoesNotSuppress() {
 	By("suppressing an answer that postdates the park")
 	after := managerGateHistoryRepostInput()
 	after.ParkSince["abcdef12"] = since
-	after.Answered = &ManagerAnswerView{BySession: map[string]ManagerParkAnswer{
+	after.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
 		"abcdef12": {ItemID: "item-1", CreatedAt: since.Add(libtime.Duration(time.Minute))},
 	}}
 	Expect(managerRepostPlan(after)).To(BeEmpty())
@@ -268,14 +300,14 @@ func expectAnswerPredatingParkDoesNotSuppress() {
 	By("re-posting when the answer PREDATES the park — it belongs to a previous one")
 	before := managerGateHistoryRepostInput()
 	before.ParkSince["abcdef12"] = since
-	before.Answered = &ManagerAnswerView{BySession: map[string]ManagerParkAnswer{
+	before.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
 		"abcdef12": {ItemID: "item-1", CreatedAt: since.Add(-libtime.Duration(time.Minute))},
 	}}
 	Expect(managerRepostPlan(before)).To(HaveLen(1))
 
 	By("re-posting when the caller has no park clock at all")
 	undated := managerGateHistoryRepostInput()
-	undated.Answered = &ManagerAnswerView{BySession: map[string]ManagerParkAnswer{
+	undated.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
 		"abcdef12": {ItemID: "item-1", CreatedAt: since.Add(libtime.Duration(time.Minute))},
 	}}
 	Expect(managerRepostPlan(undated)).To(HaveLen(1))
@@ -524,6 +556,10 @@ var _ = Describe("manager gate history", func() {
 
 	It("RepostOnlyWhenNoCardOpen", func() {
 		expectRepostOnlyWhenNoCardOpen()
+	})
+
+	It("QuestionCardAnswerSuppressesRepost", func() {
+		expectQuestionCardAnswerSuppressesRepost()
 	})
 
 	It("AnswerPredatingParkDoesNotSuppress", func() {

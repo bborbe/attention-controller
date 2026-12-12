@@ -6,7 +6,6 @@ package pkg
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	libtime "github.com/bborbe/time"
@@ -32,9 +31,9 @@ type ManagerParkAnswer struct {
 }
 
 // ManagerAnswerView is the answered park rows, keyed by the 8-char session
-// prefix. A nil view means the store read FAILED.
+// prefix AND by the full producer id. A nil view means the store read FAILED.
 type ManagerAnswerView struct {
-	BySession map[string]ManagerParkAnswer
+	ByProducer map[string]ManagerParkAnswer
 }
 
 // managerTrackedEntry is one tracked session reduced to the two facts a re-post
@@ -105,7 +104,12 @@ func managerRepostPlan(in managerRepostInput) []ManagerRepostRequest {
 	}
 	requests := make([]ManagerRepostRequest, 0, len(candidates))
 	for _, candidate := range candidates {
-		if managerAnswerSuppresses(in.Answered, candidate.session, in.ParkSince) {
+		if managerAnswerSuppresses(
+			in.Answered,
+			candidate.session,
+			candidate.entry.FullID,
+			in.ParkSince,
+		) {
 			continue
 		}
 		requests = append(requests, managerRepostRequest(candidate, in.Reasons))
@@ -138,17 +142,29 @@ func managerRepostCandidates(in managerRepostInput) []managerRepostCandidate {
 func managerAnswerSuppresses(
 	answered *ManagerAnswerView,
 	session string,
+	fullID string,
 	parkSince map[string]libtime.DateTime,
 ) bool {
-	row, found := answered.BySession[session]
-	if !found {
+	if answered == nil {
 		return false
 	}
 	var since *libtime.DateTime
 	if value, ok := parkSince[session]; ok {
 		since = &value
 	}
-	return managerAnswerCoversCurrentPark(row, since)
+	// ⚠️ BOTH keys, and the producer one is the load-bearing half: an answer to
+	// the session's QUESTION card carries a hashed dedup key, so a view keyed on
+	// `park:` alone cannot see it and re-posts the park as if unanswered.
+	for _, key := range []string{session, fullID} {
+		if key == "" {
+			continue
+		}
+		row, found := answered.ByProducer[key]
+		if found && managerAnswerCoversCurrentPark(row, since) {
+			return true
+		}
+	}
+	return false
 }
 
 // managerRepostRequest renders one card. The card's SHAPE follows the park.
@@ -272,6 +288,12 @@ func managerPendingPrompt(pending PendingToolInput) string {
 
 // managerAskPrompt renders an AskUserQuestion input, or "" when it carries no
 // question.
+//
+// ⚠️ The QUESTION only — never its option lines. A `park:` card carries no answer
+// control (the prompt lives in another session's pane), so rendering `1. … 2. …`
+// under it produces a menu the operator cannot click: "it looks like a question
+// that needs an answer, but I can't answer it in this form" (2026-12-12). The
+// question text is the representation; the pane is the answer channel.
 func managerAskPrompt(input json.RawMessage) string {
 	var ask struct {
 		Questions []managerPendingQuestion `json:"questions"`
@@ -284,13 +306,7 @@ func managerAskPrompt(input json.RawMessage) string {
 		if question.Question == "" {
 			continue
 		}
-		var b strings.Builder
-		b.WriteString("Question: ")
-		b.WriteString(question.Question)
-		for i, option := range question.Options {
-			fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
-		}
-		parts = append(parts, b.String())
+		parts = append(parts, "Question: "+question.Question)
 	}
 	return strings.Join(parts, "\n\n")
 }

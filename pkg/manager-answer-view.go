@@ -23,10 +23,11 @@ import (
 // change — decoding the same body into full Items is what cost 20.73 % of the wake
 // path (v0.147.3, pid 54249).
 type managerParkAnswerRow struct {
-	DedupKey  DedupKey         `json:"dedup_key"`
-	ItemID    ItemID           `json:"item_id"`
-	CreatedAt libtime.DateTime `json:"created_at"`
-	Answer    *Answer          `json:"answer"`
+	DedupKey   DedupKey         `json:"dedup_key"`
+	ProducerID string           `json:"producer_id"`
+	ItemID     ItemID           `json:"item_id"`
+	CreatedAt  libtime.DateTime `json:"created_at"`
+	Answer     *Answer          `json:"answer"`
 }
 
 // managerAnswerView projects the answered `park:` rows onto their 8-char session
@@ -42,7 +43,7 @@ type managerParkAnswerRow struct {
 // is the guard that makes a mis-filtered page behave like no answer at all rather
 // than like an answer for the empty session.
 func managerAnswerView(ctx context.Context, body []byte) (*ManagerAnswerView, error) {
-	view := &ManagerAnswerView{BySession: make(map[string]ManagerParkAnswer)}
+	view := &ManagerAnswerView{ByProducer: make(map[string]ManagerParkAnswer)}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if _, err := decoder.Token(); err != nil {
 		return nil, errors.Wrap(ctx, err, "open park answer page failed")
@@ -52,15 +53,23 @@ func managerAnswerView(ctx context.Context, body []byte) (*ManagerAnswerView, er
 		if err := decoder.Decode(&row); err != nil {
 			return nil, errors.Wrap(ctx, err, "decode park answer row failed")
 		}
-		session := strings.TrimPrefix(string(row.DedupKey), "park:")
-		if session == "" || session == string(row.DedupKey) {
+		if row.Answer == nil {
 			continue
 		}
 		answer := ManagerParkAnswer{ItemID: row.ItemID, CreatedAt: row.CreatedAt}
-		if row.Answer != nil {
-			answer.Answer = row.Answer.Value
+		answer.Answer = row.Answer.Value
+		// ⚠️ Keyed by PRODUCER, not only by the `park:` prefix. A park re-post is
+		// suppressed by an answer to the QUESTION card too (its dedup key is a
+		// hash, not `park:`), which is how six sessions ended up with an answered
+		// question card beside an open, unanswerable park card on 2026-12-12.
+		// The 8-char alias is kept so a `park:` row still resolves the way it did.
+		if row.ProducerID != "" {
+			view.ByProducer[row.ProducerID] = answer
 		}
-		view.BySession[session] = answer
+		session := strings.TrimPrefix(string(row.DedupKey), "park:")
+		if session != "" && session != string(row.DedupKey) {
+			view.ByProducer[session] = answer
+		}
 	}
 	return view, nil
 }

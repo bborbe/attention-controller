@@ -36,15 +36,36 @@ const menuCancel = "\x1b"
 // change alone must never be able to disable delivery again.
 const menuMark = "enter to select"
 
+// menuMarkMultiSelect is the footer a MULTI-SELECT dialog draws. It replaces
+// `enter to select` entirely: a pick-many question offers no Enter-to-select
+// hint, so a match on the single-select footer alone reads every multi-select
+// menu as absent.
+//
+// ⚠️ Measured 2026-12-12: six parked sessions, every board answer undeliverable,
+// the panes still showing their menus while the arm recorded `pane N shows no
+// open menu` and gave up after 15 cycles — and the board then re-posted an
+// unanswerable `park:` card for each of them.
+//
+// ⚠️ `esc to cancel` is deliberately NOT a mark. It also closes a permission
+// modal, and matching it would type option digits into one.
+const menuMarkMultiSelect = "space to toggle"
+
 // hasMenuMark reports whether text carries an open menu's footer, ignoring case.
 func hasMenuMark(text string) bool {
-	return strings.Contains(strings.ToLower(text), menuMark)
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, menuMark) ||
+		strings.Contains(lower, menuMarkMultiSelect)
 }
 
 // submitRowPattern finds the review screen's Submit row and the digit that
 // submits it. The digit is READ OFF THE SCREEN, never assumed: its value depends
 // on how many questions the menu carried.
 var submitRowPattern = regexp.MustCompile(`(\d)\.\s+Submit answers`)
+
+// bareSubmitRowPattern finds the CURRENT review screen's Submit row, which
+// carries no digit and no word "answers": it is drawn as a bare `Submit` under
+// the last option, so there is no key to read off the screen. Enter submits it.
+var bareSubmitRowPattern = regexp.MustCompile(`(?m)^\s*Submit\s*$`)
 
 // MenuAnswerInterval is how often the menu arm looks for an answered menu card.
 // It matches the prose arm's pace, which is the cadence the board's
@@ -815,6 +836,12 @@ func (j *menuAnswerJob) settle(
 	reason string,
 	targetSession string,
 ) {
+	if outcome == FailedOutcome {
+		// ⚠️ A bare `gave up after 15 cycles: pane 12 shows no open menu` tells the
+		// operator nothing they can act on. Name the session and the question, and
+		// say where the answer has to be given (2026-12-12).
+		reason = deliveryRecoveryReason(item, reason)
+	}
 	if !j.recordAttempt(ctx, item, outcome, reason, targetSession) {
 		return
 	}
@@ -877,6 +904,69 @@ func (j *menuAnswerJob) deliverHeadless(
 // outcome for "not ours to deliver", and recording `failed` would render an
 // undeliverable card for a failure that did not happen — the normal shape for
 // every headless `sdk-cli` session's cards.
+// submitReviewRow submits a review screen and reports whether the pane showed
+// one. Two generations are accepted: the older `N. Submit answers` row, whose
+// own digit is read off the screen, and the current bare `Submit` row, which
+// Enter submits.
+//
+// ⚠️ The bare Submit is sent at most once (`sent`). A repeated Enter on a review
+// screen that is slow to redraw submits twice, and the second one lands in the
+// session's composer as a bare prompt.
+func (j *menuAnswerJob) submitReviewRow(
+	ctx context.Context,
+	pane int,
+	text string,
+	sent *bool,
+) bool {
+	if submit := submitRowPattern.FindAllStringSubmatch(text, -1); len(submit) > 0 {
+		// The row's own digit, read off the screen — the last match wins, as the
+		// review screen renders the Submit row once at its foot.
+		if err := j.writer.SendText(ctx, pane, submit[len(submit)-1][1]); err != nil {
+			glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
+		}
+		return true
+	}
+	if !bareSubmitRowPattern.MatchString(text) {
+		return false
+	}
+	if !*sent {
+		*sent = true
+		if err := j.writer.SendText(ctx, pane, "\r"); err != nil {
+			glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
+		}
+	}
+	return true
+}
+
+// deliveryRecoveryReason turns a failure reason into something the operator can
+// act on: which session, which question, and where the answer must be given.
+func deliveryRecoveryReason(item Item, reason string) string {
+	session := strings.TrimPrefix(string(item.LivenessRef), "session:")
+	if len(session) > 8 {
+		session = session[:8]
+	}
+	out := "session " + session
+	if question := firstLine(string(item.Payload)); question != "" {
+		out += " (" + question + ")"
+	}
+	return out + ": " + reason + " — answer it in the pane"
+}
+
+// firstLine is a payload's first line, bounded so a heredoc body cannot become
+// the failure record.
+func firstLine(text string) string {
+	line := text
+	if index := strings.IndexByte(line, '\n'); index >= 0 {
+		line = line[:index]
+	}
+	line = strings.TrimSpace(line)
+	runes := []rune(line)
+	if len(runes) > 80 {
+		return string(runes[:80]) + "…"
+	}
+	return line
+}
+
 func (j *menuAnswerJob) settleQuietly(
 	item Item,
 	progress *menuProgress,
@@ -941,6 +1031,7 @@ func (j *menuAnswerJob) finishMenu(
 ) (DeliveryVerdict, string) {
 	cancelled := len(keys) == 1 && keys[0] == menuCancel
 	picked := describeKeys(keys)
+	sentBareSubmit := false
 	for i := 0; i < j.submitPolls; i++ {
 		if err := ctx.Err(); err != nil {
 			return DeliveryRetry, "context cancelled while confirming the menu closed"
@@ -953,19 +1044,19 @@ func (j *menuAnswerJob) finishMenu(
 			// happened — the false-`ok` failure this arm exists to avoid.
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " unreadable"
 		}
-		if submit := submitRowPattern.FindAllStringSubmatch(text, -1); len(submit) > 0 {
-			// The row's own digit, read off the screen — the last match wins, as
-			// the review screen renders the Submit row once at its foot.
-			if err := j.writer.SendText(ctx, pane, submit[len(submit)-1][1]); err != nil {
-				glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
-			}
-		} else if !hasMenuMark(text) {
+		if j.submitReviewRow(ctx, pane, text, &sentBareSubmit) {
+			time.Sleep(j.keySettle * 2)
+			continue
+		}
+		if !hasMenuMark(text) {
 			if cancelled {
 				return DeliveryOK, "cancelled the menu in pane " + strconv.Itoa(
 					pane,
 				) + " — gate released as a decline"
 			}
-			return DeliveryOK, "picked " + picked + " in pane " + strconv.Itoa(pane) + "; menu closed"
+			return DeliveryOK, "picked " + picked + " in pane " + strconv.Itoa(
+				pane,
+			) + "; menu closed"
 		}
 		time.Sleep(j.keySettle * 2)
 	}
