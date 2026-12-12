@@ -1722,7 +1722,7 @@ func NewDefaultSweepGateNotifyJob(
 				"manager-wake.py",
 			),
 		),
-		filepath.Join(home, ".claude", "state", "sweep-gate-loop"),
+		filepath.Join(DefaultStateRoot(home), "sweep-gate-loop"),
 		vaultPages,
 		vaultName,
 		SweepGateNotifyDefaultInterval,

@@ -32,10 +32,20 @@ func main() {
 
 func run() error {
 	app := attnlog.NewApp()
-	app.Panes = attnlogpanes.New()
+	app.Panes = attnlogpanes.New(wrapperURL())
 	// The Stop branch asks the ledger whether a `pick` closer's producer has a
 	// pane, so a card no keystroke can answer is never published. A board that
 	// cannot be read leaves the pane unprovable and the card is kept.
 	app.Ledger = attnlog.NewHTTPSessionPaneReader("")
 	return app.Handle(context.Background(), os.Stdin)
+}
+
+// wrapperURL resolves the claude-wrapper base URL the pane listing is read
+// through. It defaults to the local daemon, matching the main service's
+// ATTENTION_WRAPPER_URL default.
+func wrapperURL() string {
+	if value := os.Getenv("ATTENTION_WRAPPER_URL"); value != "" {
+		return value
+	}
+	return "http://127.0.0.1:18090"
 }

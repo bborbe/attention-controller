@@ -24,6 +24,14 @@ import (
 // gone: a dead liveness subject no longer removes anything, so a reaped session's
 // question and its answer survive until `expires_at` passes. See [[Attention Item
 // Schema]] § Expiry.
+//
+// ⚠️ This is the ARMS' read, not the board's. It returns every OPEN item
+// whatever its target — operator, fleet, or a `goal:`/`topic:` manager — so a
+// consumer acting on the store sees the whole open set. It excludes `answered`
+// items on purpose: an arm must not be offered a question that already has an
+// answer. The operator board's population is NewAttentionBoardReadHandler
+// (`GET /api/1.0/attention/board`); the two endpoints are not interchangeable
+// and neither is "the board" on its own. See docs/attention-board.md.
 func NewAttentionReadHandler(store pkg.AttentionStore) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
@@ -45,10 +53,19 @@ func NewAttentionReadHandler(store pkg.AttentionStore) http.Handler {
 	)
 }
 
-// NewAttentionBoardReadHandler creates the handler the board page reads: the
-// open items plus the answered ones it renders as dimmed records. It is
-// distinct from NewAttentionReadHandler, which returns only the open items an
-// arm should act on — the board must show what was answered, an arm must not.
+// NewAttentionBoardReadHandler creates the handler the operator board page
+// reads: the OPERATOR-TARGETED open items plus the answered records it renders
+// dimmed, each with its server-derived render data.
+//
+// ⚠️ It is NOT the store's open set, and its name is the trap this contract
+// exists to close. ReadBoard keeps open + answered but drops a synthetic probe
+// and a re-raise whose twin was already answered; boardItemsOf then filters to
+// operator-targeted rows. So this endpoint can carry FEWER open rows than
+// NewAttentionReadHandler, which is the arms' read of every open item. It is
+// also the ONLY population the SPA fetches: the page reads
+// `GET /api/1.0/attention/board` and treats `GET /api/1.0/attention/stream` as
+// a change signal to re-read it; it never reads `GET /api/1.0/attention`. See
+// docs/attention-board.md.
 //
 // Each entry is the item, flat, plus a `board` object carrying the render data
 // the server-rendered page computed per row — the jump target, the uncovered

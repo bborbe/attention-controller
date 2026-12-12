@@ -182,17 +182,17 @@ Multi-stage Docker build included. See `Dockerfile` and `Makefile.docker`.
 
 ## State Folder Ownership
 
-`~/.claude/state` is shared by several programs. The table records, per folder, which program owns it and which only read it. **The target state is one writer per folder; today only `state/command-approval` holds it.** `state/attention` currently has three writers and `state/worker-manager` has two — both are converging, and the table states where each should land, not where it already is.
+`~/.claude/state` is shared by several programs. The table records, per folder, which program owns it and which only read it. **The target state is one writer per folder; today only `state/command-approval` holds it.**
 
-| Folder | Writer | Readers | Notes |
+| Folder | Writer | Readers | Exceptions |
 |---|---|---|---|
-| `state/attention` | **`attention-controller`** (`pkg/attnlog/store.go`) | `claude-wrapper`, the board | Producers (`~/.claude/hooks/attention-log.py`, `claude-supervisor`'s `scripts/attention-ask.py`) POST to the push handler instead of writing the files. **One exception:** when the controller is down or slower than 500 ms, a producer falls back to writing the file and appends a line to `state/attention-fallback.log` — a park is never dropped. |
-| `state/command-approval` | **`attention-controller`** (`cmd/approve-run`) | — | Single writer. |
-| `state/worker-manager` | **`claude-supervisor`** — currently by **two paths**: `scripts/fleet-register.py`, and its Go daemon's `manager-liveness --arm` (`pkg/managerliveness/effects.go:142`) | `claude-supervisor` (`pkg/managerliveness/liveness.go`), `attention-controller` (`pkg/fleet-manager-registry.go`) | ⚠️ Two writers in one repo, not one — the same defect `state/attention` has. `attention-controller` only reads it. |
+| `state/attention` | **`attention-controller`** (`pkg/attnlog/store.go`) — the store writes `<sid>.open.json` and `<sid>.events.jsonl` from the push (`pkg/attnlog/gate.go:232-234`) | `claude-supervisor` (`pkg/roundreadings/readers.go:28`) | **Three.** (1) `.events.jsonl` stays with `~/.claude/hooks/attention-log.py`: the store appends only `open` and close records, while the hook appends every event kind. (2) `.answer.json` stays with the producers (`attention-answer.py`, `worker-question-router.py`, `server/answer-marker.mjs`): `attention-log.py` reads it and nothing else records a real answerer. (3) `.posted.json` stays with `attention-ask.py`: the hook's `Stop` branch reads it to suppress a duplicate echo. |
+| `state/command-approval` | **`attention-controller`** (`cmd/approve-run`) | — | None. The only folder at the target state. |
+| `state/worker-manager` | **`claude-supervisor`** — from **four** paths, all load-bearing: `scripts/fleet-register.py` and the Go `NewFileFleetRegistrar` (`pkg/managerliveness/effects.go:142`) write the fleet record; `scripts/reset.py:338` writes the tier-specific record `/supervisor:reset` depends on; `scripts/fleet-reset.py:742` clears the directory on a deliberate wipe | `claude-supervisor` (`pkg/managerliveness/liveness.go`), `attention-controller` (`pkg/fleet-manager-registry.go`) | None removable. The four write **different things** on purpose — two are one fleet record in two languages, one is the reset command's own effect, one is a wipe. No deletion is safe. |
 
-For `state/attention` the claim is **"one writer whenever the controller is up"**, not an unconditional one: the fallback branch is its only second writer, and an empty `state/attention-fallback.log` is the evidence that it is not in use. `state/worker-manager` makes no such claim yet — it has two writers, and converging them is open work.
+**What this means in practice.** `state/attention` reaches one writer only for `.open.json`; the three exceptions above are permanent until the hook's read path moves to the store, which is tracked separately. `state/worker-manager` does not reach one writer at all, and that is a documentation fact rather than open work: its writers each have a job. **The count is not claimed exhaustive** — a grep for the path returns a set that changes as the tree moves (it read 12 when first measured, 18 an hour later, 26 the next time), so the figures above are illustrative rather than a census.
 
-> **Status 2026-12-11 — converging.** The producer changes described above are in flight. Until they land, `~/.claude/hooks/attention-log.py` and `claude-supervisor`'s `scripts/attention-ask.py` still write `state/attention` directly, so that folder currently has three writers; `state/worker-manager` still has two. The table states the target state; this note is removed once the producer PRs merge and the two `worker-manager` writers converge on one.
+> **Status 2026-12-11.** Measured, not aspirational: the table names what each program actually writes today. It replaced an earlier version that described a migration which turned out not to be possible — the store's record was verified complete for every field the hook reads, and the four `worker-manager` writers were each read in turn and found load-bearing.
 
 ## Architecture
 
@@ -201,7 +201,7 @@ Standard Go microservice architecture:
 - `main.go` - Application entry point with dependency injection
 - `pkg/factory/` - Factory functions for handler creation
 - `pkg/handler/` - HTTP handlers for various endpoints
-- `frontend/` - The attention board: a React app built by Vite into `frontend/dist`, embedded into the binary by `assets.go` (`//go:embed all:frontend/dist`) and served at `/` and `/assets/` by `pkg/handler/attention-react-page.go`, which also injects the build-identity footer. The board renders from `GET /api/1.0/attention/board` (each item plus its server-derived `board` render data) and re-reads it on every `GET /api/1.0/attention/stream` frame. There is no server-rendered HTML board.
+- `frontend/` - The attention board: a React app built by Vite into `frontend/dist`, embedded into the binary by `assets.go` (`//go:embed all:frontend/dist`) and served at `/` and `/assets/` by `pkg/handler/attention-react-page.go`, which also injects the build-identity footer. The board's population is `GET /api/1.0/attention/board` — operator-targeted open rows plus the answered records it dims, each with its server-derived `board` render data — and it re-reads that endpoint on every `GET /api/1.0/attention/stream` frame. ⚠️ `GET /api/1.0/attention` is a different set: the arms' read of every OPEN item, any target, excluding answered ones. Neither endpoint is "the board" on its own; see `docs/attention-board.md`. There is no server-rendered HTML board.
 - Uses proven libraries for service framework, HTTP handling, Kafka, database, and monitoring
 
 ## API Documentation
@@ -225,6 +225,55 @@ Example tests are included to demonstrate testing patterns - copy and adapt thes
 5. Implement your specific Kafka consumers/producers and database schema
 
 ---
+
+## The daemon boundary
+
+Every call between claude-supervisor and attention-controller is an HTTP route with a named direction. This table is the contract: a route added on either side must be listed here, and `interaction_table_test.go` fails when it is not.
+
+<!-- interaction-table:start -->
+| Method | Route | Direction | Purpose |
+|--------|-------|-----------|---------|
+| GET | /api/1.0/attention | claude-supervisor → attention-controller | List open cards |
+| POST | /api/1.0/attention | claude-supervisor → attention-controller | Post a card |
+| GET | /api/1.0/attention/{itemID} | claude-supervisor → attention-controller | Read one card |
+| POST | /api/1.0/attention/{itemID}/answer | claude-supervisor → attention-controller | Answer a card |
+| POST | /api/1.0/attention/{itemID}/attempt | claude-supervisor → attention-controller | Record a delivery attempt |
+| POST | /api/1.0/attention/{itemID}/close | claude-supervisor → attention-controller | Close a card |
+| POST | /api/1.0/attention/{itemID}/escalate | claude-supervisor → attention-controller | Escalate a card |
+| GET | /api/1.0/attention/history | claude-supervisor → attention-controller | Read answered cards |
+| POST | /api/1.0/attention-child-token | claude-supervisor → attention-controller | Mint a child token |
+| GET | /api/1.0/session-ledger | claude-supervisor → attention-controller | Read spawn rows |
+| POST | /api/1.0/session-ledger | claude-supervisor → attention-controller | Publish a spawn row |
+| GET | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Read one spawn row |
+| PATCH | /api/1.0/session-ledger/{sessionID} | claude-supervisor → attention-controller | Amend a spawn row |
+| GET | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Read live sessions |
+| POST | /api/1.0/session-heartbeat | claude-supervisor → attention-controller | Publish a heartbeat |
+| POST | /api/1.0/session-record/{sessionID}/observed | claude-supervisor → attention-controller | Publish a session's observed record. The writer is claude-wrapper for a headless session (a separate repo boundary, not listed here) and the tab's own hook writer — claude-supervisor's — for a tab. Refused with 403 for any caller that does not hold the token minted for the session id in the path. |
+| GET | /api/1.0/who-needs-me | claude-supervisor → attention-controller | Read the needs-you feed |
+| POST | /api/1.0/pending-wakes/drain | claude-supervisor → attention-controller | Drain queued wakes |
+| GET | /api/1.0/sessions | attention-controller → claude-supervisor | List sessions |
+| POST | /api/1.0/sessions | attention-controller → claude-supervisor | Resume a session |
+| GET | /api/1.0/sessions/{sessionID} | attention-controller → claude-supervisor | Probe one session |
+| POST | /api/1.0/sessions/{sessionID}/answer | attention-controller → claude-supervisor | Deliver an answer |
+| POST | /api/1.0/sessions/{sessionID}/message | attention-controller → claude-supervisor | Post a turn |
+| GET | /api/1.0/sweep/subjects | attention-controller → claude-supervisor | List sweep subjects |
+| GET | /api/1.0/sweep/verdict | attention-controller → claude-supervisor | Read a gate verdict |
+| GET | /api/1.0/panes | attention-controller → claude-supervisor (serving side pending) | List panes |
+| POST | /api/1.0/panes/{paneID}/activate | attention-controller → claude-supervisor (serving side pending) | Activate a pane |
+| GET | /api/1.0/panes/{paneID}/text | attention-controller → claude-supervisor (serving side pending) | Read a pane's text |
+| POST | /api/1.0/panes/{paneID}/text | attention-controller → claude-supervisor (serving side pending) | Type into a pane |
+<!-- interaction-table:end -->
+
+Non-HTTP channels are listed below. They are not part of the route contract; they are read by the grep probes in the same test and by `One Writer Owns the attention and worker-manager State Folders`.
+
+<!-- interaction-channels:start -->
+| Channel | Owner | Status |
+|---------|-------|--------|
+| `~/.claude/state/attention` | attention-controller | Converging — three writers until the sibling task lands |
+| `~/.claude/state/worker-manager` | claude-supervisor | Converging — two writers until the sibling task lands |
+| `~/.claude/state/command-approval` | attention-controller | Single writer (`cmd/approve-run`); no reader in either repo |
+| subprocess exec | none | No exec of one binary by the other, either direction |
+<!-- interaction-channels:end -->
 
 ## License
 

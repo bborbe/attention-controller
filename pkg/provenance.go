@@ -212,8 +212,8 @@ const headlessSessionMode = "headless"
 //
 // It takes the whole page at once rather than one item at a time, and that is
 // deliberate: the panes and the session registry are host-wide reads that are
-// identical for every row, so a per-item interface would re-run `wezterm cli
-// list` once per item — dozens of subprocesses for one page load.
+// identical for every row, so a per-item interface would re-run the pane
+// listing once per item — dozens of requests for one page load.
 type ProvenanceResolver interface {
 	Resolve(ctx context.Context, items Items) Provenances
 }
@@ -356,13 +356,13 @@ type hostState struct {
 // provenanceCacheWindow.
 //
 // ⚠️ The mutex guards the cache, NOT the refresh. It is released across the
-// refresh deliberately, because a refresh runs a subprocess — and holding a
+// refresh deliberately, because a refresh makes a network call — and holding a
 // lock across a call that can block is what turns one slow reader into a
 // process-wide outage. The previous shape held it across the whole
 // check-and-refresh and claimed the wait was "bounded rather than unbounded
 // because the owning request's ctx cancellation propagates"; that claim was
 // false whenever the owner's ctx carried no deadline, which is the normal case
-// for a stream handler. Measured 2026-10-03: a wedged `wezterm cli list` held
+// for a stream handler. Measured 2026-10-03: a wedged pane-listing subprocess held
 // the lock for over ten minutes, and every Resolve in the process — the board
 // page, the jump, and every connected stream — queued behind it, while
 // /healthz and the API stayed fast because those never call Resolve.
@@ -375,10 +375,10 @@ type hostState struct {
 //
 // ⚠️ The price of that is staleness: a caller past the window is served a
 // snapshot up to one refresh cycle old, where the previous shape served it a
-// freshly-read one at the cost of the subprocess. Measured on the deployed
+// freshly-read one at the cost of the network call. Measured on the deployed
 // service, that cost was the whole page: a board page loaded after a quiet
 // period — always past the window — took a median 235 ms against 23 ms when
-// the snapshot was fresh, because it waited on `wezterm cli list` before it
+// the snapshot was fresh, because it waited on the pane listing before it
 // could render. A pane listing a second or two old is better than a stalled
 // request, which is the trade the stale-serve branch already made for the
 // concurrent case.
