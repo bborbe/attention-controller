@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the board's hidden-card switch renders only when it has something to hide, and says what it hides.** It was drawn unconditionally, so a board with nothing hidden (the common case — 21 rows and 0 hidden when reported) showed an inert control that the operator read as broken. The filter itself was correct: it removes only `hidden_at` cards, which the store stamps solely from a **park** card's corner X. It is now rendered when `hiddenHidden > 0`, or while `hidden=none` is on the URL so a revealed board can be re-hidden, and its label reads "Hide cards you hid" rather than "Hide hidden cards". Change set: `frontend/src/App.tsx`, `frontend/src/App.test.tsx`, `CHANGELOG.md`. Task: 18d9495e-0ca0-4e5b-a74e-8c8f1076a1ac
+
 ## v0.147.4
 
 - fix: raise `approve-run`'s store client timeout from 5 s to 60 s. A card POST to the local store measured ~5.8 s, so the old cap aborted with `context deadline exceeded ... awaiting headers` and took the fleet's only approval channel dark for every classifier-refused command
