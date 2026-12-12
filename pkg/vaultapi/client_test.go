@@ -113,6 +113,28 @@ var _ = Describe("Client", func() {
 		Expect(document.Body).To(ContainSubstring("did a thing"))
 	})
 
+	It("decodes the envelope whose warnings field is a count, not a list", func() {
+		// ⚠️ The live service answers `"warnings": 11`. Typing the field `[]string`
+		// made EVERY list call fail to decode, and every caller fails open, so the
+		// task index, the goal/topic snapshot and the completed-task read all went
+		// silently empty on the released build. Measured 2026-12-12.
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(
+				`{"items":[{"id":"t-1","title":"A Task","path":"25 Tasks/A Task.md",` +
+					`"claude_session_id":"sess-1"}],"total":1,"warnings":11,` +
+					`"index_age_seconds":9,"vaults":["private-personal"]}`,
+			))
+		}
+		client := vaultapi.NewClient(server.URL, "")
+
+		items, err := client.ListTasks(ctx, vaultapi.TaskFilter{})
+
+		Expect(err).To(BeNil(), "a numeric warnings field must not fail the decode")
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].Title).To(Equal("A Task"))
+	})
+
 	It("returns an error rather than an empty list when vault-api rejects the read", func() {
 		handler = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)

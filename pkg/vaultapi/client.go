@@ -172,10 +172,18 @@ type Client interface {
 }
 
 // listResponse is vault-api's envelope around every list endpoint.
+//
+// ⚠️ `warnings` is a COUNT, not a list. Measured against the live service on
+// 2026-12-12: `GET /api/v1/goals` answers `"warnings": 11`. Typing it `[]string`
+// made every list call fail to decode — `json: cannot unmarshal number into Go
+// struct field listResponse[...].warnings` — which took out the task index, the
+// goal/topic snapshot and the completed-task read at once, silently, because each
+// caller fails open. The field is unused; it is typed correctly so the envelope
+// decodes, and a spec pins the shape.
 type listResponse[T any] struct {
 	Items           []T      `json:"items"`
 	Total           int      `json:"total"`
-	Warnings        []string `json:"warnings"`
+	Warnings        int      `json:"warnings"`
 	IndexAgeSeconds int64    `json:"index_age_seconds"`
 	Vaults          []string `json:"vaults"`
 }
