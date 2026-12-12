@@ -1390,16 +1390,20 @@ func (a *attentionStore) Answer(
 		// worker waits on. A permission card stays OPEN here (the schema's
 		// open→answered trigger is delivery, not the click), so the board cannot
 		// show a parked worker as unblocked before the answer lands; SettleAnswer
-		// takes open→answered once a `delivered` attempt is on record. Every other
-		// class keeps the original immediate AnsweredState: `message` / `ack` cards
-		// are not parked on a worker, and holding them would break the compact-trio,
-		// hook-menu and done-class paths that key on AnsweredState. A `done`-class
-		// claim still parks in awaiting_evidence via parkForEvidence below.
+		// takes open→answered once a `delivered` attempt is on record.
+		//
+		// ⚠️ AMENDED 2026-12-12 — the hold now covers EVERY answer with something
+		// to deliver, not only permission cards. The state write happens after the
+		// answer is stamped (see holdsAnswer in attention-store-hold.go), because
+		// whether the answer
+		// carries delivery is a property of the answer itself. Measured on item
+		// 6365e5cd658b4590df14a880e07cd476: a `message` pick card was settled
+		// `answered` at 12:00:26 while its carrier returned `verdict=retry
+		// reason="pane 5 composer holds text this delivery did not type"` at
+		// 12:01:17 — the card read answered over an answer that had not arrived.
+		// That third state is what SC2 forbids; `answered` now means DELIVERED.
 		if item.AnsweredAt == nil {
 			item.AnsweredAt = &now
-		}
-		if item.AnswerMechanism != PermissionAnswerMechanism {
-			item.State = AnsweredState
 		}
 		item.AnsweredBy = answeredBy
 		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
@@ -1443,6 +1447,15 @@ func (a *attentionStore) Answer(
 		// caller on the same reasoning: one entry per tab, and never backfilled
 		// from the arm, the decision or the single answer.
 		item.Answers = answers
+		// ⚠️ The state write, placed AFTER the answer is stamped because the
+		// decision is a property of the answer: an answer that carries something to
+		// deliver is HELD (open + answered_at) until an arm observes delivery, and
+		// only an answer with nothing to carry settles immediately. This is what
+		// makes `answered` mean "the asking session has it", so no card can read
+		// answered while its answer's last verdict is `retry` (SC2). See holdsAnswer.
+		if !holdsAnswer(*item) {
+			item.State = AnsweredState
+		}
 		// What the store can say about the client that posted the answer, stamped
 		// from the caller for the same reason again and inside this same
 		// compare-and-set, so a rejected answer records no client. A nil value

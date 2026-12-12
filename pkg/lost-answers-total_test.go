@@ -93,6 +93,11 @@ var _ = Describe("Lost-answer total across a restart", func() {
 			nil,
 		)
 		Expect(err).To(BeNil())
+		// ⚠️ Settle to `answered` first: a deliverable answer is HELD (open +
+		// answered_at) since 2026-12-12, and a held card refuses the no-arm close
+		// below. Settling writes no attempt record, so the candidate shape is kept.
+		_, err = store.SettleAnswer(ctx, item.ItemID)
+		Expect(err).To(BeNil())
 		_, err = store.Close(ctx, item.ItemID, "", nil)
 		Expect(err).To(BeNil())
 	}
@@ -192,6 +197,11 @@ var _ = Describe("Lost-answer total across a restart", func() {
 				nil,
 			)
 			Expect(err).To(BeNil())
+			// Settle to `answered`: a deliverable answer is HELD (open +
+			// answered_at) since 2026-12-12, and a held card refuses the no-arm
+			// close below. Settling writes no attempt record of its own.
+			_, err = store.SettleAnswer(ctx, item.ItemID)
+			Expect(err).To(BeNil())
 			reason := ""
 			if outcome == pkg.FailedOutcome {
 				reason = "delivery refused: pane reported a failure"
@@ -285,6 +295,11 @@ var _ = Describe("Lost-answer total excludes answers with nothing to deliver", f
 			answers,
 			nil,
 		)
+		Expect(err).To(BeNil())
+		// Settle to `answered` first: a deliverable answer is HELD (open +
+		// answered_at) since 2026-12-12, and a held card refuses the no-arm close
+		// below. Settling writes no attempt record.
+		_, err = store.SettleAnswer(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		_, err = store.Close(ctx, item.ItemID, "", nil)
 		Expect(err).To(BeNil())
