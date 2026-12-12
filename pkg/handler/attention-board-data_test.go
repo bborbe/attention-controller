@@ -169,7 +169,10 @@ var _ = Describe("the board JSON's per-card data", func() {
 			board := readBoardByID(httpHandler)
 
 			entry := board[item.ItemID]
-			Expect(entry.State).To(Equal(pkg.AnsweredState))
+			// HELD: an answer awaiting delivery is open + answered_at since
+			// 2026-12-12, and the board still serves it with its answer and client.
+			Expect(entry.State).To(Equal(pkg.OpenState))
+			Expect(entry.AnsweredAt).NotTo(BeNil())
 			Expect(entry.AnsweredBy).To(Equal("attention-board"))
 			Expect(entry.Answer).NotTo(BeNil())
 			Expect(entry.Answer.Value).To(Equal("the board"))
