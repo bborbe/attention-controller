@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.148.6
 
 - fix: **the manager-wake pass reads the registry and the transcript index once, not once per manager.** `wakeTranscript` called `GateStates` inside the per-manager loop, and every call re-ran `readSessionStatuses` and `transcripts.Paths()` — the latter a `filepath.Glob(<root>/*/*.jsonl)` over every project directory. A gate state depends only on its session and the pass-level inputs, so the whole cost was repeated for one answer. Measured 2026-12-11 on the live daemon: `gatereads_s / managers` is flat at **112–135 ms** across manager counts 3, 8 and 16 — a per-call cost, not a per-pass one — and one glob over 9 303 project dirs costs 0.29–0.52 s on an idle machine; the pass's own duration had grown past its 10 s interval (`total_s` p90 **19.94 s** over 12 962 passes), so a raise arriving mid-pass waited out the rest of it. The pass now takes one `GateStates` call over the union of every unparked manager's tracked sessions, projects the result onto each manager, and shares `managerOpenView`; the park-answer page read is memoised per pass and still taken only when a manager has a parked session, so a manager with no parks keeps receiving `nil`. Output is unchanged — the states handed to `tracker.Observe` are the same readings, only computed once — and the store arm is untouched. A new spec asserts one call per pass across two managers. Change set: `pkg/manager-wake-job.go`, `pkg/manager-wake-transcript-arm.go`, `pkg/manager-wake-job_test.go`, `CHANGELOG.md`.
 
