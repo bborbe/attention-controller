@@ -175,9 +175,47 @@ type Client interface {
 type listResponse[T any] struct {
 	Items           []T      `json:"items"`
 	Total           int      `json:"total"`
-	Warnings        []string `json:"warnings"`
+	Warnings        Warnings `json:"warnings"`
 	IndexAgeSeconds int64    `json:"index_age_seconds"`
 	Vaults          []string `json:"vaults"`
+}
+
+// Warnings is the envelope's `warnings` field.
+//
+// ⚠️ It is a COUNT, not a list: vault-api declares `Warnings int` and documents
+// it as "files excluded from the index because they could not be parsed or carry
+// a value outside the enum" (vault-api pkg/model.go). This package declared it
+// `[]string` once, and that single disagreement took the board down — every list
+// decode failed with "cannot unmarshal number into Go struct field
+// listResponse[...].warnings of type []string", the task index went empty, and
+// /api/1.0/attention/board answered 500 then timed out writing it (2026-12-12,
+// 18 459 log lines over ~1h15).
+//
+// ⚠️ So it decodes permissively on purpose. Nothing here reads the value, which
+// means a shape this client does not expect can only ever cost a diagnostic —
+// never the board — and the decode must never be what fails a list read. A
+// number, a string list and null all decode; anything else is zero.
+type Warnings int
+
+// UnmarshalJSON accepts every shape the field has had on the wire. It never
+// returns an error: the value is diagnostic, so an unrecognised shape is a zero,
+// not a failed read of the items beside it.
+func (w *Warnings) UnmarshalJSON(data []byte) error {
+	// A JSON number (the producer's documented shape) and null both land here.
+	var count float64
+	if json.Unmarshal(data, &count) == nil {
+		*w = Warnings(count)
+		return nil
+	}
+	// A string list, in case a producer ever reports the excluded files by name
+	// instead of counting them.
+	var list []string
+	if json.Unmarshal(data, &list) == nil {
+		*w = Warnings(len(list))
+		return nil
+	}
+	*w = 0
+	return nil
 }
 
 // NewClient returns a client against baseURL. An empty baseURL falls back to
