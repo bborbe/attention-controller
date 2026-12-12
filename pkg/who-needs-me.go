@@ -121,6 +121,36 @@ type WhoNeedsMeSession struct {
 	Pane string `json:"pane"`
 }
 
+// WhoNeedsMeSectionRow is one row in a rendered section, as DATA.
+//
+// ⚠️ This is not a rendering: it is the typed record a caller formats itself.
+// The sections it fills are `board_missing`, `rendered_panels`, `stuck`,
+// `reapable`, `idle_turn_ended` and `last_closers` — the six the Python
+// `who-needs-me.py` renders beyond `needs-you`.
+type WhoNeedsMeSectionRow struct {
+	// ItemID is the record's item id (the event log's `item_id`).
+	ItemID string `json:"item_id"`
+	// SessionID is the session the record belongs to, or "".
+	SessionID string `json:"session_id"`
+	// Kind is `permission`, `question`, `idle` or `tool`.
+	Kind string `json:"kind"`
+	// Event is the harness event that wrote the record (`Stop`, …), or "".
+	Event string `json:"event,omitempty"`
+	// Detail is the record's human-readable detail, single-lined.
+	Detail string `json:"detail"`
+	// Pane is the record's pane id, or "".
+	Pane string `json:"pane,omitempty"`
+	// AgeSeconds is the whole seconds since the record's timestamp.
+	AgeSeconds int64 `json:"age_seconds"`
+	// CreatedAt is the record's timestamp, RFC3339.
+	CreatedAt string `json:"created_at"`
+	// Closer is the session's live `👤 You:` closer line, or the record detail.
+	Closer string `json:"closer,omitempty"`
+	// Class is the `last_closers` class: `ask`, `routine`, `parked-wait` or
+	// `none`. Empty on every other section.
+	Class string `json:"class,omitempty"`
+}
+
 // WhoNeedsMePane is one live WezTerm pane.
 type WhoNeedsMePane struct {
 	// PaneID is WezTerm's pane number.
@@ -143,6 +173,15 @@ type WhoNeedsMeFeed struct {
 	Sessions []WhoNeedsMeSession `json:"sessions"`
 	// Panes is the live pane listing.
 	Panes []WhoNeedsMePane `json:"panes"`
+	// RenderedPanels is the `Rendered panels` section: `Stop`-written closer
+	// panels still waiting on the operator.
+	RenderedPanels []WhoNeedsMeSectionRow `json:"rendered_panels"`
+	// Stuck is the `Probably stuck > Nm` section: tool calls open past the
+	// threshold.
+	Stuck []WhoNeedsMeSectionRow `json:"stuck"`
+	// BoardMissing is the `Board card missing` section: open gates the event log
+	// holds and the store did not card.
+	BoardMissing []WhoNeedsMeSectionRow `json:"board_missing"`
 }
 
 //counterfeiter:generate -o ../mocks/who-needs-me-reader.go --fake-name WhoNeedsMeReader . WhoNeedsMeReader
@@ -216,6 +255,15 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt < rows[j].CreatedAt })
 	sessions, panes, sources := r.hostSnapshot(ctx, now)
+	// The store's carded set is the session ids it returned; the event log's
+	// uncarded gates are `board_missing`.
+	carded := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if sessionID := sessionIDFromItem(item); sessionID != "" {
+			carded[sessionID] = struct{}{}
+		}
+	}
+	sections := r.buildSections(ctx, now, storeNeeds(items, provenances), carded, true)
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -223,10 +271,13 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 			Registry: sources.Registry,
 			Panes:    sources.Panes,
 		},
-		GeneratedAt: now.Format(whoNeedsMeTimeFormat),
-		Items:       rows,
-		Sessions:    sessions,
-		Panes:       panes,
+		GeneratedAt:    now.Format(whoNeedsMeTimeFormat),
+		Items:          rows,
+		Sessions:       sessions,
+		Panes:          panes,
+		RenderedPanels: sections.RenderedPanels,
+		Stuck:          sections.Stuck,
+		BoardMissing:   sections.BoardMissing,
 	}, nil
 }
 
@@ -400,6 +451,7 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
+	sections := r.buildSections(ctx, now, nil, nil, false)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{
@@ -407,10 +459,13 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 			Registry: hostSources.Registry,
 			Panes:    hostSources.Panes,
 		},
-		GeneratedAt: now.Format(whoNeedsMeTimeFormat),
-		Items:       rows,
-		Sessions:    sessions,
-		Panes:       panes,
+		GeneratedAt:    now.Format(whoNeedsMeTimeFormat),
+		Items:          rows,
+		Sessions:       sessions,
+		Panes:          panes,
+		RenderedPanels: sections.RenderedPanels,
+		Stuck:          sections.Stuck,
+		BoardMissing:   sections.BoardMissing,
 	}, nil
 }
 
