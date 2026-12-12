@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.147.0
 
 - fix: the sweep-gate loop's state moves to this service's own root — `pkg/sweep-gate-notify-job.go` now writes `~/Library/Application Support/attention-controller/sweep-gate-loop`, the fifth and last of the job folders moved off `~/.claude/state`. Its readers follow in claude-supervisor (`pkg/managerliveness`, `manager-liveness.py`, `manager-predispatch.py`, `reset.py`, `stop-probe.py`), and the live `~/.claude/scripts/sweep-gate-adhoc.py` reads the new path with a fallback to the old one so the file stays readable across the deploy window. Change set: `pkg/sweep-gate-notify-job.go`, `CHANGELOG.md`. Task: 34976EE5-24D6-4236-97D9-E1533EE4FB2F
 
