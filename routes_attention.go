@@ -36,12 +36,20 @@ func registerAttentionAPIRoutes(
 	spawnerToken string,
 	refusals pkg.AnswerRefusalCounter,
 ) {
-	// The spawner binds a token to the child it just created. Registered only when
-	// both the registry and the spawner credential exist: a route that answers 200
-	// for a registration that cannot happen is a control presented as working that
-	// is not, and on the bearer-gated listener (which passes no registry) it would
-	// also be dead.
-	if childTokens != nil && spawnerToken != "" {
+	// The spawner binds a token to the child it just created.
+	//
+	// ⚠️ Mounted whenever a registry exists, NOT only when a spawner credential
+	// does. Gating the route on the credential made an unconfigured deployment
+	// answer 404 — indistinguishable from a wrong URL — and that is exactly how
+	// the child-token binding went missing in production: the spawner POSTed here,
+	// got a 404, treated it as non-fatal, and every session-record write for that
+	// child was refused 403 thereafter with nothing naming the cause. The handler
+	// already fails closed (503 "child token registration is disabled" when no
+	// spawner token is configured), so mounting it unconditionally cannot turn
+	// registration into an open door; it only makes the misconfiguration legible.
+	//
+	// The bearer-gated listener still passes no registry, so this stays off it.
+	if childTokens != nil {
 		router.Path("/api/1.0/attention-child-token").
 			Methods(http.MethodPost).
 			Handler(factory.CreateChildTokenPostHandler(childTokens, spawnerToken))
