@@ -350,7 +350,7 @@ func (c *SweepGateGoClassifier) currentState(
 	instant := now.Time()
 	SweepGateEnrichLiveness(tracked, registry, feed, c.heartbeatDir, instant)
 
-	busy := SweepGateReadBusySince(stateDir, subject)
+	busy := SweepGateReadBusySince(ctx, stateDir, subject)
 	SweepGateApplyStuck(tracked, registry, busy, instant)
 
 	out := make(map[string]sweepGateSnapshotTask, len(tracked))
@@ -375,7 +375,11 @@ func (c *SweepGateGoClassifier) currentState(
 //
 // The gate has already persisted `busy_since` for this tick; replaying it yields
 // the same stuck flags without writing anything back.
-func SweepGateReadBusySince(stateDir, subject string) map[string]SweepGateBusy {
+func SweepGateReadBusySince(
+	ctx context.Context,
+	stateDir string,
+	subject string,
+) map[string]SweepGateBusy {
 	path := filepath.Join(stateDir, sweepGateSlug(subject)+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -392,7 +396,7 @@ func SweepGateReadBusySince(stateDir, subject string) map[string]SweepGateBusy {
 	}
 	out := make(map[string]SweepGateBusy, len(state.BusySince))
 	for name, entry := range state.BusySince {
-		instant, err := libtime.ParseDateTime(context.Background(), entry.Since)
+		instant, err := libtime.ParseDateTime(ctx, entry.Since)
 		if err != nil {
 			continue
 		}
