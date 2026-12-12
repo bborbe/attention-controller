@@ -24,7 +24,7 @@ import (
 func managerAnswerViewReference(items Items) map[string]ManagerParkAnswer {
 	want := make(map[string]ManagerParkAnswer, len(items))
 	keep := func(key string, answer ManagerParkAnswer) {
-		if prev, ok := want[key]; ok && !answer.CreatedAt.Time().After(prev.CreatedAt.Time()) {
+		if prev, ok := want[key]; ok && !answer.AnsweredAt.Time().After(prev.AnsweredAt.Time()) {
 			return
 		}
 		want[key] = answer
@@ -34,6 +34,9 @@ func managerAnswerViewReference(items Items) map[string]ManagerParkAnswer {
 			continue
 		}
 		answer := ManagerParkAnswer{ItemID: item.ItemID, CreatedAt: item.CreatedAt}
+		if item.AnsweredAt != nil {
+			answer.AnsweredAt = *item.AnsweredAt
+		}
 		answer.Answer = item.Answer.Value
 		if item.ProducerID != "" {
 			keep(string(item.ProducerID), answer)

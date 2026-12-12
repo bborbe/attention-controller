@@ -266,19 +266,36 @@ func expectQuestionCardAnswerSuppressesRepost() {
 	byProducer.ParkSince["abcdef12"] = since
 	byProducer.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
 		"abcdef12-3456-4789-8abc-def012345678": {
-			ItemID:    "item-1",
-			CreatedAt: since.Add(libtime.Duration(time.Minute)),
+			ItemID:     "item-1",
+			CreatedAt:  since,
+			AnsweredAt: since.Add(libtime.Duration(time.Minute)),
 		},
 	}}
 	Expect(managerRepostPlan(byProducer)).To(BeEmpty())
+
+	By("suppressing on the ANSWER time, not the ask time")
+	// ⚠️ The normal first-park shape: the question was ASKED before the park
+	// clock started (created_at < park_since) and ANSWERED after it. Comparing
+	// created_at suppresses nothing here — the defect the bot review found.
+	askedEarlier := managerGateHistoryRepostInput()
+	askedEarlier.ParkSince["abcdef12"] = since
+	askedEarlier.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
+		"abcdef12-3456-4789-8abc-def012345678": {
+			ItemID:     "item-1",
+			CreatedAt:  since.Add(-libtime.Duration(time.Minute)),
+			AnsweredAt: since.Add(libtime.Duration(time.Minute)),
+		},
+	}}
+	Expect(managerRepostPlan(askedEarlier)).To(BeEmpty())
 
 	By("re-posting when only ANOTHER session was answered")
 	other := managerGateHistoryRepostInput()
 	other.ParkSince["abcdef12"] = since
 	other.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
 		"99999999-3456-4789-8abc-def012345678": {
-			ItemID:    "item-2",
-			CreatedAt: since.Add(libtime.Duration(time.Minute)),
+			ItemID:     "item-2",
+			CreatedAt:  since,
+			AnsweredAt: since.Add(libtime.Duration(time.Minute)),
 		},
 	}}
 	Expect(managerRepostPlan(other)).To(HaveLen(1))
@@ -293,7 +310,11 @@ func expectAnswerPredatingParkDoesNotSuppress() {
 	after := managerGateHistoryRepostInput()
 	after.ParkSince["abcdef12"] = since
 	after.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
-		"abcdef12": {ItemID: "item-1", CreatedAt: since.Add(libtime.Duration(time.Minute))},
+		"abcdef12": {
+			ItemID:     "item-1",
+			CreatedAt:  since,
+			AnsweredAt: since.Add(libtime.Duration(time.Minute)),
+		},
 	}}
 	Expect(managerRepostPlan(after)).To(BeEmpty())
 
@@ -301,14 +322,22 @@ func expectAnswerPredatingParkDoesNotSuppress() {
 	before := managerGateHistoryRepostInput()
 	before.ParkSince["abcdef12"] = since
 	before.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
-		"abcdef12": {ItemID: "item-1", CreatedAt: since.Add(-libtime.Duration(time.Minute))},
+		"abcdef12": {
+			ItemID:     "item-1",
+			CreatedAt:  since,
+			AnsweredAt: since.Add(-libtime.Duration(time.Minute)),
+		},
 	}}
 	Expect(managerRepostPlan(before)).To(HaveLen(1))
 
 	By("re-posting when the caller has no park clock at all")
 	undated := managerGateHistoryRepostInput()
 	undated.Answered = &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{
-		"abcdef12": {ItemID: "item-1", CreatedAt: since.Add(libtime.Duration(time.Minute))},
+		"abcdef12": {
+			ItemID:     "item-1",
+			CreatedAt:  since,
+			AnsweredAt: since.Add(libtime.Duration(time.Minute)),
+		},
 	}}
 	Expect(managerRepostPlan(undated)).To(HaveLen(1))
 	Expect(managerAnswerCoversCurrentPark(

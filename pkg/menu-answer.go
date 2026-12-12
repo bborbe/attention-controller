@@ -117,6 +117,11 @@ type menuProgress struct {
 	retryRecorded bool
 	// done marks a card that reached a terminal outcome, so it is not retried.
 	done bool
+	// submitSent reports that the bare `Submit` row's Enter has been sent. It
+	// lives here, not in finishMenu's frame: a retry cycle re-enters finishMenu,
+	// and a fresh local guard would send a second Enter into the session's
+	// composer.
+	submitSent bool
 }
 
 // MenuQuestion is one question unit of an open AskUserQuestion menu: the tab the
@@ -724,7 +729,7 @@ func (j *menuAnswerJob) answerOnce(
 	progress *menuProgress,
 ) (DeliveryVerdict, string) {
 	if progress.typed {
-		return j.finishMenu(ctx, pane, keys)
+		return j.finishMenu(ctx, pane, keys, progress)
 	}
 	text, ok := j.writer.Text(ctx, pane)
 	if !ok {
@@ -751,7 +756,7 @@ func (j *menuAnswerJob) answerOnce(
 		}
 		time.Sleep(settle)
 	}
-	return j.finishMenu(ctx, pane, keys)
+	return j.finishMenu(ctx, pane, keys, progress)
 }
 
 // retry logs a cycle that delivered nothing, records that this arm looked, and
@@ -897,26 +902,20 @@ func (j *menuAnswerJob) deliverHeadless(
 	}
 }
 
-// settleQuietly marks the card terminal WITHOUT recording an attempt.
-//
-// It is for the verdicts that mean "nothing was attempted and nothing failed": a
-// pane-less session, or a gate that is already resolved. The store has no
-// outcome for "not ours to deliver", and recording `failed` would render an
-// undeliverable card for a failure that did not happen — the normal shape for
-// every headless `sdk-cli` session's cards.
 // submitReviewRow submits a review screen and reports whether the pane showed
 // one. Two generations are accepted: the older `N. Submit answers` row, whose
 // own digit is read off the screen, and the current bare `Submit` row, which
 // Enter submits.
 //
-// ⚠️ The bare Submit is sent at most once (`sent`). A repeated Enter on a review
-// screen that is slow to redraw submits twice, and the second one lands in the
-// session's composer as a bare prompt.
+// ⚠️ The bare Submit is sent at most once, guarded on `progress` so it survives
+// a retry cycle. A repeated Enter on a review screen that is slow to redraw
+// submits twice, and the second one lands in the session's composer as a bare
+// prompt.
 func (j *menuAnswerJob) submitReviewRow(
 	ctx context.Context,
 	pane int,
 	text string,
-	sent *bool,
+	progress *menuProgress,
 ) bool {
 	if submit := submitRowPattern.FindAllStringSubmatch(text, -1); len(submit) > 0 {
 		// The row's own digit, read off the screen — the last match wins, as the
@@ -929,8 +928,8 @@ func (j *menuAnswerJob) submitReviewRow(
 	if !bareSubmitRowPattern.MatchString(text) {
 		return false
 	}
-	if !*sent {
-		*sent = true
+	if !progress.submitSent {
+		progress.submitSent = true
 		if err := j.writer.SendText(ctx, pane, "\r"); err != nil {
 			glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
 		}
@@ -967,6 +966,13 @@ func firstLine(text string) string {
 	return line
 }
 
+// settleQuietly marks the card terminal WITHOUT recording an attempt.
+//
+// It is for the verdicts that mean "nothing was attempted and nothing failed": a
+// pane-less session, or a gate that is already resolved. The store has no
+// outcome for "not ours to deliver", and recording `failed` would render an
+// undeliverable card for a failure that did not happen — the normal shape for
+// every headless `sdk-cli` session's cards.
 func (j *menuAnswerJob) settleQuietly(
 	item Item,
 	progress *menuProgress,
@@ -1028,10 +1034,10 @@ func (j *menuAnswerJob) finishMenu(
 	ctx context.Context,
 	pane int,
 	keys []string,
+	progress *menuProgress,
 ) (DeliveryVerdict, string) {
 	cancelled := len(keys) == 1 && keys[0] == menuCancel
 	picked := describeKeys(keys)
-	sentBareSubmit := false
 	for i := 0; i < j.submitPolls; i++ {
 		if err := ctx.Err(); err != nil {
 			return DeliveryRetry, "context cancelled while confirming the menu closed"
@@ -1044,7 +1050,7 @@ func (j *menuAnswerJob) finishMenu(
 			// happened — the false-`ok` failure this arm exists to avoid.
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " unreadable"
 		}
-		if j.submitReviewRow(ctx, pane, text, &sentBareSubmit) {
+		if j.submitReviewRow(ctx, pane, text, progress) {
 			time.Sleep(j.keySettle * 2)
 			continue
 		}

@@ -27,6 +27,14 @@ type managerParkAnswerRow struct {
 	ProducerID string           `json:"producer_id"`
 	ItemID     ItemID           `json:"item_id"`
 	CreatedAt  libtime.DateTime `json:"created_at"`
+	// AnsweredAt is when the operator answered, which is the only field the
+	// suppression may compare against a park clock.
+	//
+	// ⚠️ `created_at` is the ASK time. Comparing it to `park_since` (the first
+	// wake pass that observed the park) fails for the normal first-park case — the
+	// question was asked before the park clock started — so the suppression never
+	// fired (found by the bot review on #555, 2026-12-12).
+	AnsweredAt libtime.DateTime `json:"answered_at"`
 	Answer     *Answer          `json:"answer"`
 }
 
@@ -56,7 +64,11 @@ func managerAnswerView(ctx context.Context, body []byte) (*ManagerAnswerView, er
 		if row.Answer == nil {
 			continue
 		}
-		answer := ManagerParkAnswer{ItemID: row.ItemID, CreatedAt: row.CreatedAt}
+		answer := ManagerParkAnswer{
+			ItemID:     row.ItemID,
+			CreatedAt:  row.CreatedAt,
+			AnsweredAt: row.AnsweredAt,
+		}
 		answer.Answer = row.Answer.Value
 		// ⚠️ Keyed by PRODUCER, not only by the `park:` prefix. A park re-post is
 		// suppressed by an answer to the QUESTION card too (its dedup key is a
@@ -80,9 +92,9 @@ func managerAnswerView(ctx context.Context, body []byte) (*ManagerAnswerView, er
 	return view, nil
 }
 
-// keepNewest stores answer under key unless a newer row already holds it.
+// keepNewest stores answer under key unless a newer ANSWER already holds it.
 func keepNewest(view map[string]ManagerParkAnswer, key string, answer ManagerParkAnswer) {
-	if prev, ok := view[key]; ok && !answer.CreatedAt.Time().After(prev.CreatedAt.Time()) {
+	if prev, ok := view[key]; ok && !answer.AnsweredAt.Time().After(prev.AnsweredAt.Time()) {
 		return
 	}
 	view[key] = answer

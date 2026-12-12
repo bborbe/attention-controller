@@ -25,9 +25,13 @@ type ManagerOpenView struct {
 
 // ManagerParkAnswer is one answered `park:<sid8>` history row.
 type ManagerParkAnswer struct {
-	ItemID    ItemID
+	ItemID ItemID
+	// CreatedAt is when the card was ASKED. Never compare it to a park clock.
 	CreatedAt libtime.DateTime
-	Answer    string
+	// AnsweredAt is when the operator answered — the only timestamp the
+	// suppression may compare against `park_since`.
+	AnsweredAt libtime.DateTime
+	Answer     string
 }
 
 // ManagerAnswerView is the answered park rows, keyed by the 8-char session
@@ -223,7 +227,9 @@ func managerAnswerCoversCurrentPark(row ManagerParkAnswer, since *libtime.DateTi
 	if since == nil {
 		return false
 	}
-	return row.CreatedAt.Time().After(since.Time())
+	// ⚠️ AnsweredAt, never CreatedAt: the ask predates the park clock in the
+	// normal first-park case, so a CreatedAt comparison suppresses nothing.
+	return row.AnsweredAt.Time().After(since.Time())
 }
 
 // managerRepostMechanism is the card shape a park reason gets.
