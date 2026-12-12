@@ -133,4 +133,59 @@ var _ = Describe("Client", func() {
 		Expect(err).NotTo(BeNil())
 		Expect(requests).To(BeEmpty())
 	})
+
+	// ⚠️ The regression this file exists for. vault-api answers `"warnings": 11`
+	// — a JSON number, the count of files it could not index — and this client
+	// declared the field `[]string`. The decode then failed on every list read,
+	// the task index went empty, and /api/1.0/attention/board returned 500 with
+	// the whole attention surface dark behind it (2026-12-12). A numeric
+	// `warnings` is the producer's NORMAL shape, so it is exercised against all
+	// three list endpoints, not only goals.
+	DescribeTable("decodes a numeric warnings on every list endpoint",
+		func(read func(vaultapi.Client) error) {
+			handler = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"items":[],"total":0,"warnings":11,` +
+					`"index_age_seconds":8,"vaults":["private-personal"]}`))
+			}
+			client := vaultapi.NewClient(server.URL, "")
+			Expect(read(client)).To(BeNil())
+		},
+		Entry("goals", func(client vaultapi.Client) error {
+			_, err := client.ListGoals(ctx)
+			return err
+		}),
+		Entry("tasks", func(client vaultapi.Client) error {
+			_, err := client.ListTasks(ctx, vaultapi.TaskFilter{})
+			return err
+		}),
+		Entry("topics", func(client vaultapi.Client) error {
+			_, err := client.ListTopics(ctx)
+			return err
+		}),
+	)
+
+	It("keeps the items beside a warnings shape it does not recognise", func() {
+		// The value is diagnostic and never read, so no shape of it may cost the
+		// items next to it — that is exactly how the board went dark.
+		for _, warnings := range []string{
+			`11`,
+			`11.0`,
+			`null`,
+			`["could not parse a.md","could not parse b.md"]`,
+			`[]`,
+			`"unexpected"`,
+			`true`,
+		} {
+			handler = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"items":[{"id":"g-1","title":"A Goal"}],` +
+					`"total":1,"warnings":` + warnings + `}`))
+			}
+			client := vaultapi.NewClient(server.URL, "")
+			goals, err := client.ListGoals(ctx)
+			Expect(err).To(BeNil(), "warnings=%s", warnings)
+			Expect(goals).To(HaveLen(1), "warnings=%s", warnings)
+		}
+	})
 })
