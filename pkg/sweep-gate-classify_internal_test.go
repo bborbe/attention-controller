@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
+)
+
+// sweepGateFailingClient fails the first call the classifier makes.
+type sweepGateFailingClient struct {
+	sweepGateFakeClient
+}
+
+func (c *sweepGateFailingClient) ListGoals(_ context.Context) ([]vaultapi.GoalItem, error) {
+	return nil, errors.New("vault-api is down")
+}
+
+var _ = Describe("sweep gate classifier", func() {
+	Describe("SweepGateFailOpenReason", func() {
+		It("returns the text after the marker with the strip set the script used", func() {
+			// The script stripped ` :)` from both ends.
+			Expect(SweepGateFailOpenReason("noise fail-open: unreadable subject :)")).To(
+				Equal("unreadable subject"),
+			)
+		})
+
+		It("returns empty for a verdict that is not a fail-open", func() {
+			Expect(SweepGateFailOpenReason("recorded_at=2026-12-12T01:00:00Z")).To(BeEmpty())
+		})
+	})
+
+	Describe("SweepGateClassifyDiff", func() {
+		row := func(status, phase, liveness string, stuck bool) sweepGateSnapshotTask {
+			return sweepGateSnapshotTask{
+				Status: status, Phase: phase, Liveness: liveness, Stuck: stuck,
+			}
+		}
+
+		It("emits one event per named kind, and ignores a new member", func() {
+			prev := map[string]sweepGateSnapshotTask{
+				"Closed":    row("in_progress", "execution", "live", false),
+				"Review":    row("in_progress", "execution", "live", false),
+				"Parked":    row("in_progress", "execution", "live", false),
+				"Stuck":     row("in_progress", "execution", "live", false),
+				"Gone":      row("in_progress", "execution", "live", false),
+				"Untouched": row("in_progress", "execution", "live", false),
+			}
+			cur := map[string]sweepGateSnapshotTask{
+				"Closed":    row("completed", "execution", "none", false),
+				"Review":    row("in_progress", "human_review", "live", false),
+				"Parked":    row("in_progress", "execution", "parked", false),
+				"Stuck":     row("in_progress", "execution", "live", true),
+				"Gone":      row("in_progress", "execution", "none", false),
+				"Untouched": row("in_progress", "execution", "live", false),
+				"Brand New": row("in_progress", "execution", "live", false),
+			}
+
+			Expect(SweepGateClassifyDiff(prev, cur)).To(Equal([]string{
+				"completed: Closed",
+				"worker gone: Gone",
+				"gate raised: Parked",
+				"human_review: Review",
+				"stuck: Stuck",
+			}))
+		})
+
+		It("emits nothing when the rows are unchanged", func() {
+			same := map[string]sweepGateSnapshotTask{
+				"A": row("in_progress", "execution", "live", false),
+			}
+			Expect(SweepGateClassifyDiff(same, same)).To(BeEmpty())
+		})
+	})
+
+	Describe("gate-verdict fail-open", func() {
+		It("emits once per distinct reason and stays quiet on a repeat", func() {
+			dir := GinkgoT().TempDir()
+			classifier := NewSweepGateGoClassifier(nil, nil, libtime.NewCurrentDateTime())
+			verdict := "noise fail-open: unreadable registry"
+
+			first, err := classifier.Classify(
+				context.Background(),
+				"Some Goal",
+				"private-personal",
+				verdict,
+				dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(first.ExitCode).To(Equal(sweepGateClassifyActionableCode))
+			Expect(first.Output).To(Equal("fail-open: unreadable registry"))
+
+			second, err := classifier.Classify(
+				context.Background(),
+				"Some Goal",
+				"private-personal",
+				verdict,
+				dir,
+			)
+			Expect(err).To(BeNil())
+			// Same reason: suppressed, and a quiet run is exit 0 with no output.
+			Expect(second.ExitCode).To(Equal(0))
+			Expect(second.Output).To(BeEmpty())
+
+			// A DIFFERENT reason notifies again.
+			third, err := classifier.Classify(
+				context.Background(),
+				"Some Goal",
+				"private-personal",
+				"fail-open: unreadable subject",
+				dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(third.Output).To(Equal("fail-open: unreadable subject"))
+		})
+
+		It("keeps the previous task state rather than diffing against nothing", func() {
+			dir := GinkgoT().TempDir()
+			classifier := NewSweepGateGoClassifier(nil, nil, libtime.NewCurrentDateTime())
+			path := SweepGateSnapshotPath(dir, "Some Goal")
+			Expect(SweepGateSaveSnapshot(path, map[string]sweepGateSnapshotTask{
+				"Kept": {Status: "in_progress"},
+			}, "", nil, libtime.NewCurrentDateTime().Now())).To(Succeed())
+
+			_, err := classifier.Classify(
+				context.Background(), "Some Goal", "private-personal", "fail-open: boom", dir,
+			)
+			Expect(err).To(BeNil())
+
+			snapshot := SweepGateLoadSnapshot(path)
+			Expect(snapshot).NotTo(BeNil())
+			Expect(snapshot.Tasks).To(HaveKey("Kept"))
+			Expect(snapshot.FailOpen).NotTo(BeNil())
+			Expect(*snapshot.FailOpen).To(Equal("boom"))
+		})
+	})
+
+	Describe("crash fail-open", func() {
+		It("emits the classifier-error line once per distinct text", func() {
+			dir := GinkgoT().TempDir()
+			classifier := NewSweepGateGoClassifier(
+				&sweepGateFailingClient{}, nil, libtime.NewCurrentDateTime(),
+			)
+
+			first, err := classifier.Classify(
+				context.Background(),
+				"Some Goal",
+				"private-personal",
+				"",
+				dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(first.ExitCode).To(Equal(sweepGateClassifyActionableCode))
+			// The prefix is fixed; the text after it is this port's own error, which
+			// is what SC3(c) requires now that a Python class name has no counterpart.
+			Expect(first.Output).To(HavePrefix("fail-open: classifier error: "))
+
+			second, err := classifier.Classify(
+				context.Background(),
+				"Some Goal",
+				"private-personal",
+				"",
+				dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(second.ExitCode).To(Equal(0))
+			Expect(second.Output).To(BeEmpty())
+		})
+	})
+
+	Describe("snapshot persistence", func() {
+		It("round-trips and appends to the history file", func() {
+			dir := GinkgoT().TempDir()
+			path := SweepGateSnapshotPath(dir, "Some Goal")
+			Expect(SweepGateSaveSnapshot(path, map[string]sweepGateSnapshotTask{
+				"Row": {Status: "in_progress", Liveness: "live"},
+			}, "", []string{"stuck: Row"}, libtime.NewCurrentDateTime().Now())).To(Succeed())
+
+			snapshot := SweepGateLoadSnapshot(path)
+			Expect(snapshot).NotTo(BeNil())
+			Expect(snapshot.Events).To(Equal([]string{"stuck: Row"}))
+			Expect(snapshot.FailOpen).To(BeNil())
+
+			history := filepath.Join(dir, sweepGateSlug("Some Goal")+".snapshot.history.jsonl")
+			Expect(history).To(BeAnExistingFile())
+		})
+
+		It("treats a snapshot without a tasks key as no baseline", func() {
+			dir := GinkgoT().TempDir()
+			path := filepath.Join(dir, "bad.snapshot.json")
+			Expect(os.WriteFile(path, []byte(`{"events":[]}`), 0o600)).To(Succeed())
+			Expect(SweepGateLoadSnapshot(path)).To(BeNil())
+		})
+	})
+})

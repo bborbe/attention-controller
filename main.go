@@ -1505,7 +1505,7 @@ func (a *application) addInProcessJobs(
 	// only the 3600 s lifecycle moves in here.
 	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
 		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
-		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
 	)
 	if err != nil {
 		return errors.Wrap(ctx, err, "create sweep gate notify job failed")

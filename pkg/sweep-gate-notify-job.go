@@ -130,15 +130,6 @@ const (
 	sweepGateManagersEnv  = "SWEEP_GATE_MANAGERS"
 	sweepGatePythonBinary = "/usr/bin/python3"
 
-	// sweepGateGoBinaryArm64 / sweepGateGoBinaryAMD64 are the Homebrew cask paths
-	// the classifier's one-shot mode runs from.
-	//
-	// ⚠️ Never ~/.local/bin/claude-wrapper: that directory is the shadow pile the
-	// install channel is retiring, and a lookup reaching it would run whatever stale
-	// copy happens to sit there instead of the cask the operator installed.
-	sweepGateGoBinaryArm64 = "/opt/homebrew/bin/claude-wrapper"
-	sweepGateGoBinaryAMD64 = "/usr/local/bin/claude-wrapper"
-
 	// The timeouts bound one subprocess each. The tick's sits far above the
 	// measured ~17 s per-subject cost while still bounding a hung interpreter; the
 	// three others sit under the interval so a stalled far end costs one subject
@@ -1620,17 +1611,6 @@ func (c *sweepGateBinaryClassifier) Classify(
 	return SweepGateClassifyResult{ExitCode: code, Output: output}, nil
 }
 
-// sweepGateGoBinary resolves the daemon that carries the classifier's one-shot
-// mode, returning the first Homebrew cask path that exists.
-func sweepGateGoBinary() string {
-	for _, candidate := range []string{sweepGateGoBinaryArm64, sweepGateGoBinaryAMD64} {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
-	}
-	return sweepGateGoBinaryArm64
-}
-
 // NewSweepGateCommandCardPoster builds the poster over attention-ask.py.
 func NewSweepGateCommandCardPoster(python, script string) SweepGateCardPoster {
 	return &sweepGateCommandCardPoster{python: python, script: script}
@@ -1750,6 +1730,7 @@ func NewDefaultSweepGateNotifyJob(
 	vaultPages *vaultapi.Pages,
 	vaultName string,
 	vaultClient vaultapi.Client,
+	store AttentionStore,
 ) (run.Func, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1765,10 +1746,17 @@ func NewDefaultSweepGateNotifyJob(
 		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, personal),
 		NewSweepGateDaemonGate(sweepGateDaemonBaseURL),
 		NewSweepGateDaemonChecker(sweepGateDaemonBaseURL),
-		// ⚠️ The classifier runs the daemon binary's `classify` mode, not a script:
-		// the rules it diffs live in the daemon's own package, so a Python copy was
-		// a second implementation frozen at the moment it was vendored.
-		NewSweepGateBinaryClassifier(sweepGateGoBinary()),
+		// ⚠️ The classifier runs IN-PROCESS. It was the last caller spawning a
+		// subprocess copy of the gate's rules — first a Python script, then the
+		// daemon binary's `classify` mode — and those rules now live in this
+		// package: it reads the vault through vault-api and the gate's own state
+		// from the store, so no child process and no second frontmatter parse
+		// remain.
+		NewSweepGateGoClassifier(
+			vaultClient,
+			store,
+			libtime.NewCurrentDateTime(),
+		),
 		// ⚠️ The ad-hoc pass reads vault-api and the registry in-process. It used
 		// to spawn `sweep-gate-adhoc.py`, which scanned every vault's task
 		// frontmatter to decide what "anchored" means; that is exactly the join

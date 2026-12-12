@@ -35,8 +35,9 @@ func pagesOfVault(dir string) *vaultapi.Pages {
 
 // goalItemsOf reads `<dir>/24 Goals/*.md` into vault-api's goal projection.
 func goalItemsOf(dir string) []vaultapi.GoalItem {
-	items := make([]vaultapi.GoalItem, 0, len(markdownNames(filepath.Join(dir, "24 Goals"))))
-	for _, name := range markdownNames(filepath.Join(dir, "24 Goals")) {
+	names := markdownNames(filepath.Join(dir, "24 Goals"))
+	items := make([]vaultapi.GoalItem, 0, len(names))
+	for _, name := range names {
 		body := readFixture(filepath.Join(dir, "24 Goals", name))
 		items = append(items, vaultapi.GoalItem{
 			Title:           strings.TrimSuffix(name, ".md"),
@@ -50,8 +51,9 @@ func goalItemsOf(dir string) []vaultapi.GoalItem {
 // topicItemsOf reads `<dir>/23 Topics/*.md` into vault-api's topic projection,
 // carrying the page's `## Goals` membership.
 func topicItemsOf(dir string) []vaultapi.TopicItem {
-	items := make([]vaultapi.TopicItem, 0, len(markdownNames(filepath.Join(dir, "23 Topics"))))
-	for _, name := range markdownNames(filepath.Join(dir, "23 Topics")) {
+	names := markdownNames(filepath.Join(dir, "23 Topics"))
+	items := make([]vaultapi.TopicItem, 0, len(names))
+	for _, name := range names {
 		body := readFixture(filepath.Join(dir, "23 Topics", name))
 		items = append(items, vaultapi.TopicItem{
 			Title:           strings.TrimSuffix(name, ".md"),
