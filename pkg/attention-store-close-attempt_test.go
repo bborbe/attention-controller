@@ -67,6 +67,13 @@ var _ = Describe("AttentionStore close-path delivery record", func() {
 			nil,
 		)
 		Expect(err).To(BeNil())
+		// ⚠️ Settle the answer to `answered`: since 2026-12-12 a deliverable answer
+		// is HELD (open + answered_at) until an arm observes delivery, and these
+		// specs exercise the close paths of an ANSWERED card. Settling writes no
+		// attempt record, so the "no arm ever looked" shape these specs assert is
+		// preserved.
+		_, err = store.SettleAnswer(ctx, id)
+		Expect(err).To(BeNil())
 		return id
 	}
 
