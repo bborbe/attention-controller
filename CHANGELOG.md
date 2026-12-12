@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.148.5
 
 - fix: **an unreadable session ledger no longer sends an answerable card to the operator.** `OwnerTierFor` resolved a `ledger.List` error straight to `OperatorTarget, false`, and the store turns that into `UndeterminedTarget` — which is terminal: an operator card carries no `escalate_at` and a card does not re-target, so one transient Bolt read failure parked the card on the operator's board permanently. The ledger supplies only the SPAWNER chain; the producer's own subject comes from the vault, which is still readable, so a failed read now degrades to the ledger-less walk and returns the producer's own goal, or the fleet when nothing resolves. The operator stays reserved for a card that resolves to nothing at all (a nil vault, `ownerTierOf`'s own arm), so the fail-open direction is narrowed, never reversed. The failure is now logged (`action=owner_tier_ledger_unreadable`), which it never was. Falsifiable: measured 2026-12-12, the same `fleet-keeper` cron card — identical producer, kind, payload and dedup key — stored `fleet` on 2026-12-09 and `operator` on 2026-12-10/11/12, and an identical cron probe stored `fleet` minutes after a real one stored `operator`. Two new specs pin the error path: an erroring ledger with a resolvable producer returns that goal, and with nothing resolvable returns `fleet`; both fail against the pre-fix `OperatorTarget, false`. Change set: `pkg/owner-tier.go`, `pkg/owner-tier_test.go`, `CHANGELOG.md`. Task: 530D719E-6D9D-42A1-89CF-1A8CCB0C21E9
 ## v0.148.4
