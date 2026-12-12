@@ -158,21 +158,32 @@ func (p *wakePass) managerStoreViews(
 		return open, nil
 	}
 	// ⚠️ Memoised per pass, and still gated on a park: a manager with no parked
-	// session keeps getting nil, exactly as before, but the History read itself
+	// session keeps getting nil, exactly as before, but the page read itself
 	// happens once rather than once per parked manager. The view is a pure
 	// projection of the same rows, so every parked manager gets the same answer.
 	if p.transcriptAnsweredRead {
 		return open, p.transcriptAnswered
 	}
 	p.transcriptAnsweredRead = true
-	answered, err := p.job.store.History(
+	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
+	// additionally decodes the whole body into `Items` — and this page is ~7 MB of
+	// ~10,000 rows against an Item of ~30 fields, while the view below keeps four
+	// of them for a few hundred sessions. That whole-page unmarshal measured
+	// 20.73 % of the wake path (v0.147.3, pid 54249); HistoryJSON serves the cached
+	// body with no decode at all, so the only decode left is the narrow row below.
+	body, err := p.job.store.HistoryJSON(
 		p.ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"},
 	)
 	if err != nil {
 		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
 		return open, nil
 	}
-	p.transcriptAnswered = managerAnswerView(answered)
+	answered, err := managerAnswerView(p.ctx, body)
+	if err != nil {
+		glog.Warningf("job=manager-wake action=answered_decode_error error=%v", err)
+		return open, nil
+	}
+	p.transcriptAnswered = answered
 	return open, p.transcriptAnswered
 }
 
@@ -198,22 +209,6 @@ func managerOpenView(items Items) *ManagerOpenView {
 	return view
 }
 
-// managerAnswerView projects the answered `park:` rows onto their 8-char session
-// prefixes.
-func managerAnswerView(items Items) *ManagerAnswerView {
-	view := &ManagerAnswerView{
-		BySession: make(map[string]ManagerParkAnswer, len(items)),
-	}
-	for _, item := range items {
-		session := strings.TrimPrefix(string(item.DedupKey), "park:")
-		if session == "" || session == string(item.DedupKey) {
-			continue
-		}
-		answer := ManagerParkAnswer{ItemID: item.ItemID, CreatedAt: item.CreatedAt}
-		if item.Answer != nil {
-			answer.Answer = item.Answer.Value
-		}
-		view.BySession[session] = answer
-	}
-	return view
-}
+// managerAnswerView lives in manager-answer-view.go: it takes the page BODY and
+// decodes it narrowly, which is why managerStoreViews hands it HistoryJSON's
+// output rather than a decoded `Items`.
