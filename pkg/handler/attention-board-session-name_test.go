@@ -188,7 +188,7 @@ var _ = Describe("the session name in the board JSON", func() {
 				sessionsDir,
 				sessionLedger,
 				panes,
-				pkg.NewTaskIndex(ctx, vault, clock),
+				fixtureTaskIndex(vault, clock),
 				clock,
 			),
 			false,

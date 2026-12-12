@@ -188,6 +188,12 @@ func (a *attentionStore) answeredIndexBuilt(ctx context.Context) (bool, error) {
 // close is a clear and not an answer, so a cleared ask has NOT been answered
 // and re-raising it is legitimate. answeredIndexWorthy is the boundary: a close
 // without an answer never writes an entry.
+//
+// ⚠️ And never an ESCALATED one. The suppression is a dedup of one ask, and an
+// escalation is the store's own later act of raising that ask to a higher tier
+// — suppressing the card it just raised would make the escalation a no-op. The
+// un-escalated byte-identical re-raise is still withheld, so the one-ask-one-card
+// property this function exists for is unchanged.
 func (a *attentionStore) suppressAnsweredTwins(
 	ctx context.Context,
 	items Items,
@@ -211,7 +217,18 @@ func (a *attentionStore) suppressAnsweredTwins(
 			// the index, so testing it here would suppress the card against its own
 			// record and drop it from the board — the exact defect the hold exists
 			// to fix. Only an UNANSWERED open item can be a redundant re-raise.
-			if item.State == OpenState && item.AnsweredAt == nil {
+			//
+			// ⚠️ An ESCALATED item is never a redundant re-raise either, and this is
+			// a separate exemption rather than a widening of the one above.
+			// Escalation is the store's own act of raising the ask to a higher tier
+			// (`Escalate` stamps `escalated_by`/`escalated_at`); withholding the
+			// card it just raised defeats the escalation. Measured 2026-12-11 on the
+			// live store: `2d0d8e01` (`fleet-keeper-lapse-1800000000-d0`) read open,
+			// operator-targeted, unexpired and escalated at 10:43:42Z, was suppressed
+			// by a byte-identical twin answered at 09:38:50Z, and never reached the
+			// board — the operator's one live case of this defect, and the only
+			// escalated-and-suppressed item in the whole store (1 of 16 open items).
+			if item.State == OpenState && item.AnsweredAt == nil && item.EscalatedAt == nil {
 				// One point read per open item, not a scan of the whole index:
 				// the board returns tens of items while the record grows with
 				// every ask ever answered.

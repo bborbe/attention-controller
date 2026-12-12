@@ -671,7 +671,7 @@ func NewDefaultFleetDigestNotifyJob(ctx context.Context) (run.Func, error) {
 				"trading-api-write.sh",
 			),
 		),
-		filepath.Join(home, ".claude", "state", "fleet-digest"),
+		filepath.Join(DefaultStateRoot(home), "fleet-digest"),
 		FleetDigestNotifyDefaultInterval,
 		libtime.NewCurrentDateTime(),
 	), nil

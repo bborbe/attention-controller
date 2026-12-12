@@ -59,6 +59,19 @@ const (
 	// marker on a card that delivers a moment later. It is not `held` either:
 	// nothing was declined on purpose.
 	RetriedOutcome DeliveryOutcome = "retried"
+	// ExpiredOutcome is an arm that found the park its answer belonged to
+	// already gone — the owning process holds no park, or the card names a gate
+	// the session has since left behind. The answer can never be delivered
+	// because the thing it answers no longer exists.
+	//
+	// ⚠️ It is NOT `failed`. Nothing went wrong with the arm or the transport:
+	// the answer arrived after its gate was already settled or abandoned, which
+	// is the ordinary end of a slow answer. Recording it `failed` put a card in
+	// the undeliverable badge for a session that had simply moved on, and the
+	// record carried no reason to say which of the two conditions fired
+	// (2026-12-11: 3 cards read `carrier claude-wrapper:board:park-gone reported
+	// failed without a reason`).
+	ExpiredOutcome DeliveryOutcome = "expired"
 )
 
 // DeliveryOutcomes is a collection of DeliveryOutcome.
@@ -70,6 +83,7 @@ var AvailableDeliveryOutcomes = DeliveryOutcomes{
 	FailedOutcome,
 	HeldOutcome,
 	RetriedOutcome,
+	ExpiredOutcome,
 }
 
 // String returns the outcome as a string.
@@ -146,6 +160,26 @@ const (
 	// time. Reporting it as `failed` would be worse still — nothing failed, and
 	// the operator's verdict is held by the process that owns the gate.
 	AcceptedStatus DeliveryStatus = "accepted"
+	// ExpiredStatus is an attempt record whose arm found the park gone — the
+	// answer arrived after its gate was settled or abandoned. Stored via its
+	// outcome, like the other arm-observed statuses.
+	//
+	// ⚠️ It is NOT FailedStatus, for the same reason HeldStatus is not: the arm
+	// did its job, and the session simply moved on. Counting it as a failure
+	// tells the operator to look for a fault that is not there.
+	ExpiredStatus DeliveryStatus = "expired"
+	// NotDeliverableStatus is a card that was NEVER going to be delivered to a
+	// session: its producer is a cron producer, whose answers are drained by the
+	// producer itself through the history route rather than typed into a pane.
+	// The target is the producer's own label, so no session id can exist for it
+	// and the arm's refusal is the design working.
+	//
+	// ⚠️ Derived from the producer kind and the target shape, never from an
+	// outcome, so it holds whether the arm refused, never ran, or ran and wrote
+	// nothing. Reading these cards `failed` painted the undeliverable badge red
+	// on correct behaviour and trained the operator to ignore it (2026-12-11: 11
+	// of the board's 14 `failed` cards were exactly this).
+	NotDeliverableStatus DeliveryStatus = "not_deliverable"
 )
 
 // DeliveryTrailEpoch is the instant the delivery-attempt record first shipped.

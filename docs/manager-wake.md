@@ -151,8 +151,10 @@ operator answers* answered six cards inside their escalation window, two of them
 whose own text said the approval was the operator's alone.
 
 ⚠️ **This covers the store arm's batched line only.** The transcript arm shares the
-`attention gate:` prefix but types `<sid8> (<label>): <detail>` — its record carries no item id, so
-it has no target to name.
+`attention gate:` prefix but types `<item_id> (<label>): <detail>` — the store item the gated
+session holds, which is what a manager polls. It names no target. A gate whose session holds no
+open store item is not typed at all: there is no item id to name, and the park card is what reaches
+the pane.
 
 The busy-composer **drain hook** (`scripts/pending-wake-drain.py` in `bborbe/claude-supervisor`)
 renders the same fields from the same item and adds a per-card instruction: its header states only

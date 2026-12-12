@@ -657,6 +657,15 @@ func (n *notifyingAttentionStore) WakeEvents(
 	return n.store.WakeEvents(ctx, itemID)
 }
 
+// PruneWakeEvents delegates and never signals: it removes wake bookkeeping, not
+// item state.
+func (n *notifyingAttentionStore) PruneWakeEvents(
+	ctx context.Context,
+	now libtime.DateTime,
+) (int, error) {
+	return n.store.PruneWakeEvents(ctx, now)
+}
+
 // WakeDeliveredSince delegates and never signals: it is a read.
 func (n *notifyingAttentionStore) WakeDeliveredSince(
 	ctx context.Context,

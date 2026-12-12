@@ -183,6 +183,7 @@ type UnforwardedClosersScanner struct {
 	window         time.Duration
 	grace          time.Duration
 	now            libtime.CurrentDateTimeGetter
+	transcripts    *transcriptMessagesCache
 }
 
 // NewUnforwardedClosersScanner builds a scanner over the given inputs.
@@ -206,6 +207,7 @@ func NewUnforwardedClosersScanner(config UnforwardedClosersConfig) *UnforwardedC
 		window:         window,
 		grace:          grace,
 		now:            now,
+		transcripts:    newTranscriptMessagesCache(),
 	}
 }
 
@@ -228,12 +230,11 @@ func (s *UnforwardedClosersScanner) Scan(ctx context.Context) UnforwardedScan {
 	}
 	now := unixSeconds(current)
 	window := unforwardedWindow{
-		since:       now - s.window.Seconds(),
-		until:       now,
-		now:         now,
-		forwarded:   forwarded,
-		suppressed:  suppressed,
-		transcripts: make(map[string][]unforwardedTranscriptMessage),
+		since:      now - s.window.Seconds(),
+		until:      now,
+		now:        now,
+		forwarded:  forwarded,
+		suppressed: suppressed,
 	}
 	findings, scanned, err := s.scanEventFiles(ctx, window)
 	if err != nil {
@@ -257,12 +258,11 @@ func (s *UnforwardedClosersScanner) checkStateDir(ctx context.Context) error {
 
 // unforwardedWindow carries one scan's bounds and read inputs.
 type unforwardedWindow struct {
-	since       float64
-	until       float64
-	now         float64
-	forwarded   map[string]struct{}
-	suppressed  map[string][]float64
-	transcripts map[string][]unforwardedTranscriptMessage
+	since      float64
+	until      float64
+	now        float64
+	forwarded  map[string]struct{}
+	suppressed map[string][]float64
 }
 
 // unforwardedTranscriptMessage is one assistant text message from a transcript.
@@ -590,7 +590,7 @@ func (s *UnforwardedClosersScanner) idleFinding(
 		return nil
 	}
 	transcript := s.safeTranscript(asString(record["transcript"]))
-	message := finalAssistantMessage(ctx, transcript, at, window.transcripts)
+	message := finalAssistantMessage(ctx, transcript, at, s.transcripts)
 	ask := waitingAsk(message)
 	if ask == "" {
 		return nil
@@ -761,16 +761,12 @@ func finalAssistantMessage(
 	ctx context.Context,
 	path string,
 	at float64,
-	cache map[string][]unforwardedTranscriptMessage,
+	transcripts *transcriptMessagesCache,
 ) string {
 	if path == "" {
 		return ""
 	}
-	messages, ok := cache[path]
-	if !ok {
-		messages = readAssistantMessages(ctx, path)
-		cache[path] = messages
-	}
+	messages := transcripts.Messages(ctx, path)
 	index := sort.Search(len(messages), func(i int) bool {
 		return messages[i].At > at+1
 	})
@@ -780,20 +776,23 @@ func finalAssistantMessage(
 	return messages[index-1].Text
 }
 
-// readAssistantMessages parses a transcript's assistant text messages, sorted by
-// timestamp. A transcript is JSONL and grows after the fact, so it is read once
-// per scan rather than cached across cycles.
-func readAssistantMessages(ctx context.Context, path string) []unforwardedTranscriptMessage {
-	fh, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer fh.Close()
+// readAssistantMessagesFrom parses one open transcript's assistant text
+// messages, sorted by timestamp.
+//
+// ⚠️ `complete` is false when the scan could not finish — a canceled context or
+// a scanner error. The caller still receives the messages parsed so far, but must
+// not retain them: a partial reading cached under a `(size, mtime)` stamp would
+// answer every later pass with an incomplete list, and a truncated list reads as
+// "nothing was lost", which is the one failure this job exists to prevent.
+func readAssistantMessagesFrom(
+	ctx context.Context,
+	fh *os.File,
+) ([]unforwardedTranscriptMessage, bool) {
 	messages := make([]unforwardedTranscriptMessage, 0, 8)
 	scanner := newLineScanner(fh)
 	for scanner.Scan() {
 		if err := checkCanceled(ctx); err != nil {
-			return nil
+			return messages, false
 		}
 		line := scanner.Bytes()
 		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"text"`)) {
@@ -816,10 +815,13 @@ func readAssistantMessages(ctx context.Context, path string) []unforwardedTransc
 		}
 		messages = append(messages, unforwardedTranscriptMessage{At: at, Text: text})
 	}
+	if err := scanner.Err(); err != nil {
+		return messages, false
+	}
 	sort.SliceStable(messages, func(i int, j int) bool {
 		return messages[i].At < messages[j].At
 	})
-	return messages
+	return messages, true
 }
 
 // messageText joins a transcript record's assistant text content blocks.

@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -32,19 +33,41 @@ import (
 // where it already lives — the owner filter, which resolves the named session
 // against the ledger. Second-guessing it here would put a second liveness rule
 // in a second language.
-func sweepGateOwnerSession(subject SweepGateSubject) string {
-	// ⚠️ The two page folders, not `subject.Branch`: the enumerator reports the
-	// branch as a KIND (`topic`), which is not a directory name.
-	for _, dir := range []string{goalDirName, topicDirName} {
-		content, err := os.ReadFile(filepath.Join(subject.Vault, dir, subject.Name+".md"))
-		if err != nil {
-			continue
-		}
-		if id := sweepGateOwnerID(frontmatterValue(content, taskSessionKey)); id != "" {
+func (j *sweepGateNotifyJob) sweepGateOwnerSession(
+	ctx context.Context,
+	subject SweepGateSubject,
+) string {
+	if j.vaultPages == nil {
+		return ""
+	}
+	// ⚠️ The snapshot answers for ONE vault. A subject whose page lives in a
+	// different one cannot be resolved from it, and guessing would name a
+	// manager from the wrong vault — so it resolves no owner, the same answer a
+	// page that is not there gives.
+	if j.vaultName != "" && subjectVaultName(subject) != j.vaultName {
+		return ""
+	}
+	// ⚠️ Goal before topic, not `subject.Branch`: the enumerator reports the
+	// branch as a KIND (`topic`), which is not a folder.
+	if goal, ok := j.vaultPages.GoalByTitle(ctx, subject.Name); ok {
+		if id := sweepGateOwnerID(goal.ClaudeSessionID); id != "" {
 			return id
 		}
 	}
+	if topic, ok := j.vaultPages.TopicByTitle(ctx, subject.Name); ok {
+		return sweepGateOwnerID(topic.ClaudeSessionID)
+	}
 	return ""
+}
+
+// subjectVaultName returns the vault-api name of the vault the subject's page
+// lives in — the base name of the path the enumerator reported.
+func subjectVaultName(subject SweepGateSubject) string {
+	trimmed := strings.TrimRight(subject.Vault, "/")
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Base(trimmed)
 }
 
 // sweepGateOwnerID accepts a frontmatter scalar only when it is plausibly a

@@ -110,7 +110,23 @@ func (a *attentionStore) resolveTarget(
 		!a.permissionTierIsManager(ctx, request.Payload) {
 		return OperatorTarget, nil
 	}
-	target, ok := a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))
+	// ⚠️ Ownership resolves from the LIVENESS subject, but the producer is named
+	// separately: a card's liveness ref may name a manager while the session that
+	// raised it is a worker, and a worker's task under a goal must not be routed
+	// to a topic tier that cannot answer it. The producer-aware form is used when
+	// the tier supports it; the plain form stays the fallback so a fake that
+	// implements only `OwnerTier` keeps working.
+	var target Target
+	var ok bool
+	if aware, isAware := a.ownerTier.(ProducerAwareOwnerTier); isAware {
+		target, ok = aware.OwnerTierFor(
+			ctx,
+			ownerTierSessionID(request),
+			producerSessionID(request),
+		)
+	} else {
+		target, ok = a.ownerTier.OwnerTier(ctx, ownerTierSessionID(request))
+	}
 	if !ok || target.IsOperator() {
 		return UndeterminedTarget, nil
 	}

@@ -259,7 +259,7 @@ func trioAlreadySettled(report *DeliveryReport) bool {
 // with "Operator", not "/", so the session would read it as a message and never
 // dispatch anything — while the trio compacted the session underneath it.
 func compactTrioOwns(item Item) bool {
-	if item.State != AnsweredState || item.AnsweredAt == nil {
+	if !cardAnswered(item) || item.AnsweredAt == nil {
 		return false
 	}
 	if !strings.HasPrefix(item.DedupKey.String(), compactApprovalDedupPrefix) {
@@ -425,6 +425,11 @@ func (j *compactTrioJob) step(
 				len(CompactTrioCommands),
 			)
 			j.record(ctx, item, DeliveredOutcome, "", sessionID)
+			// ⚠️ Settle the HELD card: since 2026-12-12 a deliverable answer stays
+			// open (held) until an arm observes delivery, and this arm is the one
+			// that typed the sequence. Without this the compacted card would sit
+			// open and be reopened at the delivery bound.
+			j.settleHeld(ctx, item)
 			j.finish(item.ItemID)
 		}
 	case DeliveryRetry:
@@ -464,6 +469,20 @@ func (j *compactTrioJob) record(
 			"job=compact-trio action=attempt_error item=%s outcome=%s error=%v",
 			item.ItemID,
 			outcome,
+			err,
+		)
+	}
+}
+
+// settleHeld moves a delivered card from HELD (open + answered_at) to answered.
+//
+// ⚠️ A failure is logged and never stops the tick: the sequence has already run,
+// and the delivery record is what proves it. See trioAlreadySettled.
+func (j *compactTrioJob) settleHeld(ctx context.Context, item Item) {
+	if _, err := j.store.SettleAnswer(ctx, item.ItemID); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=settle_error item=%s error=%v",
+			item.ItemID,
 			err,
 		)
 	}

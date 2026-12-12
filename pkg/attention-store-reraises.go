@@ -81,7 +81,14 @@ func (a *attentionStore) closeRedundantReraises(
 			// testing it here would close it as a redundant re-raise within one
 			// sweep tick, before delivery — defeating the hold. Only an UNANSWERED
 			// open item can be a redundant re-raise.
-			if key == liveIndexMarkerKey || item.State != OpenState || item.AnsweredAt != nil {
+			//
+			// ⚠️ An ESCALATED item is left alone for the same reason
+			// suppressAnsweredTwins exempts it: closing the card the store just
+			// raised to the operator's tier resolves an ask nobody was shown. The
+			// two halves must agree — an exemption on the read alone would be undone
+			// here one sweep later.
+			if key == liveIndexMarkerKey || item.State != OpenState ||
+				item.AnsweredAt != nil || item.EscalatedAt != nil {
 				return nil
 			}
 			answered, err := a.answeredIndex.Exists(ctx, tx, askIdentity(item))

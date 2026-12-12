@@ -137,3 +137,64 @@ card one rung at push time (`nextTarget`: goal → its declaring topic or the fl
 the fleet, fleet → the operator) and stores that rung's `escalate_at`. `ownerTierOf` keeps
 returning the manager's own tier, because the wake pass's `ownsTier` reads it; only the
 stored target moves.
+
+## How the answerer's identity is derived
+
+An arm is a declaration. Until 2026-12-09 the controller took it at face value: the
+operator tier was a string match on `answered_by`, so any process that could reach the
+board listener could settle an operator-tier card by naming itself `operator`.
+
+The answer route now **derives** the identity before it trusts it, and records the
+derived value beside the declared one:
+
+| Channel | Proof | Resolves |
+|---|---|---|
+| The operator's board page | a token minted at process start and injected into the served page, sent as `X-Board-Token` | `operator` |
+| A manager session | the declared `resolved_by` is a live member of the session registry | the declared arm |
+| A spawned child | `X-Child-Token` + `X-Child-Session`, minted for that child at spawn and registered by the spawner | the child's own session id — never its parent's |
+
+A write whose identity no channel proves is `unverified`; one the controller could not
+even check (no registry, no token configured) is `unavailable`, which is a fact about the
+controller rather than about the caller. Both are recorded, and neither is proof.
+
+**Enforcement is a separate switch.** `ATTENTION_ENFORCE_ANSWERER` turns observation on
+and refuses nothing. `ATTENTION_REFUSE_UNVERIFIED` turns refusal on: an unverified
+operator arm, an unverified answer to an operator-tier card, or an unverified answer to a
+**manager-tier** card is refused — `401` when the caller presented no identity at all, `403`
+when it presented one that does not authorize the declared arm, because those two failures
+have different fixes.
+They are two switches on purpose — redefining the shipped one would turn every existing
+deployment from observe to enforce on upgrade, with no operator action.
+
+**The manager tier is verified too.** An `approve` card is routed to a manager because its
+command is not the operator's (`approveCommandIsManager`), and that verdict is stored as the
+item's `Target`. The answer gate reads that same stored decision: a card whose target is not
+the operator's must be answered by a session the controller can prove is live, so the
+routing decision and the verification cannot drift apart. The `permission` mechanism is
+excluded, because its answer path is governed by `ManagerTierAnswerGrace` rather than by
+this rule.
+
+**The stored arm is the one the check proved.** Under enforcement `answered_by` is written
+from the channel that passed, not from the body: a board answer stores `operator` even
+though the page declares `attention-board`, and a refused answer stores nothing at all. The
+caller behind a manager answer is named where it already was — `resolved_by` — because
+`answered_by` names the ARM and the tier readers depend on that vocabulary.
+
+**Every refusal is counted, not only logged.** `attention_answer_refused_total` carries
+`route`, `reason` (`unverified` / `unavailable`) and `mode` (`enforce`), pre-initialised to
+zero so a quiet process reads 0 rather than "no data". The labels are closed vocabularies:
+the item id, the declared arm and the client stay in the log line, where an unbounded value
+cannot mint a series.
+
+**The line names the client.** A refusal records the item, the declared arm, the outcome,
+the reason and the **recorded client** — user agent and remote address, read from the
+request rather than accepted from it. "Who tried" is the question a refusal raises, and
+`RemoteAddr` is the one part of the answer the caller cannot write for itself; a line
+without it cannot tell a script from a stale browser tab. The line is written through a
+port (`handler.RefusalLogger`) so a spec can assert its content — a log line nobody can
+assert against is a log line nobody can prove.
+
+The limit is deliberate and worth stating plainly: a process that reads the operator's
+own channel — the served page, the controller's memory, a browser profile — is not
+stopped by this. It stops a script that declares the arm and an agent session that calls
+the API as a convenience.

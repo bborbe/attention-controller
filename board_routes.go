@@ -75,6 +75,11 @@ func (a *application) registerBoardRoutes(
 	// ⚠️ Wrapped so each stream ends when this process's context does:
 	// Shutdown never cancels a request context, so an open stream would
 	// otherwise outlive the graceful drain and hold SIGTERM up.
+	// One goal/topic snapshot for the whole process, shared with the goal scope
+	// and carrying the vault-denial handler: `a.vaultPages()` builds it lazily so
+	// the handler exists by the time the first read runs.
+	vaultPages := a.vaultPages()
+
 	router.Path("/api/1.0/attention/stream").
 		Methods(http.MethodGet).
 		Handler(handler.NewShutdownAwareHandler(ctx.Done(), factory.CreateAttentionStreamHandler(
@@ -84,16 +89,24 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultPages,
 			boardMetrics,
 		)))
 
-	// The board page's own read: open items plus the answered records it
-	// renders dimmed, each with its render data (jump target, navigation line,
-	// uncovered marker, timeline). Registered here, before the shared table's
-	// `/{itemID}` routes so "board" is never read as an id, and ⚠️ on the
-	// board's router only, like the stream: it resolves host-local provenance
-	// (panes, the session registry, the vault), which the cluster-reachable
-	// bearer listener built from registerAttentionAPIRoutes does not carry.
+	// The operator board's population: operator-targeted OPEN items plus the
+	// ANSWERED records the board renders dimmed, each with its render data (jump
+	// target, navigation line, uncovered marker, timeline). ⚠️ It is not the
+	// store's full open set — a manager-targeted row, a synthetic probe and a
+	// re-raise whose twin was answered are withheld — and `/attention` (the
+	// arms' read) is not the board's set either. The SPA fetches this endpoint
+	// for its population and uses the stream only to re-read it. See
+	// docs/attention-board.md.
+	//
+	// Registered here, before the shared table's `/{itemID}` routes so "board" is
+	// never read as an id, and ⚠️ on the board's router only, like the stream: it
+	// resolves host-local provenance (panes, the session registry, the vault),
+	// which the cluster-reachable bearer listener built from
+	// registerAttentionAPIRoutes does not carry.
 	router.Path("/api/1.0/attention/board").
 		Methods(http.MethodGet).
 		Handler(factory.CreateAttentionBoardReadHandler(
@@ -102,6 +115,7 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultPages,
 		))
 	return nil
 }

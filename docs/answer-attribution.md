@@ -87,3 +87,30 @@ exactly as the source does, so a multi-question card is classified on its
 `answered_client` alone: one whose answers are all `hidden` or all `skip` classifies
 `ATTRIBUTED` rather than `HIDDEN` or `DECLINED`. This is the faithful port;
 changing the definition is out of scope for this spec.
+
+## The answerer's identity is derived, not read
+
+This ladder answers *what kind of answer* was recorded. It never answered *who* recorded
+it — `answered_by` was a declaration, and the operator tier matched on it as a string.
+
+The answer route now derives that identity before the transition, and the ladder's
+`answered_client` is evidence *beside* the derived value rather than a substitute for it:
+
+- **The operator's board page** presents a token minted at start and injected into the
+  page (`X-Board-Token`); a match resolves `operator`.
+- **A manager session** is proved by a `resolved_by` that is a live member of the session
+  registry.
+- **A spawned child** presents `X-Child-Token` + `X-Child-Session`, minted for it at spawn
+  and registered by the spawner. It is proved as *itself*, not as the session that
+  spawned it — Claude Code strips `CLAUDE_CODE_SESSION_ID` from a child, which is why
+  such an answer carries no `resolved_by` at all.
+
+The derivation is recorded as `verified`, `unverified`, or `unavailable` (the controller
+could not check). Only `verified` licenses treating the declared arm as proven.
+
+Refusal is off by default and behind its own switch, `ATTENTION_REFUSE_UNVERIFIED` —
+separate from the observation switch so an upgrade never silently starts rejecting
+answers. When it is on, an unverified operator arm or an unverified answer to an
+operator-tier card is refused with `403`; every other class still settles, because a
+refusal that also caught routine worker answers would take the board down for the callers
+that have not been moved yet.

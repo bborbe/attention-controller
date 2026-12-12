@@ -26,6 +26,9 @@ const (
 	// A probe binds the job's effect to a line by grepping it, so it is a stable
 	// identifier rather than a label that happens to read well.
 	heartbeat48hWatchJobName = "heartbeat-48h-watch"
+	// heartbeat48hWatchStateDirName names the state directory, deliberately separate
+	// from the log label above so the two can be changed for their own reasons.
+	heartbeat48hWatchStateDirName = "heartbeat-48h-watch"
 
 	// Heartbeat48hWatchDefaultInterval is the cadence the launchd job ran at,
 	// under `StartInterval 60` in com.bborbe.heartbeat-48h-watch.
@@ -861,7 +864,7 @@ func NewDefaultHeartbeat48hWatchJob(ctx context.Context, store AttentionStore) (
 	return NewHeartbeat48hWatchJob(
 		NewKubectlHeartbeatJobLister(filepath.Join(home, ".kube", "nuke-prod")),
 		store,
-		filepath.Join(home, ".claude", "state", "heartbeat-48h-watch"),
+		filepath.Join(DefaultStateRoot(home), heartbeat48hWatchStateDirName),
 		Heartbeat48hWatchDefaultInterval,
 		libtime.NewCurrentDateTime(),
 	), nil

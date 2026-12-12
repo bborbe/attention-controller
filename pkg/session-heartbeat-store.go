@@ -221,7 +221,9 @@ func (s *sessionHeartbeatStore) Post(ctx context.Context, heartbeat SessionHeart
 	if err != nil {
 		return errors.Wrap(ctx, err, "marshal heartbeat failed")
 	}
-	if err := s.writeAtomic(ctx, heartbeat.SessionID, content); err != nil {
+	if err := writeFileAtomic(
+		ctx, s.dir, ".heartbeat-*.tmp", s.path(heartbeat.SessionID), content,
+	); err != nil {
 		return errors.Wrap(ctx, err, "write heartbeat failed")
 	}
 	// ⚠️ The snapshot is updated only AFTER the write succeeds, so a failed post
@@ -233,41 +235,6 @@ func (s *sessionHeartbeatStore) Post(ctx context.Context, heartbeat SessionHeart
 		s.rows[heartbeat.SessionID] = record.toHeartbeat()
 	}
 	s.mu.Unlock()
-	return nil
-}
-
-// writeAtomic writes the record to a temp file in the store directory and
-// renames it over the target. See Post for why the rename is load-bearing.
-func (s *sessionHeartbeatStore) writeAtomic(
-	ctx context.Context,
-	sessionID string,
-	content []byte,
-) error {
-	temp, err := os.CreateTemp(s.dir, ".heartbeat-*.tmp")
-	if err != nil {
-		return errors.Wrapf(ctx, err, "create temp heartbeat file in '%s' failed", s.dir)
-	}
-	tempName := temp.Name()
-	// Best-effort cleanup: after a successful rename the temp name no longer
-	// exists, and Remove's error is therefore not worth reporting.
-	defer func() { _ = os.Remove(tempName) }()
-
-	if _, err := temp.Write(content); err != nil {
-		_ = temp.Close()
-		return errors.Wrapf(ctx, err, "write temp heartbeat file '%s' failed", tempName)
-	}
-	if err := temp.Close(); err != nil {
-		return errors.Wrapf(ctx, err, "close temp heartbeat file '%s' failed", tempName)
-	}
-	// 0600 rather than the legacy 0644: the row names the session's task and
-	// vault, which is more than the legacy shape carried.
-	if err := os.Chmod(tempName, 0600); err != nil {
-		return errors.Wrapf(ctx, err, "chmod temp heartbeat file '%s' failed", tempName)
-	}
-	target := s.path(sessionID)
-	if err := os.Rename(tempName, target); err != nil {
-		return errors.Wrapf(ctx, err, "rename heartbeat file to '%s' failed", target)
-	}
 	return nil
 }
 
@@ -364,8 +331,17 @@ func (s *sessionHeartbeatStore) ensureLoaded(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "load heartbeat snapshot failed")
 	}
 	s.mu.Lock()
-	s.rows = rows
-	s.loaded = true
+	// ⚠️ Publish only if nothing else has loaded in the meantime. `reconcile`
+	// runs concurrently with this on the watcher's first pass and publishes a
+	// PRUNED snapshot; an unconditional write here would clobber it with the
+	// unpruned rows this call just read, and the next reconcile is a full tick
+	// (30 s) away — long enough for a reader to see a row the retention bound
+	// had already removed. Measured 2026-12-11 on the session-record branch:
+	// `Session heartbeat cache` timed out at 10 s with the list stuck at 2.
+	if !s.loaded {
+		s.rows = rows
+		s.loaded = true
+	}
 	s.mu.Unlock()
 	return nil
 }

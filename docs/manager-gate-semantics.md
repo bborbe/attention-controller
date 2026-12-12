@@ -37,8 +37,9 @@ closer at all, so an unreadable tail must not demote a park it can see directly.
 
 The four causes that produce no positive answer keep four distinct behaviours:
 
-- `unregistered` — HELD, **announced** to the pane, membership dropped. A dead worker answered
-  nothing, but there is nothing left to hold.
+- `unregistered` — HELD, membership dropped, and **announced** to the pane only when the session
+  holds an open store item; with no item there is no id to name, so the record is dropped
+  silently. A dead worker answered nothing, but there is nothing left to hold.
 - lost-sight — HELD, **recorded** and membership dropped, but **never announced**. A session
   absent from the tracked set (task completed, `claude_session_id` changed, transcript vanished)
   is ordinary bookkeeping, so its record carries the exact-matched `managerUntrackedDetail` and
@@ -47,6 +48,18 @@ The four causes that produce no positive answer keep four distinct behaviours:
   turn reads `busy`; nothing was answered, so the gate stays up.
 - `closer-unknown` — **nothing emitted at all**, membership kept. "No closer" is unknown rather
   than observed, and a failed read must not be representable as an empty result.
+
+## The line names an item id
+
+A `NEW GATE` or `AGED` line carries the **store item id** the gated session holds, never its session
+id. The only follow-up a manager has is a poll of `GET /api/1.0/attention/<id>`, and the store
+resolves item ids only — a session id there can only 404. Measured 2026-12-09: of 22 gate lines one
+manager received, 14 named ids the store never held.
+
+A session holding no open item therefore produces no gate line: there is no id to name. Its route
+to the pane is the park card (below), which is re-posted for a gated session with no open item —
+once that card exists the next pass has an item to name and the line is typed. A `CLEARED` line is
+exempt: it names no item and still carries the session prefix.
 
 ## The content key
 

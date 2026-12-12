@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,5 +151,88 @@ var _ = Describe("attention-ask poll", func() {
 		code := run([]string{"poll", itemID}, &buf)
 		Expect(code).To(Equal(1))
 		Expect(buf.String()).To(ContainSubstring("FAILED: attention store unreachable at"))
+	})
+})
+
+// capturedPost records the POST body a stub received.
+type capturedPost struct{ Body string }
+
+var _ = Describe("attention-ask post", func() {
+	// servePost starts a store stub that records the POST body and answers with
+	// respBody+status, pointing the client at it for the spec's duration.
+	servePost := func(status int, respBody string) *capturedPost {
+		captured := &capturedPost{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			captured.Body = string(body)
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(respBody))
+		}))
+		DeferCleanup(srv.Close)
+		prior, had := os.LookupEnv("ATTENTION_STORE_URL")
+		Expect(os.Setenv("ATTENTION_STORE_URL", srv.URL)).To(Succeed())
+		DeferCleanup(func() {
+			if had {
+				_ = os.Setenv("ATTENTION_STORE_URL", prior)
+			} else {
+				_ = os.Unsetenv("ATTENTION_STORE_URL")
+			}
+		})
+		return captured
+	}
+
+	It("posts a card and prints ITEM_ID and POLL", func() {
+		captured := servePost(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
+		var buf bytes.Buffer
+		code := run([]string{
+			"post", "--dedup-key", "dk1", "--payload", "hello",
+			"--producer-id", "sess1", "--option", "yes", "--recommend", "yes",
+		}, &buf)
+		Expect(code).To(Equal(0))
+		Expect(buf.String()).To(Equal(
+			"ITEM_ID: " + itemID + "\nPOLL: attention-ask poll " + itemID + "\n"))
+		Expect(captured.Body).To(ContainSubstring(`"producer_id":"sess1"`))
+		Expect(captured.Body).To(ContainSubstring(`"dedup_key":"dk1"`))
+		Expect(captured.Body).To(ContainSubstring(`"answer_mechanism":"message"`))
+		Expect(captured.Body).To(ContainSubstring(`"liveness_ref":"owner:sess1"`))
+		Expect(captured.Body).To(ContainSubstring(`"expires_at":`))
+		Expect(captured.Body).To(ContainSubstring(`"options":[{"label":"yes","recommended":true}]`))
+	})
+
+	It("refuses a missing --dedup-key with exit 2", func() {
+		var buf bytes.Buffer
+		code := run([]string{"post", "--payload", "x", "--producer-id", "s"}, &buf)
+		Expect(code).To(Equal(2))
+		Expect(buf.String()).To(ContainSubstring("REFUSED: --dedup-key is required"))
+	})
+
+	It("refuses an ack card carrying options", func() {
+		var buf bytes.Buffer
+		code := run([]string{
+			"post", "--dedup-key", "dk", "--payload", "p", "--producer-id", "s",
+			"--mechanism", "ack", "--option", "a",
+		}, &buf)
+		Expect(code).To(Equal(2))
+		Expect(buf.String()).To(ContainSubstring("REFUSED: --mechanism ack asks nothing"))
+	})
+
+	It("refuses a --recommend not among the options", func() {
+		var buf bytes.Buffer
+		code := run([]string{
+			"post", "--dedup-key", "dk", "--payload", "p", "--producer-id", "s",
+			"--recommend", "nope",
+		}, &buf)
+		Expect(code).To(Equal(2))
+		Expect(buf.String()).To(ContainSubstring("REFUSED: --recommend \"nope\""))
+	})
+
+	It("reports a store 500 as FAILED with exit 1", func() {
+		servePost(http.StatusInternalServerError, "boom")
+		var buf bytes.Buffer
+		code := run([]string{
+			"post", "--dedup-key", "dk", "--payload", "p", "--producer-id", "s",
+		}, &buf)
+		Expect(code).To(Equal(1))
+		Expect(buf.String()).To(ContainSubstring("FAILED: store returned 500 for the push -- boom"))
 	})
 })

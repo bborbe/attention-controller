@@ -8,8 +8,10 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	stdtime "time"
 
 	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -421,3 +423,190 @@ func wakeEvents(ctx context.Context, store AttentionStore, itemID ItemID) []Wake
 	Expect(err).To(BeNil())
 	return events
 }
+
+var _ = Describe("wake events prefix isolation", func() {
+	var (
+		ctx   context.Context
+		db    libboltkv.DB
+		store AttentionStore
+		clock *fakeClock
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+		clock = &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		store = NewAttentionStore(
+			db, NewItemIDGenerator(), fakeLiveness{},
+			clock, libtime.Duration(15*60*1e9),
+		)
+	})
+
+	push := func(key string) ItemID {
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID: "w1", ProducerKind: SessionProducerKind,
+			LivenessRef: "session:w1", DedupKey: DedupKey(key),
+			InterruptClass: "permission", Payload: Payload(key),
+			AnswerMechanism: PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		return item.ItemID
+	}
+
+	appendEvent := func(itemID ItemID, kind WakeEventKind, line string) {
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: itemID, ManagerSession: "mgr-1", Carrier: WakeCarrierTypedLine,
+			Kind: kind, Line: line, At: clock.Now(),
+		})).To(BeNil())
+	}
+
+	It("answers for its own prefix when another item holds a far larger record", func() {
+		mine := push("mine")
+		other := push("other")
+
+		// Fifty events for another item: a whole-bucket walk pays for every one
+		// of them before the prefix filter runs.
+		for i := 0; i < 50; i++ {
+			appendEvent(other, WakeDelivered, "")
+		}
+		appendEvent(mine, WakeAttempted, "the line")
+
+		delivered, err := store.WakeDeliveredSince(ctx, mine, "mgr-1", clock.Now())
+		Expect(err).To(BeNil())
+		Expect(delivered).To(BeFalse(), "another item's deliveries leaked into this item's answer")
+
+		line, ok, err := store.WakeReplayLine(ctx, mine, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(line).To(Equal("the line"))
+
+		Expect(wakeEvents(ctx, store, mine)).To(HaveLen(1))
+
+		deliveredOther, err := store.WakeDeliveredSince(ctx, other, "mgr-1", clock.Now())
+		Expect(err).To(BeNil())
+		Expect(deliveredOther).To(BeTrue())
+	})
+
+	It("never decodes a value outside its prefix — a corrupt one there fails nothing", func() {
+		mine := push("mine")
+		other := push("other")
+		appendEvent(mine, WakeAttempted, "the line")
+
+		// A value the decoder cannot read, written under another item's prefix. A
+		// Map over the bucket fails the whole read on it; a prefix scan never
+		// reaches it, which is what proves the read stopped at its own prefix.
+		err := db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			bucket, err := tx.Bucket(ctx, wakeEventBucketName)
+			if err != nil {
+				return err
+			}
+			return bucket.Put(
+				ctx,
+				[]byte(other.String()+"/mgr-1/0000000000000000001/000000000001/delivered"),
+				[]byte("not a wake event"),
+			)
+		})
+		Expect(err).To(BeNil())
+
+		line, ok, err := store.WakeReplayLine(ctx, mine, "mgr-1")
+		Expect(err).To(BeNil(), "the read decoded a value outside its prefix")
+		Expect(ok).To(BeTrue())
+		Expect(line).To(Equal("the line"))
+	})
+})
+
+var _ = Describe("wake event retention", func() {
+	var (
+		ctx   context.Context
+		db    libboltkv.DB
+		store AttentionStore
+		clock *fakeClock
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+		clock = &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		store = NewAttentionStore(
+			db, NewItemIDGenerator(), fakeLiveness{},
+			clock, libtime.Duration(15*60*1e9),
+		)
+	})
+
+	push := func(key string) ItemID {
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID: "w1", ProducerKind: SessionProducerKind,
+			LivenessRef: "session:w1", DedupKey: DedupKey(key),
+			InterruptClass: "permission", Payload: Payload(key),
+			AnswerMechanism: PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		return item.ItemID
+	}
+
+	appendAt := func(itemID ItemID, kind WakeEventKind, line string, at libtime.DateTime) {
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: itemID, ManagerSession: "mgr-1", Carrier: WakeCarrierTypedLine,
+			Kind: kind, Line: line, At: at,
+		})).To(BeNil())
+	}
+
+	hoursAgo := func(hours int) libtime.DateTime {
+		return clock.Now().Add(libtime.Duration(-stdtime.Duration(hours) * stdtime.Hour))
+	}
+
+	It("keeps the retention at two budget windows, so no live window is pruned", func() {
+		Expect(WakeEventRetention).To(Equal(2 * WakeBudgetWindow))
+	})
+
+	It("prunes only what is older than the retention", func() {
+		item := push("retention")
+		appendAt(item, WakeDelivered, "", hoursAgo(49))
+		appendAt(item, WakeAttempted, "the line", hoursAgo(47))
+
+		pruned, err := store.PruneWakeEvents(ctx, clock.Now())
+		Expect(err).To(BeNil())
+		Expect(pruned).To(Equal(1))
+
+		events := wakeEvents(ctx, store, item)
+		Expect(events).To(HaveLen(1))
+		Expect(events[0].Kind).To(Equal(WakeAttempted))
+	})
+
+	It("cannot change a live verdict — an event outside every window answers the same", func() {
+		item := push("verdict")
+		appendAt(item, WakeDelivered, "", hoursAgo(49))
+
+		before, err := store.WakeDeliveredSince(ctx, item, "mgr-1", hoursAgo(24))
+		Expect(err).To(BeNil())
+		Expect(before).To(BeFalse(), "a 49 h-old delivery was inside a 24 h window")
+
+		pruned, err := store.PruneWakeEvents(ctx, clock.Now())
+		Expect(err).To(BeNil())
+		Expect(pruned).To(Equal(1))
+
+		after, err := store.WakeDeliveredSince(ctx, item, "mgr-1", hoursAgo(24))
+		Expect(err).To(BeNil())
+		Expect(after).To(Equal(before), "the prune changed a live verdict")
+	})
+
+	It(
+		"reads the key's timestamp from the end, so a slash in the id or target cannot shift it",
+		func() {
+			at := clock.Now()
+			key := "item/with/slash/mgr/1" + fmt.Sprintf(
+				"/%019d/%012d/%s", stdtime.Time(at).UnixNano(), 1, WakeDelivered,
+			)
+
+			got, ok := wakeEventAtFromKey(key)
+			Expect(ok).To(BeTrue())
+			Expect(stdtime.Time(got).UnixNano()).To(Equal(stdtime.Time(at).UnixNano()))
+		},
+	)
+})

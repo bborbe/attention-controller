@@ -79,6 +79,22 @@ var (
 	// place — they sit on closed items and are the schema page's counterexamples.
 	ErrInvalidSessionID = stderrors.New("invalid session id")
 
+	// ErrSessionRecordNotFound is returned when a session id has no record. It is
+	// the `absent` answer, and it is deliberately distinct from a record that
+	// exists and is past the freshness window: `absent` is the only answer that
+	// authorises a caller to resume onto a session, so collapsing the two would
+	// let a stale record and a never-seen id authorise the same action.
+	ErrSessionRecordNotFound = stderrors.New("session record not found")
+
+	// ErrSessionRecordRefused is returned when an observed write does not carry
+	// the token minted for the session id in its path.
+	//
+	// ⚠️ It is not a validation error and answers 403, never 400: the body may be
+	// perfectly well formed and still be the wrong writer's. The contract states
+	// the same split — "It is not a 400: the body may be perfectly well formed and
+	// still be the wrong writer's. It is not a 409: nothing conflicted."
+	ErrSessionRecordRefused = stderrors.New("session record write refused")
+
 	// ErrResolverWithoutVerdict refuses an answer that names a resolver but
 	// carries no verdict — `resolved_by` set with `decision`, `answer` and
 	// `answers` all empty.

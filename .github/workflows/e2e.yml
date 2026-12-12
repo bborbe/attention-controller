@@ -1,0 +1,40 @@
+name: E2E
+
+# The end-to-end suite needs a quiet machine: the specs poll the board's UI
+# with fixed 1 s Eventually timeouts, which a fleet-loaded dev host cannot
+# satisfy (measured 2026-12-08..11, five runs, 6/66 Go specs passing). It is
+# deliberately NOT on the pull-request path — a ~15-minute browser suite on
+# every PR would tax review for no benefit. It runs on a version tag (the
+# released head, checked out at its tag) and on demand.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    # macOS: the suite spawns the real board and drives it with headless
+    # Chromium; macOS runners ship native Chromium dependencies and match the
+    # environment the suite is developed against. The suite needs no WezTerm —
+    # e2e/board_test.go:75 states the harness has no pane resolution.
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      # Full history: the suite builds the binary with `go build` and reads its
+      # VCS stamp (`go version -m`), which a shallow tag checkout does not carry.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # `make e2e` builds the frontend, installs Chromium for both suites,
+      # then runs the Go `-tags e2e` suite and the frontend Playwright suite.
+      - name: Run the end-to-end suite
+        run: make e2e
