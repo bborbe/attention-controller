@@ -10,10 +10,15 @@
 // windows in one day, six of them unowned, the longest two running 34 and 31
 // minutes.
 //
-// ⚠️ This package never reads, prints, logs or stores the secret's value. Its
-// only fact is presence: `plutil -extract … raw -o /dev/null` discards the value
-// and its exit code answers "present?". Removal needs no value either. That is
-// what keeps a guard against a credential leak from becoming one.
+// ⚠️ This package never reads, prints or logs the secret's value. Its only fact
+// is presence: `plutil -extract … raw -o /dev/null` discards the value and its
+// exit code answers "present?". Removal needs no value either.
+//
+// The one exception is the backup RemoveKey takes before it removes the key: a
+// byte-for-byte copy of the plist, so it carries the value at rest exactly as
+// the original does, at 0600. That is deliberate — it is the recovery path the
+// hand procedure used — but it is storage, and backups are never pruned. Say
+// "never reads or prints", never "never stores".
 package gateguard
 
 import (
@@ -91,12 +96,35 @@ func RemoveKey(
 	}
 	out, err := run(ctx, "plutil", "-remove", envKeyPath, plist)
 	if err != nil {
+		// Two removals racing between probe and remove is not a failure: the
+		// caller's contract is "the key is gone afterwards", and a key another
+		// removal already took satisfies it. Symmetric with KeyPresent.
+		if isAbsentAnswer(out) {
+			return backup, nil
+		}
 		return backup, errors.Wrapf(
 			ctx, err, "remove %s from %s failed: %s",
 			envKeyPath, plist, strings.TrimSpace(string(out)),
 		)
 	}
 	return backup, nil
+}
+
+// PlistModTime reports when the plist was last written — which is when the key
+// was put there.
+//
+// It is the honest start of a gate-on window. The tick's own clock is not: the
+// guard may not have been running when the enable happened (a sleeping laptop,
+// a stopped job), so "the first tick that saw it" can be hours after the write,
+// and a ceiling measured from it is hours late. Measured against the windows
+// this exists for — 34 and 31 minutes — that error is the same order as the
+// thing being bounded.
+func PlistModTime(ctx context.Context, plist string) (time.Time, error) {
+	info, err := os.Stat(plist)
+	if err != nil {
+		return time.Time{}, errors.Wrapf(ctx, err, "stat plist %s failed", plist)
+	}
+	return info.ModTime(), nil
 }
 
 // defaultRunner runs a command and returns its combined output.

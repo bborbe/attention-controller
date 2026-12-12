@@ -6,7 +6,7 @@
 	<string>com.bborbe.gate-guard</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/bborbe/.local/bin/gate-guard</string>
+		<string>@GATE_GUARD_BIN@</string>
 		<string>tick</string>
 	</array>
 	<key>StartInterval</key>
@@ -14,9 +14,9 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardOutPath</key>
-	<string>/Users/bborbe/Library/Logs/gate-guard.log</string>
+	<string>@GATE_GUARD_LOG@</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/bborbe/Library/Logs/gate-guard.log</string>
+	<string>@GATE_GUARD_LOG@</string>
 	<key>ThrottleInterval</key>
 	<integer>30</integer>
 </dict>

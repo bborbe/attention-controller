@@ -102,11 +102,12 @@ func (g *Guard) Tick(ctx context.Context) (Outcome, error) {
 		return g.settleOff(ctx, window)
 	}
 	if window == nil {
+		enabledAt := g.windowStart(ctx, now)
 		window = &State{
 			Owner:     "unknown",
-			EnabledAt: now,
-			Deadline:  now.Add(g.ttl()),
-			Ceiling:   now.Add(g.ceiling()),
+			EnabledAt: enabledAt,
+			Deadline:  enabledAt.Add(g.ttl()),
+			Ceiling:   enabledAt.Add(g.ceiling()),
 		}
 		if err := g.Store.Save(ctx, *window); err != nil {
 			return Outcome{}, err
@@ -196,10 +197,12 @@ func (g *Guard) Remove(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	if !present {
-		if err := g.Store.Clear(ctx); err != nil {
-			return Outcome{}, err
-		}
-		return Outcome{Kind: OutcomeOff}, nil
+		// The key is already gone, but a window marked ReloadPending means the
+		// running job may still carry it. settleOff retries the reload before
+		// reporting the gate off — claiming "off" here would be a success the
+		// daemon never honours, and clearing the window would destroy the only
+		// record that a reload is still owed.
+		return g.settleOff(ctx, window)
 	}
 	backup, err := RemoveKey(ctx, g.run(), g.Plist, now)
 	if err != nil {
@@ -247,6 +250,12 @@ func (g *Guard) heal(ctx context.Context, window State, age time.Duration) (Outc
 	outcome, err := g.Remove(ctx)
 	if err != nil {
 		return Outcome{}, err
+	}
+	if outcome.Kind != OutcomeHealed {
+		// The key vanished between the probe and the removal — someone else
+		// reverted it. There is nothing to announce: a "healed" card would name
+		// a removal this guard did not perform and an empty backup path.
+		return outcome, nil
 	}
 	if err := g.postHealed(ctx, window, age, outcome.Backup); err != nil {
 		return Outcome{}, err
@@ -377,6 +386,16 @@ func (g *Guard) ceiling() time.Duration {
 		return g.Ceiling
 	}
 	return DefaultCeiling
+}
+
+// windowStart is when the gate went on: the plist's own write time when it is
+// readable and not in the future, else the tick's clock. See PlistModTime.
+func (g *Guard) windowStart(ctx context.Context, now time.Time) time.Time {
+	written, err := PlistModTime(ctx, g.Plist)
+	if err != nil || written.After(now) {
+		return now
+	}
+	return written
 }
 
 // run returns the configured command runner, or the real one.

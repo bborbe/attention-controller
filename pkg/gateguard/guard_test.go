@@ -7,6 +7,7 @@ package gateguard_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -97,6 +98,28 @@ var _ = Describe("Guard.Tick", func() {
 		Expect(h.poster.posted).To(BeEmpty())
 	})
 
+	It("starts the window at the plist's write time, not the first sighting", func() {
+		// The guard may not have been running when the key was written (a
+		// sleeping laptop, a stopped job). Measuring the ceiling from the tick's
+		// clock would make a "60-minute" bound hours long.
+		h := newHarness(true)
+		written := h.now.Add(-30 * time.Second)
+		Expect(os.Chtimes(h.guard.Plist, written, written)).To(Succeed())
+		outcome, err := h.guard.Tick(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Kind).To(Equal(gateguard.OutcomeWithin))
+		Expect(outcome.Window.EnabledAt).To(BeTemporally("==", written))
+	})
+
+	It("heals immediately when the plist is already older than the ceiling", func() {
+		h := newHarness(true)
+		written := h.now.Add(-time.Hour)
+		Expect(os.Chtimes(h.guard.Plist, written, written)).To(Succeed())
+		outcome, err := h.guard.Tick(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Kind).To(Equal(gateguard.OutcomeHealed))
+	})
+
 	It("posts one card once the window is past its deadline", func() {
 		h := newHarness(true)
 		Expect(h.store.Save(context.Background(), gateguard.State{
@@ -168,6 +191,38 @@ var _ = Describe("Guard.Remove", func() {
 		outcome, err := h.guard.Remove(context.Background())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Kind).To(Equal(gateguard.OutcomeOff))
+	})
+
+	It("off honours a pending reload instead of claiming the gate is off", func() {
+		// The key is gone but a previous heal never reloaded, so the running job
+		// may still carry it. `off` must retry the reload before clearing.
+		h := newHarness(false)
+		Expect(h.store.Save(context.Background(), gateguard.State{
+			Owner: "session-abc", EnabledAt: h.now, Deadline: h.now, Ceiling: h.now,
+			ReloadPending: true,
+		})).To(Succeed())
+		outcome, err := h.guard.Remove(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Kind).To(Equal(gateguard.OutcomeOff))
+		Expect(filepath.Join(h.run.calls...)).To(ContainSubstring("bootstrap"))
+		window, err := h.store.Load(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(window).To(BeNil())
+	})
+
+	It("off keeps the pending window when the retry reload fails", func() {
+		h := newHarness(false)
+		Expect(h.store.Save(context.Background(), gateguard.State{
+			Owner: "session-abc", EnabledAt: h.now, Deadline: h.now, Ceiling: h.now,
+			ReloadPending: true,
+		})).To(Succeed())
+		h.run.bootstrapErr = errors.New("bootstrap failed")
+		_, err := h.guard.Remove(context.Background())
+		Expect(err).To(HaveOccurred())
+		window, err := h.store.Load(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(window).NotTo(BeNil())
+		Expect(window.ReloadPending).To(BeTrue())
 	})
 
 	It("keeps the window and cards when the reload fails", func() {

@@ -75,8 +75,23 @@ func (f *FileStore) Save(ctx context.Context, state State) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "marshal state failed")
 	}
-	if err := os.WriteFile(f.Path, data, 0o600); err != nil {
-		return errors.Wrapf(ctx, err, "write %s failed", f.Path)
+	// Write to a sibling and rename: a crash mid-write would otherwise leave a
+	// truncated file, and a truncated file aborts every later tick before the
+	// ceiling — the guard would stop guarding silently.
+	tmp, err := os.CreateTemp(filepath.Dir(f.Path), filepath.Base(f.Path)+".tmp*")
+	if err != nil {
+		return errors.Wrapf(ctx, err, "create temp beside %s failed", f.Path)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return errors.Wrapf(ctx, err, "write %s failed", tmp.Name())
+	}
+	if err := tmp.Close(); err != nil {
+		return errors.Wrapf(ctx, err, "close %s failed", tmp.Name())
+	}
+	if err := os.Rename(tmp.Name(), f.Path); err != nil {
+		return errors.Wrapf(ctx, err, "rename onto %s failed", f.Path)
 	}
 	return nil
 }
