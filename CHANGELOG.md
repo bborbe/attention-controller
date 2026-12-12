@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.147.1
 
 - fix: a wake gate line names the store item id instead of the session id — `managerGateRecordLine` printed `managerSessionPrefix(record.Session)`, which is the *worker's* session id by construction, so the manager's only follow-up (`GET /api/1.0/attention/<id>`) could only 404. Measured 2026-12-09: of 22 gate lines one manager received, 14 named ids the store never held. The line now names the session's open item id (the lowest id wins, so the `NEW GATE` content key stays stable), `recordGateEmission` records that id, and a session holding no open store item is no longer announced at all — its park card is the route that later gives it an item. `CLEARED` lines are unchanged. Change set: `pkg/manager-wake-job.go`, `pkg/manager-gate-line.go`, `pkg/manager-gate-record_internal_test.go`, `pkg/manager-gate-typing_internal_test.go`, `docs/manager-gate-semantics.md`, `docs/manager-wake.md`, `CHANGELOG.md`.
 
