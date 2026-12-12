@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: a wake gate line names the store item id instead of the session id — `managerGateRecordLine` printed `managerSessionPrefix(record.Session)`, which is the *worker's* session id by construction, so the manager's only follow-up (`GET /api/1.0/attention/<id>`) could only 404. Measured 2026-12-09: of 22 gate lines one manager received, 14 named ids the store never held. The line now names the session's open item id (the lowest id wins, so the `NEW GATE` content key stays stable), `recordGateEmission` records that id, and a session holding no open store item is no longer announced at all — its park card is the route that later gives it an item. `CLEARED` lines are unchanged. Change set: `pkg/manager-wake-job.go`, `pkg/manager-gate-line.go`, `pkg/manager-gate-record_internal_test.go`, `pkg/manager-gate-typing_internal_test.go`, `docs/manager-gate-semantics.md`, `docs/manager-wake.md`, `CHANGELOG.md`.
+
 ## v0.143.2
 
 - fix: a wake read touches only its own card's events instead of decoding the whole wake-events bucket — `WakeEvents`, `wakeDeliveredSinceTx`, `WakeReplayLine` and `wakeAllowanceUsed` each ran `wakeEvents.Map` over every key and filtered the prefix in Go, and `Map` unmarshals every value before the filter runs, so a delivery check paid for every event the daemon had ever written. On the deployed v0.142.1 that walk was **1.32 GB of a 1.44 GB / 45 s allocation window (92 %)**. Each read now walks `tx.Bucket(wakeEventBucketName)` from `Iterator().Seek(prefix)` and stops at the first key outside the prefix; `wakeEventKey` orders by item, then target, then time, so one card's record is a contiguous run. A corrupt value under another card's prefix no longer fails this card's read, which is the spec that fails on the old shape. Change set: `pkg/attention-store-wake-events.go`, `pkg/attention-store-wake-events_test.go`, `CHANGELOG.md`.
