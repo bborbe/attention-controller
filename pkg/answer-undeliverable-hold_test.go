@@ -188,3 +188,152 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 			"attention_lost_answers_total must not count an undeliverable answer")
 	})
 })
+
+// The re-answer path, pinned after a review found it stranded. A card parked in
+// `awaiting_evidence` explicitly ACCEPTS a re-answer (see answerTransitionAllowed's
+// AwaitingEvidenceState arm: "the operator settling it directly"). The hold
+// skipped the state write for a deliverable answer, so that re-answer left the
+// card in `awaiting_evidence` with its stale claim and deadline: not `open`, so
+// no arm delivered it, and the next sweep reopened it and erased the answer.
+//
+// Red on `59596a485b6314fa7231f018cec1ab58e9529d46` — the head the review ran
+// against, where parkForEvidence returned nothing and the state write ran before
+// it: `Expected <pkg.State>: awaiting_evidence to equal <pkg.State>: open`. Green
+// once parkForEvidence reports whether it parked and the state write follows it.
+var _ = Describe("a re-answer to a parked card", func() {
+	var (
+		ctx   context.Context
+		clock libtime.CurrentDateTime
+		store pkg.AttentionStore
+		item  pkg.Item
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		clock = libtime.NewCurrentDateTime()
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		store = pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			clock,
+			libtime.Duration(15*60*1e9),
+		)
+
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:   pkg.ProducerID("5537e816-a008-4c6a-896e-fb2b3a8d11ea"),
+			ProducerKind: pkg.ManagerProducerKind,
+			LivenessRef:  pkg.LivenessRef("session:5537e816-a008-4c6a-896e-fb2b3a8d11ea"),
+			DedupKey: pkg.DedupKey(
+				"4b1f0c7d2e8a9c3d5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7081920",
+			),
+			InterruptClass:  "question",
+			Payload:         "did the review land?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		item = *pushed
+	})
+
+	It("leaves the parked state instead of stranding the answer", func() {
+		// A `done`-class claim parks the card on the artifact it names.
+		parked, err := store.Answer(
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{
+				Kind:  pkg.TextAnswerKind,
+				Value: "done https://github.com/bborbe/attention-controller/pull/546",
+			},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(parked.State).To(Equal(pkg.AwaitingEvidenceState))
+		Expect(parked.EvidenceClaims).NotTo(BeEmpty())
+
+		// The operator settles it directly with an answer that claims nothing.
+		re, err := store.Answer(
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.TextAnswerKind, Value: "not yet, the review is still open"},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(re.State).To(Equal(pkg.OpenState), "the answer returns held, not parked")
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState),
+			"HELD, not still parked: the answer must be deliverable")
+		Expect(got.AnsweredAt).NotTo(BeNil())
+		Expect(got.EvidenceClaims).To(BeEmpty(), "the stale claim is cleared")
+		Expect(got.EvidenceDeadline).To(BeNil(), "the stale deadline is cleared")
+		Expect(got.Answer.Value).To(Equal("not yet, the review is still open"),
+			"the re-answer is the one on the card")
+	})
+})
+
+// The other half of holdsAnswer, pinned because the review named it as uncovered:
+// an answer with NOTHING to carry must settle at once. A hold here would leave
+// the card open forever, since no arm would ever look at it.
+var _ = Describe("an answer with nothing to carry", func() {
+	It("settles immediately instead of waiting for an arm", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		clock := libtime.NewCurrentDateTime()
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		store := pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			clock,
+			libtime.Duration(15*60*1e9),
+		)
+
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:   pkg.ProducerID("5537e816-a008-4c6a-896e-fb2b3a8d11ea"),
+			ProducerKind: pkg.ManagerProducerKind,
+			LivenessRef:  pkg.LivenessRef("session:5537e816-a008-4c6a-896e-fb2b3a8d11ea"),
+			DedupKey: pkg.DedupKey(
+				"7c2e9a1b4d6f80912a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091",
+			),
+			InterruptClass:  "question",
+			Payload:         "a card the operator dismissed from the board",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+
+		answered, err := store.Answer(
+			ctx,
+			pushed.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.HiddenAnswerKind},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(answered.State).To(Equal(pkg.AnsweredState),
+			"nothing to deliver means nothing to wait for")
+		Expect(answered.AnsweredAt).NotTo(BeNil())
+	})
+})

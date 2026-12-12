@@ -170,6 +170,33 @@ func cardAnswered(item Item) bool {
 	return item.State == AnsweredState || heldCard(item)
 }
 
+// stateAfterAnswer writes the state an answer leaves behind, once the park
+// decision is known.
+//
+// ⚠️ Extracted from Answer to keep that method inside the lint's cognitive
+// complexity bound — the same reason parkForEvidence lives in its own function.
+//
+// Three cases, and each one is a rule rather than a default:
+//   - parked: the card waits for its claimed artifact; the park already set the
+//     state and nothing here touches it.
+//   - prior == answered: a `permission` card's ARM write carrying `resolved_by`.
+//     The card is settled, and moving it back to open would put a settled gate
+//     on the board.
+//   - otherwise: HELD (open + answered_at) when the answer carries something to
+//     deliver, settled immediately when it carries nothing. `answered` means the
+//     asking session has it, so no card can read answered over an answer whose
+//     last verdict is `retry`.
+func stateAfterAnswer(item *Item, prior State, parked bool) {
+	if parked || prior == AnsweredState {
+		return
+	}
+	if holdsAnswer(*item) {
+		item.State = OpenState
+		return
+	}
+	item.State = AnsweredState
+}
+
 // heldCloseAllowed validates Close's held-card guard.
 //
 // ⚠️ A HELD card — open with answered_at set — is an answer the store recorded

@@ -1447,15 +1447,6 @@ func (a *attentionStore) Answer(
 		// caller on the same reasoning: one entry per tab, and never backfilled
 		// from the arm, the decision or the single answer.
 		item.Answers = answers
-		// ⚠️ The state write, placed AFTER the answer is stamped because the
-		// decision is a property of the answer: an answer that carries something to
-		// deliver is HELD (open + answered_at) until an arm observes delivery, and
-		// only an answer with nothing to carry settles immediately. This is what
-		// makes `answered` mean "the asking session has it", so no card can read
-		// answered while its answer's last verdict is `retry` (SC2). See holdsAnswer.
-		if !holdsAnswer(*item) {
-			item.State = AnsweredState
-		}
 		// What the store can say about the client that posted the answer, stamped
 		// from the caller for the same reason again and inside this same
 		// compare-and-set, so a rejected answer records no client. A nil value
@@ -1485,7 +1476,23 @@ func (a *attentionStore) Answer(
 		//
 		// Measured 2026-11-13: `done — reviewed and flipped both` closed a card
 		// while both PRs it named were still OPEN drafts with unchanged heads.
-		item.parkForEvidence(priorState, answer, answers, now)
+		parked := item.parkForEvidence(priorState, answer, answers, now)
+		// ⚠️ The state write, placed AFTER the park decision because the decision is
+		// a property of the ANSWER, not of the class: an answer that carries
+		// something to deliver is HELD (open + answered_at) until an arm observes
+		// delivery, and only an answer with nothing to carry settles immediately.
+		// This is what makes `answered` mean "the asking session has it", so no card
+		// can read answered while its answer's last verdict is `retry` (SC2).
+		//
+		// ⚠️ Without this placement an item that was ALREADY parked and received an
+		// answer that does not re-park stayed in `awaiting_evidence` with its stale
+		// claim and deadline: it is not `open`, so no arm delivered the answer, and
+		// the next sweep reopened it and erased the answer. Measured in review on
+		// 2026-12-12. The three cases live in stateAfterAnswer.
+		stateAfterAnswer(item, priorState, parked)
+		// After the state write, so an item this answer moved out of
+		// `awaiting_evidence` has its stale claim and deadline dropped rather than
+		// left for the next sweep to read.
 		item.clearStaleEvidence()
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
