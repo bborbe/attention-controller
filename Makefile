@@ -119,6 +119,10 @@ INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
 # install never swaps the daemon binary.
 INSTALL_OPERATOR_ASK_CARD_BIN ?= $(HOME)/.local/bin/attention-controller-operator-ask-card
 
+INSTALL_GATE_GUARD_BIN ?= $(HOME)/.local/bin/gate-guard
+GATE_GUARD_PLIST ?= $(HOME)/Library/LaunchAgents/com.bborbe.gate-guard.plist
+GATE_GUARD_LOG ?= $(HOME)/Library/Logs/gate-guard.log
+
 #
 # The binary is built and signed at a staging path and only moved into place
 # once signed and verified, so a failed codesign never leaves an unsigned binary
@@ -325,6 +329,34 @@ install-operator-ask-card:
 		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_OPERATOR_ASK_CARD_BIN)"
+
+# Builds, signs and installs ONLY the gate guard, then loads its launchd job.
+# The job runs `gate-guard tick` every 5 minutes: it records an unclaimed
+# GATEWAY_SECRET window on the vault-api plist, posts a card past the deadline,
+# and removes the key past the ceiling. Mirrors the board-count staging block.
+.PHONY: install-gate-guard
+install-gate-guard:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_GATE_GUARD_BIN))"
+	@set -e; \
+		stage="$(INSTALL_GATE_GUARD_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/gate-guard; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_GATE_GUARD_BIN)"
+	@mkdir -p "$(dir $(GATE_GUARD_PLIST))"
+	sed -e 's|@GATE_GUARD_BIN@|$(INSTALL_GATE_GUARD_BIN)|g' \
+		-e 's|@GATE_GUARD_LOG@|$(GATE_GUARD_LOG)|g' \
+		launchd/com.bborbe.gate-guard.plist > "$(GATE_GUARD_PLIST)"
+	plutil -lint "$(GATE_GUARD_PLIST)"
+	-@launchctl bootout "gui/$(shell id -u)/com.bborbe.gate-guard" 2>/dev/null
+	@for i in $$(seq 1 40); do \
+		launchctl print "gui/$(shell id -u)/com.bborbe.gate-guard" >/dev/null 2>&1 || break; \
+		sleep 0.5; \
+	done
+	launchctl bootstrap "gui/$(shell id -u)" "$(GATE_GUARD_PLIST)"
 
 .PHONY: install
 install: install-bin
