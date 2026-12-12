@@ -1,0 +1,905 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/golang/glog"
+)
+
+// The section predicates below are a port of `scripts/who-needs-me.py`'s
+// `rendered_panels` / `stuck` / `reapable` / `idle` / `board_missing` /
+// `last-closers` logic, expressed as DATA. The Python script stays the reference
+// implementation; this file serves the same six sections from the event logs,
+// the session registry and the transcript tails the process already holds, so a
+// caller need not spawn an interpreter per tick.
+//
+// ⚠️ Every section row is a typed record; no field carries a pre-rendered table
+// row (the store charter).
+
+const (
+	// stuckDefaultMinutes is the script's `--stuck-min` default: a tool call
+	// open longer than this is `Probably stuck`.
+	stuckDefaultMinutes = 20
+	// stallTranscriptSeconds is the script's STALL_TRANSCRIPT_SECONDS: a
+	// transcript quiet for at least this long classifies `quiet`.
+	stallTranscriptSeconds = 30 * 60
+	// postedCloserTTL bounds a `posted.json` record's authority, matching the
+	// script's default (24 h).
+	postedCloserTTL = 24 * time.Hour
+	// closerTurnWindowBytes is the tail the supersession read scans, matching
+	// the script's 200 KB seek.
+	closerTurnWindowBytes = 200 * 1024
+)
+
+// parkedVerb is the prefix that marks a clock-bound park, not an open gate.
+const parkedVerb = "later (on "
+
+// closeGatePrefix is the sanctioned `approve:` close-gate form.
+const closeGatePrefix = "approve: /vault-cli:session-close"
+
+// closeGateTarget is the substring a `pick` close gate must name first.
+const closeGateTarget = "/vault-cli:session-close"
+
+var (
+	// pickFirstRE matches the first option of a `pick — 1. … · 2. …` menu.
+	pickFirstRE = regexp.MustCompile(`^pick\s*[—–-]\s*1\.\s*(.*?)(?:\s*·\s*2\.|$)`)
+	// paneRefRE matches a `pane <id>` reference inside a closer.
+	paneRefRE = regexp.MustCompile(`(?i)\bpane\s*#?\s*(\d+)\b`)
+	// taskLinkRE matches a closer's `📌 Task:` obsidian link.
+	taskLinkRE = regexp.MustCompile(
+		`📌 Task: \[[^\]]*\]\(obsidian://open\?vault=[^&]+&file=([^)]+)\)`,
+	)
+	// entityRE matches the HTML entities a closer pads itself with.
+	entityRE = regexp.MustCompile(`(?i)&(?:nbsp|#160|#xa0);`)
+	// destructiveRE lists the verbs a `nothing …` closer must not name.
+	destructiveRE = regexp.MustCompile(
+		`(?i)\b(push|merge|deploy|release|tag|apply|buca|kubectl|delete|trade|session-close|prod)`,
+	)
+)
+
+// whoNeedsMeEvent is one folded attention record — an event-log `open` item, a
+// legacy `.needs.json` snapshot, or a `.tool.json` marker.
+type whoNeedsMeEvent struct {
+	ItemID    string
+	SessionID string
+	Kind      string
+	Detail    string
+	TS        *float64
+	Event     string
+	Pane      string
+	State     string
+}
+
+// whoNeedsMeEventLine is the on-disk line shape of every record type above.
+type whoNeedsMeEventLine struct {
+	Type      string   `json:"type"`
+	ItemID    string   `json:"item_id"`
+	SessionID string   `json:"session_id"`
+	Kind      string   `json:"kind"`
+	Detail    string   `json:"detail"`
+	TS        *float64 `json:"ts"`
+	Event     string   `json:"event"`
+	Pane      string   `json:"pane"`
+	State     string   `json:"state"`
+	Tool      string   `json:"tool"`
+	ToolName  string   `json:"tool_name"`
+}
+
+// whoNeedsMeSections is the six rendered sections, each a typed list.
+type whoNeedsMeSections struct {
+	RenderedPanels []WhoNeedsMeSectionRow
+	Stuck          []WhoNeedsMeSectionRow
+	Reapable       []WhoNeedsMeSectionRow
+	IdleTurnEnded  []WhoNeedsMeSectionRow
+	LastClosers    []WhoNeedsMeSectionRow
+	BoardMissing   []WhoNeedsMeSectionRow
+}
+
+// buildSections computes the six sections from the host's event logs, registry
+// and transcripts. storeNeeds is the STORE's own open items (store-vouched),
+// folded into the population exactly as the script's `needs_source` does: a gate
+// present only in the store has no event-log line, and dropping it would omit
+// exactly the gates the store exists to hold. carded is the set of session ids
+// the store returned this read. storeOK is false on the event-log fallback, where
+// `board_missing` is not claimed (the script returns [] unless a store read
+// succeeded).
+func (r *whoNeedsMeReader) buildSections(
+	ctx context.Context,
+	now time.Time,
+	storeNeeds []whoNeedsMeEvent,
+	carded map[string]struct{},
+	storeOK bool,
+) whoNeedsMeSections {
+	needs := mergeNeeds(r.loadNeeds(), storeNeeds)
+	enriched := r.enrichAll(ctx, needs)
+	openPanes := openPaneSet(enriched)
+	sections := whoNeedsMeSections{
+		IdleTurnEnded:  collectIdle(enriched, now),
+		Reapable:       collectReapable(enriched, now),
+		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
+		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
+		LastClosers:    collectLastClosers(enriched, now),
+		Stuck:          collectStuck(r.loadTools(), now),
+	}
+	sortSections(&sections)
+	logSectionCounts(sections)
+	return sections
+}
+
+// enrichAll joins every record to its transcript tail and registry status. One
+// tail read per SESSION, not per record: several records share a session, and
+// GateEvidence is the process's largest allocator.
+func (r *whoNeedsMeReader) enrichAll(
+	ctx context.Context,
+	needs []whoNeedsMeEvent,
+) []enrichedNeed {
+	statuses, _ := readSessionStatuses(ctx, r.sessionsDir)
+	paths := r.transcripts.Paths()
+	evidence := map[string]TranscriptGateEvidence{}
+	evFor := func(sessionID string) TranscriptGateEvidence {
+		if cached, ok := evidence[sessionID]; ok {
+			return cached
+		}
+		var ev TranscriptGateEvidence
+		if path := paths[sessionID]; path != "" {
+			ev = r.transcripts.GateEvidence(path)
+		}
+		evidence[sessionID] = ev
+		return ev
+	}
+	enriched := make([]enrichedNeed, 0, len(needs))
+	for _, ev := range needs {
+		enriched = append(enriched, enrichNeed(ev, evFor(ev.SessionID), statuses, paths))
+	}
+	return enriched
+}
+
+// openPaneSet is the pane set that carries a real gate, computed WITHOUT the
+// peer-dedup so a restating pane is dropped only when the pane it names is itself
+// a gate. This mirrors the script's own two-pass ordering.
+func openPaneSet(enriched []enrichedNeed) map[string]struct{} {
+	openPanes := map[string]struct{}{}
+	for _, e := range enriched {
+		if e.isOpenGate(openPanes, false) {
+			openPanes[e.ev.Pane] = struct{}{}
+		}
+	}
+	return openPanes
+}
+
+// collectIdle is the `Idle, turn ended` section.
+func collectIdle(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if e.ev.Kind == "idle" && !e.answered() {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectReapable is the `Reapable` section: close gates on finished tasks.
+func collectReapable(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if !e.answered() && e.isReapable() {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectRenderedPanels is the `Rendered panels` section.
+func collectRenderedPanels(
+	enriched []enrichedNeed,
+	openPanes map[string]struct{},
+	now time.Time,
+) []WhoNeedsMeSectionRow {
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if e.isRenderedPanel() && !e.answered() && !e.superseded && e.isOpenGate(openPanes, true) {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectBoardMissing is the `Board card missing` section. It is empty unless the
+// store read succeeded (the script's `board_missing_gates` returns [] otherwise).
+func collectBoardMissing(
+	enriched []enrichedNeed,
+	openPanes map[string]struct{},
+	carded map[string]struct{},
+	storeOK bool,
+	now time.Time,
+) []WhoNeedsMeSectionRow {
+	if !storeOK {
+		return nil
+	}
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, e := range enriched {
+		if !e.answered() && e.isOpenGate(openPanes, false) && !e.cardedIn(carded) {
+			out = append(out, e.row(now, ""))
+		}
+	}
+	return out
+}
+
+// collectLastClosers is the `Last closers` section: one row per session, newest
+// wins — the digest's CLOSERS source.
+func collectLastClosers(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+	bySession := map[string]enrichedNeed{}
+	for _, e := range enriched {
+		if e.answered() || e.ev.SessionID == "" {
+			continue
+		}
+		if prior, ok := bySession[e.ev.SessionID]; !ok || e.tsSeconds() > prior.tsSeconds() {
+			bySession[e.ev.SessionID] = e
+		}
+	}
+	out := make([]WhoNeedsMeSectionRow, 0, len(bySession))
+	for _, e := range bySession {
+		out = append(out, e.row(now, e.closerClass()))
+	}
+	return out
+}
+
+// collectStuck is the `Probably stuck > Nm` section: tool calls open past the
+// threshold.
+func collectStuck(tools []whoNeedsMeEvent, now time.Time) []WhoNeedsMeSectionRow {
+	stuckAfter := time.Duration(stuckDefaultMinutes) * time.Minute
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, tool := range tools {
+		if now.Sub(tool.createdAt(now)) > stuckAfter {
+			out = append(out, tool.toRow(now, "", ""))
+		}
+	}
+	return out
+}
+
+// sortSections orders every section oldest-first, the script's ordering.
+func sortSections(sections *whoNeedsMeSections) {
+	sortSectionRows(sections.RenderedPanels)
+	sortSectionRows(sections.Reapable)
+	sortSectionRows(sections.IdleTurnEnded)
+	sortSectionRows(sections.LastClosers)
+	sortSectionRows(sections.Stuck)
+	sortSectionRows(sections.BoardMissing)
+}
+
+// mergeNeeds folds the store's own items into the event-log population, the way
+// the script's `needs_source` does. The event log wins for a record it carries
+// (it has the `event` and `pane` fields the store item lacks); a store item whose
+// dedup key no event-log record covers is appended, so a store-only gate still
+// reaches `rendered_panels` / `reapable` / `last_closers`.
+func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNeedsMeEvent {
+	if len(storeNeeds) == 0 {
+		return fromLog
+	}
+	covered := make(map[string]struct{}, len(fromLog))
+	for _, ev := range fromLog {
+		covered[ev.ItemID] = struct{}{}
+	}
+	for _, ev := range storeNeeds {
+		if _, ok := covered[ev.ItemID]; ok {
+			continue
+		}
+		fromLog = append(fromLog, ev)
+	}
+	return fromLog
+}
+
+// storeNeeds projects the store's open items into section records, keyed by the
+// event log's join id (`DedupKey`) so mergeNeeds dedups them against the log.
+func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(items))
+	for _, item := range items {
+		kind, ok := kindFromMechanism(item.AnswerMechanism)
+		if !ok {
+			continue
+		}
+		joinID := string(item.DedupKey)
+		if joinID == "" {
+			joinID = string(item.ItemID)
+		}
+		ts := float64(item.CreatedAt.Time().Unix())
+		pane := ""
+		if provenance, ok := provenances[item.ItemID]; ok {
+			pane = provenance.Pane
+		}
+		out = append(out, whoNeedsMeEvent{
+			ItemID:    joinID,
+			SessionID: sessionIDFromItem(item),
+			Kind:      kind,
+			Detail:    string(item.Payload),
+			TS:        &ts,
+			Pane:      pane,
+			State:     "open",
+		})
+	}
+	return out
+}
+
+// sortSectionRows orders a section oldest-first, the script's ordering.
+func sortSectionRows(rows []WhoNeedsMeSectionRow) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].CreatedAt != rows[j].CreatedAt {
+			return rows[i].CreatedAt < rows[j].CreatedAt
+		}
+		return rows[i].ItemID < rows[j].ItemID
+	})
+}
+
+// enrichedNeed is one event record joined to its transcript facts.
+type enrichedNeed struct {
+	ev         whoNeedsMeEvent
+	closer     string // live closer from the transcript, "" when absent
+	liveCloser string // live closer, falling back to the record's detail
+	taskStatus string // anchored task's `status:` or ""
+	superseded bool
+}
+
+// enrichNeed joins one event record to its transcript tail and registry status.
+func enrichNeed(
+	ev whoNeedsMeEvent,
+	evidence TranscriptGateEvidence,
+	statuses map[string]string,
+	paths map[string]string,
+) enrichedNeed {
+	e := enrichedNeed{ev: ev}
+	e.closer = closerFromAssistantText(evidence.LastAssistantText)
+	e.liveCloser = e.closer
+	if e.liveCloser == "" {
+		e.liveCloser = ev.Detail
+	}
+	e.taskStatus = taskStatusFromAssistantText(evidence.LastAssistantText)
+	e.superseded = statuses[ev.SessionID] == "busy" || turnAfterCloser(paths[ev.SessionID])
+	// `reclassify_idle`: an idle record whose transcript holds a real ask is a
+	// question, unless it merely echoes the closer this session already posted.
+	if ev.Kind == "idle" {
+		if e.closer != "" && !strings.HasPrefix(e.closer, "nothing") &&
+			!isParkedVerb(e.closer) && e.closer != postedCloser(ev.SessionID) {
+			e.ev.Kind = "question"
+			e.ev.Detail = e.closer
+		}
+	}
+	return e
+}
+
+// answered reports whether the record's answering event already fired.
+func (e enrichedNeed) answered() bool { return e.ev.State == "answered" }
+
+// isRenderedPanel reports whether the `Stop` handler wrote this record.
+func (e enrichedNeed) isRenderedPanel() bool { return e.ev.Event == "Stop" }
+
+// isReapable reports whether this is a close gate whose anchored task is done.
+func (e enrichedNeed) isReapable() bool {
+	return isCloseGateCloser(e.liveCloser) && e.taskStatus == "completed"
+}
+
+// namesPeerGate reports whether this closer restates another pane's gate.
+func (e enrichedNeed) namesPeerGate(openPanes map[string]struct{}) bool {
+	if len(openPanes) == 0 {
+		return false
+	}
+	mine := e.ev.Pane
+	for _, m := range paneRefRE.FindAllStringSubmatch(e.ev.Detail, -1) {
+		if m[1] == mine {
+			continue
+		}
+		if _, ok := openPanes[m[1]]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isOpenGate is the script's `is_open_gate`. includePanels separates a block
+// from a soft signal.
+func (e enrichedNeed) isOpenGate(openPanes map[string]struct{}, includePanels bool) bool {
+	if e.answered() || (e.ev.Kind != "permission" && e.ev.Kind != "question") {
+		return false
+	}
+	if isParkedVerb(e.ev.Detail) {
+		return false
+	}
+	if e.isReapable() {
+		return false
+	}
+	if e.namesPeerGate(openPanes) {
+		return false
+	}
+	if e.isRenderedPanel() && !includePanels {
+		return false
+	}
+	return true
+}
+
+// cardedIn reports whether this record's session was carded by the store.
+func (e enrichedNeed) cardedIn(carded map[string]struct{}) bool {
+	_, ok := carded[e.ev.SessionID]
+	return ok
+}
+
+// closerClass is the script's `closer_class`: ask | routine | parked-wait | none.
+func (e enrichedNeed) closerClass() string {
+	if e.closer == "" {
+		return "none"
+	}
+	if isParkedVerb(e.closer) {
+		return "parked-wait"
+	}
+	if strings.HasPrefix(e.closer, "nothing") {
+		if destructiveRE.MatchString(e.closer) {
+			return "ask"
+		}
+		return "routine"
+	}
+	return "ask"
+}
+
+// tsSeconds is the record's epoch seconds, or 0 when it carried none.
+func (e enrichedNeed) tsSeconds() float64 {
+	if e.ev.TS == nil {
+		return 0
+	}
+	return *e.ev.TS
+}
+
+// row projects one enriched record into a typed section row.
+func (e enrichedNeed) row(now time.Time, class string) WhoNeedsMeSectionRow {
+	return e.ev.toRow(now, e.liveCloser, class)
+}
+
+// createdAt is the record's wall-clock instant, or now when unparseable.
+func (ev whoNeedsMeEvent) createdAt(now time.Time) time.Time {
+	if ev.TS == nil {
+		return now
+	}
+	return time.Unix(int64(*ev.TS), 0)
+}
+
+// toRow projects one event record into a typed section row.
+func (ev whoNeedsMeEvent) toRow(now time.Time, closer string, class string) WhoNeedsMeSectionRow {
+	created := ev.createdAt(now)
+	age := int64(now.Sub(created).Seconds())
+	if age < 0 {
+		age = 0
+	}
+	return WhoNeedsMeSectionRow{
+		ItemID:     ev.ItemID,
+		SessionID:  ev.SessionID,
+		Kind:       ev.Kind,
+		Event:      ev.Event,
+		Detail:     singleLine(ev.Detail),
+		Pane:       ev.Pane,
+		AgeSeconds: age,
+		CreatedAt:  created.UTC().Format(whoNeedsMeTimeFormat),
+		Closer:     singleLine(closer),
+		Class:      class,
+	}
+}
+
+// loadNeeds folds every session's event log and merges the legacy `.needs.json`
+// snapshots the log does not already cover.
+func (r *whoNeedsMeReader) loadNeeds() []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0)
+	covered := map[string]struct{}{}
+	if r.stateDir == "" {
+		return out
+	}
+	for _, path := range globFiles(r.stateDir, "*.events.jsonl") {
+		for _, ev := range foldEventLogFile(path) {
+			covered[ev.SessionID] = struct{}{}
+			out = append(out, ev)
+		}
+	}
+	for _, path := range globFiles(r.stateDir, "*.needs.json") {
+		line, ok := readEventLine(path)
+		if !ok || line.SessionID == "" {
+			continue
+		}
+		if _, seen := covered[line.SessionID]; seen {
+			continue
+		}
+		out = append(out, eventFromLine(line))
+	}
+	return out
+}
+
+// loadTools reads the `<sid>.tool.json` in-flight markers the stuck section
+// derives from.
+func (r *whoNeedsMeReader) loadTools() []whoNeedsMeEvent {
+	if r.stateDir == "" {
+		return nil
+	}
+	out := make([]whoNeedsMeEvent, 0)
+	for _, path := range globFiles(r.stateDir, "*.tool.json") {
+		line, ok := readEventLine(path)
+		if !ok || line.SessionID == "" {
+			continue
+		}
+		ev := eventFromLine(line)
+		ev.Kind = "tool"
+		if ev.Detail == "" {
+			ev.Detail = line.ToolName
+		}
+		if ev.Detail == "" {
+			ev.Detail = line.Tool
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// foldEventLogFile folds one append-only event log into its open items. The LAST
+// record per item id decides, so a key opened, closed, then re-opened stays open.
+func foldEventLogFile(path string) []whoNeedsMeEvent {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	last := map[string]whoNeedsMeEventLine{}
+	order := make([]string, 0)
+	for _, raw := range strings.Split(string(content), "\n") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var line whoNeedsMeEventLine
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			continue
+		}
+		if line.ItemID == "" {
+			continue
+		}
+		if _, seen := last[line.ItemID]; !seen {
+			order = append(order, line.ItemID)
+		}
+		last[line.ItemID] = line
+	}
+	out := make([]whoNeedsMeEvent, 0, len(order))
+	for _, id := range order {
+		line := last[id]
+		if line.Type != "open" {
+			continue
+		}
+		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
+			continue
+		}
+		out = append(out, eventFromLine(line))
+	}
+	return out
+}
+
+// eventFromLine maps one on-disk line onto the section record.
+func eventFromLine(line whoNeedsMeEventLine) whoNeedsMeEvent {
+	state := line.State
+	if state == "" {
+		state = "open"
+	}
+	return whoNeedsMeEvent{
+		ItemID:    line.ItemID,
+		SessionID: line.SessionID,
+		Kind:      line.Kind,
+		Detail:    line.Detail,
+		TS:        line.TS,
+		Event:     line.Event,
+		Pane:      line.Pane,
+		State:     state,
+	}
+}
+
+// readEventLine parses a single-object JSON record (a snapshot).
+func readEventLine(path string) (whoNeedsMeEventLine, bool) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return whoNeedsMeEventLine{}, false
+	}
+	var line whoNeedsMeEventLine
+	if err := json.Unmarshal(content, &line); err != nil {
+		return whoNeedsMeEventLine{}, false
+	}
+	return line, true
+}
+
+// globFiles returns the files matching pattern under dir, sorted for stability.
+func globFiles(dir string, pattern string) []string {
+	found, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		return nil
+	}
+	sort.Strings(found)
+	return found
+}
+
+// normalizeCloser reduces a closer verb to a comparable form.
+func normalizeCloserText(text string) string {
+	text = entityRE.ReplaceAllString(text, " ")
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// isParkedVerb reports whether a closer names the event that resumes the work.
+func isParkedVerb(detail string) bool {
+	return strings.HasPrefix(normalizeCloserText(detail), parkedVerb)
+}
+
+// isCloseGateCloser reports whether a closer's decision is closing this session.
+func isCloseGateCloser(text string) bool {
+	text = normalizeCloserText(text)
+	if text == "" || isParkedVerb(text) {
+		return false
+	}
+	if strings.HasPrefix(text, closeGatePrefix) {
+		return true
+	}
+	m := pickFirstRE.FindStringSubmatch(text)
+	return len(m) == 2 && strings.Contains(m[1], closeGateTarget)
+}
+
+// closerFromAssistantText returns the last `👤 You:` closer line, normalized.
+func closerFromAssistantText(text string) string {
+	var last string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "👤 You:") {
+			continue
+		}
+		if _, after, found := strings.Cut(line, ":"); found {
+			last = after
+		}
+	}
+	return normalizeCloserText(last)
+}
+
+// taskStatusFromAssistantText reads the `status:` of the vault task a closer
+// links to, searching the vaults under the Obsidian root. It fails open.
+func taskStatusFromAssistantText(text string) string {
+	m := taskLinkRE.FindStringSubmatch(text)
+	if len(m) != 2 {
+		return ""
+	}
+	rel, err := url.QueryUnescape(m[1])
+	if err != nil {
+		return ""
+	}
+	for _, vault := range globFiles(obsidianRoot(), "*") {
+		info, err := os.Stat(vault)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if status, ok := readTaskStatus(filepath.Join(vault, rel+".md")); ok {
+			return status
+		}
+	}
+	return ""
+}
+
+// readTaskStatus reads the `status:` value from a task file's frontmatter.
+func readTaskStatus(path string) (string, bool) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	head := string(content)
+	if len(head) > 4000 {
+		head = head[:4000]
+	}
+	if !strings.HasPrefix(head, "---") {
+		return "", false
+	}
+	parts := strings.SplitN(head, "---", 3)
+	if len(parts) < 3 {
+		return "", false
+	}
+	for _, line := range strings.Split(parts[1], "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "status:") {
+			return strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "status:")), `"'`), true
+		}
+	}
+	return "", false
+}
+
+// obsidianRoot resolves the Obsidian root: $OBSIDIAN, else ~/Documents/Obsidian.
+func obsidianRoot() string {
+	if root := os.Getenv("OBSIDIAN"); root != "" {
+		return root
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Documents", "Obsidian")
+}
+
+// postedCloser returns the closer this session already posted a card for, or ""
+// when there is none within the TTL. It fails open.
+func postedCloser(sessionID string) string {
+	if sessionID == "" || !safeSessionID(sessionID) {
+		return ""
+	}
+	dir := os.Getenv("WHO_NEEDS_ME_STATE_DIR")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Join(home, ".claude", "state", "who-needs-me")
+	}
+	// #nosec G703 -- sessionID is validated by safeSessionID, so the path stays
+	// under dir and cannot traverse.
+	content, err := os.ReadFile(filepath.Join(dir, sessionID+".posted.json"))
+	if err != nil {
+		return ""
+	}
+	var rec struct {
+		TS     float64 `json:"ts"`
+		Closer string  `json:"closer"`
+	}
+	if err := json.Unmarshal(content, &rec); err != nil {
+		return ""
+	}
+	now := float64(time.Now().Unix())
+	if !isFinite(rec.TS) || rec.TS > now+60 || now-rec.TS > postedCloserTTL.Seconds() {
+		return ""
+	}
+	return normalizeCloserText(rec.Closer)
+}
+
+// isFinite reports whether f is neither NaN nor an infinity.
+func isFinite(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+// turnAfterCloser reports whether the transcript holds a user or tool turn after
+// its last `👤 You:` closer. An unreadable or closer-less transcript reports
+// false — the row is kept, never dropped.
+func turnAfterCloser(path string) bool {
+	lines, ok := readCloserTurnTail(path)
+	if !ok {
+		return false
+	}
+	found, superseded := scanCloserTurn(lines)
+	return found && superseded
+}
+
+// readCloserTurnTail reads the transcript tail the supersession scan walks. An
+// unreadable file reports false — the row is kept, never dropped.
+func readCloserTurnTail(path string) ([]string, bool) {
+	if path == "" {
+		return nil, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false
+	}
+	size := info.Size()
+	start := size - closerTurnWindowBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, 0); err != nil {
+		return nil, false
+	}
+	buf := make([]byte, size-start)
+	n, err := file.Read(buf)
+	if err != nil && n == 0 {
+		return nil, false
+	}
+	lines := strings.Split(string(buf[:n]), "\n")
+	if start > 0 && len(lines) > 0 {
+		lines = lines[1:] // the first line of a mid-file read is partial
+	}
+	return lines, true
+}
+
+// scanCloserTurn reports whether a closer line was seen (found) and whether a
+// user or tool turn landed after it (superseded).
+func scanCloserTurn(lines []string) (bool, bool) {
+	closerAt := -1
+	superseded := false
+	for i, raw := range lines {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var record transcriptTurnRecord
+		if err := json.Unmarshal([]byte(raw), &record); err != nil {
+			continue
+		}
+		closerAt, superseded = applyTurnRecord(i, record, closerAt, superseded)
+	}
+	return closerAt >= 0, superseded
+}
+
+// applyTurnRecord folds one transcript record into the (closerAt, superseded)
+// state: a closer resets the reading; a later user or tool_use supersedes it.
+func applyTurnRecord(
+	index int,
+	record transcriptTurnRecord,
+	closerAt int,
+	superseded bool,
+) (int, bool) {
+	switch record.Type {
+	case "assistant":
+		if transcriptHasCloserText(record) {
+			return index, false
+		}
+		if closerAt >= 0 && transcriptHasToolUse(record) {
+			return closerAt, true
+		}
+	case "user":
+		if closerAt >= 0 {
+			return closerAt, true
+		}
+	}
+	return closerAt, superseded
+}
+
+// transcriptTurnRecord is the minimal record shape the supersession read needs.
+type transcriptTurnRecord struct {
+	Type    string `json:"type"`
+	Message *struct {
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+// transcriptHasCloserText reports whether an assistant record carries a text
+// block containing `👤 You:`.
+func transcriptHasCloserText(record transcriptTurnRecord) bool {
+	if record.Message == nil {
+		return false
+	}
+	for _, block := range transcriptContentBlocks(record.Message.Content) {
+		if block.Type == "text" && strings.Contains(block.Text, "👤 You:") {
+			return true
+		}
+	}
+	return false
+}
+
+// transcriptHasToolUse reports whether an assistant record carries a tool_use.
+func transcriptHasToolUse(record transcriptTurnRecord) bool {
+	if record.Message == nil {
+		return false
+	}
+	for _, block := range transcriptContentBlocks(record.Message.Content) {
+		if block.Type == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+// logSectionCounts logs one line per section, so a daemon operator can tell a
+// blind read from an empty one.
+func logSectionCounts(sections whoNeedsMeSections) {
+	glog.V(3).Infof(
+		"who-needs-me sections: panels=%d stuck=%d reapable=%d idle=%d lastClosers=%d boardMissing=%d",
+		len(sections.RenderedPanels),
+		len(sections.Stuck),
+		len(sections.Reapable),
+		len(sections.IdleTurnEnded),
+		len(sections.LastClosers),
+		len(sections.BoardMissing),
+	)
+}
