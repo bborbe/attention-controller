@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+
+	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
+)
+
+// vaultAPIIndexRefreshWindow is how often a Lookup may trigger an incremental
+// refresh from `ListTasks?updated_since=`.
+//
+// ⚠️ It bounds staleness, not cost: the delta read is one HTTP call, so a shorter
+// window is cheap. 30 s is chosen against the board, which polls every few
+// seconds — a longer window would show a task's new status late on every row.
+const vaultAPIIndexRefreshWindow = libtime.Duration(30 * 1e9)
+
+// vaultAPIIndexResyncWindow is how often the index is rebuilt from a COMPLETE
+// `ListTasks` rather than a delta.
+//
+// ⚠️ **The delta read cannot see a delete, a rename, or a task that moved out of
+// the status filter** — it returns only rows that still exist and still match. The
+// resync is what makes those correct; without it a removed task would stay
+// resolvable forever. 5 minutes matches the backstop the file-backed index used,
+// so a task written while the process runs still resolves on a later lookup.
+const vaultAPIIndexResyncWindow = libtime.Duration(5 * 60 * 1e9)
+
+// NewVaultAPITaskIndex builds the vault-api-backed task index.
+//
+// ⚠️ It is the ONLY index: the file-backed reader it replaced was deleted once
+// this one passed its fidelity and parity specs, because two parsers of the same
+// frontmatter are two definitions of a task and they drift.
+func NewVaultAPITaskIndex(
+	ctx context.Context,
+	client vaultapi.Client,
+	vaultName string,
+	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+) TaskIndex {
+	index := &taskIndex{
+		ctx:                   ctx,
+		client:                client,
+		vaultName:             vaultName,
+		currentDateTimeGetter: currentDateTimeGetter,
+	}
+	fresh, _ := index.buildFromAPI(ctx, true)
+	index.install(fresh)
+	return index
+}
+
+// buildFromAPI derives a fresh index from the vault-api lists.
+//
+// full selects a complete read; otherwise only rows changed since the serving
+// index's last build are fetched. ⚠️ The delta path is only ever a top-up — a
+// caller that must be correct about deletions passes full=true.
+func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bool) {
+	fresh := &taskIndex{
+		bySession:             map[string]taskEntry{},
+		byPath:                map[string]taskCandidate{},
+		bySessionPaths:        map[string]map[string]struct{}{},
+		goals:                 map[string]struct{}{},
+		goalTopics:            map[string]goalTopic{},
+		topics:                map[string]struct{}{},
+		client:                t.client,
+		vaultName:             t.vaultName,
+		ctx:                   t.ctx,
+		currentDateTimeGetter: t.currentDateTimeGetter,
+	}
+	fresh.readGoalTitlesFromItems(t.listGoals(ctx))
+	fresh.readGoalTopicsFromItems(ctx, t.listTopics(ctx))
+	// ⚠️ The delta window is measured from the SERVING index's build, so it must
+	// be carried onto fresh before readTasksFromAPI asks for it: fresh has no
+	// build time of its own yet, and a zero one would silently ask for the
+	// complete list on every refresh.
+	fresh.builtAt = t.lastBuildTime()
+	if !full {
+		// ⚠️ A delta read returns ONLY the rows that changed, so the unchanged
+		// ones must be carried forward or the refresh would wipe the index and a
+		// task that did not change would stop resolving. The goal and topic rungs
+		// are re-resolved against the fresh lists, because those are read whole
+		// on every refresh.
+		t.carryForwardInto(fresh)
+	}
+	return fresh, fresh.readTasksFromAPI(ctx, full)
+}
+
+// carryForwardInto seeds fresh with the serving index's tasks, re-resolving each
+// one's goal and topic against fresh's rungs.
+func (t *taskIndex) carryForwardInto(fresh *taskIndex) {
+	t.mu.RLock()
+	carried := make([]taskCandidate, 0, len(t.byPath))
+	paths := make([]string, 0, len(t.byPath))
+	for path, candidate := range t.byPath {
+		paths = append(paths, path)
+		carried = append(carried, candidate)
+	}
+	t.mu.RUnlock()
+	for i, path := range paths {
+		entry := carried[i].entry
+		goalName, goalPath := resolveGoal(entry.declaredGoals, fresh.goals)
+		entry.task.GoalName = goalName
+		entry.task.GoalPath = goalPath
+		entry.task.Goals = existingGoals(entry.declaredGoals, fresh.goals)
+		entry.task.TopicName = ""
+		entry.task.TopicPath = ""
+		if goalName != "" {
+			if topic, ok := fresh.goalTopics[goalName]; ok {
+				entry.task.TopicName = topic.name
+				entry.task.TopicPath = topic.path
+			}
+		}
+		fresh.addCandidate(path, carried[i].stampID, carried[i].sessionIDs, entry)
+	}
+}
+
+// readTasksFromAPI populates the index from `ListTasks`.
+func (t *taskIndex) readTasksFromAPI(ctx context.Context, full bool) bool {
+	if t.client == nil {
+		return false
+	}
+	filter := vaultapi.TaskFilter{Vault: t.vaultName}
+	if !full {
+		if since := t.lastBuildTime(); !since.IsZero() {
+			filter.UpdatedSince = since.Time()
+		}
+	}
+	items, err := t.client.ListTasks(ctx, filter)
+	if err != nil {
+		glog.V(2).Infof("task index: list tasks failed: %v", err)
+		return false
+	}
+	for _, item := range items {
+		t.indexItem(ctx, item)
+	}
+	return true
+}
+
+// indexItem indexes one vault-api task item.
+//
+// ⚠️ It is the single place a task's fields are interpreted, so the boot build and
+// every refresh derive identical entries from identical items.
+func (t *taskIndex) indexItem(ctx context.Context, item vaultapi.TaskItem) {
+	sessionIDs := itemSessionIDs(item)
+	if len(sessionIDs) == 0 {
+		return
+	}
+	task := Task{Name: item.Title, Path: item.Path}
+	// The production-touching marker is the one fact the list projection does not
+	// carry: it lives in the page body. Fetched only for tasks that anchor a
+	// session, which are the only ones the index serves.
+	task.ProductionTouching = t.productionTouching(ctx, item)
+	declared := declaredGoalTitlesFromLinks(item.Goals)
+	goalName, goalPath := resolveGoal(declared, t.goals)
+	task.GoalName = goalName
+	task.GoalPath = goalPath
+	task.Goals = existingGoals(declared, t.goals)
+	if goalName != "" {
+		if topic, ok := t.goalTopics[goalName]; ok {
+			task.TopicName = topic.name
+			task.TopicPath = topic.path
+		}
+	}
+	t.addCandidate(item.Path, sessionIDs[0], sessionIDs, taskEntry{
+		task:          task,
+		terminal:      isTerminalTaskStatus(item.Status),
+		declaredGoals: declared,
+	})
+}
+
+// productionTouching reports whether the task's page body carries the
+// production-touching marker.
+func (t *taskIndex) productionTouching(ctx context.Context, item vaultapi.TaskItem) bool {
+	if t.client == nil || item.ID == "" {
+		return false
+	}
+	document, err := t.client.GetTask(ctx, item.ID)
+	if err != nil {
+		glog.V(2).Infof("task index: read task %s failed: %v", item.ID, err)
+		return false
+	}
+	return hasProductionTouchingMarker([]byte(document.Body))
+}
+
+// itemSessionIDs returns every session a task anchors: its `claude_session_id` and
+// every `metrics_sessions` entry, deduplicated in declaration order.
+//
+// ⚠️ Both matter. A worker whose run appears only in `metrics_sessions` still
+// resolves to its task, so dropping the metrics anchors would silently unanchor
+// those sessions.
+func itemSessionIDs(item vaultapi.TaskItem) []string {
+	ids := make([]string, 0, 1+len(item.MetricsSessions))
+	seen := make(map[string]struct{}, 1+len(item.MetricsSessions))
+	add := func(raw string) {
+		id := normalizeSessionID(raw)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	add(item.ClaudeSessionID)
+	for _, id := range item.MetricsSessions {
+		add(id)
+	}
+	return ids
+}
+
+// declaredGoalTitlesFromLinks returns every wikilink title in a task's `goals:`
+// list, in order and unfiltered by whether the title exists as a goal page.
+func declaredGoalTitlesFromLinks(links []string) []string {
+	titles := make([]string, 0, len(links))
+	for _, link := range links {
+		if title, ok := wikilinkTitle(link); ok {
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
+// readGoalTitlesFromItems records the goal-title set from the API list.
+func (t *taskIndex) readGoalTitlesFromItems(goals []vaultapi.GoalItem) {
+	t.goals = map[string]struct{}{}
+	for _, goal := range goals {
+		if goal.Title == "" {
+			continue
+		}
+		t.goals[goal.Title] = struct{}{}
+	}
+}
+
+// readGoalTopicsFromItems records, per goal title, the topic page that lists it.
+//
+// ⚠️ A `## Goals` section mixes goals and tasks, so a title is kept only when it
+// exists as a goal page; the section is never trusted to hold only goals.
+func (t *taskIndex) readGoalTopicsFromItems(
+	_ context.Context,
+	topics []vaultapi.TopicItem,
+) {
+	t.goalTopics = map[string]goalTopic{}
+	t.topics = map[string]struct{}{}
+	for _, topic := range topics {
+		if topic.Title != "" {
+			t.topics[topic.Title] = struct{}{}
+		}
+	}
+	if len(t.goals) == 0 {
+		return
+	}
+	for _, topic := range topics {
+		for _, title := range topic.Goals {
+			if _, isGoal := t.goals[title]; !isGoal {
+				continue
+			}
+			if _, recorded := t.goalTopics[title]; recorded {
+				continue
+			}
+			t.goalTopics[title] = goalTopic{name: topic.Title, path: topic.Path}
+		}
+	}
+}
+
+// listGoals returns every goal page, or nil when vault-api cannot answer.
+func (t *taskIndex) listGoals(ctx context.Context) []vaultapi.GoalItem {
+	if t.client == nil {
+		return nil
+	}
+	goals, err := t.client.ListGoals(ctx)
+	if err != nil {
+		glog.V(2).Infof("task index: list goals failed: %v", err)
+		return nil
+	}
+	return goals
+}
+
+// listTopics returns every topic page, or nil when vault-api cannot answer.
+func (t *taskIndex) listTopics(ctx context.Context) []vaultapi.TopicItem {
+	if t.client == nil {
+		return nil
+	}
+	topics, err := t.client.ListTopics(ctx)
+	if err != nil {
+		glog.V(2).Infof("task index: list topics failed: %v", err)
+		return nil
+	}
+	return topics
+}
+
+// lastBuildTime returns when the serving index was built.
+func (t *taskIndex) lastBuildTime() libtime.DateTime {
+	return t.builtAt
+}
+
+// markStale records that the last refresh failed, so a caller can render the
+// picture as degraded.
+func (t *taskIndex) markStale() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stale = true
+}
+
+// clearStale records that the last refresh succeeded.
+func (t *taskIndex) clearStale() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stale = false
+}
+
+// Stale reports whether the last refresh from vault-api failed. The serving index
+// keeps its previous contents, so a stale index is a correct answer that is merely
+// older.
+func (t *taskIndex) Stale() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.stale
+}
+
+// refreshFromAPI re-derives the serving index from vault-api.
+//
+// ⚠️ full is decided by the resync window, not by the caller: a delta read cannot
+// see a delete or a rename, so every fifth minute's refresh must be complete.
+func (t *taskIndex) refreshFromAPI(ctx context.Context) {
+	// ⚠️ ONE refresh per window, not one per caller. Lookup is reached once per
+	// board row, so a burst of renders that all observe the lapsed window would
+	// otherwise each start a full `ListTasks` plus one `GetTask` per anchored task.
+	// The second waiter re-checks the window under the lock and returns, so the
+	// single flight costs one extra clock read rather than a duplicated read of
+	// the vault.
+	t.refreshMu.Lock()
+	defer t.refreshMu.Unlock()
+	if !t.refreshDue() {
+		return
+	}
+	full := t.resyncDue()
+	fresh, ok := t.buildFromAPI(ctx, full)
+	if !ok {
+		// A failed read keeps the previous index serving and marks it stale; the
+		// board row ORs this bit with Pages.Stale().
+		t.markStale()
+		return
+	}
+	t.clearStale()
+	t.install(fresh)
+}
+
+// resyncDue reports whether the next refresh must be a complete read.
+func (t *taskIndex) resyncDue() bool {
+	built := t.builtAt.Time()
+	if built.IsZero() {
+		return true
+	}
+	return t.currentDateTimeGetter.Now().Time().Sub(built) >= vaultAPIIndexResyncWindow.Duration()
+}
+
+// refreshDue reports whether a Lookup should refresh the serving index.
+func (t *taskIndex) refreshDue() bool {
+	built := t.builtAt.Time()
+	if built.IsZero() {
+		return true
+	}
+	return t.currentDateTimeGetter.Now().Time().Sub(built) >= vaultAPIIndexRefreshWindow.Duration()
+}

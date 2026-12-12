@@ -5,11 +5,13 @@
 package main
 
 import (
+	"context"
 	"os"
 
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // ownerTierStoreOption builds the store's target-resolver option.
@@ -17,14 +19,15 @@ import (
 // ⚠️ It lives here rather than in main.go because main.go sits at the
 // file-length limit, and the multi-line option literal would push it over.
 func ownerTierStoreOption(
+	ctx context.Context,
 	sessionLedger pkg.SessionLedgerStore,
-	vaultDir string,
+	pages *vaultapi.Pages,
 	tasks pkg.TaskIndex,
 ) pkg.AttentionStoreOption {
 	return pkg.WithOwnerTier(
 		pkg.NewOwnerTier(
 			sessionLedger,
-			pkg.NewGoalScope(vaultDir, tasks),
+			pkg.NewGoalScope(ctx, pages, tasks),
 			ownerTierFleetRegistry(),
 		),
 	)

@@ -1,0 +1,318 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package vaultapi is the controller's only reader of the vault: it asks
+// vault-api's typed read endpoints instead of opening, walking or parsing the
+// vault's files itself.
+//
+// ⚠️ The boundary this package exists to hold: no caller in this repo opens a
+// file under the vault root. Two processes parsing the same frontmatter are two
+// definitions of a task, and they drift — the vault-api index is the one
+// definition, and a reader that disagrees with it is wrong by construction
+// rather than by bug.
+package vaultapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/bborbe/errors"
+	"github.com/golang/glog"
+)
+
+// requestTimeout bounds one vault-api request.
+//
+// ⚠️ It is deliberately short. Every caller here is on a render or delivery
+// path — the board polls, the sweep ticks — so an unresponsive vault-api must
+// degrade to the caller's own empty answer rather than park that path. The
+// callers already treat "no data" as a legal state (an unanchored session, an
+// empty subject set); they have no equivalent for "blocked".
+const requestTimeout = 5 * time.Second
+
+// DefaultBaseURL is the local vault-api the launchd service exposes.
+const DefaultBaseURL = "http://127.0.0.1:9091"
+
+// maxResponseBytes bounds one response body. The whole private-personal task
+// list is a few megabytes; the limit guards against a misrouted request
+// returning something enormous, not against a working constraint.
+const maxResponseBytes = 64 << 20
+
+// TaskFilter is the set of `GET /api/v1/tasks` query parameters this package
+// sends.
+//
+// ⚠️ It is deliberately closed. vault-api refuses a parameter it does not know
+// rather than ignoring it, so a filter field added here without a matching
+// parameter is a 400 at runtime, not a silently wider match set.
+type TaskFilter struct {
+	// Vault narrows to one vault, e.g. `private-personal`. Empty reads every
+	// indexed vault, which is almost never what a single-vault controller
+	// wants: two vaults may hold a task of the same title.
+	Vault string
+	// Status narrows to one task status (`completed`, `in_progress`, …).
+	Status string
+	// Phase narrows to one phase (`execution`, `done`, …).
+	Phase string
+	// UpdatedSince returns only tasks whose page changed at or after this
+	// instant — the incremental refresh the index used to get from fsnotify.
+	UpdatedSince time.Time
+	// Fresh rebuilds vault-api's index from the working tree before answering.
+	// A caller that cannot tolerate a cached set asks for it; the cost is a
+	// full rebuild, so it is not the default.
+	Fresh bool
+}
+
+// TaskItem is one task page as vault-api's list endpoint reports it.
+//
+// ⚠️ It is the LIST projection. The page body is not here — a task's subtask
+// text (the production-touching marker) needs GetTask, which is one document
+// per task rather than one per list entry.
+type TaskItem struct {
+	ID              string   `json:"id"`
+	Title           string   `json:"title"`
+	Path            string   `json:"path"`
+	Status          string   `json:"status"`
+	Phase           string   `json:"phase"`
+	TaskType        string   `json:"task_type"`
+	Stage           string   `json:"stage"`
+	Assignee        string   `json:"assignee"`
+	Goals           []string `json:"goals"`
+	Cluster         *string  `json:"cluster"`
+	Flag            bool     `json:"flag"`
+	Running         bool     `json:"running"`
+	Vault           string   `json:"vault"`
+	UpdatedAt       string   `json:"updated_at"`
+	CompletedDate   *string  `json:"completed_date"`
+	BlockedBy       []string `json:"blocked_by"`
+	Priority        int      `json:"priority"`
+	DueDate         *string  `json:"due_date"`
+	PlannedDate     *string  `json:"planned_date"`
+	ClaudeSessionID string   `json:"claude_session_id"`
+	// MetricsSessions is every session id the page records in its `metrics_sessions` list, in
+	// declaration order.
+	//
+	// ⚠️ The task index anchors a task under EVERY session it records, not only
+	// `claude_session_id`: a worker whose run appears only in `metrics_sessions` still
+	// resolves to its task. Without this field a list-only index silently drops those
+	// anchors.
+	MetricsSessions []string `json:"metrics_sessions"`
+	Mode            string   `json:"mode"`
+	Role            string   `json:"role"`
+	Stopped         bool     `json:"stopped"`
+	FlagSetBy       string   `json:"flag_set_by"`
+}
+
+// TaskDocument is one task page's full content: the typed frontmatter plus the
+// markdown body below it.
+type TaskDocument struct {
+	ID          string                 `json:"id"`
+	Title       string                 `json:"title"`
+	Frontmatter map[string]interface{} `json:"frontmatter"`
+	Body        string                 `json:"body"`
+}
+
+// GoalItem is one goal page as vault-api's list endpoint reports it.
+type GoalItem struct {
+	ID              string   `json:"id"`
+	Title           string   `json:"title"`
+	Path            string   `json:"path"`
+	Status          string   `json:"status"`
+	Phase           string   `json:"phase"`
+	Themes          []string `json:"themes"`
+	Priority        int      `json:"priority"`
+	Vault           string   `json:"vault"`
+	Flag            bool     `json:"flag"`
+	Running         bool     `json:"running"`
+	ClaudeSessionID string   `json:"claude_session_id"`
+	Role            string   `json:"role"`
+	Mode            string   `json:"mode"`
+	FlagSetBy       string   `json:"flag_set_by"`
+}
+
+// TopicItem is one topic page as vault-api's list endpoint reports it.
+//
+// ⚠️ Goals is the topic's own `## Goals` membership, which is what makes a
+// topic the rung above a goal: the index resolves a task's topic by asking
+// which topic lists the task's goal.
+type TopicItem struct {
+	ID              string   `json:"id"`
+	Title           string   `json:"title"`
+	Path            string   `json:"path"`
+	Status          string   `json:"status"`
+	Phase           string   `json:"phase"`
+	Goals           []string `json:"goals"`
+	Themes          []string `json:"themes"`
+	Priority        int      `json:"priority"`
+	Vault           string   `json:"vault"`
+	Flag            bool     `json:"flag"`
+	Running         bool     `json:"running"`
+	ClaudeSessionID string   `json:"claude_session_id"`
+	Role            string   `json:"role"`
+	Mode            string   `json:"mode"`
+	FlagSetBy       string   `json:"flag_set_by"`
+}
+
+// Client reads the vault through vault-api.
+//
+//counterfeiter:generate -o ../../mocks/vaultapi-client.go --fake-name VaultAPIClient . Client
+type Client interface {
+	// ListTasks returns the tasks matching filter.
+	ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, error)
+	// GetTask returns one task page's frontmatter and body.
+	GetTask(ctx context.Context, id string) (TaskDocument, error)
+	// ListGoals returns every goal page.
+	ListGoals(ctx context.Context) ([]GoalItem, error)
+	// ListTopics returns every topic page.
+	ListTopics(ctx context.Context) ([]TopicItem, error)
+}
+
+// listResponse is vault-api's envelope around every list endpoint.
+type listResponse[T any] struct {
+	Items           []T      `json:"items"`
+	Total           int      `json:"total"`
+	Warnings        []string `json:"warnings"`
+	IndexAgeSeconds int64    `json:"index_age_seconds"`
+	Vaults          []string `json:"vaults"`
+}
+
+// NewClient returns a client against baseURL. An empty baseURL falls back to
+// DefaultBaseURL; an empty gatewaySecret sends no X-Gateway-Secret header,
+// which is what the unauthenticated local service expects.
+func NewClient(baseURL, gatewaySecret string) Client {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = DefaultBaseURL
+	}
+	return &client{
+		baseURL:       strings.TrimRight(baseURL, "/"),
+		gatewaySecret: gatewaySecret,
+		httpClient:    &http.Client{Timeout: requestTimeout},
+	}
+}
+
+type client struct {
+	baseURL       string
+	gatewaySecret string
+	httpClient    *http.Client
+}
+
+// ListTasks implements Client.
+func (c *client) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, error) {
+	query := url.Values{}
+	if filter.Vault != "" {
+		query.Set("vault", filter.Vault)
+	}
+	if filter.Status != "" {
+		query.Set("status", filter.Status)
+	}
+	if filter.Phase != "" {
+		query.Set("phase", filter.Phase)
+	}
+	if !filter.UpdatedSince.IsZero() {
+		query.Set("updated_since", filter.UpdatedSince.UTC().Format(time.RFC3339))
+	}
+	if filter.Fresh {
+		query.Set("fresh", "1")
+	}
+	response, err := getJSON[listResponse[TaskItem]](ctx, c, "/api/v1/tasks", query)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list tasks failed")
+	}
+	return response.Items, nil
+}
+
+// GetTask implements Client.
+func (c *client) GetTask(ctx context.Context, id string) (TaskDocument, error) {
+	if strings.TrimSpace(id) == "" {
+		return TaskDocument{}, errors.New(ctx, "get task: id is empty")
+	}
+	document, err := getJSON[TaskDocument](
+		ctx, c, "/api/v1/tasks/"+url.PathEscape(id), nil,
+	)
+	if err != nil {
+		return TaskDocument{}, errors.Wrapf(ctx, err, "get task %s failed", id)
+	}
+	return document, nil
+}
+
+// ListGoals implements Client.
+func (c *client) ListGoals(ctx context.Context) ([]GoalItem, error) {
+	response, err := getJSON[listResponse[GoalItem]](ctx, c, "/api/v1/goals", nil)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list goals failed")
+	}
+	return response.Items, nil
+}
+
+// ListTopics implements Client.
+func (c *client) ListTopics(ctx context.Context) ([]TopicItem, error) {
+	response, err := getJSON[listResponse[TopicItem]](ctx, c, "/api/v1/topics", nil)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list topics failed")
+	}
+	return response.Items, nil
+}
+
+// getJSON performs one GET and decodes the JSON body into T.
+//
+// A non-2xx answer is an error carrying the status, never an empty slice: the
+// callers distinguish "the vault holds nothing" (a legal answer) from "vault-api
+// could not answer" (a degraded read), and an empty slice for both would erase
+// that distinction at the one place it is still visible.
+func getJSON[T any](
+	ctx context.Context,
+	c *client,
+	path string,
+	query url.Values,
+) (T, error) {
+	var zero T
+	target := c.baseURL + path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return zero, errors.Wrapf(ctx, err, "build request %s failed", path)
+	}
+	if c.gatewaySecret != "" {
+		request.Header.Set("X-Gateway-Secret", c.gatewaySecret)
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		// One line per boundary call, on both outcomes: the error is returned
+		// with context, but a caller that swallows it would otherwise leave no
+		// trace that vault-api was ever asked.
+		glog.V(2).Infof("vault-api %s failed: %v", path, err)
+		return zero, errors.Wrapf(ctx, err, "request %s failed", path)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
+	if err != nil {
+		return zero, errors.Wrapf(ctx, err, "read %s body failed", path)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return zero, errors.Errorf(
+			ctx, "request %s answered %d: %s",
+			path, response.StatusCode, truncate(string(body), 200),
+		)
+	}
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return zero, errors.Wrapf(ctx, err, "decode %s failed", path)
+	}
+	glog.V(3).Infof("vault-api %s answered %d bytes", path, len(body))
+	return decoded, nil
+}
+
+// truncate shortens s to at most n bytes for an error message.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
