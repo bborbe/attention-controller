@@ -87,6 +87,10 @@ type TranscriptReader interface {
 	// stretching a single read to 8–19 s and saturating the process (2026-11-19).
 	// This builds the same answer from a single scan. It never fails: an
 	// unreadable tree yields an empty map.
+	// ⚠️ The returned map is READ-ONLY and shared with the cache: mutating it
+	// corrupts every later call. It is returned by reference on purpose — a
+	// defensive copy of ~5 300 entries would restore the allocation the cache
+	// exists to remove.
 	Paths() map[string]string
 
 	// Offset returns the transcript's current byte length and whether it is
@@ -244,6 +248,29 @@ type transcriptReader struct {
 	channelAborts map[string]transcriptChannelAborts
 	// gateEvidence caches one session's gate facts, keyed on (size, mtime).
 	gateEvidence map[string]transcriptGateEvidenceCache
+
+	// pathsMu guards the Paths cache below. It is deliberately SEPARATE from mu:
+	// a cache-miss glob holds it for the length of a whole-tree walk, and the
+	// tail readers behind mu are on the trio's 2 s hot path.
+	pathsMu sync.Mutex
+	// pathsStamp is the project-directory snapshot the cached path set was built
+	// from, and pathsSet is that set. Both are zero until the first successful
+	// walk, so a failed walk is never served.
+	//
+	// ⚠️ The key is the DIRECTORY set, not the root's mtime. A new session in an
+	// existing project directory creates an entry inside that directory, which
+	// moves the directory's mtime and leaves the root's untouched — measured
+	// 2026-12-12: root 16:59:51 against a newest project directory of 20:21:09.
+	// A root-mtime key would silently drop every session started in a project
+	// that already exists, which is the common case.
+	pathsStamp []projectDirStamp
+	pathsSet   map[string]string
+}
+
+// projectDirStamp is one project directory's identity for the Paths cache key.
+type projectDirStamp struct {
+	name  string
+	mtime int64
 }
 
 // transcriptChannelAborts is one cached set of channel facts and the file state
@@ -282,7 +309,20 @@ var (
 	// touched 10 paths against.
 	channelAbortTouched        atomic.Int64
 	channelAbortTouchedPerPass atomic.Int64
+
+	// The Paths cache outcomes, counted process-wide so a reading can tell a
+	// working cache from one that re-globs every call. Read them with
+	// transcriptPathsCacheCounts; nothing else depends on them.
+	transcriptPathsCacheHits  atomic.Int64
+	transcriptPathsCacheWalks atomic.Int64
 )
+
+// transcriptPathsCacheCounts returns the Paths cache's outcome counts for this
+// process: hits are calls answered from the cached set, walks are calls that ran
+// the whole-tree glob.
+func transcriptPathsCacheCounts() (hits, walks int64) {
+	return transcriptPathsCacheHits.Load(), transcriptPathsCacheWalks.Load()
+}
 
 // channelAbortCacheCounts returns the cache's outcome counts for this process.
 func channelAbortCacheCounts() (hits, deltas, fulls int64) {
@@ -592,15 +632,103 @@ func (r *transcriptReader) Path(sessionID string) string {
 // the whole snapshot. A session with a single transcript is taken without a
 // stat; mtime is consulted only to break a tie between two files for the same
 // session, matching Path's "newest wins".
+//
+// ⚠️ The answer is CACHED and the walk runs only when the project-directory set
+// has moved. Even one walk per call is ~8 600 full globs an hour at the 10 s
+// manager wake, over 5 300 transcripts, to answer a question whose answer
+// changes only when a session starts — measured 2026-12-12 at 1.02 GB of a 45 s
+// allocation delta in this frame alone.
+//
+// The key is a snapshot of every project directory's (name, mtime). The path set
+// can change only when an entry is created, removed or renamed inside a project
+// directory, and each of those three moves that directory's mtime; a file
+// modified in place moves no parent mtime and changes no path either. The key is
+// therefore a function of exactly the events that change the answer.
+//
+// ⚠️ The ROOT's mtime is NOT the key. A new session in an existing project
+// directory creates an entry one level down, so the root's mtime never moves —
+// measured 2026-12-12: root 16:59:51, newest project directory 20:21:09. A
+// root-mtime cache silently drops every session started in a project that
+// already exists.
+//
+// ⚠️ The returned map is READ-ONLY: on a hit it is the cached map itself, so a
+// caller that mutates it corrupts every later call. Copying ~5 300 entries per
+// call would restore the allocation this removes.
 func (r *transcriptReader) Paths() map[string]string {
-	out := make(map[string]string)
 	if r.root == "" {
 		// An empty root would make the glob relative to the process cwd.
-		return out
+		return make(map[string]string)
 	}
+	r.pathsMu.Lock()
+	defer r.pathsMu.Unlock()
+	stamps, stampsOK := r.projectDirStamps()
+	if stampsOK && r.pathsSet != nil && sameProjectDirStamps(stamps, r.pathsStamp) {
+		transcriptPathsCacheHits.Add(1)
+		return r.pathsSet
+	}
+	transcriptPathsCacheWalks.Add(1)
+	paths, walkOK := r.scanPaths()
+	if !stampsOK || !walkOK {
+		// An unreadable directory or a failed glob is NOT an empty transcript
+		// set: answer this call, cache nothing, so the next call retries instead
+		// of serving the failure until the directory set happens to move.
+		return paths
+	}
+	r.pathsStamp, r.pathsSet = stamps, paths
+	return paths
+}
+
+// projectDirStamps reads the Paths cache key: one (name, mtime) pair per project
+// directory, in the order os.ReadDir returns them (sorted by name).
+//
+// The bool is false when the key could not be built — an unreadable root, or a
+// directory that vanished between the readdir and its stat. A partial snapshot
+// must never be compared: it would read a removed project as unchanged.
+func (r *transcriptReader) projectDirStamps() ([]projectDirStamp, bool) {
+	entries, err := os.ReadDir(r.root)
+	if err != nil {
+		return nil, false
+	}
+	stamps := make([]projectDirStamp, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, false
+		}
+		stamps = append(
+			stamps,
+			projectDirStamp{name: entry.Name(), mtime: info.ModTime().UnixNano()},
+		)
+	}
+	return stamps, true
+}
+
+// sameProjectDirStamps reports whether two snapshots describe the same set of
+// project directories in the same state.
+func sameProjectDirStamps(a, b []projectDirStamp) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// scanPaths runs the whole-tree glob Paths answers from on a cache miss.
+//
+// The bool is false when the glob itself failed: an error is not an empty
+// transcript set, and Paths must not cache it.
+func (r *transcriptReader) scanPaths() (map[string]string, bool) {
+	out := make(map[string]string)
 	found, err := filepath.Glob(filepath.Join(r.root, "*", "*.jsonl"))
 	if err != nil {
-		return out
+		return out, false
 	}
 	bySession := make(map[string][]string, len(found))
 	for _, path := range found {
@@ -620,7 +748,7 @@ func (r *transcriptReader) Paths() map[string]string {
 		})
 		out[sessionID] = paths[0]
 	}
-	return out
+	return out, true
 }
 
 // Offset returns the transcript's current byte length.
