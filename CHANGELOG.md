@@ -14,6 +14,8 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## v0.148.0
 
+- feat: **the `who-needs-me` endpoint serves the `rendered_panels`, `stuck` and `board_missing` sections as typed data.** `GET /api/1.0/who-needs-me` gained three `[]WhoNeedsMeSectionRow` fields — the typed record a caller formats itself, never a pre-rendered table row (the store charter) — computed in-process from the event logs, the store's carded set and the transcript tails the reader already holds, applying the same predicates the Python script does (`rendered_panels`, the `--stuck-min` threshold, `board_missing_gates`). `board_missing` is empty unless the store read succeeded, matching the script's `board_missing_gates` returning `[]` on the event-log fallback. This is the first half of a two-PR split of #458 so each half fits the reviewer's context budget; `reapable`, `idle_turn_ended`, `last_closers` and the `--ages` classification follow in the second. Change set: `pkg/who-needs-me.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 83d6b538-55c9-453c-bb34-f4e6ad3dddb1
+
 - feat: **the sweep-gate classifier runs the daemon binary's `classify` mode, so the last Python subprocess in the notify job is gone.** `NewSweepGateBinaryClassifier` spawns `claude-wrapper --sweep-gate-mode classify` with the subject, the vault and the gate's verdict line, resolving the binary from the Homebrew cask rather than the `~/.local/bin` shadow. The subprocess runner is split into `sweepGateRunArgv`, shared with the script path, so both keep the same timeout and deadline-is-not-a-verdict handling. Task: 7c1e9d42-8b3a-4f6e-9c21-5d0a7b3e6f18
 
 ## v0.147.6
