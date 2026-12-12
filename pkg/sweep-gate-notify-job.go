@@ -128,6 +128,15 @@ const (
 	sweepGateManagersEnv  = "SWEEP_GATE_MANAGERS"
 	sweepGatePythonBinary = "/usr/bin/python3"
 
+	// sweepGateGoBinaryArm64 / sweepGateGoBinaryAMD64 are the Homebrew cask paths
+	// the classifier's one-shot mode runs from.
+	//
+	// ⚠️ Never ~/.local/bin/claude-wrapper: that directory is the shadow pile the
+	// install channel is retiring, and a lookup reaching it would run whatever stale
+	// copy happens to sit there instead of the cask the operator installed.
+	sweepGateGoBinaryArm64 = "/opt/homebrew/bin/claude-wrapper"
+	sweepGateGoBinaryAMD64 = "/usr/local/bin/claude-wrapper"
+
 	// sweepGateAdhocStateEnv is the ad-hoc pass's dedup ledger. ⚠️ It must sit
 	// under the tick's state dir like every other piece of tick state, or a
 	// SWEEP_GATE_BASE-isolated run (the induced-failure E2E, or any probe) would
@@ -1467,11 +1476,36 @@ func sweepGateRunScript(
 	stateDir string,
 	timeout time.Duration,
 ) (int, string, error) {
+	return sweepGateRunArgv(ctx, python, append([]string{script}, args...), stateDir, timeout)
+}
+
+// sweepGateRunBinary runs the daemon binary's one-shot mode.
+//
+// It is the script runner without the interpreter: the daemon's `--sweep-gate-mode`
+// modes are a single binary with no script to prepend, so the argv is the caller's
+// alone.
+func sweepGateRunBinary(
+	ctx context.Context,
+	binary string,
+	args []string,
+	stateDir string,
+	timeout time.Duration,
+) (int, string, error) {
+	return sweepGateRunArgv(ctx, binary, args, stateDir, timeout)
+}
+
+func sweepGateRunArgv(
+	ctx context.Context,
+	program string,
+	argv []string,
+	stateDir string,
+	timeout time.Duration,
+) (int, string, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// #nosec G204 -- the interpreter and the script are compile-time constants;
-	// every variable argument is an argv word, never a shell word.
-	cmd := exec.CommandContext(commandCtx, python, append([]string{script}, args...)...)
+	// #nosec G204 -- the program is a compile-time constant; every variable
+	// argument is an argv word, never a shell word.
+	cmd := exec.CommandContext(commandCtx, program, argv...)
 	cmd.Env = childEnv(sweepGateStateDirEnv + "=" + stateDir)
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -1490,12 +1524,12 @@ func sweepGateRunScript(
 				ctx,
 				commandCtx.Err(),
 				"'%s' did not complete",
-				script,
+				program,
 			)
 		}
 		return exitErr.ExitCode(), output.String(), nil
 	}
-	return 0, output.String(), errors.Wrapf(ctx, err, "run '%s' failed", script)
+	return 0, output.String(), errors.Wrapf(ctx, err, "run '%s' failed", program)
 }
 
 // NewSweepGateCommandClassifier builds the change classifier over its script.
@@ -1532,6 +1566,61 @@ func (c *sweepGateCommandClassifier) Classify(
 		return SweepGateClassifyResult{}, err
 	}
 	return SweepGateClassifyResult{ExitCode: code, Output: output}, nil
+}
+
+// NewSweepGateBinaryClassifier builds the change classifier over the daemon
+// binary's one-shot `classify` mode.
+//
+// It replaces the Python script: the classifier was the last caller running a
+// subprocess copy of the gate's rules, and those rules now live in the same Go
+// package the daemon ships.
+func NewSweepGateBinaryClassifier(binary string) SweepGateClassifier {
+	return &sweepGateBinaryClassifier{binary: binary}
+}
+
+type sweepGateBinaryClassifier struct {
+	binary string
+}
+
+// Classify runs the daemon binary's classify mode once for one subject.
+//
+// ⚠️ It receives the same state dir as the gate: the classifier keeps its
+// once-per-error marker there, so a shared dir would let one subject's crash
+// silence another's report.
+func (c *sweepGateBinaryClassifier) Classify(
+	ctx context.Context,
+	subject string,
+	vault string,
+	gateVerdict string,
+	stateDir string,
+) (SweepGateClassifyResult, error) {
+	code, output, err := sweepGateRunBinary(
+		ctx,
+		c.binary,
+		[]string{
+			"--sweep-gate-mode", "classify",
+			"--sweep-gate-topic", subject,
+			"--sweep-gate-vault", vault,
+			"--sweep-gate-gate-verdict", gateVerdict,
+		},
+		stateDir,
+		sweepGateClassifyTimeout,
+	)
+	if err != nil {
+		return SweepGateClassifyResult{}, err
+	}
+	return SweepGateClassifyResult{ExitCode: code, Output: output}, nil
+}
+
+// sweepGateGoBinary resolves the daemon that carries the classifier's one-shot
+// mode, returning the first Homebrew cask path that exists.
+func sweepGateGoBinary() string {
+	for _, candidate := range []string{sweepGateGoBinaryArm64, sweepGateGoBinaryAMD64} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return sweepGateGoBinaryArm64
 }
 
 // NewSweepGateCommandAdhocPass builds the ad-hoc park pass over its script.
@@ -1714,10 +1803,10 @@ func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
 		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, personal),
 		NewSweepGateDaemonGate(sweepGateDaemonBaseURL),
 		NewSweepGateDaemonChecker(sweepGateDaemonBaseURL),
-		NewSweepGateCommandClassifier(
-			sweepGatePythonBinary,
-			filepath.Join(scripts, "sweep-gate-classify.py"),
-		),
+		// ⚠️ The classifier runs the daemon binary's `classify` mode, not a script:
+		// the rules it diffs live in the daemon's own package, so a Python copy was
+		// a second implementation frozen at the moment it was vendored.
+		NewSweepGateBinaryClassifier(sweepGateGoBinary()),
 		NewSweepGateCommandAdhocPass(
 			sweepGatePythonBinary,
 			filepath.Join(scripts, "sweep-gate-adhoc.py"),

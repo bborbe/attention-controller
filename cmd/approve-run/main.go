@@ -86,8 +86,21 @@ const (
 	defaultInterval = 3 * time.Second
 	// minInterval floors --interval.
 	minInterval = 500 * time.Millisecond
-	// httpTimeout bounds one store request.
-	httpTimeout = 5 * time.Second
+	// httpTimeout bounds one store request. It is a STUCK-CONNECTION bound, not a
+	// latency budget, so it sits far above the store's worst honest write.
+	//
+	// ⚠️ It was 5 s, which made the helper give up on a store that was merely
+	// busy. The store is one BoltDB-backed process, so a card POST serializes
+	// behind whatever write is already in flight and its latency is not bounded by
+	// the endpoint's own work. Measured 2026-12-12: four consecutive posts aborted
+	// with `context deadline exceeded ... awaiting headers` while the same store
+	// answered a validation-error POST in 0.6 s and a GET in 0.05 s. The cost of
+	// that cap is not a slow card — it is the fleet's only approval channel going
+	// dark for every classifier-refused command.
+	//
+	// The value stays bounded so one hung request cannot eat the whole --wait
+	// budget: 60 s against a 300 s default wait.
+	httpTimeout = 60 * time.Second
 	// cardTTL is how long a posted card lives on the board.
 	cardTTL = 2 * time.Hour
 	// declineCooldown is how long a declined command is not re-offered.
@@ -216,12 +229,14 @@ type httpStoreClient struct {
 	client  *http.Client
 }
 
-// newHTTPStoreClient creates the store client.
-func newHTTPStoreClient(baseURL, token string) storeClient {
+// newHTTPStoreClient creates the store client. timeout is a parameter rather
+// than the package constant so a spec can drive the cap instead of sleeping past
+// the real one.
+func newHTTPStoreClient(baseURL, token string, timeout time.Duration) storeClient {
 	return &httpStoreClient{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		client:  &http.Client{Timeout: httpTimeout},
+		client:  &http.Client{Timeout: timeout},
 	}
 }
 
@@ -1420,9 +1435,13 @@ func main() {
 		StateDir:     stateDir(),
 		Stdout:       os.Stdout,
 		Stderr:       os.Stderr,
-		Store:        newHTTPStoreClient(storeURL(), os.Getenv("ATTENTION_STORE_TOKEN")),
-		Runner:       execRunner{stdout: os.Stdout, stderr: os.Stderr},
-		Clock:        realClock{},
+		Store: newHTTPStoreClient(
+			storeURL(),
+			os.Getenv("ATTENTION_STORE_TOKEN"),
+			httpTimeout,
+		),
+		Runner: execRunner{stdout: os.Stdout, stderr: os.Stderr},
+		Clock:  realClock{},
 	}
 	os.Exit(run(context.Background(), opts))
 }

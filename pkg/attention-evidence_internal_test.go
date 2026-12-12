@@ -114,7 +114,10 @@ var _ = Describe("Evidence-backed close", func() {
 		)
 		Expect(err).To(BeNil())
 
-		Expect(answered.State).To(Equal(AnsweredState), "an unverifiable claim is not parked")
+		// Not PARKED. It is HELD (open + answered_at) — a deliverable answer waits
+		// for delivery since 2026-12-12 — so `open` is the legal end state and
+		// `awaiting_evidence` is not.
+		Expect(answered.State).To(Equal(OpenState), "an unverifiable claim is not parked")
 		Expect(answered.AnsweredAt).NotTo(BeNil(), "the answer itself is still recorded")
 		Expect(answered.EvidenceDeadline).To(BeNil())
 		Expect(answered.EvidenceClaims).To(BeEmpty())
@@ -128,9 +131,10 @@ var _ = Describe("Evidence-backed close", func() {
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		// The answered sweep closes an answered item once it is older than the
-		// store's max age; either end state is fine, `open` is not. What must
-		// never happen is the reopen that made this card a loop.
-		Expect(got.State).NotTo(Equal(OpenState), "a bare done never reopens")
+		// store's max age. A HELD card (open + answered_at) is not closed by it —
+		// the answer has not been delivered — so `open` is a legal end state here;
+		// what must never happen is the reopen that made this card a loop.
+		Expect(got.State).NotTo(Equal(AwaitingEvidenceState), "a bare done never parks")
 		Expect(string(got.Context)).NotTo(ContainSubstring("reopened"))
 	})
 
@@ -144,9 +148,10 @@ var _ = Describe("Evidence-backed close", func() {
 			Value: "not yet",
 		})
 
-		// An ordinary (non-done) answer moves the card to answered immediately and
-		// does not park for evidence. The hold applies only to permission cards.
-		Expect(answered.State).To(Equal(AnsweredState))
+		// An ordinary (non-done) answer does not park for evidence. It is HELD
+		// (open + answered_at) until an arm observes delivery — `answered` waits for
+		// SettleAnswer, for every class since 2026-12-12.
+		Expect(answered.State).To(Equal(OpenState))
 		Expect(answered.AnsweredAt).NotTo(BeNil())
 		Expect(answered.EvidenceDeadline).To(BeNil())
 	})
