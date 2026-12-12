@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.147.4
 
 - fix: raise `approve-run`'s store client timeout from 5 s to 60 s. A card POST to the local store measured ~5.8 s, so the old cap aborted with `context deadline exceeded ... awaiting headers` and took the fleet's only approval channel dark for every classifier-refused command
 
