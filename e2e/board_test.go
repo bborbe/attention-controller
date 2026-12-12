@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -293,6 +294,22 @@ func buildBinary(repoRoot, out string) error {
 // hermetic registry, and waits for /healthz. The spawn ledger is NOT a flag any
 // more — it is a bucket in the binary's own BoltDB, seeded through the
 // /api/1.0/session-ledger endpoint once this returns (see seedLedger).
+//
+// ⚠️ `-probe-mode` is the harness's whole isolation, not a convenience. Without
+// it the suite starts the FULL production job set against the operator's
+// machine: the sweep-gate job publishes to prod and wakes managers, the metrics
+// push reads TeamVault and pushes to the prod VictoriaMetrics, the heartbeat
+// watch runs kubectl against nuke-prod, and the transcript/state jobs write
+// under ~/.claude. That is not hypothetical — leaked e2e binaries did exactly
+// this on 2026-12-04, and a "scratch" probe woke a real manager on 2026-12-10.
+// `-datadir` isolates only the store; every other path is a setting this
+// harness must set. Probe mode registers no outward job at all (see
+// probe_mode_wiring.go), so the suite can only ever touch its own temp dir.
+//
+// ⚠️ The heartbeat directory is passed explicitly for the same reason: its
+// default is the supervisor's live store, and a board read loads it. Probe mode
+// skips the watcher, but the read path is a route rather than a job, so the
+// directory itself has to be hermetic.
 func startBinary(port int) error {
 	proc = exec.Command(binPath,
 		"-listen", fmt.Sprintf("127.0.0.1:%d", port),
@@ -300,12 +317,19 @@ func startBinary(port int) error {
 		"-sessions-dir", sessionsDir,
 		"-tts-url", tts.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
+		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
 		// Empty disables the legacy pane-addressed jump listener. It is passed
 		// explicitly because its default is a real address (127.0.0.1:1337),
 		// which the suite must not bind.
 		"-jump-listen", "",
+		"-probe-mode",
 		"-v", "2",
 	)
+	// ⚠️ Its own process group, so AfterSuite can kill the whole tree. Probe
+	// mode spawns no children, but a bare Kill leaves a helper or a re-exec'd
+	// child behind the moment one appears — and the leaked parentless controller
+	// binaries on 2026-12-04 are exactly what this prevents.
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	proc.Stdout, proc.Stderr = os.Stderr, os.Stderr
 	if err := proc.Start(); err != nil {
 		return err
@@ -385,6 +409,11 @@ var _ = AfterSuite(func() {
 		_ = pw.Stop()
 	}
 	if proc != nil && proc.Process != nil {
+		// Kill the whole group, not just the direct child: the binary starts in
+		// its own process group (see startBinary), so this also reaches anything
+		// it spawned. A leaked binary is not merely wasteful — outside probe mode
+		// it keeps publishing to prod, which is the 2026-12-04 incident.
+		_ = syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
 		_ = proc.Process.Kill()
 		_, _ = proc.Process.Wait()
 	}
@@ -435,6 +464,14 @@ func pushOfKind(payload, dedupKey string, kind pkg.ProducerKind) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
+		// ⚠️ OperatorOnly, or the card never renders on this board. The board
+		// keeps only operator-targeted items (`operatorTargetedItems`), and the
+		// store routes a card from an UNOWNED session to the fleet — the fixture
+		// session has no goal, no topic and no spawner, so `ownerTierOf` ends the
+		// chain at `FleetTarget`. Without this the store accepts the push (201) and
+		// every spec that waits for a row times out: measured 2026-12-11, 60 of 66
+		// specs red on an untouched master for exactly this reason.
+		OperatorOnly: true,
 	}
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
@@ -468,6 +505,9 @@ func pushQuestions(payload, dedupKey string) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
+		// OperatorOnly for the reason pushOfKind gives: an unowned fixture session
+		// routes to the fleet, and the operator board renders only operator items.
+		OperatorOnly: true,
 		Questions: pkg.Questions{
 			{
 				Tab:         "Alpha",
