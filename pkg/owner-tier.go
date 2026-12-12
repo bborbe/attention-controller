@@ -56,6 +56,30 @@ type ProducerAwareOwnerTier interface {
 	OwnerTierFor(ctx context.Context, sessionID, producerID string) (Target, bool)
 }
 
+// OwnershipReasoner is the OPTIONAL extension of ProducerAwareOwnerTier that
+// also reports WHY the walk ended where it did.
+//
+// ⚠️ It exists because `(Target, bool)` cannot express the distinction the
+// routing reason needs. `ok == false` covers BOTH a ledger read error and a nil
+// vault scope, and an unresolved chain is `(FleetTarget, true)`; deriving the
+// reason from the pair after the fact is exactly the replay Item.RoutingReason
+// replaces. The store prefers this interface when the resolver implements it and
+// records `ownership-unreported` when it does not — a stored fact, never a
+// guess.
+//
+// It is a SEPARATE, OPTIONAL interface for the same reason
+// ProducerAwareOwnerTier is: widening the existing signature would break every
+// fake for a fact most of them do not carry.
+type OwnershipReasoner interface {
+	// OwnerTierReason resolves sessionID to its structural owner and reports
+	// which arm produced that answer.
+	OwnerTierReason(
+		ctx context.Context,
+		sessionID string,
+		producerID string,
+	) (Target, bool, RoutingReason)
+}
+
 // ownerTierMaxDepth bounds the spawn-ancestor walk. A cycle or a corrupt ledger
 // must not turn one resolution into an unbounded loop; eight rungs is far more
 // than any real spawn chain (operator → fleet → topic → goal → worker).
@@ -174,12 +198,27 @@ func (o *ownerTier) OwnerTier(ctx context.Context, sessionID string) (Target, bo
 
 // OwnerTierFor implements ProducerAwareOwnerTier.
 func (o *ownerTier) OwnerTierFor(ctx context.Context, sessionID, producerID string) (Target, bool) {
+	target, ok, _ := o.OwnerTierReason(ctx, sessionID, producerID)
+	return target, ok
+}
+
+// OwnerTierReason implements OwnershipReasoner.
+//
+// The two failure arms are reported separately because they are different facts:
+// an unreadable ledger is a transient read failure, while a nil scope is a
+// configuration state where no vault is wired at all. Both fail open to the
+// operator, and both are stored so a reader can tell which one fired.
+func (o *ownerTier) OwnerTierReason(
+	ctx context.Context,
+	sessionID string,
+	producerID string,
+) (Target, bool, RoutingReason) {
 	if o.ledger == nil {
 		return ownerTierOf(sessionID, producerID, nil, o.scope)
 	}
 	entries, err := o.ledger.List(ctx)
 	if err != nil {
-		return OperatorTarget, false
+		return OperatorTarget, false, RoutingReasonOwnershipLedgerError
 	}
 	return ownerTierOf(sessionID, producerID, ledgerBySession(entries), o.scope)
 }
@@ -195,15 +234,15 @@ func ownerTierOf(
 	producerID string,
 	owners map[string]SessionLedgerEntry,
 	scope GoalScope,
-) (Target, bool) {
+) (Target, bool, RoutingReason) {
 	if scope == nil {
 		// No vault: no structural fact to stand on.
-		return OperatorTarget, false
+		return OperatorTarget, false, RoutingReasonOwnershipNoScope
 	}
 	if sessionID == "" {
 		// A producer with no session — a cron job, a dark-factory run, a k8s
 		// agent — is unowned work, and the fleet is the tier that handles it.
-		return FleetTarget, true
+		return FleetTarget, true, RoutingReasonResolved
 	}
 	seen := make(map[string]struct{}, ownerTierMaxDepth)
 	current := sessionID
@@ -213,7 +252,7 @@ func ownerTierOf(
 		}
 		seen[current] = struct{}{}
 		if target, ok := subjectTarget(scope, current, producerID); ok {
-			return target, true
+			return target, true, RoutingReasonResolved
 		}
 		next := owners[current].SpawnerSessionID
 		if next == "" || next == current {
@@ -232,7 +271,7 @@ func ownerTierOf(
 	}
 	// Nothing named a manager subject: the fleet owns it, which is where the
 	// unowned class and the task-with-no-goal class already went.
-	return FleetTarget, true
+	return FleetTarget, true, RoutingReasonResolved
 }
 
 // subjectTarget returns the target one rung's own subject names, and whether it

@@ -170,7 +170,7 @@ func AnswerTargetsOperator(item *Item) bool {
 // complement for the one class where that decision is made: an `approve` card
 // whose tier was resolved at PUSH time and stored on the item. An approve card
 // whose target is not the operator's was routed to a manager by the classifier
-// (`approveCommandIsManager`) or by ownership, so the answer that settles it must
+// (`approveCommandManagerVerdict`) or by ownership, so the answer that settles it must
 // name a session, and the controller must be able to prove that session is live.
 //
 // ⚠️ The `permission` mechanism is excluded, exactly as the operator case
@@ -220,7 +220,7 @@ func operatorArm(arm string) bool {
 func operatorTierLowerArmRefused(item *Item, arm string, allowEmptyArm bool) bool {
 	operator := operatorTier(item)
 	// ⚠️ An `approve` card's tier is decided at PUSH time from the command the
-	// card carries (`resolveTarget` → `approveCommandIsManager`) and stored on
+	// card carries (`resolveTarget` → `approveCommandManagerVerdict`) and stored on
 	// the item. Re-deriving it here would need the classifier, and a failed call
 	// would fail closed to `operator` — silently re-blocking the manager answer
 	// this card was routed for. So read the decision the store already made.

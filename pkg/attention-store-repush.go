@@ -18,6 +18,7 @@ func (a *attentionStore) updateExistingIfLive(
 	request PushRequest,
 	createdAt libtime.DateTime,
 	target Target,
+	reason RoutingReason,
 	escalateAt *libtime.DateTime,
 ) (*Item, error) {
 	existing, err := a.findOpenByDedupKey(ctx, tx, request)
@@ -90,6 +91,10 @@ func (a *attentionStore) updateExistingIfLive(
 	// suppressed re-push re-asks the question and re-arms its window.
 	if targetRank(existing.Target) <= targetRank(target) {
 		existing.Target = target
+		// ⚠️ The reason follows the target it explains. Writing the target without
+		// its reason would leave the stored pair describing two different
+		// decisions, which is worse than an absent reason.
+		existing.RoutingReason = reason
 		existing.EscalateAt = escalateAt
 	}
 	// ⚠️ After CreatedAt, never before: a re-push without a deadline re-arms the
