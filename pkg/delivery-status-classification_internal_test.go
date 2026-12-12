@@ -99,6 +99,28 @@ var _ = Describe("Delivery status classification", func() {
 
 			Expect(report.Status).To(Equal(DeliveredStatus))
 		})
+
+		It("resolves a prefixed recorded target before classifying", func() {
+			// ⚠️ The attempted branch must resolve the recorded target the same way
+			// the absence branch resolves the liveness ref. A raw `owner:<uuid>`
+			// is not a bare session id, and reading it as one marked a deliverable
+			// card not_deliverable (review round 2).
+			report := deriveDeliveryReport(
+				newItem(CronProducerKind, LivenessRef("owner:"+liveSession)),
+				newAttempt(FailedOutcome, "owner:"+liveSession),
+			)
+
+			Expect(report.Status).To(Equal(FailedStatus))
+		})
+
+		It("falls back to the liveness ref when the arm recorded no target", func() {
+			report := deriveDeliveryReport(
+				newItem(CronProducerKind, LivenessRef("owner:"+liveSession)),
+				newAttempt(FailedOutcome, ""),
+			)
+
+			Expect(report.Status).To(Equal(FailedStatus))
+		})
 	})
 
 	Context("a session producer's card", func() {

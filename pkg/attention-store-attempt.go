@@ -1084,7 +1084,17 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	// and the recorded target, never from the outcome, so it holds whatever the
 	// arm wrote — including an arm that never ran. Last, so it also overrides the
 	// acceptance branch above: a cron card has no session to accept into.
-	if notDeliverableByDesign(item, report.TargetSession) {
+	//
+	// ⚠️ The recorded target is resolved the same way the absence branch resolves
+	// the liveness ref, so the two branches cannot disagree. An arm that wrote
+	// nothing, or wrote a prefixed `owner:<id>` ref, would otherwise read as
+	// "not a session id" and mark a deliverable card not_deliverable — the same
+	// asymmetry one branch over (caught in review round 2, 2026-12-12).
+	target := report.TargetSession
+	if resolved := sessionIDFromRef(target); resolved != "" {
+		target = resolved
+	}
+	if notDeliverableByDesign(item, target) {
 		report.Status = NotDeliverableStatus
 	}
 	return report

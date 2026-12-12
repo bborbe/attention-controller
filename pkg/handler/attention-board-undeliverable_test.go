@@ -85,6 +85,26 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 		return item
 	}
 
+	// answeredCron is the same shape for a cron producer: its liveness ref is the
+	// producer LABEL, never a session, so no arm can ever deliver to it.
+	answeredCron := func(dedupKey pkg.DedupKey, payload pkg.Payload) *pkg.Item {
+		producerID := pkg.ProducerID("producer-" + dedupKey.String())
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      producerID,
+			ProducerKind:    pkg.CronProducerKind,
+			LivenessRef:     pkg.LivenessRef("owner:" + producerID.String()),
+			DedupKey:        dedupKey,
+			InterruptClass:  "pick",
+			Payload:         payload,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		answer := pkg.Answer{Kind: pkg.TextAnswerKind, Value: "hand-off"}
+		_, err = store.Answer(ctx, item.ItemID, "attention-board", "", "", &answer, nil, nil)
+		Expect(err).To(BeNil())
+		return item
+	}
+
 	It("marks a card whose answer failed to deliver", func() {
 		item := answered("undeliverable-failed", "Which surface?")
 		_, err := store.RecordAttemptWithReason(
@@ -114,6 +134,32 @@ var _ = Describe("the undeliverable marker in the board JSON", func() {
 		Expect(err).To(BeNil())
 
 		entry := boardEntryOf(httpHandler, item.ItemID)
+		Expect(entry.Board.Undeliverable).To(BeFalse())
+	})
+
+	It("does not mark a cron producer's card, whose answer its producer drains", func() {
+		// ⚠️ The whole point of the not_deliverable class: a cron producer's card
+		// has no session to deliver to, so the badge must not count it.
+		item := answeredCron("undeliverable-cron", "Which task?")
+		entry := boardEntryOf(httpHandler, item.ItemID)
+
+		Expect(entry.Board.DeliveryStatus).To(Equal(string(pkg.NotDeliverableStatus)))
+		Expect(entry.Board.Undeliverable).To(BeFalse())
+	})
+
+	It("does not mark an answer whose park was already gone", func() {
+		item := answered("undeliverable-expired", "Which surface?")
+		_, err := store.RecordAttempt(
+			ctx,
+			item.ItemID,
+			"claude-wrapper:board:park-gone",
+			pkg.ExpiredOutcome,
+			"",
+		)
+		Expect(err).To(BeNil())
+
+		entry := boardEntryOf(httpHandler, item.ItemID)
+		Expect(entry.Board.DeliveryStatus).To(Equal(string(pkg.ExpiredStatus)))
 		Expect(entry.Board.Undeliverable).To(BeFalse())
 	})
 
