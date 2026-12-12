@@ -227,4 +227,45 @@ var _ = Describe("SessionLedgerStore", func() {
 		_, err := store.Import(ctx, pkg.SessionLedgerEntries{broken})
 		Expect(err).ToNot(BeNil())
 	})
+
+	// The list window FILTERS and never prunes: a row outside it must still be
+	// resolvable by Get, or `absent` and `ended` collapse into one answer — the
+	// distinction a 404 authorises a caller to act on.
+	It("serves only the rows inside the retention window, and still resolves the rest", func() {
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
+		windowed := pkg.NewSessionLedgerStoreWithRetention(db, clock, 336*stdtime.Hour)
+
+		Expect(windowed.Post(ctx, ledgerEntry(ledgerSessionA, "2026-12-11T10:00:00Z"))).
+			To(BeNil())
+		Expect(windowed.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T10:00:00Z"))).
+			To(BeNil())
+
+		entries, err := windowed.List(ctx)
+		Expect(err).To(BeNil())
+		Expect(entries).To(HaveLen(1))
+		Expect(entries[0].SessionID).To(Equal(ledgerSessionA))
+
+		// The old row is filtered out of the list but NOT gone: Get still answers,
+		// which is what keeps `absent` and `ended` distinguishable.
+		got, found, err := windowed.Get(ctx, ledgerSessionB)
+		Expect(err).To(BeNil())
+		Expect(found).To(BeTrue())
+		Expect(got.SessionID).To(Equal(ledgerSessionB))
+	})
+
+	It("serves every row when no window is set", func() {
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
+		unbounded := pkg.NewSessionLedgerStoreWithRetention(db, clock, 0)
+
+		Expect(unbounded.Post(ctx, ledgerEntry(ledgerSessionA, "2026-12-11T10:00:00Z"))).
+			To(BeNil())
+		Expect(unbounded.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T10:00:00Z"))).
+			To(BeNil())
+
+		entries, err := unbounded.List(ctx)
+		Expect(err).To(BeNil())
+		Expect(entries).To(HaveLen(2))
+	})
 })

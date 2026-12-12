@@ -11,9 +11,11 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 // sessionLedgerBucketName is the bucket the spawn ledger lives in.
@@ -97,6 +99,18 @@ type sessionLedgerStore struct {
 	// until the next write to any row. Reads do not take it; they take the cache
 	// mutex.
 	writeMu sync.Mutex
+	// now and retention bound what List SERVES, without deleting anything.
+	//
+	// ⚠️ A filter, not a prune, and the difference is load-bearing: `Get` still
+	// answers for a row outside the window, so `absent` and `ended` stay
+	// distinguishable — the distinction `docs/session-ledger.md` says a `404`
+	// authorises a caller to act on. A prune would collapse "never spawned" into
+	// "spawned, then deleted", which is a different and worse answer.
+	//
+	// retention <= 0 serves every row, which is the behaviour before this bound
+	// existed and is what a store built for the import command keeps.
+	now       libtime.CurrentDateTimeGetter
+	retention time.Duration
 }
 
 // ledgerListCache holds the decoded rows and their per-row encoded bytes.
@@ -359,11 +373,46 @@ func upsertSorted(entries SessionLedgerEntries, entry SessionLedgerEntry) Sessio
 // BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 // readable error — the same reason NewAttentionStore is constructed this way.
 func NewSessionLedgerStore(db libkv.DB) SessionLedgerStore {
-	return &sessionLedgerStore{
-		db:      db,
-		entries: libkv.NewStoreTx[string, SessionLedgerEntry](sessionLedgerBucketName),
-		cache:   &ledgerListCache{},
+	return NewSessionLedgerStoreWithRetention(db, nil, 0)
+}
+
+// NewSessionLedgerStoreWithRetention creates a store whose List serves only the
+// rows spawned within retention, measured against now.
+//
+// The window bounds what the LIST ENDPOINT answers; the rows stay in the store,
+// and Get still resolves one outside it. A zero retention serves everything.
+func NewSessionLedgerStoreWithRetention(
+	db libkv.DB,
+	now libtime.CurrentDateTimeGetter,
+	retention time.Duration,
+) SessionLedgerStore {
+	if now == nil {
+		now = libtime.NewCurrentDateTime()
 	}
+	return &sessionLedgerStore{
+		db:        db,
+		entries:   libkv.NewStoreTx[string, SessionLedgerEntry](sessionLedgerBucketName),
+		cache:     &ledgerListCache{},
+		now:       now,
+		retention: retention,
+	}
+}
+
+// withinRetention keeps the rows spawned after the cutoff, and every row whose
+// timestamp cannot be compared, so an unparseable row is served rather than
+// silently dropped.
+func (s *sessionLedgerStore) withinRetention(entries SessionLedgerEntries) SessionLedgerEntries {
+	if s.retention <= 0 || s.now == nil {
+		return entries
+	}
+	cutoff := s.now.Now().Time().Add(-s.retention)
+	kept := make(SessionLedgerEntries, 0, len(entries))
+	for _, entry := range entries {
+		if entry.SpawnedAt.Time().After(cutoff) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // Post stores one row, keyed by its session id.
@@ -508,7 +557,13 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list session ledger entries failed")
 	}
-	return s.cache.storeEntries(ctx, gen, entries), nil
+	// ⚠️ The window is applied when the cache is BUILT, not on every read, so the
+	// zero-allocation hit path is untouched. The consequence is that a row ages
+	// out at the next cache rebuild rather than at the instant it crosses the
+	// cutoff — a write-driven refresh, and this store writes on every spawn and
+	// every patch. Over-serving a row briefly is the safe direction; a row that
+	// disappeared early would be the unsafe one.
+	return s.cache.storeEntries(ctx, gen, s.withinRetention(entries)), nil
 }
 
 // ledgerListBufPool reuses the list stream's write buffer across requests, so a

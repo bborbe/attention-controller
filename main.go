@@ -83,6 +83,18 @@ type application struct {
 	// plausibly reach while stopping the unbounded accumulation that made the
 	// list 1,600 rows and 318 KB.
 	SessionHeartbeatRetention string `required:"false" arg:"session-heartbeat-retention" env:"SESSION_HEARTBEAT_RETENTION" usage:"how long a posted session heartbeat row is kept before the store prunes it"                                                                      default:"168h"`
+	// SessionLedgerRetention bounds how far back the session-ledger LIST answers.
+	//
+	// ⚠️ It FILTERS, it does not prune: the rows stay in the store and `Get`
+	// still resolves one outside the window, so `absent` and `ended` stay
+	// distinguishable. Measured 2026-12-12: the list had grown to 9 015 rows /
+	// 22.2 MB, one per session spawned since 2026-09-14, for a fleet of ~54 live
+	// sessions — every consumer decodes the whole body every 5 s.
+	//
+	// Fourteen days keeps every row a resume or a stop can plausibly reach
+	// (measured growth ~36 rows/hour, so ~1 400 rows / ~1.6 MB) while cutting
+	// the body by an order of magnitude.
+	SessionLedgerRetention string `required:"false" arg:"session-ledger-retention" env:"SESSION_LEDGER_RETENTION" usage:"how far back the session-ledger list answers; rows stay in the store and Get still resolves them" default:"336h"`
 	// SessionHeartbeatDir is the heartbeat store directory. ⚠️ Empty resolves
 	// to the EXISTING supervisor store (`~/.local/state/claude-supervisor/live`)
 	// rather than to a new one — this endpoint extends that store, and the
@@ -502,7 +514,13 @@ func (a *application) createStoreDeps(
 	// attention store and the HTTP server share it. A second instance would
 	// carry a second ledgerListCache — a second retained copy of every encoded
 	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
-	sessionLedger := pkg.NewSessionLedgerStore(db)
+	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	if err != nil {
+		return storeDeps{}, err
+	}
+	sessionLedger := pkg.NewSessionLedgerStoreWithRetention(
+		db, nil, time.Duration(*ledgerRetention),
+	)
 
 	rawStore, err := a.createAttentionStore(
 		ctx, db, livenessChecker, boardMetrics, sessionLedger, tasks,
@@ -722,6 +740,28 @@ func parseSessionHeartbeatWindow(ctx context.Context, raw string) (libtime.Durat
 // row expired on the first reconcile — deleting the whole store at startup,
 // including rows a reader still needs. Same rule, same reason as the sibling
 // window parser.
+// parseSessionLedgerRetention resolves the session-ledger list window.
+//
+// ⚠️ **A zero or negative retention is a startup error, not "serve everything".**
+// The window bounds what the LIST endpoint answers, and a value that silently
+// served nothing would look like an empty fleet — the collapse the store's own
+// `nil`-versus-`{}` rule exists to prevent.
+func parseSessionLedgerRetention(
+	ctx context.Context,
+	raw string,
+) (*libtime.Duration, error) {
+	retention, err := libtime.ParseDuration(ctx, raw)
+	if err != nil {
+		return nil, errors.Wrapf(ctx, err, "parse session ledger retention '%s' failed", raw)
+	}
+	if *retention <= 0 {
+		return nil, errors.Errorf(
+			ctx, "session ledger retention must be positive, got '%s'", raw,
+		)
+	}
+	return retention, nil
+}
+
 func parseSessionHeartbeatRetention(
 	ctx context.Context,
 	raw string,
