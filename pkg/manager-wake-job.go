@@ -1595,7 +1595,7 @@ func (p *wakePass) OwnerTier(sessionID string) (Target, bool) {
 	if resolved, ok := p.tierCache[sessionID]; ok {
 		return resolved.target, resolved.ok
 	}
-	target, ok := ownerTierOf(sessionID, p.owners, p.job.goalScope)
+	target, ok := ownerTierOf(sessionID, "", p.owners, p.job.goalScope)
 	if p.tierCache == nil {
 		p.tierCache = make(map[string]tierResolution, len(p.owners)+1)
 	}
