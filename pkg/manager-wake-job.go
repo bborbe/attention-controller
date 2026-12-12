@@ -421,6 +421,17 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// a session being GONE, and a gone session is never in `pass.managers` — so
 	// the loop below can never reach its card.
 	pass.reapOrphanedParkCards()
+	// ⚠️ The transcript arm's shared reads are taken ONCE per pass, before the
+	// manager loop. `GateStates` re-reads the registry and re-globs the whole
+	// transcript tree on every call, and the loop used to call it once per
+	// manager — so a pass paid managers × whole-tree-glob where one glob would do.
+	// Measured 2026-12-11: `gatereads_s / managers` is flat at 112–135 ms across
+	// manager counts 3, 8 and 16 (a per-CALL cost, not a per-pass one), and one
+	// glob of `~/.claude/projects` (9 303 project dirs, 147 829 files) costs
+	// 0.29–0.52 s on an idle machine. A gate state depends only on its session and
+	// the pass-level inputs, never on which manager is asking, so one reading
+	// serves every manager unchanged.
+	pass.prepareTranscriptArm()
 	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
 	// resolveFleetManager, liveManagers, addLiveGoalOwners (a ReadDir walk over
 	// goal pages) and resolveProvenance. It is deliberately NOT called read_s:
@@ -520,6 +531,23 @@ type wakePass struct {
 	// matches. Without this, one pass costs items × managers × goal pages.
 	tierCache map[string]tierResolution
 	now       libtime.DateTime
+	// transcriptStates is the pass's ONE GateStates reading, keyed by session id.
+	// Every manager's slice is a projection of it: a gate state depends on its
+	// session and the pass-level inputs only, never on which manager is asking.
+	transcriptStates map[string]ManagerGateState
+	// transcriptArmReady is true once the arm's shared reads succeeded. False
+	// means the arm is disabled (no source or no tracker) or its single read
+	// failed, and every manager skips it — the same outcome as the old per-manager
+	// error path, with one log line instead of one per manager.
+	transcriptArmReady bool
+	// transcriptOpen is `managerOpenView(p.items)`, built once: it reads only
+	// pass-level input, so it is identical for every manager.
+	transcriptOpen *ManagerOpenView
+	// transcriptAnswered caches the park-answer read. It is still taken only when
+	// a manager actually has a parked session, but the store read happens at most
+	// once per pass instead of once per parked manager.
+	transcriptAnswered     *ManagerAnswerView
+	transcriptAnsweredRead bool
 	// stats is this pass's work tally and per-stage time, logged once at the end
 	// as action=pass_elapsed. ⚠️ It exists because the job could not say WHERE a
 	// pass's time went: between `keeps()`, the enqueue condition, the flush gate
@@ -1179,127 +1207,6 @@ func (p *wakePass) trackedFor(manager string) []string {
 	}
 	sort.Strings(sessions)
 	return sessions
-}
-
-// wakeTranscript runs the transcript-and-registry arm: the second source feeds
-// the same pane carrier and the same job.
-//
-// ⚠️ A source error is logged and the arm is skipped (fail-open). The source
-// itself consumes an unreadable registry, so this error is reserved for a future
-// whole-pass failure and never the split fail-open the source owns.
-func (p *wakePass) wakeTranscript(manager string) {
-	source := p.job.transcriptSource
-	tracker := p.job.gateTracker
-	if source == nil || tracker == nil {
-		return
-	}
-	if _, parked := p.job.parks[manager]; parked {
-		return
-	}
-	gateReadsStartedAt := p.job.currentDateTimeGetter.Now()
-	states, err := source.GateStates(p.ctx, p.trackedFor(manager), managerOpenSessionSet(p.items))
-	storeViewsStartedAt := p.job.currentDateTimeGetter.Now()
-	p.stats.gateReadsS += storeViewsStartedAt.Sub(gateReadsStartedAt).Duration().Seconds()
-	if err != nil {
-		glog.Warningf(
-			"job=manager-wake action=transcript_error manager=%s error=%v", manager, err,
-		)
-		return
-	}
-	open, answered := p.managerStoreViews(states)
-	observeStartedAt := p.job.currentDateTimeGetter.Now()
-	p.stats.storeViewsS += observeStartedAt.Sub(storeViewsStartedAt).Duration().Seconds()
-	outcome, err := tracker.Observe(p.ctx, ManagerGateObserveInput{
-		Manager:  manager,
-		States:   states,
-		Open:     open,
-		Answered: answered,
-	})
-	typingStartedAt := p.job.currentDateTimeGetter.Now()
-	p.stats.observeS += typingStartedAt.Sub(observeStartedAt).Duration().Seconds()
-	if err != nil {
-		glog.Warningf(
-			"job=manager-wake action=gate_observe_error manager=%s error=%v", manager, err,
-		)
-		return
-	}
-	p.typeGateRecords(manager, states, outcome.Records)
-	typingEndedAt := p.job.currentDateTimeGetter.Now()
-	p.stats.typingS += typingEndedAt.Sub(typingStartedAt).Duration().Seconds()
-	for _, request := range outcome.Reposts {
-		p.postRepost(manager, request)
-	}
-	for _, retract := range outcome.Retracts {
-		p.retractPark(manager, retract)
-	}
-}
-
-// managerStoreViews reads the store's open and answered views, and ONLY when the
-// pass has a parked session: an idle arm must not depend on the store being up.
-//
-// ⚠️ A failed read is nil, never an empty view — an empty result is a positive
-// claim the re-post acts on, so an unreachable store must suppress it.
-func (p *wakePass) managerStoreViews(
-	states ManagerGateStates,
-) (*ManagerOpenView, *ManagerAnswerView) {
-	// The open view is free — `p.items` was already read for the pass (a failed
-	// read aborts the pass in newPass). The retract leg needs it even when
-	// nothing is parked, so it is built unconditionally; the answered view (an
-	// extra History read) stays gated on a park, since only the mint path reads it.
-	open := managerOpenView(p.items)
-	if len(managerParkedSessions(states)) == 0 {
-		return open, nil
-	}
-	answered, err := p.job.store.History(
-		p.ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"},
-	)
-	if err != nil {
-		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
-		return open, nil
-	}
-	return open, managerAnswerView(answered)
-}
-
-// managerOpenView projects the pass's open items onto the two fields the re-post
-// decision reads.
-func managerOpenView(items Items) *ManagerOpenView {
-	view := &ManagerOpenView{
-		Producers: make(map[string]struct{}, len(items)),
-		DedupKeys: make(map[string]struct{}, len(items)),
-		ParkItems: make(map[string]ItemID),
-	}
-	for _, item := range items {
-		if item.ProducerID != "" {
-			view.Producers[string(item.ProducerID)] = struct{}{}
-		}
-		if item.DedupKey != "" {
-			view.DedupKeys[string(item.DedupKey)] = struct{}{}
-			if strings.HasPrefix(string(item.DedupKey), "park:") {
-				view.ParkItems[string(item.DedupKey)] = item.ItemID
-			}
-		}
-	}
-	return view
-}
-
-// managerAnswerView projects the answered `park:` rows onto their 8-char session
-// prefixes.
-func managerAnswerView(items Items) *ManagerAnswerView {
-	view := &ManagerAnswerView{
-		BySession: make(map[string]ManagerParkAnswer, len(items)),
-	}
-	for _, item := range items {
-		session := strings.TrimPrefix(string(item.DedupKey), "park:")
-		if session == "" || session == string(item.DedupKey) {
-			continue
-		}
-		answer := ManagerParkAnswer{ItemID: item.ItemID, CreatedAt: item.CreatedAt}
-		if item.Answer != nil {
-			answer.Answer = item.Answer.Value
-		}
-		view.BySession[session] = answer
-	}
-	return view
 }
 
 // typeGateRecords types one line per transition and records one emission per
