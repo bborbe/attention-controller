@@ -130,12 +130,6 @@ const (
 	sweepGateManagersEnv  = "SWEEP_GATE_MANAGERS"
 	sweepGatePythonBinary = "/usr/bin/python3"
 
-	// sweepGateAdhocStateEnv is the ad-hoc pass's dedup ledger. ⚠️ It must sit
-	// under the tick's state dir like every other piece of tick state, or a
-	// SWEEP_GATE_BASE-isolated run (the induced-failure E2E, or any probe) would
-	// silently consume the live parks it was only meant to observe.
-	sweepGateAdhocStateEnv = "SWEEP_GATE_ADHOC_STATE"
-
 	// The timeouts bound one subprocess each. The tick's sits far above the
 	// measured ~17 s per-subject cost while still bounding a hung interpreter; the
 	// three others sit under the interval so a stalled far end costs one subject
@@ -149,11 +143,6 @@ const (
 	// into a pane and returns in a few seconds; the bound exists so a hung pane
 	// cannot wedge the pass.
 	sweepGateWakeTimeout = 60 * time.Second
-
-	// sweepGateAdhocTimeout bounds the ad-hoc pass. Its scan reads the frontmatter
-	// of ~8.7k vault files, so it is given more room than a classifier call while
-	// still bounding a hung interpreter.
-	sweepGateAdhocTimeout = 2 * time.Minute
 
 	// sweepGateMissGuardFileName is the opt-in marker for the miss-rate guard,
 	// matching the shell's `.miss-guard-enabled`. The check costs a second full
@@ -1546,56 +1535,6 @@ func (c *sweepGateCommandClassifier) Classify(
 	return SweepGateClassifyResult{ExitCode: code, Output: output}, nil
 }
 
-// NewSweepGateCommandAdhocPass builds the ad-hoc park pass over its script.
-func NewSweepGateCommandAdhocPass(python, script string) SweepGateAdhocPass {
-	return &sweepGateCommandAdhocPass{python: python, script: script}
-}
-
-type sweepGateCommandAdhocPass struct {
-	python string
-	script string
-}
-
-// Run runs the ad-hoc pass once against the ad-hoc state dir.
-//
-// ⚠️ SWEEP_GATE_ADHOC_STATE is set for the CHILD only, and it points under the
-// tick's own state dir: the pass consumes parks it has already reported, so a
-// shared or default location would let an isolated run (a probe, the
-// induced-failure E2E) eat the live parks it was only meant to observe.
-func (p *sweepGateCommandAdhocPass) Run(
-	ctx context.Context,
-	stateDir string,
-) (SweepGateAdhocResult, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, sweepGateAdhocTimeout)
-	defer cancel()
-	// #nosec G204 -- the interpreter and the script are compile-time constants;
-	// the pass takes no arguments, so no gate output reaches the command line.
-	cmd := exec.CommandContext(commandCtx, p.python, p.script)
-	// ⚠️ An allowlisted environment plus this pass's own SWEEP_GATE_ADHOC_STATE,
-	// never the inherited one: this service holds ATTENTION_STORE_TOKEN, and the
-	// pass does not need it.
-	cmd.Env = childEnv(
-		sweepGateAdhocStateEnv + "=" + filepath.Join(stateDir, sweepGateAdhocStateFileName),
-	)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
-	if err == nil {
-		return SweepGateAdhocResult{ExitCode: sweepGateTickEmptyCode, Output: output.String()}, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return SweepGateAdhocResult{ExitCode: exitErr.ExitCode(), Output: output.String()}, nil
-	}
-	return SweepGateAdhocResult{}, errors.Wrapf(
-		ctx,
-		err,
-		"run sweep gate ad-hoc pass '%s' failed",
-		p.script,
-	)
-}
-
 // NewSweepGateCommandCardPoster builds the poster over attention-ask.py.
 func NewSweepGateCommandCardPoster(python, script string) SweepGateCardPoster {
 	return &sweepGateCommandCardPoster{python: python, script: script}
@@ -1714,6 +1653,7 @@ func NewDefaultSweepGateNotifyJob(
 	ctx context.Context,
 	vaultPages *vaultapi.Pages,
 	vaultName string,
+	vaultClient vaultapi.Client,
 ) (run.Func, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1734,9 +1674,15 @@ func NewDefaultSweepGateNotifyJob(
 			sweepGatePythonBinary,
 			filepath.Join(scripts, "sweep-gate-classify.py"),
 		),
-		NewSweepGateCommandAdhocPass(
-			sweepGatePythonBinary,
-			filepath.Join(scripts, "sweep-gate-adhoc.py"),
+		// ⚠️ The ad-hoc pass reads vault-api and the registry in-process. It used
+		// to spawn `sweep-gate-adhoc.py`, which scanned every vault's task
+		// frontmatter to decide what "anchored" means; that is exactly the join
+		// vault-api now serves, so the spawn bought a second copy of the rule and
+		// a ~8.7k-file scan per tick.
+		NewVaultAPIAdhocPass(
+			vaultClient,
+			filepath.Join(home, ".claude", "sessions"),
+			libtime.NewCurrentDateTime(),
 		),
 		// ⚠️ The notifier is the fleet-digest job's implementation: the write
 		// script, the environment and the notification path are the same
