@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.147.3
 
 - fix: the transcript-messages cache is sized as a fraction of `GOMEMLIMIT` instead of a flat 50 MB — the cache retained 50 MB against a live `GOMEMLIMIT` of **128 MiB**, and the daemon's live heap sits above `next_gc` because of it, so the collector never idles and the GC share stays ~70 % against the goal's `< 20 %` bar. The budget is now **22 MB, ≈ 17 %** of the limit — the same ratio the history page cache used when it reached a GC share under 20 % (64 MiB against 384 MiB). It is still a named constant with its budget stated, still bounds encoded bytes rather than entries, and still invalidates on `(path, size, mtime)` with a stale generation dropped on store. Change set: `pkg/transcript-messages-cache.go`, `CHANGELOG.md`. Task: 33a43bf8-0f17-463f-8feb-5274e20fd607
 
