@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"time"
@@ -32,7 +33,6 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg"
 )
-
 var _ = Describe("the store client's request timeout", func() {
 	// delayServer answers the card POST only after delay, with a valid item.
 	delayServer := func(delay time.Duration) *httptest.Server {
@@ -70,8 +70,9 @@ var _ = Describe("the store client's request timeout", func() {
 
 		_, err := client.Post(context.Background(), request())
 		Expect(err).To(HaveOccurred())
-		// The timeout, not some other failure: this is the arm the 5 s cap took.
-		Expect(err.Error()).To(ContainSubstring("Client.Timeout exceeded"))
+		// The timeout arm specifically, matched by identity rather than by message
+		// text: a cancellation or a transport failure must not pass this spec.
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
 	})
 
 	It("ships a default cap far above the 5 s that broke the approval channel", func() {
