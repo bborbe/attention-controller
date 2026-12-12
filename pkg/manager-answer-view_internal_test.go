@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+	"strings"
+
+	libboltkv "github.com/bborbe/boltkv"
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// managerAnswerViewReference is the PRE-CHANGE projection, written out rather
+// than called.
+//
+// ⚠️ It exists because the function it replaces no longer exists: a spec that
+// called the old projection would be asserting the new code against itself. This
+// is the original fold over the original read — `History`'s whole-page `Items` —
+// so the comparison is between two independent implementations of one rule.
+func managerAnswerViewReference(items Items) map[string]ManagerParkAnswer {
+	want := make(map[string]ManagerParkAnswer, len(items))
+	for _, item := range items {
+		session := strings.TrimPrefix(string(item.DedupKey), "park:")
+		if session == "" || session == string(item.DedupKey) {
+			continue
+		}
+		answer := ManagerParkAnswer{ItemID: item.ItemID, CreatedAt: item.CreatedAt}
+		if item.Answer != nil {
+			answer.Answer = item.Answer.Value
+		}
+		want[session] = answer
+	}
+	return want
+}
+
+// The park page is ~7 MB of ~10,000 rows on the live board, and the answered view
+// keeps four fields of a few hundred sessions. `History` decoded all of it into
+// `Items` to build that map; `HistoryJSON` + a narrow row does not.
+//
+// ⚠️ These specs pin the HALF that is easy to get wrong: the cheap read must
+// answer exactly what the expensive one answered. A decode that silently dropped
+// a row, reordered the last-write-wins fold, or stopped skipping non-park keys
+// would show up here and nowhere else — the view's consumers would just wake the
+// wrong sessions.
+var _ = Describe("managerAnswerView", func() {
+	var (
+		ctx   context.Context
+		store AttentionStore
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = db.Close() })
+		store = NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			alwaysLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+	})
+
+	// parkAndAnswer pushes one park row for a session and answers it, which is the
+	// only way a row reaches history: an open row is filtered out of the page.
+	parkAndAnswer := func(session string) Item {
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID("session-" + session),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + session),
+			DedupKey:        DedupKey("park:" + session),
+			InterruptClass:  "pick",
+			Payload:         "Pick one",
+			AnswerMechanism: MessageAnswerMechanism,
+			Options:         AnswerOptions{{Label: "allow"}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		answered, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&Answer{Kind: OptionAnswerKind, Value: "allow"}, nil, nil,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		return *answered
+	}
+
+	It("returns the same parked-session set as the unbounded History read", func() {
+		parkAndAnswer("aaaaaaaa")
+		parkAndAnswer("bbbbbbbb")
+		parkAndAnswer("cccccccc")
+
+		items, err := store.History(ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"})
+		Expect(err).NotTo(HaveOccurred())
+		// ⚠️ The population is asserted, not assumed: an equality over an EMPTY
+		// page holds on broken code too, and that is the failure this line rules out.
+		Expect(items).To(HaveLen(3))
+
+		body, err := store.HistoryJSON(ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"})
+		Expect(err).NotTo(HaveOccurred())
+
+		got, err := managerAnswerView(ctx, body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.BySession).To(HaveLen(3))
+		Expect(got.BySession).To(Equal(managerAnswerViewReference(items)))
+	})
+
+	It("keeps the last-write-wins fold when one session parks twice", func() {
+		first := parkAndAnswer("eeeeeeee")
+		second := parkAndAnswer("eeeeeeee")
+
+		items, err := store.History(ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(2))
+
+		body, err := store.HistoryJSON(ctx, 0, 0, HistoryFilter{DedupKeyPrefix: "park:"})
+		Expect(err).NotTo(HaveOccurred())
+		got, err := managerAnswerView(ctx, body)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(got.BySession).To(HaveLen(1))
+		Expect(got.BySession).To(Equal(managerAnswerViewReference(items)))
+		// The fold is oldest-row-wins, which is what the pre-change code did and
+		// what this read must keep doing: changing it would change which card the
+		// mint path re-posts.
+		Expect(got.BySession["eeeeeeee"].ItemID).To(Equal(first.ItemID))
+		Expect(got.BySession["eeeeeeee"].ItemID).NotTo(Equal(second.ItemID))
+	})
+
+	It("skips a row whose dedup key is not park-prefixed", func() {
+		parkAndAnswer("dddddddd")
+		// An UNFILTERED page also carries non-park rows; the view must ignore them
+		// rather than answering for the empty session.
+		body, err := store.HistoryJSON(ctx, 0, 0)
+		Expect(err).NotTo(HaveOccurred())
+		got, err := managerAnswerView(ctx, body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got.BySession).To(HaveLen(1))
+		Expect(got.BySession).To(HaveKey("dddddddd"))
+	})
+
+	It("fails on a body that is not a JSON array", func() {
+		_, err := managerAnswerView(ctx, []byte(`{"not":"an array"}`))
+		Expect(err).To(HaveOccurred())
+	})
+})

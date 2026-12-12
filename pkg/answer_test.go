@@ -215,10 +215,14 @@ var _ = Describe("Board answers", func() {
 			}, nil, nil)
 			Expect(err).To(BeNil())
 			Expect(answered.Answer).NotTo(BeNil())
-			Expect(answered.State).To(Equal(pkg.AnsweredState))
+			// ⚠️ HELD, not answered: an option label is something an arm must type
+			// into the asking session, so `answered` waits for a confirmed delivery
+			// (SettleAnswer). See answer-undeliverable-hold_test.go.
+			Expect(answered.State).To(Equal(pkg.OpenState))
+			Expect(answered.AnsweredAt).NotTo(BeNil())
 			got, err := store.Get(ctx, item.ItemID)
 			Expect(err).To(BeNil())
-			Expect(got.State).To(Equal(pkg.AnsweredState))
+			Expect(got.State).To(Equal(pkg.OpenState))
 			Expect(got.Answer.Kind).To(Equal(pkg.OptionAnswerKind))
 			Expect(got.Answer.Value).To(Equal("the board"))
 		})

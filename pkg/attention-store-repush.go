@@ -27,6 +27,16 @@ func (a *attentionStore) updateExistingIfLive(
 	if existing == nil {
 		return nil, nil
 	}
+	// ⚠️ A HELD card is not a blank open ask. It carries an answer awaiting
+	// delivery, so collapsing a re-push onto it would overwrite the payload the
+	// answer was given for — the re-raise would be read as answering the NEW ask.
+	// The schema's rule is that a re-raise after an answer is a NEW row; a held
+	// card is answered, so it takes the same rule. Measured 2026-12-12 in
+	// cmd/approve-run's re-run spec: a changed-reason re-post collapsed onto the
+	// held card and the helper executed the OLD answer.
+	if heldCard(*existing) {
+		return nil, nil
+	}
 	existing.Payload = request.Payload
 	existing.Context = request.Context
 	existing.Options = request.Options

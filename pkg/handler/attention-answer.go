@@ -12,7 +12,6 @@ import (
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
-	"github.com/golang/glog"
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -47,10 +46,31 @@ func NewAttentionAnswerHandlerWithObserver(
 	enforcement AnswererVerifier,
 	refusals pkg.AnswerRefusalCounter,
 ) http.Handler {
+	return NewAttentionAnswerHandlerWithRefusals(store, observer, enforcement, refusals, nil)
+}
+
+// NewAttentionAnswerHandlerWithRefusals creates the answer handler with both
+// refusal sinks injectable: the counter and the line.
+//
+// A nil refusalsLog falls back to the glog sink, which is what the process
+// uses. The port exists so a spec can assert what the line says — the refusal's
+// content is a criterion, and glog's files are not readable from a spec.
+func NewAttentionAnswerHandlerWithRefusals(
+	store pkg.AttentionStore,
+	observer *AnswererObserver,
+	enforcement AnswererVerifier,
+	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
+) http.Handler {
+	if refusalsLog == nil {
+		refusalsLog = NewGlogRefusalLogger()
+	}
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionAnswer(ctx, resp, req, store, observer, enforcement, refusals)
+				return handleAttentionAnswer(
+					ctx, resp, req, store, observer, enforcement, refusals, refusalsLog,
+				)
 			},
 		),
 	)
@@ -64,6 +84,7 @@ func handleAttentionAnswer(
 	observer *AnswererObserver,
 	enforcement AnswererVerifier,
 	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -152,22 +173,19 @@ func handleAttentionAnswer(
 		ChildSession: req.Header.Get(ChildSessionHeader),
 		ChildToken:   req.Header.Get(ChildTokenHeader),
 	}
+	// The recorded client is built here, once, because two callers need it: the
+	// refusal line (which must name it) and the stored answer (which records it).
+	// Building it twice from the same request would be two reads of one fact.
+	client := answeredClientFromRequest(req, request.Automation)
 	// Enforcement runs ON the request path, unlike observation: a refusal has to
 	// happen before the transition, or the card has already settled. It is off
 	// unless a separate switch turned it on — the shipped observation flag keeps
 	// meaning observe, so an upgrade never silently starts refusing.
-	//
-	// The identity is derived ONCE here and reused for the stored arm below.
-	// Deriving twice could disagree: the registry is live state, so a session
-	// that ends between the two reads would be refused by one and recorded by
-	// the other.
-	var proved *AnswererIdentity
-	if enforcement != nil {
-		identity := enforcement.VerifyValues(presented)
-		proved = &identity
-		if err := refuseUnverified(ctx, identity, presented, itemID, store, refusals); err != nil {
-			return err
-		}
+	proved, err := deriveAndEnforce(
+		ctx, enforcement, presented, itemID, store, refusals, refusalsLog, client,
+	)
+	if err != nil {
+		return err
 	}
 	observer.Observe(itemID, presented)
 	// answered_by is the ARM, and under enforcement the only arm stored is one a
@@ -192,8 +210,9 @@ func handleAttentionAnswer(
 		request.Answers,
 		// Composed here rather than accepted from the body: the two derived
 		// members come from the request itself, and only the automation hint
-		// comes from what the page posted.
-		answeredClientFromRequest(req, request.Automation),
+		// comes from what the page posted. Built above, once, so the refusal line
+		// and the stored record cannot disagree about who the client was.
+		client,
 		// The route lands WITH the transition, never beside it — the whole point
 		// of carrying it through Answer rather than through a field-write route.
 		pkg.AnswerRoute{RequestID: request.RequestID, Policy: request.Policy},
@@ -254,6 +273,37 @@ func answerResolver(ctx context.Context, resolvedBy, invocationID string) (strin
 // decision or answer is deliberately not rejected: the schema declines to add
 // those rules, so an empty value stores an item with nothing recorded. Only a
 // present-and-wrong value fails.
+// deriveAndEnforce derives the answerer's identity once and, when enforcement is
+// on, refuses an answer that must be proved and is not.
+//
+// The identity is returned so the caller stores the arm the check proved rather
+// than the body's declaration. Deriving it twice could disagree: the session
+// registry is live state, so a session that ends between the two reads would be
+// refused by one and recorded by the other.
+//
+// A nil enforcement is the observe-only build and does no work at all.
+func deriveAndEnforce(
+	ctx context.Context,
+	enforcement AnswererVerifier,
+	presented Presented,
+	itemID pkg.ItemID,
+	store pkg.AttentionStore,
+	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
+	client *pkg.AnsweredClient,
+) (*AnswererIdentity, error) {
+	if enforcement == nil {
+		return nil, nil
+	}
+	identity := enforcement.VerifyValues(presented)
+	if err := refuseUnverified(
+		ctx, identity, presented, itemID, store, refusals, refusalsLog, client,
+	); err != nil {
+		return nil, err
+	}
+	return &identity, nil
+}
+
 // refuseUnverified refuses an answer whose identity the controller could not
 // prove, when it is one that must be proven: a declared operator arm, an answer
 // to an operator-tier card, or an answer to a manager-tier card.
@@ -275,6 +325,8 @@ func refuseUnverified(
 	itemID pkg.ItemID,
 	store pkg.AttentionStore,
 	refusals pkg.AnswerRefusalCounter,
+	refusalsLog RefusalLogger,
+	client *pkg.AnsweredClient,
 ) error {
 	if identity.Outcome == AnswererVerified {
 		return nil
@@ -288,13 +340,22 @@ func refuseUnverified(
 	if !pkg.IsOperatorArm(presented.Declared) && !operatorCard && !managerCard {
 		return nil
 	}
-	glog.V(1).Infof(
-		"answerer refused item=%q declared=%q outcome=%s reason=%q",
-		itemID.String(),
-		presented.Declared,
-		identity.Outcome.String(),
-		identity.Reason,
-	)
+	// ⚠️ The line names the recorded client as well as the item, the declared arm
+	// and the reason: "who tried" is the whole question a refusal raises, and the
+	// client is the one part of it the request cannot be trusted to have written
+	// for us (RemoteAddr is server-read). A refusal that omits it leaves a reader
+	// unable to tell a script from a stale browser tab.
+	entry := RefusalEntry{
+		ItemID:   itemID,
+		Declared: presented.Declared,
+		Outcome:  identity.Outcome,
+		Reason:   identity.Reason,
+	}
+	if client != nil {
+		entry.UserAgent = client.UserAgent
+		entry.RemoteAddr = client.RemoteAddr
+	}
+	refusalsLog.Refused(entry)
 	// The counter is evidence the refusal happened, never a reason to refuse:
 	// a nil sink is legal and a counter failure must not turn a 403 into a 500.
 	if refusals != nil {

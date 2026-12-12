@@ -139,6 +139,64 @@ func heldCard(item Item) bool {
 	return item.State == OpenState && item.AnsweredAt != nil
 }
 
+// holdsAnswer reports whether Answer must leave the card OPEN (held) instead of
+// settling it `answered`.
+//
+// ⚠️ It is the answer-time half of the hold, and it covers every answer with
+// something to DELIVER — not only `permission` cards. A `permission` card always
+// holds (the wrapper is parked on it, and the click is not the delivery). Every
+// other class holds exactly when its answer carries content an arm must type; an
+// answer with nothing to carry (an `ack`, a hidden dismissal, a no-content
+// supervisor answer) settles immediately, because no arm will ever look and a
+// hold would leave it open forever.
+//
+// Measured 2026-12-12 on item 6365e5cd658b4590df14a880e07cd476: a `message` pick
+// card settled `answered` at 12:00:26 while the carrier was still refusing at
+// 12:01:17, so the board showed an answer the asking session did not have.
+func holdsAnswer(item Item) bool {
+	return item.AnswerMechanism == PermissionAnswerMechanism || answerCarriesDelivery(item)
+}
+
+// cardAnswered reports whether the card carries an answer an ANSWER ARM may act
+// on: settled `answered`, or HELD (open + answered_at) and therefore awaiting
+// delivery.
+//
+// ⚠️ The arms that execute an answer (the menu arm, the compact trio) keyed on
+// `State == AnsweredState` alone. Since the hold now covers every deliverable
+// answer, that test would make them skip a held card and its answer would never
+// be executed. They ask this predicate instead, which is the same question the
+// delivery arm asks.
+func cardAnswered(item Item) bool {
+	return item.State == AnsweredState || heldCard(item)
+}
+
+// stateAfterAnswer writes the state an answer leaves behind, once the park
+// decision is known.
+//
+// ⚠️ Extracted from Answer to keep that method inside the lint's cognitive
+// complexity bound — the same reason parkForEvidence lives in its own function.
+//
+// Three cases, and each one is a rule rather than a default:
+//   - parked: the card waits for its claimed artifact; the park already set the
+//     state and nothing here touches it.
+//   - prior == answered: a `permission` card's ARM write carrying `resolved_by`.
+//     The card is settled, and moving it back to open would put a settled gate
+//     on the board.
+//   - otherwise: HELD (open + answered_at) when the answer carries something to
+//     deliver, settled immediately when it carries nothing. `answered` means the
+//     asking session has it, so no card can read answered over an answer whose
+//     last verdict is `retry`.
+func stateAfterAnswer(item *Item, prior State, parked bool) {
+	if parked || prior == AnsweredState {
+		return
+	}
+	if holdsAnswer(*item) {
+		item.State = OpenState
+		return
+	}
+	item.State = AnsweredState
+}
+
 // heldCloseAllowed validates Close's held-card guard.
 //
 // ⚠️ A HELD card — open with answered_at set — is an answer the store recorded
