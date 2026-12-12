@@ -213,6 +213,10 @@ type SweepGateGoClassifier struct {
 	now          libtime.CurrentDateTimeGetter
 	registryDir  string
 	heartbeatDir string
+	// gateFeed overrides the store read when set. It exists so the equivalence
+	// harness can drive the same feed the script sees without standing up a store,
+	// and so a future caller that already holds the items can pass them in.
+	gateFeed SweepGateGateFeed
 }
 
 // NewSweepGateGoClassifier builds the in-process classifier.
@@ -228,6 +232,19 @@ func NewSweepGateGoClassifier(
 		registryDir:  SweepGateRegistryDir(),
 		heartbeatDir: SweepGateHeartbeatDir(),
 	}
+}
+
+// WithGateFeed replaces the store read with a caller-supplied feed.
+func (c *SweepGateGoClassifier) WithGateFeed(feed SweepGateGateFeed) *SweepGateGoClassifier {
+	c.gateFeed = feed
+	return c
+}
+
+// WithDirs overrides the registry and heartbeat directories.
+func (c *SweepGateGoClassifier) WithDirs(registryDir, heartbeatDir string) *SweepGateGoClassifier {
+	c.registryDir = registryDir
+	c.heartbeatDir = heartbeatDir
+	return c
 }
 
 // Classify implements SweepGateClassifier.
@@ -322,9 +339,12 @@ func (c *SweepGateGoClassifier) currentState(
 	if err != nil {
 		return nil, err
 	}
-	feed, err := SweepGateOpenGates(ctx, c.store)
-	if err != nil {
-		return nil, err
+	feed := c.gateFeed
+	if feed == nil {
+		feed, err = SweepGateOpenGates(ctx, c.store)
+		if err != nil {
+			return nil, err
+		}
 	}
 	registry := SweepGateReadRegistry(c.registryDir)
 	instant := now.Time()
