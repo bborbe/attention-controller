@@ -87,6 +87,42 @@ func CreateSessionHeartbeatListHandler(
 	return handler.NewSessionHeartbeatListHandler(store, now, window)
 }
 
+// CreateSessionRecordPostHandler creates the handler a session's own writer
+// calls to store the observed half of its record.
+func CreateSessionRecordPostHandler(
+	store pkg.SessionRecordStore,
+	tokens *handler.ChildTokenRegistry,
+) http.Handler {
+	return handler.NewSessionRecordPostHandler(store, tokens)
+}
+
+// CreateSessionRecordGetHandler creates the handler that answers one session's
+// record.
+func CreateSessionRecordGetHandler(
+	store pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) http.Handler {
+	return handler.NewSessionRecordGetHandler(store, projector)
+}
+
+// CreateSessionRecordListHandler creates the handler that answers every
+// session's record at once.
+func CreateSessionRecordListHandler(
+	store pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) http.Handler {
+	return handler.NewSessionRecordListHandler(store, projector)
+}
+
+// CreateSessionRecordStreamHandler creates the handler that pushes a change
+// event when a record is written.
+func CreateSessionRecordStreamHandler(
+	store pkg.SessionRecordStore,
+	notifier pkg.AttentionChangeNotifier,
+) http.Handler {
+	return handler.NewSessionRecordStreamHandler(store, notifier)
+}
+
 // CreateSessionLedgerPostHandler creates the handler a supervisor calls to
 // record one spawn.
 func CreateSessionLedgerPostHandler(store pkg.SessionLedgerStore) http.Handler {
@@ -154,20 +190,47 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
 	childTokens *handler.ChildTokenRegistry,
+	refusals pkg.AnswerRefusalCounter,
 ) http.Handler {
-	if liveness == nil || !answererObservationEnabled() {
+	observationOn := liveness != nil && answererObservationEnabled()
+	enforcementOn := liveness != nil && answererEnforcementEnabled()
+	if !observationOn && !enforcementOn {
 		return handler.NewAttentionAnswerHandler(store)
 	}
-	observer := handler.NewAnswererObserver(
-		&handler.BoardTokenVerifier{
-			Liveness:    liveness,
-			BoardToken:  boardToken,
-			ChildTokens: childTokens,
-		},
-		0,
-	)
-	observer.Start(context.Background())
-	return handler.NewAttentionAnswerHandlerWithObserver(store, observer)
+	verifier := &handler.BoardTokenVerifier{
+		Liveness:    liveness,
+		BoardToken:  boardToken,
+		ChildTokens: childTokens,
+	}
+	var observer *handler.AnswererObserver
+	if observationOn {
+		observer = handler.NewAnswererObserver(verifier, 0)
+		observer.Start(context.Background())
+	}
+	// A nil enforcement leaves the request path untouched — observation and
+	// enforcement are separate switches, so turning one on never turns the other
+	// on, and an upgrade never starts refusing answers nobody opted to refuse.
+	var enforcement handler.AnswererVerifier
+	if enforcementOn {
+		enforcement = verifier
+	}
+	return handler.NewAttentionAnswerHandlerWithObserver(store, observer, enforcement, refusals)
+}
+
+// answererEnforcementEnabled reads the ENFORCEMENT switch, which is deliberately
+// not the observation switch.
+//
+// ⚠️ Redefining the shipped `ATTENTION_ENFORCE_ANSWERER` to mean enforce would
+// turn every existing deployment from observe to enforce on upgrade, with no
+// operator action — exactly the surprise this rollout exists to remove. Unset
+// and every unrecognised value mean off.
+func answererEnforcementEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ATTENTION_REFUSE_UNVERIFIED"))) {
+	case "1", "true", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // answererObservationEnabled reads the rollout switch. Unset, empty, `0` and

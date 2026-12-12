@@ -757,6 +757,33 @@ var _ = Describe("sweep gate notify job", func() {
 		Expect(sweepGateReadLastPass(baseDir).AdhocRC).To(Equal(10))
 	})
 
+	It("does not publish for an ad-hoc pass skipped at shutdown", func() {
+		gate.results = []SweepGateTickResult{{ExitCode: 0, Output: "tick ok"}}
+		adhoc.results = []SweepGateAdhocResult{{ExitCode: sweepGateAdhocSkippedCode}}
+
+		job.cycle(ctx)
+
+		Expect(notifier.messages).To(BeEmpty(),
+			"a shutdown skip must not page the operator")
+		Expect(exists(adhocPath(sweepGateAdhocStreakName))).To(BeFalse(),
+			"a skip must not enter the failure streak")
+		Expect(ledgerColumns(readAdhocLedger()[0])[2]).To(Equal(sweepGateNotifiedNotSent))
+		Expect(sweepGateReadLastPass(baseDir).AdhocRC).To(Equal(sweepGateAdhocSkippedCode))
+	})
+
+	It("leaves an existing ad-hoc failure streak untouched on a skip", func() {
+		// ⚠️ A skip proves neither health nor failure, so it must not CLEAR a
+		// genuine streak either: that would re-page on the next real failure.
+		writeFile(adhocPath(sweepGateAdhocStreakName), "")
+		gate.results = []SweepGateTickResult{{ExitCode: 0, Output: "tick ok"}}
+		adhoc.results = []SweepGateAdhocResult{{ExitCode: sweepGateAdhocSkippedCode}}
+
+		job.cycle(ctx)
+
+		Expect(notifier.messages).To(BeEmpty())
+		Expect(exists(adhocPath(sweepGateAdhocStreakName))).To(BeTrue())
+	})
+
 	It("publishes once for an ad-hoc failure streak and suppresses the next pass", func() {
 		gate.results = []SweepGateTickResult{{ExitCode: 0, Output: "tick ok"}}
 		adhoc.results = []SweepGateAdhocResult{
@@ -1043,3 +1070,39 @@ var _ = DescribeTable("sweepGateWakeField",
 		"",
 		"wake=UNKNOWN session=- live=unknown"),
 )
+
+var _ = Describe("sweep gate binary classifier", func() {
+	It("runs the daemon binary's classify mode with the subject's arguments", func() {
+		dir := GinkgoT().TempDir()
+		argvPath := filepath.Join(dir, "argv.txt")
+		binary := filepath.Join(dir, "fake-claude-wrapper")
+		// A stand-in that records its argv and answers the way the real mode does on
+		// an actionable tick: one event line and exit 10.
+		program := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argvPath +
+			"\necho 'completed: A'\nexit 10\n"
+		Expect(os.WriteFile(binary, []byte(program), 0o755)).To(Succeed())
+
+		result, err := NewSweepGateBinaryClassifier(binary).Classify(
+			context.Background(),
+			"Parity Topic",
+			"/vault",
+			"VERDICT change",
+			dir,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.ExitCode).To(Equal(10))
+		Expect(result.Output).To(ContainSubstring("completed: A"))
+
+		// The mode and every argument are asserted by name: a silently dropped
+		// --sweep-gate-gate-verdict would lose the gate-level fail-open, and a
+		// dropped --sweep-gate-topic would classify the wrong subject.
+		raw, err := os.ReadFile(argvPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Split(strings.TrimSpace(string(raw)), "\n")).To(Equal([]string{
+			"--sweep-gate-mode", "classify",
+			"--sweep-gate-topic", "Parity Topic",
+			"--sweep-gate-vault", "/vault",
+			"--sweep-gate-gate-verdict", "VERDICT change",
+		}))
+	})
+})

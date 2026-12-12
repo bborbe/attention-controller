@@ -78,6 +78,23 @@ var _ = Describe("Client", func() {
 		Expect(requests[1].Header.Get("X-Gateway-Secret")).To(BeEmpty())
 	})
 
+	It("decodes every session id a task anchors", func() {
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"t-1","title":"A Task",` +
+				`"claude_session_id":"claude-1",` +
+				`"metrics_sessions":["metrics-1","metrics-2"]}],"total":1}`))
+		}
+		client := vaultapi.NewClient(server.URL, "")
+		items, err := client.ListTasks(ctx, vaultapi.TaskFilter{})
+		Expect(err).To(BeNil())
+		Expect(items).To(HaveLen(1))
+		// ⚠️ The index anchors a task under EVERY session it records. A list that
+		// carried only claude_session_id would silently drop the metrics anchors.
+		Expect(items[0].ClaudeSessionID).To(Equal("claude-1"))
+		Expect(items[0].MetricsSessions).To(Equal([]string{"metrics-1", "metrics-2"}))
+	})
+
 	It("decodes the task document's frontmatter and body", func() {
 		handler = func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

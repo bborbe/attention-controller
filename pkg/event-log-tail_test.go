@@ -194,7 +194,7 @@ var _ = Describe("Event log incremental read", func() {
 			sessionsDir,
 			sessionLedger,
 			paneLister,
-			pkg.NewTaskIndex(ctx, GinkgoT().TempDir(), clock),
+			fixtureTaskIndex(GinkgoT().TempDir(), clock),
 			clock,
 		)
 	})

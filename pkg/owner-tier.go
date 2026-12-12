@@ -36,6 +36,26 @@ type OwnerTier interface {
 	OwnerTier(ctx context.Context, sessionID string) (Target, bool)
 }
 
+// ProducerAwareOwnerTier is OwnerTier with the PRODUCING session named
+// separately from the session ownership is resolved from.
+//
+// ⚠️ The two differ whenever a card carries a liveness ref. Ownership resolves
+// from `ownerTierSessionID`, which prefers the liveness ref; the session that
+// actually did the work is `producerSessionID`. When the liveness ref names a
+// manager, the walk starts at the MANAGER's rung and the producing task is
+// never consulted — which is how a worker's gate was targeted
+// `topic:<Topic>` and auto-denied by a tier that cannot answer it (measured
+// 2026-12-11, six cards, session `29eee251`).
+//
+// It is a SEPARATE, OPTIONAL interface rather than a signature change for the
+// same reason `TierManager` is: most callers have no producer to name, and
+// widening `OwnerTier` would break every fake for a fact they do not carry.
+type ProducerAwareOwnerTier interface {
+	// OwnerTierFor resolves sessionID to its structural owner, consulting
+	// producerID's own subject when the walk settles on a topic tier.
+	OwnerTierFor(ctx context.Context, sessionID, producerID string) (Target, bool)
+}
+
 // ownerTierMaxDepth bounds the spawn-ancestor walk. A cycle or a corrupt ledger
 // must not turn one resolution into an unbounded loop; eight rungs is far more
 // than any real spawn chain (operator → fleet → topic → goal → worker).
@@ -149,14 +169,19 @@ func (o *ownerTier) isFleetManager(ctx context.Context, sessionID string) bool {
 // unreadable ledger is not evidence of an unowned card, and the operator is the
 // tier that never hides one.
 func (o *ownerTier) OwnerTier(ctx context.Context, sessionID string) (Target, bool) {
+	return o.OwnerTierFor(ctx, sessionID, "")
+}
+
+// OwnerTierFor implements ProducerAwareOwnerTier.
+func (o *ownerTier) OwnerTierFor(ctx context.Context, sessionID, producerID string) (Target, bool) {
 	if o.ledger == nil {
-		return ownerTierOf(sessionID, nil, o.scope)
+		return ownerTierOf(sessionID, producerID, nil, o.scope)
 	}
 	entries, err := o.ledger.List(ctx)
 	if err != nil {
 		return OperatorTarget, false
 	}
-	return ownerTierOf(sessionID, ledgerBySession(entries), o.scope)
+	return ownerTierOf(sessionID, producerID, ledgerBySession(entries), o.scope)
 }
 
 // ownerTierOf is the one implementation of the chain, shared by the store's
@@ -167,6 +192,7 @@ func (o *ownerTier) OwnerTier(ctx context.Context, sessionID string) (Target, bo
 // there is no structural fact to stand on.
 func ownerTierOf(
 	sessionID string,
+	producerID string,
 	owners map[string]SessionLedgerEntry,
 	scope GoalScope,
 ) (Target, bool) {
@@ -186,13 +212,8 @@ func ownerTierOf(
 			break
 		}
 		seen[current] = struct{}{}
-		if goal, topic, ok := scope.Subject(current); ok {
-			if goal != "" {
-				return Target(GoalTargetPrefix + goal), true
-			}
-			if topic != "" {
-				return Target(TopicTargetPrefix + topic), true
-			}
+		if target, ok := subjectTarget(scope, current, producerID); ok {
+			return target, true
 		}
 		next := owners[current].SpawnerSessionID
 		if next == "" || next == current {
@@ -212,6 +233,53 @@ func ownerTierOf(
 	// Nothing named a manager subject: the fleet owns it, which is where the
 	// unowned class and the task-with-no-goal class already went.
 	return FleetTarget, true
+}
+
+// subjectTarget returns the target one rung's own subject names, and whether it
+// named one at all.
+//
+// ⚠️ The PRODUCING task outranks the subject the walk started from. Ownership
+// resolves from the liveness ref, which may name a manager rather than the
+// worker that raised the card; the producer is the session that did the work,
+// and a task under a goal belongs to that goal's tier. A topic manager cannot
+// answer a card targeted at its own topic, so the producer is consulted before
+// a topic is settled on.
+func subjectTarget(scope GoalScope, session, producerID string) (Target, bool) {
+	goal, topic, ok := scope.Subject(session)
+	if !ok {
+		return "", false
+	}
+	if goal != "" {
+		return Target(GoalTargetPrefix + goal), true
+	}
+	if topic == "" {
+		return "", false
+	}
+	if pGoal := producerGoal(scope, producerID, session); pGoal != "" {
+		return Target(GoalTargetPrefix + pGoal), true
+	}
+	return Target(TopicTargetPrefix + topic), true
+}
+
+// producerGoal returns the goal the PRODUCING session's task declares, or ""
+// when it declares none.
+//
+// ⚠️ Structural only, exactly like the rest of the walk: it reads the same vault
+// pages and never liveness, so a goal whose manager is down still resolves here.
+// "Can the manager act now" is the wake job's question, not ownership's.
+//
+// ⚠️ It answers "" when the producer is the session the walk already asked
+// (`current`): that rung's subject has already been read, and re-reading it
+// could only repeat the answer.
+func producerGoal(scope GoalScope, producerID, current string) string {
+	if producerID == "" || producerID == current {
+		return ""
+	}
+	goal, _, ok := scope.Subject(producerID)
+	if !ok {
+		return ""
+	}
+	return goal
 }
 
 // ownerTierSessionID is the session id a push request names: the liveness ref

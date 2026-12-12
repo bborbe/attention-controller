@@ -31,7 +31,10 @@ STATE = os.path.join(BASE, "window.json")
 RESULT = os.path.join(BASE, "result.json")
 VAULT = os.path.expanduser(os.environ.get("SC1_VAULT", "~/Documents/Obsidian/private-personal"))
 EMIS = os.path.expanduser(
-    os.environ.get("SC1_EMISSIONS", "~/.claude/state/manager-wake/emissions.jsonl")
+    os.environ.get(
+        "SC1_EMISSIONS",
+        "~/Library/Application Support/attention-controller/manager-wake/emissions.jsonl",
+    )
 )
 WM = os.path.expanduser(os.environ.get("SC1_WORKER_MANAGER", "~/.claude/state/worker-manager"))
 ATT = os.path.expanduser(os.environ.get("SC1_ATTENTION_STATE", "~/.claude/state/attention"))

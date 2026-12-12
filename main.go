@@ -414,7 +414,12 @@ func (a *application) initAndServe(
 		// provenance resolver reads — one index, one answer.
 		var tasks pkg.TaskIndex
 		err = runInitStep(ctx, gate, now, "build-task-index", func(ctx context.Context) error {
-			tasks = pkg.NewTaskIndex(ctx, a.VaultDir, libtime.NewCurrentDateTime())
+			tasks = pkg.NewVaultAPITaskIndex(
+				ctx,
+				vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+				vaultName(a.VaultDir, a.VaultName),
+				libtime.NewCurrentDateTime(),
+			)
 			return nil
 		})
 		if err != nil {
@@ -440,7 +445,7 @@ func (a *application) initAndServe(
 type storeDeps struct {
 	store           pkg.AttentionStore
 	notifier        pkg.AttentionChangeNotifier
-	boardMetrics    pkg.Metrics
+	boardMetrics    boardmetrics.Metrics
 	livenessChecker pkg.SessionLivenessChecker
 	// boardToken is the per-process token the page carries; minted once so page
 	// and verifier cannot disagree.
@@ -456,6 +461,10 @@ type storeDeps struct {
 	// the watcher's hold sweep. It shares the process's db handle, so it reads
 	// the same bucket the attention store's own guard writes through.
 	claims pkg.ClaimStore
+	// sessionLedger is the ONE session-ledger store this process hands to every
+	// reader. A second instance carries a second ledgerListCache — a second
+	// retained copy of every encoded row.
+	sessionLedger pkg.SessionLedgerStore
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -489,12 +498,10 @@ func (a *application) createStoreDeps(
 		initialLostAnswersTotal,
 	)
 
-	// ⚠️ The ONE session-ledger store for this process, built here so both the
-	// attention store (whose evidence sweep reads a session's pane) and the
-	// /api/1.0/session-ledger endpoints share it. A second
-	// NewSessionLedgerStore over the same db is a second handle on the same
-	// BoltDB file, which BoltDB refuses with a lock timeout rather than a
-	// readable error.
+	// ⚠️ The ONE session-ledger store for this process, built here so the
+	// attention store and the HTTP server share it. A second instance would
+	// carry a second ledgerListCache — a second retained copy of every encoded
+	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
 	sessionLedger := pkg.NewSessionLedgerStore(db)
 
 	rawStore, err := a.createAttentionStore(
@@ -567,6 +574,9 @@ func (a *application) createStoreDeps(
 		// write when it is the zero value — the store got the index, the struct
 		// did not.
 		tasks: tasks,
+		// The ledger store rides in the deps so the HTTP server shares the one
+		// instance rather than building a second cache.
+		sessionLedger: sessionLedger,
 	}, nil
 }
 
@@ -619,7 +629,7 @@ func (a *application) createAttentionStore(
 	options = append(
 		options,
 		pkg.WithSessionPaneLookup(pkg.NewLedgerSessionPaneLookup(sessionLedger)),
-		pkg.WithPaneLister(pkg.NewWeztermPaneLister(libtime.NewCurrentDateTime())),
+		pkg.WithPaneLister(pkg.NewPaneClient(a.AttentionWrapperURL)),
 	)
 	// ⚠️ The Decision Record writer is attached only when a vault is configured.
 	// See decisionRecordStoreOptions.
@@ -730,6 +740,14 @@ func parseSessionHeartbeatRetention(
 
 // registerSessionHeartbeatRoutes wires the session-heartbeat endpoints under
 // /api/1.0/.
+//
+// ⚠️ It is called on THIS router only, deliberately not from inside
+// registerAttentionAPIRoutes. That function is shared with the cluster-reachable
+// bearer-token listener, and this surface's scope is local and headless liveness
+// only — the store is a directory on this host, so serving it on a
+// remote-reachable listener would widen the surface without widening what the
+// store can actually answer. The pod task that adds a non-Mac poster owns that
+// decision.
 //
 // ⚠️ The read is TWO routes and they answer different questions: the bare path
 // lists every row (each carrying its own `live` flag, so a caller can count the
@@ -847,7 +865,7 @@ func defaultSessionsDir(ctx context.Context) (string, error) {
 // not a startup failure.
 func (a *application) createProvenanceResolver(
 	ctx context.Context,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	tasks pkg.TaskIndex,
 	sessionLedger pkg.SessionLedgerStore,
 	liveness pkg.SessionLivenessChecker,
@@ -907,7 +925,7 @@ func (a *application) createWhoNeedsMeReader(
 	ctx context.Context,
 	store pkg.AttentionStore,
 	provenance pkg.ProvenanceResolver,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 ) pkg.WhoNeedsMeReader {
 	stateDir := a.AttentionStateDir
 	if stateDir == "" {
@@ -950,7 +968,7 @@ func (a *application) registerWhoNeedsMeRoute(
 	router *mux.Router,
 	store pkg.AttentionStore,
 	provenance pkg.ProvenanceResolver,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 ) {
 	router.Path("/api/1.0/who-needs-me").
 		Methods(http.MethodGet).
@@ -1067,8 +1085,8 @@ func (a *application) createJumpTokenReader(ctx context.Context) pkg.JumpTokenRe
 // paths whose failure semantics could drift, and the activator's whole
 // correctness rests on resolving a pane against the LIVE list before touching
 // the terminal.
-func (a *application) createPaneActivator(panes pkg.PaneLister) pkg.PaneActivator {
-	return pkg.NewWeztermPaneActivator(panes)
+func (a *application) createPaneActivator(panes *pkg.PaneClient) pkg.PaneActivator {
+	return pkg.NewWrapperPaneActivator(panes)
 }
 
 // isLoopbackListen reports whether a `host:port` listen address binds to a
@@ -1146,7 +1164,7 @@ func (a *application) createHTTPServer(
 		// refuse a stale pane id before touching the terminal. Two listers would
 		// be two subprocess paths whose failure semantics could drift — and the
 		// activator's correctness rests on resolving against the LIVE list.
-		panes := pkg.NewWeztermPaneLister(libtime.NewCurrentDateTime())
+		panes := pkg.NewPaneClient(a.AttentionWrapperURL)
 		// ⚠️ One index, three consumers: the store computes every item's target
 		// from it, the resolver reads it on every render, and the watcher
 		// rebuilds it on every vault change. It is built in the `build-task-index`
@@ -1154,16 +1172,15 @@ func (a *application) createHTTPServer(
 		// indexes would be two independent maps that could disagree about the
 		// same session.
 		tasks := deps.tasks
-		watcher := pkg.NewTaskIndexWatcher(tasks, a.VaultDir)
+		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s
+		// delta with a 5 min complete resync, so there is no directory to watch and
+		// nothing to rebuild from a filesystem event.
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
-		// decide a session's headless / interactive mode. Constructed HERE, once,
-		// for the same reason the index above is: the store shares this process's
-		// single BoltDB handle, so a second NewSessionLedgerStore over the same db
-		// would be a second handle on the same file — which BoltDB refuses with a
-		// lock timeout rather than a readable error — and two stores would also be
-		// two views that could disagree about the same session.
-		sessionLedger := pkg.NewSessionLedgerStore(db)
+		// decide a session's headless / interactive mode. It is the SAME instance
+		// the store deps built — a second NewSessionLedgerStore would carry a
+		// second ledgerListCache, a second retained copy of every encoded row.
+		sessionLedger := deps.sessionLedger
 		provenance := a.createProvenanceResolver(ctx, panes, tasks, sessionLedger, livenessChecker)
 		jumpTokens := a.createJumpTokenReader(ctx)
 		activator := a.createPaneActivator(panes)
@@ -1225,6 +1242,7 @@ func (a *application) createHTTPServer(
 			deps.boardToken,
 			deps.childTokens,
 			deps.spawnerToken,
+			deps.boardMetrics,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1240,20 +1258,10 @@ func (a *application) createHTTPServer(
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
 
-		// The session-heartbeat surface.
-		//
-		// ⚠️ It is registered on THIS router only, deliberately not inside
-		// registerAttentionAPIRoutes. That function is shared with the
-		// cluster-reachable bearer-token listener, and this task's scope is local
-		// and headless liveness only — the store is a directory on this host, so
-		// serving it on a remote-reachable listener would widen the surface
-		// without widening what the store can actually answer. The pod task that
-		// adds a non-Mac poster owns that decision.
-		sessionHeartbeatStore, sessionHeartbeatWindow, err := a.createSessionHeartbeatStore(ctx)
+		heartbeat, recordStore, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
 		if err != nil {
 			return err
 		}
-		registerSessionHeartbeatRoutes(router, sessionHeartbeatStore, sessionHeartbeatWindow)
 
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what
@@ -1276,7 +1284,7 @@ func (a *application) createHTTPServer(
 		// job an eleventh, the unforwarded-closers check a twelfth, and the seven
 		// attention-watcher jobs (prune, ingest, answer delivery, menu answers, the
 		// routine-gate settle arm, expired manager holds and the context crossing
-		// scan) the remaining seven — nineteen in total. The board listener itself
+		// scan) the remaining seven — twenty in total. The board listener itself
 		// left the runner when it moved ahead of init (runBoardListener); it still
 		// shares the process context through service.Run, so a failure in either
 		// half still takes the whole process down.
@@ -1314,7 +1322,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(24)
+		runner := run.NewConcurrentRunner(25)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1334,10 +1342,10 @@ func (a *application) createHTTPServer(
 			libtime.NewCurrentDateTime(),
 			pkg.StageDeltaBackfillRetryInterval,
 		).Run)
-		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, sessionHeartbeatStore, tasks, deps.claims); err != nil {
+			sessionLedger, notifier, heartbeat, recordStore, tasks,
+			deps.claims); err != nil {
 			return err
 		}
 
@@ -1354,12 +1362,13 @@ func (a *application) addMaintenanceJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	liveness pkg.SessionLivenessChecker,
 	provenance pkg.ProvenanceResolver,
 	sessionLedger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
+	sessionRecordStore pkg.SessionRecordService,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1379,6 +1388,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
+	a.addSessionRecordWatcher(ctx, runner, sessionRecordStore)
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks, claims,
@@ -1434,7 +1444,7 @@ func (a *application) addInProcessJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	liveness pkg.SessionLivenessChecker,
 	provenance pkg.ProvenanceResolver,
 	sessionLedger pkg.SessionLedgerStore,
@@ -1495,7 +1505,7 @@ func (a *application) addInProcessJobs(
 	// only the 3600 s lifecycle moves in here.
 	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
 		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
-		store, vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
 	)
 	if err != nil {
 		return errors.Wrap(ctx, err, "create sweep gate notify job failed")
@@ -1557,7 +1567,7 @@ func (a *application) addAttentionWatcherJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	panes pkg.PaneLister,
+	panes *pkg.PaneClient,
 	liveness pkg.SessionLivenessChecker,
 	provenance pkg.ProvenanceResolver,
 	sessionLedger pkg.SessionLedgerStore,
@@ -1574,7 +1584,7 @@ func (a *application) addAttentionWatcherJobs(
 	// menu arm sends its key sequence, and the settle arm reads a session's tty.
 	// Two writers would be two subprocess paths whose failure semantics could
 	// drift — the same reason the pane lister is built once above.
-	writer := pkg.NewWeztermPaneTextWriter(panes)
+	writer := pkg.NewWrapperPaneTextWriter(panes)
 	carrier := pkg.NewPaneCarrier(
 		writer,
 		pkg.NewTranscriptReader(transcriptRoot),
@@ -1980,7 +1990,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "")
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "", nil)
 	return router
 }
 
