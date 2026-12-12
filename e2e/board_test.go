@@ -121,6 +121,7 @@ var (
 	baseURL     string
 	proc        *exec.Cmd
 	tts         *ttsStub
+	wrapper     *wrapperStub
 
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -168,6 +169,84 @@ func (s *ttsStub) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.says = nil
+}
+
+// wrapperStub stands in for the claude-wrapper the answer-delivery arm posts to.
+//
+// ⚠️ It exists so the suite exercises the PRODUCT's own delivery arm — the
+// attentionWatcherJob and headlessAnswerDelivery, registered by
+// `-probe-delivery-url` — with only the external sink stubbed. `deliveries`
+// counts the answer/message requests that actually reached it, which is what
+// SC2 reads: a probe-only shim that wrote `delivered` directly would leave it at
+// zero.
+//
+// ⚠️ The pending question is per-session and ADVANCES on each answer rather than
+// clearing. `AwaitRelease` only confirms a release when the wrapper stops naming
+// the answered request; clearing to "no question" would also release, but then
+// the NEXT card on the same session would probe `none` and be refused. Advancing
+// keeps one card's release observable while leaving a fresh question for the next.
+type wrapperStub struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	requests int            // answer + message calls that reached the stub
+	pending  map[string]int // sessionID -> request counter (0 = none yet)
+}
+
+func newWrapperStub() *wrapperStub {
+	stub := &wrapperStub{pending: map[string]int{}}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /api/1.0/sessions/<id>            (GET  = Probe)
+		// /api/1.0/sessions/<id>/answer      (POST = AnswerViaWrapper)
+		// /api/1.0/sessions/<id>/message     (POST = DeliverMessage)
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 4 || parts[0] != "api" || parts[2] != "sessions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sessionID := parts[3]
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && len(parts) == 4:
+			if stub.pending[sessionID] == 0 {
+				stub.pending[sessionID] = 1
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": "running",
+				"mode":  "headless",
+				"question": map[string]string{
+					"request_id": fmt.Sprintf("req-%s-%d", sessionID, stub.pending[sessionID]),
+				},
+			})
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "answer":
+			stub.requests++
+			stub.pending[sessionID]++
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "message":
+			stub.requests++
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	return stub
+}
+
+// deliveries returns how many answer/message requests reached the stub.
+func (s *wrapperStub) deliveries() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+// reset clears the request count and pending questions between specs.
+func (s *wrapperStub) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = 0
+	s.pending = map[string]int{}
 }
 
 // writeSessionRegistry creates a hermetic session registry holding one live
@@ -316,6 +395,11 @@ func startBinary(port int) error {
 		"-datadir", filepath.Join(tmpRoot, "data"),
 		"-sessions-dir", sessionsDir,
 		"-tts-url", tts.server.URL,
+		// ⚠️ Registers the REAL answer-delivery arm against the stub wrapper, so
+		// the suite exercises the product's own delivery path rather than a
+		// probe-only settle shim. Without it `-probe-mode` skips the arm and every
+		// held card stays open forever (see probe_mode_wiring.go).
+		"-probe-delivery-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
 		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
 		// Empty disables the legacy pane-addressed jump listener. It is passed
@@ -379,6 +463,7 @@ var _ = BeforeSuite(func() {
 	Expect(writeSessionRegistry(sessionsDir)).To(Succeed())
 
 	tts = newTTSStub()
+	wrapper = newWrapperStub()
 
 	binPath = filepath.Join(tmpRoot, "attention-controller")
 	Expect(buildBinary(repoRoot, binPath)).To(Succeed())
@@ -419,6 +504,9 @@ var _ = AfterSuite(func() {
 	}
 	if tts != nil && tts.server != nil {
 		tts.server.Close()
+	}
+	if wrapper != nil && wrapper.server != nil {
+		wrapper.server.Close()
 	}
 	if tmpRoot != "" {
 		_ = os.RemoveAll(tmpRoot)

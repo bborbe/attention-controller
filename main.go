@@ -56,8 +56,15 @@ type application struct {
 	DataDir     string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
-	ProbeMode   bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
-	deniedWatch pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	ProbeMode bool `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
+	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
+	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
+	// the harness runs a stub wrapper at this URL, so the arm is real and only the
+	// external sink is stubbed. Empty keeps the arm skipped, so a plain probe is
+	// still fully inert. See probe_mode_wiring.go.
+	ProbeDeliveryURL string               `required:"false" arg:"probe-delivery-url"          env:"PROBE_DELIVERY_URL"          usage:"with -probe-mode, register the real answer-delivery arm against this claude-wrapper URL (empty keeps the arm skipped)"                           default:""`
+	deniedWatch      pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
 	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
 	// vaultPages() so it can carry the denial handler that start-up installs.
 	vaultPagesValue *vaultapi.Pages
@@ -1454,7 +1461,7 @@ func (a *application) addInProcessJobs(
 	claims pkg.ClaimStore,
 ) error {
 	if a.ProbeMode {
-		a.addProbeModeJobs(ctx, runner, store, tasks)
+		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims)
 		return nil
 	}
 	runner.Add(ctx, pkg.NewMetricsPushJob(
@@ -1532,6 +1539,10 @@ func (a *application) addInProcessJobs(
 // ⚠️ It is a function rather than an inline call because addAttentionWatcherJobs
 // sits at the linter's length bound, and the registration's argument list is the
 // part that grows.
+//
+// ⚠️ `interval` is a parameter, not `AttentionWatcherDeliveryInterval` inline, so
+// a probe can tick faster than the fleet's 2 s: the e2e specs wait on a 1 s
+// Eventually, and a 2 s arm would settle after every one of them gave up.
 func addAttentionWatcherDeliveryJob(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
@@ -1540,12 +1551,13 @@ func addAttentionWatcherDeliveryJob(
 	headless pkg.HeadlessAnswerDeliverer,
 	signaller pkg.AnsweredSignaller,
 	claims pkg.ClaimStore,
+	interval time.Duration,
 ) {
 	runner.Add(ctx, pkg.NewAttentionWatcherJob(
 		store,
 		carrier,
 		headless,
-		pkg.AttentionWatcherDeliveryInterval,
+		interval,
 		libtime.NewCurrentDateTime(),
 		pkg.WithAttentionWatcherSignaller(signaller),
 		pkg.WithAttentionWatcherClaims(claims),
@@ -1634,7 +1646,16 @@ func (a *application) addAttentionWatcherJobs(
 		libtime.NewCurrentDateTime(),
 		pkg.WithHeadlessAnswerSignaller(signaller),
 	)
-	addAttentionWatcherDeliveryJob(ctx, runner, store, carrier, headless, signaller, claims)
+	addAttentionWatcherDeliveryJob(
+		ctx,
+		runner,
+		store,
+		carrier,
+		headless,
+		signaller,
+		claims,
+		pkg.AttentionWatcherDeliveryInterval,
+	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
 		carrier,
