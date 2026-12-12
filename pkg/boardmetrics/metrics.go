@@ -12,6 +12,17 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
+// Metrics is the single value NewMetrics returns: the board's render port plus
+// the answer refusal counter.
+//
+// It is a superset of pkg.Metrics rather than a second constructor, because both
+// halves must ride the ONE registry the process registers at start-up — a second
+// constructor on the same registry would be a second place to forget.
+type Metrics interface {
+	pkg.Metrics
+	pkg.AnswerRefusalCounter
+}
+
 // NewMetrics creates the Prometheus-backed Metrics implementation and registers
 // its counters on the given registry.
 //
@@ -33,7 +44,7 @@ import (
 func NewMetrics(
 	registry prometheus.Registerer,
 	initialLostAnswersTotal ...uint64,
-) pkg.Metrics {
+) Metrics {
 	// ⚠️ Name carries the FULL frozen metric name with Namespace and Subsystem
 	// left empty. prometheus.NewCounter builds the exposed name as
 	// BuildFQName(Namespace, Subsystem, Name), so a Namespace here would expose
@@ -82,7 +93,32 @@ func NewMetrics(
 	if len(initialLostAnswersTotal) > 0 && initialLostAnswersTotal[0] > 0 {
 		lostAnswers.Add(float64(initialLostAnswersTotal[0]))
 	}
-	registry.MustRegister(renders, rowsRendered, pageRequests, watcherCycle, lostAnswers)
+	// ⚠️ A CounterVec, not a Counter: the three labels are the whole point —
+	// "how many answers were refused, on which route, for which reason, with
+	// enforcement on" is the reading SC7 asks for, and a single counter could
+	// only answer the first. Every label value is a bounded vocabulary owned by
+	// this repo (see pkg.AnswerRefusalCounter), so the series count is fixed at
+	// start-up rather than grown by traffic.
+	answerRefused := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "attention_answer_refused_total",
+		Help: "Total number of answers refused because the answerer's identity could not be verified.",
+	}, []string{"route", "reason", "mode"})
+	// Pre-initialise the known combinations, so a scrape of a process that has
+	// refused nothing yet reads 0 rather than "no data" — an absent series and a
+	// zero refusal count must not look the same to whoever reads the window.
+	for _, route := range answerRefusedRoutes {
+		for _, reason := range answerRefusedReasons {
+			answerRefused.WithLabelValues(route, reason, answerRefusedModeEnforce).Add(0)
+		}
+	}
+	registry.MustRegister(
+		renders,
+		rowsRendered,
+		pageRequests,
+		watcherCycle,
+		lostAnswers,
+		answerRefused,
+	)
 	// The channel-abort cache counters and the per-pass touched gauge ride the same
 	// registry — /metrics and the push job both read it — so production can tell a
 	// working cache from one that full-scans every pass. Registered here because this
@@ -90,20 +126,37 @@ func NewMetrics(
 	// revive's 2000-line limit and cannot take another call.
 	pkg.RegisterChannelAbortCacheMetrics(registry)
 	return &boardMetrics{
-		renders:      renders,
-		rowsRendered: rowsRendered,
-		pageRequests: pageRequests,
-		watcherCycle: watcherCycle,
-		lostAnswers:  lostAnswers,
+		renders:       renders,
+		rowsRendered:  rowsRendered,
+		pageRequests:  pageRequests,
+		watcherCycle:  watcherCycle,
+		lostAnswers:   lostAnswers,
+		answerRefused: answerRefused,
 	}
 }
 
+// answerRefusedRoutes is the closed set of routes that can refuse an answer.
+// A route outside it is a programming error: the counter is the evidence a
+// refusal happened, and a refusal the counter cannot name is a silent one.
+var answerRefusedRoutes = []string{"answer"}
+
+// answerRefusedReasons is the closed set of verification outcomes that can
+// produce a refusal. It mirrors handler.AnswererOutcome's unverified states —
+// "verified" never refuses, so it is deliberately absent.
+var answerRefusedReasons = []string{"unverified", "unavailable"}
+
+// answerRefusedModeEnforce is the only mode that refuses. Observation is
+// counted nowhere: an observe build logs, and a counter for it would read as a
+// refusal that never happened.
+const answerRefusedModeEnforce = "enforce"
+
 type boardMetrics struct {
-	renders      prometheus.Counter
-	rowsRendered prometheus.Counter
-	pageRequests prometheus.Counter
-	watcherCycle prometheus.Histogram
-	lostAnswers  prometheus.Counter
+	renders       prometheus.Counter
+	rowsRendered  prometheus.Counter
+	pageRequests  prometheus.Counter
+	watcherCycle  prometheus.Histogram
+	lostAnswers   prometheus.Counter
+	answerRefused *prometheus.CounterVec
 }
 
 // BoardRendersTotalCounterInc records that the shared renderer completed one
@@ -134,4 +187,27 @@ func (m *boardMetrics) WatcherCycleSecondsHistogramObserve(seconds float64) {
 // any delivery attempt ever being recorded.
 func (m *boardMetrics) LostAnswersTotalCounterInc() {
 	m.lostAnswers.Inc()
+}
+
+// AnswerRefusedTotalCounterInc records one refused answer.
+//
+// A label value outside the closed vocabularies is recorded as "other" rather
+// than minting a series for it: the caller passes only package constants today,
+// and this keeps a future caller's typo from becoming an unbounded label.
+func (m *boardMetrics) AnswerRefusedTotalCounterInc(route string, reason string, mode string) {
+	m.answerRefused.WithLabelValues(
+		boundedLabel(route, answerRefusedRoutes),
+		boundedLabel(reason, answerRefusedReasons),
+		boundedLabel(mode, []string{answerRefusedModeEnforce}),
+	).Inc()
+}
+
+// boundedLabel returns value when it is one of allowed, and "other" otherwise.
+func boundedLabel(value string, allowed []string) string {
+	for _, a := range allowed {
+		if a == value {
+			return value
+		}
+	}
+	return "other"
 }

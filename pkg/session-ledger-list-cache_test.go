@@ -42,12 +42,24 @@ var _ = Describe("SessionLedgerStore ListJSON cache", func() {
 		return buf.Bytes()
 	}
 
-	// encoded is what libhttp.SendJSONResponse writes for the same rows.
+	// encoded is what libhttp.SendJSONResponse writes for the same rows. It reads
+	// each row back through Get rather than encoding List's result: List serves the
+	// cache's decoded snapshot, which deliberately drops the two json.RawMessage
+	// payloads (see ledgerListCache), while the list body keeps them. Comparing the
+	// streaming body against List would compare it to a body that had already lost
+	// the fields this spec exists to protect.
 	encoded := func() []byte {
 		entries, err := store.List(ctx)
 		Expect(err).To(BeNil())
+		full := make(pkg.SessionLedgerEntries, len(entries))
+		for i, entry := range entries {
+			got, found, err := store.Get(ctx, entry.SessionID)
+			Expect(err).To(BeNil())
+			Expect(found).To(BeTrue())
+			full[i] = got
+		}
 		var buf bytes.Buffer
-		Expect(json.NewEncoder(&buf).Encode(entries)).To(Succeed())
+		Expect(json.NewEncoder(&buf).Encode(full)).To(Succeed())
 		return buf.Bytes()
 	}
 
