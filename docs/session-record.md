@@ -19,8 +19,10 @@ confidently — that is the defect this store removes.
 Code references were re-read on 2026-12-11 at `bborbe/attention-controller@b90854e` and
 `bborbe/claude-wrapper@e668a12`. ⚠️ **`bborbe/claude-wrapper` was archived on 2026-12-08 and its
 Go source moved to `bborbe/claude-supervisor`**, which is what the `CS/` prefix below names; the
-references were re-read there on 2026-12-12 at `bborbe/claude-supervisor@dd43a50f`. Where this page
-and the code disagree, the code wins and the disagreement is a finding to report.
+references were re-read there on 2026-12-12 at `bborbe/claude-supervisor@531e902` — release
+`v0.462.0`, the first release that carries the record writer, so the revision a reader checks the
+`closed.*` rows against is one where those rows are true. Where this page and the code disagree,
+the code wins and the disagreement is a finding to report.
 
 ## The record
 
