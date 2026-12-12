@@ -12,6 +12,7 @@ import (
 	libhttp "github.com/bborbe/http"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // NewAttentionReadHandler creates an HTTP handler that returns the items an arm
@@ -82,7 +83,9 @@ func NewAttentionBoardReadHandler(
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
+	opts ...Option,
 ) http.Handler {
+	options := applyOptions(opts)
 	vaultName := vaultNameFromDir(vaultDir)
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
@@ -104,8 +107,17 @@ func NewAttentionBoardReadHandler(
 					speakEnabled,
 					vaultName,
 					vaultDir,
-					pkg.NewSessionPageIndex(vaultDir),
+					pkg.NewSessionPageIndex(ctx, options.pages),
 				)
+				// ⚠️ The degraded marker is set after the rows are built rather
+				// than threaded through boardItemsOf: it is one value for the
+				// whole response, and every row that carries a goal or topic link
+				// is derived from the same snapshot.
+				if vaultStale(options.pages, provenance) {
+					for i := range board {
+						board[i].Board.VaultStale = true
+					}
+				}
 				if err := libhttp.SendJSONResponse(ctx, resp, board, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
 				}
@@ -113,4 +125,22 @@ func NewAttentionBoardReadHandler(
 			},
 		),
 	)
+}
+
+// vaultStale reports whether the vault picture the board is built from is
+// degraded, so every row can be marked rather than served as if current.
+//
+// ⚠️ It ORs two independent reads, and both are needed. The goal/topic snapshot
+// can be stale while the task list is fresh, and the task list can be stale while
+// the snapshot is fresh — one failing does not imply the other. The task index's
+// bit is read by type assertion so a resolver without a vault (a mock, a
+// host with no configured vault) reports fresh rather than needing a stub method.
+func vaultStale(pages *vaultapi.Pages, provenance pkg.ProvenanceResolver) bool {
+	if pages != nil && pages.Stale() {
+		return true
+	}
+	if stale, ok := provenance.(interface{ VaultStale() bool }); ok {
+		return stale.VaultStale()
+	}
+	return false
 }

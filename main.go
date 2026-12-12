@@ -34,6 +34,7 @@ import (
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 	"github.com/bborbe/attention-controller/pkg/windows"
 )
 
@@ -55,9 +56,12 @@ type application struct {
 	DataDir     string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
-	ProbeMode       bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
-	deniedWatch     pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
-	HeartbeatWindow string               `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
+	ProbeMode   bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	deniedWatch pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
+	// vaultPages() so it can carry the denial handler that start-up installs.
+	vaultPagesValue *vaultapi.Pages
+	HeartbeatWindow string `required:"false" arg:"heartbeat-window"            env:"HEARTBEAT_WINDOW"            usage:"how stale a heartbeat:<path> mtime may be before the producer counts as finished"                                                                default:"15m"`
 	// SessionHeartbeatWindow is how stale a SESSION heartbeat may be before the
 	// session counts as gone. ⚠️ It is deliberately NOT HeartbeatWindow, and
 	// the two must not be collapsed onto one number: this one bounds how long a
@@ -136,6 +140,21 @@ type application struct {
 	// and defaulting it would point the board at a guessed path instead of
 	// simply rendering no task names.
 	VaultDir string `required:"false" arg:"vault-dir"              env:"VAULT_DIR"              usage:"directory holding the vault whose task files record the session each task belongs to (empty renders no task names)"`
+	// VaultName is the vault-api name of the vault at VaultDir, e.g.
+	// `private-personal`. It is what the typed read endpoints filter on.
+	//
+	// ⚠️ It is NOT simply the directory's base name, and deriving it silently is
+	// the trap: the same vault is reachable through a `Personal` symlink, and
+	// vault-api knows it only as `private-personal`. An explicit name with the
+	// base name as its default keeps the common case free of config while
+	// leaving the symlinked case settable.
+	VaultName string `required:"false" arg:"vault-name"             env:"VAULT_NAME"             usage:"vault-api name of the vault at -vault-dir (default: the directory's base name; empty disables every vault-api read)"`
+	// VaultAPIURL is the base URL of the vault-api service the controller reads
+	// the vault through.
+	VaultAPIURL string `required:"false" arg:"vault-api-url"          env:"VAULT_API_URL"          usage:"base URL of the vault-api service the controller reads the vault through"                                                   default:"http://127.0.0.1:9091"`
+	// VaultAPISecret is the shared secret sent as X-Gateway-Secret. Empty sends
+	// none, which is what the unauthenticated local service expects.
+	VaultAPISecret string `required:"false" arg:"vault-api-secret"       env:"VAULT_API_SECRET"       usage:"shared secret sent as X-Gateway-Secret to vault-api (empty sends none)"                                                                                      display:"length"`
 	// JumpListen is the address of the legacy pane-addressed jump listener.
 	//
 	// ⚠️ It is NOT the fleet-jump server's origin any more — that server is
@@ -395,7 +414,12 @@ func (a *application) initAndServe(
 		// provenance resolver reads — one index, one answer.
 		var tasks pkg.TaskIndex
 		err = runInitStep(ctx, gate, now, "build-task-index", func(ctx context.Context) error {
-			tasks = pkg.NewTaskIndex(ctx, a.VaultDir, libtime.NewCurrentDateTime())
+			tasks = pkg.NewVaultAPITaskIndex(
+				ctx,
+				vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+				vaultName(a.VaultDir, a.VaultName),
+				libtime.NewCurrentDateTime(),
+			)
 			return nil
 		})
 		if err != nil {
@@ -616,7 +640,7 @@ func (a *application) createAttentionStore(
 	// decides owns it cannot disagree. A vault-less host still gets the seam:
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
-	options = append(options, ownerTierStoreOption(sessionLedger, a.VaultDir, tasks))
+	options = append(options, ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks))
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
 	return pkg.NewAttentionStore(
 		db,
@@ -1148,7 +1172,9 @@ func (a *application) createHTTPServer(
 		// indexes would be two independent maps that could disagree about the
 		// same session.
 		tasks := deps.tasks
-		watcher := pkg.NewTaskIndexWatcher(tasks, a.VaultDir)
+		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s
+		// delta with a 5 min complete resync, so there is no directory to watch and
+		// nothing to rebuild from a filesystem event.
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
 		// decide a session's headless / interactive mode. It is the SAME instance
@@ -1316,7 +1342,6 @@ func (a *application) createHTTPServer(
 			libtime.NewCurrentDateTime(),
 			pkg.StageDeltaBackfillRetryInterval,
 		).Run)
-		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
 			sessionLedger, notifier, heartbeat, recordStore, tasks,
@@ -1478,7 +1503,10 @@ func (a *application) addInProcessJobs(
 	// armed on a guessed path, which would tick nothing and look exactly like a
 	// quiet pass. The gate's rules stay in the Personal vault and ~/.claude —
 	// only the 3600 s lifecycle moves in here.
-	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(ctx)
+	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
+		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
+		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+	)
 	if err != nil {
 		return errors.Wrap(ctx, err, "create sweep gate notify job failed")
 	}
@@ -1585,7 +1613,10 @@ func (a *application) addAttentionWatcherJobs(
 		// The class-3 filter: a closer naming a task the vault already finished is
 		// consumed instead of raising a card. It reads the same single vault root the
 		// task index reads, and fails open — an unreadable vault suppresses nothing.
-		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(a.VaultDir)),
+		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(
+			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+			vaultName(a.VaultDir, a.VaultName),
+		)),
 		pkg.EventIngestInterval,
 	).Run)
 	// The ANSWERED line goes to the process's own stdout because that is where
@@ -1963,37 +1994,5 @@ func (a *application) createAttentionStoreAPIHandler(
 	return router
 }
 
-// addAttentionStoreAPIListener registers the second, cluster-reachable listener
-// serving the business API behind a bearer token.
-//
-// ⚠️ An empty address or an empty token disables the listener, and both are
-// supported configurations rather than degenerate ones: the store then serves
-// exactly as it does today. The disable is logged rather than silent, so a
-// client that stops reaching the store is traceable to the setting that disabled
-// it instead of to a bug.
-//
-// ⚠️ The check is fail-closed: an unset token never falls back to serving the
-// API unauthenticated on a non-loopback address. Both checks return before any
-// runner.Add, so neither an unconfigured host nor a host with no token binds
-// anything.
-func (a *application) addAttentionStoreAPIListener(
-	ctx context.Context,
-	runner run.ConcurrentRunner,
-	store pkg.AttentionStore,
-	claims pkg.ClaimStore,
-) error {
-	if a.AttentionStoreListen == "" {
-		glog.Warningf("attention store api listener disabled (attention-store-listen is empty)")
-		return nil
-	}
-	if a.AttentionStoreToken == "" {
-		glog.Warningf("attention store api listener disabled (attention-store-token is empty)")
-		return nil
-	}
-	glog.V(2).Infof("starting attention store api server listen on %s", a.AttentionStoreListen)
-	runner.Add(ctx, libhttp.NewServer(
-		a.AttentionStoreListen,
-		a.createAttentionStoreAPIHandler(store, claims, a.AttentionStoreToken),
-	).Run)
-	return nil
-}
+// addAttentionStoreAPIListener lives in vault_api_wiring.go, beside vaultName:
+// main.go is held to a 2000-line revive limit, and both are self-contained.

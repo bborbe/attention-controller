@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package handler
+
+import (
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
+)
+
+// Option configures a board handler at construction.
+//
+// ⚠️ It is an option rather than a positional parameter because the handlers are
+// built in two dozen places — every board spec, the page, the stream — and a new
+// required argument would turn a one-line dependency into a sweep across all of
+// them. A handler built with no option behaves exactly as it did before: it
+// resolves no session→page link, which is what a spec with no vault-api fixture
+// wants.
+type Option func(*handlerOptions)
+
+// handlerOptions is what the options accumulate.
+type handlerOptions struct {
+	pages *vaultapi.Pages
+}
+
+// WithVaultPages gives the handler the goal/topic snapshot its session→page
+// index is built from.
+func WithVaultPages(pages *vaultapi.Pages) Option {
+	return func(o *handlerOptions) {
+		o.pages = pages
+	}
+}
+
+// applyOptions folds the options into one struct.
+func applyOptions(opts []Option) handlerOptions {
+	var options handlerOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	return options
+}

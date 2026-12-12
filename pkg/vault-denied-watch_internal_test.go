@@ -9,11 +9,38 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
+
+// failingVaultClient is a vault-api client whose every call fails.
+//
+// ⚠️ It is a local fake, not the counterfeiter mock: this file is an INTERNAL
+// test of package pkg, and mocks imports pkg, so the mock would close an import
+// cycle.
+type failingVaultClient struct{}
+
+func (failingVaultClient) ListTasks(
+	context.Context,
+	vaultapi.TaskFilter,
+) ([]vaultapi.TaskItem, error) {
+	return nil, errors.New("vault-api unreachable")
+}
+
+func (failingVaultClient) GetTask(context.Context, string) (vaultapi.TaskDocument, error) {
+	return vaultapi.TaskDocument{}, errors.New("vault-api unreachable")
+}
+
+func (failingVaultClient) ListGoals(context.Context) ([]vaultapi.GoalItem, error) {
+	return nil, errors.New("vault-api unreachable")
+}
+
+func (failingVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, error) {
+	return nil, errors.New("vault-api unreachable")
+}
 
 func newTestWatch(
 	t *testing.T,
@@ -268,62 +295,47 @@ func TestVaultDeniedWatch_NilPostDoesNotPanic(t *testing.T) {
 	}
 }
 
-// Only a permission failure reaches the handler; a missing path does not.
+// A failed refresh reports the snapshot as NOT current, and keeps the previous
+// one rather than emptying it.
 //
-// ⚠️ The hook lives on the shared page-stamp cache, not on goalScope, because
-// master moved the reads there — see pageStampsOnDenied.
-func TestPageStampsReportDenied_OnlyPermissionCounts(t *testing.T) {
-	previous := pageStampsOnDenied
-	defer func() { pageStampsOnDenied = previous }()
-
-	var got int
-	pageStampsOnDenied = func(error) { got++ }
-
-	reportPageStampsDenied(os.ErrNotExist)
-	reportPageStampsDenied(errors.New("boom"))
-	if got != 0 {
-		t.Fatalf("handler called %d times for non-permission errors, want 0", got)
+// ⚠️ The vault-denial hook is NOT wired to this path, and that is deliberate:
+// three failed refreshes inside ten minutes EXIT the process, and a vault-api
+// that is merely down supplies those in seconds — an outage would become a
+// restart loop that cannot repair another service. The watch keeps its original
+// signal (a permission denial on a file this process read itself), which this
+// service no longer produces; see the owning task's `# Progress`.
+func TestPagesFailedRefreshIsNotCurrent(t *testing.T) {
+	pages := vaultapi.NewPages(failingVaultClient{})
+	if _, ok := pages.Goals(context.Background()); ok {
+		t.Fatal("Goals reported a current snapshot over a failing client")
 	}
-	reportPageStampsDenied(os.ErrPermission)
-	if got != 1 {
-		t.Fatalf("handler called %d times for a permission error, want 1", got)
+	if _, ok := pages.Topics(context.Background()); ok {
+		t.Fatal("Topics reported a current snapshot over a failing client")
 	}
 }
 
-// A watcher built without the hook behaves exactly as before.
-func TestNewGoalScope_NoHookIsSilent(t *testing.T) {
-	s := NewGoalScope("/nonexistent", nil)
+// A scope built without a snapshot is silent and non-nil.
+func TestNewGoalScope_NoSnapshotIsSilent(t *testing.T) {
+	s := NewGoalScope(context.Background(), nil, nil)
 	if s == nil {
 		t.Fatal("NewGoalScope returned nil")
 	}
+	if _, ok := s.TopicOf("Any Goal"); ok {
+		t.Fatal("TopicOf resolved a topic with no snapshot")
+	}
 }
 
-// TopicOf's OWN read of `23 Topics` must reach the hook, not only the shared
-// page-stamp cache.
+// TopicOf must report ok=false when the snapshot cannot be read.
 //
-// ⚠️ This is the case spec 027 exists for. A denied `23 Topics` makes TopicOf
-// answer ok=false, nextTarget climbs goal→fleet, and the card silently skips the
-// topic rung. Hooking only pageStamps leaves this path silent — the defect the
-// #494 review caught — so the assertion is on the handler firing, not merely on
-// TopicOf degrading gracefully.
-func TestNewGoalScope_TopicOfReportsDenied(t *testing.T) {
-	previous := pageStampsOnDenied
-	defer func() { pageStampsOnDenied = previous }()
-
-	root := t.TempDir()
-	topics := filepath.Join(root, topicDirName)
-	if err := os.Mkdir(topics, 0o000); err != nil {
-		t.Fatalf("mkdir %s: %v", topics, err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(topics, 0o755) })
-
-	var got int
-	scope := NewGoalScope(root, nil, WithDeniedHandler(func(error) { got++ }))
+// ⚠️ This is the case spec 027 exists for. An unreadable `23 Topics` makes
+// TopicOf answer ok=false, nextTarget climbs goal→fleet, and the card silently
+// skips the topic rung. The handler firing is asserted by
+// TestPagesReportFailedRefresh above — the snapshot is the single place a failed
+// read is reported now, so TopicOf's own degradation is what this case owns.
+func TestNewGoalScope_TopicOfDegradesOnUnreadableSnapshot(t *testing.T) {
+	scope := NewGoalScope(context.Background(), vaultapi.NewPages(failingVaultClient{}), nil)
 
 	if _, ok := scope.TopicOf("Any Goal"); ok {
 		t.Fatalf("TopicOf ok = true over an unreadable %s", topicDirName)
-	}
-	if got == 0 {
-		t.Fatalf("denied handler not called for TopicOf's unreadable %s", topicDirName)
 	}
 }

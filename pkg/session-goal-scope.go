@@ -5,12 +5,11 @@
 package pkg
 
 import (
-	"os"
-	"path/filepath"
+	"context"
 	"slices"
 	"strings"
 
-	"github.com/golang/glog"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // GoalScope answers one question the spawn edge cannot: does this session's work
@@ -85,8 +84,13 @@ type GoalScope interface {
 // the answer matters most; an mtime key cannot, because stamping the page moves
 // its mtime. Measured 2026-12-10 on v0.137.1: the per-call re-read made
 // `goalOf` 1.31 GB of `alloc_space` in one profiling window.
-func NewGoalScope(vaultDir string, tasks TaskIndex, opts ...GoalScopeOption) GoalScope {
-	s := &goalScope{vaultDir: vaultDir, tasks: tasks}
+func NewGoalScope(
+	ctx context.Context,
+	pages *vaultapi.Pages,
+	tasks TaskIndex,
+	opts ...GoalScopeOption,
+) GoalScope {
+	s := &goalScope{ctx: ctx, pages: pages, tasks: tasks}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -104,28 +108,25 @@ func NewGoalScope(vaultDir string, tasks TaskIndex, opts ...GoalScopeOption) Goa
 // tier nobody answers.
 type GoalScopeOption func(*goalScope)
 
-// WithDeniedHandler reports a vault read that failed because access was denied
-// (`EPERM` / `EACCES`) — never a missing path.
-//
-// ⚠️ **The hook is installed on the shared page-stamp cache, not on goalScope,
-// because the cache is where the reads now happen.** Both readers go through it,
-// so this covers a denial whichever caller hit it. The per-call answer is
-// unchanged: GoalScope still fails open, and every caller keeps walking its
-// fallback chain.
-func WithDeniedHandler(fn func(error)) GoalScopeOption {
-	return func(s *goalScope) {
-		pageStampsOnDenied = fn
-	}
-}
+// WithDeniedHandler is GONE: the hook now lives on `vaultapi.Pages`
+// (`vaultapi.WithPagesErrorHandler`), because that is where the vault reads
+// happen. It is not kept as a no-op — a no-op option would silently disarm the
+// vault-denial watch on any caller that still passed it.
 
 type goalScope struct {
-	vaultDir string
-	tasks    TaskIndex
+	// ctx is held because the GoalScope interface takes none: its callers ask
+	// "whose work is this" synchronously, mid-render, and threading a context
+	// through every one of them would change an interface used in two dozen
+	// specs for no behavioural gain. The scope is built once per process with
+	// the process's own context, which is what the reads below run under.
+	ctx   context.Context
+	pages *vaultapi.Pages
+	tasks TaskIndex
 }
 
 // Foreign implements GoalScope.
 func (s *goalScope) Foreign(managerSession, session string) (string, bool, bool) {
-	if s.vaultDir == "" || managerSession == "" || session == "" || s.tasks == nil {
+	if s.pages == nil || managerSession == "" || session == "" || s.tasks == nil {
 		return "", false, false
 	}
 	managerGoals := s.goalsOf(managerSession)
@@ -211,7 +212,7 @@ func (s *goalScope) GoalOwner(session string) (string, bool) {
 
 // Subject implements GoalScope.
 func (s *goalScope) Subject(session string) (string, string, bool) {
-	if s.vaultDir == "" || session == "" || s.tasks == nil {
+	if s.pages == nil || session == "" || s.tasks == nil {
 		return "", "", false
 	}
 	if task, ok := s.tasks.Lookup(session); ok {
@@ -234,31 +235,14 @@ func (s *goalScope) Subject(session string) (string, string, bool) {
 
 // TopicOf implements GoalScope.
 func (s *goalScope) TopicOf(goal string) (string, bool) {
-	if s.vaultDir == "" || goal == "" {
+	if s.pages == nil || goal == "" {
 		return "", false
 	}
-	dir := filepath.Join(s.vaultDir, topicDirName)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
-		reportPageStampsDenied(err)
+	topic, ok := s.pages.TopicOfGoal(s.ctx, goal)
+	if !ok {
 		return "", false
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
-			reportPageStampsDenied(err)
-			continue
-		}
-		if slices.Contains(goalSectionTitles(content), goal) {
-			return strings.TrimSuffix(entry.Name(), ".md"), true
-		}
-	}
-	return "", false
+	return topic.Title, true
 }
 
 // IsManagerOf reports whether session is ITSELF the manager of target's tier —
@@ -278,7 +262,7 @@ func (s *goalScope) IsManagerOf(session string, target Target) (bool, bool) {
 	if session == "" {
 		return false, true
 	}
-	if s.vaultDir == "" {
+	if s.pages == nil {
 		// No vault to read: nothing about the tier can be proven.
 		return false, false
 	}
@@ -294,62 +278,80 @@ func (s *goalScope) IsManagerOf(session string, target Target) (bool, bool) {
 	return false, true
 }
 
+// goalPages returns the goal pages and whether the snapshot could be read.
+func (s *goalScope) goalPages() ([]vaultapi.GoalItem, bool) {
+	if s.pages == nil {
+		return nil, false
+	}
+	return s.pages.Goals(s.ctx)
+}
+
+// topicPages returns the topic pages and whether the snapshot could be read.
+func (s *goalScope) topicPages() ([]vaultapi.TopicItem, bool) {
+	if s.pages == nil {
+		return nil, false
+	}
+	return s.pages.Topics(s.ctx)
+}
+
 // managerOfGoal returns the session stamped on the goal's own page, and whether
-// the page could be read at all.
+// the page could be resolved at all.
 //
 // ⚠️ It is the reverse of `goalOf` (session → goal): here the goal NAME is known
 // and the manager that serves it is what the caller needs. An unstamped page
-// yields ("", true) — read, and no owner — while an unreadable page yields
+// yields ("", true) — read, and no owner — while an unresolvable page yields
 // ("", false). The caller must not collapse the two: `IsManagerOf` lifts on the
 // second and keeps a worker's card on the first.
 func (s *goalScope) managerOfGoal(goal string) (string, bool) {
-	content, err := os.ReadFile(filepath.Join(s.vaultDir, goalDirName, goal+".md"))
-	if err != nil {
-		glog.V(2).Infof("goal scope: read goal %s failed: %v", goal, err)
-		reportPageStampsDenied(err)
+	goals, known := s.goalPages()
+	if !known {
 		return "", false
 	}
-	return sweepGateOwnerID(frontmatterValue(content, taskSessionKey)), true
+	for _, page := range goals {
+		if page.Title == goal {
+			return sweepGateOwnerID(page.ClaudeSessionID), true
+		}
+	}
+	// A goal the vault does not hold is the same answer the unreadable file used
+	// to give: nothing here can say who owns it.
+	return "", false
 }
 
 // goalOf returns the title of the goal page stamped with sessionID, or "".
 //
-// ⚠️ Only an explicit `claude_session_id` counts, and an unreadable directory or
-// file yields "". Several pages may carry the same stamp; the first in filename
-// order wins, which is deterministic rather than meaningful — the vault writes
-// one stamp per goal manager.
+// ⚠️ Only an explicit `claude_session_id` counts. Several pages may carry the
+// same stamp; the first in TITLE order wins, which is deterministic rather than
+// meaningful — the vault writes one stamp per goal manager — and it must not
+// depend on the order vault-api happened to return.
 //
 // ⚠️ The stamp is normalised through `sweepGateOwnerID`, not compared raw: the
 // vault writes both `claude_session_id: abc` and `claude_session_id: "abc"`, and
 // a raw comparison under-fires on the quoted form — silently, because an
 // unmatched stamp reads as "this manager has no goal" rather than as an error.
 func (s *goalScope) goalOf(sessionID string) string {
-	stamps := defaultPageStamps.stamps(filepath.Join(s.vaultDir, goalDirName))
-	names := make([]string, 0, len(stamps))
-	for name, stamp := range stamps {
-		if stamp == sessionID {
-			names = append(names, name)
+	goals, _ := s.goalPages()
+	names := make([]string, 0, 1)
+	for _, page := range goals {
+		if sweepGateOwnerID(page.ClaudeSessionID) == sessionID {
+			names = append(names, page.Title)
 		}
 	}
 	if len(names) == 0 {
 		return ""
 	}
-	// Sorted so "first in filename order" survives the map walk: the order is
-	// deterministic rather than meaningful, and it must not depend on Go's map
-	// iteration.
 	slices.Sort(names)
-	return strings.TrimSuffix(names[0], ".md")
+	return names[0]
 }
 
 // goalsOf returns every goal the manager session serves.
 //
 // A goal manager is stamped on a goal page and serves exactly that goal. A TOPIC
 // manager is stamped on a topic page instead and serves every goal that page
-// declares. `goalOf` scans only `24 Goals/`, so without this fallback a topic
+// declares. `goalOf` looks only at goal pages, so without this fallback a topic
 // manager resolved no goal at all and `Foreign` failed open for every card typed
 // to it. Measured 2026-11-23: topic manager `a2fcfcc8` (subject "Echo Sky Run")
-// kept every card in the fleet because `23 Topics/Echo Sky Run.md` carries its
-// stamp and no goal page does.
+// kept every card in the fleet because its stamp sat on the topic page and no
+// goal page carries it.
 func (s *goalScope) goalsOf(sessionID string) []string {
 	if goal := s.goalOf(sessionID); goal != "" {
 		return []string{goal}
@@ -360,32 +362,27 @@ func (s *goalScope) goalsOf(sessionID string) []string {
 // topicGoalsOf returns the goals declared by the topic page stamped with
 // sessionID, or nil when no topic page carries that stamp.
 func (s *goalScope) topicGoalsOf(sessionID string) []string {
-	content, ok := s.topicPageOf(sessionID)
-	if !ok {
+	topics, _ := s.topicPages()
+	names := make([]string, 0, 1)
+	declared := map[string][]string{}
+	for _, page := range topics {
+		if sweepGateOwnerID(page.ClaudeSessionID) != sessionID {
+			continue
+		}
+		names = append(names, page.Title)
+		declared[page.Title] = page.Goals
+	}
+	if len(names) == 0 {
 		return nil
 	}
-	return s.existingGoals(goalSectionTitles(content))
+	slices.Sort(names)
+	return s.existingGoals(declared[names[0]])
 }
 
 // topicOf returns the title of the topic page stamped with sessionID, or "".
 func (s *goalScope) topicOf(sessionID string) string {
 	name, _ := s.topicPageNameOf(sessionID)
 	return name
-}
-
-// topicPageOf returns the content of the topic page stamped with sessionID.
-func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
-	name, known := s.topicPageNameOf(sessionID)
-	if !known || name == "" {
-		return nil, false
-	}
-	content, err := os.ReadFile(filepath.Join(s.vaultDir, topicDirName, name+".md"))
-	if err != nil {
-		glog.V(2).Infof("goal scope: read topic %s failed: %v", name, err)
-		reportPageStampsDenied(err)
-		return nil, false
-	}
-	return content, true
 }
 
 // topicPageNameOf returns the title of the topic page stamped with sessionID,
@@ -395,37 +392,29 @@ func (s *goalScope) topicPageOf(sessionID string) ([]byte, bool) {
 // writes both `claude_session_id: abc` and `claude_session_id: "abc"`, and a
 // raw comparison under-fires on the quoted form — silently.
 //
-// ⚠️ known is false when the topics directory or any one page cannot be read:
-// an unread page might be the one stamped with sessionID, so its absence proves
-// nothing. `IsManagerOf` lifts on unknown rather than treating it as a worker.
+// ⚠️ known is false when the snapshot cannot be read: an unread list might hold
+// the page stamped with sessionID, so its absence proves nothing. `IsManagerOf`
+// lifts on unknown rather than treating it as a worker.
 func (s *goalScope) topicPageNameOf(sessionID string) (string, bool) {
-	dir := filepath.Join(s.vaultDir, topicDirName)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		glog.V(2).Infof("goal scope: read %s failed: %v", dir, err)
-		reportPageStampsDenied(err)
+	topics, known := s.topicPages()
+	if !known {
 		return "", false
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
+	names := make([]string, 0, 1)
+	for _, page := range topics {
+		if sweepGateOwnerID(page.ClaudeSessionID) == sessionID {
+			names = append(names, page.Title)
 		}
-		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			glog.V(2).Infof("goal scope: read %s failed: %v", entry.Name(), err)
-			reportPageStampsDenied(err)
-			return "", false
-		}
-		if sweepGateOwnerID(frontmatterValue(content, taskSessionKey)) != sessionID {
-			continue
-		}
-		return strings.TrimSuffix(entry.Name(), ".md"), true
 	}
 	// Every page was read and none carries the stamp: a real "no topic".
-	return "", true
+	if len(names) == 0 {
+		return "", true
+	}
+	slices.Sort(names)
+	return names[0], true
 }
 
-// existingGoals keeps only the titles that name a file under `24 Goals/`.
+// existingGoals keeps only the titles that name a goal page.
 //
 // ⚠️ The filter is load-bearing, not tidiness. A topic page's `## Goals` section
 // is documented as mixing goals and tasks — `task-index.go` records a real page
@@ -448,20 +437,12 @@ func (s *goalScope) existingGoals(titles []string) []string {
 	return goals
 }
 
-// goalNames returns the titles of the pages under `24 Goals/`.
+// goalNames returns the titles of every goal page.
 func (s *goalScope) goalNames() map[string]struct{} {
-	known := map[string]struct{}{}
-	entries, err := os.ReadDir(filepath.Join(s.vaultDir, goalDirName))
-	if err != nil {
-		glog.V(2).Infof("goal scope: read goals dir failed: %v", err)
-		reportPageStampsDenied(err)
-		return known
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		known[strings.TrimSuffix(entry.Name(), ".md")] = struct{}{}
+	goals, _ := s.goalPages()
+	known := make(map[string]struct{}, len(goals))
+	for _, page := range goals {
+		known[page.Title] = struct{}{}
 	}
 	return known
 }
