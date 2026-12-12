@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.148.0
 
 - feat: **the sweep-gate classifier runs the daemon binary's `classify` mode, so the last Python subprocess in the notify job is gone.** `NewSweepGateBinaryClassifier` spawns `claude-wrapper --sweep-gate-mode classify` with the subject, the vault and the gate's verdict line, resolving the binary from the Homebrew cask rather than the `~/.local/bin` shadow. The subprocess runner is split into `sweepGateRunArgv`, shared with the script path, so both keep the same timeout and deadline-is-not-a-verdict handling. Task: 7c1e9d42-8b3a-4f6e-9c21-5d0a7b3e6f18
 
