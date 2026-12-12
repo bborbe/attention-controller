@@ -10,6 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+- feat: **`attention-controller-store` is the Go port of claude-supervisor's `scripts/attention-store.py`.** A new client binary (`cmd/attention-store`) prints the store's open-item count and per-producer split: `Store: <n> open — <producer> <count>, … · cron <c>/<n> (<pct>%)`, with `(truncated at <limit>)` when the page comes back full. The interface is identical to the Python it replaces — `--store` / `--timeout` / `--limit` / `--json`, exit 0 and exit 3 (`store unavailable`) — so callers swap `python3 …/scripts/attention-store.py` for the installed binary with no other change. It reads `GET /api/1.0/attention?state=open` and counts `cron` from the store's own `producer_kind`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
 - feat: **the sweep-gate classifier runs the daemon binary's `classify` mode, so the last Python subprocess in the notify job is gone.** `NewSweepGateBinaryClassifier` spawns `claude-wrapper --sweep-gate-mode classify` with the subject, the vault and the gate's verdict line, resolving the binary from the Homebrew cask rather than the `~/.local/bin` shadow. The subprocess runner is split into `sweepGateRunArgv`, shared with the script path, so both keep the same timeout and deadline-is-not-a-verdict handling. Task: 7c1e9d42-8b3a-4f6e-9c21-5d0a7b3e6f18
 
 ## v0.147.6
