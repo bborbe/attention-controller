@@ -1091,8 +1091,15 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	// "not a session id" and mark a deliverable card not_deliverable — the same
 	// asymmetry one branch over (caught in review round 2, 2026-12-12).
 	target := report.TargetSession
-	if resolved := sessionIDFromRef(target); resolved != "" {
-		target = resolved
+	if !isUUID(target) {
+		if resolved := sessionIDFromRef(target); resolved != "" {
+			target = resolved
+		} else {
+			// Nothing usable was recorded: fall back to the same ref the absence
+			// branch reads, so an arm that wrote no target cannot mark a
+			// deliverable card not_deliverable.
+			target = sessionIDFromRef(string(item.LivenessRef))
+		}
 	}
 	if notDeliverableByDesign(item, target) {
 		report.Status = NotDeliverableStatus
