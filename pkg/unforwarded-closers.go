@@ -183,6 +183,7 @@ type UnforwardedClosersScanner struct {
 	window         time.Duration
 	grace          time.Duration
 	now            libtime.CurrentDateTimeGetter
+	transcripts    *transcriptMessagesCache
 }
 
 // NewUnforwardedClosersScanner builds a scanner over the given inputs.
@@ -206,6 +207,7 @@ func NewUnforwardedClosersScanner(config UnforwardedClosersConfig) *UnforwardedC
 		window:         window,
 		grace:          grace,
 		now:            now,
+		transcripts:    newTranscriptMessagesCache(),
 	}
 }
 
@@ -228,12 +230,11 @@ func (s *UnforwardedClosersScanner) Scan(ctx context.Context) UnforwardedScan {
 	}
 	now := unixSeconds(current)
 	window := unforwardedWindow{
-		since:       now - s.window.Seconds(),
-		until:       now,
-		now:         now,
-		forwarded:   forwarded,
-		suppressed:  suppressed,
-		transcripts: make(map[string][]unforwardedTranscriptMessage),
+		since:      now - s.window.Seconds(),
+		until:      now,
+		now:        now,
+		forwarded:  forwarded,
+		suppressed: suppressed,
 	}
 	findings, scanned, err := s.scanEventFiles(ctx, window)
 	if err != nil {
@@ -257,12 +258,11 @@ func (s *UnforwardedClosersScanner) checkStateDir(ctx context.Context) error {
 
 // unforwardedWindow carries one scan's bounds and read inputs.
 type unforwardedWindow struct {
-	since       float64
-	until       float64
-	now         float64
-	forwarded   map[string]struct{}
-	suppressed  map[string][]float64
-	transcripts map[string][]unforwardedTranscriptMessage
+	since      float64
+	until      float64
+	now        float64
+	forwarded  map[string]struct{}
+	suppressed map[string][]float64
 }
 
 // unforwardedTranscriptMessage is one assistant text message from a transcript.
@@ -590,7 +590,7 @@ func (s *UnforwardedClosersScanner) idleFinding(
 		return nil
 	}
 	transcript := s.safeTranscript(asString(record["transcript"]))
-	message := finalAssistantMessage(ctx, transcript, at, window.transcripts)
+	message := finalAssistantMessage(ctx, transcript, at, s.transcripts)
 	ask := waitingAsk(message)
 	if ask == "" {
 		return nil
@@ -761,16 +761,12 @@ func finalAssistantMessage(
 	ctx context.Context,
 	path string,
 	at float64,
-	cache map[string][]unforwardedTranscriptMessage,
+	transcripts *transcriptMessagesCache,
 ) string {
 	if path == "" {
 		return ""
 	}
-	messages, ok := cache[path]
-	if !ok {
-		messages = readAssistantMessages(ctx, path)
-		cache[path] = messages
-	}
+	messages := transcripts.Messages(ctx, path)
 	index := sort.Search(len(messages), func(i int) bool {
 		return messages[i].At > at+1
 	})

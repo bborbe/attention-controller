@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: the unforwarded-closers scan serves an unchanged transcript from memory instead of re-reading it every pass — `readAssistantMessages` opened and line-scanned each transcript the scan touched, and its own comment recorded why: "A transcript is JSONL and grows after the fact, so it is read once per scan rather than cached across cycles." The scan runs every 900 s, so a transcript with no new lines was re-parsed in full to answer a question whose answer had not changed. The new `transcriptMessagesCache` keys each reading on `(path, size, mtime)`: an appended transcript is a different key and is re-read, an unchanged one is served from memory, and a stale generation of the same path is dropped when a new one is stored — the spec fails when that stamp is removed from the key. Retention is bounded by `transcriptMessagesCacheBudget` (50 MB) with LRU eviction; a reading larger than the whole budget is served but never retained. Change set: `pkg/transcript-messages-cache.go`, `pkg/transcript-messages-cache_internal_test.go`, `pkg/unforwarded-closers.go`, `CHANGELOG.md`. Task: 33a43bf8-0f17-463f-8feb-5274e20fd607
+
 ## v0.147.0
 
 - fix: the sweep-gate loop's state moves to this service's own root — `pkg/sweep-gate-notify-job.go` now writes `~/Library/Application Support/attention-controller/sweep-gate-loop`, the fifth and last of the job folders moved off `~/.claude/state`. Its readers follow in claude-supervisor (`pkg/managerliveness`, `manager-liveness.py`, `manager-predispatch.py`, `reset.py`, `stop-probe.py`), and the live `~/.claude/scripts/sweep-gate-adhoc.py` reads the new path with a fallback to the old one so the file stays readable across the deploy window. Change set: `pkg/sweep-gate-notify-job.go`, `CHANGELOG.md`. Task: 34976EE5-24D6-4236-97D9-E1533EE4FB2F
