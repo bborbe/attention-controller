@@ -63,13 +63,27 @@ func managerAnswerView(ctx context.Context, body []byte) (*ManagerAnswerView, er
 		// hash, not `park:`), which is how six sessions ended up with an answered
 		// question card beside an open, unanswerable park card on 2026-12-12.
 		// The 8-char alias is kept so a `park:` row still resolves the way it did.
+		//
+		// ⚠️ NEWEST row wins. The page is newest-first, so a plain assignment keeps
+		// the OLDEST row — and `managerAnswerCoversCurrentPark` asks "was there an
+		// answer after the park began", which an old answer always fails even when
+		// a fresh one sits beside it. That is the fold that would defeat the
+		// suppression after the caller was fixed (found by the bot review on #555).
 		if row.ProducerID != "" {
-			view.ByProducer[row.ProducerID] = answer
+			keepNewest(view.ByProducer, row.ProducerID, answer)
 		}
 		session := strings.TrimPrefix(string(row.DedupKey), "park:")
 		if session != "" && session != string(row.DedupKey) {
-			view.ByProducer[session] = answer
+			keepNewest(view.ByProducer, session, answer)
 		}
 	}
 	return view, nil
+}
+
+// keepNewest stores answer under key unless a newer row already holds it.
+func keepNewest(view map[string]ManagerParkAnswer, key string, answer ManagerParkAnswer) {
+	if prev, ok := view[key]; ok && !answer.CreatedAt.Time().After(prev.CreatedAt.Time()) {
+		return
+	}
+	view[key] = answer
 }

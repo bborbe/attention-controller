@@ -16,7 +16,7 @@ import (
 // on it is a no-op — five of six park cards were re-posted AFTER their question
 // had been answered.
 var _ = Describe("managerParkedProducers", func() {
-	It("maps every parked prefix onto its full producer id", func() {
+	It("maps every parked session onto its own producer id", func() {
 		states := ManagerGateStates{
 			managerGateTestState(
 				"aaaaaaaa-1111-4000-8000-000000000001",
@@ -34,7 +34,14 @@ var _ = Describe("managerParkedProducers", func() {
 			),
 		}
 
-		ids := managerParkedProducers(states, []string{"aaaaaaaa", "bbbbbbbb"})
+		// ⚠️ `parked` carries FULL ids (`managerParkedSessions` appends
+		// `state.SessionID`), never 8-char prefixes. Keying the lookup by prefix
+		// emptied the list and skipped the answered read entirely — the defect the
+		// bot review found on PR #555.
+		ids := managerParkedProducers(states, []string{
+			"aaaaaaaa-1111-4000-8000-000000000001",
+			"bbbbbbbb-2222-4000-8000-000000000002",
+		})
 
 		Expect(ids).To(ConsistOf(
 			ProducerID("aaaaaaaa-1111-4000-8000-000000000001"),
@@ -42,7 +49,7 @@ var _ = Describe("managerParkedProducers", func() {
 		))
 	})
 
-	It("drops a prefix with no tracked state, never carrying an empty id", func() {
+	It("drops a session with no tracked state, never carrying an empty id", func() {
 		// An empty ProducerID would match every item that declared none, which is
 		// the opposite of a narrow read.
 		states := ManagerGateStates{
@@ -55,7 +62,10 @@ var _ = Describe("managerParkedProducers", func() {
 			),
 		}
 
-		ids := managerParkedProducers(states, []string{"aaaaaaaa", "deadbeef"})
+		ids := managerParkedProducers(states, []string{
+			"aaaaaaaa-1111-4000-8000-000000000001",
+			"deadbeef-9999-4000-8000-000000000009",
+		})
 
 		Expect(ids).To(Equal([]ProducerID{"aaaaaaaa-1111-4000-8000-000000000001"}))
 	})

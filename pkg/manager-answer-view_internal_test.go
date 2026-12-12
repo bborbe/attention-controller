@@ -23,6 +23,12 @@ import (
 // so the comparison is between two independent implementations of one rule.
 func managerAnswerViewReference(items Items) map[string]ManagerParkAnswer {
 	want := make(map[string]ManagerParkAnswer, len(items))
+	keep := func(key string, answer ManagerParkAnswer) {
+		if prev, ok := want[key]; ok && !answer.CreatedAt.Time().After(prev.CreatedAt.Time()) {
+			return
+		}
+		want[key] = answer
+	}
 	for _, item := range items {
 		if item.Answer == nil {
 			continue
@@ -30,11 +36,11 @@ func managerAnswerViewReference(items Items) map[string]ManagerParkAnswer {
 		answer := ManagerParkAnswer{ItemID: item.ItemID, CreatedAt: item.CreatedAt}
 		answer.Answer = item.Answer.Value
 		if item.ProducerID != "" {
-			want[string(item.ProducerID)] = answer
+			keep(string(item.ProducerID), answer)
 		}
 		session := strings.TrimPrefix(string(item.DedupKey), "park:")
 		if session != "" && session != string(item.DedupKey) {
-			want[session] = answer
+			keep(session, answer)
 		}
 	}
 	return want
@@ -126,11 +132,12 @@ var _ = Describe("managerAnswerView", func() {
 
 		Expect(got.ByProducer).To(HaveLen(2)) // the producer id and its 8-char alias
 		Expect(got.ByProducer).To(Equal(managerAnswerViewReference(items)))
-		// The fold is oldest-row-wins, which is what the pre-change code did and
-		// what this read must keep doing: changing it would change which card the
-		// mint path re-posts.
-		Expect(got.ByProducer["eeeeeeee"].ItemID).To(Equal(first.ItemID))
-		Expect(got.ByProducer["eeeeeeee"].ItemID).NotTo(Equal(second.ItemID))
+		// ⚠️ NEWEST row wins, inverted 2026-12-12. The page is newest-first, so a
+		// plain assignment kept the OLDEST answer, and the suppression asks "was
+		// there an answer after the park began" — an old answer always fails that
+		// even when a fresh one sits beside it (found by the bot review on #555).
+		Expect(got.ByProducer["eeeeeeee"].ItemID).To(Equal(second.ItemID))
+		Expect(got.ByProducer["eeeeeeee"].ItemID).NotTo(Equal(first.ItemID))
 	})
 
 	It("keys a non-park answered row by its producer, never by an 8-char alias", func() {
