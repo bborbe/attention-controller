@@ -414,7 +414,12 @@ func (a *application) initAndServe(
 		// provenance resolver reads — one index, one answer.
 		var tasks pkg.TaskIndex
 		err = runInitStep(ctx, gate, now, "build-task-index", func(ctx context.Context) error {
-			tasks = pkg.NewTaskIndex(ctx, a.VaultDir, libtime.NewCurrentDateTime())
+			tasks = pkg.NewVaultAPITaskIndex(
+			ctx,
+			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+			vaultName(a.VaultDir, a.VaultName),
+			libtime.NewCurrentDateTime(),
+		)
 			return nil
 		})
 		if err != nil {
@@ -1154,7 +1159,9 @@ func (a *application) createHTTPServer(
 		// indexes would be two independent maps that could disagree about the
 		// same session.
 		tasks := deps.tasks
-		watcher := pkg.NewTaskIndexWatcher(tasks, a.VaultDir)
+		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s
+		// delta with a 5 min complete resync, so there is no directory to watch and
+		// nothing to rebuild from a filesystem event.
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
 		// decide a session's headless / interactive mode. Constructed HERE, once,
@@ -1334,7 +1341,6 @@ func (a *application) createHTTPServer(
 			libtime.NewCurrentDateTime(),
 			pkg.StageDeltaBackfillRetryInterval,
 		).Run)
-		runner.Add(ctx, watcher.Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
 			sessionLedger, notifier, sessionHeartbeatStore, tasks, deps.claims); err != nil {
