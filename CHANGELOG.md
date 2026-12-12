@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: a wake gate line names the store item id instead of the session id — `managerGateRecordLine` printed `managerSessionPrefix(record.Session)`, which is the *worker's* session id by construction, so the manager's only follow-up (`GET /api/1.0/attention/<id>`) could only 404. Measured 2026-12-09: of 22 gate lines one manager received, 14 named ids the store never held. The line now names the session's open item id (the lowest id wins, so the `NEW GATE` content key stays stable), `recordGateEmission` records that id, and a session holding no open store item is no longer announced at all — its park card is the route that later gives it an item. `CLEARED` lines are unchanged. Change set: `pkg/manager-wake-job.go`, `pkg/manager-gate-line.go`, `pkg/manager-gate-record_internal_test.go`, `pkg/manager-gate-typing_internal_test.go`, `docs/manager-gate-semantics.md`, `docs/manager-wake.md`, `CHANGELOG.md`.
+
 ## v0.147.0
 
 - fix: the sweep-gate loop's state moves to this service's own root — `pkg/sweep-gate-notify-job.go` now writes `~/Library/Application Support/attention-controller/sweep-gate-loop`, the fifth and last of the job folders moved off `~/.claude/state`. Its readers follow in claude-supervisor (`pkg/managerliveness`, `manager-liveness.py`, `manager-predispatch.py`, `reset.py`, `stop-probe.py`), and the live `~/.claude/scripts/sweep-gate-adhoc.py` reads the new path with a fallback to the old one so the file stays readable across the deploy window. Change set: `pkg/sweep-gate-notify-job.go`, `CHANGELOG.md`. Task: 34976EE5-24D6-4236-97D9-E1533EE4FB2F
