@@ -574,7 +574,7 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		tasks := &stubTaskIndex{tasks: map[string]pkg.Task{
 			"goal-mgr": {GoalName: "G", Goals: []string{"G"}},
 		}}
-		scope := pkg.NewGoalScope(dir, tasks)
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
 			scope, nil,

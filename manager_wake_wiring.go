@@ -103,7 +103,7 @@ func (a *application) managerWakeOptions(
 		// ⚠️ The denied handler rides along: master's helper builds this
 		// GoalScope, and dropping the option here would leave the seam
 		// present in name only on this call site.
-		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(a.VaultDir, tasks, a.deniedHandlerOption())),
+		pkg.WithManagerWakeGoalScope(pkg.NewGoalScope(ctx, a.vaultPages(), tasks)),
 		managerWakeFleetOption(),
 		pkg.WithManagerWakeLiveness(liveness),
 	}

@@ -39,7 +39,9 @@ var _ = Describe("createStoreDeps", func() {
 			HeartbeatWindow: "15m",
 			DataDir:         GinkgoT().TempDir(),
 		}
-		tasks := pkg.NewTaskIndex(ctx, "", libtime.NewCurrentDateTime())
+		tasks := pkg.NewVaultAPITaskIndex(
+			ctx, emptyVaultClient{}, "", libtime.NewCurrentDateTime(),
+		)
 
 		deps, err := app.createStoreDeps(ctx, db, tasks)
 		Expect(err).To(BeNil())

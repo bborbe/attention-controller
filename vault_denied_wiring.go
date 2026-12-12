@@ -14,6 +14,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // vaultDeniedPostTimeout bounds the loop-guard card push. See postVaultDenied.
@@ -36,7 +37,7 @@ func (a *application) addEscalationJob(
 ) {
 	runner.Add(ctx, pkg.NewEscalationJob(
 		store,
-		pkg.NewGoalScope(a.VaultDir, tasks, a.deniedHandlerOption()),
+		pkg.NewGoalScope(ctx, a.vaultPages(), tasks),
 		libtime.NewCurrentDateTime(),
 	).Run)
 }
@@ -52,18 +53,35 @@ func (a *application) initVaultDeniedWatch(ctx context.Context, store pkg.Attent
 	)
 }
 
-// deniedHandlerOption wires the vault-denial seam, or nothing when the watcher
-// was never constructed (a host with no data dir).
+// vaultPages returns the process's ONE goal/topic snapshot.
 //
-// ⚠️ **It is an option on NewGoalScope, never a wrapper around it.** A decorator
-// implementing only GoalScope would make the TierManager assertion in
-// pkg/owner-tier.go fail silently and NextTier would stop lifting.
-func (a *application) deniedHandlerOption() pkg.GoalScopeOption {
-	if a.deniedWatch == nil {
-		return nil
+// ⚠️ **It carries NO error handler, deliberately.** Wiring the vault-denial watch
+// here was tried and reverted: the watch exits the process after three denials
+// inside ten minutes, and a vault-api that is merely DOWN would supply three
+// failed refreshes in seconds — so an outage would become a restart loop, and a
+// restart cannot repair another service. The watch's original signal was a
+// permission denial on a vault file this process read itself; that read is gone
+// (see `# Progress` on the owning task), so the watch now has no source in this
+// process and is inert until its follow-up decides whether to delete or
+// re-source it.
+func (a *application) vaultPages() *vaultapi.Pages {
+	if a.vaultPagesValue == nil {
+		a.vaultPagesValue = vaultapi.NewPages(
+			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+		)
 	}
-	return pkg.WithDeniedHandler(a.deniedWatch.Handler())
+	return a.vaultPagesValue
 }
+
+// deniedHandlerOption is GONE, with its re-sourcing attempt.
+//
+// ⚠️ Wiring the watch onto vault-api failures was tried and reverted: three
+// failed refreshes inside ten minutes EXIT the process, and a vault-api that is
+// merely down supplies those in seconds — an outage would become a restart loop
+// that cannot repair another service. The watch's real signal was a permission
+// denial on a vault file this process read itself, and that read is gone. It is
+// inert until its follow-up decides whether to delete or re-source it; see the
+// owning task's `# Progress`.
 
 // postVaultDenied returns the card push the loop guard makes once three exits
 // inside ten minutes have failed to restore the grant.

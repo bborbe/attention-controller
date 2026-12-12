@@ -156,12 +156,16 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 			),
 			false,
 			vault,
+			// No vault-api snapshot: every case here resolves its links from the
+			// task index's own `goals:` rung, not from a page stamp, so the
+			// session→page index has nothing to contribute.
+			nil,
 		)
 	}
 
 	// buildPage is buildPageWith over an index built from the fixture vault.
 	buildPage := func() http.Handler {
-		return buildPageWith(pkg.NewTaskIndex(ctx, vault, clock))
+		return buildPageWith(fixtureTaskIndex(vault, clock))
 	}
 
 	// writeBoardPolishVault writes a vault whose task names a goal a topic lists,
@@ -298,7 +302,7 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 
 		// A counting index whose lookups delegate to the real one, so the count is
 		// of the lookups the PAGE made rather than of this spec's own call.
-		real := pkg.NewTaskIndex(ctx, vault, clock)
+		real := fixtureTaskIndex(vault, clock)
 		index := &mocks.TaskIndex{}
 		index.LookupStub = real.Lookup
 		page := buildPageWith(index)
@@ -336,11 +340,12 @@ var _ = Describe("the goal and topic links in the board JSON", func() {
 				sessionsDir,
 				sessionLedger,
 				panes,
-				pkg.NewTaskIndex(ctx, "", clock),
+				fixtureTaskIndex("", clock),
 				libtime.NewCurrentDateTime(),
 			),
 			false,
 			"",
+			nil,
 		)
 
 		row := rowOf(page, item.ItemID)

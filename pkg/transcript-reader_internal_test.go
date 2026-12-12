@@ -77,6 +77,66 @@ var _ = Describe("transcript reader", func() {
 		It("returns an empty map for an empty root rather than globbing the cwd", func() {
 			Expect(NewTranscriptReader("").Paths()).To(BeEmpty())
 		})
+
+		It("answers an unchanged project-directory set from the cache, without re-walking", func() {
+			writeTranscript(root, sessionID, "{}\n")
+			_, walksBefore := transcriptPathsCacheCounts()
+			hitsBefore, _ := transcriptPathsCacheCounts()
+
+			first := reader.Paths()
+			_, walksAfterFirst := transcriptPathsCacheCounts()
+			Expect(walksAfterFirst-walksBefore).To(Equal(int64(1)), "the first call must walk")
+
+			second := reader.Paths()
+			hitsAfterSecond, walksAfterSecond := transcriptPathsCacheCounts()
+			Expect(
+				walksAfterSecond,
+			).To(Equal(walksAfterFirst), "an unchanged tree must not re-glob")
+			Expect(hitsAfterSecond-hitsBefore).To(Equal(int64(1)), "the second call must be a hit")
+			Expect(second).To(Equal(first))
+		})
+
+		It("returns a session created inside an EXISTING project directory", func() {
+			existing := writeTranscript(root, sessionID, "{}\n")
+			Expect(reader.Paths()[sessionID]).To(Equal(existing))
+			_, walksBefore := transcriptPathsCacheCounts()
+
+			// ⚠️ A NEW session in the SAME project directory. The root's mtime does
+			// not move for this — only the directory's does — which is exactly why a
+			// root-mtime cache would drop it.
+			otherID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+			other := filepath.Join(filepath.Dir(existing), otherID+".jsonl")
+			Expect(os.WriteFile(other, []byte("{}\n"), 0o600)).To(Succeed())
+
+			paths := reader.Paths()
+			Expect(paths[otherID]).To(
+				Equal(other),
+				"a new session in an existing project must not be dropped",
+			)
+			_, walksAfter := transcriptPathsCacheCounts()
+			Expect(walksAfter-walksBefore).To(Equal(int64(1)), "the new entry must force a walk")
+		})
+
+		It("drops a session whose transcript was removed from a project directory", func() {
+			path := writeTranscript(root, sessionID, "{}\n")
+			Expect(reader.Paths()[sessionID]).To(Equal(path))
+			Expect(os.Remove(path)).To(Succeed())
+			Expect(reader.Paths()).NotTo(HaveKey(sessionID))
+		})
+
+		It("does not cache a walk over a missing root", func() {
+			missingRoot := filepath.Join(root, "absent")
+			missingReader := NewTranscriptReader(missingRoot)
+			Expect(missingReader.Paths()).To(BeEmpty())
+
+			projectDir := filepath.Join(missingRoot, "project")
+			Expect(os.MkdirAll(projectDir, 0o750)).To(Succeed())
+			Expect(
+				os.WriteFile(filepath.Join(projectDir, sessionID+".jsonl"), []byte("{}\n"), 0o600),
+			).To(Succeed())
+
+			Expect(missingReader.Paths()).To(HaveKey(sessionID))
+		})
 	})
 
 	Describe("HoldsLine", func() {
