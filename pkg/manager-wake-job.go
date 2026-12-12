@@ -57,11 +57,11 @@ const ManagerWakeBatchWindow = ManagerWakeInterval / 2
 
 // ManagerWakeEmissionLogPath is where every pane write is recorded.
 //
-// ⚠️ It is a constant beside the job, not a config knob: the emission record is
-// what makes the owning task's `raised_at → woken_at` measurable, so a path a
-// deployment could repoint would make the measurement a property of the host
-// rather than of the change.
-const ManagerWakeEmissionLogPath = "~/.claude/state/manager-wake/emissions.jsonl"
+// ⚠️ Fixed beside the job, not a config knob: the emission record is what makes
+// `raised_at → woken_at` measurable, so a repointable path would make the measurement
+// a property of the host. A `const` enforces that; a `var` would not. It sits outside
+// `~/.claude/state` (the daemon's tree); `resolvedPath` expands the `~/` at use.
+const ManagerWakeEmissionLogPath = "~/Library/Application Support/attention-controller/manager-wake/emissions.jsonl"
 
 // managerWakeLinePrefix opens a wake line. A wake is not an answer, so the line
 // is typed bare — it carries no delivery prefix and no card id.
@@ -101,7 +101,7 @@ type ManagerWakeEmission struct {
 	// empty.
 	ItemID ItemID `json:"item_id"`
 	// ItemIDs is every attention item the wake named. It is empty for a
-	// transcript wake, which names no card.
+	// transcript wake, which names at most one card, in ItemID.
 	ItemIDs []ItemID `json:"item_ids,omitempty"`
 	// ItemCreatedAt is each named item's own CreatedAt, in the same order as
 	// ItemIDs.
@@ -1327,11 +1327,13 @@ func (p *wakePass) typeGateRecords(
 	for _, state := range states {
 		bySession[state.SessionID] = state
 	}
+	openItemBySession := managerOpenItemBySession(p.items)
 	for _, record := range records {
 		if record.Kind == ManagerGateRecordHeld && record.Detail == managerUntrackedDetail {
 			continue
 		}
-		line, ok := managerGateRecordLine(manager, record)
+		item := openItemBySession[record.Session]
+		line, ok := managerGateRecordLine(manager, record, item)
 		if !ok {
 			continue
 		}
@@ -1354,37 +1356,18 @@ func (p *wakePass) typeGateRecords(
 		if verdict != DeliveryOK {
 			continue
 		}
-		p.recordGateEmission(state)
+		p.recordGateEmission(state, item)
 	}
 }
 
-// managerGateRecordLine renders one transition as the line the pane carries.
-//
-// It returns ok=false when the record names the manager's OWN session: a manager
-// is never woken about its own gate. Without this, a manager whose own session is
-// in the tracked set (a goal page carries the manager's `claude_session_id`) types
-// `attention gate: <sid8> (...): <N> minutes` into its own pane at every AGED
-// threshold — a self-wake loop whose token is a session prefix the consumer
-// cannot resolve as an item id. Mirrors the self-produced drop the card path
-// applies in keeps().
-func managerGateRecordLine(manager string, record ManagerGateRecord) (string, bool) {
-	if record.Session == manager {
-		return "", false
-	}
-	sid8 := managerSessionPrefix(record.Session)
-	if record.Kind == ManagerGateRecordCleared {
-		return managerClearedLinePrefix + " " + sid8, true
-	}
-	return managerWakeLinePrefix + " " + sid8 + " (" + record.Label + "): " + record.Detail, true
-}
-
-// recordGateEmission appends one emission with a zero ItemID: a transcript wake
-// names no card.
-func (p *wakePass) recordGateEmission(state ManagerGateState) {
+// recordGateEmission appends one emission naming the item the gate line named,
+// when it named one.
+func (p *wakePass) recordGateEmission(state ManagerGateState, item managerOpenItem) {
 	if p.job.sink == nil {
 		return
 	}
 	emission := ManagerWakeEmission{
+		ItemID:         item.ID,
 		ManagerSession: state.SessionID,
 		EmittedAt:      p.now,
 	}

@@ -1753,7 +1753,7 @@ func NewDefaultSweepGateNotifyJob(ctx context.Context) (run.Func, error) {
 				"manager-wake.py",
 			),
 		),
-		filepath.Join(home, ".claude", "state", "sweep-gate-loop"),
+		filepath.Join(DefaultStateRoot(home), "sweep-gate-loop"),
 		SweepGateNotifyDefaultInterval,
 		libtime.NewCurrentDateTime(),
 	), nil
