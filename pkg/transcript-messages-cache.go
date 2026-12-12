@@ -97,6 +97,9 @@ func (c *transcriptMessagesCache) Messages(
 	if err != nil {
 		return nil
 	}
+	if err := checkCanceled(ctx); err != nil {
+		return nil
+	}
 	key := transcriptMessagesKey{path: path, size: info.Size(), modTime: info.ModTime()}
 	c.mu.Lock()
 	if entry, ok := c.entries[key]; ok {
@@ -107,7 +110,7 @@ func (c *transcriptMessagesCache) Messages(
 	}
 	c.mu.Unlock()
 	messages := readAssistantMessages(ctx, path)
-	c.store(key, messages)
+	c.store(ctx, key, messages)
 	return messages
 }
 
@@ -115,6 +118,7 @@ func (c *transcriptMessagesCache) Messages(
 // fits the budget. A reading larger than the whole budget is served but never
 // retained: keeping it would evict everything else to hold one file.
 func (c *transcriptMessagesCache) store(
+	ctx context.Context,
 	key transcriptMessagesKey,
 	messages []unforwardedTranscriptMessage,
 ) {
@@ -128,8 +132,11 @@ func (c *transcriptMessagesCache) store(
 		c.order.MoveToFront(existing.element)
 		return
 	}
-	c.dropOlderGenerations(key.path)
+	c.dropOlderGenerations(ctx, key.path)
 	for c.total+bytes > transcriptMessagesCacheBudget {
+		if err := checkCanceled(ctx); err != nil {
+			return
+		}
 		oldest := c.order.Back()
 		if oldest == nil {
 			break
@@ -150,8 +157,11 @@ func (c *transcriptMessagesCache) store(
 
 // dropOlderGenerations removes every cached reading of `path` whose stamp is not
 // the one being stored. A grown transcript supersedes its own earlier reading.
-func (c *transcriptMessagesCache) dropOlderGenerations(path string) {
+func (c *transcriptMessagesCache) dropOlderGenerations(ctx context.Context, path string) {
 	for key, entry := range c.entries {
+		if checkCanceled(ctx) != nil {
+			return
+		}
 		if key.path == path {
 			c.remove(entry)
 		}
