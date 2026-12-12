@@ -872,6 +872,13 @@ func (j *sweepGateNotifyJob) adhocNotified(
 	case sweepGateTickEmptyCode:
 		j.removeStateFile(ctx, streakPath)
 		return sweepGateNotifiedNotSent
+	case sweepGateAdhocSkippedCode:
+		// ⚠️ A shutdown must not page. The skip is recorded in the pass record so a
+		// short pass stays visible, but it is neither a park nor a failure: falling
+		// through to the streak branch published "FAILED (rc=-1)" after the first
+		// skipped pass, which is exactly what runAdhocPass's early return exists to
+		// avoid.
+		return sweepGateNotifiedNotSent
 	case sweepGateTickChangeWakeCode:
 		// ⚠️ The streak is cleared on an actionable pass too: a park that resolved
 		// and later recurs must notify again rather than be suppressed by the

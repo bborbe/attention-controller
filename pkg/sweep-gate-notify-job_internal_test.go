@@ -757,6 +757,33 @@ var _ = Describe("sweep gate notify job", func() {
 		Expect(sweepGateReadLastPass(baseDir).AdhocRC).To(Equal(10))
 	})
 
+	It("does not publish for an ad-hoc pass skipped at shutdown", func() {
+		gate.results = []SweepGateTickResult{{ExitCode: 0, Output: "tick ok"}}
+		adhoc.results = []SweepGateAdhocResult{{ExitCode: sweepGateAdhocSkippedCode}}
+
+		job.cycle(ctx)
+
+		Expect(notifier.messages).To(BeEmpty(),
+			"a shutdown skip must not page the operator")
+		Expect(exists(adhocPath(sweepGateAdhocStreakName))).To(BeFalse(),
+			"a skip must not enter the failure streak")
+		Expect(ledgerColumns(readAdhocLedger()[0])[2]).To(Equal(sweepGateNotifiedNotSent))
+		Expect(sweepGateReadLastPass(baseDir).AdhocRC).To(Equal(sweepGateAdhocSkippedCode))
+	})
+
+	It("leaves an existing ad-hoc failure streak untouched on a skip", func() {
+		// ⚠️ A skip proves neither health nor failure, so it must not CLEAR a
+		// genuine streak either: that would re-page on the next real failure.
+		writeFile(adhocPath(sweepGateAdhocStreakName), "")
+		gate.results = []SweepGateTickResult{{ExitCode: 0, Output: "tick ok"}}
+		adhoc.results = []SweepGateAdhocResult{{ExitCode: sweepGateAdhocSkippedCode}}
+
+		job.cycle(ctx)
+
+		Expect(notifier.messages).To(BeEmpty())
+		Expect(exists(adhocPath(sweepGateAdhocStreakName))).To(BeTrue())
+	})
+
 	It("publishes once for an ad-hoc failure streak and suppresses the next pass", func() {
 		gate.results = []SweepGateTickResult{{ExitCode: 0, Output: "tick ok"}}
 		adhoc.results = []SweepGateAdhocResult{

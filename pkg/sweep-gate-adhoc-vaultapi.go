@@ -11,10 +11,9 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
-
-	"github.com/bborbe/errors"
 
 	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
