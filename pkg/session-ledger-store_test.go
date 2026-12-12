@@ -268,4 +268,29 @@ var _ = Describe("SessionLedgerStore", func() {
 		Expect(err).To(BeNil())
 		Expect(entries).To(HaveLen(2))
 	})
+
+	// A RESUMED session keeps its original spawn time, so a window keyed on
+	// `spawned_at` alone drops a live session. Measured 2026-12-13: 38
+	// registry ∪ heartbeat ids had a row older than the 336 h window, one of them
+	// live. The row's last activity is `ended_at`, so that keeps it.
+	It("keeps a row that ended inside the window however old its spawn is", func() {
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
+		windowed := pkg.NewSessionLedgerStoreWithRetention(db, clock, 336*stdtime.Hour)
+
+		resumed := ledgerEntry(ledgerSessionA, "2026-11-25T15:40:00Z")
+		ended := libtime.DateTime(mustParseDateTime("2026-12-12T09:00:00Z"))
+		resumed.EndedAt = &ended
+		Expect(windowed.Post(ctx, resumed)).To(BeNil())
+
+		stale := ledgerEntry(ledgerSessionB, "2026-10-13T10:00:00Z")
+		staleEnded := libtime.DateTime(mustParseDateTime("2026-10-13T11:00:00Z"))
+		stale.EndedAt = &staleEnded
+		Expect(windowed.Post(ctx, stale)).To(BeNil())
+
+		entries, err := windowed.List(ctx)
+		Expect(err).To(BeNil())
+		Expect(entries).To(HaveLen(1))
+		Expect(entries[0].SessionID).To(Equal(ledgerSessionA))
+	})
 })

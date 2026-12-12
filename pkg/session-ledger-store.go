@@ -398,9 +398,18 @@ func NewSessionLedgerStoreWithRetention(
 	}
 }
 
-// withinRetention keeps the rows spawned after the cutoff, and every row whose
-// timestamp cannot be compared, so an unparseable row is served rather than
-// silently dropped.
+// withinRetention keeps a row the window would otherwise drop when it ended
+// inside the window, and keeps every row it cannot date.
+//
+// ⚠️ **`spawned_at` alone is the wrong key.** A resumed session keeps its
+// original spawn time, so a session spawned seventeen days ago and resumed today
+// would vanish from the list while the registry still holds it — measured
+// 2026-12-13: 38 registry ∪ heartbeat ids had a row older than the 336 h window,
+// one of them a live resumed session. `ended_at` is the row's last activity, so a
+// row whose `ended_at` is inside the window is kept however old its spawn is.
+//
+// This still FILTERS rather than prunes, and `Get` is untouched, so a row outside
+// the window stays resolvable and `absent` and `ended` remain different answers.
 func (s *sessionLedgerStore) withinRetention(entries SessionLedgerEntries) SessionLedgerEntries {
 	if s.retention <= 0 || s.now == nil {
 		return entries
@@ -409,6 +418,10 @@ func (s *sessionLedgerStore) withinRetention(entries SessionLedgerEntries) Sessi
 	kept := make(SessionLedgerEntries, 0, len(entries))
 	for _, entry := range entries {
 		if entry.SpawnedAt.Time().After(cutoff) {
+			kept = append(kept, entry)
+			continue
+		}
+		if entry.EndedAt != nil && entry.EndedAt.Time().After(cutoff) {
 			kept = append(kept, entry)
 		}
 	}
