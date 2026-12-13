@@ -153,6 +153,24 @@ can match the later ask. The store's own item id is minted separately again
 (`AC/pkg/attention-store-new-item.go` `newItem`); under this contract there is one id, and the
 card carries it from creation.
 
+### The card carries the id
+
+The board's card carries the same id in `Item.QuestionID`, stamped when the card is created —
+from the hook line's `tool_use_id`, or the park's own when the guards prove they name the same
+call. It is first-write-wins: a re-push may fill an empty id when creation could not resolve the
+record, but never replaces one, because re-pointing a card at a different question is the defect,
+not a repair. It is deliberately not `RequestID`, which is the wrapper's per-call, clock-minted
+value and cannot survive a resume.
+
+⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
+(15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
+card whose `QuestionID` is not its session record's open question: `question_closed` when the
+record names it as the last one closed, `not_open_question` when the record has moved on. This is
+a producer-side withdrawal of the card, not a statement about the question — the session side
+remains the only closer of a question. An empty id, a missing record, a stale record and a held
+card are each left alone: absence is not a contradiction, a stale record is a snapshot rather than
+a statement about now, and the delivery hold owns its own transition.
+
 ### Close evidence and who may close
 
 - **Who may close:** the session's own writer, and nobody else. The store never closes a question
@@ -186,7 +204,7 @@ needs.
 | `session_type` | none | `mode` | none | none | `Session.Mode` | `interactive` → `tab`; `headless` unchanged |
 | `location` | `location` | `pane_id` | none | none | none | heartbeat `local`/`pod` → `location.host`; ledger `pane_id` → `location.pane` |
 | `activity` | `state` | none | none | none | `Session.State` | `generating` → `busy`; `waiting-on-operator` → `busy` **with** `question.id` set; `starting`/`idle`/`exited` unchanged |
-| `question.id` | none | none | `item_id` (a content hash) | `ItemID` (minted by the store) | `Question.RequestID` (minted per call) | all three → the `tool_use_id` |
+| `question.id` | none | none | `item_id` (a content hash) | `question_id` (stamped at creation; was `ItemID`, minted by the store) | `Question.RequestID` (minted per call) | all three → the `tool_use_id` |
 | `question.kind` | none | none | `permission` / `question` / `idle` | none | `Question.Kind` | `question` → `choice` or `closer` by the tool name; `idle` → `none` |
 | `question.text`, `.options` | none | none | `detail`, `options`, `questions` | `detail` | `Question.Input`, `.Questions[]` | none |
 | `question.opened_at` | none | none | `ts` | `asked_at` | `Question.RequestedAt` | none |

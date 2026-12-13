@@ -264,6 +264,54 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(req.RequestID).To(BeEmpty())
 	})
 
+	It("carries the harness tool_use_id as the question id at creation", func() {
+		req := bind(
+			permissionAt("tu-1", "Bash: ls"),
+			parked("req-42", "Bash", "tu-1", time.Second),
+		)
+		Expect(req.QuestionID).To(Equal("tu-1"),
+			"the card must carry the record's question.id from creation, not learn it at answer time")
+	})
+
+	It("carries the question id from a hook line alone, with no wrapper park", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		rec := permissionAt("tu-1", "Bash: ls")
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("tu-1"),
+			"the hook line's own tool_use_id is the same value the record derives its id from")
+	})
+
+	It("carries the question id on a choice card", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		rec := record("question", "which one?", `{}`)
+		rec.ToolUseID = "tu-ask"
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("tu-ask"),
+			"an AskUserQuestion card's question id is its own tool call, not a permission gate")
+	})
+
+	It("prefers the park's tool_use_id when the guards prove the same call", func() {
+		req := bind(
+			permissionAt("tu-1", "Bash: ls"),
+			parked("req-42", "Bash", "tu-1", time.Second),
+		)
+		Expect(req.QuestionID).To(Equal("tu-1"))
+	})
+
+	It("leaves the question id empty for a closer, which has no tool call", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		Expect(sink.Open(ctx, record("question", "👤 You: pick — 1. go · 2. stop", `{}`))).
+			To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a closer's id is <session_id>:closer:<turn-key>, which this producer does not yet compute")
+	})
+
 	It("stamps the wrapper's own statement of the session mode", func() {
 		session := parked("req-42", "Bash", "", time.Second)
 		session.Mode = "headless"

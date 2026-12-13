@@ -141,6 +141,21 @@ type AttentionStore struct {
 		result1 bool
 		result2 error
 	}
+	CloseWithReasonStub        func(context.Context, pkg.ItemID, pkg.CloseReason) (*pkg.Item, error)
+	closeWithReasonMutex       sync.RWMutex
+	closeWithReasonArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+	}
+	closeWithReasonReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	closeWithReasonReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	DeliveryStub        func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
 	deliveryMutex       sync.RWMutex
 	deliveryArgsForCall []struct {
@@ -1404,6 +1419,72 @@ func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result
 	}
 	fake.closeIfOpenReturnsOnCall[i] = struct {
 		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseWithReason(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.CloseReason) (*pkg.Item, error) {
+	fake.closeWithReasonMutex.Lock()
+	ret, specificReturn := fake.closeWithReasonReturnsOnCall[len(fake.closeWithReasonArgsForCall)]
+	fake.closeWithReasonArgsForCall = append(fake.closeWithReasonArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+	}{arg1, arg2, arg3})
+	stub := fake.CloseWithReasonStub
+	fakeReturns := fake.closeWithReasonReturns
+	fake.recordInvocation("CloseWithReason", []interface{}{arg1, arg2, arg3})
+	fake.closeWithReasonMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseWithReasonCallCount() int {
+	fake.closeWithReasonMutex.RLock()
+	defer fake.closeWithReasonMutex.RUnlock()
+	return len(fake.closeWithReasonArgsForCall)
+}
+
+func (fake *AttentionStore) CloseWithReasonCalls(stub func(context.Context, pkg.ItemID, pkg.CloseReason) (*pkg.Item, error)) {
+	fake.closeWithReasonMutex.Lock()
+	defer fake.closeWithReasonMutex.Unlock()
+	fake.CloseWithReasonStub = stub
+}
+
+func (fake *AttentionStore) CloseWithReasonArgsForCall(i int) (context.Context, pkg.ItemID, pkg.CloseReason) {
+	fake.closeWithReasonMutex.RLock()
+	defer fake.closeWithReasonMutex.RUnlock()
+	argsForCall := fake.closeWithReasonArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) CloseWithReasonReturns(result1 *pkg.Item, result2 error) {
+	fake.closeWithReasonMutex.Lock()
+	defer fake.closeWithReasonMutex.Unlock()
+	fake.CloseWithReasonStub = nil
+	fake.closeWithReasonReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseWithReasonReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.closeWithReasonMutex.Lock()
+	defer fake.closeWithReasonMutex.Unlock()
+	fake.CloseWithReasonStub = nil
+	if fake.closeWithReasonReturnsOnCall == nil {
+		fake.closeWithReasonReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.closeWithReasonReturnsOnCall[i] = struct {
+		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
 }

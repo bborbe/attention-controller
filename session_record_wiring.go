@@ -110,17 +110,25 @@ func (a *application) createSessionRecordStore(
 	return store, nil
 }
 
-// addSessionRecordWatcher registers the record store's watcher.
+// addSessionRecordJobs registers the record store's own jobs: its watcher, and
+// the reconciler that closes a card whose question the record no longer holds
+// open.
 //
-// ⚠️ Probe mode skips it: it reads the supervisor's live store on this host, and
-// an isolated probe must read nothing outside its own datadir. The routes still
-// serve, from an empty snapshot.
-func (a *application) addSessionRecordWatcher(
+// ⚠️ Both read the same store, so they register together: a host that serves
+// records but never reconciles would leave every card to the hook event's own
+// close line, which is the gap the reconciler exists to cover.
+//
+// ⚠️ Probe mode skips both: they read the supervisor's live store on this host,
+// and an isolated probe must read nothing outside its own datadir. The routes
+// still serve, from an empty snapshot.
+func (a *application) addSessionRecordJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
+	attention pkg.AttentionStore,
 	store pkg.SessionRecordService,
-) {
+) error {
 	if !a.ProbeMode {
 		runner.Add(ctx, store.Run)
 	}
+	return a.addQuestionReconcile(ctx, runner, attention, store)
 }

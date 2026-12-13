@@ -336,6 +336,27 @@ type Item struct {
 	// headless delivery arm refuses an unbound permission card rather than
 	// guessing which gate to release.
 	RequestID string `json:"request_id,omitempty"`
+	// QuestionID is the stable id of the question this card stands for — the
+	// same value the session record carries as `question.id`.
+	//
+	// ⚠️ It is NOT `RequestID`. RequestID names the wrapper's pending request,
+	// which the child's permission tool mints from its own clock per call, so it
+	// changes on every resume and a card keyed on it cannot survive one. The
+	// question id is the harness's `tool_use_id` of the call that raised the
+	// prompt — `<session_id>:closer:<turn-key>` for a closer — so the same
+	// question keeps one id from open to close. See `docs/session-record.md`
+	// § The question id.
+	//
+	// ⚠️ Fixed when the card is CREATED, first-write-wins. A later re-push may
+	// supply it when creation could not resolve the record, but it never
+	// replaces a value already stored: re-pointing a card at a different
+	// question is the defect the reconciler closes, not a repair.
+	//
+	// Empty means the producer could not prove which question this card is
+	// about — a card created before this field existed, or a hook line that
+	// carried no `tool_use_id` and no matching park. The reconciler never
+	// closes an empty-id card on a mismatch; absence is not a contradiction.
+	QuestionID string `json:"question_id,omitempty"`
 	// WorkerMode is the kind of worker the asking session is, as the wrapper
 	// resolved it at spawn: `headless` or `interactive`.
 	//
