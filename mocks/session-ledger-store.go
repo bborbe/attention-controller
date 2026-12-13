@@ -53,11 +53,12 @@ type SessionLedgerStore struct {
 		result1 pkg.SessionLedgerEntries
 		result2 error
 	}
-	ListJSONStub        func(context.Context, io.Writer) error
+	ListJSONStub        func(context.Context, io.Writer, pkg.SessionIDSet) error
 	listJSONMutex       sync.RWMutex
 	listJSONArgsForCall []struct {
 		arg1 context.Context
 		arg2 io.Writer
+		arg3 pkg.SessionIDSet
 	}
 	listJSONReturns struct {
 		result1 error
@@ -65,11 +66,12 @@ type SessionLedgerStore struct {
 	listJSONReturnsOnCall map[int]struct {
 		result1 error
 	}
-	ListJSONIdentityStub        func(context.Context, io.Writer) error
+	ListJSONIdentityStub        func(context.Context, io.Writer, pkg.SessionIDSet) error
 	listJSONIdentityMutex       sync.RWMutex
 	listJSONIdentityArgsForCall []struct {
 		arg1 context.Context
 		arg2 io.Writer
+		arg3 pkg.SessionIDSet
 	}
 	listJSONIdentityReturns struct {
 		result1 error
@@ -307,19 +309,20 @@ func (fake *SessionLedgerStore) ListReturnsOnCall(i int, result1 pkg.SessionLedg
 	}{result1, result2}
 }
 
-func (fake *SessionLedgerStore) ListJSON(arg1 context.Context, arg2 io.Writer) error {
+func (fake *SessionLedgerStore) ListJSON(arg1 context.Context, arg2 io.Writer, arg3 pkg.SessionIDSet) error {
 	fake.listJSONMutex.Lock()
 	ret, specificReturn := fake.listJSONReturnsOnCall[len(fake.listJSONArgsForCall)]
 	fake.listJSONArgsForCall = append(fake.listJSONArgsForCall, struct {
 		arg1 context.Context
 		arg2 io.Writer
-	}{arg1, arg2})
+		arg3 pkg.SessionIDSet
+	}{arg1, arg2, arg3})
 	stub := fake.ListJSONStub
 	fakeReturns := fake.listJSONReturns
-	fake.recordInvocation("ListJSON", []interface{}{arg1, arg2})
+	fake.recordInvocation("ListJSON", []interface{}{arg1, arg2, arg3})
 	fake.listJSONMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2)
+		return stub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1
@@ -333,17 +336,17 @@ func (fake *SessionLedgerStore) ListJSONCallCount() int {
 	return len(fake.listJSONArgsForCall)
 }
 
-func (fake *SessionLedgerStore) ListJSONCalls(stub func(context.Context, io.Writer) error) {
+func (fake *SessionLedgerStore) ListJSONCalls(stub func(context.Context, io.Writer, pkg.SessionIDSet) error) {
 	fake.listJSONMutex.Lock()
 	defer fake.listJSONMutex.Unlock()
 	fake.ListJSONStub = stub
 }
 
-func (fake *SessionLedgerStore) ListJSONArgsForCall(i int) (context.Context, io.Writer) {
+func (fake *SessionLedgerStore) ListJSONArgsForCall(i int) (context.Context, io.Writer, pkg.SessionIDSet) {
 	fake.listJSONMutex.RLock()
 	defer fake.listJSONMutex.RUnlock()
 	argsForCall := fake.listJSONArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionLedgerStore) ListJSONReturns(result1 error) {
@@ -369,19 +372,20 @@ func (fake *SessionLedgerStore) ListJSONReturnsOnCall(i int, result1 error) {
 	}{result1}
 }
 
-func (fake *SessionLedgerStore) ListJSONIdentity(arg1 context.Context, arg2 io.Writer) error {
+func (fake *SessionLedgerStore) ListJSONIdentity(arg1 context.Context, arg2 io.Writer, arg3 pkg.SessionIDSet) error {
 	fake.listJSONIdentityMutex.Lock()
 	ret, specificReturn := fake.listJSONIdentityReturnsOnCall[len(fake.listJSONIdentityArgsForCall)]
 	fake.listJSONIdentityArgsForCall = append(fake.listJSONIdentityArgsForCall, struct {
 		arg1 context.Context
 		arg2 io.Writer
-	}{arg1, arg2})
+		arg3 pkg.SessionIDSet
+	}{arg1, arg2, arg3})
 	stub := fake.ListJSONIdentityStub
 	fakeReturns := fake.listJSONIdentityReturns
-	fake.recordInvocation("ListJSONIdentity", []interface{}{arg1, arg2})
+	fake.recordInvocation("ListJSONIdentity", []interface{}{arg1, arg2, arg3})
 	fake.listJSONIdentityMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2)
+		return stub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1
@@ -395,17 +399,17 @@ func (fake *SessionLedgerStore) ListJSONIdentityCallCount() int {
 	return len(fake.listJSONIdentityArgsForCall)
 }
 
-func (fake *SessionLedgerStore) ListJSONIdentityCalls(stub func(context.Context, io.Writer) error) {
+func (fake *SessionLedgerStore) ListJSONIdentityCalls(stub func(context.Context, io.Writer, pkg.SessionIDSet) error) {
 	fake.listJSONIdentityMutex.Lock()
 	defer fake.listJSONIdentityMutex.Unlock()
 	fake.ListJSONIdentityStub = stub
 }
 
-func (fake *SessionLedgerStore) ListJSONIdentityArgsForCall(i int) (context.Context, io.Writer) {
+func (fake *SessionLedgerStore) ListJSONIdentityArgsForCall(i int) (context.Context, io.Writer, pkg.SessionIDSet) {
 	fake.listJSONIdentityMutex.RLock()
 	defer fake.listJSONIdentityMutex.RUnlock()
 	argsForCall := fake.listJSONIdentityArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionLedgerStore) ListJSONIdentityReturns(result1 error) {

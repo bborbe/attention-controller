@@ -27,6 +27,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -177,8 +178,11 @@ func installedVersion(path, plugin, marketplace string) string {
 }
 
 // readSessions resolves the live-session records: from a file when given, else by
-// running the liveness probe, else an error (never an empty list — an empty list
-// would render `live: 0 · stale: 0`, a clean fleet from a probe that never ran).
+// running the liveness probe. A probe that cannot be run or parsed is an error,
+// never an empty list — an empty list from a FAILED probe would render
+// `live: 0 · stale: 0`, a clean fleet from a probe that never ran. An explicit
+// `--sessions-json` holding `[]` is a genuine empty fleet (the Python reads it the
+// same way) and is returned as such.
 func readSessions(sessionsJSON, liveness string) ([]session, error) {
 	if sessionsJSON != "" {
 		raw, err := os.ReadFile(sessionsJSON)
@@ -199,13 +203,15 @@ func readSessions(sessionsJSON, liveness string) ([]session, error) {
 	if _, err := os.Stat(liveness); err != nil {
 		return nil, fmt.Errorf("session-liveness.py not found at %s", liveness)
 	}
-	cmd := exec.Command(
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext( // #nosec G204 -- path is an operator-provided flag, not untrusted input
+		ctx,
 		"python3",
 		liveness,
 		"--list",
 		"--json",
-	) // #nosec G204 -- path is an operator-provided flag, not untrusted input
-	cmd.WaitDelay = 60 * time.Second
+	)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("session-liveness.py failed: %w", err)

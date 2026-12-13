@@ -80,6 +80,13 @@ func (a *attentionStore) updateExistingIfLive(
 	if existing.WorkerMode == "" {
 		existing.WorkerMode = request.WorkerMode
 	}
+	// ⚠️ FIRST-WRITE-WINS, for the same reason as WorkerMode: the question id is
+	// the card's identity, and a re-push that disagreed would re-point the card at
+	// a different question. A creation that could not resolve the record may leave
+	// it empty, so a later re-push is allowed to fill it — but never to replace it.
+	if existing.QuestionID == "" {
+		existing.QuestionID = request.QuestionID
+	}
 	// ⚠️ ROUTING IS REFRESHED HERE TOO, and the raise-only guard is the point.
 	// A dedup re-push reflects the latest declaration, so `operator_only` set on
 	// a later push must move the card to the operator — before this, it was

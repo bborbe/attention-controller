@@ -92,8 +92,9 @@ func CreateSessionHeartbeatListHandler(
 func CreateSessionRecordPostHandler(
 	store pkg.SessionRecordStore,
 	tokens *handler.ChildTokenRegistry,
+	samplers *handler.SessionRefusalSamplers,
 ) http.Handler {
-	return handler.NewSessionRecordPostHandler(store, tokens)
+	return handler.NewSessionRecordPostHandler(store, tokens, samplers)
 }
 
 // CreateSessionRecordGetHandler creates the handler that answers one session's
@@ -147,8 +148,9 @@ func CreateSessionLedgerGetHandler(store pkg.SessionLedgerStore) http.Handler {
 func CreateSessionLedgerListHandler(
 	store pkg.SessionLedgerStore,
 	counter pkg.LedgerProjectionCounter,
+	liveIDs ...pkg.LiveSessionIDProvider,
 ) http.Handler {
-	return handler.NewSessionLedgerListHandler(store, counter)
+	return handler.NewSessionLedgerListHandler(store, counter, liveIDs...)
 }
 
 // CreateAttentionAnswerHandler creates the handler that applies an answer as an
