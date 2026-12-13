@@ -11,7 +11,7 @@
 // real state. The read-aloud route is disabled server-side (`-tts-url ""`); the
 // specs that exercise it intercept the request in the browser.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -54,6 +54,17 @@ const ownsChild = () => {
     return false;
   }
 };
+// The state file is a single shared slot: a concurrent run may have overwritten
+// it after this one started. Delete it only while it still describes this run's
+// child, or a killed run's supervisor erases the live sibling's state and
+// orphans that sibling's binary.
+const ownsState = () => {
+  try {
+    return JSON.parse(fs.readFileSync(statePath, "utf8")).pid === childPid;
+  } catch {
+    return false;
+  }
+};
 const timer = setInterval(() => {
   if (alive(parentPid)) return;
   clearInterval(timer);
@@ -69,10 +80,12 @@ const timer = setInterval(() => {
   } catch {
     /* best effort */
   }
-  try {
-    fs.rmSync(statePath, { force: true });
-  } catch {
-    /* best effort */
+  if (ownsState()) {
+    try {
+      fs.rmSync(statePath, { force: true });
+    } catch {
+      /* best effort */
+    }
   }
   process.exit(0);
 }, 500);
@@ -84,6 +97,29 @@ function isAlive(pid: number): boolean {
     return true;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// A temp root this function is willing to remove: a direct child of the OS temp
+// dir carrying the prefix global-setup's own mkdtemp uses. The path comes from a
+// JSON file, so an unvalidated rm -rf could be pointed anywhere.
+function isSafeRoot(root: string): boolean {
+  return (
+    path.dirname(path.resolve(root)) === path.resolve(os.tmpdir()) &&
+    path.basename(root).startsWith("attention-react-e2e-")
+  );
+}
+
+// Identity, not just liveness: the recorded pid may have been reused since the
+// state file was written, so only signal a pid whose command names that root.
+function ownsRoot(pid: number, root: string): boolean {
+  try {
+    const out = execFileSync("ps", ["-o", "command=", "-p", String(pid)], {
+      encoding: "utf8",
+    });
+    return out.includes(root);
+  } catch {
+    return false;
   }
 }
 
@@ -102,22 +138,27 @@ function reapStaleRun(): void {
   }
   if (typeof prev.pid !== "number" || typeof prev.runnerPid !== "number") return;
   if (isAlive(prev.runnerPid)) return;
-  try {
-    process.kill(prev.pid, "SIGKILL");
-  } catch {
-    /* already gone */
-  }
-  if (prev.root) {
+  if (prev.root && isSafeRoot(prev.root)) {
+    if (ownsRoot(prev.pid, prev.root)) {
+      try {
+        process.kill(prev.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
     try {
       fs.rmSync(prev.root, { recursive: true, force: true });
     } catch {
       /* best effort */
     }
   }
+  // Re-read before removing the shared slot: a concurrent run may have claimed it
+  // since the read above.
   try {
-    fs.rmSync(STATE_PATH, { force: true });
+    const cur = JSON.parse(fs.readFileSync(STATE_PATH, "utf8")) as { pid?: number };
+    if (cur.pid === prev.pid) fs.rmSync(STATE_PATH, { force: true });
   } catch {
-    /* best effort */
+    /* gone or unreadable */
   }
 }
 
