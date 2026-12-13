@@ -298,6 +298,24 @@ func (t *taskIndex) lastBuildTime() libtime.DateTime {
 	return t.builtAt
 }
 
+// recordAttempt stamps the most recent refresh attempt, successful or not.
+//
+// It takes mu rather than relying on refreshMu because refreshDue is also called
+// from outside refreshMu (task-index.go's background and wake paths), so the
+// field is read there without that lock held.
+func (t *taskIndex) recordAttempt(now libtime.DateTime) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lastAttemptAt = now
+}
+
+// lastAttempt returns the most recent refresh attempt's clock reading.
+func (t *taskIndex) lastAttempt() libtime.DateTime {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.lastAttemptAt
+}
+
 // markStale records that the last refresh failed, so a caller can render the
 // picture as degraded.
 func (t *taskIndex) markStale() {
@@ -343,6 +361,11 @@ func (t *taskIndex) refreshFromAPI(ctx context.Context) {
 	}
 	full := t.resyncDue()
 	fresh, ok := t.buildFromAPI(ctx, full)
+	// Record the attempt whatever its outcome. On success install stamps
+	// builtAt, but on failure builtAt must NOT move (it is the delta window), so
+	// without this record refreshDue would stay true forever and every board-row
+	// Lookup would re-read the whole task list.
+	t.recordAttempt(t.currentDateTimeGetter.Now())
 	if !ok {
 		// A failed read keeps the previous index serving and marks it stale; the
 		// board row ORs this bit with Pages.Stale().
@@ -363,10 +386,24 @@ func (t *taskIndex) resyncDue() bool {
 }
 
 // refreshDue reports whether a Lookup should refresh the serving index.
+//
+// ⚠️ TWO clocks, and the second is load-bearing. builtAt gates the normal path,
+// but it does not advance on a FAILED build (deliberately — it is the delta
+// window). Without the attempt clock a permanently failing build leaves
+// `now - builtAt` above the window forever, so refreshDue stays true and every
+// Lookup re-reads the whole task list: on 2026-12-12 a vault-api decode failure
+// did exactly that at ~3 ListTasks/s against a designed 1 per 30 s, allocating
+// 68 MB/s and driving the daemon to ~130-290 % CPU. The attempt clock bounds a
+// failure to one retry per window, exactly as a success is bounded.
 func (t *taskIndex) refreshDue() bool {
-	built := t.builtAt.Time()
-	if built.IsZero() {
-		return true
+	now := t.currentDateTimeGetter.Now().Time()
+	if built := t.builtAt.Time(); !built.IsZero() &&
+		now.Sub(built) < vaultAPIIndexRefreshWindow.Duration() {
+		return false
 	}
-	return t.currentDateTimeGetter.Now().Time().Sub(built) >= vaultAPIIndexRefreshWindow.Duration()
+	if attempted := t.lastAttempt().Time(); !attempted.IsZero() &&
+		now.Sub(attempted) < vaultAPIIndexRefreshWindow.Duration() {
+		return false
+	}
+	return true
 }

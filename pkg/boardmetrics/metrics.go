@@ -22,6 +22,7 @@ type Metrics interface {
 	pkg.Metrics
 	pkg.AnswerRefusalCounter
 	pkg.LedgerProjectionCounter
+	pkg.AnswererObservationCounter
 }
 
 // NewMetrics creates the Prometheus-backed Metrics implementation and registers
@@ -94,6 +95,15 @@ func NewMetrics(
 	if len(initialLostAnswersTotal) > 0 && initialLostAnswersTotal[0] > 0 {
 		lostAnswers.Add(float64(initialLostAnswersTotal[0]))
 	}
+	// ⚠️ A Counter, never a Gauge, for the same reason lostAnswers is: the
+	// observer publishes how many observations it lost, and a reader takes a
+	// rate over it. A missing `answerer identity` line is otherwise ambiguous
+	// three ways — verified, dropped, or the observer not wired — and this
+	// series is what tells the first from the other two.
+	observationDropped := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "attention_answerer_observation_dropped_total",
+		Help: "Total number of answerer identity observations dropped because the observer's queue was full.",
+	})
 	// ⚠️ A CounterVec, not a Counter: the three labels are the whole point —
 	// "how many answers were refused, on which route, for which reason, with
 	// enforcement on" is the reading SC7 asks for, and a single counter could
@@ -133,6 +143,7 @@ func NewMetrics(
 		lostAnswers,
 		answerRefused,
 		ledgerProjection,
+		observationDropped,
 	)
 	// The channel-abort cache counters and the per-pass touched gauge ride the same
 	// registry — /metrics and the push job both read it — so production can tell a
@@ -148,6 +159,7 @@ func NewMetrics(
 		lostAnswers:      lostAnswers,
 		answerRefused:    answerRefused,
 		ledgerProjection: ledgerProjection,
+		dropped:          observationDropped,
 	}
 }
 
@@ -179,6 +191,7 @@ type boardMetrics struct {
 	lostAnswers      prometheus.Counter
 	answerRefused    *prometheus.CounterVec
 	ledgerProjection *prometheus.CounterVec
+	dropped          prometheus.Counter
 }
 
 // BoardRendersTotalCounterInc records that the shared renderer completed one
@@ -222,6 +235,12 @@ func (m *boardMetrics) AnswerRefusedTotalCounterInc(route string, reason string,
 		boundedLabel(reason, answerRefusedReasons),
 		boundedLabel(mode, []string{answerRefusedModeEnforce}),
 	).Inc()
+}
+
+// AnswererObservationDroppedTotalCounterInc records one answerer-identity
+// observation the observer dropped because its queue was full.
+func (m *boardMetrics) AnswererObservationDroppedTotalCounterInc() {
+	m.dropped.Inc()
 }
 
 // boundedLabel returns value when it is one of allowed, and "other" otherwise.
