@@ -79,6 +79,12 @@ var _ = Describe("AttentionStore History request_id filter", func() {
 			pkg.AllowDecision, nil, nil, nil,
 		)
 		Expect(err).To(BeNil())
+		// ⚠️ An attempt FIRST, since 2026-12-13: a held card may be closed only
+		// once a delivery arm has looked at the answer (see heldCloseAllowed).
+		_, err = store.RecordAttempt(
+			ctx, item.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+		)
+		Expect(err).To(BeNil())
 		closed, err := store.Close(ctx, item.ItemID, "attention-board", nil)
 		Expect(err).To(BeNil())
 		Expect(closed.State).To(Equal(pkg.ClosedState))
