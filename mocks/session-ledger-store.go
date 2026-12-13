@@ -12,8 +12,11 @@ import (
 type SessionLedgerStore struct {
 	GetStub        func(context.Context, string) (pkg.SessionLedgerEntry, bool, error)
 	getMutex       sync.RWMutex
-	getArgsForCall []SessionLedgerStoreGetArgs
-	getReturns     struct {
+	getArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	getReturns struct {
 		result1 pkg.SessionLedgerEntry
 		result2 bool
 		result3 error
@@ -25,8 +28,11 @@ type SessionLedgerStore struct {
 	}
 	ImportStub        func(context.Context, pkg.SessionLedgerEntries) (int, error)
 	importMutex       sync.RWMutex
-	importArgsForCall []SessionLedgerStoreImportArgs
-	importReturns     struct {
+	importArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.SessionLedgerEntries
+	}
+	importReturns struct {
 		result1 int
 		result2 error
 	}
@@ -36,8 +42,10 @@ type SessionLedgerStore struct {
 	}
 	ListStub        func(context.Context) (pkg.SessionLedgerEntries, error)
 	listMutex       sync.RWMutex
-	listArgsForCall []SessionLedgerStoreListArgs
-	listReturns     struct {
+	listArgsForCall []struct {
+		arg1 context.Context
+	}
+	listReturns struct {
 		result1 pkg.SessionLedgerEntries
 		result2 error
 	}
@@ -47,8 +55,12 @@ type SessionLedgerStore struct {
 	}
 	ListJSONStub        func(context.Context, io.Writer, pkg.SessionIDSet) error
 	listJSONMutex       sync.RWMutex
-	listJSONArgsForCall []SessionLedgerStoreListJSONArgs
-	listJSONReturns     struct {
+	listJSONArgsForCall []struct {
+		arg1 context.Context
+		arg2 io.Writer
+		arg3 pkg.SessionIDSet
+	}
+	listJSONReturns struct {
 		result1 error
 	}
 	listJSONReturnsOnCall map[int]struct {
@@ -56,8 +68,12 @@ type SessionLedgerStore struct {
 	}
 	ListJSONIdentityStub        func(context.Context, io.Writer, pkg.SessionIDSet) error
 	listJSONIdentityMutex       sync.RWMutex
-	listJSONIdentityArgsForCall []SessionLedgerStoreListJSONIdentityArgs
-	listJSONIdentityReturns     struct {
+	listJSONIdentityArgsForCall []struct {
+		arg1 context.Context
+		arg2 io.Writer
+		arg3 pkg.SessionIDSet
+	}
+	listJSONIdentityReturns struct {
 		result1 error
 	}
 	listJSONIdentityReturnsOnCall map[int]struct {
@@ -65,8 +81,12 @@ type SessionLedgerStore struct {
 	}
 	PatchStub        func(context.Context, string, pkg.SessionLedgerPatch) (pkg.SessionLedgerEntry, bool, error)
 	patchMutex       sync.RWMutex
-	patchArgsForCall []SessionLedgerStorePatchArgs
-	patchReturns     struct {
+	patchArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.SessionLedgerPatch
+	}
+	patchReturns struct {
 		result1 pkg.SessionLedgerEntry
 		result2 bool
 		result3 error
@@ -78,66 +98,27 @@ type SessionLedgerStore struct {
 	}
 	PostStub        func(context.Context, pkg.SessionLedgerEntry) error
 	postMutex       sync.RWMutex
-	postArgsForCall []SessionLedgerStorePostArgs
-	postReturns     struct {
+	postArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.SessionLedgerEntry
+	}
+	postReturns struct {
 		result1 error
 	}
 	postReturnsOnCall map[int]struct {
 		result1 error
 	}
 	invocations      map[string][][]interface{}
-	callOrder        []string
 	invocationsMutex sync.RWMutex
-}
-
-// SessionLedgerStoreGetArgs holds the arguments of one call to Get.
-type SessionLedgerStoreGetArgs struct {
-	Arg1 context.Context
-	Arg2 string
-}
-
-// SessionLedgerStoreImportArgs holds the arguments of one call to Import.
-type SessionLedgerStoreImportArgs struct {
-	Arg1 context.Context
-	Arg2 pkg.SessionLedgerEntries
-}
-
-// SessionLedgerStoreListArgs holds the arguments of one call to List.
-type SessionLedgerStoreListArgs struct {
-	Arg1 context.Context
-}
-
-// SessionLedgerStoreListJSONArgs holds the arguments of one call to ListJSON.
-type SessionLedgerStoreListJSONArgs struct {
-	Arg1 context.Context
-	Arg2 io.Writer
-	Arg3 pkg.SessionIDSet
-}
-
-// SessionLedgerStoreListJSONIdentityArgs holds the arguments of one call to ListJSONIdentity.
-type SessionLedgerStoreListJSONIdentityArgs struct {
-	Arg1 context.Context
-	Arg2 io.Writer
-	Arg3 pkg.SessionIDSet
-}
-
-// SessionLedgerStorePatchArgs holds the arguments of one call to Patch.
-type SessionLedgerStorePatchArgs struct {
-	Arg1 context.Context
-	Arg2 string
-	Arg3 pkg.SessionLedgerPatch
-}
-
-// SessionLedgerStorePostArgs holds the arguments of one call to Post.
-type SessionLedgerStorePostArgs struct {
-	Arg1 context.Context
-	Arg2 pkg.SessionLedgerEntry
 }
 
 func (fake *SessionLedgerStore) Get(arg1 context.Context, arg2 string) (pkg.SessionLedgerEntry, bool, error) {
 	fake.getMutex.Lock()
 	ret, specificReturn := fake.getReturnsOnCall[len(fake.getArgsForCall)]
-	fake.getArgsForCall = append(fake.getArgsForCall, SessionLedgerStoreGetArgs{arg1, arg2})
+	fake.getArgsForCall = append(fake.getArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
 	stub := fake.GetStub
 	fakeReturns := fake.getReturns
 	fake.recordInvocation("Get", []interface{}{arg1, arg2})
@@ -167,15 +148,7 @@ func (fake *SessionLedgerStore) GetArgsForCall(i int) (context.Context, string) 
 	fake.getMutex.RLock()
 	defer fake.getMutex.RUnlock()
 	argsForCall := fake.getArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *SessionLedgerStore) GetArgs() []SessionLedgerStoreGetArgs {
-	fake.getMutex.RLock()
-	defer fake.getMutex.RUnlock()
-	args := make([]SessionLedgerStoreGetArgs, len(fake.getArgsForCall))
-	copy(args, fake.getArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *SessionLedgerStore) GetReturns(result1 pkg.SessionLedgerEntry, result2 bool, result3 error) {
@@ -208,17 +181,15 @@ func (fake *SessionLedgerStore) GetReturnsOnCall(i int, result1 pkg.SessionLedge
 }
 
 func (fake *SessionLedgerStore) Import(arg1 context.Context, arg2 pkg.SessionLedgerEntries) (int, error) {
-	var arg2Copy pkg.SessionLedgerEntries
-	if arg2 != nil {
-		arg2Copy = make(pkg.SessionLedgerEntries, len(arg2))
-		copy(arg2Copy, arg2)
-	}
 	fake.importMutex.Lock()
 	ret, specificReturn := fake.importReturnsOnCall[len(fake.importArgsForCall)]
-	fake.importArgsForCall = append(fake.importArgsForCall, SessionLedgerStoreImportArgs{arg1, arg2Copy})
+	fake.importArgsForCall = append(fake.importArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.SessionLedgerEntries
+	}{arg1, arg2})
 	stub := fake.ImportStub
 	fakeReturns := fake.importReturns
-	fake.recordInvocation("Import", []interface{}{arg1, arg2Copy})
+	fake.recordInvocation("Import", []interface{}{arg1, arg2})
 	fake.importMutex.Unlock()
 	if stub != nil {
 		return stub(arg1, arg2)
@@ -245,15 +216,7 @@ func (fake *SessionLedgerStore) ImportArgsForCall(i int) (context.Context, pkg.S
 	fake.importMutex.RLock()
 	defer fake.importMutex.RUnlock()
 	argsForCall := fake.importArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *SessionLedgerStore) ImportArgs() []SessionLedgerStoreImportArgs {
-	fake.importMutex.RLock()
-	defer fake.importMutex.RUnlock()
-	args := make([]SessionLedgerStoreImportArgs, len(fake.importArgsForCall))
-	copy(args, fake.importArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *SessionLedgerStore) ImportReturns(result1 int, result2 error) {
@@ -285,7 +248,9 @@ func (fake *SessionLedgerStore) ImportReturnsOnCall(i int, result1 int, result2 
 func (fake *SessionLedgerStore) List(arg1 context.Context) (pkg.SessionLedgerEntries, error) {
 	fake.listMutex.Lock()
 	ret, specificReturn := fake.listReturnsOnCall[len(fake.listArgsForCall)]
-	fake.listArgsForCall = append(fake.listArgsForCall, SessionLedgerStoreListArgs{arg1})
+	fake.listArgsForCall = append(fake.listArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
 	stub := fake.ListStub
 	fakeReturns := fake.listReturns
 	fake.recordInvocation("List", []interface{}{arg1})
@@ -315,15 +280,7 @@ func (fake *SessionLedgerStore) ListArgsForCall(i int) context.Context {
 	fake.listMutex.RLock()
 	defer fake.listMutex.RUnlock()
 	argsForCall := fake.listArgsForCall[i]
-	return argsForCall.Arg1
-}
-
-func (fake *SessionLedgerStore) ListArgs() []SessionLedgerStoreListArgs {
-	fake.listMutex.RLock()
-	defer fake.listMutex.RUnlock()
-	args := make([]SessionLedgerStoreListArgs, len(fake.listArgsForCall))
-	copy(args, fake.listArgsForCall)
-	return args
+	return argsForCall.arg1
 }
 
 func (fake *SessionLedgerStore) ListReturns(result1 pkg.SessionLedgerEntries, result2 error) {
@@ -355,7 +312,11 @@ func (fake *SessionLedgerStore) ListReturnsOnCall(i int, result1 pkg.SessionLedg
 func (fake *SessionLedgerStore) ListJSON(arg1 context.Context, arg2 io.Writer, arg3 pkg.SessionIDSet) error {
 	fake.listJSONMutex.Lock()
 	ret, specificReturn := fake.listJSONReturnsOnCall[len(fake.listJSONArgsForCall)]
-	fake.listJSONArgsForCall = append(fake.listJSONArgsForCall, SessionLedgerStoreListJSONArgs{arg1, arg2, arg3})
+	fake.listJSONArgsForCall = append(fake.listJSONArgsForCall, struct {
+		arg1 context.Context
+		arg2 io.Writer
+		arg3 pkg.SessionIDSet
+	}{arg1, arg2, arg3})
 	stub := fake.ListJSONStub
 	fakeReturns := fake.listJSONReturns
 	fake.recordInvocation("ListJSON", []interface{}{arg1, arg2, arg3})
@@ -385,15 +346,7 @@ func (fake *SessionLedgerStore) ListJSONArgsForCall(i int) (context.Context, io.
 	fake.listJSONMutex.RLock()
 	defer fake.listJSONMutex.RUnlock()
 	argsForCall := fake.listJSONArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *SessionLedgerStore) ListJSONArgs() []SessionLedgerStoreListJSONArgs {
-	fake.listJSONMutex.RLock()
-	defer fake.listJSONMutex.RUnlock()
-	args := make([]SessionLedgerStoreListJSONArgs, len(fake.listJSONArgsForCall))
-	copy(args, fake.listJSONArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionLedgerStore) ListJSONReturns(result1 error) {
@@ -422,7 +375,11 @@ func (fake *SessionLedgerStore) ListJSONReturnsOnCall(i int, result1 error) {
 func (fake *SessionLedgerStore) ListJSONIdentity(arg1 context.Context, arg2 io.Writer, arg3 pkg.SessionIDSet) error {
 	fake.listJSONIdentityMutex.Lock()
 	ret, specificReturn := fake.listJSONIdentityReturnsOnCall[len(fake.listJSONIdentityArgsForCall)]
-	fake.listJSONIdentityArgsForCall = append(fake.listJSONIdentityArgsForCall, SessionLedgerStoreListJSONIdentityArgs{arg1, arg2, arg3})
+	fake.listJSONIdentityArgsForCall = append(fake.listJSONIdentityArgsForCall, struct {
+		arg1 context.Context
+		arg2 io.Writer
+		arg3 pkg.SessionIDSet
+	}{arg1, arg2, arg3})
 	stub := fake.ListJSONIdentityStub
 	fakeReturns := fake.listJSONIdentityReturns
 	fake.recordInvocation("ListJSONIdentity", []interface{}{arg1, arg2, arg3})
@@ -452,15 +409,7 @@ func (fake *SessionLedgerStore) ListJSONIdentityArgsForCall(i int) (context.Cont
 	fake.listJSONIdentityMutex.RLock()
 	defer fake.listJSONIdentityMutex.RUnlock()
 	argsForCall := fake.listJSONIdentityArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *SessionLedgerStore) ListJSONIdentityArgs() []SessionLedgerStoreListJSONIdentityArgs {
-	fake.listJSONIdentityMutex.RLock()
-	defer fake.listJSONIdentityMutex.RUnlock()
-	args := make([]SessionLedgerStoreListJSONIdentityArgs, len(fake.listJSONIdentityArgsForCall))
-	copy(args, fake.listJSONIdentityArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionLedgerStore) ListJSONIdentityReturns(result1 error) {
@@ -489,7 +438,11 @@ func (fake *SessionLedgerStore) ListJSONIdentityReturnsOnCall(i int, result1 err
 func (fake *SessionLedgerStore) Patch(arg1 context.Context, arg2 string, arg3 pkg.SessionLedgerPatch) (pkg.SessionLedgerEntry, bool, error) {
 	fake.patchMutex.Lock()
 	ret, specificReturn := fake.patchReturnsOnCall[len(fake.patchArgsForCall)]
-	fake.patchArgsForCall = append(fake.patchArgsForCall, SessionLedgerStorePatchArgs{arg1, arg2, arg3})
+	fake.patchArgsForCall = append(fake.patchArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+		arg3 pkg.SessionLedgerPatch
+	}{arg1, arg2, arg3})
 	stub := fake.PatchStub
 	fakeReturns := fake.patchReturns
 	fake.recordInvocation("Patch", []interface{}{arg1, arg2, arg3})
@@ -519,15 +472,7 @@ func (fake *SessionLedgerStore) PatchArgsForCall(i int) (context.Context, string
 	fake.patchMutex.RLock()
 	defer fake.patchMutex.RUnlock()
 	argsForCall := fake.patchArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2, argsForCall.Arg3
-}
-
-func (fake *SessionLedgerStore) PatchArgs() []SessionLedgerStorePatchArgs {
-	fake.patchMutex.RLock()
-	defer fake.patchMutex.RUnlock()
-	args := make([]SessionLedgerStorePatchArgs, len(fake.patchArgsForCall))
-	copy(args, fake.patchArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *SessionLedgerStore) PatchReturns(result1 pkg.SessionLedgerEntry, result2 bool, result3 error) {
@@ -562,7 +507,10 @@ func (fake *SessionLedgerStore) PatchReturnsOnCall(i int, result1 pkg.SessionLed
 func (fake *SessionLedgerStore) Post(arg1 context.Context, arg2 pkg.SessionLedgerEntry) error {
 	fake.postMutex.Lock()
 	ret, specificReturn := fake.postReturnsOnCall[len(fake.postArgsForCall)]
-	fake.postArgsForCall = append(fake.postArgsForCall, SessionLedgerStorePostArgs{arg1, arg2})
+	fake.postArgsForCall = append(fake.postArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.SessionLedgerEntry
+	}{arg1, arg2})
 	stub := fake.PostStub
 	fakeReturns := fake.postReturns
 	fake.recordInvocation("Post", []interface{}{arg1, arg2})
@@ -592,15 +540,7 @@ func (fake *SessionLedgerStore) PostArgsForCall(i int) (context.Context, pkg.Ses
 	fake.postMutex.RLock()
 	defer fake.postMutex.RUnlock()
 	argsForCall := fake.postArgsForCall[i]
-	return argsForCall.Arg1, argsForCall.Arg2
-}
-
-func (fake *SessionLedgerStore) PostArgs() []SessionLedgerStorePostArgs {
-	fake.postMutex.RLock()
-	defer fake.postMutex.RUnlock()
-	args := make([]SessionLedgerStorePostArgs, len(fake.postArgsForCall))
-	copy(args, fake.postArgsForCall)
-	return args
+	return argsForCall.arg1, argsForCall.arg2
 }
 
 func (fake *SessionLedgerStore) PostReturns(result1 error) {
@@ -636,18 +576,9 @@ func (fake *SessionLedgerStore) Invocations() map[string][][]interface{} {
 	return copiedInvocations
 }
 
-func (fake *SessionLedgerStore) CallOrder() []string {
-	fake.invocationsMutex.RLock()
-	defer fake.invocationsMutex.RUnlock()
-	order := make([]string, len(fake.callOrder))
-	copy(order, fake.callOrder)
-	return order
-}
-
 func (fake *SessionLedgerStore) recordInvocation(key string, args []interface{}) {
 	fake.invocationsMutex.Lock()
 	defer fake.invocationsMutex.Unlock()
-	fake.callOrder = append(fake.callOrder, key)
 	if fake.invocations == nil {
 		fake.invocations = map[string][][]interface{}{}
 	}

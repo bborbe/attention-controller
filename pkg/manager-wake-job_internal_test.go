@@ -98,7 +98,13 @@ func (f *fakeLedger) List(ctx context.Context) (SessionLedgerEntries, error) {
 	return f.entries, nil
 }
 
-func (f *fakeLedger) ListJSON(ctx context.Context, w io.Writer, join SessionIDSet) error { return nil }
+func (f *fakeLedger) ListJSON(
+	ctx context.Context,
+	w io.Writer,
+	join SessionIDSet,
+) error {
+	return nil
+}
 
 func (f *fakeLedger) ListJSONIdentity(ctx context.Context, w io.Writer, join SessionIDSet) error {
 	return nil
