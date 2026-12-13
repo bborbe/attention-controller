@@ -97,6 +97,12 @@ var _ = Describe("AttentionStore lost-answer counter", func() {
 			nil,
 		)
 		Expect(err).To(BeNil())
+		// ⚠️ Settle to `answered`: a deliverable answer is HELD (open + answered_at)
+		// since 2026-12-12 until an arm observes delivery, and these specs are about
+		// the close of an ANSWERED card. Settling writes no attempt record, so the
+		// "no arm ever looked" shape is preserved.
+		_, err = store.SettleAnswer(ctx, id)
+		Expect(err).To(BeNil())
 		return id
 	}
 

@@ -568,7 +568,7 @@ func (j *menuAnswerJob) menuDeliverable(
 	item Item,
 	reports map[ItemID]*DeliveryReport,
 ) ([]MenuQuestion, bool) {
-	if item.State != AnsweredState || item.AnsweredAt == nil {
+	if !cardAnswered(item) || item.AnsweredAt == nil {
 		return nil, false
 	}
 	// The originate arm settled this one; the session has already moved on.
@@ -828,6 +828,17 @@ func (j *menuAnswerJob) settle(
 	// Signal only for a delivered card, and only after the delivered outcome is
 	// on record. The held outcome written for a card handled elsewhere never
 	// signals.
+	if outcome == DeliveredOutcome {
+		// ⚠️ Settle the HELD card: since 2026-12-12 a deliverable answer stays open
+		// (held) until an arm observes delivery, and this arm typed the keys.
+		if _, err := j.store.SettleAnswer(ctx, item.ItemID); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=menu_settle_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+		}
+	}
 	if outcome == DeliveredOutcome && j.signaller != nil {
 		if sessionID, ok := itemSessionID(ctx, item); ok {
 			j.signaller.Signal(ctx, sessionID, item)

@@ -33,6 +33,7 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg"
 )
+
 var _ = Describe("the store client's request timeout", func() {
 	// delayServer answers the card POST only after delay, with a valid item.
 	delayServer := func(delay time.Duration) *httptest.Server {

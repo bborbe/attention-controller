@@ -93,7 +93,11 @@ var _ = Describe("operator-tier answer with no credential (release 1 observe)", 
 
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(pkg.AnsweredState))
+		// The body is accepted: the answer is recorded and the card is HELD
+		// (open + answered_at) until an arm observes delivery. `answered` waits for
+		// SettleAnswer since 2026-12-12.
+		Expect(got.State).To(Equal(pkg.OpenState))
+		Expect(got.AnsweredAt).NotTo(BeNil())
 		Expect(got.AnsweredBy).To(Equal("operator"))
 	})
 })

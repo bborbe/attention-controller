@@ -75,6 +75,11 @@ func (a *application) registerBoardRoutes(
 	// ⚠️ Wrapped so each stream ends when this process's context does:
 	// Shutdown never cancels a request context, so an open stream would
 	// otherwise outlive the graceful drain and hold SIGTERM up.
+	// One goal/topic snapshot for the whole process, shared with the goal scope
+	// and carrying the vault-denial handler: `a.vaultPages()` builds it lazily so
+	// the handler exists by the time the first read runs.
+	vaultPages := a.vaultPages()
+
 	router.Path("/api/1.0/attention/stream").
 		Methods(http.MethodGet).
 		Handler(handler.NewShutdownAwareHandler(ctx.Done(), factory.CreateAttentionStreamHandler(
@@ -84,6 +89,7 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultPages,
 			boardMetrics,
 		)))
 
@@ -109,6 +115,7 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultPages,
 		))
 	return nil
 }

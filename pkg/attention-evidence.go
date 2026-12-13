@@ -262,7 +262,15 @@ func NewEvidenceDeadline(now libtime.DateTime) *libtime.DateTime {
 
 // parkForEvidence moves the item to `awaiting_evidence` when the answer claims
 // the work is done, recording what would prove it and when the claim stops
-// waiting. It is a no-op for every other answer.
+// waiting. It is a no-op for every other answer, and it REPORTS whether it
+// parked.
+//
+// ⚠️ The return value is load-bearing for the caller's state write. An item that
+// was already parked and receives an answer that does not re-park must leave
+// `awaiting_evidence`, or it stays there with its stale claim and deadline: it is
+// not `open`, so no arm delivers the answer, and the next sweep reopens it and
+// erases the answer. A `false` is the caller's signal that the item is no longer
+// parked and needs its own state.
 //
 // It lives here rather than inline in the store's Answer method so that method's
 // cognitive complexity stays inside the lint bound — the rule this path exists
@@ -272,7 +280,7 @@ func (i *Item) parkForEvidence(
 	answer *Answer,
 	answers Answers,
 	now libtime.DateTime,
-) {
+) bool {
 	// ⚠️ Only a move the table HAS. A `permission` item accepts a second write
 	// from the ARM carrying `resolved_by`, and that write can carry a done-class
 	// answer; parking it would move answered → awaiting_evidence, which is not a
@@ -280,7 +288,7 @@ func (i *Item) parkForEvidence(
 	// operator's Decision/ResolvedBy and drop the answered-index entry — erasing
 	// an authorization verdict and putting the gate back on the board.
 	if prior != OpenState && prior != AwaitingEvidenceState {
-		return
+		return false
 	}
 	// ⚠️ The claim can arrive in EITHER shape, and every done-class answer's
 	// claims are UNIONED. Reading only the single `answer` let a multi-question
@@ -297,7 +305,7 @@ func (i *Item) parkForEvidence(
 		}
 	}
 	if len(done) == 0 {
-		return
+		return false
 	}
 	claims := make([]string, 0)
 	for _, entry := range done {
@@ -319,11 +327,12 @@ func (i *Item) parkForEvidence(
 	// `done — merged https://…` cannot close an unmerged PR. What changed is only
 	// the answer the probe could never judge.
 	if len(claims) == 0 {
-		return
+		return false
 	}
 	i.State = AwaitingEvidenceState
 	i.EvidenceClaims = claims
 	i.EvidenceDeadline = NewEvidenceDeadline(now)
+	return true
 }
 
 // EvidenceAllObserved reports whether EVERY claim is visible. An empty claim set

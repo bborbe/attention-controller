@@ -87,6 +87,27 @@ go test -run TestSuite . -args -ginkgo.focus="probe mode"
 which asserts probe mode registers exactly one job, and that the skipped list is
 exactly the arms the binary ships.
 
+## The e2e harness runs the binary this way
+
+`e2e/board_test.go` starts the real binary in `-probe-mode` (plus a hermetic
+`-session-heartbeat-dir`), so `make e2e` cannot publish to prod, push prod
+metrics, run kubectl against nuke-prod or write under `~/.claude`. Before that
+flag was passed, a local e2e run was the incident above: every job the binary
+registers ran against the operator's machine.
+
+⚠️ The 60-65 red specs of 2026-12-04 were **not** this. They are a fixture
+defect: the operator board renders only operator-targeted items
+(`operatorTargetedItems`), and a card from an unowned session routes to the
+fleet, so the fixture's cards never rendered and every row-waiting spec timed
+out. The fixture now declares `OperatorOnly` (see `pushOfKind`).
+
+A new outward job does not need to be added to the harness by hand — probe mode
+returns before the non-probe registration, so it cannot run inside a test. The
+two structural specs that keep that true are `probe_mode_wiring_test.go`'s
+`registers exactly one job` (the in-process arms) and `registers exactly three
+jobs through the maintenance path` (the always-on registrations that DO run in
+probe mode).
+
 ## Killing it
 
 The probe has no exit of its own:
