@@ -32,13 +32,13 @@ const vaultAPIIndexRefreshWindow = libtime.Duration(30 * 1e9)
 // so a task written while the process runs still resolves on a later lookup.
 const vaultAPIIndexResyncWindow = libtime.Duration(5 * 60 * 1e9)
 
-// taskIndexStartupTimeout bounds the constructor's initial build.
+// taskIndexBuildTimeout bounds one index build, at its top.
 //
-// ⚠️ It is a startup bound, not a read bound. The build reads the task list and
-// then the goal and topic lists, and those carry a much longer bound because a
-// background refresh can afford it; startup cannot, or the binary never reaches
-// its readiness probe.
-const taskIndexStartupTimeout = 5 * time.Second
+// ⚠️ It is a path bound, not a read bound: both callers are on paths that cannot
+// wait (the constructor's startup, and `Lookup`'s refresh behind a board row), so
+// the build must give up rather than inherit the long page-list bound its goal and
+// topic reads carry.
+const taskIndexBuildTimeout = 5 * time.Second
 
 // NewVaultAPITaskIndex builds the vault-api-backed task index.
 //
@@ -57,17 +57,18 @@ func NewVaultAPITaskIndex(
 		vaultName:             vaultName,
 		currentDateTimeGetter: currentDateTimeGetter,
 	}
-	// ⚠️ The initial build is BOUNDED, and it is the process's startup path: the
-	// build reads the task list and then the goal and topic lists, and the goal
-	// and topic reads carry the long page-list bound because a *refresh* can
-	// afford it. Startup cannot — an unbounded build here leaves the binary stuck
-	// at `init step=build-task-index` past every readiness probe (measured
+	// ⚠️ The build is BOUNDED at its own top, not at the constructor. It reads the
+	// task list and then the goal and topic lists, and those carry the long
+	// page-list bound because a background refresh can afford it — but this build
+	// runs on two paths that cannot: the constructor (the process's startup delay)
+	// and `refreshFromAPI`, which `Lookup` calls and which the board reaches once
+	// per row. An unbounded build on either leaves the binary stuck at
+	// `init step=build-task-index` past every readiness probe (measured
 	// 2026-12-13: the e2e BeforeSuite failed with `binary did not become ready`
-	// after 36 s). Giving up early leaves an empty index that the first `Lookup`
-	// refreshes, which is the same state a failed read already produced.
-	startCtx, cancel := context.WithTimeout(ctx, taskIndexStartupTimeout)
-	fresh, _ := index.buildFromAPI(startCtx, true)
-	cancel()
+	// after 36 s) or stalls the board for the full read. Giving up early leaves an
+	// empty index that the next `Lookup` refreshes, which is the state a failed
+	// read already produced.
+	fresh, _ := index.buildFromAPI(ctx, true)
 	index.install(fresh)
 	return index
 }
@@ -78,6 +79,8 @@ func NewVaultAPITaskIndex(
 // index's last build are fetched. ⚠️ The delta path is only ever a top-up — a
 // caller that must be correct about deletions passes full=true.
 func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bool) {
+	ctx, cancel := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	defer cancel()
 	fresh := &taskIndex{
 		bySession:             map[string]taskEntry{},
 		byPath:                map[string]taskCandidate{},
