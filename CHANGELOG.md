@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the board reloads on a refused answer so a stale token self-heals.** `answerFailureMessage` now returns `reload` for a `401`/`403` — the answer route's only identity refusal — and both answer call sites reload the document instead of showing a raw error. A tab loaded before the controller restarted holds the previous process's board token, so its answers are refused until a manual refresh; the reload replaces the token with the current one, which is the only way the page can prove the operator's channel again. A stale card still re-reads in place; only a stale token reloads. Change set: `frontend/src/itemView.ts`, `frontend/src/Card.tsx`, `frontend/src/App.tsx`, `frontend/src/itemView.test.ts`, `CHANGELOG.md`. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
+
 ## v0.152.1
 
 - fix: **a metrics-only page is no longer recorded as stamping the session.** `indexItem` passed `sessionIDs[0]` as the candidate's stamp, so a page whose `claude_session_id` is empty and whose id appears only in `metrics_sessions` won the stamp rank in `beatsForSession` over a page that genuinely stamps it. Found by the SC2(a) reader comparison over a frozen 15 805-page snapshot: the old file-backed index resolved session `93f59f13…` to `Dev Agents Spawn Nothing…` and the vault-api index to `Correct the Stale Prod Executor…` — one divergence in 8 614 sessions, and a real mis-anchoring. The stamp is now `normalizeSessionID(item.ClaudeSessionID)`, with a spec that fails on the old line. Change set: `pkg/task-index-vaultapi.go`, `pkg/task-index-owners_test.go`, `CHANGELOG.md`.
