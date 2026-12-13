@@ -944,7 +944,7 @@ var perPostDedupKeySuffix = regexp.MustCompile(
 //
 // The rule is on the trailing segment's shape, not on a digit count: a
 // `-\d{10}$` guard would pass this defect's own probe while leaving a
-// date-shaped or uuid-shaped key live.
+// uuid-shaped key live.
 func (p PushRequest) validateDedupKey(ctx context.Context) error {
 	if !perPostDedupKeySuffix.MatchString(p.DedupKey.String()) {
 		return nil
