@@ -101,6 +101,9 @@ func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
 		c.typed = map[int]typedLine{}
 	}
 	for pane, line := range lines {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, exists := c.typed[pane]; exists {
 			continue
 		}
