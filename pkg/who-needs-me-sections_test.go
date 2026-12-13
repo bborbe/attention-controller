@@ -316,6 +316,29 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			"a consumer reads null as absent, not as empty")
 	})
 
+	It("suppresses two mutually restating gates regardless of arrival order", func() {
+		// Each gate names the other's pane. Pass one must evaluate both against an
+		// EMPTY peer set, so both panes land in the set and pass two suppresses
+		// both. A single order-dependent pass would add only the first pane and
+		// then let the second gate through as a real one.
+		nowUnix := stdtime.Now().Unix()
+		writeEvent("sess-p10", fmt.Sprintf(
+			`{"type":"open","item_id":"p10","session_id":"sess-p10","kind":"question","detail":"the approval in pane 20 is yours","pane":"10","ts":%d}`,
+			nowUnix-100,
+		))
+		writeEvent("sess-p20", fmt.Sprintf(
+			`{"type":"open","item_id":"p20","session_id":"sess-p20","kind":"question","detail":"the approval in pane 10 is yours","pane":"20","ts":%d}`,
+			nowUnix-200,
+		))
+
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.BoardMissing).To(BeEmpty(),
+			"each gate restates a pane that is itself a gate, so neither is a missing card")
+	})
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row

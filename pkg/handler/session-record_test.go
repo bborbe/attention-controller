@@ -15,6 +15,9 @@ import (
 	"strings"
 	stdtime "time"
 
+	libboltkv "github.com/bborbe/boltkv"
+	libhttp "github.com/bborbe/http"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
 	. "github.com/onsi/ginkgo/v2"
@@ -33,6 +36,7 @@ import (
 var _ = Describe("Session record write endpoint", func() {
 	var ctx context.Context
 	var dir string
+	var db libkv.DB
 	var store pkg.SessionRecordService
 	var tokens *handler.ChildTokenRegistry
 	var subject http.Handler
@@ -81,13 +85,19 @@ var _ = Describe("Session record write endpoint", func() {
 		store = pkg.NewSessionRecordStore(
 			dir, clock, libtime.Duration(0), pkg.NewAttentionChangeNotifier(),
 		)
-		tokens = handler.NewChildTokenRegistry()
-		tokens.Register(sessionID, token)
-		tokens.Register(otherID, otherToken)
-		subject = handler.NewSessionRecordPostHandler(store, tokens)
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		tokens, err = handler.NewChildTokenRegistry(ctx, db)
+		Expect(err).To(BeNil())
+		Expect(tokens.Register(ctx, sessionID, token)).To(BeNil())
+		Expect(tokens.Register(ctx, otherID, otherToken)).To(BeNil())
+		subject = handler.NewSessionRecordPostHandler(
+			store, tokens, handler.NewSessionRefusalSamplers(nil),
+		)
 	})
 
 	AfterEach(func() {
+		Expect(db.Close()).To(BeNil())
 		Expect(os.RemoveAll(dir)).To(BeNil())
 	})
 
@@ -129,6 +139,25 @@ var _ = Describe("Session record write endpoint", func() {
 		after, _, err := store.Get(ctx, sessionID)
 		Expect(err).To(BeNil())
 		Expect(after).To(Equal(before))
+	})
+
+	// SC2: the refusal writes its own 403 instead of returning the error to the
+	// middleware, so the canonical body has to survive that move. A regression
+	// that keeps the body and drops the status (or vice versa) fails here.
+	It("answers a refusal with 403 and the canonical error body", func() {
+		resp := post(sessionID, "", body())
+		Expect(resp.Code).To(Equal(http.StatusForbidden))
+		var decoded struct {
+			Error struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		Expect(json.Unmarshal(resp.Body.Bytes(), &decoded)).To(BeNil())
+		Expect(decoded.Error.Code).To(Equal(libhttp.ErrorCodeForbidden))
+		Expect(decoded.Error.Message).NotTo(BeEmpty())
+		Expect(decoded.Error.Details["session_id"]).To(Equal(sessionID))
 	})
 
 	It("refuses a body that names a different session", func() {

@@ -11,9 +11,11 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 // sessionLedgerBucketName is the bucket the spawn ledger lives in.
@@ -78,7 +80,16 @@ type SessionLedgerStore interface {
 	// bytes are not yet cached — happens BEFORE the first byte is written, so a
 	// caller can still answer an error status. A write failure after the body has
 	// begun is returned, but the status is already sent.
-	ListJSON(ctx context.Context, w io.Writer) error
+	ListJSON(ctx context.Context, w io.Writer, join SessionIDSet) error
+	// ListJSONIdentity writes the identity projection of every row to w: the same
+	// population as ListJSON, each row reduced to the six fields
+	// SessionLedgerIdentityProjection declares.
+	//
+	// ⚠️ It exists because a caller that counts five dimensions has no use for the
+	// other twenty fields — `result` alone is 75.39 % of the whole body. The cache
+	// keeps the projected bytes beside the whole-row ones, so a read allocates
+	// nothing and a write re-encodes only the row it changed.
+	ListJSONIdentity(ctx context.Context, w io.Writer, join SessionIDSet) error
 	// Import adds the rows that are not already present and returns how many it
 	// added. See the implementation for why it is idempotent.
 	Import(ctx context.Context, entries SessionLedgerEntries) (int, error)
@@ -97,6 +108,18 @@ type sessionLedgerStore struct {
 	// until the next write to any row. Reads do not take it; they take the cache
 	// mutex.
 	writeMu sync.Mutex
+	// now and retention bound what List SERVES, without deleting anything.
+	//
+	// ⚠️ A filter, not a prune, and the difference is load-bearing: `Get` still
+	// answers for a row outside the window, so `absent` and `ended` stay
+	// distinguishable — the distinction `docs/session-ledger.md` says a `404`
+	// authorises a caller to act on. A prune would collapse "never spawned" into
+	// "spawned, then deleted", which is a different and worse answer.
+	//
+	// retention <= 0 serves every row, which is the behaviour before this bound
+	// existed and is what a store built for the import command keeps.
+	now       libtime.CurrentDateTimeGetter
+	retention time.Duration
 }
 
 // ledgerListCache holds the decoded rows and their per-row encoded bytes.
@@ -141,6 +164,16 @@ type ledgerListCache struct {
 	entries   SessionLedgerEntries // immutable snapshot, replaced wholesale on write; payloads nil
 	frags     [][]byte             // entries[i]'s marshaled JSON; nil when a write invalidated it
 	fragments map[string][]byte    // session_id -> marshaled row, payloads included
+	// identityFrags and identityFragments hold the same rows reduced to the six
+	// identity fields, beside the whole-row bytes rather than instead of them.
+	//
+	// ⚠️ **They are separate because the projection is a different body, not a
+	// filtered view of this one** — the whole-row fragments carry `result`, which
+	// the projection must not, and a caller that wants the projection must not pay
+	// to marshal the payload first. One canonical projection means one extra slice
+	// and one extra map, not a cache keyed by requested field lists.
+	identityFrags     [][]byte          // entries[i]'s marshaled projection
+	identityFragments map[string][]byte // session_id -> marshaled projection
 }
 
 // cacheEntry returns the row as the cache keeps it: the two raw JSON payloads
@@ -182,6 +215,8 @@ func (c *ledgerListCache) storeEntries(
 	stripped := make(SessionLedgerEntries, len(entries))
 	fragments := make(map[string][]byte, len(entries))
 	frags := make([][]byte, len(entries))
+	identityFragments := make(map[string][]byte, len(entries))
+	identityFrags := make([][]byte, len(entries))
 	for i, entry := range entries {
 		select {
 		case <-ctx.Done():
@@ -197,6 +232,17 @@ func (c *ledgerListCache) storeEntries(
 		}
 		fragments[entry.SessionID] = encoded
 		frags[i] = encoded
+		// The projection is encoded from the FULL entry, before cacheEntry strips
+		// the payloads, so the two caches are built from one pass over the row.
+		projected, err := json.Marshal(entry.IdentityProjection())
+		if err != nil {
+			// Same all-or-nothing rule as the whole-row encode above: hand back the
+			// rows the caller already had and leave the cache untouched, rather than
+			// publish a projection with holes in it.
+			return entries
+		}
+		identityFragments[entry.SessionID] = projected
+		identityFrags[i] = projected
 		stripped[i] = cacheEntry(entry)
 	}
 	c.mu.Lock()
@@ -208,6 +254,8 @@ func (c *ledgerListCache) storeEntries(
 	c.loaded = true
 	c.frags = frags
 	c.fragments = fragments
+	c.identityFrags = identityFrags
+	c.identityFragments = identityFragments
 	return stripped
 }
 
@@ -218,6 +266,34 @@ func (c *ledgerListCache) storeEntries(
 func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.fragsLocked(ctx)
+}
+
+// snapshotEntriesAndFrags returns the cached rows and their encoded bytes from the
+// SAME snapshot, under one lock.
+//
+// ⚠️ Two separate reads are not equivalent. `snapshotFrags` and `List` can land on
+// different generations — a write between them replaces the snapshot wholesale — and
+// pairing `frags[i]` with `entries[i]` across the two hands one row another row's
+// body. The window filter needs both, so it takes them together.
+func (c *ledgerListCache) snapshotEntriesAndFrags(
+	ctx context.Context,
+) (SessionLedgerEntries, [][]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded {
+		return nil, nil, false, nil
+	}
+	frags, ok, err := c.fragsLocked(ctx)
+	if err != nil || !ok {
+		return nil, nil, false, err
+	}
+	return c.entries, frags, true, nil
+}
+
+// fragsLocked builds (and caches) the encoded body aligned with c.entries. The
+// caller must hold c.mu.
+func (c *ledgerListCache) fragsLocked(ctx context.Context) ([][]byte, bool, error) {
 	if !c.loaded {
 		return nil, false, nil
 	}
@@ -257,6 +333,65 @@ func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, er
 	return frags, true, nil
 }
 
+// snapshotIdentityFrags returns the ordered marshaled projections, building and
+// caching them on first use.
+//
+// ⚠️ **A miss here is encodable, unlike a miss in snapshotFrags.** The whole-row
+// body must not be rebuilt from `c.entries` because that snapshot is
+// payload-stripped, so a rebuild would silently drop `Result`. The projection
+// carries no payload field by construction, so the same snapshot is a sound
+// source and a miss costs one encode rather than a full re-list.
+// ⚠️ **It returns the entries it built the fragments from, and that is the fix
+// for a real race.** The caller used to take `entries` from
+// snapshotEntriesAndFrags and the bytes from this method — two locks — so an
+// `upsert` landing between them kept `loaded` true and rebuilt `identityFrags`
+// for a NEWER snapshot, leaving the window to pair old entries with new
+// fragments and filter the wrong rows. One critical section makes the pair
+// consistent by construction.
+func (c *ledgerListCache) snapshotIdentityFrags(
+	ctx context.Context,
+) (SessionLedgerEntries, [][]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded {
+		return nil, nil, false, nil
+	}
+	if c.identityFrags != nil {
+		return c.entries, c.identityFrags, true, nil
+	}
+	if len(c.entries) > 0 && c.identityFragments == nil {
+		c.identityFragments = make(map[string][]byte, len(c.entries))
+	}
+	frags := make([][]byte, len(c.entries))
+	for i, entry := range c.entries {
+		select {
+		case <-ctx.Done():
+			return nil, nil, false, errors.Wrap(
+				ctx,
+				ctx.Err(),
+				"build session ledger identity body cancelled",
+			)
+		default:
+		}
+		frag, ok := c.identityFragments[entry.SessionID]
+		if !ok {
+			encoded, err := json.Marshal(entry.IdentityProjection())
+			if err != nil {
+				return nil, nil, false, errors.Wrap(
+					ctx,
+					err,
+					"encode session ledger identity row failed",
+				)
+			}
+			c.identityFragments[entry.SessionID] = encoded
+			frag = encoded
+		}
+		frags[i] = frag
+	}
+	c.identityFrags = frags
+	return c.entries, frags, true, nil
+}
+
 // upsert applies a Post to the cache: it replaces the row's slot, or inserts it
 // in session_id order, and caches its freshly marshaled bytes. It is copy-on-write
 // because List hands the entries slice to callers that range over it outside the
@@ -270,6 +405,7 @@ func (c *ledgerListCache) upsert(entry SessionLedgerEntry) {
 	defer c.mu.Unlock()
 	c.gen++
 	c.frags = nil
+	c.identityFrags = nil
 	if !c.loaded {
 		return
 	}
@@ -286,6 +422,7 @@ func (c *ledgerListCache) replace(sessionID string, entry SessionLedgerEntry) {
 	defer c.mu.Unlock()
 	c.gen++
 	c.frags = nil
+	c.identityFrags = nil
 	if !c.loaded {
 		return
 	}
@@ -318,6 +455,17 @@ func (c *ledgerListCache) setFragmentLocked(entry SessionLedgerEntry) {
 		return
 	}
 	c.fragments[entry.SessionID] = encoded
+	// The projection is updated in the same breath, so a write never leaves the
+	// two caches disagreeing about which row is current.
+	if c.identityFragments == nil {
+		return
+	}
+	projected, perr := json.Marshal(entry.IdentityProjection())
+	if perr != nil {
+		c.identityFragments = nil
+		return
+	}
+	c.identityFragments[entry.SessionID] = projected
 }
 
 // invalidate drops the whole cache and bumps the generation. Used by the rare
@@ -331,6 +479,8 @@ func (c *ledgerListCache) invalidate() {
 	c.entries = nil
 	c.frags = nil
 	c.fragments = nil
+	c.identityFrags = nil
+	c.identityFragments = nil
 }
 
 // upsertSorted returns a copy of entries with entry inserted or replaced,
@@ -359,11 +509,105 @@ func upsertSorted(entries SessionLedgerEntries, entry SessionLedgerEntry) Sessio
 // BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 // readable error — the same reason NewAttentionStore is constructed this way.
 func NewSessionLedgerStore(db libkv.DB) SessionLedgerStore {
-	return &sessionLedgerStore{
-		db:      db,
-		entries: libkv.NewStoreTx[string, SessionLedgerEntry](sessionLedgerBucketName),
-		cache:   &ledgerListCache{},
+	return NewSessionLedgerStoreWithRetention(db, nil, 0)
+}
+
+// NewSessionLedgerStoreWithRetention creates a store whose LIST BODY carries only
+// the rows inside retention, measured against now.
+//
+// ⚠️ `List` is NOT filtered — it has three internal consumers that are not the
+// endpoint (the owner-tier spawner chain, the manager wake job, the provenance
+// join), and bounding them would drop a live session out of card routing. The
+// window is applied in `listFragments`, the only path that builds the HTTP body.
+// The rows stay in the store and Get still resolves one outside the window. A zero
+// retention serves everything.
+func NewSessionLedgerStoreWithRetention(
+	db libkv.DB,
+	now libtime.CurrentDateTimeGetter,
+	retention time.Duration,
+) SessionLedgerStore {
+	if now == nil {
+		now = libtime.NewCurrentDateTime()
 	}
+	return &sessionLedgerStore{
+		db:        db,
+		entries:   libkv.NewStoreTx[string, SessionLedgerEntry](sessionLedgerBucketName),
+		cache:     &ledgerListCache{},
+		now:       now,
+		retention: retention,
+	}
+}
+
+// SessionIDSet is the set of session ids another store reports as live — the
+// session registry joined with the heartbeat. The ledger store cannot see
+// liveness, so the LIST caller supplies this set at request time and the window
+// keeps a row whose id is in it however old its spawn is.
+//
+// It is a plain set rather than a slice because the filter is a membership test
+// per row, and the list is polled two to three times a second.
+type SessionIDSet map[string]struct{}
+
+// LiveSessionIDProvider reports the session ids another store knows to be live:
+// the session registry joined with the heartbeat. The list handler supplies the
+// result to the ledger store at request time so a row whose session is still
+// alive is kept however old its spawn is.
+//
+// ⚠️ It is read per request, never cached by the store: a store-held set would
+// need a setter, and the store's three internal `List` consumers must keep
+// seeing every row unbounded, so the join belongs to the LIST path only.
+type LiveSessionIDProvider interface {
+	LiveSessionIDs(ctx context.Context) (SessionIDSet, error)
+}
+
+// withinRetention keeps a row the window would otherwise drop when it ended
+// inside the window, or when its session is still live by another store's
+// account.
+//
+// ⚠️ A row with a null `ended_at` and a spawn older than the window IS dropped
+// by the age test alone, even when the heartbeat still reports the session
+// alive (measured 2026-12-13: one such id, `9f23b011-…`, spawned 2026-11-26,
+// `ended_at` null, still heartbeating). The store cannot see liveness — that
+// lives in the heartbeat and the registry — so `join` carries the ids those two
+// stores report and a row whose session id is in it is kept regardless of age.
+//
+// ⚠️ **`spawned_at` alone is the wrong key.** A resumed session keeps its
+// original spawn time, so a session spawned seventeen days ago and resumed today
+// would vanish from the list while the registry still holds it — measured
+// 2026-12-13: 38 registry ∪ heartbeat ids had a row older than the 336 h window,
+// one of them a live resumed session. `ended_at` is the row's last activity, so a
+// row whose `ended_at` is inside the window is kept however old its spawn is.
+//
+// This still FILTERS rather than prunes, and `Get` is untouched, so a row outside
+// the window stays resolvable and `absent` and `ended` remain different answers.
+func (s *sessionLedgerStore) withinRetention(
+	entries SessionLedgerEntries,
+	join SessionIDSet,
+) SessionLedgerEntries {
+	if s.retention <= 0 || s.now == nil {
+		return entries
+	}
+	cutoff := s.now.Now().Time().Add(-s.retention)
+	// ⚠️ No capacity hint: the window keeps a small fraction of the store, so
+	// preallocating len(entries) would allocate a full-store-sized slice on every
+	// ListJSON call to hold the few rows that survive.
+	var kept SessionLedgerEntries
+	for _, entry := range entries {
+		// ⚠️ Liveness wins over age. A row that never closed has no recent
+		// timestamp to be kept by, however recently it heartbeated, so the join
+		// is checked FIRST and an id in it is kept without consulting the clock.
+		if _, live := join[entry.SessionID]; live {
+			kept = append(kept, entry)
+			continue
+		}
+		if entry.SpawnedAt.Time().After(cutoff) {
+			kept = append(kept, entry)
+			continue
+		}
+		if entry.EndedAt != nil && entry.EndedAt.Time().After(cutoff) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // Post stores one row, keyed by its session id.
@@ -508,6 +752,12 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list session ledger entries failed")
 	}
+	// ⚠️ The window is NOT applied here. `List` has three internal consumers that
+	// are not the list endpoint — the owner-tier spawner chain
+	// (`owner-tier.go`), the manager wake job (`manager-wake-job.go`) and the
+	// provenance join (`provenance.go`) — and a bound applied here would drop a
+	// live long-running session out of card routing and the board's mode map. The
+	// window belongs to the HTTP body, so it is applied in `listFragments`.
 	return s.cache.storeEntries(ctx, gen, entries), nil
 }
 
@@ -525,11 +775,44 @@ var ledgerListBufPool = sync.Pool{
 // rows — a compact array, each element marshaled exactly as `json.Marshal` does,
 // with the trailing newline `json.NewEncoder.Encode` adds — so serving it changes
 // no byte a caller receives.
-func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
-	frags, err := s.listFragments(ctx)
+func (s *sessionLedgerStore) ListJSON(
+	ctx context.Context,
+	w io.Writer,
+	join SessionIDSet,
+) error {
+	frags, err := s.listFragments(ctx, join)
 	if err != nil {
 		return err
 	}
+	return writeLedgerFragments(ctx, w, frags)
+}
+
+// ListJSONIdentity writes the identity projection of every row to w, streaming
+// the cached projected bytes so a read allocates nothing and a write re-encodes
+// only the row it changed.
+//
+// ⚠️ **The body is a compact array of the same rows, not an object wrapping
+// them** — so a caller's `jq 'length'` answers the same question on both URLs,
+// which is what lets a row-count comparison police the projection's population.
+func (s *sessionLedgerStore) ListJSONIdentity(
+	ctx context.Context,
+	w io.Writer,
+	join SessionIDSet,
+) error {
+	frags, err := s.listIdentityFragments(ctx, join)
+	if err != nil {
+		return err
+	}
+	return writeLedgerFragments(ctx, w, frags)
+}
+
+// writeLedgerFragments writes the encoded rows to w as the list endpoint's body:
+// a compact array with the trailing newline `json.NewEncoder.Encode` adds.
+//
+// It is shared by the whole-row and projected paths because the framing must be
+// identical — a caller compares the two bodies byte for byte when no projection
+// is asked for, and compares their lengths when one is.
+func writeLedgerFragments(ctx context.Context, w io.Writer, frags [][]byte) error {
 	bw, ok := ledgerListBufPool.Get().(*bufio.Writer)
 	if !ok {
 		bw = bufio.NewWriterSize(io.Discard, 64*1024)
@@ -567,20 +850,81 @@ func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
 // the generation, so the list it interrupts is discarded. Retrying is what turns
 // that race into a cache miss instead of an error — the second list runs under the
 // post-write generation and stores cleanly.
-func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error) {
+// listFragments returns the encoded rows the LIST ENDPOINT serves, in the cache's
+// order. It is the only place the retention window is applied: `List` stays
+// unfiltered because its internal consumers (owner-tier, the manager wake job, the
+// provenance join) must keep seeing every row — bounding them would drop a live
+// long-running session out of card routing.
+func (s *sessionLedgerStore) listFragments(ctx context.Context, join SessionIDSet) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		frags, ok, err := s.cache.snapshotFrags(ctx)
+		entries, frags, ok, err := s.cache.snapshotEntriesAndFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
 		}
-		if ok {
-			return frags, nil
+		if !ok {
+			if _, err := s.List(ctx); err != nil {
+				return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+			}
+			continue
 		}
-		if _, err := s.List(ctx); err != nil {
-			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
-		}
+		return s.windowedFragments(entries, frags, join), nil
 	}
 	return nil, errors.Errorf(ctx, "session ledger list cache did not load")
+}
+
+// listIdentityFragments returns the ordered marshaled projections, listing once
+// on a cold cache. The retry has the same shape as listFragments and for the
+// same reason: a write that lands mid-list bumps the generation and discards the
+// list it interrupted, and retrying turns that race into a cache miss.
+func (s *sessionLedgerStore) listIdentityFragments(
+	ctx context.Context,
+	join SessionIDSet,
+) ([][]byte, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		entries, frags, ok, err := s.cache.snapshotIdentityFrags(ctx)
+		if err != nil {
+			return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
+		}
+		if !ok {
+			if _, err := s.List(ctx); err != nil {
+				return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
+			}
+			continue
+		}
+		// ⚠️ The SAME retention window the whole-array body applies. Without it the
+		// projection would serve rows the whole array has already dropped, and the
+		// population comparison that catches a truncated route would invert — the
+		// projection would read LARGER than the array it is a subset of.
+		return s.windowedFragments(entries, frags, join), nil
+	}
+	return nil, errors.Errorf(ctx, "session ledger identity cache did not load")
+}
+
+// windowedFragments keeps the fragments whose row is inside the window, in the
+// cache's order. A retention of zero means no window, so the whole set is served.
+func (s *sessionLedgerStore) windowedFragments(
+	entries SessionLedgerEntries,
+	frags [][]byte,
+	join SessionIDSet,
+) [][]byte {
+	if s.retention <= 0 || s.now == nil {
+		return frags
+	}
+	kept := s.withinRetention(entries, join)
+	keep := make(map[string]struct{}, len(kept))
+	for _, entry := range kept {
+		keep[entry.SessionID] = struct{}{}
+	}
+	out := make([][]byte, 0, len(keep))
+	for i, entry := range entries {
+		if i >= len(frags) {
+			break
+		}
+		if _, ok := keep[entry.SessionID]; ok {
+			out = append(out, frags[i])
+		}
+	}
+	return out
 }
 
 // Import adds the rows that are not already present.

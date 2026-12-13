@@ -363,6 +363,12 @@ type managerWakeBatch struct {
 	// wake_queued; the successful delivery then logs wake_drained with the same
 	// item ids, so the retention is observable rather than asserted.
 	queued bool
+	// passes counts the probes this batch has survived. It separates "the batch is
+	// young and the pane is busy" from "the batch has been re-probed dozens of
+	// times without delivery" when an enqueue lag is investigated: a large age
+	// with one pass is a scheduling gap, a large age with many passes is a pane
+	// that never opened.
+	passes int
 	// items are the batch's items, in the order they entered.
 	items []Item
 }
@@ -910,6 +916,19 @@ func (p *wakePass) enqueue(manager string, item Item) {
 	batch.items = append(batch.items, item)
 	batch.lastSeen = p.now
 	p.stats.enqueued++
+	// lag_s is the attribution wait: how long the card existed before it reached
+	// this manager's batch. Nothing else records it, and it is the half of the
+	// enqueue leg that is invisible from the emission log alone.
+	if !item.CreatedAt.IsZero() {
+		glog.V(2).Infof(
+			"job=manager-wake action=wake_enqueue_lag manager=%s item=%s created_at=%s first_seen=%s lag_s=%.1f",
+			manager,
+			item.ItemID,
+			item.CreatedAt.String(),
+			batch.firstSeen.String(),
+			p.now.Time().Sub(item.CreatedAt.Time()).Seconds(),
+		)
+	}
 }
 
 // managerOpenSessionSet is the set of sessions holding at least one open store
@@ -1012,12 +1031,21 @@ func (p *wakePass) processBatch(
 		delete(byProducer, producer)
 		return false
 	}
+	batch.passes++
 	typed, parked, reason := p.typeBatch(manager, batch, kept)
 	if parked {
 		p.job.parks[manager] = reason
 		return true
 	}
 	if len(typed) == 0 {
+		glog.V(2).Infof(
+			"job=manager-wake action=wake_defer manager=%s producer=%s items=%v age_s=%.1f passes=%d",
+			manager,
+			producer,
+			batchItemIDs(batch),
+			p.now.Time().Sub(batch.firstSeen.Time()).Seconds(),
+			batch.passes,
+		)
 		if p.deferBatch(manager, batch) {
 			delete(byProducer, producer)
 		}
@@ -1588,7 +1616,7 @@ func (p *wakePass) typeBatch(
 		return nil, true, "refuse: " + reason
 	case DeliveryResolved:
 		p.recordWakeOutcome(manager, granted, WakeReleased, "")
-		glog.V(3).Infof(
+		glog.V(2).Infof(
 			"job=manager-wake action=deferred items=%d manager=%s verdict=%s reason=%q",
 			len(granted), manager, verdict, reason,
 		)
@@ -1602,7 +1630,7 @@ func (p *wakePass) typeBatch(
 		// the turn-boundary drain deliver it. The line is recorded on the outcome
 		// so the next attempt can prove whether it already landed.
 		p.recordWakeOutcome(manager, granted, WakeUncertain, line)
-		glog.V(3).Infof(
+		glog.V(2).Infof(
 			"job=manager-wake action=deferred items=%d manager=%s verdict=%s reason=%q",
 			len(granted),
 			manager,

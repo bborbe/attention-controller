@@ -5,10 +5,13 @@
 package handler_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 
+	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -20,6 +23,23 @@ import (
 // unless the spawner proves it may speak for the child.
 var _ = Describe("ChildTokenPostHandler", func() {
 	const spawnerToken = "spawner-secret"
+
+	var ctx context.Context
+	var db libkv.DB
+	var registry *handler.ChildTokenRegistry
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		registry, err = handler.NewChildTokenRegistry(ctx, db)
+		Expect(err).To(BeNil())
+	})
+
+	AfterEach(func() {
+		Expect(db.Close()).To(BeNil())
+	})
 
 	post := func(registry *handler.ChildTokenRegistry, presented, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(
@@ -37,7 +57,6 @@ var _ = Describe("ChildTokenPostHandler", func() {
 	}
 
 	It("registers when the spawner token matches", func() {
-		registry := handler.NewChildTokenRegistry()
 		rec := post(registry, spawnerToken, `{"session_id":"child-1","token":"tok-a"}`)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		Expect(registry.Verify("child-1", "tok-a")).To(BeTrue())
@@ -46,21 +65,18 @@ var _ = Describe("ChildTokenPostHandler", func() {
 	// Without this the whole feature is a forgery primitive: any caller could
 	// rebind another child's session and then answer as it.
 	It("refuses a caller that does not present the spawner token", func() {
-		registry := handler.NewChildTokenRegistry()
 		rec := post(registry, "", `{"session_id":"child-1","token":"tok-a"}`)
 		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
 		Expect(registry.Verify("child-1", "tok-a")).To(BeFalse())
 	})
 
 	It("refuses a wrong spawner token", func() {
-		registry := handler.NewChildTokenRegistry()
 		rec := post(registry, "wrong", `{"session_id":"child-1","token":"tok-a"}`)
 		Expect(rec.Code).To(Equal(http.StatusUnauthorized))
 		Expect(registry.Verify("child-1", "tok-a")).To(BeFalse())
 	})
 
 	It("refuses a body missing either half", func() {
-		registry := handler.NewChildTokenRegistry()
 		Expect(post(registry, spawnerToken, `{"session_id":"child-1"}`).Code).
 			To(Equal(http.StatusBadRequest))
 		Expect(post(registry, spawnerToken, `{"token":"tok-a"}`).Code).
@@ -68,14 +84,12 @@ var _ = Describe("ChildTokenPostHandler", func() {
 	})
 
 	It("refuses an undecodable body", func() {
-		registry := handler.NewChildTokenRegistry()
 		Expect(post(registry, spawnerToken, `not json`).Code).To(Equal(http.StatusBadRequest))
 	})
 
 	// Fail closed: with no spawner token configured the route must not answer
 	// success for a registration that cannot be authorised.
 	It("refuses every registration when no spawner token is configured", func() {
-		registry := handler.NewChildTokenRegistry()
 		req := httptest.NewRequest(
 			http.MethodPost,
 			"/api/1.0/attention-child-token",
