@@ -6,23 +6,71 @@ package pkg_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	stdtime "time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 var _ = Describe("CompletedTaskSource", func() {
-	// The fixture is committed under pkg/testdata/ and is read from disk on every
-	// pass. A source spec that built its own files in a temporary directory would
-	// prove nothing about the vault shapes this reads: the date-only form, the
-	// terminal-but-undated file and the live task are the fixture's whole point.
-	const fixture = "testdata/completed-task-source"
+	// The fixture is vault-api's own list projection — the JSON the service
+	// returns — not the vault's markdown. Reading files here would re-test a
+	// parser this source no longer has: the shapes that matter now are the two
+	// statuses, the two completion-date forms, and the terminal-but-undated row.
+	const vault = "private-personal"
 
 	var ctx context.Context
 	var tasks []pkg.CompletedTask
+	var server *httptest.Server
+
+	items := func(status string) []vaultapi.TaskItem {
+		switch status {
+		case "completed":
+			return []vaultapi.TaskItem{
+				{
+					ID:            "id-alpha",
+					Title:         "Completed Alpha",
+					Status:        "completed",
+					Phase:         "done",
+					Vault:         vault,
+					CompletedDate: ptr("2026-10-18"),
+				},
+				{
+					// Terminal but undated: no completion moment, so it may
+					// suppress nothing.
+					ID:     "id-delta",
+					Title:  "Undated Delta",
+					Status: "completed",
+					Vault:  vault,
+				},
+			}
+		case "aborted":
+			return []vaultapi.TaskItem{
+				{
+					ID:            "id-beta",
+					Title:         "Aborted Beta",
+					Status:        "aborted",
+					Vault:         vault,
+					CompletedDate: ptr("2026-10-17T17:00:00Z"),
+				},
+				{
+					// A non-terminal row must never survive the filter, even when
+					// vault-api answers it for the requested status.
+					ID:     "id-gamma",
+					Title:  "In Progress Gamma",
+					Status: "in_progress",
+					Vault:  vault,
+				},
+			}
+		}
+		return nil
+	}
 
 	names := func(tasks []pkg.CompletedTask) map[string]pkg.CompletedTask {
 		byName := make(map[string]pkg.CompletedTask, len(tasks))
@@ -52,7 +100,24 @@ var _ = Describe("CompletedTaskSource", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		tasks = pkg.NewCompletedTaskSource(fixture)(ctx)
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Expect(r.URL.Path).To(Equal("/api/v1/tasks"))
+			Expect(r.URL.Query().Get("vault")).To(Equal(vault))
+			response := map[string]interface{}{
+				"items": items(r.URL.Query().Get("status")),
+				"total": 0,
+			}
+			w.Header().Set("Content-Type", "application/json")
+			Expect(json.NewEncoder(w).Encode(response)).To(Succeed())
+		}))
+		tasks = pkg.NewCompletedTaskSource(
+			vaultapi.NewClient(server.URL, ""),
+			vault,
+		)(ctx)
+	})
+
+	AfterEach(func() {
+		server.Close()
 	})
 
 	It("treats a completed and an aborted task as finished and an in_progress one as not", func() {
@@ -109,4 +174,24 @@ var _ = Describe("CompletedTaskSource", func() {
 			askedAt,
 		))).To(BeFalse())
 	})
+
+	It("returns nothing when vault-api cannot answer, so the record is forwarded", func() {
+		server.Close()
+		Expect(pkg.NewCompletedTaskSource(
+			vaultapi.NewClient(server.URL, ""),
+			vault,
+		)(ctx)).To(BeEmpty())
+	})
+
+	It("returns nothing for an unconfigured vault", func() {
+		Expect(pkg.NewCompletedTaskSource(
+			vaultapi.NewClient(server.URL, ""),
+			"",
+		)(ctx)).To(BeEmpty())
+	})
 })
+
+// ptr returns a pointer to value.
+func ptr(value string) *string {
+	return &value
+}

@@ -55,6 +55,13 @@ type BoardView struct {
 	FailedReason string `json:"failed_reason"`
 	// SpeakEnabled reports whether a tts server is configured.
 	SpeakEnabled bool `json:"speak_enabled"`
+	// VaultStale reports that the vault picture this row was derived from could
+	// not be refreshed, so any goal/topic link on it may be older than the vault.
+	//
+	// ⚠️ It is per-row rather than a top-level field on purpose: the board JSON
+	// has no envelope of its own, and a consumer that renders one card should not
+	// have to read a sibling field to know its links are degraded.
+	VaultStale bool `json:"vault_stale"`
 	// Risk is the derived risk class (RiskOf): the declared level, raised and
 	// never lowered by the production-touching marker and the payload's
 	// consequence class, so a producer that under-declares still cannot make a

@@ -52,6 +52,11 @@ func pushCardFor(sessionID string, request pkg.PushRequest) string {
 	if request.InterruptClass == "" {
 		request.InterruptClass = pkg.InterruptClass("pick")
 	}
+	// ⚠️ OperatorOnly, or the card never renders on this board: the board keeps
+	// only operator-targeted items, and the store routes a card from an unowned
+	// session (the fixture has no goal, topic or spawner) to the fleet. See
+	// pushOfKind in board_test.go for the measurement.
+	request.OperatorOnly = true
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
 	resp, err := http.Post(baseURL+"api/1.0/attention", "application/json", bytes.NewReader(raw))

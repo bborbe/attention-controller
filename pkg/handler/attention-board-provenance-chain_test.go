@@ -115,7 +115,7 @@ var _ = Describe("the provenance chain in the board JSON", func() {
 				sessionsDir,
 				ledger,
 				panes,
-				pkg.NewTaskIndex(ctx, vault, clock),
+				fixtureTaskIndex(vault, clock),
 				clock,
 			),
 			false,

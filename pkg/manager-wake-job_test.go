@@ -1467,9 +1467,17 @@ func (s *stubFleetRegistry) Registrations(_ context.Context) []pkg.FleetManagerR
 	return s.registrations
 }
 
-// recordingTranscriptSource records the open-item set the pass hands it.
+// recordingTranscriptSource records the open-item set the pass hands it, plus
+// how many times it was asked and for which sessions.
+//
+// ⚠️ `calls` is a regression guard, not bookkeeping: `GateStates` re-reads the
+// registry and re-globs the whole transcript tree on every call, so the job must
+// ask it ONCE per pass and project the answer onto each manager. Asking it per
+// manager is the latency defect this seam exists to catch.
 type recordingTranscriptSource struct {
-	seen map[string]struct{}
+	seen       map[string]struct{}
+	calls      int
+	sessionIDs []string
 }
 
 func (r *recordingTranscriptSource) GateStates(
@@ -1477,7 +1485,9 @@ func (r *recordingTranscriptSource) GateStates(
 	sessionIDs []string,
 	openItems map[string]struct{},
 ) (pkg.ManagerGateStates, error) {
+	r.calls++
 	r.seen = openItems
+	r.sessionIDs = sessionIDs
 	states := make(pkg.ManagerGateStates, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
 		states = append(states, pkg.ManagerGateState{SessionID: sessionID, Label: sessionID})
@@ -1525,6 +1535,40 @@ var _ = Describe("manager wake transcript source wiring", func() {
 		Expect(job.WakeOnce(context.Background())).To(Succeed())
 		Expect(source.seen).To(HaveKey("w-1"))
 		Expect(source.seen).NotTo(HaveKey(""))
+	})
+
+	// ⚠️ One call per pass, covering every manager's tracked sessions. The source
+	// re-reads the registry and re-globs the transcript tree on each call, so a
+	// per-manager call is managers × whole-tree-glob for one answer — the latency
+	// defect measured 2026-12-11 at 112–135 ms per manager on a flat curve.
+	It("GateStatesIsAskedOncePerPassForEveryManager", func() {
+		store := &mocks.AttentionStore{}
+		ledger := &mocks.SessionLedgerStore{}
+		provenance := &mocks.ProvenanceResolver{}
+		provenance.ResolveReturns(pkg.Provenances{})
+		notifier := &mocks.AttentionChangeNotifier{}
+		notifier.SubscribeReturns(make(chan struct{}), func() {})
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC))
+		})
+		store.IsSessionLiveReturns(true)
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			ledgerRow("mgr-1", "manager", ""),
+			ledgerRow("w-1", "agent", "mgr-1"),
+			ledgerRow("mgr-2", "manager", ""),
+			ledgerRow("w-2", "agent", "mgr-2"),
+		}, nil)
+		store.ReadReturns(pkg.Items{}, nil)
+
+		source := &recordingTranscriptSource{}
+		job := pkg.NewManagerWakeJob(
+			store, ledger, provenance, newWakeRecordingCarrier(), notifier, clock,
+			&recordingEmissionSink{},
+			pkg.WithManagerWakeTranscriptSource(source, &stubGateTracker{}),
+		)
+		Expect(job.WakeOnce(context.Background())).To(Succeed())
+		Expect(source.calls).To(Equal(1))
+		Expect(source.sessionIDs).To(ConsistOf("mgr-1", "w-1", "mgr-2", "w-2"))
 	})
 })
 

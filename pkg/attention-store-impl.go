@@ -1390,16 +1390,20 @@ func (a *attentionStore) Answer(
 		// worker waits on. A permission card stays OPEN here (the schema's
 		// open→answered trigger is delivery, not the click), so the board cannot
 		// show a parked worker as unblocked before the answer lands; SettleAnswer
-		// takes open→answered once a `delivered` attempt is on record. Every other
-		// class keeps the original immediate AnsweredState: `message` / `ack` cards
-		// are not parked on a worker, and holding them would break the compact-trio,
-		// hook-menu and done-class paths that key on AnsweredState. A `done`-class
-		// claim still parks in awaiting_evidence via parkForEvidence below.
+		// takes open→answered once a `delivered` attempt is on record.
+		//
+		// ⚠️ AMENDED 2026-12-12 — the hold now covers EVERY answer with something
+		// to deliver, not only permission cards. The state write happens after the
+		// answer is stamped (see holdsAnswer in attention-store-hold.go), because
+		// whether the answer
+		// carries delivery is a property of the answer itself. Measured on item
+		// 6365e5cd658b4590df14a880e07cd476: a `message` pick card was settled
+		// `answered` at 12:00:26 while its carrier returned `verdict=retry
+		// reason="pane 5 composer holds text this delivery did not type"` at
+		// 12:01:17 — the card read answered over an answer that had not arrived.
+		// That third state is what SC2 forbids; `answered` now means DELIVERED.
 		if item.AnsweredAt == nil {
 			item.AnsweredAt = &now
-		}
-		if item.AnswerMechanism != PermissionAnswerMechanism {
-			item.State = AnsweredState
 		}
 		item.AnsweredBy = answeredBy
 		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
@@ -1472,7 +1476,23 @@ func (a *attentionStore) Answer(
 		//
 		// Measured 2026-11-13: `done — reviewed and flipped both` closed a card
 		// while both PRs it named were still OPEN drafts with unchanged heads.
-		item.parkForEvidence(priorState, answer, answers, now)
+		parked := item.parkForEvidence(priorState, answer, answers, now)
+		// ⚠️ The state write, placed AFTER the park decision because the decision is
+		// a property of the ANSWER, not of the class: an answer that carries
+		// something to deliver is HELD (open + answered_at) until an arm observes
+		// delivery, and only an answer with nothing to carry settles immediately.
+		// This is what makes `answered` mean "the asking session has it", so no card
+		// can read answered while its answer's last verdict is `retry` (SC2).
+		//
+		// ⚠️ Without this placement an item that was ALREADY parked and received an
+		// answer that does not re-park stayed in `awaiting_evidence` with its stale
+		// claim and deadline: it is not `open`, so no arm delivered the answer, and
+		// the next sweep reopened it and erased the answer. Measured in review on
+		// 2026-12-12. The three cases live in stateAfterAnswer.
+		stateAfterAnswer(item, priorState, parked)
+		// After the state write, so an item this answer moved out of
+		// `awaiting_evidence` has its stale claim and deadline dropped rather than
+		// left for the next sweep to read.
 		item.clearStaleEvidence()
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
