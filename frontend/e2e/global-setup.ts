@@ -20,6 +20,92 @@ import path from "node:path";
 
 import { FLEET_SESSION_ID, SESSION_ID, STATE_PATH, TAB_SESSION_ID } from "./support";
 
+// REAPER_SOURCE runs as its own detached process (node -e) and kills the
+// spawned binary once the runner's pid disappears. macOS has no parent-death
+// signal, so a killed runner (Ctrl-C, SIGKILL, a harness timeout) would
+// otherwise leave the detached binary and its temp root behind: teardown only
+// runs on the clean path. The supervisor polls every 500 ms and removes the
+// binary, its temp root and the state file, which is exactly what teardown
+// would have done.
+const REAPER_SOURCE = `
+const parentPid = Number(process.argv[1]);
+const childPid = Number(process.argv[2]);
+const root = process.argv[3];
+const statePath = process.argv[4];
+const fs = require("node:fs");
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+};
+const timer = setInterval(() => {
+  if (alive(parentPid)) return;
+  clearInterval(timer);
+  try {
+    process.kill(childPid, "SIGKILL");
+  } catch {
+    /* already gone */
+  }
+  try {
+    fs.rmSync(root, { recursive: true, force: true });
+  } catch {
+    /* best effort */
+  }
+  try {
+    fs.rmSync(statePath, { force: true });
+  } catch {
+    /* best effort */
+  }
+  process.exit(0);
+}, 500);
+`;
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// reapStaleRun kills a previous run's binary only when that run's *runner* is
+// provably dead. STATE_PATH is a single slot and concurrent e2e runs exist, so
+// provenance has to come from the recorded runner pid — a path glob would kill
+// a live sibling run. A state file without a runnerPid (written by an older
+// build) is left alone for the same reason.
+function reapStaleRun(): void {
+  if (!fs.existsSync(STATE_PATH)) return;
+  let prev: { pid?: number; root?: string; runnerPid?: number };
+  try {
+    prev = JSON.parse(fs.readFileSync(STATE_PATH, "utf8")) as typeof prev;
+  } catch {
+    return;
+  }
+  if (typeof prev.pid !== "number" || typeof prev.runnerPid !== "number") return;
+  if (isAlive(prev.runnerPid)) return;
+  try {
+    process.kill(prev.pid, "SIGKILL");
+  } catch {
+    /* already gone */
+  }
+  if (prev.root) {
+    try {
+      fs.rmSync(prev.root, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+  try {
+    fs.rmSync(STATE_PATH, { force: true });
+  } catch {
+    /* best effort */
+  }
+}
+
 function frontendDir(): string {
   const cwd = process.cwd();
   if (fs.existsSync(path.join(cwd, "playwright.config.ts"))) return cwd;
@@ -143,6 +229,7 @@ async function seedLedger(baseURL: string, sessionId: string, mode: string): Pro
 }
 
 export default async function globalSetup(): Promise<void> {
+  reapStaleRun();
   const frontend = frontendDir();
   const repoRoot = path.resolve(frontend, "..");
 
@@ -206,8 +293,21 @@ export default async function globalSetup(): Promise<void> {
   if (!proc.pid) throw new Error("binary did not start");
   fs.writeFileSync(
     STATE_PATH,
-    JSON.stringify({ baseURL, root, pid: proc.pid, bin, logPath }, null, 2),
+    JSON.stringify(
+      { baseURL, root, pid: proc.pid, bin, logPath, runnerPid: process.pid },
+      null,
+      2,
+    ),
   );
+
+  // Watch the runner from a detached supervisor, so a killed run still reaps the
+  // binary and its temp root (see REAPER_SOURCE).
+  const reaper = spawn(
+    process.execPath,
+    ["-e", REAPER_SOURCE, String(process.pid), String(proc.pid), root, STATE_PATH],
+    { detached: true, stdio: "ignore" },
+  );
+  reaper.unref();
 
   try {
     await waitHealthy(baseURL);
