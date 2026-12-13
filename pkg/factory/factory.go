@@ -147,8 +147,9 @@ func CreateSessionLedgerGetHandler(store pkg.SessionLedgerStore) http.Handler {
 func CreateSessionLedgerListHandler(
 	store pkg.SessionLedgerStore,
 	counter pkg.LedgerProjectionCounter,
+	liveIDs ...pkg.LiveSessionIDProvider,
 ) http.Handler {
-	return handler.NewSessionLedgerListHandler(store, counter)
+	return handler.NewSessionLedgerListHandler(store, counter, liveIDs...)
 }
 
 // CreateAttentionAnswerHandler creates the handler that applies an answer as an

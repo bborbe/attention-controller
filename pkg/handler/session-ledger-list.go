@@ -42,11 +42,16 @@ import (
 func NewSessionLedgerListHandler(
 	store pkg.SessionLedgerStore,
 	counter pkg.LedgerProjectionCounter,
+	liveIDs ...pkg.LiveSessionIDProvider,
 ) http.Handler {
+	var provider pkg.LiveSessionIDProvider
+	if len(liveIDs) > 0 {
+		provider = liveIDs[0]
+	}
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleSessionLedgerList(ctx, resp, req, store, counter)
+				return handleSessionLedgerList(ctx, resp, req, store, counter, provider)
 			},
 		),
 	)
@@ -67,10 +72,27 @@ func handleSessionLedgerList(
 	req *http.Request,
 	store pkg.SessionLedgerStore,
 	counter pkg.LedgerProjectionCounter,
+	liveIDs pkg.LiveSessionIDProvider,
 ) error {
 	projected, err := pkg.ParseSessionLedgerProjectionFields(ctx, req.URL.Query().Get("fields"))
 	if err != nil {
 		return libhttp.WrapWithCode(err, libhttp.ErrorCodeValidation, http.StatusBadRequest)
+	}
+	// ⚠️ The join set is read at REQUEST time, never held by the store: the window
+	// cannot see liveness, so a row with a null `ended_at` and an old spawn falls
+	// out of the list while the heartbeat still reports that session alive. A nil
+	// provider keeps the window-only behaviour, which is what a test or a caller
+	// that has no registry wired wants.
+	var join pkg.SessionIDSet
+	if liveIDs != nil {
+		join, err = liveIDs.LiveSessionIDs(ctx)
+		if err != nil {
+			return libhttp.WrapWithCode(
+				errors.Wrap(ctx, err, "read live session ids failed"),
+				libhttp.ErrorCodeInternal,
+				http.StatusInternalServerError,
+			)
+		}
 	}
 	// ⚠️ It streams from the store's per-row caches rather than buffering a body:
 	// the endpoint is polled two to three times a second and each response is
@@ -84,7 +106,7 @@ func handleSessionLedgerList(
 		// Counted before the body is written: the counter answers "was the route
 		// asked for", and a request that fails mid-stream was still a request.
 		counter.LedgerProjectionRequestsTotalCounterInc()
-		if err := store.ListJSONIdentity(ctx, resp); err != nil {
+		if err := store.ListJSONIdentity(ctx, resp, join); err != nil {
 			return libhttp.WrapWithCode(
 				errors.Wrap(ctx, err, "list session ledger identity entries failed"),
 				libhttp.ErrorCodeInternal,
@@ -93,7 +115,7 @@ func handleSessionLedgerList(
 		}
 		return nil
 	}
-	if err := store.ListJSON(ctx, resp); err != nil {
+	if err := store.ListJSON(ctx, resp, join); err != nil {
 		return libhttp.WrapWithCode(
 			errors.Wrap(ctx, err, "list session ledger entries failed"),
 			libhttp.ErrorCodeInternal,
