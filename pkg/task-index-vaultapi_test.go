@@ -54,6 +54,21 @@ var _ = Describe("vault-api-backed task index", func() {
 		Expect(task.TopicName).To(Equal("A Topic"))
 	})
 
+	// ⚠️ The documented contract: an empty vault name disables every vault-api read
+	// (`main.go`'s VaultName usage text). Without the guard the index pulled in
+	// whatever the live service serves, which made the e2e suite non-hermetic on any
+	// machine where vault-api is running: it resolved targets to managers and the
+	// board rendered zero operator rows.
+	It("makes no vault-api call when the vault name is empty", func() {
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "", clock)
+
+		_, ok := index.Lookup("sess-1")
+		Expect(ok).To(BeFalse())
+		Expect(client.ListGoalsCallCount()).To(Equal(0))
+		Expect(client.ListTopicsCallCount()).To(Equal(0))
+		Expect(client.ListTasksCallCount()).To(Equal(0))
+	})
+
 	// ⚠️ The case the whole metrics_sessions field exists for: a worker whose run
 	// appears ONLY in `metrics_sessions` must still resolve to its task.
 	It("resolves a session recorded only in metrics_sessions", func() {

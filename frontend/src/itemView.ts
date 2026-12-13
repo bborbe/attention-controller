@@ -63,6 +63,10 @@ const EMPTY_VIEW: BoardView = {
   speak_enabled: false,
   risk: "",
   blast_radius: "",
+  // ⚠️ Added when `make types` was regenerated: `vault_stale` is a real BoardView
+  // field the checked-in types.ts predated. An entry with no render data cannot
+  // know the vault is stale, so it reads false.
+  vault_stale: false,
   // ⚠️ No claim awareness means no release: an entry with no board data must not
   // offer a decision the server cannot honour.
   can_release: false,

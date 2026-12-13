@@ -71,6 +71,18 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		ctx:                   t.ctx,
 		currentDateTimeGetter: t.currentDateTimeGetter,
 	}
+	// ⚠️ An empty vault name is the documented "no vault-api read" state: `-vault-dir`
+	// and `-vault-name` are both optional, and main.go's VaultName doc says an empty
+	// value "disables every vault-api read". Without this guard the index read the API
+	// anyway and pulled in whatever vaults the service serves — which is not hermetic.
+	// The e2e suite starts the binary with no vault and depends on an empty index, so on
+	// a machine where vault-api runs the suite saw the LIVE vault, resolved targets to
+	// managers, and the board rendered zero operator rows (measured 2026-12-14: a
+	// pristine origin/master control failed 51 specs with `0 to equal 1`). CI passed only
+	// because nothing listens on 9091 there.
+	if t.vaultName == "" {
+		return fresh, true
+	}
 	fresh.readGoalTitlesFromItems(t.listGoals(ctx))
 	fresh.readGoalTopicsFromItems(ctx, t.listTopics(ctx))
 	// ⚠️ The delta window is measured from the SERVING index's build, so it must
