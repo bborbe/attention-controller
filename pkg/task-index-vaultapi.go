@@ -79,8 +79,6 @@ func NewVaultAPITaskIndex(
 // index's last build are fetched. ⚠️ The delta path is only ever a top-up — a
 // caller that must be correct about deletions passes full=true.
 func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bool) {
-	ctx, cancel := context.WithTimeout(ctx, taskIndexBuildTimeout)
-	defer cancel()
 	fresh := &taskIndex{
 		bySession:             map[string]taskEntry{},
 		byPath:                map[string]taskCandidate{},
@@ -93,8 +91,19 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		ctx:                   t.ctx,
 		currentDateTimeGetter: t.currentDateTimeGetter,
 	}
-	fresh.readGoalTitlesFromItems(t.listGoals(ctx))
-	fresh.readGoalTopicsFromItems(ctx, t.listTopics(ctx))
+	// ⚠️ EACH read gets its own budget. One shared budget let the two slow
+	// goal/topic reads (3–22 s live) consume it before `ListTasks` started, so the
+	// task list — the index's whole purpose — was starved and the index never
+	// populated exactly when vault-api was slow. Per-read budgets also keep one
+	// hung endpoint from denying the other two.
+	goalCtx, cancelGoal := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	fresh.readGoalTitlesFromItems(t.listGoals(goalCtx))
+	cancelGoal()
+
+	topicCtx, cancelTopic := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	fresh.readGoalTopicsFromItems(topicCtx, t.listTopics(topicCtx))
+	cancelTopic()
+
 	// ⚠️ The delta window is measured from the SERVING index's build, so it must
 	// be carried onto fresh before readTasksFromAPI asks for it: fresh has no
 	// build time of its own yet, and a zero one would silently ask for the
@@ -108,7 +117,9 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		// on every refresh.
 		t.carryForwardInto(fresh)
 	}
-	return fresh, fresh.readTasksFromAPI(ctx, full)
+	taskCtx, cancelTask := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	defer cancelTask()
+	return fresh, fresh.readTasksFromAPI(taskCtx, full)
 }
 
 // carryForwardInto seeds fresh with the serving index's tasks, re-resolving each
