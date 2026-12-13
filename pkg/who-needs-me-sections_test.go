@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	"encoding/json"
+	stdErrors "errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -301,6 +302,20 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(err).To(BeNil())
 		Expect(emptyFeed.Reapable).To(BeEmpty())
 	})
+
+	It("serves board_missing as [] rather than null on the store-down fallback", func() {
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, stdErrors.New("store unreachable"))
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.BoardMissing).NotTo(BeNil(), "the field must be a list, never nil")
+
+		payload, err := json.Marshal(feed)
+		Expect(err).To(BeNil())
+		Expect(string(payload)).To(ContainSubstring(`"board_missing":[]`),
+			"a consumer reads null as absent, not as empty")
+	})
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row
