@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.151.0
 
 - feat: Add an identity projection (`?fields=`) to the session ledger list route, so a caller that counts five fields can read six per row instead of the whole 22 MB array. The projection carries its own per-row fragment cache and is counted by `attention_session_ledger_projection_requests_total`.
 
