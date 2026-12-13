@@ -76,6 +76,9 @@ var _ = Describe("Dedup key stability at the push path", func() {
 				"the refusal must name the defect it is guarding against")
 		},
 		Entry("epoch second", pkg.DedupKey("prw-v0331-mirror-fresh-1797117855")),
+		// Same shape, without the incident's "fresh" token: a guard matching
+		// that token would refuse nothing real, so it must fail here.
+		Entry("epoch second, no incident token", pkg.DedupKey("prw-v0331-mirror-1797117855")),
 		Entry("uuid", pkg.DedupKey("prw-v0331-mirror-fresh-9f2c1d4e-7a3b-4c8e-9d1f-2b6a0c5e8d31")),
 	)
 
