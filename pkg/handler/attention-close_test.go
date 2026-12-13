@@ -384,6 +384,12 @@ var _ = Describe("AttentionCloseHandler", func() {
 			nil,
 		)
 		Expect(err).To(BeNil())
+		// ⚠️ An attempt FIRST, since 2026-12-13: the corner X may retire a held
+		// card only once a delivery arm has looked at the answer.
+		_, err = store.RecordAttempt(
+			ctx, item.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+		)
+		Expect(err).To(BeNil())
 
 		resp := closeItem(item.ItemID, `{"answered_by":"attention-board"}`)
 
@@ -393,6 +399,37 @@ var _ = Describe("AttentionCloseHandler", func() {
 		Expect(stored.State).To(Equal(pkg.ClosedState))
 		// The arm that answered survives the close; the corner X only closes.
 		Expect(stored.AnsweredBy).To(Equal("attention-watch-auto"))
+	})
+
+	// ⚠️ Added 2026-12-13 on the operator's ruling. The corner X names its arm,
+	// so it passed HELD_CARD_CLOSE_NEEDS_ARM — and retired an answer no delivery
+	// arm had ever looked at, which `countLostAnswer` then counted as lost from
+	// the trail's absence alone. Measured live: eight such closes since the
+	// 2026-12-03 baseline.
+	It("refuses the corner X on a held card no arm has looked at", func() {
+		item := pushPermission()
+		_, err := store.Answer(
+			ctx,
+			item.ItemID,
+			"attention-watch-auto",
+			"",
+			pkg.AllowDecision,
+			nil,
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+
+		resp := closeItem(item.ItemID, `{"answered_by":"attention-board"}`)
+
+		Expect(resp.Code).To(Equal(http.StatusConflict))
+		Expect(resp.Body.String()).To(ContainSubstring(pkg.ErrorCodeHeldCardNeverAttempted))
+		Expect(resp.Body.String()).NotTo(ContainSubstring("VALIDATION_ERROR"))
+		stored, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.OpenState))
+		Expect(stored.ClosedAt).To(BeNil())
+		Expect(stored.AnsweredAt).NotTo(BeNil())
 	})
 
 	It("returns 404 for an item that does not exist", func() {

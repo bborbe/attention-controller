@@ -100,6 +100,8 @@ func (f *fakeLedger) List(ctx context.Context) (SessionLedgerEntries, error) {
 
 func (f *fakeLedger) ListJSON(ctx context.Context, w io.Writer) error { return nil }
 
+func (f *fakeLedger) ListJSONIdentity(ctx context.Context, w io.Writer) error { return nil }
+
 // fakeDelivery is one call the fake carrier received: the line it was asked to
 // type and the pending marker the delivery arrived carrying.
 type fakeDelivery struct {
