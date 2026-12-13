@@ -156,11 +156,17 @@ func (r *whoNeedsMeReader) enrichAll(
 
 // openPaneSet is the pane set that carries a real gate, computed WITHOUT the
 // peer-dedup so a restating pane is dropped only when the pane it names is itself
-// a gate. This mirrors the script's own two-pass ordering.
+// a gate. This mirrors the script's own two-pass ordering: pass one evaluates
+// every record against an EMPTY peer set, never against the set built so far, so
+// the answer cannot depend on the order the records happen to arrive in.
 func openPaneSet(enriched []enrichedNeed) map[string]struct{} {
 	openPanes := map[string]struct{}{}
+	// A peer set that stays empty for the whole pass: the script's pass one calls
+	// is_open_gate with its default frozenset(), so no record is suppressed by a
+	// peer while the pane set is being built.
+	noPeers := map[string]struct{}{}
 	for _, e := range enriched {
-		if e.isOpenGate(openPanes, false) {
+		if e.isOpenGate(noPeers, false) {
 			openPanes[e.ev.Pane] = struct{}{}
 		}
 	}
