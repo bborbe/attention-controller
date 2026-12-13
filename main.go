@@ -786,13 +786,13 @@ func registerSessionHeartbeatRoutes(
 // service that joined them here would be inventing a third answer neither store
 // owns — the split `registry-rehydrate.mjs` keeps on the Node side.
 func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore,
-	counter pkg.LedgerProjectionCounter) {
+	counter pkg.LedgerProjectionCounter, liveIDs pkg.LiveSessionIDProvider) {
 	router.Path("/api/1.0/session-ledger").
 		Methods(http.MethodPost).
 		Handler(factory.CreateSessionLedgerPostHandler(store))
 	router.Path("/api/1.0/session-ledger").
 		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerListHandler(store, counter))
+		Handler(factory.CreateSessionLedgerListHandler(store, counter, liveIDs))
 	router.Path("/api/1.0/session-ledger/{sessionID}").
 		Methods(http.MethodGet).
 		Handler(factory.CreateSessionLedgerGetHandler(store))
@@ -1263,7 +1263,18 @@ func (a *application) createHTTPServer(
 		// BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 		// readable error. The bucket is separate from the attention items', so
 		// the two lifetimes stay independent.
-		registerSessionLedgerRoutes(router, sessionLedger, deps.boardMetrics)
+		// ⚠️ The join set is built HERE, from the two stores this process already
+		// owns, and handed to the LIST route only: `List` and `Get` stay unbounded
+		// so the three internal consumers keep seeing every row. A row whose
+		// session is still live is kept by the window however old its spawn is —
+		// without this, a session that never closed falls out of the list while
+		// the heartbeat still reports it alive.
+		registerSessionLedgerRoutes(
+			router,
+			sessionLedger,
+			deps.boardMetrics,
+			pkg.NewLiveSessionIDProvider(heartbeat, a.SessionsDir),
+		)
 
 		// ⚠️ Two listeners, one process — this is the fold's whole claim, and it
 		// is why SC1's evidence is `lsof` naming ONE pid on both ports. Both run
