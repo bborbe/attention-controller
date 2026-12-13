@@ -26,7 +26,6 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	bolt "go.etcd.io/bbolt"
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/attnlog"
@@ -224,28 +223,6 @@ type application struct {
 	BuildDate       *libtime.DateTime `required:"false" arg:"build-date"             env:"BUILD_DATE"             usage:"Build timestamp (RFC3339)"`
 }
 
-// boltOpenLockTimeout bounds how long a fresh process waits for the BoltDB file
-// lock before failing the open.
-//
-// ⚠️ bbolt's DefaultOptions carries `Timeout: 0`, which waits FOREVER for the
-// lock and ignores ctx. When a second process holds the file — a probe opened
-// against the datadir, or a predecessor that has not finished exiting — the new
-// instance parks in bbolt's 50 ms `flock` retry loop: it logs `application
-// started`, never binds the listener, never logs an error, and launchd restarts
-// it into the same hang. Proven 2026-11-16 by a copy-based reproduction; the
-// SIGQUIT goroutine dump showed `main.(*application).Run → boltkv.OpenDir →
-// OpenFile → bbolt.Open → bbolt.flock → time.Sleep(50ms)`. A bounded timeout
-// turns that silent, unbounded hang into a logged `open db failed` error that
-// KeepAlive can retry, instead of a process that looks alive and serves nothing.
-const boltOpenLockTimeout = 15 * time.Second
-
-// boltOpenOptions returns the BoltDB open options that bound the lock wait.
-func boltOpenOptions() libboltkv.ChangeOptions {
-	return func(opts *bolt.Options) {
-		opts.Timeout = boltOpenLockTimeout
-	}
-}
-
 // Run binds the board listener FIRST and initializes behind a startup gate.
 //
 // ⚠️ The ordering is the point. The BoltDB open can wait its whole lock timeout
@@ -352,32 +329,6 @@ func serveUntilDone(
 		}
 	}
 	return nil
-}
-
-// dbCloseTimeout bounds how long Run waits for the db to close on shutdown.
-const dbCloseTimeout = 1500 * time.Millisecond
-
-// closeDBBounded closes db, giving up after timeout.
-//
-// ⚠️ bbolt's Close waits for every open transaction, and a handler the drain
-// could not stop may still hold one. Waiting without a bound turned a stuck
-// handler into a process that ignored SIGTERM until launchd killed it, so the
-// wait is bounded: on timeout the process exits anyway and the OS releases the
-// file lock. A committed transaction is already on disk, so nothing that was
-// acknowledged is lost.
-func closeDBBounded(db libkv.DB, timeout time.Duration) {
-	closed := make(chan error, 1)
-	go func() { closed <- db.Close() }()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case err := <-closed:
-		if err != nil {
-			glog.Warningf("close db failed: %v", err)
-		}
-	case <-timer.C:
-		glog.Warningf("close db did not finish within %s; exiting without it", timeout)
-	}
 }
 
 // beginStartJobs marks the last init step, which registers the runner's jobs.
@@ -570,9 +521,13 @@ func (a *application) createStoreDeps(
 	if err != nil {
 		return storeDeps{}, errors.Wrap(ctx, err, "mint board token failed")
 	}
+	childTokens, err := newChildTokenRegistry(ctx, db)
+	if err != nil {
+		return storeDeps{}, err
+	}
 	return storeDeps{
 		boardToken:      boardToken,
-		childTokens:     handler.NewChildTokenRegistry(),
+		childTokens:     childTokens,
 		spawnerToken:    os.Getenv("ATTENTION_SPAWNER_TOKEN"),
 		store:           store,
 		notifier:        notifier,
@@ -767,43 +722,8 @@ func registerSessionHeartbeatRoutes(
 }
 
 // registerSessionLedgerRoutes wires the spawn-ledger endpoints under
-// /api/1.0/.
-//
-// ⚠️ **It shares the heartbeat's two-route shape, and for the same reason.** The
-// bare path lists every row while the /{sessionID} path answers one and returns
-// 404 for a row that does not exist — a caller that read the 404 as "not live"
-// would collapse `never spawned` onto `ended`, which is the distinction a
-// manager deciding whether to resume a worker has to make.
-//
-// ⚠️ **The third route, PATCH, is what makes the ledger writable by a server that
-// did not spawn the row.** The worker a manager stops is often the one it did NOT
-// spawn, and until PATCH existed that stop had nowhere to land: POST replaces a
-// whole row, so an adopting server's write would have blanked the owner's fields,
-// and the supervisor's single-writer guard refused it rather than lose them.
-//
-// ⚠️ The two stores are deliberately SEPARATE endpoints rather than one joined
-// read. Identity comes from the ledger and liveness from the heartbeat, and a
-// service that joined them here would be inventing a third answer neither store
-// owns — the split `registry-rehydrate.mjs` keeps on the Node side.
-func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore,
-	counter pkg.LedgerProjectionCounter) {
-	router.Path("/api/1.0/session-ledger").
-		Methods(http.MethodPost).
-		Handler(factory.CreateSessionLedgerPostHandler(store))
-	router.Path("/api/1.0/session-ledger").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerListHandler(store, counter))
-	router.Path("/api/1.0/session-ledger/{sessionID}").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerGetHandler(store))
-	// ⚠️ PATCH is the one write that is NOT a whole row, and it is what lets a
-	// supervisor that adopted a row record a field on it. POST stays a full
-	// replace: its callers hold the whole spawn record, and relaxing it would make
-	// every existing writer's payload ambiguous.
-	router.Path("/api/1.0/session-ledger/{sessionID}").
-		Methods(http.MethodPatch).
-		Handler(factory.CreateSessionLedgerPatchHandler(store))
-}
+// /api/1.0/. See session_ledger_wiring.go — moved out of this file to keep it
+// inside the 2000-line limit.
 
 // sessionLivenessChecker resolves the checker the store prunes through.
 //
@@ -1263,7 +1183,15 @@ func (a *application) createHTTPServer(
 		// BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 		// readable error. The bucket is separate from the attention items', so
 		// the two lifetimes stay independent.
-		registerSessionLedgerRoutes(router, sessionLedger, deps.boardMetrics)
+		// ⚠️ The join set is built HERE, from the two stores this process already
+		// owns, and handed to the LIST route only: `List` and `Get` stay unbounded
+		// so the three internal consumers keep seeing every row. A row whose
+		// session is still live is kept by the window however old its spawn is —
+		// without this, a session that never closed falls out of the list while
+		// the heartbeat still reports it alive.
+		if err := a.registerSessionLedger(ctx, router, sessionLedger, heartbeat, deps.boardMetrics); err != nil {
+			return err
+		}
 
 		// ⚠️ Two listeners, one process — this is the fold's whole claim, and it
 		// is why SC1's evidence is `lsof` naming ONE pid on both ports. Both run
@@ -1306,11 +1234,10 @@ func (a *application) createHTTPServer(
 		// interval of loss counting and loses nothing, so it logs action=error and
 		// keeps ticking.
 		// ⚠️ The capacity must EXCEED the number of `runner.Add` sites reachable
-		// from here in the MAXIMAL configuration (twenty-three: twenty in main.go
-		// plus one each in manager_wake_wiring.go, compact_trio_wiring.go and
-		// watcher_reaper_wiring.go — settle arm, jump listener, store API listener
-		// and watcher reaper all enabled; the stage-delta backfill job is the
-		// twentieth in main.go), not equal it. The runner buffers
+		// from here in the MAXIMAL configuration (twenty-four: twenty in main.go,
+		// plus one each in manager_wake_wiring.go, compact_trio_wiring.go,
+		// watcher_reaper_wiring.go and question_reconcile_wiring.go), not equal it.
+		// The runner buffers
 		// `make(chan Func, maxConcurrent)` and `Add` blocks before `Run` drains,
 		// so a full buffer hangs startup with no log line — one spare slot is the
 		// margin, as 6→7, 10→11 and 12→19 before it. Count the sites, not the
@@ -1383,7 +1310,9 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
-	a.addSessionRecordWatcher(ctx, runner, sessionRecordStore)
+	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore); err != nil {
+		return err
+	}
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks, claims,
