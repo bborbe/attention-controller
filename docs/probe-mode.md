@@ -38,6 +38,21 @@ The list lives in `probeModeSkippedArms` (`probe_mode_wiring.go`) and is
 asserted exactly by `probe_mode_wiring_test.go`, so an arm added to the binary
 without being accounted for fails the suite.
 
+## `-probe-delivery-url` — the one arm a probe may register
+
+`-probe-delivery-url` (env `PROBE_DELIVERY_URL`, default empty) registers the
+**real** answer-delivery arm against that claude-wrapper URL instead of skipping
+it. It is what lets the e2e suite exercise the product's own delivery path — the
+`attentionWatcherJob` and `headlessAnswerDelivery` — with only the external
+wrapper stubbed at the harness, rather than a probe-only settle shim.
+
+The arm is registered with a no-op pane carrier (`probeNoopCarrier`, which
+reports `DeliveryNoPane`) and a 200 ms tick (the fleet's is 2 s), so a held card
+settles well inside the e2e specs' 1 s `Eventually`. The startup line then omits
+`answer-delivery` from the skipped set — `probeModeSkipped(true)` — so the log
+never names a running arm as skipped. Empty keeps the arm skipped and the probe
+fully inert, exactly as before.
+
 ## The command
 
 ```bash
@@ -90,10 +105,15 @@ exactly the arms the binary ships.
 ## The e2e harness runs the binary this way
 
 `e2e/board_test.go` starts the real binary in `-probe-mode` (plus a hermetic
-`-session-heartbeat-dir`), so `make e2e` cannot publish to prod, push prod
-metrics, run kubectl against nuke-prod or write under `~/.claude`. Before that
-flag was passed, a local e2e run was the incident above: every job the binary
-registers ran against the operator's machine.
+`-session-heartbeat-dir` and a `-probe-delivery-url` pointed at an in-process
+stub wrapper), so `make e2e` cannot publish to prod, push prod metrics, run
+kubectl against nuke-prod or write under `~/.claude`. Before that flag was
+passed, a local e2e run was the incident above: every job the binary registers
+ran against the operator's machine.
+
+The stub wrapper (`wrapperStub`) records every answer/message request it
+receives, so a spec can prove the product's own delivery arm carried the answer
+rather than a probe-only shim writing `delivered` directly.
 
 ⚠️ The 60-65 red specs of 2026-12-04 were **not** this. They are a fixture
 defect: the operator board renders only operator-targeted items
@@ -106,7 +126,9 @@ returns before the non-probe registration, so it cannot run inside a test. The
 two structural specs that keep that true are `probe_mode_wiring_test.go`'s
 `registers exactly one job` (the in-process arms) and `registers exactly three
 jobs through the maintenance path` (the always-on registrations that DO run in
-probe mode).
+probe mode). With `-probe-delivery-url` set the in-process count is **two**
+(escalation + delivery), asserted by
+`registers the delivery arm as a second job when -probe-delivery-url is set`.
 
 ## Killing it
 
