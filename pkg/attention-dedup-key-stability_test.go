@@ -87,13 +87,6 @@ var _ = Describe("Dedup key stability at the push path", func() {
 			pkg.DedupKey("prw-v0331-mirror-fresh_1797117855"),
 		),
 		Entry("epoch second after a colon", pkg.DedupKey("prw-v0331-mirror-fresh:1797117855")),
-		Entry("uuid", pkg.DedupKey("prw-v0331-mirror-fresh-9f2c1d4e-7a3b-4c8e-9d1f-2b6a0c5e8d31")),
-		// Most UUID libraries emit uppercase; a case-sensitive arm refuses only
-		// the lowercase exemplar.
-		Entry(
-			"uppercase uuid",
-			pkg.DedupKey("prw-v0331-mirror-fresh-9F2C1D4E-7A3B-4C8E-9D1F-2B6A0C5E8D31"),
-		),
 	)
 
 	DescribeTable(
@@ -114,6 +107,18 @@ var _ = Describe("Dedup key stability at the push path", func() {
 		// pkg/decision-record_test.go, and refusing it would break a live
 		// producer on the day it was posted.
 		Entry("dated name", pkg.DedupKey("sun-k3s-migration-nuke-2026-11-24")),
+		// A uuid suffix is not guardable either: these two are stable,
+		// session-scoped keys, and a uuid arm refuses them — the regression the
+		// 2026-12-13 review caught.
+		Entry("compact key", pkg.DedupKey("compact:9f2c1d4e-7a3b-4c8e-9d1f-2b6a0c5e8d31")),
+		Entry(
+			"compact approval key",
+			pkg.DedupKey("compact-approval:9f2c1d4e-7a3b-4c8e-9d1f-2b6a0c5e8d31"),
+		),
+		Entry(
+			"uuid suffix",
+			pkg.DedupKey("prw-v0331-mirror-fresh-9f2c1d4e-7a3b-4c8e-9d1f-2b6a0c5e8d31"),
+		),
 	)
 
 	It("returns the existing open item for a re-post and keeps two gates distinct", func() {

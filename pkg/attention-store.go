@@ -917,27 +917,28 @@ func (p PushRequest) validateSubject(ctx context.Context) error {
 }
 
 // perPostDedupKeySuffix matches a dedup key whose trailing segment is a
-// timestamp or nonce rather than part of the gate's identity.
+// timestamp rather than part of the gate's identity.
 //
-// Two shapes are refused: an epoch second and a uuid. Both are matched in
-// either case and behind any non-alphanumeric separator, because a caller that
-// formats its nonce differently (`str(uuid).upper()`, `_`, `:`) is composing
-// the same moving key — a guard anchored on a literal `-` and lowercase hex
-// refuses the exemplars and nothing else.
+// One shape is refused: an epoch second, behind any non-alphanumeric
+// separator. A UUID is deliberately **not** refused — `compact:<session-uuid>`
+// and `compact-approval:<session-uuid>` are stable, session-scoped keys, and a
+// uuid arm refuses them: two live producers 400 on every push, to catch a
+// shape the guard cannot tell apart from a legitimate identity. Same reasoning
+// as the ISO date below.
 //
 // The eight-digit park id and the 40-character approval hash deliberately do
 // not match — both are stable, and refusing them would break every producer
 // that already posts them.
 //
-// ⚠️ A bare ISO date is NOT refused, and that is a decision rather than an
-// omission: a per-post date is indistinguishable from a stable dated name.
-// `sun-k3s-migration-nuke-2026-11-24` (pkg/decision-record_test.go) is a real,
-// stable key that ends in a date, and a date-shape guard would refuse it on
-// the very day it was posted. A guard that breaks a live producer to catch a
-// shape it cannot tell apart is worse than the defect.
-var perPostDedupKeySuffix = regexp.MustCompile(
-	`(?:^|[^0-9A-Za-z])(?:[0-9]{10}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`,
-)
+// ⚠️ Residual, accepted rather than hidden: a millisecond or nanosecond epoch
+// (`date +%s%3N`) and a separator-less nonce still reach the store. Closing
+// those needs a stability check across posts, not a wider regex.
+//
+// ⚠️ A bare ISO date is NOT refused either: a per-post date is
+// indistinguishable from a stable dated name. `sun-k3s-migration-nuke-2026-11-24`
+// (pkg/decision-record_test.go) is a real, stable key that ends in a date, and
+// a date-shape guard would refuse it on the very day it was posted.
+var perPostDedupKeySuffix = regexp.MustCompile(`(?:^|[^0-9A-Za-z])[0-9]{10}$`)
 
 // validateDedupKey refuses a key that carries a per-post value.
 //
