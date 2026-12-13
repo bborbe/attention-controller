@@ -24,6 +24,13 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    # Sign the Darwin binary after its last modification and BEFORE the archive is
+    # built, so the tar.gz, checksums.txt and the cask sha256 all describe the
+    # signed bytes. The Linux targets exit 0 inside the script. One identifier per
+    # binary: a shared one would let a grant on the board match its clients.
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-controller'
 
   - id: approve-run
     binary: attention-controller-approve-run
@@ -39,6 +46,9 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-controller-approve-run'
 
   - id: permission-answer-hook
     binary: attention-controller-permission-answer-hook
@@ -54,6 +64,9 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-controller-permission-answer-hook'
 
   - id: attention-log-event
     binary: attention-log-event
@@ -69,6 +82,9 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-log-event'
 
 # ONE archive per os/arch carrying all four binaries. The cask format has a
 # single url/sha256 per platform, so a cask installing four binaries can only

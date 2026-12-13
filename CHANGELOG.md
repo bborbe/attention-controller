@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **all four Darwin binaries are signed with the local `bborbe local codesign` identity before GoReleaser archives them, so a cask upgrade installs bytes whose designated requirement still matches the daemon's TCC grant.** An ad-hoc binary's requirement is its `cdhash`, which changes with every build, so every `brew upgrade --cask` handed the launchd job a new identity and a fresh privacy grant; signing each binary with its own fixed identifier makes the requirements `identifier "de.bborbe.attention-controller" and certificate leaf = H"…"` (and the same for `-approve-run`, `-permission-answer-hook` and `attention-log-event`), which survive an upgrade. The release now runs on the Mac that holds the key — `make release` → `scripts/release.sh`, with `scripts/sign-darwin.sh` as a build hook on all four build entries — because this repo is public and the signing key is never a GitHub secret; the CI release workflow is deleted, and `make release-check` builds and signs every target without publishing. Change set: `.goreleaser.yaml`, `Makefile`, `scripts/release.sh`, `scripts/sign-darwin.sh`, `.github/workflows/release.yml` (deleted), `docs/release-process.md`, `CHANGELOG.md`. Task: e5b3c918-6f27-4a4d-b0c2-3d81f7a94e56
+
 ## v0.151.0
 
 - feat: Add an identity projection (`?fields=`) to the session ledger list route, so a caller that counts five fields can read six per row instead of the whole 22 MB array. The projection carries its own per-row fragment cache and is counted by `attention_session_ledger_projection_requests_total`.
