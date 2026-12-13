@@ -9,6 +9,15 @@ version: 2
 # onto different versions again.
 project_name: attention-controller
 
+# The board embeds frontend/dist via `go:embed all:frontend/dist`, and only
+# frontend/dist/.gitkeep is tracked — so a clean checkout (a fresh release
+# worktree at the tag) compiles but serves 503 on every board path. The release
+# used to build the frontend in .github/workflows/release.yml, which this change
+# deletes, so the build belongs here where the release actually runs.
+before:
+  hooks:
+    - make frontend
+
 builds:
   - id: attention-controller
     binary: attention-controller
