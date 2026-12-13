@@ -14,8 +14,8 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
-// NewSessionLedgerListHandler creates the handler that answers the whole
-// spawn ledger at once.
+// NewSessionLedgerListHandler creates the handler that answers the bounded
+// spawn-ledger list — every row inside the list window, in one body.
 //
 // ⚠️ **This is the endpoint that replaces the frozen roster.** The defect it
 // closes is not a missing row and not a colliding key: the supervisor builds
@@ -47,7 +47,7 @@ func NewSessionLedgerListHandler(store pkg.SessionLedgerStore) http.Handler {
 	)
 }
 
-// ⚠️ It takes no `*http.Request`: the whole ledger is the answer, so there is
+// ⚠️ It takes no `*http.Request`: the bounded list is the answer, so there is
 // nothing to read off the request — no path variable and no query. The
 // parameter is omitted rather than accepted-and-ignored, which is what the
 // linter refuses and what would otherwise invite a filter to be added here
