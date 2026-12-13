@@ -11,9 +11,11 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 // sessionLedgerBucketName is the bucket the spawn ledger lives in.
@@ -106,6 +108,18 @@ type sessionLedgerStore struct {
 	// until the next write to any row. Reads do not take it; they take the cache
 	// mutex.
 	writeMu sync.Mutex
+	// now and retention bound what List SERVES, without deleting anything.
+	//
+	// ⚠️ A filter, not a prune, and the difference is load-bearing: `Get` still
+	// answers for a row outside the window, so `absent` and `ended` stay
+	// distinguishable — the distinction `docs/session-ledger.md` says a `404`
+	// authorises a caller to act on. A prune would collapse "never spawned" into
+	// "spawned, then deleted", which is a different and worse answer.
+	//
+	// retention <= 0 serves every row, which is the behaviour before this bound
+	// existed and is what a store built for the import command keeps.
+	now       libtime.CurrentDateTimeGetter
+	retention time.Duration
 }
 
 // ledgerListCache holds the decoded rows and their per-row encoded bytes.
@@ -252,6 +266,34 @@ func (c *ledgerListCache) storeEntries(
 func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.fragsLocked(ctx)
+}
+
+// snapshotEntriesAndFrags returns the cached rows and their encoded bytes from the
+// SAME snapshot, under one lock.
+//
+// ⚠️ Two separate reads are not equivalent. `snapshotFrags` and `List` can land on
+// different generations — a write between them replaces the snapshot wholesale — and
+// pairing `frags[i]` with `entries[i]` across the two hands one row another row's
+// body. The window filter needs both, so it takes them together.
+func (c *ledgerListCache) snapshotEntriesAndFrags(
+	ctx context.Context,
+) (SessionLedgerEntries, [][]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded {
+		return nil, nil, false, nil
+	}
+	frags, ok, err := c.fragsLocked(ctx)
+	if err != nil || !ok {
+		return nil, nil, false, err
+	}
+	return c.entries, frags, true, nil
+}
+
+// fragsLocked builds (and caches) the encoded body aligned with c.entries. The
+// caller must hold c.mu.
+func (c *ledgerListCache) fragsLocked(ctx context.Context) ([][]byte, bool, error) {
 	if !c.loaded {
 		return nil, false, nil
 	}
@@ -460,11 +502,72 @@ func upsertSorted(entries SessionLedgerEntries, entry SessionLedgerEntry) Sessio
 // BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 // readable error — the same reason NewAttentionStore is constructed this way.
 func NewSessionLedgerStore(db libkv.DB) SessionLedgerStore {
-	return &sessionLedgerStore{
-		db:      db,
-		entries: libkv.NewStoreTx[string, SessionLedgerEntry](sessionLedgerBucketName),
-		cache:   &ledgerListCache{},
+	return NewSessionLedgerStoreWithRetention(db, nil, 0)
+}
+
+// NewSessionLedgerStoreWithRetention creates a store whose LIST BODY carries only
+// the rows inside retention, measured against now.
+//
+// ⚠️ `List` is NOT filtered — it has three internal consumers that are not the
+// endpoint (the owner-tier spawner chain, the manager wake job, the provenance
+// join), and bounding them would drop a live session out of card routing. The
+// window is applied in `listFragments`, the only path that builds the HTTP body.
+// The rows stay in the store and Get still resolves one outside the window. A zero
+// retention serves everything.
+func NewSessionLedgerStoreWithRetention(
+	db libkv.DB,
+	now libtime.CurrentDateTimeGetter,
+	retention time.Duration,
+) SessionLedgerStore {
+	if now == nil {
+		now = libtime.NewCurrentDateTime()
 	}
+	return &sessionLedgerStore{
+		db:        db,
+		entries:   libkv.NewStoreTx[string, SessionLedgerEntry](sessionLedgerBucketName),
+		cache:     &ledgerListCache{},
+		now:       now,
+		retention: retention,
+	}
+}
+
+// withinRetention keeps a row the window would otherwise drop when it ended
+// inside the window.
+//
+// ⚠️ A row with a null `ended_at` and a spawn older than the window IS dropped,
+// even when the heartbeat still reports the session alive (measured 2026-12-13:
+// one such id). The store cannot see liveness — that lives in the heartbeat and
+// the registry — so this filter cannot keep it. Making the filter join-aware is
+// the fix, and it is tracked on the task rather than guessed at here.
+//
+// ⚠️ **`spawned_at` alone is the wrong key.** A resumed session keeps its
+// original spawn time, so a session spawned seventeen days ago and resumed today
+// would vanish from the list while the registry still holds it — measured
+// 2026-12-13: 38 registry ∪ heartbeat ids had a row older than the 336 h window,
+// one of them a live resumed session. `ended_at` is the row's last activity, so a
+// row whose `ended_at` is inside the window is kept however old its spawn is.
+//
+// This still FILTERS rather than prunes, and `Get` is untouched, so a row outside
+// the window stays resolvable and `absent` and `ended` remain different answers.
+func (s *sessionLedgerStore) withinRetention(entries SessionLedgerEntries) SessionLedgerEntries {
+	if s.retention <= 0 || s.now == nil {
+		return entries
+	}
+	cutoff := s.now.Now().Time().Add(-s.retention)
+	// ⚠️ No capacity hint: the window keeps a small fraction of the store, so
+	// preallocating len(entries) would allocate a full-store-sized slice on every
+	// ListJSON call to hold the few rows that survive.
+	var kept SessionLedgerEntries
+	for _, entry := range entries {
+		if entry.SpawnedAt.Time().After(cutoff) {
+			kept = append(kept, entry)
+			continue
+		}
+		if entry.EndedAt != nil && entry.EndedAt.Time().After(cutoff) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // Post stores one row, keyed by its session id.
@@ -609,6 +712,12 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list session ledger entries failed")
 	}
+	// ⚠️ The window is NOT applied here. `List` has three internal consumers that
+	// are not the list endpoint — the owner-tier spawner chain
+	// (`owner-tier.go`), the manager wake job (`manager-wake-job.go`) and the
+	// provenance join (`provenance.go`) — and a bound applied here would drop a
+	// live long-running session out of card routing and the board's mode map. The
+	// window belongs to the HTTP body, so it is applied in `listFragments`.
 	return s.cache.storeEntries(ctx, gen, entries), nil
 }
 
@@ -693,18 +802,24 @@ func writeLedgerFragments(ctx context.Context, w io.Writer, frags [][]byte) erro
 // the generation, so the list it interrupts is discarded. Retrying is what turns
 // that race into a cache miss instead of an error — the second list runs under the
 // post-write generation and stores cleanly.
+// listFragments returns the encoded rows the LIST ENDPOINT serves, in the cache's
+// order. It is the only place the retention window is applied: `List` stays
+// unfiltered because its internal consumers (owner-tier, the manager wake job, the
+// provenance join) must keep seeing every row — bounding them would drop a live
+// long-running session out of card routing.
 func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		frags, ok, err := s.cache.snapshotFrags(ctx)
+		entries, frags, ok, err := s.cache.snapshotEntriesAndFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
 		}
-		if ok {
-			return frags, nil
+		if !ok {
+			if _, err := s.List(ctx); err != nil {
+				return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+			}
+			continue
 		}
-		if _, err := s.List(ctx); err != nil {
-			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
-		}
+		return s.windowedFragments(entries, frags), nil
 	}
 	return nil, errors.Errorf(ctx, "session ledger list cache did not load")
 }
@@ -715,18 +830,55 @@ func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error
 // list it interrupted, and retrying turns that race into a cache miss.
 func (s *sessionLedgerStore) listIdentityFragments(ctx context.Context) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
+		entries, _, ok, err := s.cache.snapshotEntriesAndFrags(ctx)
+		if err != nil {
+			return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
+		}
+		if !ok {
+			if _, err := s.List(ctx); err != nil {
+				return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
+			}
+			continue
+		}
 		frags, ok, err := s.cache.snapshotIdentityFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
 		}
-		if ok {
-			return frags, nil
+		if !ok {
+			return nil, errors.Errorf(ctx, "session ledger identity cache did not load")
 		}
-		if _, err := s.List(ctx); err != nil {
-			return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
-		}
+		// ⚠️ The SAME retention window the whole-array body applies. Without it the
+		// projection would serve rows the whole array has already dropped, and the
+		// population comparison that catches a truncated route would invert — the
+		// projection would read LARGER than the array it is a subset of.
+		return s.windowedFragments(entries, frags), nil
 	}
 	return nil, errors.Errorf(ctx, "session ledger identity cache did not load")
+}
+// windowedFragments keeps the fragments whose row is inside the window, in the
+// cache's order. A retention of zero means no window, so the whole set is served.
+func (s *sessionLedgerStore) windowedFragments(
+	entries SessionLedgerEntries,
+	frags [][]byte,
+) [][]byte {
+	if s.retention <= 0 || s.now == nil {
+		return frags
+	}
+	kept := s.withinRetention(entries)
+	keep := make(map[string]struct{}, len(kept))
+	for _, entry := range kept {
+		keep[entry.SessionID] = struct{}{}
+	}
+	out := make([][]byte, 0, len(keep))
+	for i, entry := range entries {
+		if i >= len(frags) {
+			break
+		}
+		if _, ok := keep[entry.SessionID]; ok {
+			out = append(out, frags[i])
+		}
+	}
+	return out
 }
 
 // Import adds the rows that are not already present.

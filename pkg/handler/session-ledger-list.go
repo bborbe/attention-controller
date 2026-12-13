@@ -28,12 +28,17 @@ import (
 // adoption block cannot have. (Measured 2026-10-13: 4 of 35 live-and-ledgered
 // sessions were absent from a live roster, this session's own id among them.)
 //
-// ⚠️ It returns EVERY row in both shapes, with no liveness filter and no
-// staleness window — unlike the heartbeat list beside it, which carries a window
-// because its rows expire. A ledger row is permanent by contract: 1480 of the
-// legacy rows still say `running` for workers long dead, and filtering on that
-// would silently drop most of the fleet. The caller joins liveness from the
-// heartbeat store.
+// ⚠️ Both shapes are bounded by the list's retention window — the window
+// bounds the BODY, not the store, so `GET …/{sessionID}` still answers for a
+// row outside it and `absent` and `ended` stay different answers. The
+// projection applies the same window as the whole array, so a caller comparing
+// the two populations sees one a subset of the other.
+//
+// ⚠️ It returns EVERY row in both shapes, with no liveness filter — unlike the
+// heartbeat list beside it, which carries a window because its rows expire. A
+// ledger row is permanent by contract: 1480 of the legacy rows still say
+// `running` for workers long dead, and filtering on that would silently drop
+// most of the fleet. The caller joins liveness from the heartbeat store.
 func NewSessionLedgerListHandler(
 	store pkg.SessionLedgerStore,
 	counter pkg.LedgerProjectionCounter,

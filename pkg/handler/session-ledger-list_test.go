@@ -31,8 +31,9 @@ const handlerLedgerSecondSessionID = "66666666-6666-4666-8666-666666666666"
 // exists to close. Two of its properties are load-bearing and neither was
 // asserted anywhere: it must answer an ARRAY for an empty store (the reader's
 // three-state contract distinguishes `[]` from an unreachable store), and it
-// must return EVERY row with no liveness or staleness filter, because a ledger
-// row is permanent by contract.
+// must return every row inside the list window, with no LIVENESS filter — the
+// window bounds the body, not the store, so a row outside it still answers the
+// per-id route.
 var _ = Describe("SessionLedgerListHandler", func() {
 	var ctx context.Context
 	var db libkv.DB
