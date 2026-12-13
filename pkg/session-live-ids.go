@@ -35,12 +35,17 @@ func NewLiveSessionIDProvider(
 	return &liveSessionIDProvider{
 		heartbeat:   heartbeat,
 		sessionsDir: sessionsDir,
+		readNames:   readSessionNamesWithError,
 	}
 }
 
 type liveSessionIDProvider struct {
 	heartbeat   SessionHeartbeatStore
 	sessionsDir string
+	// readNames is injected rather than called directly so the provider's
+	// dependency on the registry reader is visible at construction, and so a
+	// test can supply a failing reader without a filesystem.
+	readNames func(ctx context.Context, sessionsDir string) (map[string]sessionName, error)
 }
 
 func (p *liveSessionIDProvider) LiveSessionIDs(ctx context.Context) (SessionIDSet, error) {
@@ -52,6 +57,9 @@ func (p *liveSessionIDProvider) LiveSessionIDs(ctx context.Context) (SessionIDSe
 			glog.Warningf("live session ids: heartbeat read failed, using registry only: %v", err)
 		} else {
 			for _, beat := range beats {
+				if ctx.Err() != nil {
+					return ids, nil
+				}
 				if beat.SessionID != "" {
 					ids[beat.SessionID] = struct{}{}
 				}
@@ -59,12 +67,15 @@ func (p *liveSessionIDProvider) LiveSessionIDs(ctx context.Context) (SessionIDSe
 		}
 	}
 
-	if p.sessionsDir != "" {
-		names, err := readSessionNamesWithError(ctx, p.sessionsDir)
+	if p.sessionsDir != "" && p.readNames != nil {
+		names, err := p.readNames(ctx, p.sessionsDir)
 		if err != nil {
 			glog.Warningf("live session ids: registry read failed, using heartbeat only: %v", err)
 		}
 		for sessionID := range names {
+			if ctx.Err() != nil {
+				return ids, nil
+			}
 			if sessionID != "" {
 				ids[sessionID] = struct{}{}
 			}
