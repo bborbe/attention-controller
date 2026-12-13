@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a metrics-only page is no longer recorded as stamping the session.** `indexItem` passed `sessionIDs[0]` as the candidate's stamp, so a page whose `claude_session_id` is empty and whose id appears only in `metrics_sessions` won the stamp rank in `beatsForSession` over a page that genuinely stamps it. Found by the SC2(a) reader comparison over a frozen 15 805-page snapshot: the old file-backed index resolved session `93f59f13…` to `Dev Agents Spawn Nothing…` and the vault-api index to `Correct the Stale Prod Executor…` — one divergence in 8 614 sessions, and a real mis-anchoring. The stamp is now `normalizeSessionID(item.ClaudeSessionID)`, with a spec that fails on the old line. Change set: `pkg/task-index-vaultapi.go`, `pkg/task-index-owners_test.go`, `CHANGELOG.md`.
+
 ## v0.152.0
 
 - fix: **an interrupted Playwright run no longer leaves its spawned binary and temp root behind.** `frontend/e2e/global-setup.ts` spawns the e2e binary `detached` and only `frontend/e2e/global-teardown.ts` kills it, so a runner killed mid-run (Ctrl-C, SIGKILL, a harness timeout) orphaned the binary at PPID 1 — measured 2026-12-12, pid 5671 alive for 16 h at ~40-60 % of a core, holding a port, with its temp root still on disk. macOS has no parent-death signal, so global-setup now spawns a detached supervisor keyed on the runner's pid that SIGKILLs the binary, removes its temp root and deletes the state file when that pid disappears, and records `runnerPid` in the state file so a later run reaps a stale binary only when its runner is provably dead — never a concurrent run's. `support.ts` gains the optional `runnerPid` field. Task: f8429911-be5e-451d-8015-1528b888f9c2
