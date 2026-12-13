@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.152.1
 
 - feat: **the sweep-gate change classifier runs in-process over vault-api.** The job spawned a subprocess copy of the classifier on every change-wake — first `sweep-gate-classify.py`, then the daemon binary's `classify` mode. It now calls `SweepGateGoClassifier`, which resolves the subject's tracked rows through `pkg/vaultapi`, enriches liveness from the session registry plus the heartbeat stamps, applies both stuck branches against the gate's own `busy_since`, and diffs the result against the previous snapshot — reproducing the script's five actionable transitions and its `fail-open` contract, including the once-per-distinct-reason suppression and the once-per-distinct-line crash line. Two places are deliberately not literal translations: the gate feed reads this controller's own store instead of re-reading the store's files, and `Item.AskTool` replaces the script's `detail`-prefix heuristic for telling a Stop closer from a parked call. The spawn, its `sweepGateRunScript` helper and the daemon-binary classifier are deleted, so no child process runs the classifier's rules. Change set: `pkg/sweep-gate-classify.go`, `pkg/sweep-gate-gatefeed.go`, `pkg/sweep-gate-liveness.go`, `pkg/sweep-gate-registry.go`, `pkg/sweep-gate-resolve.go`, `pkg/sweep-gate-stuck.go`, `pkg/sweep-gate-task.go`, `pkg/sweep-gate-notify-job.go`, `main.go`, `pkg/pages-fixture_test.go`, `CHANGELOG.md`.
 
