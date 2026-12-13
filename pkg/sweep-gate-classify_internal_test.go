@@ -20,9 +20,15 @@ import (
 // sweepGateFailingClient fails the first call the classifier makes.
 type sweepGateFailingClient struct {
 	sweepGateFakeClient
+	// message overrides the failure text, so a spec can produce a DISTINCT error
+	// and exercise the per-distinct-text re-notification.
+	message string
 }
 
 func (c *sweepGateFailingClient) ListGoals(_ context.Context) ([]vaultapi.GoalItem, error) {
+	if c.message != "" {
+		return nil, errors.New(c.message)
+	}
 	return nil, errors.New("vault-api is down")
 }
 
@@ -175,6 +181,26 @@ var _ = Describe("sweep gate classifier", func() {
 			Expect(err).To(BeNil())
 			Expect(second.ExitCode).To(Equal(0))
 			Expect(second.Output).To(BeEmpty())
+
+			// A DISTINCT error text notifies again. Captured from the script on
+			// 2026-12-13 (a surviving copy at
+			// ~/Documents/workspaces/claude-sweep-gate-classify/scripts/): run1 rc=10
+			// printed, run2/run3 rc=0 silent, then a different subject rc=10 printed.
+			// The marker compares the whole line, so the suppression is per distinct
+			// text and not a latch.
+			other := NewSweepGateGoClassifier(
+				&sweepGateFailingClient{message: "distinct"}, nil, libtime.NewCurrentDateTime(),
+			)
+			third, err := other.Classify(
+				context.Background(),
+				"Some Goal",
+				"private-personal",
+				"",
+				dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(third.ExitCode).To(Equal(sweepGateClassifyActionableCode))
+			Expect(third.Output).To(HavePrefix("fail-open: classifier error: "))
 		})
 	})
 
