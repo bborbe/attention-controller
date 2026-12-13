@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.152.1
 
 - fix: **a metrics-only page is no longer recorded as stamping the session.** `indexItem` passed `sessionIDs[0]` as the candidate's stamp, so a page whose `claude_session_id` is empty and whose id appears only in `metrics_sessions` won the stamp rank in `beatsForSession` over a page that genuinely stamps it. Found by the SC2(a) reader comparison over a frozen 15 805-page snapshot: the old file-backed index resolved session `93f59f13…` to `Dev Agents Spawn Nothing…` and the vault-api index to `Correct the Stale Prod Executor…` — one divergence in 8 614 sessions, and a real mis-anchoring. The stamp is now `normalizeSessionID(item.ClaudeSessionID)`, with a spec that fails on the old line. Change set: `pkg/task-index-vaultapi.go`, `pkg/task-index-owners_test.go`, `CHANGELOG.md`.
 
