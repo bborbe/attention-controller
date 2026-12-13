@@ -287,7 +287,8 @@ func (n *notifyingAttentionStore) CloseWithReason(
 	return item, nil
 }
 
-// RecordAttempt delegates and signals on success. It is a write, so it wakes// subscribers exactly as every other write here does — a board rendering a
+// RecordAttempt delegates and signals on success. It is a write, so it wakes
+// subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to
 // see it.
 func (n *notifyingAttentionStore) RecordAttempt(

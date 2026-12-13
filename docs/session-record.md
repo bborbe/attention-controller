@@ -171,9 +171,11 @@ value and cannot survive a resume.
 card whose `QuestionID` is not its session record's open question: `question_closed` when the
 record names it as the last one closed, `not_open_question` when the record has moved on. This is
 a producer-side withdrawal of the card, not a statement about the question — the session side
-remains the only closer of a question. An empty id, a missing record, a stale record and a held
-card are each left alone: absence is not a contradiction, a stale record is a snapshot rather than
-a statement about now, and the delivery hold owns its own transition.
+remains the only closer of a question. An empty id, a missing record, a stale record, a card
+younger than the record's own freshness window, and a held card are each left alone: absence is
+not a contradiction, a stale record is a snapshot rather than a statement about now, the card and
+the record are written by two producers whose order is not guaranteed so a fresh card's mismatch
+is lag rather than evidence, and the delivery hold owns its own transition.
 
 ### Close evidence and who may close
 

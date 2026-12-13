@@ -37,7 +37,13 @@ func (a *application) addQuestionReconcile(
 		store,
 		records,
 		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
+		libtime.NewCurrentDateTime(),
 		pkg.QuestionReconcileDefaultInterval,
+		// ⚠️ The grace is the record's own freshness window, not a separate
+		// number: the card and the record are written by two producers, and a card
+		// younger than the time a record is allowed to be catching up must not be
+		// closed on a record that has simply not spoken yet.
+		window,
 	))
 	return nil
 }

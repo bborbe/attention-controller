@@ -508,10 +508,11 @@ func (s *StoreEventSink) bindGateRequestID(
 		return
 	}
 	request.RequestID = question.RequestID
-	// ⚠️ The park's own `tool_use_id` wins over the hook line's when both are
-	// present and the guards above have proven they name the same call: it is the
-	// value the record's `question.id` is derived from, so the card and the record
-	// cannot disagree even if a producer forwards a differently-spelled id.
+	// ⚠️ The park's own `tool_use_id` is the value the record's `question.id` is
+	// derived from, so it fills the question id whenever the hook line carried
+	// none — the case `gateToolUseIDMatches` lets through. A hook line that DID
+	// carry an id keeps it: the guard above refuses a present id that differs, so
+	// by here the two either agree or only the park has one.
 	if question.ToolUseID != "" {
 		request.QuestionID = question.ToolUseID
 	}

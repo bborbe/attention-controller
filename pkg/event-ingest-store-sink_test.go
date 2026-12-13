@@ -294,12 +294,16 @@ var _ = Describe("StoreEventSink", func() {
 			"an AskUserQuestion card's question id is its own tool call, not a permission gate")
 	})
 
-	It("prefers the park's tool_use_id when the guards prove the same call", func() {
+	It("fills the question id from the park when the hook line carried none", func() {
+		// ⚠️ The hook line must carry NO id for this to test anything: with an id
+		// on both sides the two values are equal by the guard, so an assertion on
+		// the result could not tell the park's value from the hook line's.
 		req := bind(
-			permissionAt("tu-1", "Bash: ls"),
-			parked("req-42", "Bash", "tu-1", time.Second),
+			permissionAt("", "Bash: ls"),
+			parked("req-42", "Bash", "tu-park", time.Second),
 		)
-		Expect(req.QuestionID).To(Equal("tu-1"))
+		Expect(req.QuestionID).To(Equal("tu-park"),
+			"the park's tool_use_id is the value the record's question.id derives from")
 	})
 
 	It("leaves the question id empty for a closer, which has no tool call", func() {

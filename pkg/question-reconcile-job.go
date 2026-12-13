@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bborbe/run"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -38,7 +39,7 @@ const (
 	// a second question opening over the first. Fifteen seconds keeps the worst
 	// case short without reading the board more often than the managers already
 	// do.
-	QuestionReconcileDefaultInterval = 15 * time.Second
+	QuestionReconcileDefaultInterval = libtime.Duration(15 * time.Second)
 )
 
 // QuestionReconcileStore is the slice of the attention store this job reads and
@@ -61,17 +62,27 @@ type QuestionReconcileStore interface {
 // record into the read view that says whether it is still live. ⚠️ Both are
 // required: a job without them would close every card on the board, because an
 // absent record reads as "not the open question".
+//
+// clock supplies "now" for the grace guard, and grace is how long a card is left
+// alone after creation — see `reconcile`. ⚠️ The caller passes the record's own
+// freshness window: the guard exists because the card and the record are written
+// by two producers whose order is not guaranteed, so the right grace is exactly
+// the time in which the record is still allowed to be catching up.
 func NewQuestionReconcileJob(
 	store QuestionReconcileStore,
 	records SessionRecordStore,
 	projector SessionRecordProjector,
-	interval time.Duration,
+	clock libtime.CurrentDateTime,
+	interval libtime.Duration,
+	grace libtime.Duration,
 ) run.Func {
 	job := &questionReconcileJob{
 		store:     store,
 		records:   records,
 		projector: projector,
+		clock:     clock,
 		interval:  interval,
+		grace:     grace,
 	}
 	return job.run
 }
@@ -80,7 +91,9 @@ type questionReconcileJob struct {
 	store     QuestionReconcileStore
 	records   SessionRecordStore
 	projector SessionRecordProjector
-	interval  time.Duration
+	clock     libtime.CurrentDateTime
+	interval  libtime.Duration
+	grace     libtime.Duration
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -92,7 +105,7 @@ func (j *questionReconcileJob) run(ctx context.Context) error {
 	if ctx.Err() == nil {
 		j.cycle(ctx)
 	}
-	ticker := time.NewTicker(j.interval)
+	ticker := time.NewTicker(j.interval.Duration())
 	defer ticker.Stop()
 	for {
 		select {
@@ -144,6 +157,17 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// transition, and closing it here would abandon an answer the asking session
 	// is still parked on.
 	if item.State != OpenState || heldCard(item) {
+		return false, false
+	}
+	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and
+	// the record are written by two producers whose order is not guaranteed: the
+	// hook event that creates the card can reach the store before the session's
+	// writer has posted the record naming that question, so for a freshly created
+	// card an idle or differently-named record is LAG, not a contradiction — and
+	// closing on it would retire a card whose session is still parked on it. The
+	// grace is the record's own freshness window (two writer ticks), so a card that
+	// outlives it has had a full window in which its writer could speak.
+	if j.grace > 0 && j.clock.Now().Time().Before(item.CreatedAt.Time().Add(j.grace.Duration())) {
 		return false, false
 	}
 	// ⚠️ An empty question id is NOT a mismatch. It means the producer could not

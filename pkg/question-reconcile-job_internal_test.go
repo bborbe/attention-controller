@@ -74,12 +74,15 @@ var _ = Describe("questionReconcileJob", func() {
 	})
 
 	// job builds the reconciler under test with an explicit read clock, so the
-	// freshness verdict is deterministic.
+	// freshness verdict is deterministic, and the same clock for the grace guard.
 	job := func(readClock libtime.CurrentDateTime) *questionReconcileJob {
 		return &questionReconcileJob{
 			store:     store,
 			records:   records,
 			projector: NewSessionRecordProjector(readClock, window),
+			clock:     readClock,
+			interval:  QuestionReconcileDefaultInterval,
+			grace:     window,
 		}
 	}
 
@@ -108,6 +111,43 @@ var _ = Describe("questionReconcileJob", func() {
 			},
 		}
 	}
+
+	It("leaves a freshly created card alone", func() {
+		// ⚠️ The card and the record are written by two producers, so a card that
+		// is younger than the grace window must not be closed on a record that has
+		// simply not caught up yet — the mismatch here is LAG, not evidence.
+		writeRecord(permissionRecord("tu-2"))
+		card := openCard("tu-1")
+		card.CreatedAt = writeClock.Now()
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a card younger than the grace window is not evidence yet")
+	})
+
+	It("closes a card once it is older than the grace window", func() {
+		writeRecord(permissionRecord("tu-2"))
+		card := openCard("tu-1")
+		card.CreatedAt = writeClock.Now().Add(-(window + libtime.Duration(time.Second)))
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(HaveKeyWithValue(
+			ItemID("card-1"), NotOpenQuestionCloseReason,
+		), "past the grace window the record has had a full window to speak")
+	})
+
+	It("leaves the board alone when the read fails", func() {
+		store.board = Items{openCard("tu-1")}
+		store.readErr = stderrors.New("board unavailable")
+
+		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
+		Expect(store.closed).To(BeEmpty(),
+			"a failed board read closes nothing")
+	})
 
 	It("leaves a card alone when it names the record's open question", func() {
 		writeRecord(permissionRecord("tu-1"))
