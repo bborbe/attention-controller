@@ -125,10 +125,14 @@ export default function App() {
     (itemID: string, status: number, body: string) => {
       const failure =
         status === 0
-          ? { text: `Answer failed - ${body}`, stale: false }
+          ? { text: `Answer failed - ${body}`, stale: false, reload: false }
           : answerFailureMessage(status, body);
       updateCardState(itemID, { note: { text: failure.text, error: true } });
-      if (failure.stale) window.setTimeout(load, STALE_RELOAD_MS);
+      if (failure.reload) {
+        window.setTimeout(() => window.location.reload(), STALE_RELOAD_MS);
+      } else if (failure.stale) {
+        window.setTimeout(load, STALE_RELOAD_MS);
+      }
     },
     [load],
   );
@@ -265,21 +269,29 @@ export default function App() {
           {SWITCH}
           <span className="switch-label">Hide flagged</span>
         </button>
-        <button
-          type="button"
-          className="board-filter hidden-filter"
-          role="switch"
-          data-hidden-filter
-          aria-checked={filters.hiddenOn}
-          onClick={toggleHidden}
-        >
-          {SWITCH}
-          <span className="switch-label">Hide hidden cards</span>
-        </button>
-        {hiddenHidden > 0 ? (
-          <span className="hidden-count" data-hidden-count>
-            {hiddenHidden} hidden
-          </span>
+        {/* Rendered only when it has something to act on: on a board with
+            nothing hidden the switch was an inert control the operator read as
+            broken (2026-12-12, 21 rows and 0 hidden). It stays while
+            `hidden=none` is on the URL, so a revealed board can be re-hidden. */}
+        {hiddenHidden > 0 || !filters.hiddenOn ? (
+          <>
+            <button
+              type="button"
+              className="board-filter hidden-filter"
+              role="switch"
+              data-hidden-filter
+              aria-checked={filters.hiddenOn}
+              onClick={toggleHidden}
+            >
+              {SWITCH}
+              <span className="switch-label">Hide cards you hid</span>
+            </button>
+            {hiddenHidden > 0 ? (
+              <span className="hidden-count" data-hidden-count>
+                {hiddenHidden} hidden
+              </span>
+            ) : null}
+          </>
         ) : null}
         <span className="stream-stale" data-stream-stale hidden={tracking}>
           Not tracking the store - showing the last known state.

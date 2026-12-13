@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -120,6 +121,11 @@ var (
 	baseURL     string
 	proc        *exec.Cmd
 	tts         *ttsStub
+	wrapper     *wrapperStub
+	// permGateSeq numbers the permission cards a spec pushes, so each card's
+	// RequestID tracks the wrapperStub's per-session counter (which advances on
+	// each /answer). Reset per spec alongside wrapper.reset().
+	permGateSeq int
 
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -167,6 +173,84 @@ func (s *ttsStub) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.says = nil
+}
+
+// wrapperStub stands in for the claude-wrapper the answer-delivery arm posts to.
+//
+// ⚠️ It exists so the suite exercises the PRODUCT's own delivery arm — the
+// attentionWatcherJob and headlessAnswerDelivery, registered by
+// `-probe-delivery-url` — with only the external sink stubbed. `deliveries`
+// counts the answer/message requests that actually reached it, which is what
+// SC2 reads: a probe-only shim that wrote `delivered` directly would leave it at
+// zero.
+//
+// ⚠️ The pending question is per-session and ADVANCES on each answer rather than
+// clearing. `AwaitRelease` only confirms a release when the wrapper stops naming
+// the answered request; clearing to "no question" would also release, but then
+// the NEXT card on the same session would probe `none` and be refused. Advancing
+// keeps one card's release observable while leaving a fresh question for the next.
+type wrapperStub struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	requests int            // answer + message calls that reached the stub
+	pending  map[string]int // sessionID -> request counter (0 = none yet)
+}
+
+func newWrapperStub() *wrapperStub {
+	stub := &wrapperStub{pending: map[string]int{}}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /api/1.0/sessions/<id>            (GET  = Probe)
+		// /api/1.0/sessions/<id>/answer      (POST = AnswerViaWrapper)
+		// /api/1.0/sessions/<id>/message     (POST = DeliverMessage)
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 4 || parts[0] != "api" || parts[2] != "sessions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sessionID := parts[3]
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && len(parts) == 4:
+			if stub.pending[sessionID] == 0 {
+				stub.pending[sessionID] = 1
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": "running",
+				"mode":  "headless",
+				"question": map[string]string{
+					"request_id": fmt.Sprintf("req-%s-%d", sessionID, stub.pending[sessionID]),
+				},
+			})
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "answer":
+			stub.requests++
+			stub.pending[sessionID]++
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "message":
+			stub.requests++
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	return stub
+}
+
+// deliveries returns how many answer/message requests reached the stub.
+func (s *wrapperStub) deliveries() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+// reset clears the request count and pending questions between specs.
+func (s *wrapperStub) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = 0
+	s.pending = map[string]int{}
 }
 
 // writeSessionRegistry creates a hermetic session registry holding one live
@@ -293,19 +377,47 @@ func buildBinary(repoRoot, out string) error {
 // hermetic registry, and waits for /healthz. The spawn ledger is NOT a flag any
 // more — it is a bucket in the binary's own BoltDB, seeded through the
 // /api/1.0/session-ledger endpoint once this returns (see seedLedger).
+//
+// ⚠️ `-probe-mode` is the harness's whole isolation, not a convenience. Without
+// it the suite starts the FULL production job set against the operator's
+// machine: the sweep-gate job publishes to prod and wakes managers, the metrics
+// push reads TeamVault and pushes to the prod VictoriaMetrics, the heartbeat
+// watch runs kubectl against nuke-prod, and the transcript/state jobs write
+// under ~/.claude. That is not hypothetical — leaked e2e binaries did exactly
+// this on 2026-12-04, and a "scratch" probe woke a real manager on 2026-12-10.
+// `-datadir` isolates only the store; every other path is a setting this
+// harness must set. Probe mode registers no outward job at all (see
+// probe_mode_wiring.go), so the suite can only ever touch its own temp dir.
+//
+// ⚠️ The heartbeat directory is passed explicitly for the same reason: its
+// default is the supervisor's live store, and a board read loads it. Probe mode
+// skips the watcher, but the read path is a route rather than a job, so the
+// directory itself has to be hermetic.
 func startBinary(port int) error {
 	proc = exec.Command(binPath,
 		"-listen", fmt.Sprintf("127.0.0.1:%d", port),
 		"-datadir", filepath.Join(tmpRoot, "data"),
 		"-sessions-dir", sessionsDir,
 		"-tts-url", tts.server.URL,
+		// ⚠️ Registers the REAL answer-delivery arm against the stub wrapper, so
+		// the suite exercises the product's own delivery path rather than a
+		// probe-only settle shim. Without it `-probe-mode` skips the arm and every
+		// held card stays open forever (see probe_mode_wiring.go).
+		"-probe-delivery-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
+		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
 		// Empty disables the legacy pane-addressed jump listener. It is passed
 		// explicitly because its default is a real address (127.0.0.1:1337),
 		// which the suite must not bind.
 		"-jump-listen", "",
+		"-probe-mode",
 		"-v", "2",
 	)
+	// ⚠️ Its own process group, so AfterSuite can kill the whole tree. Probe
+	// mode spawns no children, but a bare Kill leaves a helper or a re-exec'd
+	// child behind the moment one appears — and the leaked parentless controller
+	// binaries on 2026-12-04 are exactly what this prevents.
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	proc.Stdout, proc.Stderr = os.Stderr, os.Stderr
 	if err := proc.Start(); err != nil {
 		return err
@@ -355,6 +467,7 @@ var _ = BeforeSuite(func() {
 	Expect(writeSessionRegistry(sessionsDir)).To(Succeed())
 
 	tts = newTTSStub()
+	wrapper = newWrapperStub()
 
 	binPath = filepath.Join(tmpRoot, "attention-controller")
 	Expect(buildBinary(repoRoot, binPath)).To(Succeed())
@@ -377,6 +490,25 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 })
 
+var _ = BeforeEach(func() {
+	// ⚠️ Reset the wrapper stub per spec so a spec's delivery count is its own.
+	// SC2 asserts `wrapper.deliveries()` after one answered permission card; without
+	// this reset the counter accumulates across specs and the assertion is meaningless.
+	wrapper.reset()
+	permGateSeq = 0
+})
+
+// nextPermGate returns the gate request id for the next permission card a spec
+// pushes, in lockstep with wrapperStub's per-session counter: after the per-spec
+// reset the stub's first Probe reports `req-<session>-1`, the next after an
+// /answer reports `req-<session>-2`, and so on. A permission card must carry the
+// id its gate will report at delivery time, or `deliverPermission` fails closed
+// ("no gate request id") and the card never settles.
+func nextPermGate(sessionID string) string {
+	permGateSeq++
+	return fmt.Sprintf("req-%s-%d", sessionID, permGateSeq)
+}
+
 var _ = AfterSuite(func() {
 	if browser != nil {
 		_ = browser.Close()
@@ -385,11 +517,19 @@ var _ = AfterSuite(func() {
 		_ = pw.Stop()
 	}
 	if proc != nil && proc.Process != nil {
+		// Kill the whole group, not just the direct child: the binary starts in
+		// its own process group (see startBinary), so this also reaches anything
+		// it spawned. A leaked binary is not merely wasteful — outside probe mode
+		// it keeps publishing to prod, which is the 2026-12-04 incident.
+		_ = syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
 		_ = proc.Process.Kill()
 		_, _ = proc.Process.Wait()
 	}
 	if tts != nil && tts.server != nil {
 		tts.server.Close()
+	}
+	if wrapper != nil && wrapper.server != nil {
+		wrapper.server.Close()
 	}
 	if tmpRoot != "" {
 		_ = os.RemoveAll(tmpRoot)
@@ -444,7 +584,14 @@ func pushOfKind(payload, dedupKey string, kind pkg.ProducerKind) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
-		OperatorOnly:    true,
+		// ⚠️ OperatorOnly, or the card never renders on this board. The board
+		// keeps only operator-targeted items (`operatorTargetedItems`), and the
+		// store routes a card from an UNOWNED session to the fleet — the fixture
+		// session has no goal, no topic and no spawner, so `ownerTierOf` ends the
+		// chain at `FleetTarget`. Without this the store accepts the push (201) and
+		// every spec that waits for a row times out: measured 2026-12-11, 60 of 66
+		// specs red on an untouched master for exactly this reason.
+		OperatorOnly: true,
 	}
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
@@ -478,8 +625,8 @@ func pushQuestions(payload, dedupKey string) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
-		// See pushOfKind: without this the row is fleet-targeted and the
-		// operator board never renders it.
+		// OperatorOnly for the reason pushOfKind gives: an unowned fixture session
+		// routes to the fleet, and the operator board renders only operator items.
 		OperatorOnly: true,
 		Questions: pkg.Questions{
 			{

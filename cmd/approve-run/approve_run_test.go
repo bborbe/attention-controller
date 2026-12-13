@@ -624,7 +624,7 @@ var _ = Describe("httpStoreClient.RecordAttempt", func() {
 		}))
 		DeferCleanup(server.Close)
 
-		client := newHTTPStoreClient(server.URL, "")
+		client := newHTTPStoreClient(server.URL, "", httpTimeout)
 		expected := libtime.NewCurrentDateTime().Now()
 		err := client.RecordAttempt(
 			context.Background(),

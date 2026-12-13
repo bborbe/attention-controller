@@ -139,6 +139,64 @@ func heldCard(item Item) bool {
 	return item.State == OpenState && item.AnsweredAt != nil
 }
 
+// holdsAnswer reports whether Answer must leave the card OPEN (held) instead of
+// settling it `answered`.
+//
+// ⚠️ It is the answer-time half of the hold, and it covers every answer with
+// something to DELIVER — not only `permission` cards. A `permission` card always
+// holds (the wrapper is parked on it, and the click is not the delivery). Every
+// other class holds exactly when its answer carries content an arm must type; an
+// answer with nothing to carry (an `ack`, a hidden dismissal, a no-content
+// supervisor answer) settles immediately, because no arm will ever look and a
+// hold would leave it open forever.
+//
+// Measured 2026-12-12 on item 6365e5cd658b4590df14a880e07cd476: a `message` pick
+// card settled `answered` at 12:00:26 while the carrier was still refusing at
+// 12:01:17, so the board showed an answer the asking session did not have.
+func holdsAnswer(item Item) bool {
+	return item.AnswerMechanism == PermissionAnswerMechanism || answerCarriesDelivery(item)
+}
+
+// cardAnswered reports whether the card carries an answer an ANSWER ARM may act
+// on: settled `answered`, or HELD (open + answered_at) and therefore awaiting
+// delivery.
+//
+// ⚠️ The arms that execute an answer (the menu arm, the compact trio) keyed on
+// `State == AnsweredState` alone. Since the hold now covers every deliverable
+// answer, that test would make them skip a held card and its answer would never
+// be executed. They ask this predicate instead, which is the same question the
+// delivery arm asks.
+func cardAnswered(item Item) bool {
+	return item.State == AnsweredState || heldCard(item)
+}
+
+// stateAfterAnswer writes the state an answer leaves behind, once the park
+// decision is known.
+//
+// ⚠️ Extracted from Answer to keep that method inside the lint's cognitive
+// complexity bound — the same reason parkForEvidence lives in its own function.
+//
+// Three cases, and each one is a rule rather than a default:
+//   - parked: the card waits for its claimed artifact; the park already set the
+//     state and nothing here touches it.
+//   - prior == answered: a `permission` card's ARM write carrying `resolved_by`.
+//     The card is settled, and moving it back to open would put a settled gate
+//     on the board.
+//   - otherwise: HELD (open + answered_at) when the answer carries something to
+//     deliver, settled immediately when it carries nothing. `answered` means the
+//     asking session has it, so no card can read answered over an answer whose
+//     last verdict is `retry`.
+func stateAfterAnswer(item *Item, prior State, parked bool) {
+	if parked || prior == AnsweredState {
+		return
+	}
+	if holdsAnswer(*item) {
+		item.State = OpenState
+		return
+	}
+	item.State = AnsweredState
+}
+
 // heldCloseAllowed validates Close's held-card guard.
 //
 // ⚠️ A HELD card — open with answered_at set — is an answer the store recorded
@@ -150,20 +208,54 @@ func heldCard(item Item) bool {
 // the live board, nine `permission` cards left the open set `retrying` and
 // carrying no undeliverable marker this way.
 //
-// ⚠️ It refuses ONLY the no-arm close. The board's corner X names
-// `attention-board`, and the operator's 2026-11-21 ruling keeps that control on
-// every dimmed card, held included; its close records the abandonment rather
-// than hiding it (recordCloseAttempt upgrades a still-`retrying` record to the
-// undeliverable marker). See [[Attention Item Schema]] § The corner X's dimmed
-// row and § The held card.
-func heldCloseAllowed(ctx context.Context, item Item, itemID ItemID, answeredBy string) error {
-	if !heldCard(item) || answeredBy != "" {
+// ⚠️ It refuses a close in TWO shapes, and the second one is the one the counter
+// needed. The board's corner X names `attention-board` and the operator's
+// 2026-11-21 ruling keeps that control on every dimmed card, held included — so
+// an arm-named close is legal. But legal is not enough: when NO delivery arm has
+// ever written a record for the answer, that close retires an answer nothing has
+// looked at, and `countLostAnswer` then counts it as lost from the trail's
+// absence alone. Measured 2026-12-13: eight such closes since the 2026-12-03
+// baseline (counter 46 → 55), one of them the card that asked how to take the
+// zero-increment window. The operator's ruling of the same day is to keep
+// counting those losses and stop the path: a corner X may retire a held card
+// only once an arm has looked at the answer.
+//
+// ⚠️ The never-attempted refusal is what preserves the operator's ability to
+// clear a genuinely undeliverable card: the delivery arm writes `retrying` on
+// its first look and the undeliverable marker at AttentionDeliveryBound, so the
+// card becomes closable exactly when something is known about the answer. The
+// refusal is bounded by the arm's own cadence, not by a deadline of its own.
+// See [[Attention Item Schema]] § The corner X's dimmed row and § The held card.
+func heldCloseAllowed(
+	ctx context.Context,
+	item Item,
+	itemID ItemID,
+	answeredBy string,
+	attempt *DeliveryAttempt,
+	attemptErr error,
+) error {
+	if !heldCard(item) {
+		return nil
+	}
+	if answeredBy == "" {
+		return errors.Wrapf(
+			ctx,
+			ErrHeldCardCloseNeedsArm,
+			"item %s holds an undelivered answer; a close naming no arm cannot retire it",
+			itemID,
+		)
+	}
+	// ⚠️ An unreadable trail is treated as never-attempted, not as "an arm
+	// looked": the two failures are not symmetric. Refusing costs the operator a
+	// retry; allowing would abandon an answer on the strength of a read that
+	// failed.
+	if attemptErr == nil && attempt != nil {
 		return nil
 	}
 	return errors.Wrapf(
 		ctx,
-		ErrHeldCardCloseNeedsArm,
-		"item %s holds an undelivered answer; a close naming no arm cannot retire it",
+		ErrHeldCardNeverAttempted,
+		"item %s holds an undelivered answer no delivery arm has looked at; it becomes closable once an arm records an attempt",
 		itemID,
 	)
 }

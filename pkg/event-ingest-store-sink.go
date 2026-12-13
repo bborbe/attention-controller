@@ -461,6 +461,16 @@ func (s *StoreEventSink) bindGateRequestID(
 	record EventIngestRecord,
 	request *PushRequest,
 ) {
+	// The harness's own id for the gated call is the question's stable id, and
+	// it is the same value the session record carries as `question.id`
+	// (`docs/session-record.md` § The question id). It is stamped for EVERY kind
+	// that has one — a permission prompt and an AskUserQuestion alike — because
+	// the card must carry its question from creation, not learn it at answer
+	// time. A closer carries none: its id is `<session_id>:closer:<turn-key>`,
+	// which this producer does not yet compute.
+	if record.ToolUseID != "" {
+		request.QuestionID = record.ToolUseID
+	}
 	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
 		return
 	}
@@ -498,6 +508,14 @@ func (s *StoreEventSink) bindGateRequestID(
 		return
 	}
 	request.RequestID = question.RequestID
+	// ⚠️ The park's own `tool_use_id` is the value the record's `question.id` is
+	// derived from, so it fills the question id whenever the hook line carried
+	// none — the case `gateToolUseIDMatches` lets through. A hook line that DID
+	// carry an id keeps it: the guard above refuses a present id that differs, so
+	// by here the two either agree or only the park has one.
+	if question.ToolUseID != "" {
+		request.QuestionID = question.ToolUseID
+	}
 }
 
 // stampWorkerMode records the wrapper's own statement about the session.

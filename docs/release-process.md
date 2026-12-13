@@ -4,9 +4,25 @@ How a change reaches a `vX.Y.Z` tag in this repo, and the gate that stands betwe
 
 ## The release is a side effect of the merge
 
-`.maintainer.yaml` sets `release.autoRelease: true`. When a commit lands on `master` carrying a non-empty `## Unreleased` section in `CHANGELOG.md`, the `github-release` watcher emits a release task and `github-releaser-agent` rewrites `## Unreleased` → `## vX.Y.Z`, commits, tags and pushes. There is no manual release step and no human in the loop after the merge button.
+`.maintainer.yaml` sets `release.autoRelease: true`. When a commit lands on `master` carrying a non-empty `## Unreleased` section in `CHANGELOG.md`, the `github-release` watcher emits a release task and `github-releaser-agent` rewrites `## Unreleased` → `## vX.Y.Z`, commits, tags and pushes. The tag and the Release object are the bot's; attaching the signed assets is one local step (below).
 
 That is the whole reason the gate sits at the pull request: **the merge is the last moment a person is involved.** Anything not checked before the merge is not checked at all.
+
+## Attaching the signed assets — a local step
+
+All four Darwin binaries are signed with the `bborbe local codesign` certificate from this Mac's login keychain, so that a `brew upgrade --cask` installs bytes whose designated requirement is still `identifier "de.bborbe.attention-controller" and certificate leaf = H"…"` — the thing TCC matches — instead of a `cdhash` that changes with every build. This repo is public, so the signing key is never a GitHub secret and there is no CI release job: `.github/workflows/release.yml` is deleted.
+
+After the bot has published the tag and the Release, on the Mac that holds the key and on the tagged commit:
+
+```bash
+make release         # goreleaser release --clean: signs, uploads assets, pushes the cask
+make release-check   # goreleaser release --snapshot --clean: builds and signs, publishes nothing
+```
+
+`scripts/release.sh` refuses before any build starts when the identity is absent from the login keychain or when `HEAD` is not tagged, so a release can never publish unsigned bytes. It takes both `GITHUB_TOKEN` and `HOMEBREW_TAP_TOKEN` from `gh auth token` — no second credential is stored. Signing happens in `scripts/sign-darwin.sh`, wired as a build hook on each of the four build entries, so the archive, `checksums.txt` and the cask `sha256` all describe the signed bytes. Each binary carries its own identifier (`de.bborbe.attention-controller`, `-approve-run`, `-permission-answer-hook`, `attention-log-event`); a shared one would let a grant on the board match its clients.
+
+The cask's postflight still strips `com.apple.quarantine`: the binaries are signed but not notarized (no paid Apple Developer Program membership), so a quarantined copy would otherwise be blocked by Gatekeeper. Re-signing the installed Caskroom copy after install remains forbidden — the signature must come from the artifact.
+
 
 Do not rename `## Unreleased` → `## vX.Y.Z`, do not create a local tag, and do not push a release commit — the bot owns the release commit, and a local copy of it races the bot for the same version number.
 

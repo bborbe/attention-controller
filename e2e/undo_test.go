@@ -38,8 +38,9 @@ func pushPermission(payload, dedupKey string) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.PermissionAnswerMechanism,
-		// See pushOfKind in board_test.go: without this the row is
-		// fleet-targeted and the operator board never renders it.
+		RequestID:       nextPermGate(e2eSessionID),
+		// OperatorOnly for the reason pushOfKind gives: an unowned fixture session
+		// routes to the fleet, and the operator board renders only operator items.
 		OperatorOnly: true,
 	}
 	raw, err := json.Marshal(request)

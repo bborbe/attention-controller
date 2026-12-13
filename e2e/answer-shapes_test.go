@@ -56,6 +56,11 @@ func pushCardFor(sessionID string, request pkg.PushRequest) string {
 	if request.InterruptClass == "" {
 		request.InterruptClass = pkg.InterruptClass("pick")
 	}
+	// ⚠️ OperatorOnly, or the card never renders on this board: the board keeps
+	// only operator-targeted items, and the store routes a card from an unowned
+	// session (the fixture has no goal, topic or spawner) to the fleet. See
+	// pushOfKind in board_test.go for the measurement.
+	request.OperatorOnly = true
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
 	resp, err := http.Post(baseURL+"api/1.0/attention", "application/json", bytes.NewReader(raw))
@@ -678,11 +683,15 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-allow",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="allow"]`)
 
 		Expect(answeredItem(itemID).Decision).To(Equal(pkg.Decision("allow")))
+		// SC2: the answer reached the wrapper through the PRODUCT's delivery arm — a
+		// probe-only shim that wrote `delivered` directly would leave the stub at zero.
+		Expect(wrapper.deliveries()).To(Equal(1))
 	})
 
 	It("stores Deny on a permission card as decision deny", func() {
@@ -691,6 +700,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-deny",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="deny"]`)
@@ -728,6 +738,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 				Payload:         pkg.Payload("Write: /tmp/" + fixture.dedupKey),
 				InterruptClass:  pkg.InterruptClass("approve"),
 				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       nextPermGate(e2eSessionID),
 			})
 			page = newPage("")
 
@@ -786,6 +797,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "e2e: a lost-race Allow renders the store's own message",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 
 		page, err := browser.NewPage()
