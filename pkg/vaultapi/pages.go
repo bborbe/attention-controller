@@ -72,6 +72,15 @@ type Pages struct {
 // gaining or losing its `topics:` declaration is a hand edit, not a hot path.
 const declarationTTL = time.Minute
 
+// bodySweepBudget is the total time one `## Goals` body sweep may take.
+//
+// ⚠️ It exists because the per-request timeout alone does not bound the sweep:
+// `requestTimeout` is 5 s and the sweep reads every topic page, so 29 topics
+// would stall the escalation path for up to ~145 s on a slow vault-api. The
+// budget is the ceiling that matters — a sweep that cannot finish in it yields
+// no index this pass, which fails open instead of delaying the routing.
+const bodySweepBudget = 5 * time.Second
+
 // NewPages returns a snapshot reader over client.
 func NewPages(client Client) *Pages {
 	return &Pages{client: client, ttl: pagesTTL}
@@ -297,10 +306,22 @@ func (p *Pages) topicFromGoalSection(
 	}
 	p.mu.Unlock()
 
+	// ⚠️ The sweep carries its own total budget, not just the client's per-request
+	// one. `requestTimeout` is 5 s, so an un-budgeted sweep over 29 topics would
+	// block this caller for up to ~145 s whenever vault-api is slow — and this is
+	// the escalation path, where a stall delays the very routing it is fixing.
+	// A blown budget degrades to "index not built this pass", never to a stall.
+	sweepCtx, cancel := context.WithTimeout(ctx, bodySweepBudget)
+	defer cancel()
+
 	index := make(map[string]string, len(topics))
 	read := 0
 	for _, topic := range topics {
-		page, err := p.client.GetPage(ctx, topic.Path)
+		if err := sweepCtx.Err(); err != nil {
+			glog.V(2).Infof("vault pages: topic body sweep stopped early: %v", err)
+			break
+		}
+		page, err := p.client.GetPage(sweepCtx, topic.Path)
 		if err != nil {
 			glog.V(2).Infof("vault pages: read topic page %s failed: %v", topic.Path, err)
 			continue
@@ -317,11 +338,17 @@ func (p *Pages) topicFromGoalSection(
 		// caching an empty one, which would read as "no topic lists any goal".
 		return "", false
 	}
-	p.mu.Lock()
-	p.bodyGoals = index
-	p.bodyGoalsAt = time.Now()
+	// ⚠️ Cache only a COMPLETE sweep. A partial index cached for a minute would
+	// silently un-resolve every goal living in a topic this pass could not read,
+	// which is the defect this change fixes arriving through the back door. A
+	// partial answer is still returned, uncached, so the caller gets what is known.
+	if read == len(topics) {
+		p.mu.Lock()
+		p.bodyGoals = index
+		p.bodyGoalsAt = time.Now()
+		p.mu.Unlock()
+	}
 	title, ok := index[goal]
-	p.mu.Unlock()
 	return title, ok
 }
 
