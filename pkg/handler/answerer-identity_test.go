@@ -39,6 +39,41 @@ func (f *fakeVerifier) VerifyValues(_ handler.Presented) handler.AnswererIdentit
 	return handler.AnswererIdentity{Outcome: handler.AnswererUnverified}
 }
 
+// fixedVerifier returns one identity whatever it is asked, so a spec can pin
+// what the observer does with an outcome rather than re-testing the verifier.
+type fixedVerifier struct {
+	identity handler.AnswererIdentity
+}
+
+func (f *fixedVerifier) Verify(*http.Request, string, string) handler.AnswererIdentity {
+	return f.identity
+}
+
+func (f *fixedVerifier) VerifyValues(handler.Presented) handler.AnswererIdentity {
+	return f.identity
+}
+
+// identityRecorder captures what the observer wrote, so a spec can assert the
+// line the production sink would have emitted. Without the port there is
+// nothing to assert against — glog's files are not readable from a spec, which
+// is why the port exists.
+type identityRecorder struct {
+	entries []handler.IdentityEntry
+}
+
+func (r *identityRecorder) Observed(entry handler.IdentityEntry) {
+	r.entries = append(r.entries, entry)
+}
+
+// dropCounter records the drops the observer published.
+type dropCounter struct {
+	calls int
+}
+
+func (c *dropCounter) AnswererObservationDroppedTotalCounterInc() {
+	c.calls++
+}
+
 var _ = Describe("BoardTokenVerifier", func() {
 	request := func(boardToken string) *http.Request {
 		req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/answer", nil)
@@ -130,5 +165,75 @@ var _ = Describe("AnswererObserver", func() {
 		// this spec would never reach its assertion.
 		observer.Observe(pkg.ItemID("i2"), handler.Presented{Declared: "operator"})
 		Consistently(func() bool { return true }, 100*time.Millisecond).Should(BeTrue())
+	})
+
+	// ⚠️ The observe build exists to produce a reading, and returning early on a
+	// verified identity made that reading impossible: a correct token path wrote
+	// no line at all, so "0 verified, ever" was what a working build printed.
+	// Both outcomes must reach the same line, under the same prefix.
+	It("writes a line for a verified answer, so a correct token path is observable", func() {
+		recorder := &identityRecorder{}
+		observer := handler.NewAnswererObserver(
+			&fixedVerifier{identity: handler.AnswererIdentity{
+				Arm:     "operator",
+				Outcome: handler.AnswererVerified,
+				Reason:  "board token matched",
+			}},
+			4,
+			handler.WithIdentityLogger(recorder),
+		)
+		observer.Start(context.Background())
+		observer.Observe(pkg.ItemID("i-verified"), handler.Presented{Declared: "operator"})
+
+		Eventually(func() int { return len(recorder.entries) }, time.Second).Should(Equal(1))
+		entry := recorder.entries[0]
+		Expect(entry.Outcome).To(Equal(handler.AnswererVerified))
+		Expect(entry.ItemID).To(Equal(pkg.ItemID("i-verified")))
+		Expect(entry.Declared).To(Equal("operator"))
+		Expect(entry.Derived).To(Equal("operator"))
+		Expect(entry.Reason).To(Equal("board token matched"))
+	})
+
+	It("writes a line for an unverified answer, on the same path", func() {
+		recorder := &identityRecorder{}
+		observer := handler.NewAnswererObserver(
+			&fixedVerifier{identity: handler.AnswererIdentity{
+				Arm:     "operator",
+				Outcome: handler.AnswererUnverified,
+				Reason:  "operator arm claimed without a matching board token",
+			}},
+			4,
+			handler.WithIdentityLogger(recorder),
+		)
+		observer.Start(context.Background())
+		observer.Observe(pkg.ItemID("i-unverified"), handler.Presented{Declared: "operator"})
+
+		Eventually(func() int { return len(recorder.entries) }, time.Second).Should(Equal(1))
+		Expect(recorder.entries[0].Outcome).To(Equal(handler.AnswererUnverified))
+	})
+
+	// ⚠️ A full queue drops the observation and writes no line, so without a
+	// count a missing line is indistinguishable from a verified one. The drop
+	// must also stay off the settlement path: Observe returns regardless.
+	It("counts an observation dropped on a full queue and still returns", func() {
+		counter := &dropCounter{}
+		// Never started: the queue is unread, so the second send finds it full —
+		// the same `default:` branch a saturated worker takes, with no race.
+		observer := handler.NewAnswererObserver(
+			&fakeVerifier{},
+			1,
+			handler.WithObservationDropCounter(counter),
+		)
+
+		done := make(chan struct{})
+		go func() {
+			observer.Observe(pkg.ItemID("i-first"), handler.Presented{})
+			observer.Observe(pkg.ItemID("i-dropped"), handler.Presented{})
+			close(done)
+		}()
+		Eventually(done, time.Second).Should(BeClosed())
+
+		Expect(counter.calls).To(Equal(1))
+		Expect(observer.Dropped()).To(Equal(uint64(1)))
 	})
 })

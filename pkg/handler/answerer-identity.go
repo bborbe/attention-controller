@@ -258,7 +258,65 @@ type answerObservation struct {
 	presented Presented
 }
 
-// AnswererObserver records unverified answers off the settlement path.
+// IdentityEntry is one answerer-identity observation, as a value rather than a
+// format string.
+//
+// ⚠️ It exists because the line is a criterion: a spec cannot read glog's files,
+// so a line nobody can assert against is a line nobody can prove. Both outcomes
+// travel through it — a verified answer writes the same line as a refused one,
+// with Outcome naming which happened — so a reader counts verified answers
+// instead of inferring them from the absence of failures.
+type IdentityEntry struct {
+	// ItemID is the card the answer named.
+	ItemID pkg.ItemID
+	// Declared is the arm the body claimed, evidence and never proof.
+	Declared string
+	// Derived is the arm the check established.
+	Derived string
+	// Outcome is what the check established.
+	Outcome AnswererOutcome
+	// Reason names which check passed or why none did.
+	Reason string
+}
+
+// IdentityLogger records one answerer-identity observation.
+//
+// It is a port for the same reason RefusalLogger is one, and it must never be
+// able to fail the answer: the answer has already settled by the time it is
+// called. Implementations are expected to swallow their own failures, and the
+// observer recovers a panic regardless.
+type IdentityLogger interface {
+	Observed(entry IdentityEntry)
+}
+
+// NewGlogIdentityLogger returns the production sink: one V(1) line per
+// observation, verified or not.
+func NewGlogIdentityLogger() IdentityLogger {
+	return glogIdentityLogger{}
+}
+
+// glogIdentityLogger writes the observation to glog.
+type glogIdentityLogger struct{}
+
+// Observed writes the line and swallows a sink failure.
+//
+// glog's own writers can abort the process on an I/O error; an audit line must
+// not be able to do that, so the write is guarded the same way the observer's
+// is. The format is unchanged from the failure-only line this replaces, which
+// is what keeps both outcomes greppable under one `answerer identity` prefix.
+func (glogIdentityLogger) Observed(entry IdentityEntry) {
+	defer func() { _ = recover() }()
+	glog.V(1).Infof(
+		"answerer identity %s item=%q declared=%q derived=%q reason=%q",
+		entry.Outcome.String(),
+		entry.ItemID.String(),
+		entry.Declared,
+		entry.Derived,
+		entry.Reason,
+	)
+}
+
+// AnswererObserver records answerer identities off the settlement path.
 //
 // ⚠️ It exists because observation must never change which answer settles. The
 // verification it defers can take registry locks, scan a directory, or block on
@@ -267,21 +325,71 @@ type answerObservation struct {
 // So the request path does one non-blocking send, and everything else happens on
 // a single worker that recovers its own panics.
 type AnswererObserver struct {
-	verifier AnswererVerifier
-	queue    chan answerObservation
-	once     sync.Once
-	dropped  uint64
-	mu       sync.Mutex
+	verifier    AnswererVerifier
+	identityLog IdentityLogger
+	drops       pkg.AnswererObservationCounter
+	queue       chan answerObservation
+	once        sync.Once
+	dropped     uint64
+	mu          sync.Mutex
+}
+
+// AnswererObserverOption configures an observer without widening the
+// constructor every caller already uses.
+type AnswererObserverOption func(*AnswererObserver)
+
+// WithIdentityLogger overrides the sink an observation is written to, so a spec
+// can read the entry back instead of asserting against a glog file.
+func WithIdentityLogger(logger IdentityLogger) AnswererObserverOption {
+	return func(o *AnswererObserver) {
+		if logger != nil {
+			o.identityLog = logger
+		}
+	}
+}
+
+// WithObservationDropCounter makes a dropped observation countable.
+//
+// ⚠️ Without it a drop is invisible: the observer writes no line when the queue
+// is full, so a missing `answerer identity` line cannot be told apart from a
+// verified one. The counter is the observable, and it is incremented on the same
+// non-blocking path the drop happens on.
+func WithObservationDropCounter(counter pkg.AnswererObservationCounter) AnswererObserverOption {
+	return func(o *AnswererObserver) {
+		o.drops = counter
+	}
 }
 
 // NewAnswererObserver creates an observer with a bounded queue. A full queue
 // drops the observation rather than blocking the answer: losing an audit line is
 // recoverable, delaying a settlement is not.
-func NewAnswererObserver(verifier AnswererVerifier, size int) *AnswererObserver {
+func NewAnswererObserver(
+	verifier AnswererVerifier,
+	size int,
+	options ...AnswererObserverOption,
+) *AnswererObserver {
 	if size <= 0 {
 		size = 1024
 	}
-	return &AnswererObserver{verifier: verifier, queue: make(chan answerObservation, size)}
+	observer := &AnswererObserver{
+		verifier:    verifier,
+		identityLog: NewGlogIdentityLogger(),
+		queue:       make(chan answerObservation, size),
+	}
+	for _, option := range options {
+		option(observer)
+	}
+	return observer
+}
+
+// Dropped is the number of observations this observer has dropped.
+func (o *AnswererObserver) Dropped() uint64 {
+	if o == nil {
+		return 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.dropped
 }
 
 // Start runs the worker until ctx is done. Calling it twice is a no-op.
@@ -307,7 +415,12 @@ func (o *AnswererObserver) Start(ctx context.Context) {
 }
 
 // Observe enqueues without blocking. A nil observer, or a full queue, is a
-// silent drop — the answer path must not depend on this succeeding.
+// drop — the answer path must not depend on this succeeding.
+//
+// ⚠️ A drop is counted, never logged here: this branch is the one place the
+// answer path must stay free of I/O, and a log sink can block. The counter is
+// the observable — without it a missing line reads as verified, dropped, or not
+// wired, three states a reader cannot tell apart.
 func (o *AnswererObserver) Observe(itemID pkg.ItemID, presented Presented) {
 	if o == nil {
 		return
@@ -318,10 +431,17 @@ func (o *AnswererObserver) Observe(itemID pkg.ItemID, presented Presented) {
 		o.mu.Lock()
 		o.dropped++
 		o.mu.Unlock()
+		if o.drops != nil {
+			o.drops.AnswererObservationDroppedTotalCounterInc()
+		}
 	}
 }
 
 // record does the verification and the logging, and survives either failing.
+//
+// ⚠️ Every outcome is written, verified included. Returning early on a verified
+// identity made the observe build report zero verified answers for a correct
+// token path — the measurement this build exists to produce could not exist.
 func (o *AnswererObserver) record(obs answerObservation) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -331,17 +451,13 @@ func (o *AnswererObserver) record(obs answerObservation) {
 		}
 	}()
 	identity := o.verifier.VerifyValues(obs.presented)
-	if identity.Outcome == AnswererVerified {
-		return
-	}
-	o.nonfatalLog(
-		"answerer identity %s item=%q declared=%q derived=%q reason=%q",
-		identity.Outcome.String(),
-		obs.itemID.String(),
-		obs.presented.Declared,
-		identity.Arm,
-		identity.Reason,
-	)
+	o.identityLog.Observed(IdentityEntry{
+		ItemID:   obs.itemID,
+		Declared: obs.presented.Declared,
+		Derived:  identity.Arm,
+		Outcome:  identity.Outcome,
+		Reason:   identity.Reason,
+	})
 }
 
 // nonfatalLog writes a line and swallows a sink failure. glog's own writers can
@@ -354,21 +470,21 @@ func (o *AnswererObserver) nonfatalLog(format string, args ...any) {
 // ObserveAnswererIdentity is the inline fallback used where no observer is
 // wired — the specs and any caller that has not moved to the observer yet. It
 // logs synchronously and is not on the production answer path.
+//
+// ⚠️ Like the observer's worker, it writes the verified outcome too: the two
+// paths must agree, or a build that falls back here would look like a build
+// with a broken token check.
 func ObserveAnswererIdentity(
 	ctx context.Context,
 	itemID pkg.ItemID,
 	declaredAnsweredBy string,
 	identity AnswererIdentity,
 ) {
-	if identity.Outcome == AnswererVerified {
-		return
-	}
-	glog.V(1).Infof(
-		"answerer identity %s item=%q declared=%q derived=%q reason=%q",
-		identity.Outcome.String(),
-		itemID.String(),
-		declaredAnsweredBy,
-		identity.Arm,
-		identity.Reason,
-	)
+	NewGlogIdentityLogger().Observed(IdentityEntry{
+		ItemID:   itemID,
+		Declared: declaredAnsweredBy,
+		Derived:  identity.Arm,
+		Outcome:  identity.Outcome,
+		Reason:   identity.Reason,
+	})
 }
