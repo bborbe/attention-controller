@@ -378,6 +378,27 @@ describe("Card manager park card", () => {
     expect(corner?.getAttribute("data-corner-act")).toBe("hide");
   });
 
+  it("renders answer controls on a question park card and keeps the X a HIDE", () => {
+    const item = {
+      ...parkItem("park-question", "cron", "park:4046cac2"),
+      answer_mechanism: "message",
+      ask_tool: "AskUserQuestion",
+      options: [{ label: "Hook" }, { label: "Card text" }],
+    } as BoardItem;
+    const { container } = renderCard(item);
+    // The answer form is the control the operator is meant to use — this is the
+    // whole point of the question park card.
+    expect(container.querySelector("form.answer")).not.toBeNull();
+    expect(container.querySelector("[data-option='Hook']")).not.toBeNull();
+    expect(container.querySelector("[data-option='Card text']")).not.toBeNull();
+    // Still no Acknowledge: this card is answered, not acknowledged.
+    expect(container.querySelector("[data-ack]")).toBeNull();
+    // And the corner still HIDES. A close would write the park: row that
+    // managerAnswerSuppresses reads as "answered", silencing a live gate.
+    const corner = container.querySelector("[data-corner-x]");
+    expect(corner?.getAttribute("data-corner-act")).toBe("hide");
+  });
+
   it("keeps Acknowledge on an ordinary ack card, whose X is not a hide", () => {
     const { container } = renderCard(parkItem("ack-other", "cron", "mcp-version-gap:x"));
     expect(container.querySelector("[data-ack]")).not.toBeNull();

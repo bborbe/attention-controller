@@ -55,8 +55,15 @@ type application struct {
 	DataDir     string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
-	ProbeMode   bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
-	deniedWatch pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	ProbeMode bool `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
+	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
+	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
+	// the harness runs a stub wrapper at this URL, so the arm is real and only the
+	// external sink is stubbed. Empty keeps the arm skipped, so a plain probe is
+	// still fully inert. See probe_mode_wiring.go.
+	ProbeDeliveryURL string               `required:"false" arg:"probe-delivery-url"          env:"PROBE_DELIVERY_URL"          usage:"with -probe-mode, register the real answer-delivery arm against this claude-wrapper URL (empty keeps the arm skipped)"                           default:""`
+	deniedWatch      pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
 	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
 	// vaultPages() so it can carry the denial handler that start-up installs.
 	vaultPagesValue *vaultapi.Pages
@@ -1378,7 +1385,7 @@ func (a *application) addInProcessJobs(
 	claims pkg.ClaimStore,
 ) error {
 	if a.ProbeMode {
-		a.addProbeModeJobs(ctx, runner, store, tasks)
+		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims)
 		return nil
 	}
 	runner.Add(ctx, pkg.NewMetricsPushJob(
@@ -1450,32 +1457,6 @@ func (a *application) addInProcessJobs(
 	)
 }
 
-// addAttentionWatcherDeliveryJob registers the answer-delivery arm: the one job
-// that carries an answered card toward its session.
-//
-// ⚠️ It is a function rather than an inline call because addAttentionWatcherJobs
-// sits at the linter's length bound, and the registration's argument list is the
-// part that grows.
-func addAttentionWatcherDeliveryJob(
-	ctx context.Context,
-	runner run.ConcurrentRunner,
-	store pkg.AttentionStore,
-	carrier pkg.PaneCarrier,
-	headless pkg.HeadlessAnswerDeliverer,
-	signaller pkg.AnsweredSignaller,
-	claims pkg.ClaimStore,
-) {
-	runner.Add(ctx, pkg.NewAttentionWatcherJob(
-		store,
-		carrier,
-		headless,
-		pkg.AttentionWatcherDeliveryInterval,
-		libtime.NewCurrentDateTime(),
-		pkg.WithAttentionWatcherSignaller(signaller),
-		pkg.WithAttentionWatcherClaims(claims),
-	).Run)
-}
-
 // addAttentionWatcherJobs registers the jobs ported from the Python
 // attention-watcher: event ingest, event prune, answer delivery, menu answers,
 // the routine-gate settle arm, expired manager holds, the context crossing scan
@@ -1543,22 +1524,12 @@ func (a *application) addAttentionWatcherJobs(
 		)),
 		pkg.EventIngestInterval,
 	).Run)
-	// The ANSWERED line goes to the process's own stdout because that is where
-	// the Python watcher's `ANSWERED <id>` line came from. ONE signaller serves
-	// all four arms, so the vocabulary and the in-process dedupe map are shared.
-	signaller := pkg.NewAnsweredSignaller(pkg.NewAnsweredSignalRecorder(os.Stdout))
-	// The headless delivery arm carries an answer into a session with no pane,
-	// which is the normal shape for every `sdk-cli` worker. Its cwd and task come
-	// from the item's own provenance, resolved through the SAME resolver the board
-	// renders from, so the turn cannot name a task the board does not show.
-	headless := pkg.NewHeadlessAnswerDelivery(
-		store,
-		wrapper,
-		pkg.NewProvenanceAnswerContext(provenance),
-		libtime.NewCurrentDateTime(),
-		pkg.WithHeadlessAnswerSignaller(signaller),
+	// The ONE signaller and headless deliverer are shared by the delivery arm and
+	// the menu arm; the helper builds them, registers the delivery job, and hands
+	// both back so the menu arm wires the same instances.
+	signaller, headless := addAnswerDeliveryArms(
+		ctx, runner, store, wrapper, provenance, carrier, claims,
 	)
-	addAttentionWatcherDeliveryJob(ctx, runner, store, carrier, headless, signaller, claims)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
 		carrier,
