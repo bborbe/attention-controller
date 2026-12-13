@@ -14,8 +14,8 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
-// NewSessionLedgerListHandler creates the handler that answers the whole
-// spawn ledger at once.
+// NewSessionLedgerListHandler creates the handler that answers the bounded
+// spawn-ledger list — every row inside the list window, in one body.
 //
 // ⚠️ **This is the endpoint that replaces the frozen roster.** The defect it
 // closes is not a missing row and not a colliding key: the supervisor builds
@@ -27,11 +27,16 @@ import (
 // adoption block cannot have. (Measured 2026-10-13: 4 of 35 live-and-ledgered
 // sessions were absent from a live roster, this session's own id among them.)
 //
-// ⚠️ It returns EVERY row, with no liveness filter and no staleness window —
-// unlike the heartbeat list beside it, which carries a window because its rows
-// expire. A ledger row is permanent by contract: 1480 of the legacy rows still
-// say `running` for workers long dead, and filtering on that would silently
-// drop most of the fleet. The caller joins liveness from the heartbeat store.
+// ⚠️ It returns every row **inside the list window** — the window bounds the
+// BODY, not the store, so `GET …/{sessionID}` still answers for a row outside it
+// and `absent` and `ended` stay different answers. The window is the row's last
+// activity (`spawned_at`, or `ended_at` when set, because a resumed session keeps
+// its original spawn time) against `--session-ledger-retention`, default 336h.
+//
+// There is deliberately no liveness filter: a ledger row is permanent, 1480 of
+// the legacy rows still say `running` for workers long dead, and filtering on
+// that would silently drop most of the fleet. The caller joins liveness from the
+// heartbeat store.
 func NewSessionLedgerListHandler(store pkg.SessionLedgerStore) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
@@ -42,7 +47,7 @@ func NewSessionLedgerListHandler(store pkg.SessionLedgerStore) http.Handler {
 	)
 }
 
-// ⚠️ It takes no `*http.Request`: the whole ledger is the answer, so there is
+// ⚠️ It takes no `*http.Request`: the bounded list is the answer, so there is
 // nothing to read off the request — no path variable and no query. The
 // parameter is omitted rather than accepted-and-ignored, which is what the
 // linter refuses and what would otherwise invite a filter to be added here
