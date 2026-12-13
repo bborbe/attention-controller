@@ -125,10 +125,14 @@ export default function App() {
     (itemID: string, status: number, body: string) => {
       const failure =
         status === 0
-          ? { text: `Answer failed - ${body}`, stale: false }
+          ? { text: `Answer failed - ${body}`, stale: false, reload: false }
           : answerFailureMessage(status, body);
       updateCardState(itemID, { note: { text: failure.text, error: true } });
-      if (failure.stale) window.setTimeout(load, STALE_RELOAD_MS);
+      if (failure.reload) {
+        window.setTimeout(() => window.location.reload(), STALE_RELOAD_MS);
+      } else if (failure.stale) {
+        window.setTimeout(load, STALE_RELOAD_MS);
+      }
     },
     [load],
   );

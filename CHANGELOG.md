@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the board reloads on a refused answer so a stale token self-heals.** `answerFailureMessage` now returns `reload` for a `401`/`403` — the answer route's only identity refusal — and both answer call sites reload the document instead of showing a raw error. A tab loaded before the controller restarted holds the previous process's board token, so its answers are refused until a manual refresh; the reload replaces the token with the current one, which is the only way the page can prove the operator's channel again. A stale card still re-reads in place; only a stale token reloads. Change set: `frontend/src/itemView.ts`, `frontend/src/Card.tsx`, `frontend/src/App.tsx`, `frontend/src/itemView.test.ts`, `CHANGELOG.md`. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
+
 ## v0.152.0
 
 - fix: **an interrupted Playwright run no longer leaves its spawned binary and temp root behind.** `frontend/e2e/global-setup.ts` spawns the e2e binary `detached` and only `frontend/e2e/global-teardown.ts` kills it, so a runner killed mid-run (Ctrl-C, SIGKILL, a harness timeout) orphaned the binary at PPID 1 — measured 2026-12-12, pid 5671 alive for 16 h at ~40-60 % of a core, holding a port, with its temp root still on disk. macOS has no parent-death signal, so global-setup now spawns a detached supervisor keyed on the runner's pid that SIGKILLs the binary, removes its temp root and deletes the state file when that pid disappears, and records `runnerPid` in the state file so a later run reaps a stale binary only when its runner is provably dead — never a concurrent run's. `support.ts` gains the optional `runnerPid` field. Task: f8429911-be5e-451d-8015-1528b888f9c2
