@@ -216,7 +216,9 @@ var _ = Describe("SessionLedgerListHandler", func() {
 		projection := "/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label"
 
 		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
-		Expect(listURL(target, projection).Body.String()).To(ContainSubstring(handlerLedgerSessionID))
+		Expect(
+			listURL(target, projection).Body.String(),
+		).To(ContainSubstring(handlerLedgerSessionID))
 
 		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSecondSessionID))).To(BeNil())
 		Expect(
@@ -237,7 +239,11 @@ var _ = Describe("SessionLedgerListHandler", func() {
 		Expect(listURL(target, projection).Body.String()).To(ContainSubstring(`"role":"agent"`))
 
 		role := json.RawMessage(`"manager"`)
-		_, found, err := store.Patch(ctx, handlerLedgerSessionID, pkg.SessionLedgerPatch{"role": role})
+		_, found, err := store.Patch(
+			ctx,
+			handlerLedgerSessionID,
+			pkg.SessionLedgerPatch{"role": role},
+		)
 		Expect(err).To(BeNil())
 		Expect(found).To(BeTrue())
 		Expect(listURL(target, projection).Body.String()).To(ContainSubstring(`"role":"manager"`))

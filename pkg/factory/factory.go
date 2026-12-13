@@ -92,8 +92,9 @@ func CreateSessionHeartbeatListHandler(
 func CreateSessionRecordPostHandler(
 	store pkg.SessionRecordStore,
 	tokens *handler.ChildTokenRegistry,
+	samplers *handler.SessionRefusalSamplers,
 ) http.Handler {
-	return handler.NewSessionRecordPostHandler(store, tokens)
+	return handler.NewSessionRecordPostHandler(store, tokens, samplers)
 }
 
 // CreateSessionRecordGetHandler creates the handler that answers one session's
