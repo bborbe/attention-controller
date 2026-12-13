@@ -59,6 +59,13 @@ type ManagerGateState struct {
 	// the session already holds an open store item, or when the transcript
 	// yielded no pending call.
 	Prompt string
+	// AskTool is the pending tool's own name when the park is an
+	// AskUserQuestion — the fact that lets the park card carry answer controls
+	// instead of only reporting the park. Empty for every other park.
+	AskTool string
+	// Options are the pending question's option labels, so a park card can
+	// render one answer control per option. Empty whenever AskTool is.
+	Options AnswerOptions
 }
 
 // ManagerGateStates is a collection of ManagerGateState.

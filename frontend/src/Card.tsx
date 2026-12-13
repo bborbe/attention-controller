@@ -100,8 +100,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   // as "this park is answered" and the wake job never re-posts. Hiding leaves
   // the item open, so the re-post stays suppressed by the open item existing
   // and the retract still closes it when the pane resolves.
-  const parkHeld =
-    ack && !dimmed && item.producer_kind === "cron" && (item.dedup_key ?? "").startsWith("park:");
+  //
+  // ⚠️ TWO predicates, and the split is load-bearing. `parkCard` is the identity
+  // — the corner X must HIDE on both shapes, because a close silences the gate
+  // either way. `parkHeld` additionally withholds the Acknowledge button, which
+  // only an `ack` card would otherwise draw: a question park is a `message` card
+  // carrying the pending question's options, and the answer form is what the
+  // operator is meant to use.
+  const parkCard =
+    !dimmed && item.producer_kind === "cron" && (item.dedup_key ?? "").startsWith("park:");
+  const parkHeld = ack && parkCard;
   const view = boardViewOf(item);
   const prov = view.provenance;
   // The risk the card RENDERS is the server-derived level, which may be raised
@@ -260,9 +268,10 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   // The corner X is the mechanism's own dominant act: on a record (answered or
   // store-held) it closes; on a permission card it is Deny (through the hold); on
   // an ack card it is Acknowledge; on a message card it is the hidden answer; on
-  // a park card it HIDES, because a close there would silence a live gate.
+  // a park card — either shape — it HIDES, because a close there would silence a
+  // live gate.
   function cornerX() {
-    if (parkHeld) {
+    if (parkCard) {
       void hideCard();
       return;
     }
@@ -508,16 +517,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       data-flagged={item.flagged_at ? "true" : "false"}
     >
       {/* Every card carries the corner X. On a park card its act is HIDE, not
-          close — see parkHeld above; `data-corner-act` lets a spec tell the two
+          close — see parkCard above; `data-corner-act` lets a spec tell the two
           apart without inferring it from the label. */}
       <button
         type="button"
         className="corner-x"
         data-corner-x
-        data-corner-act={parkHeld ? "hide" : undefined}
+        data-corner-act={parkCard ? "hide" : undefined}
         onClick={cornerX}
         aria-label={
-          parkHeld
+          parkCard
             ? "Hide this card from the board (the gate stays open)"
             : permission && !dimmed
               ? "Deny this request"

@@ -33,7 +33,7 @@ func managerRepostPushRequest(
 	return PushRequest{
 		ProducerID:      ProducerID(request.ProducerID),
 		ProducerKind:    CronProducerKind,
-		ProvenanceClass: ExplicitProvenanceClass,
+		ProvenanceClass: managerRepostProvenance(request),
 		LivenessRef:     LivenessRef("session:" + request.ProducerID),
 		DedupKey:        request.DedupKey,
 		InterruptClass:  managerRepostInterruptClass,
@@ -41,16 +41,34 @@ func managerRepostPushRequest(
 		Payload:         request.Payload,
 		AnswerMechanism: request.AnswerMechanism,
 		Options:         request.Options,
+		AskTool:         request.AskTool,
 		ExpiresAt:       &expiresAt,
 	}
+}
+
+// managerRepostProvenance is the provenance class the re-post declares.
+//
+// ⚠️ An answerable park card MUST declare `hook`. `MenuQuestionsOf` refuses any
+// item whose ProvenanceClass is not `hook`, so an `explicit` question card would
+// render its options and then never be picked up by the arm that types the
+// answer into the pane — buttons that accept a click and do nothing. The park's
+// pending call came from a harness hook record, so `hook` is also the honest
+// class. An ack card keeps `explicit`: it is a re-presentation, not a hook event.
+func managerRepostProvenance(request ManagerRepostRequest) ProvenanceClass {
+	if request.AskTool != "" {
+		return HookProvenanceClass
+	}
+	return ExplicitProvenanceClass
 }
 
 // managerParkCardArmClose reports whether a close naming answeredBy would retire
 // an open manager park card. Only the wake job's re-post produces `park:` keys,
 // and it produces them as a cron producer; the producer kind keeps a session
-// that happens to choose a `park:` dedup key out of this rule. Only the `ack`
-// shape is held: a `message` park card is answered, not closed, and its answer
-// is a real path to the session.
+// that happens to choose a `park:` dedup key out of this rule. Both shapes are
+// held: a `message` park card is answered, never closed — an arm-caused close
+// writes a `park:` row that `managerAnswerSuppresses` reads as "this park is
+// answered", so a close would silence a live gate exactly as it does on an `ack`
+// card.
 //
 // ⚠️ The shape itself lives in orphanedParkCard, shared with the reaper: the two
 // differ ONLY in the arm, and a second copy of the predicate would let the
