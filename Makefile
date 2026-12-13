@@ -108,6 +108,11 @@ INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The plugin-version-census reading is a client binary installed from this repo:
+# the Go port of claude-supervisor's scripts/plugin-version-census.py. It has its
+# own target (install-plugin-version-census) so a client install never swaps the
+# daemon binary.
+INSTALL_PLUGIN_CENSUS_BIN ?= $(HOME)/.local/bin/attention-controller-plugin-version-census
 # The attention-store reading is a client binary installed from this repo: the Go
 # port of claude-supervisor's scripts/attention-store.py, printing the store's
 # open-item count and per-producer split. It has its own target
@@ -304,6 +309,21 @@ install-board-count:
 		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the plugin-version-census reading, so installing
+# it never swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-plugin-version-census
+install-plugin-version-census:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_PLUGIN_CENSUS_BIN))"
+	@set -e; \
+		stage="$(INSTALL_PLUGIN_CENSUS_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/plugin-version-census; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_PLUGIN_CENSUS_BIN)"
 
 # Builds, signs and installs ONLY the attention-store reading, so installing it
 # never swaps the daemon binary. Mirrors the board-count staging block.
