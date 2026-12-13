@@ -83,6 +83,18 @@ type application struct {
 	// plausibly reach while stopping the unbounded accumulation that made the
 	// list 1,600 rows and 318 KB.
 	SessionHeartbeatRetention string `required:"false" arg:"session-heartbeat-retention" env:"SESSION_HEARTBEAT_RETENTION" usage:"how long a posted session heartbeat row is kept before the store prunes it"                                                                      default:"168h"`
+	// SessionLedgerRetention bounds how far back the session-ledger LIST answers.
+	//
+	// ⚠️ It FILTERS, it does not prune: the rows stay in the store and `Get`
+	// still resolves one outside the window, so `absent` and `ended` stay
+	// distinguishable. Measured 2026-12-12: the list had grown to 9 015 rows /
+	// 22.2 MB, one per session spawned since 2026-09-14, for a fleet of ~54 live
+	// sessions — every consumer decodes the whole body every 5 s.
+	//
+	// Fourteen days keeps every row a resume or a stop can plausibly reach
+	// (measured growth ~36 rows/hour, so ~1 400 rows / ~1.6 MB) while cutting
+	// the body by an order of magnitude.
+	SessionLedgerRetention string `required:"false" arg:"session-ledger-retention" env:"SESSION_LEDGER_RETENTION" usage:"how far back the session-ledger list answers; rows stay in the store and Get still resolves them" default:"336h"`
 	// SessionHeartbeatDir is the heartbeat store directory. ⚠️ Empty resolves
 	// to the EXISTING supervisor store (`~/.local/state/claude-supervisor/live`)
 	// rather than to a new one — this endpoint extends that store, and the
@@ -502,7 +514,13 @@ func (a *application) createStoreDeps(
 	// attention store and the HTTP server share it. A second instance would
 	// carry a second ledgerListCache — a second retained copy of every encoded
 	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
-	sessionLedger := pkg.NewSessionLedgerStore(db)
+	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	if err != nil {
+		return storeDeps{}, err
+	}
+	sessionLedger := pkg.NewSessionLedgerStoreWithRetention(
+		db, nil, time.Duration(*ledgerRetention),
+	)
 
 	rawStore, err := a.createAttentionStore(
 		ctx, db, livenessChecker, boardMetrics, sessionLedger, tasks,
@@ -714,30 +732,6 @@ func parseSessionHeartbeatWindow(ctx context.Context, raw string) (libtime.Durat
 	return *window, nil
 }
 
-// parseSessionHeartbeatRetention resolves the session-heartbeat retention bound
-// and refuses a non-positive one.
-//
-// ⚠️ **A zero or negative retention is a startup error, not a value to accept.**
-// The prune compares `at` against `now - retention`, so either value makes every
-// row expired on the first reconcile — deleting the whole store at startup,
-// including rows a reader still needs. Same rule, same reason as the sibling
-// window parser.
-func parseSessionHeartbeatRetention(
-	ctx context.Context,
-	raw string,
-) (*libtime.Duration, error) {
-	retention, err := libtime.ParseDuration(ctx, raw)
-	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "parse session heartbeat retention '%s' failed", raw)
-	}
-	if *retention <= 0 {
-		return nil, errors.Errorf(
-			ctx, "session heartbeat retention must be positive, got '%s'", raw,
-		)
-	}
-	return retention, nil
-}
-
 // registerSessionHeartbeatRoutes wires the session-heartbeat endpoints under
 // /api/1.0/.
 //
@@ -791,13 +785,14 @@ func registerSessionHeartbeatRoutes(
 // read. Identity comes from the ledger and liveness from the heartbeat, and a
 // service that joined them here would be inventing a third answer neither store
 // owns — the split `registry-rehydrate.mjs` keeps on the Node side.
-func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore) {
+func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore,
+	counter pkg.LedgerProjectionCounter) {
 	router.Path("/api/1.0/session-ledger").
 		Methods(http.MethodPost).
 		Handler(factory.CreateSessionLedgerPostHandler(store))
 	router.Path("/api/1.0/session-ledger").
 		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerListHandler(store))
+		Handler(factory.CreateSessionLedgerListHandler(store, counter))
 	router.Path("/api/1.0/session-ledger/{sessionID}").
 		Methods(http.MethodGet).
 		Handler(factory.CreateSessionLedgerGetHandler(store))
@@ -1268,7 +1263,7 @@ func (a *application) createHTTPServer(
 		// BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 		// readable error. The bucket is separate from the attention items', so
 		// the two lifetimes stay independent.
-		registerSessionLedgerRoutes(router, sessionLedger)
+		registerSessionLedgerRoutes(router, sessionLedger, deps.boardMetrics)
 
 		// ⚠️ Two listeners, one process — this is the fold's whole claim, and it
 		// is why SC1's evidence is `lsof` naming ONE pid on both ports. Both run

@@ -141,10 +141,14 @@ func CreateSessionLedgerGetHandler(store pkg.SessionLedgerStore) http.Handler {
 	return handler.NewSessionLedgerGetHandler(store)
 }
 
-// CreateSessionLedgerListHandler creates the handler that answers the whole
-// spawn ledger at once — the read that replaces the supervisor's frozen roster.
-func CreateSessionLedgerListHandler(store pkg.SessionLedgerStore) http.Handler {
-	return handler.NewSessionLedgerListHandler(store)
+// CreateSessionLedgerListHandler creates the handler that answers the spawn
+// ledger — the whole array, or its identity projection when `?fields=` asks for
+// it — the read that replaces the supervisor's frozen roster.
+func CreateSessionLedgerListHandler(
+	store pkg.SessionLedgerStore,
+	counter pkg.LedgerProjectionCounter,
+) http.Handler {
+	return handler.NewSessionLedgerListHandler(store, counter)
 }
 
 // CreateAttentionAnswerHandler creates the handler that applies an answer as an
@@ -190,7 +194,7 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	liveness pkg.SessionLivenessChecker,
 	boardToken string,
 	childTokens *handler.ChildTokenRegistry,
-	refusals pkg.AnswerRefusalCounter,
+	counters pkg.AnswererCounters,
 ) http.Handler {
 	observationOn := liveness != nil && answererObservationEnabled()
 	enforcementOn := liveness != nil && answererEnforcementEnabled()
@@ -204,7 +208,14 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	}
 	var observer *handler.AnswererObserver
 	if observationOn {
-		observer = handler.NewAnswererObserver(verifier, 0)
+		// The drop counter rides the same value the refusal counter does: a
+		// missing `answerer identity` line must be distinguishable from a
+		// verified one, and the queue-full branch writes no line.
+		observer = handler.NewAnswererObserver(
+			verifier,
+			0,
+			handler.WithObservationDropCounter(counters),
+		)
 		observer.Start(context.Background())
 	}
 	// A nil enforcement leaves the request path untouched — observation and
@@ -214,7 +225,7 @@ func CreateAttentionAnswerHandlerWithLiveness(
 	if enforcementOn {
 		enforcement = verifier
 	}
-	return handler.NewAttentionAnswerHandlerWithObserver(store, observer, enforcement, refusals)
+	return handler.NewAttentionAnswerHandlerWithObserver(store, observer, enforcement, counters)
 }
 
 // answererEnforcementEnabled reads the ENFORCEMENT switch, which is deliberately

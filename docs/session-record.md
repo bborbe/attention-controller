@@ -70,11 +70,11 @@ The contract is identical for both session types. Only the writer and the channe
 
 | | Headless (wrapper-owned, stream-json) | Interactive tab (WezTerm pane) |
 |---|---|---|
-| **The one writer** | `claude-wrapper`, the daemon that holds the child, reading the child's event stream | The tab's own session-side writer, fed by the session's hook events. The nearest thing today is the per-session supervisor MCP server's 30 s timer — the only producer the heartbeat counts as proof of self-posting (`AC/pkg/session-heartbeat.go`, `source: mcp-timer`) |
+| **The one writer** | `claude-wrapper`, the daemon that holds the child, reading the child's event stream | **`claude-wrapper` too** — the same daemon, reading the tab's own hook files (`heartbeat-state/<sid>.json`, `<sid>.open.json`, `<sid>.events.jsonl`) and posting the record. The tab's hooks stay the source of truth; the daemon is the writer. One writer for both session types (`CS/pkg/tab_record_writer.go`) |
 | **Write endpoint** | `POST /api/1.0/session-record/{sessionID}/observed` | The same route |
 | **Read endpoint** | `GET /api/1.0/session-record/{sessionID}` for one, `GET /api/1.0/session-record` for all | The same routes |
 | **Change stream** | `GET /api/1.0/session-record/stream` | The same route |
-| **What identifies the writer** | The per-child token minted at spawn, sent as `X-Child-Token` beside `X-Child-Session` — already the mechanism the answer store uses (`AC/pkg/handler/child-token.go`) | The same per-session token, minted for the tab at session start |
+| **What identifies the writer** | The per-child token minted at spawn, sent as `X-Child-Token` beside `X-Child-Session` — already the mechanism the answer store uses (`AC/pkg/handler/child-token.go`) | The same per-session token, minted and bound for the tab by the daemon through `POST /api/1.0/attention-child-token` (a tab the daemon did not spawn is bound on the spawner credential it already holds) |
 
 ⚠️ **The store accepts an observed write from the session's own writer and from nobody else.**
 A write that does not carry the token for the session id in its path is refused with **`403`**,
@@ -251,11 +251,16 @@ written; each blocks a reader relying on that field without a fallback.
 
 ### bborbe/claude-supervisor
 
-5. **How does a live idle tab stay inside the freshness window?** A tab that fires no hook has no
-   event to write, so the 30 s timer is the only thing that keeps it fresh. Today that timer is
-   the supervisor MCP server's (`server/heartbeat.mjs`), whose rows are the only ones the
-   heartbeat counts as self-posted. *Decides:* the claude-supervisor owner — whether the existing
-   timer becomes the record's tab writer, or a different process is named.
+5. **How does a live idle tab stay inside the freshness window?** **Answered: `claude-wrapper`.**
+   The tab's own hooks stay the source of truth — `heartbeat-state` records activity at the event,
+   `attention-log-event` records the question and its close — and the daemon reads those
+   per-session files and posts the record, exactly as it posts a headless child's from that
+   child's event stream. The daemon's tab arm re-posts every 30 s when the files are unchanged,
+   which is what keeps an idle tab inside the 60 s window; it also polls the files every 500 ms so
+   an event lands inside 2 s. The heartbeat poster stops stamping an interactive tab, so the
+   constant `idle` row is no longer a second answer. A tab the daemon did not spawn is bound a
+   token through `POST /api/1.0/attention-child-token`, for which the daemon already holds the
+   credential. *Decided 2026-12-13.*
 6. **Which hook writes the event-log lines a headless child's record is built from?** Ingest turns
    hook log lines into cards, but where `attention-log-event` is registered and whether it fires
    for a headless child on every park is not established in either repo. *Decides:* the
