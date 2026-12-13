@@ -672,6 +672,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-allow",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="allow"]`)
@@ -688,6 +689,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-deny",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="deny"]`)
@@ -725,6 +727,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 				Payload:         pkg.Payload("Write: /tmp/" + fixture.dedupKey),
 				InterruptClass:  pkg.InterruptClass("approve"),
 				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       nextPermGate(e2eSessionID),
 			})
 			page = newPage("")
 
@@ -776,6 +779,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "e2e: a lost-race Allow renders the store's own message",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 
 		page, err := browser.NewPage()

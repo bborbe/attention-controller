@@ -122,6 +122,10 @@ var (
 	proc        *exec.Cmd
 	tts         *ttsStub
 	wrapper     *wrapperStub
+	// permGateSeq numbers the permission cards a spec pushes, so each card's
+	// RequestID tracks the wrapperStub's per-session counter (which advances on
+	// each /answer). Reset per spec alongside wrapper.reset().
+	permGateSeq int
 
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -491,7 +495,19 @@ var _ = BeforeEach(func() {
 	// SC2 asserts `wrapper.deliveries()` after one answered permission card; without
 	// this reset the counter accumulates across specs and the assertion is meaningless.
 	wrapper.reset()
+	permGateSeq = 0
 })
+
+// nextPermGate returns the gate request id for the next permission card a spec
+// pushes, in lockstep with wrapperStub's per-session counter: after the per-spec
+// reset the stub's first Probe reports `req-<session>-1`, the next after an
+// /answer reports `req-<session>-2`, and so on. A permission card must carry the
+// id its gate will report at delivery time, or `deliverPermission` fails closed
+// ("no gate request id") and the card never settles.
+func nextPermGate(sessionID string) string {
+	permGateSeq++
+	return fmt.Sprintf("req-%s-%d", sessionID, permGateSeq)
+}
 
 var _ = AfterSuite(func() {
 	if browser != nil {
