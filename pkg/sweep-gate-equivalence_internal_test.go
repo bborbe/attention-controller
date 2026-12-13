@@ -278,6 +278,28 @@ var _ = Describe("sweep gate classifier equivalence", func() {
 		Expect(goCode).To(Equal(10), "port fail-open: "+goOut)
 		Expect(goOut).To(Equal(pyOut))
 
+		// (b) the unreadable-registry case. Same code path as (a) — both take the
+		// reason text straight off the gate's verdict — but SC3 asserts the cases
+		// per case, so the registry reason gets its own comparison rather than
+		// being assumed from the subject one.
+		pyState3 := filepath.Join(root, "py-state-3")
+		goState3 := filepath.Join(root, "go-state-3")
+		pyCode, pyOut = sweepGateEquivRunScript(
+			ctx, script, vault, pyState3, heartbeatDir, feedDir,
+			"noise fail-open: unreadable registry",
+		)
+		Expect(pyCode).To(Equal(10), "script fail-open (b): "+pyOut)
+
+		classifier = NewSweepGateGoClassifier(
+			sweepGateEquivClient(vault, after, now), nil, libtime.NewCurrentDateTime(),
+		).WithGateFeed(sweepGateFakeFeed{}).WithDirs("", heartbeatDir)
+		goCode, goOut = sweepGateEquivRunGo(
+			ctx, classifier, goState3, "noise fail-open: unreadable registry",
+		)
+		Expect(goCode).To(Equal(10), "port fail-open (b): "+goOut)
+		Expect(goOut).To(Equal(pyOut))
+		GinkgoWriter.Printf("equivalence (b): script=%q port=%q\n", pyOut, goOut)
+
 		// Record the compared output so the task's # Progress can quote it.
 		GinkgoWriter.Printf(
 			"equivalence: script=%v port=%v fail-open=%q\n", pyLines, goLines, pyOut,
