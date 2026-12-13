@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: **the manager-wake pass traces its own enqueue lag.** A deferred wake's p50 delivery latency was measured at 231 s against an 81 s turn gap, and the enqueue leg — the time from a card's creation to the moment it is persisted as a pending wake — carried 90% of the excess. Nothing recorded why: the batch knew when it started but not how many probes it had survived, and nothing recorded how long a card existed before it reached a manager's batch. `managerWakeBatch` gains a `passes` counter; `enqueue` logs `wake_enqueue_lag` with the card's own `created_at` beside the batch's `first_seen`; the deferral logs `wake_defer` with the batch age and probe count; and the two ambiguous delivery verdicts (`resolved`, `retry`) now log at V(2) instead of V(3), so the route a deferral took is visible at the verbosity the daemon already runs. Observation only — no change to delivery, the store, or the interval constants. Change set: `pkg/manager-wake-job.go`, `CHANGELOG.md`. Task: 889963bb-e693-4b01-a9de-6eb9b70691ef
+
 ## v0.151.0
 
 - feat: Add an identity projection (`?fields=`) to the session ledger list route, so a caller that counts five fields can read six per row instead of the whole 22 MB array. The projection carries its own per-row fragment cache and is counted by `attention_session_ledger_projection_requests_total`.
