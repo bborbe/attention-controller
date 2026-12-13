@@ -767,43 +767,8 @@ func registerSessionHeartbeatRoutes(
 }
 
 // registerSessionLedgerRoutes wires the spawn-ledger endpoints under
-// /api/1.0/.
-//
-// ⚠️ **It shares the heartbeat's two-route shape, and for the same reason.** The
-// bare path lists every row while the /{sessionID} path answers one and returns
-// 404 for a row that does not exist — a caller that read the 404 as "not live"
-// would collapse `never spawned` onto `ended`, which is the distinction a
-// manager deciding whether to resume a worker has to make.
-//
-// ⚠️ **The third route, PATCH, is what makes the ledger writable by a server that
-// did not spawn the row.** The worker a manager stops is often the one it did NOT
-// spawn, and until PATCH existed that stop had nowhere to land: POST replaces a
-// whole row, so an adopting server's write would have blanked the owner's fields,
-// and the supervisor's single-writer guard refused it rather than lose them.
-//
-// ⚠️ The two stores are deliberately SEPARATE endpoints rather than one joined
-// read. Identity comes from the ledger and liveness from the heartbeat, and a
-// service that joined them here would be inventing a third answer neither store
-// owns — the split `registry-rehydrate.mjs` keeps on the Node side.
-func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore,
-	counter pkg.LedgerProjectionCounter, liveIDs pkg.LiveSessionIDProvider) {
-	router.Path("/api/1.0/session-ledger").
-		Methods(http.MethodPost).
-		Handler(factory.CreateSessionLedgerPostHandler(store))
-	router.Path("/api/1.0/session-ledger").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerListHandler(store, counter, liveIDs))
-	router.Path("/api/1.0/session-ledger/{sessionID}").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerGetHandler(store))
-	// ⚠️ PATCH is the one write that is NOT a whole row, and it is what lets a
-	// supervisor that adopted a row record a field on it. POST stays a full
-	// replace: its callers hold the whole spawn record, and relaxing it would make
-	// every existing writer's payload ambiguous.
-	router.Path("/api/1.0/session-ledger/{sessionID}").
-		Methods(http.MethodPatch).
-		Handler(factory.CreateSessionLedgerPatchHandler(store))
-}
+// /api/1.0/. See session_ledger_wiring.go — moved out of this file to keep it
+// inside the 2000-line limit.
 
 // sessionLivenessChecker resolves the checker the store prunes through.
 //
@@ -1269,12 +1234,9 @@ func (a *application) createHTTPServer(
 		// session is still live is kept by the window however old its spawn is —
 		// without this, a session that never closed falls out of the list while
 		// the heartbeat still reports it alive.
-		registerSessionLedgerRoutes(
-			router,
-			sessionLedger,
-			deps.boardMetrics,
-			pkg.NewLiveSessionIDProvider(heartbeat, a.SessionsDir),
-		)
+		if err := a.registerSessionLedger(ctx, router, sessionLedger, heartbeat, deps.boardMetrics); err != nil {
+			return err
+		}
 
 		// ⚠️ Two listeners, one process — this is the fold's whole claim, and it
 		// is why SC1's evidence is `lsof` naming ONE pid on both ports. Both run

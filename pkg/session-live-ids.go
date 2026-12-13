@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -31,10 +32,14 @@ import (
 func NewLiveSessionIDProvider(
 	heartbeat SessionHeartbeatStore,
 	sessionsDir string,
+	clock libtime.CurrentDateTimeGetter,
+	window libtime.Duration,
 ) LiveSessionIDProvider {
 	return &liveSessionIDProvider{
 		heartbeat:   heartbeat,
 		sessionsDir: sessionsDir,
+		clock:       clock,
+		window:      window,
 		readNames:   readSessionNamesWithError,
 	}
 }
@@ -42,6 +47,11 @@ func NewLiveSessionIDProvider(
 type liveSessionIDProvider struct {
 	heartbeat   SessionHeartbeatStore
 	sessionsDir string
+	// clock and window are what make a heartbeat row a LIVENESS answer rather
+	// than a mere presence answer: the store keeps rows for 168h, so "has a
+	// row" would count a session that last spoke six days ago as alive.
+	clock  libtime.CurrentDateTimeGetter
+	window libtime.Duration
 	// readNames is injected rather than called directly so the provider's
 	// dependency on the registry reader is visible at construction, and so a
 	// test can supply a failing reader without a filesystem.
@@ -49,38 +59,53 @@ type liveSessionIDProvider struct {
 }
 
 func (p *liveSessionIDProvider) LiveSessionIDs(ctx context.Context) (SessionIDSet, error) {
-	ids := SessionIDSet{}
-
-	if p.heartbeat != nil {
-		beats, err := p.heartbeat.List(ctx)
-		if err != nil {
-			glog.Warningf("live session ids: heartbeat read failed, using registry only: %v", err)
-		} else {
-			for _, beat := range beats {
-				if ctx.Err() != nil {
-					return ids, nil
-				}
-				if beat.SessionID != "" {
-					ids[beat.SessionID] = struct{}{}
-				}
-			}
-		}
-	}
-
-	if p.sessionsDir != "" && p.readNames != nil {
-		names, err := p.readNames(ctx, p.sessionsDir)
-		if err != nil {
-			glog.Warningf("live session ids: registry read failed, using heartbeat only: %v", err)
-		}
-		for sessionID := range names {
-			if ctx.Err() != nil {
-				return ids, nil
-			}
-			if sessionID != "" {
-				ids[sessionID] = struct{}{}
-			}
-		}
-	}
-
+	ids := p.heartbeatIDs(ctx)
+	p.addRegistryIDs(ctx, ids)
 	return ids, nil
+}
+
+// heartbeatIDs is the freshness-checked half of the union.
+//
+// ⚠️ Freshness, not presence: the store retains a row for 168h, so a row's
+// existence says nothing about the session being alive — only `IsFresh` against
+// the configured window does.
+func (p *liveSessionIDProvider) heartbeatIDs(ctx context.Context) SessionIDSet {
+	ids := SessionIDSet{}
+	if p.heartbeat == nil || p.clock == nil {
+		return ids
+	}
+	beats, err := p.heartbeat.List(ctx)
+	if err != nil {
+		glog.Warningf("live session ids: heartbeat read failed, using registry only: %v", err)
+		return ids
+	}
+	now := p.clock.Now()
+	for _, beat := range beats {
+		if ctx.Err() != nil {
+			return ids
+		}
+		if beat.SessionID != "" && beat.IsFresh(now, p.window) {
+			ids[beat.SessionID] = struct{}{}
+		}
+	}
+	return ids
+}
+
+// addRegistryIDs unions the registry half in place.
+func (p *liveSessionIDProvider) addRegistryIDs(ctx context.Context, ids SessionIDSet) {
+	if p.sessionsDir == "" || p.readNames == nil {
+		return
+	}
+	names, err := p.readNames(ctx, p.sessionsDir)
+	if err != nil {
+		glog.Warningf("live session ids: registry read failed, using heartbeat only: %v", err)
+	}
+	for sessionID := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		if sessionID != "" {
+			ids[sessionID] = struct{}{}
+		}
+	}
 }
