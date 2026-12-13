@@ -45,6 +45,37 @@ type AnswerRefusalCounter interface {
 	AnswerRefusedTotalCounterInc(route string, reason string, mode string)
 }
 
+// AnswererObservationCounter counts answerer-identity observations the observer
+// could not record because its queue was full.
+//
+// ⚠️ It exists because a dropped observation is otherwise indistinguishable
+// from a verified one: the observer writes no line on a full queue (delaying a
+// settlement to write an audit line is the failure the queue exists to avoid),
+// so a missing `answerer identity` line read as "verified" is really one of
+// three states — verified, dropped, or the observer not wired at all. This
+// counter is what separates the first from the other two.
+type AnswererObservationCounter interface {
+	// AnswererObservationDroppedTotalCounterInc records one observation the
+	// observer dropped rather than block the answer path.
+	//
+	// ⚠️ The only legal caller is AnswererObserver.Observe's non-blocking
+	// `default:` branch. It is a monotonic counter, never a gauge: the reader
+	// asks "how many were lost since start", and a gauge would render a level
+	// that never fires.
+	AnswererObservationDroppedTotalCounterInc()
+}
+
+// AnswererCounters is what the answer route needs to count: refused answers and
+// dropped observations.
+//
+// One value satisfies both — boardMetrics implements each counter — so the
+// process injects the same value into the handler and the observer rather than
+// threading two.
+type AnswererCounters interface {
+	AnswerRefusalCounter
+	AnswererObservationCounter
+}
+
 // Metrics counts what the board does — the shared renderer's work and the
 // per-client page requests — so the fan-out ratio and the request rate can be
 // read off the deployed binary's /metrics rather than only proven by a spec.

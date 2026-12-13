@@ -11,7 +11,7 @@
 // real state. The read-aloud route is disabled server-side (`-tts-url ""`); the
 // specs that exercise it intercept the request in the browser.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -19,6 +19,148 @@ import os from "node:os";
 import path from "node:path";
 
 import { FLEET_SESSION_ID, SESSION_ID, STATE_PATH, TAB_SESSION_ID } from "./support";
+
+// REAPER_SOURCE runs as its own detached process (node -e) and kills the
+// spawned binary once the runner's pid disappears. macOS has no parent-death
+// signal, so a killed runner (Ctrl-C, SIGKILL, a harness timeout) would
+// otherwise leave the detached binary and its temp root behind: teardown only
+// runs on the clean path. The supervisor polls every 500 ms and removes the
+// binary, its temp root and the state file, which is exactly what teardown
+// would have done.
+const REAPER_SOURCE = `
+const parentPid = Number(process.argv[1]);
+const childPid = Number(process.argv[2]);
+const root = process.argv[3];
+const statePath = process.argv[4];
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+};
+// Identity, not just liveness: the child may already have exited (a clean run's
+// teardown kills it) and its pid may have been reused before the next tick.
+// Only kill a pid whose command still names this run's own temp root.
+const ownsChild = () => {
+  try {
+    return execFileSync("ps", ["-o", "command=", "-p", String(childPid)], {
+      encoding: "utf8",
+    }).includes(root);
+  } catch {
+    return false;
+  }
+};
+// The state file is a single shared slot: a concurrent run may have overwritten
+// it after this one started. Delete it only while it still describes this run's
+// child, or a killed run's supervisor erases the live sibling's state and
+// orphans that sibling's binary.
+const ownsState = () => {
+  try {
+    return JSON.parse(fs.readFileSync(statePath, "utf8")).pid === childPid;
+  } catch {
+    return false;
+  }
+};
+const timer = setInterval(() => {
+  if (alive(parentPid)) return;
+  clearInterval(timer);
+  if (ownsChild()) {
+    try {
+      process.kill(childPid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+  try {
+    fs.rmSync(root, { recursive: true, force: true });
+  } catch {
+    /* best effort */
+  }
+  if (ownsState()) {
+    try {
+      fs.rmSync(statePath, { force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+  process.exit(0);
+}, 500);
+`;
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// A temp root this function is willing to remove: a direct child of the OS temp
+// dir carrying the prefix global-setup's own mkdtemp uses. The path comes from a
+// JSON file, so an unvalidated rm -rf could be pointed anywhere.
+function isSafeRoot(root: string): boolean {
+  return (
+    path.dirname(path.resolve(root)) === path.resolve(os.tmpdir()) &&
+    path.basename(root).startsWith("attention-react-e2e-")
+  );
+}
+
+// Identity, not just liveness: the recorded pid may have been reused since the
+// state file was written, so only signal a pid whose command names that root.
+function ownsRoot(pid: number, root: string): boolean {
+  try {
+    const out = execFileSync("ps", ["-o", "command=", "-p", String(pid)], {
+      encoding: "utf8",
+    });
+    return out.includes(root);
+  } catch {
+    return false;
+  }
+}
+
+// reapStaleRun kills a previous run's binary only when that run's *runner* is
+// provably dead. STATE_PATH is a single slot and concurrent e2e runs exist, so
+// provenance has to come from the recorded runner pid — a path glob would kill
+// a live sibling run. A state file without a runnerPid (written by an older
+// build) is left alone for the same reason.
+function reapStaleRun(): void {
+  if (!fs.existsSync(STATE_PATH)) return;
+  let prev: { pid?: number; root?: string; runnerPid?: number };
+  try {
+    prev = JSON.parse(fs.readFileSync(STATE_PATH, "utf8")) as typeof prev;
+  } catch {
+    return;
+  }
+  if (typeof prev.pid !== "number" || typeof prev.runnerPid !== "number") return;
+  if (isAlive(prev.runnerPid)) return;
+  if (prev.root && isSafeRoot(prev.root)) {
+    if (ownsRoot(prev.pid, prev.root)) {
+      try {
+        process.kill(prev.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    try {
+      fs.rmSync(prev.root, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+  // Re-read before removing the shared slot: a concurrent run may have claimed it
+  // since the read above.
+  try {
+    const cur = JSON.parse(fs.readFileSync(STATE_PATH, "utf8")) as { pid?: number };
+    if (cur.pid === prev.pid) fs.rmSync(STATE_PATH, { force: true });
+  } catch {
+    /* gone or unreadable */
+  }
+}
 
 function frontendDir(): string {
   const cwd = process.cwd();
@@ -143,6 +285,7 @@ async function seedLedger(baseURL: string, sessionId: string, mode: string): Pro
 }
 
 export default async function globalSetup(): Promise<void> {
+  reapStaleRun();
   const frontend = frontendDir();
   const repoRoot = path.resolve(frontend, "..");
 
@@ -206,8 +349,21 @@ export default async function globalSetup(): Promise<void> {
   if (!proc.pid) throw new Error("binary did not start");
   fs.writeFileSync(
     STATE_PATH,
-    JSON.stringify({ baseURL, root, pid: proc.pid, bin, logPath }, null, 2),
+    JSON.stringify(
+      { baseURL, root, pid: proc.pid, bin, logPath, runnerPid: process.pid },
+      null,
+      2,
+    ),
   );
+
+  // Watch the runner from a detached supervisor, so a killed run still reaps the
+  // binary and its temp root (see REAPER_SOURCE).
+  const reaper = spawn(
+    process.execPath,
+    ["-e", REAPER_SOURCE, String(process.pid), String(proc.pid), root, STATE_PATH],
+    { detached: true, stdio: "ignore" },
+  );
+  reaper.unref();
 
   try {
     await waitHealthy(baseURL);

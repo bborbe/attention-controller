@@ -98,7 +98,16 @@ func handleChildTokenPost(
 			},
 		)
 	}
-	registry.Register(request.SessionID, request.Token)
+	// A registration that cannot be persisted is a 500, not a success: the token
+	// would verify in this process and vanish on the next restart, which is the
+	// defect the bucket exists to remove.
+	if err := registry.Register(ctx, request.SessionID, request.Token); err != nil {
+		return libhttp.WrapWithCode(
+			errors.Wrap(ctx, err, "register child token failed"),
+			libhttp.ErrorCodeInternal,
+			http.StatusInternalServerError,
+		)
+	}
 	return libhttp.SendJSONResponse(
 		ctx,
 		resp,

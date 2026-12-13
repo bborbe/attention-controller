@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"regexp"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -909,6 +910,10 @@ func (p PushRequest) Validate(ctx context.Context) error {
 		validation.Name("ProvenanceClass", p.ProvenanceClass),
 		validation.Name("LivenessRef", p.LivenessRef),
 		validation.Name("DedupKey", validation.NotEmptyString(p.DedupKey)),
+		validation.Name(
+			"DedupKeyPerPostValue",
+			validation.HasValidationFunc(p.validateDedupKey),
+		),
 		validation.Name("InterruptClass", validation.NotEmptyString(p.InterruptClass)),
 		validation.Name("Risk", p.Risk),
 		validation.Name("Payload", validation.NotEmptyString(p.Payload)),
@@ -932,6 +937,53 @@ func (p PushRequest) validateSubject(ctx context.Context) error {
 		return nil
 	}
 	return p.Subject.Validate()
+}
+
+// perPostDedupKeySuffix matches a dedup key whose trailing segment is a
+// timestamp rather than part of the gate's identity.
+//
+// One shape is refused: an epoch second, behind any non-alphanumeric
+// separator. A UUID is deliberately **not** refused — `compact:<session-uuid>`
+// and `compact-approval:<session-uuid>` are stable, session-scoped keys, and a
+// uuid arm refuses them: two live producers 400 on every push, to catch a
+// shape the guard cannot tell apart from a legitimate identity. Same reasoning
+// as the ISO date below.
+//
+// The eight-digit park id and the 40-character approval hash deliberately do
+// not match — both are stable, and refusing them would break every producer
+// that already posts them.
+//
+// ⚠️ Residual, accepted rather than hidden: a millisecond or nanosecond epoch
+// (`date +%s%3N`) and a separator-less nonce still reach the store. Closing
+// those needs a stability check across posts, not a wider regex.
+//
+// ⚠️ A bare ISO date is NOT refused either: a per-post date is
+// indistinguishable from a stable dated name. `sun-k3s-migration-nuke-2026-11-24`
+// (pkg/decision-record_test.go) is a real, stable key that ends in a date, and
+// a date-shape guard would refuse it on the very day it was posted.
+var perPostDedupKeySuffix = regexp.MustCompile(`(?:^|[^0-9A-Za-z])[0-9]{10}$`)
+
+// validateDedupKey refuses a key that carries a per-post value.
+//
+// Open-scoped suppression compares (producer_id, dedup_key), so a key that
+// changes per post never matches its own previous post and every re-post mints
+// another card. Measured 2026-12-13: session 090c392a composed
+// `--dedup-key prw-v0331-mirror-fresh-$(date +%s)` inline and one approval
+// question reached the board as three open cards.
+//
+// The rule is on the trailing segment's shape, not on a digit count: a
+// `-\d{10}$` guard would pass this defect's own probe while leaving a
+// uuid-shaped key live.
+func (p PushRequest) validateDedupKey(ctx context.Context) error {
+	if !perPostDedupKeySuffix.MatchString(p.DedupKey.String()) {
+		return nil
+	}
+	return errors.Wrapf(
+		ctx,
+		validation.Error,
+		"dedup key '%s' carries a per-post value; derive it from the gate's stable identity so a re-post returns the existing card",
+		p.DedupKey.String(),
+	)
 }
 
 // validateExpiresAt applies the shared deadline rule to a push request.
