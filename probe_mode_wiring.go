@@ -55,6 +55,7 @@ var probeModeSkippedArms = []string{
 	"watcher-reaper",
 	"context-crossing",
 	"session-heartbeat-store",
+	"session-record-comparison",
 }
 
 // addProbeModeJobs registers the only job an isolated probe runs, and says so.

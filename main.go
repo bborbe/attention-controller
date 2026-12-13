@@ -465,6 +465,10 @@ type storeDeps struct {
 	// reader. A second instance carries a second ledgerListCache — a second
 	// retained copy of every encoded row.
 	sessionLedger pkg.SessionLedgerStore
+	// sessionRecordComparison is the metric surface the record comparison
+	// writes. It is built here rather than in the job so the registration
+	// happens exactly once, on the same default registry /metrics serves.
+	sessionRecordComparison pkg.SessionRecordComparisonMetrics
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -496,6 +500,14 @@ func (a *application) createStoreDeps(
 	boardMetrics := boardmetrics.NewMetrics(
 		prometheus.DefaultRegisterer,
 		initialLostAnswersTotal,
+	)
+
+	// The record comparison's counters, on the same default registry and built
+	// once per process for the same reason: a second registration of the same
+	// collector panics, and a second instance would serve two counters that
+	// disagree about the same fleet.
+	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(
+		prometheus.DefaultRegisterer,
 	)
 
 	// ⚠️ The ONE session-ledger store for this process, built here so the
@@ -577,6 +589,9 @@ func (a *application) createStoreDeps(
 		// The ledger store rides in the deps so the HTTP server shares the one
 		// instance rather than building a second cache.
 		sessionLedger: sessionLedger,
+		// The comparison's counters ride in the deps so the job writes the same
+		// collectors /metrics serves.
+		sessionRecordComparison: sessionRecordComparison,
 	}, nil
 }
 
@@ -1258,7 +1273,7 @@ func (a *application) createHTTPServer(
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
 
-		heartbeat, recordStore, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
+		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
 		if err != nil {
 			return err
 		}
@@ -1344,7 +1359,8 @@ func (a *application) createHTTPServer(
 		).Run)
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
-			sessionLedger, notifier, heartbeat, recordStore, tasks,
+			sessionLedger, notifier, heartbeat, records, window,
+			deps.sessionRecordComparison, tasks,
 			deps.claims); err != nil {
 			return err
 		}
@@ -1369,6 +1385,8 @@ func (a *application) addMaintenanceJobs(
 	notifier pkg.AttentionChangeNotifier,
 	sessionHeartbeatStore pkg.SessionHeartbeatService,
 	sessionRecordStore pkg.SessionRecordService,
+	sessionRecordWindow libtime.Duration,
+	sessionRecordComparison pkg.SessionRecordComparisonMetrics,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1391,7 +1409,8 @@ func (a *application) addMaintenanceJobs(
 	a.addSessionRecordWatcher(ctx, runner, sessionRecordStore)
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
-		sessionHeartbeatStore, tasks, claims,
+		sessionHeartbeatStore, sessionRecordStore, sessionRecordWindow,
+		sessionRecordComparison, tasks, claims,
 	)
 }
 
@@ -1450,6 +1469,9 @@ func (a *application) addInProcessJobs(
 	sessionLedger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	heartbeats pkg.SessionHeartbeatStore,
+	sessionRecords pkg.SessionRecordStore,
+	sessionRecordWindow libtime.Duration,
+	sessionRecordComparison pkg.SessionRecordComparisonMetrics,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1522,7 +1544,8 @@ func (a *application) addInProcessJobs(
 	// linter's length bound, and each job's rationale belongs beside the job.
 	return a.addAttentionWatcherJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
-		heartbeats, tasks, claims,
+		heartbeats, sessionRecords, sessionRecordWindow, sessionRecordComparison,
+		tasks, claims,
 	)
 }
 
@@ -1573,6 +1596,9 @@ func (a *application) addAttentionWatcherJobs(
 	sessionLedger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	heartbeats pkg.SessionHeartbeatStore,
+	sessionRecords pkg.SessionRecordStore,
+	sessionRecordWindow libtime.Duration,
+	sessionRecordComparison pkg.SessionRecordComparisonMetrics,
 	tasks pkg.TaskIndex,
 	claims pkg.ClaimStore,
 ) error {
@@ -1597,28 +1623,20 @@ func (a *application) addAttentionWatcherJobs(
 	// so a pane-less producer gets no card; a missing row keeps it.
 	// ⚠️ ONE wrapper client, three consumers — see attentionWrapperClient.
 	wrapper := a.attentionWrapperClient()
+	// The record comparison reads all four stores and the wrapper, and writes
+	// nothing but its two metrics. ⚠️ It is registered here rather than beside
+	// the stores' own watchers because the wrapper client is built HERE: a
+	// second `attentionWrapperClient()` call would be a fourth consumer with its
+	// own client, which is exactly what the line above exists to prevent.
+	a.addSessionRecordComparisonJob(
+		ctx, runner, store, sessionRecords, heartbeats, sessionLedger, wrapper,
+		sessionRecordComparison, sessionRecordWindow,
+	)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
 	)
 
-	runner.Add(ctx, pkg.NewEventPruneJob(
-		stateDir,
-		pkg.EventPruneRetain,
-		pkg.EventPruneInterval,
-		libtime.NewCurrentDateTime(),
-	).Run)
-	runner.Add(ctx, pkg.NewEventIngestJob(
-		stateDir,
-		sink,
-		// The class-3 filter: a closer naming a task the vault already finished is
-		// consumed instead of raising a card. It reads the same single vault root the
-		// task index reads, and fails open — an unreadable vault suppresses nothing.
-		pkg.NewFinishedTaskFilter(pkg.NewCompletedTaskSource(
-			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
-			vaultName(a.VaultDir, a.VaultName),
-		)),
-		pkg.EventIngestInterval,
-	).Run)
+	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)
 	// The ANSWERED line goes to the process's own stdout because that is where
 	// the Python watcher's `ANSWERED <id>` line came from. ONE signaller serves
 	// all four arms, so the vocabulary and the in-process dedupe map are shared.
@@ -1683,40 +1701,6 @@ func (a *application) addAttentionWatcherJobs(
 
 	a.logAttentionWatcherRegistration()
 	return nil
-}
-
-// logAttentionWatcherRegistration records which arms this process registered.
-//
-// ⚠️ It answers ONLY "which arms are wired", never that one ran. A build proves
-// the constructors compile, not that the runner starts them — and a registered
-// arm still does nothing until something gives it work. The evidence that an
-// arm ran is its own effect line, produced on the live service where there are
-// items and panes.
-func (a *application) logAttentionWatcherRegistration() {
-	glog.V(2).Infof(
-		"job=attention-watcher action=registered arms=prune,ingest,deliver,menu,headless,crossing,wake,compact-trio settle=%t",
-		a.AttentionWrapperURL != "",
-	)
-}
-
-// defaultAttentionContextDir resolves ~/.claude/state/context, the directory the
-// statusline publishes one context-state file per session into.
-func defaultAttentionContextDir(ctx context.Context) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", errors.Wrap(ctx, err, "resolve home dir failed")
-	}
-	return filepath.Join(home, ".claude", "state", "context"), nil
-}
-
-// defaultTranscriptRoot resolves ~/.claude/projects, the directory Claude Code
-// writes session transcripts into.
-func defaultTranscriptRoot(ctx context.Context) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", errors.Wrap(ctx, err, "resolve home dir failed")
-	}
-	return filepath.Join(home, ".claude", "projects"), nil
 }
 
 // answeredMaxAgeCeiling is the largest max age the store accepts.

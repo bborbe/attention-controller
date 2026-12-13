@@ -63,22 +63,26 @@ func registerSessionRecordRoutes(
 // states the record's window "matches today's shipped SESSION_HEARTBEAT_WINDOW
 // (default 60s)", so stage 1 changes no reader's timing and a second config field
 // would be a second number that could drift from the first.
+//
+// ⚠️ The window is RETURNED as well as used here, so the record comparison
+// compares against the same number every reader projects with. A comparison that
+// re-parsed the setting would be a second place it could drift.
 func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
 	tokens *handler.ChildTokenRegistry,
-) (pkg.SessionHeartbeatService, pkg.SessionRecordService, error) {
+) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, libtime.Duration(0), err
 	}
 	registerSessionHeartbeatRoutes(router, heartbeatStore, window)
 
 	recordStore, err := a.createSessionRecordStore(ctx, window, tokens, router)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, libtime.Duration(0), err
 	}
-	return heartbeatStore, recordStore, nil
+	return heartbeatStore, recordStore, window, nil
 }
 
 // createSessionRecordStore builds the session-record store and registers its
