@@ -855,6 +855,7 @@ func (s *sessionLedgerStore) listIdentityFragments(ctx context.Context) ([][]byt
 	}
 	return nil, errors.Errorf(ctx, "session ledger identity cache did not load")
 }
+
 // windowedFragments keeps the fragments whose row is inside the window, in the
 // cache's order. A retention of zero means no window, so the whole set is served.
 func (s *sessionLedgerStore) windowedFragments(

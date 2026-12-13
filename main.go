@@ -93,7 +93,7 @@ type application struct {
 	// Fourteen days keeps every row a resume or a stop can plausibly reach
 	// (measured growth ~36 rows/hour, so ~1 400 rows / ~1.6 MB) while cutting
 	// the body by an order of magnitude.
-	SessionLedgerRetention string `required:"false" arg:"session-ledger-retention" env:"SESSION_LEDGER_RETENTION" usage:"how far back the session-ledger list answers; rows stay in the store and Get still resolves them" default:"336h"`
+	SessionLedgerRetention string `required:"false" arg:"session-ledger-retention"    env:"SESSION_LEDGER_RETENTION"    usage:"how far back the session-ledger list answers; rows stay in the store and Get still resolves them"                                                default:"336h"`
 	// SessionHeartbeatDir is the heartbeat store directory. ⚠️ Empty resolves
 	// to the EXISTING supervisor store (`~/.local/state/claude-supervisor/live`)
 	// rather than to a new one — this endpoint extends that store, and the
