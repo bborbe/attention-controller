@@ -404,11 +404,15 @@ func NewSessionLedgerStore(db libkv.DB) SessionLedgerStore {
 	return NewSessionLedgerStoreWithRetention(db, nil, 0)
 }
 
-// NewSessionLedgerStoreWithRetention creates a store whose List serves only the
-// rows spawned within retention, measured against now.
+// NewSessionLedgerStoreWithRetention creates a store whose LIST BODY carries only
+// the rows inside retention, measured against now.
 //
-// The window bounds what the LIST ENDPOINT answers; the rows stay in the store,
-// and Get still resolves one outside it. A zero retention serves everything.
+// ⚠️ `List` is NOT filtered — it has three internal consumers that are not the
+// endpoint (the owner-tier spawner chain, the manager wake job, the provenance
+// join), and bounding them would drop a live session out of card routing. The
+// window is applied in `listFragments`, the only path that builds the HTTP body.
+// The rows stay in the store and Get still resolves one outside the window. A zero
+// retention serves everything.
 func NewSessionLedgerStoreWithRetention(
 	db libkv.DB,
 	now libtime.CurrentDateTimeGetter,
@@ -449,7 +453,10 @@ func (s *sessionLedgerStore) withinRetention(entries SessionLedgerEntries) Sessi
 		return entries
 	}
 	cutoff := s.now.Now().Time().Add(-s.retention)
-	kept := make(SessionLedgerEntries, 0, len(entries))
+	// ⚠️ No capacity hint: the window keeps a small fraction of the store, so
+	// preallocating len(entries) would allocate a full-store-sized slice on every
+	// ListJSON call to hold the few rows that survive.
+	var kept SessionLedgerEntries
 	for _, entry := range entries {
 		if entry.SpawnedAt.Time().After(cutoff) {
 			kept = append(kept, entry)
