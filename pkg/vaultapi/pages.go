@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bborbe/run"
 	"github.com/golang/glog"
 )
 
@@ -51,10 +52,12 @@ type Pages struct {
 	// routing while topic cards fell to the fleet (measured 2026-12-13).
 	goalsOK  bool
 	topicsOK bool
-	// refreshing is the single-flight guard: one background read at a time, so a
-	// burst of callers observing the same lapsed TTL starts one refresh, not one
-	// each.
-	refreshing bool
+	// refreshRunner runs the background read. It is `run.BackgroundRunner` rather
+	// than a bare `go` statement because that primitive already carries the
+	// single-flight rule this needs — a burst of callers observing the same lapsed
+	// TTL starts one refresh, not one each — and because a raw goroutine outside a
+	// main entry point is barred by `go-concurrency/no-raw-go-func`.
+	refreshRunner run.FuncRunner
 	// lastErr is the failure of the most recent refresh attempt, or nil when the
 	// last attempt succeeded. It is what Stale() reports.
 	lastErr error
@@ -62,7 +65,7 @@ type Pages struct {
 
 // NewPages returns a snapshot reader over client.
 func NewPages(client Client) *Pages {
-	return &Pages{client: client, ttl: pagesTTL}
+	return &Pages{client: client, ttl: pagesTTL, refreshRunner: newRefreshRunner()}
 }
 
 // NewPagesWithTTL returns a snapshot reader over client with an explicit
@@ -72,7 +75,16 @@ func NewPages(client Client) *Pages {
 // the production TTL, and for any caller whose freshness bound genuinely differs
 // from the board's.
 func NewPagesWithTTL(client Client, ttl time.Duration) *Pages {
-	return &Pages{client: client, ttl: ttl}
+	return &Pages{client: client, ttl: ttl, refreshRunner: newRefreshRunner()}
+}
+
+// newRefreshRunner returns the background runner a Pages uses for its reads.
+//
+// ⚠️ It is built on a background context, not the caller's: a caller returns as
+// soon as it is served, so its cancellation would abort the very read the
+// snapshot is refreshing for. The HTTP client's own bound is what limits it.
+func newRefreshRunner() run.FuncRunner {
+	return run.NewBackgroundRunner(context.Background())
 }
 
 // Stale reports whether the most recent refresh attempt failed, so callers can
@@ -104,9 +116,13 @@ func (p *Pages) Stale() bool {
 // not better. A caller that already has a snapshot is served it immediately and
 // the read happens behind it.
 //
-// ⚠️ The FIRST read is still synchronous: there is nothing to serve, and an
-// empty answer reads as "the vault has no goals" — the exact failure the
-// fail-open shape exists to prevent.
+// ⚠️ The FIRST read is still synchronous, but on a SHORT bound: there is nothing
+// to serve, so the request must pay something, and an empty answer would read as
+// "the vault has no goals". What it must not do is pay the full page-list bound —
+// measured 2026-12-13, letting the cold read use it stalled the board until the
+// e2e suite's 10 s expectations failed. It gives up after `coldReadTimeout`, the
+// snapshot stays empty, and the background refresh the next call starts fills it
+// in with the full bound.
 func (p *Pages) snapshot(ctx context.Context) ([]GoalItem, []TopicItem, bool, bool) {
 	if p == nil || p.client == nil {
 		return nil, nil, false, false
@@ -115,21 +131,22 @@ func (p *Pages) snapshot(ctx context.Context) ([]GoalItem, []TopicItem, bool, bo
 	cold := p.loadedAt.IsZero()
 	p.mu.Unlock()
 	if cold {
-		p.refresh(ctx)
+		coldCtx, cancel := context.WithTimeout(ctx, coldReadTimeout)
+		p.refresh(coldCtx)
+		cancel()
 	}
 	p.mu.Lock()
 	goals, topics := p.goals, p.topics
 	goalsOK, topicsOK := p.goalsOK, p.topicsOK
-	start := !cold && time.Since(p.loadedAt) >= p.ttl && !p.refreshing
-	if start {
-		p.refreshing = true
-	}
+	start := !cold && time.Since(p.loadedAt) >= p.ttl
 	p.mu.Unlock()
 	if start {
-		// ⚠️ WithoutCancel, not the caller's context: the caller returns as soon
-		// as it is served, so its cancellation would abort the very read the
-		// snapshot is refreshing for.
-		go p.refresh(context.WithoutCancel(ctx))
+		// The runner skips a call while one is already in flight, so this is the
+		// single-flight guard and needs no flag of its own.
+		_ = p.refreshRunner.Run(func(ctx context.Context) error {
+			p.refresh(ctx)
+			return nil
+		})
 	}
 	return goals, topics, goalsOK, topicsOK
 }
@@ -146,7 +163,6 @@ func (p *Pages) refresh(ctx context.Context) {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.refreshing = false
 	// The attempt clock advances whatever the outcome: a permanently failing read
 	// must retry once per window, not once per caller.
 	p.loadedAt = time.Now()

@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -31,6 +32,14 @@ const vaultAPIIndexRefreshWindow = libtime.Duration(30 * 1e9)
 // so a task written while the process runs still resolves on a later lookup.
 const vaultAPIIndexResyncWindow = libtime.Duration(5 * 60 * 1e9)
 
+// taskIndexStartupTimeout bounds the constructor's initial build.
+//
+// ⚠️ It is a startup bound, not a read bound. The build reads the task list and
+// then the goal and topic lists, and those carry a much longer bound because a
+// background refresh can afford it; startup cannot, or the binary never reaches
+// its readiness probe.
+const taskIndexStartupTimeout = 5 * time.Second
+
 // NewVaultAPITaskIndex builds the vault-api-backed task index.
 //
 // ⚠️ It is the ONLY index: the file-backed reader it replaced was deleted once
@@ -48,7 +57,17 @@ func NewVaultAPITaskIndex(
 		vaultName:             vaultName,
 		currentDateTimeGetter: currentDateTimeGetter,
 	}
-	fresh, _ := index.buildFromAPI(ctx, true)
+	// ⚠️ The initial build is BOUNDED, and it is the process's startup path: the
+	// build reads the task list and then the goal and topic lists, and the goal
+	// and topic reads carry the long page-list bound because a *refresh* can
+	// afford it. Startup cannot — an unbounded build here leaves the binary stuck
+	// at `init step=build-task-index` past every readiness probe (measured
+	// 2026-12-13: the e2e BeforeSuite failed with `binary did not become ready`
+	// after 36 s). Giving up early leaves an empty index that the first `Lookup`
+	// refreshes, which is the same state a failed read already produced.
+	startCtx, cancel := context.WithTimeout(ctx, taskIndexStartupTimeout)
+	fresh, _ := index.buildFromAPI(startCtx, true)
+	cancel()
 	index.install(fresh)
 	return index
 }
