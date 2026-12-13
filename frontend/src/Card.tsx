@@ -219,7 +219,11 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       }
       const failure = answerFailureMessage(res.status, await res.text());
       setNote({ text: failure.text, error: true });
-      if (failure.stale) window.setTimeout(onChanged, STALE_RELOAD_MS);
+      if (failure.reload) {
+        window.setTimeout(() => window.location.reload(), STALE_RELOAD_MS);
+      } else if (failure.stale) {
+        window.setTimeout(onChanged, STALE_RELOAD_MS);
+      }
     } catch (err) {
       setNote({ text: `Answer failed - ${String(err)}`, error: true });
     }
