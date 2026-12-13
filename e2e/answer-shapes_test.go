@@ -49,10 +49,6 @@ func pushCardFor(sessionID string, request pkg.PushRequest) string {
 	request.ProducerID = pkg.ProducerID(e2eProducerID)
 	request.ProducerKind = pkg.SessionProducerKind
 	request.LivenessRef = pkg.LivenessRef("session:" + sessionID)
-	// See pushOfKind: an untargeted fixture card resolves to `fleet` and is
-	// filtered off the operator board, so it never renders and every case that
-	// waits for its row times out.
-	request.OperatorOnly = true
 	if request.InterruptClass == "" {
 		request.InterruptClass = pkg.InterruptClass("pick")
 	}
