@@ -658,31 +658,39 @@ func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error
 			}
 			continue
 		}
-		if s.retention <= 0 || s.now == nil {
-			return frags, nil
-		}
-		entries, err := s.List(ctx)
-		if err != nil {
-			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
-		}
-		kept := s.withinRetention(entries)
-		keep := make(map[string]struct{}, len(kept))
-		for _, entry := range kept {
-			keep[entry.SessionID] = struct{}{}
-		}
-		out := make([][]byte, 0, len(keep))
-		for i, entry := range entries {
-			if i >= len(frags) {
-				break
-			}
-			if _, ok := keep[entry.SessionID]; !ok {
-				continue
-			}
-			out = append(out, frags[i])
-		}
-		return out, nil
+		return s.windowedFragments(ctx, frags)
 	}
 	return nil, errors.Errorf(ctx, "session ledger list cache did not load")
+}
+
+// windowedFragments keeps the fragments whose row is inside the window, in the
+// cache's order. A retention of zero means no window, so the whole set is served.
+func (s *sessionLedgerStore) windowedFragments(
+	ctx context.Context,
+	frags [][]byte,
+) ([][]byte, error) {
+	if s.retention <= 0 || s.now == nil {
+		return frags, nil
+	}
+	entries, err := s.List(ctx)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+	}
+	kept := s.withinRetention(entries)
+	keep := make(map[string]struct{}, len(kept))
+	for _, entry := range kept {
+		keep[entry.SessionID] = struct{}{}
+	}
+	out := make([][]byte, 0, len(keep))
+	for i, entry := range entries {
+		if i >= len(frags) {
+			break
+		}
+		if _, ok := keep[entry.SessionID]; ok {
+			out = append(out, frags[i])
+		}
+	}
+	return out, nil
 }
 
 // Import adds the rows that are not already present.
