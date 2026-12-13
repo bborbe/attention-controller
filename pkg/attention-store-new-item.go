@@ -240,6 +240,7 @@ func (a *attentionStore) newItem(
 		Questions:         request.Questions,
 		AskTool:           request.AskTool,
 		RequestID:         request.RequestID,
+		QuestionID:        request.QuestionID,
 		WorkerMode:        request.WorkerMode,
 		State:             OpenState,
 		CreatedAt:         createdAt,
