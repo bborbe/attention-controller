@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -731,59 +730,6 @@ func parseSessionHeartbeatWindow(ctx context.Context, raw string) (libtime.Durat
 		)
 	}
 	return *window, nil
-}
-
-// parseSessionHeartbeatRetention resolves the session-heartbeat retention bound
-// and refuses a non-positive one.
-//
-// ⚠️ **A zero or negative retention is a startup error, not a value to accept.**
-// The prune compares `at` against `now - retention`, so either value makes every
-// row expired on the first reconcile — deleting the whole store at startup,
-// including rows a reader still needs. Same rule, same reason as the sibling
-// window parser.
-// parseSessionLedgerRetention resolves the session-ledger list window.
-//
-// ⚠️ **A zero or negative retention is a startup error, not "serve everything".**
-// The window bounds what the LIST endpoint answers, and a value that silently
-// served nothing would look like an empty fleet — the collapse the store's own
-// `nil`-versus-`{}` rule exists to prevent.
-func parseSessionLedgerRetention(
-	ctx context.Context,
-	raw string,
-) (*libtime.Duration, error) {
-	// An empty value is "no window" — the behaviour before this bound existed —
-	// so a caller that builds the application without the flag (a test fixture, a
-	// second binary) keeps serving every row rather than failing to start.
-	if strings.TrimSpace(raw) == "" {
-		unbounded := libtime.Duration(0)
-		return &unbounded, nil
-	}
-	retention, err := libtime.ParseDuration(ctx, raw)
-	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "parse session ledger retention '%s' failed", raw)
-	}
-	if *retention <= 0 {
-		return nil, errors.Errorf(
-			ctx, "session ledger retention must be positive, got '%s'", raw,
-		)
-	}
-	return retention, nil
-}
-
-func parseSessionHeartbeatRetention(
-	ctx context.Context,
-	raw string,
-) (*libtime.Duration, error) {
-	retention, err := libtime.ParseDuration(ctx, raw)
-	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "parse session heartbeat retention '%s' failed", raw)
-	}
-	if *retention <= 0 {
-		return nil, errors.Errorf(
-			ctx, "session heartbeat retention must be positive, got '%s'", raw,
-		)
-	}
-	return retention, nil
 }
 
 // registerSessionHeartbeatRoutes wires the session-heartbeat endpoints under
