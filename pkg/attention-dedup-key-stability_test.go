@@ -67,7 +67,8 @@ var _ = Describe("Dedup key stability at the push path", func() {
 		Expect(validRequest("prw-v0331-mirror").Validate(ctx)).To(BeNil())
 	})
 
-	DescribeTable("refuses a dedup key that carries a per-post value",
+	DescribeTable(
+		"refuses a dedup key that carries a per-post value",
 		func(key pkg.DedupKey) {
 			err := validRequest(key).Validate(ctx)
 			Expect(err).To(HaveOccurred(),
@@ -79,7 +80,20 @@ var _ = Describe("Dedup key stability at the push path", func() {
 		// Same shape, without the incident's "fresh" token: a guard matching
 		// that token would refuse nothing real, so it must fail here.
 		Entry("epoch second, no incident token", pkg.DedupKey("prw-v0331-mirror-1797117855")),
+		// A caller that joins its nonce with another separator is composing the
+		// same moving key; a guard anchored on a literal '-' misses it.
+		Entry(
+			"epoch second after an underscore",
+			pkg.DedupKey("prw-v0331-mirror-fresh_1797117855"),
+		),
+		Entry("epoch second after a colon", pkg.DedupKey("prw-v0331-mirror-fresh:1797117855")),
 		Entry("uuid", pkg.DedupKey("prw-v0331-mirror-fresh-9f2c1d4e-7a3b-4c8e-9d1f-2b6a0c5e8d31")),
+		// Most UUID libraries emit uppercase; a case-sensitive arm refuses only
+		// the lowercase exemplar.
+		Entry(
+			"uppercase uuid",
+			pkg.DedupKey("prw-v0331-mirror-fresh-9F2C1D4E-7A3B-4C8E-9D1F-2B6A0C5E8D31"),
+		),
 	)
 
 	DescribeTable(

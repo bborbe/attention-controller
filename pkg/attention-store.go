@@ -919,10 +919,15 @@ func (p PushRequest) validateSubject(ctx context.Context) error {
 // perPostDedupKeySuffix matches a dedup key whose trailing segment is a
 // timestamp or nonce rather than part of the gate's identity.
 //
-// Two shapes are refused: an epoch second and a uuid. The eight-digit park id
-// and the 40-character approval hash deliberately do not match — both are
-// stable, and refusing them would break every producer that already posts
-// them.
+// Two shapes are refused: an epoch second and a uuid. Both are matched in
+// either case and behind any non-alphanumeric separator, because a caller that
+// formats its nonce differently (`str(uuid).upper()`, `_`, `:`) is composing
+// the same moving key — a guard anchored on a literal `-` and lowercase hex
+// refuses the exemplars and nothing else.
+//
+// The eight-digit park id and the 40-character approval hash deliberately do
+// not match — both are stable, and refusing them would break every producer
+// that already posts them.
 //
 // ⚠️ A bare ISO date is NOT refused, and that is a decision rather than an
 // omission: a per-post date is indistinguishable from a stable dated name.
@@ -931,7 +936,7 @@ func (p PushRequest) validateSubject(ctx context.Context) error {
 // the very day it was posted. A guard that breaks a live producer to catch a
 // shape it cannot tell apart is worse than the defect.
 var perPostDedupKeySuffix = regexp.MustCompile(
-	`-(?:[0-9]{10}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`,
+	`(?:^|[^0-9A-Za-z])(?:[0-9]{10}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`,
 )
 
 // validateDedupKey refuses a key that carries a per-post value.
