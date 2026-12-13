@@ -75,6 +75,27 @@ var _ = Describe("manager park prompt", func() {
 			Expect(content.Options[1].Label).To(Equal("Card text"))
 		})
 
+		It("carries the cardinality of a multiSelect ask so the menu arm submits", func() {
+			multi := json.RawMessage(`{"questions":[{"question":"Which?","multiSelect":true,` +
+				`"options":[{"label":"A"},{"label":"B"}]}]}`)
+
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: multi},
+			)
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.Options).To(HaveLen(2))
+			Expect(content.Cardinality).To(Equal(MultipleAnswerCardinality))
+		})
+
+		It("leaves the cardinality empty for a single-pick ask", func() {
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: askInput},
+			)
+
+			Expect(content.Cardinality).To(BeEmpty())
+		})
+
 		It("offers no options for a multi-question ask", func() {
 			multi := json.RawMessage(`{"questions":[` +
 				`{"question":"Q1","options":[{"label":"A"}]},` +

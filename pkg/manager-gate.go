@@ -66,6 +66,9 @@ type ManagerGateState struct {
 	// Options are the pending question's option labels, so a park card can
 	// render one answer control per option. Empty whenever AskTool is.
 	Options AnswerOptions
+	// Cardinality is the pending question's pick count (`multiple` for a
+	// `multiSelect: true` ask). Empty means single.
+	Cardinality AnswerCardinality
 }
 
 // ManagerGateStates is a collection of ManagerGateState.

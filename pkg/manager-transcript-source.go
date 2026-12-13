@@ -157,14 +157,15 @@ func (s *managerTranscriptSource) gateState(
 	})
 	content := s.parkPrompt(path, sessionID, decision, reason, openItems)
 	return ManagerGateState{
-		SessionID: sessionID,
-		Label:     sessionID,
-		Decision:  decision,
-		Reason:    reason,
-		Detail:    managerGateDetail(reason, closerBody),
-		Prompt:    content.Prompt,
-		AskTool:   content.AskTool,
-		Options:   content.Options,
+		SessionID:   sessionID,
+		Label:       sessionID,
+		Decision:    decision,
+		Reason:      reason,
+		Detail:      managerGateDetail(reason, closerBody),
+		Prompt:      content.Prompt,
+		AskTool:     content.AskTool,
+		Options:     content.Options,
+		Cardinality: content.Cardinality,
 	}
 }
 
@@ -178,6 +179,10 @@ type managerParkContent struct {
 	AskTool string
 	// Options are the pending question's option labels.
 	Options AnswerOptions
+	// Cardinality is the pending question's own pick count — multiple when the
+	// ask declared `multiSelect: true`. Carried so the card and the menu arm
+	// agree; dropping it makes a multi-select answer impossible.
+	Cardinality AnswerCardinality
 }
 
 // parkPrompt renders what an ack-class park is waiting on, for the park card.

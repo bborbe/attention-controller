@@ -188,11 +188,12 @@ func managerObserveReposts(
 	for _, state := range in.States {
 		prefix := managerSessionPrefix(state.SessionID)
 		entries[prefix] = managerTrackedEntry{
-			FullID:  state.SessionID,
-			Label:   state.Label,
-			Prompt:  state.Prompt,
-			AskTool: state.AskTool,
-			Options: state.Options,
+			FullID:      state.SessionID,
+			Label:       state.Label,
+			Prompt:      state.Prompt,
+			AskTool:     state.AskTool,
+			Options:     state.Options,
+			Cardinality: state.Cardinality,
 		}
 		reasons[prefix] = state.Reason
 	}

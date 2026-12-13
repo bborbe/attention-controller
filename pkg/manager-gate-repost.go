@@ -50,6 +50,8 @@ type managerTrackedEntry struct {
 	AskTool string
 	// Options are that question's option labels (ManagerGateState.Options).
 	Options AnswerOptions
+	// Cardinality is that question's pick count (ManagerGateState.Cardinality).
+	Cardinality AnswerCardinality
 }
 
 // managerRepostInput is one pass's re-post decision input.
@@ -81,6 +83,9 @@ type ManagerRepostRequest struct {
 	// AskTool is `AskUserQuestion` when the card is answerable from the board.
 	// The menu arm requires it to prove a menu is actually open in the pane.
 	AskTool string
+	// Cardinality is the pending question's pick count. It must travel with the
+	// options: a multi-select menu answered with one digit never submits.
+	Cardinality AnswerCardinality
 }
 
 // ManagerRetractRequest is one open `park:<sid8>` card to close because its
@@ -178,6 +183,7 @@ func managerRepostRequest(
 	if mechanism == MessageAnswerMechanism {
 		request.Options = candidate.entry.Options
 		request.AskTool = candidate.entry.AskTool
+		request.Cardinality = candidate.entry.Cardinality
 	}
 	return request
 }
@@ -269,7 +275,13 @@ const managerPendingPromptMax = 2000
 // managerPendingQuestion is the part of an AskUserQuestion input the card names.
 type managerPendingQuestion struct {
 	Question string `json:"question"`
-	Options  []struct {
+	// MultiSelect is the ask's own cardinality declaration. It is load-bearing:
+	// a multi-select menu is answered by toggling boxes and then submitting, so
+	// a card that drops it renders single-pick controls and the arm sends ONE
+	// digit into a menu where that digit only toggles a box and never submits —
+	// the operator's answer is lost. Carried through to `answer_cardinality`.
+	MultiSelect bool `json:"multiSelect"`
+	Options     []struct {
 		Label string `json:"label"`
 	} `json:"options"`
 }
@@ -350,6 +362,14 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 	if len(ask.Questions) == 1 && len(options) > 0 {
 		content.AskTool = AskUserQuestionTool
 		content.Options = options
+		// ⚠️ The cardinality travels with the options. Without it the board
+		// renders a pick-one list and the arm sends a single digit into a
+		// multi-select menu, where that digit only toggles a box and never
+		// submits — the answer is lost, which is the exact failure this row
+		// exists to remove.
+		if ask.Questions[0].MultiSelect {
+			content.Cardinality = MultipleAnswerCardinality
+		}
 	}
 	return content
 }

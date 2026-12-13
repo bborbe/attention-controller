@@ -31,18 +31,19 @@ func managerRepostPushRequest(
 ) PushRequest {
 	expiresAt := now.Add(libtime.Duration(managerRepostExpiry))
 	return PushRequest{
-		ProducerID:      ProducerID(request.ProducerID),
-		ProducerKind:    CronProducerKind,
-		ProvenanceClass: managerRepostProvenance(request),
-		LivenessRef:     LivenessRef("session:" + request.ProducerID),
-		DedupKey:        request.DedupKey,
-		InterruptClass:  managerRepostInterruptClass,
-		Risk:            DecisionRisk,
-		Payload:         request.Payload,
-		AnswerMechanism: request.AnswerMechanism,
-		Options:         request.Options,
-		AskTool:         request.AskTool,
-		ExpiresAt:       &expiresAt,
+		ProducerID:        ProducerID(request.ProducerID),
+		ProducerKind:      CronProducerKind,
+		ProvenanceClass:   managerRepostProvenance(request),
+		LivenessRef:       LivenessRef("session:" + request.ProducerID),
+		DedupKey:          request.DedupKey,
+		InterruptClass:    managerRepostInterruptClass,
+		Risk:              DecisionRisk,
+		Payload:           request.Payload,
+		AnswerMechanism:   request.AnswerMechanism,
+		Options:           request.Options,
+		AskTool:           request.AskTool,
+		AnswerCardinality: request.Cardinality,
+		ExpiresAt:         &expiresAt,
 	}
 }
 
