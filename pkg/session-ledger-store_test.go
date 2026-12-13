@@ -5,6 +5,7 @@
 package pkg_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	stdtime "time"
@@ -52,6 +53,21 @@ func ledgerEntry(sessionID string, spawnedAt string) pkg.SessionLedgerEntry {
 		SpawnedAt:        libtime.DateTime(mustParseDateTime(spawnedAt)),
 		SpawnerSessionID: "44444444-4444-4444-8444-444444444444",
 	}
+}
+
+// listBodyIDs returns the session_id of every row the LIST BODY carries.
+func listBodyIDs(store pkg.SessionLedgerStore) []string {
+	var buf bytes.Buffer
+	Expect(store.ListJSON(context.Background(), &buf)).To(Succeed())
+	var rows []struct {
+		SessionID string `json:"session_id"`
+	}
+	Expect(json.Unmarshal(buf.Bytes(), &rows)).To(Succeed())
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.SessionID)
+	}
+	return ids
 }
 
 var _ = Describe("SessionLedgerStore", func() {
@@ -228,52 +244,44 @@ var _ = Describe("SessionLedgerStore", func() {
 		Expect(err).ToNot(BeNil())
 	})
 
-	// The list window FILTERS and never prunes: a row outside it must still be
-	// resolvable by Get, or `absent` and `ended` collapse into one answer — the
-	// distinction a 404 authorises a caller to act on.
-	It("serves only the rows inside the retention window, and still resolves the rest", func() {
+	// The window bounds the LIST BODY only. `List` stays unfiltered because three
+	// internal consumers (owner-tier, the manager wake job, the provenance join)
+	// are not the endpoint, and bounding them would drop a live long-running
+	// session out of card routing. `Get` is untouched, so `absent` and `ended`
+	// stay different answers.
+	It("bounds the list body while List and Get stay unbounded", func() {
 		clock := libtime.NewCurrentDateTime()
 		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
 		windowed := pkg.NewSessionLedgerStoreWithRetention(db, clock, 336*stdtime.Hour)
 
 		Expect(windowed.Post(ctx, ledgerEntry(ledgerSessionA, "2026-12-11T10:00:00Z"))).
 			To(BeNil())
-		Expect(windowed.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T10:00:00Z"))).
-			To(BeNil())
+		old := ledgerEntry(ledgerSessionB, "2026-10-13T10:00:00Z")
+		oldEnded := libtime.DateTime(mustParseDateTime("2026-10-13T11:00:00Z"))
+		old.EndedAt = &oldEnded
+		Expect(windowed.Post(ctx, old)).To(BeNil())
 
+		// List is unbounded: the internal consumers still see both rows.
 		entries, err := windowed.List(ctx)
 		Expect(err).To(BeNil())
-		Expect(entries).To(HaveLen(1))
-		Expect(entries[0].SessionID).To(Equal(ledgerSessionA))
+		Expect(entries).To(HaveLen(2))
 
-		// The old row is filtered out of the list but NOT gone: Get still answers,
-		// which is what keeps `absent` and `ended` distinguishable.
+		// The body is bounded.
+		served := listBodyIDs(windowed)
+		Expect(served).To(HaveLen(1))
+		Expect(served[0]).To(Equal(ledgerSessionA))
+
+		// Get still resolves the row the body dropped.
 		got, found, err := windowed.Get(ctx, ledgerSessionB)
 		Expect(err).To(BeNil())
 		Expect(found).To(BeTrue())
 		Expect(got.SessionID).To(Equal(ledgerSessionB))
 	})
 
-	It("serves every row when no window is set", func() {
-		clock := libtime.NewCurrentDateTime()
-		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
-		unbounded := pkg.NewSessionLedgerStoreWithRetention(db, clock, 0)
-
-		Expect(unbounded.Post(ctx, ledgerEntry(ledgerSessionA, "2026-12-11T10:00:00Z"))).
-			To(BeNil())
-		Expect(unbounded.Post(ctx, ledgerEntry(ledgerSessionB, "2026-10-13T10:00:00Z"))).
-			To(BeNil())
-
-		entries, err := unbounded.List(ctx)
-		Expect(err).To(BeNil())
-		Expect(entries).To(HaveLen(2))
-	})
-
 	// A RESUMED session keeps its original spawn time, so a window keyed on
-	// `spawned_at` alone drops a live session. Measured 2026-12-13: 38
-	// registry ∪ heartbeat ids had a row older than the 336 h window, one of them
-	// live. The row's last activity is `ended_at`, so that keeps it.
-	It("keeps a row that ended inside the window however old its spawn is", func() {
+	// `spawned_at` alone drops a live session. `ended_at` is later activity, so a
+	// row whose ended_at is inside the window is kept however old its spawn is.
+	It("keeps a row in the body that ended inside the window however old its spawn is", func() {
 		clock := libtime.NewCurrentDateTime()
 		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
 		windowed := pkg.NewSessionLedgerStoreWithRetention(db, clock, 336*stdtime.Hour)
@@ -288,9 +296,9 @@ var _ = Describe("SessionLedgerStore", func() {
 		stale.EndedAt = &staleEnded
 		Expect(windowed.Post(ctx, stale)).To(BeNil())
 
-		entries, err := windowed.List(ctx)
-		Expect(err).To(BeNil())
-		Expect(entries).To(HaveLen(1))
-		Expect(entries[0].SessionID).To(Equal(ledgerSessionA))
+		served := listBodyIDs(windowed)
+		Expect(served).To(HaveLen(1))
+		Expect(served[0]).To(Equal(ledgerSessionA))
 	})
+
 })

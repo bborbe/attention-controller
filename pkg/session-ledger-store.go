@@ -576,13 +576,13 @@ func (s *sessionLedgerStore) List(ctx context.Context) (SessionLedgerEntries, er
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list session ledger entries failed")
 	}
-	// ⚠️ The window is applied when the cache is BUILT, not on every read, so the
-	// zero-allocation hit path is untouched. The consequence is that a row ages
-	// out at the next cache rebuild rather than at the instant it crosses the
-	// cutoff — a write-driven refresh, and this store writes on every spawn and
-	// every patch. Over-serving a row briefly is the safe direction; a row that
-	// disappeared early would be the unsafe one.
-	return s.cache.storeEntries(ctx, gen, s.withinRetention(entries)), nil
+	// ⚠️ The window is NOT applied here. `List` has three internal consumers that
+	// are not the list endpoint — the owner-tier spawner chain
+	// (`owner-tier.go`), the manager wake job (`manager-wake-job.go`) and the
+	// provenance join (`provenance.go`) — and a bound applied here would drop a
+	// live long-running session out of card routing and the board's mode map. The
+	// window belongs to the HTTP body, so it is applied in `listFragments`.
+	return s.cache.storeEntries(ctx, gen, entries), nil
 }
 
 // ledgerListBufPool reuses the list stream's write buffer across requests, so a
@@ -641,18 +641,46 @@ func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
 // the generation, so the list it interrupts is discarded. Retrying is what turns
 // that race into a cache miss instead of an error — the second list runs under the
 // post-write generation and stores cleanly.
+// listFragments returns the encoded rows the LIST ENDPOINT serves, in the cache's
+// order. It is the only place the retention window is applied: `List` stays
+// unfiltered because its internal consumers (owner-tier, the manager wake job, the
+// provenance join) must keep seeing every row — bounding them would drop a live
+// long-running session out of card routing.
 func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		frags, ok, err := s.cache.snapshotFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
 		}
-		if ok {
+		if !ok {
+			if _, err := s.List(ctx); err != nil {
+				return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+			}
+			continue
+		}
+		if s.retention <= 0 || s.now == nil {
 			return frags, nil
 		}
-		if _, err := s.List(ctx); err != nil {
+		entries, err := s.List(ctx)
+		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
 		}
+		kept := s.withinRetention(entries)
+		keep := make(map[string]struct{}, len(kept))
+		for _, entry := range kept {
+			keep[entry.SessionID] = struct{}{}
+		}
+		out := make([][]byte, 0, len(keep))
+		for i, entry := range entries {
+			if i >= len(frags) {
+				break
+			}
+			if _, ok := keep[entry.SessionID]; !ok {
+				continue
+			}
+			out = append(out, frags[i])
+		}
+		return out, nil
 	}
 	return nil, errors.Errorf(ctx, "session ledger list cache did not load")
 }
