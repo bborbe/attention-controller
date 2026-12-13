@@ -142,10 +142,14 @@ func CreateSessionLedgerGetHandler(store pkg.SessionLedgerStore) http.Handler {
 	return handler.NewSessionLedgerGetHandler(store)
 }
 
-// CreateSessionLedgerListHandler creates the handler that answers the whole
-// spawn ledger at once — the read that replaces the supervisor's frozen roster.
-func CreateSessionLedgerListHandler(store pkg.SessionLedgerStore) http.Handler {
-	return handler.NewSessionLedgerListHandler(store)
+// CreateSessionLedgerListHandler creates the handler that answers the spawn
+// ledger — the whole array, or its identity projection when `?fields=` asks for
+// it — the read that replaces the supervisor's frozen roster.
+func CreateSessionLedgerListHandler(
+	store pkg.SessionLedgerStore,
+	counter pkg.LedgerProjectionCounter,
+) http.Handler {
+	return handler.NewSessionLedgerListHandler(store, counter)
 }
 
 // CreateAttentionAnswerHandler creates the handler that applies an answer as an

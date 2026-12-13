@@ -223,12 +223,68 @@ var _ = Describe("AttentionStore Close", func() {
 			Expect(held.AnsweredAt).NotTo(BeNil())
 			Expect(held.Decision).To(Equal(pkg.AllowDecision))
 
+			// ⚠️ An attempt FIRST, since 2026-12-13: the corner X may retire a
+			// held card only once a delivery arm has looked at the answer. See
+			// "refuses an arm-named close before any arm has looked".
+			_, err = store.RecordAttempt(
+				ctx, item.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+			)
+			Expect(err).To(BeNil())
+
 			closed, err := store.Close(ctx, item.ItemID, "attention-board", nil)
 			Expect(err).To(BeNil())
 			Expect(closed.State).To(Equal(pkg.ClosedState))
 			Expect(closed.AnsweredBy).To(Equal("attention-watch-auto"))
 			Expect(closed.Decision).To(Equal(pkg.AllowDecision))
 			Expect(closed.AnsweredAt).NotTo(BeNil())
+		})
+
+		// ⚠️ Added 2026-12-13 on the operator's ruling. Naming an arm was not
+		// enough: the board's corner X names `attention-board`, so it passed
+		// HELD_CARD_CLOSE_NEEDS_ARM, retired an answer no arm had ever looked at,
+		// and `countLostAnswer` counted it as lost from the trail's absence alone.
+		// Measured live: eight such closes since the 2026-12-03 baseline
+		// (`attention_lost_answers_total` 46 → 55), the last one being the very
+		// card that asked how to take the zero-increment window. The ruling keeps
+		// the counter's meaning — such a dismissal IS a real loss — and stops the
+		// path instead.
+		It("refuses an arm-named close before any arm has looked at the answer", func() {
+			item := pushPermission("gate-permission-held-unattempted")
+			_, err := store.Answer(
+				ctx,
+				item.ItemID,
+				"attention-watch-auto",
+				"",
+				pkg.AllowDecision,
+				nil,
+				nil,
+				nil,
+			)
+			Expect(err).To(BeNil())
+
+			_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(errors.Is(err, pkg.ErrHeldCardNeverAttempted)).To(BeTrue())
+			// The arm WAS named, so the needs-arm reading would name the wrong
+			// thing.
+			Expect(errors.Is(err, pkg.ErrHeldCardCloseNeedsArm)).To(BeFalse())
+
+			// The read-back is the point: a refusal whose write still landed would
+			// be strictly worse than none.
+			held, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(held.State).To(Equal(pkg.OpenState))
+			Expect(held.ClosedAt).To(BeNil())
+			Expect(held.AnsweredAt).NotTo(BeNil())
+
+			// And the same close succeeds the moment an arm records an attempt,
+			// which is what keeps a genuinely undeliverable card clearable.
+			_, err = store.RecordAttempt(
+				ctx, item.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+			)
+			Expect(err).To(BeNil())
+			closed, err := store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(err).To(BeNil())
+			Expect(closed.State).To(Equal(pkg.ClosedState))
 		})
 
 		// ⚠️ Added 2026-11-22 with the close-path fix. The event feed's
