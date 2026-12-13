@@ -184,7 +184,16 @@ func (t *taskIndex) indexItem(ctx context.Context, item vaultapi.TaskItem) {
 			task.TopicPath = topic.path
 		}
 	}
-	t.addCandidate(item.Path, sessionIDs[0], sessionIDs, taskEntry{
+	// ⚠️ The stamp is the page's OWN `claude_session_id`, never `sessionIDs[0]`. A page
+	// whose stamp is empty and whose id appears only in `metrics_sessions` has that id
+	// first in the deduplicated list, so passing the list head recorded a metrics-only
+	// page as if it STAMPED the session — and it then won the stamp rank in
+	// beatsForSession over a page that genuinely stamps it. Measured 2026-12-13 on a
+	// frozen 15 805-page snapshot: the old file-backed index resolved session
+	// 93f59f13… to `Dev Agents Spawn Nothing…` (the correct last-path answer) while
+	// this index resolved it to `Correct the Stale Prod Executor…` (aborted, metrics
+	// only) — one divergence in 8 614 sessions, and a real mis-anchoring.
+	t.addCandidate(item.Path, normalizeSessionID(item.ClaudeSessionID), sessionIDs, taskEntry{
 		task:          task,
 		terminal:      isTerminalTaskStatus(item.Status),
 		declaredGoals: declared,
