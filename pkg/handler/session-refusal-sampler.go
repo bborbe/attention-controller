@@ -46,7 +46,21 @@ type SessionRefusalSamplers struct {
 	mu       sync.Mutex
 	factory  log.SamplerFactory
 	samplers map[string]log.Sampler
+	// lastSeen is what makes the map bounded. The session id is caller-supplied
+	// — any party that can reach the listener can name one — so a map with no
+	// eviction is a memory-exhaustion vector reachable without a credential.
+	lastSeen map[string]stdtime.Time
 }
+
+const (
+	// maxTrackedRefusalSessions caps the per-session map. A live fleet is two
+	// orders of magnitude below this; the cap only ever binds on abuse.
+	maxTrackedRefusalSessions = 1024
+	// staleRefusalSessionAfter is how long a session may go unrefused before its
+	// sampler is dropped. A session that stopped retrying has no line left to
+	// cap, and its entry is dead weight.
+	staleRefusalSessionAfter = 10 * stdtime.Minute
+)
 
 // NewSessionRefusalSamplers creates an empty per-session sampler set. A nil
 // factory falls back to log.DefaultSamplerFactory.
@@ -57,6 +71,7 @@ func NewSessionRefusalSamplers(factory log.SamplerFactory) *SessionRefusalSample
 	return &SessionRefusalSamplers{
 		factory:  factory,
 		samplers: make(map[string]log.Sampler),
+		lastSeen: make(map[string]stdtime.Time),
 	}
 }
 
@@ -75,8 +90,51 @@ func (s *SessionRefusalSamplers) ShouldLog(sessionID string) bool {
 		sampler = s.factory.Sampler()
 		s.samplers[sessionID] = sampler
 	}
+	s.lastSeen[sessionID] = stdtime.Now()
+	if len(s.samplers) > maxTrackedRefusalSessions {
+		s.evictLocked()
+	}
 	s.mu.Unlock()
 	return sampler.IsSample()
+}
+
+// evictLocked bounds the map. Entries silent for longer than
+// staleRefusalSessionAfter are dropped first; if the map is still over the cap,
+// the least recently seen are dropped until it fits. The caller holds mu.
+func (s *SessionRefusalSamplers) evictLocked() {
+	now := stdtime.Now()
+	for sessionID, seen := range s.lastSeen {
+		if now.Sub(seen) > staleRefusalSessionAfter {
+			delete(s.samplers, sessionID)
+			delete(s.lastSeen, sessionID)
+		}
+	}
+	for len(s.samplers) > maxTrackedRefusalSessions {
+		oldest := ""
+		var oldestAt stdtime.Time
+		for sessionID, seen := range s.lastSeen {
+			if oldest == "" || seen.Before(oldestAt) {
+				oldest, oldestAt = sessionID, seen
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(s.samplers, oldest)
+		delete(s.lastSeen, oldest)
+	}
+}
+
+// Tracked reports how many sessions currently hold a sampler. It exists so the
+// bound is observable rather than inferred: the session id is caller-supplied,
+// so the cap is a security property, not a tuning knob.
+func (s *SessionRefusalSamplers) Tracked() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.samplers)
 }
 
 // Forget drops a session's sampler so the map does not grow one entry per
@@ -90,4 +148,5 @@ func (s *SessionRefusalSamplers) Forget(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.samplers, sessionID)
+	delete(s.lastSeen, sessionID)
 }

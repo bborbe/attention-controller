@@ -5,6 +5,8 @@
 package handler_test
 
 import (
+	"strconv"
+
 	"github.com/bborbe/log"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -79,5 +81,14 @@ var _ = Describe("SessionRefusalSamplers", func() {
 		var absent *handler.SessionRefusalSamplers
 		Expect(absent.ShouldLog("session-a")).To(BeTrue())
 		Expect(absent.ShouldLog("session-a")).To(BeTrue())
+	})
+
+	// The session id is caller-supplied — any party that can reach the listener
+	// can name one — so the map must not grow without bound.
+	It("keeps the per-session map bounded however many ids it is shown", func() {
+		for i := 0; i < 4096; i++ {
+			subject.ShouldLog("session-" + strconv.Itoa(i))
+		}
+		Expect(subject.Tracked()).To(BeNumerically("<=", 1024))
 	})
 })

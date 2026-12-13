@@ -6,6 +6,8 @@ package handler_test
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libkv "github.com/bborbe/kv"
@@ -100,8 +102,31 @@ var _ = Describe("ChildTokenRegistry", func() {
 		Expect(values).To(HaveLen(1))
 		Expect(values[0]).NotTo(Equal("tok-a"))
 		Expect(values[0]).NotTo(ContainSubstring("tok-a"))
-		// 32 bytes hex-encoded.
-		Expect(values[0]).To(HaveLen(64))
+		// `<unix seconds>:<sha256 hex>` — the digest half is 32 bytes hex-encoded,
+		// and the stamp is what lets a sweep bound the bucket.
+		Expect(values[0]).To(MatchRegexp(`^[0-9]+:[0-9a-f]{64}$`))
+	})
+
+	// The bucket grows one row per spawn and nothing else deletes it, so a TTL
+	// sweep is what keeps it bounded.
+	It("sweeps a binding older than the TTL", func() {
+		store := libkv.NewStoreTx[string, string](handler.ChildTokenBucketName)
+		Expect(db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			return store.Add(ctx, tx, "ancient", "1:"+strings.Repeat("a", 64))
+		})).To(BeNil())
+		reloaded, err := handler.NewChildTokenRegistry(ctx, db)
+		Expect(err).To(BeNil())
+		swept, err := reloaded.Sweep(ctx, time.Hour)
+		Expect(err).To(BeNil())
+		Expect(swept).To(Equal(1))
+		values := make([]string, 0, 1)
+		Expect(db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			return store.Map(ctx, tx, func(ctx context.Context, key string, value string) error {
+				values = append(values, key)
+				return nil
+			})
+		})).To(BeNil())
+		Expect(values).To(BeEmpty())
 	})
 })
 
