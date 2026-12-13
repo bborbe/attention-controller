@@ -406,6 +406,16 @@ func startBinary(port int) error {
 		"-probe-delivery-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
 		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
+		// ⚠️ Empty disables every vault-api read (main.go: `-vault-name` empty
+		// disables them). Without it the binary defaults to
+		// `-vault-api-url http://127.0.0.1:9091` and reads the OPERATOR'S vault:
+		// the task-index init step then waits on that service, and on a host where
+		// it is up but slow the binary never reaches ready — measured 2026-12-13,
+		// `BeforeSuite` failed at 35 s with `binary did not become ready`, 0 of 67
+		// specs run. On a host with no vault-api the connection is refused fast and
+		// the step fails soft, which is why CI never showed this. The frontend
+		// harness has passed `-vault-dir ""` all along (global-setup.ts:330).
+		"-vault-dir", "",
 		// Empty disables the legacy pane-addressed jump listener. It is passed
 		// explicitly because its default is a real address (127.0.0.1:1337),
 		// which the suite must not bind.
