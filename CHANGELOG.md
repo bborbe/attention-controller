@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.153.0
 
 - fix: **the e2e suite settles a permission card through the product's own delivery arm, not a probe-only shim.** `-probe-mode` skipped the `answer-delivery` arm, so a held card never moved open→answered and 27 specs (plus one footer spec under a `GOFLAGS=-buildvcs=false` workaround) stayed red. `-probe-delivery-url` (env `PROBE_DELIVERY_URL`) now registers the real `attentionWatcherJob` + `headlessAnswerDelivery` against that claude-wrapper URL, with a `probeNoopCarrier` (reports `DeliveryNoPane`, touches nothing) and a 200 ms tick; empty keeps the arm skipped and the probe inert. The startup line omits `answer-delivery` from the skipped set when it is registered (`probeModeSkipped(true)`), so the log never names a running arm as skipped. The e2e harness points the flag at an in-process stub wrapper that records each answer/message request, so the suite proves the arm carried the answer rather than a fake writing `delivered`. Change set: `probe_mode_wiring.go`, `probe_mode_wiring_test.go`, `main.go`, `e2e/board_test.go`, `docs/probe-mode.md`, `CHANGELOG.md`. Task: 6fb54b93-add8-4562-bca4-2bf631010af4
 
