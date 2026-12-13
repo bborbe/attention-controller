@@ -7,6 +7,8 @@ package pkg
 import (
 	"context"
 	"strings"
+
+	"github.com/golang/glog"
 )
 
 // OwnerTier answers "who structurally owns this session's work", as the target
@@ -165,21 +167,40 @@ func (o *ownerTier) isFleetManager(ctx context.Context, sessionID string) bool {
 
 // OwnerTier implements OwnerTier.
 //
-// A ledger read failure resolves to the operator — the fail-open direction. An
-// unreadable ledger is not evidence of an unowned card, and the operator is the
-// tier that never hides one.
+// A ledger read failure is resolved WITHOUT the ledger rather than straight to
+// the operator: the vault is still readable, so the producer's own subject — and
+// the fleet rung behind it — can still answer. Only a card that resolves to
+// nothing at all (a nil vault) is the operator's, which keeps the fail-open
+// direction narrowed rather than reversed.
 func (o *ownerTier) OwnerTier(ctx context.Context, sessionID string) (Target, bool) {
 	return o.OwnerTierFor(ctx, sessionID, "")
 }
 
 // OwnerTierFor implements ProducerAwareOwnerTier.
+//
+// ⚠️ A ledger read failure degrades to the ledger-less walk instead of the
+// operator. The ledger supplies only the SPAWNER chain; the producer's own
+// subject comes from the vault, which is still readable, so a transient Bolt
+// read failure used to make an answerable card permanently terminal for no
+// reason of its own. Measured 2026-12-12: the same `fleet-keeper` cron card —
+// identical producer, kind, payload and dedup key — stored `fleet` on 2026-12-09
+// and `operator` on 2026-12-10/11/12, and an identical cron probe stored `fleet`
+// minutes after a real one stored `operator`. The operator stays reserved for a
+// card that resolves to NOTHING (`ownerTierOf`'s nil-vault arm), so this narrows
+// the fail-open trigger without moving its destination.
 func (o *ownerTier) OwnerTierFor(ctx context.Context, sessionID, producerID string) (Target, bool) {
 	if o.ledger == nil {
 		return ownerTierOf(sessionID, producerID, nil, o.scope)
 	}
 	entries, err := o.ledger.List(ctx)
 	if err != nil {
-		return OperatorTarget, false
+		glog.Warningf(
+			"action=owner_tier_ledger_unreadable session=%q producer=%q error=%v",
+			sessionID,
+			producerID,
+			err,
+		)
+		return ownerTierOf(sessionID, producerID, nil, o.scope)
 	}
 	return ownerTierOf(sessionID, producerID, ledgerBySession(entries), o.scope)
 }

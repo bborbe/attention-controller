@@ -6,6 +6,7 @@ package pkg_test
 
 import (
 	"context"
+	"errors"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -175,6 +176,33 @@ var _ = Describe("OwnerTier", func() {
 		// k8s agent all have a producer and no session, and they are unowned work
 		// — the fleet's, not the operator's.
 		target, ok := tiers.OwnerTier(ctx, "")
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.FleetTarget))
+	})
+
+	It("resolves the producer's goal when the ledger read fails", func() {
+		// ⚠️ A ledger read failure must not make an answerable card terminal. The
+		// ledger supplies only the spawner chain; the producer's own subject comes
+		// from the vault, which is still readable. Measured 2026-12-12: the same
+		// fleet-keeper cron card stored `fleet` on 12-09 and `operator` on
+		// 12-10/11/12 with identical inputs.
+		ledger.ListReturns(nil, errors.New("bbolt: timeout"))
+		scope.subjects["w-1"] = scriptedSubject{goal: "Fix the Board", ok: true}
+		build()
+
+		target, ok := tiers.OwnerTier(ctx, "w-1")
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:Fix the Board")))
+	})
+
+	It("falls back to the fleet when the ledger read fails and nothing resolves", func() {
+		ledger.ListReturns(nil, errors.New("bbolt: timeout"))
+		build()
+
+		// The fleet is a real, answerable tier; the operator is terminal. An
+		// unreadable ledger is not evidence that the card is nobody's, and it is
+		// not evidence that it is the operator's either.
+		target, ok := tiers.OwnerTier(ctx, "exit-observer-keeper")
 		Expect(ok).To(BeTrue())
 		Expect(target).To(Equal(pkg.FleetTarget))
 	})
