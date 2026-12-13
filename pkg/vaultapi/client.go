@@ -116,6 +116,19 @@ type TaskDocument struct {
 	Body        string                 `json:"body"`
 }
 
+// PageDocument is one page's markdown as GET /api/v1/pages/{path} serves it.
+//
+// Only Content is declared, and deliberately: the endpoint also returns `links`
+// and `embeds` for a renderer, which nothing here reads, and pinning them would
+// make a renderer-shaped change break a parser that only wants the text. Content
+// carries the whole page — the frontmatter block included — so a caller can read
+// a key the list endpoints do not project (a goal's `topics:`) or a body section
+// they do not serve (a topic's `## Goals`).
+type PageDocument struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
 // GoalItem is one goal page as vault-api's list endpoint reports it.
 type GoalItem struct {
 	ID              string   `json:"id"`
@@ -136,9 +149,13 @@ type GoalItem struct {
 
 // TopicItem is one topic page as vault-api's list endpoint reports it.
 //
-// ⚠️ Goals is the topic's own `## Goals` membership, which is what makes a
-// topic the rung above a goal: the index resolves a task's topic by asking
-// which topic lists the task's goal.
+// ⚠️ Goals is the topic page's frontmatter `goals:` list, NOT its `## Goals`
+// body — vault-api projects only the frontmatter key. The two disagree often:
+// measured 2026-12-13, 1 of 37 topics carried `goals:` frontmatter while 29
+// carried goals in the body, so a reader that trusts this field alone resolves
+// almost nothing. Pages.TopicOfGoal is the reader: it checks this list first
+// because it is free, then falls back to the body and to the goal's own
+// `topics:`.
 type TopicItem struct {
 	ID              string   `json:"id"`
 	Title           string   `json:"title"`
@@ -169,6 +186,9 @@ type Client interface {
 	ListGoals(ctx context.Context) ([]GoalItem, error)
 	// ListTopics returns every topic page.
 	ListTopics(ctx context.Context) ([]TopicItem, error)
+	// GetPage returns one page's markdown by vault-relative path, e.g.
+	// "23 Topics/Development Pipeline Throughput.md".
+	GetPage(ctx context.Context, path string) (PageDocument, error)
 }
 
 // listResponse is vault-api's envelope around every list endpoint.
@@ -293,6 +313,35 @@ func (c *client) ListTopics(ctx context.Context) ([]TopicItem, error) {
 		return nil, errors.Wrap(ctx, err, "list topics failed")
 	}
 	return response.Items, nil
+}
+
+// GetPage implements Client.
+func (c *client) GetPage(ctx context.Context, path string) (PageDocument, error) {
+	if strings.TrimSpace(path) == "" {
+		return PageDocument{}, errors.New(ctx, "get page: path is empty")
+	}
+	document, err := getJSON[PageDocument](
+		ctx, c, "/api/v1/pages/"+escapePagePath(path), nil,
+	)
+	if err != nil {
+		return PageDocument{}, errors.Wrapf(ctx, err, "get page %s failed", path)
+	}
+	return document, nil
+}
+
+// escapePagePath escapes each segment of a vault-relative path and leaves the
+// separators alone.
+//
+// ⚠️ Not url.PathEscape on the whole string: it encodes the slashes too, and the
+// server's `{path:.+}` route then sees one segment named
+// "23%20Topics%2FSome%20Topic.md" and answers 404. Only the spaces and other
+// reserved bytes inside a segment need escaping.
+func escapePagePath(path string) string {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
 }
 
 // getJSON performs one GET and decodes the JSON body into T.

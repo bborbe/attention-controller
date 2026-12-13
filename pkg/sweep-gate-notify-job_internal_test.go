@@ -885,6 +885,10 @@ func (c staticVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, er
 	return c.topics, nil
 }
 
+func (c staticVaultClient) GetPage(context.Context, string) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{}, nil
+}
+
 var _ = Describe("sweepGateOwnerSession", func() {
 	const vaultName = "v"
 
