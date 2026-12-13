@@ -232,6 +232,34 @@ func (c *ledgerListCache) storeEntries(
 func (c *ledgerListCache) snapshotFrags(ctx context.Context) ([][]byte, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.fragsLocked(ctx)
+}
+
+// snapshotEntriesAndFrags returns the cached rows and their encoded bytes from the
+// SAME snapshot, under one lock.
+//
+// ⚠️ Two separate reads are not equivalent. `snapshotFrags` and `List` can land on
+// different generations — a write between them replaces the snapshot wholesale — and
+// pairing `frags[i]` with `entries[i]` across the two hands one row another row's
+// body. The window filter needs both, so it takes them together.
+func (c *ledgerListCache) snapshotEntriesAndFrags(
+	ctx context.Context,
+) (SessionLedgerEntries, [][]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded {
+		return nil, nil, false, nil
+	}
+	frags, ok, err := c.fragsLocked(ctx)
+	if err != nil || !ok {
+		return nil, nil, false, err
+	}
+	return c.entries, frags, true, nil
+}
+
+// fragsLocked builds (and caches) the encoded body aligned with c.entries. The
+// caller must hold c.mu.
+func (c *ledgerListCache) fragsLocked(ctx context.Context) ([][]byte, bool, error) {
 	if !c.loaded {
 		return nil, false, nil
 	}
@@ -648,7 +676,7 @@ func (s *sessionLedgerStore) ListJSON(ctx context.Context, w io.Writer) error {
 // long-running session out of card routing.
 func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		frags, ok, err := s.cache.snapshotFrags(ctx)
+		entries, frags, ok, err := s.cache.snapshotEntriesAndFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
 		}
@@ -658,7 +686,7 @@ func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error
 			}
 			continue
 		}
-		return s.windowedFragments(ctx, frags)
+		return s.windowedFragments(entries, frags), nil
 	}
 	return nil, errors.Errorf(ctx, "session ledger list cache did not load")
 }
@@ -666,15 +694,11 @@ func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error
 // windowedFragments keeps the fragments whose row is inside the window, in the
 // cache's order. A retention of zero means no window, so the whole set is served.
 func (s *sessionLedgerStore) windowedFragments(
-	ctx context.Context,
+	entries SessionLedgerEntries,
 	frags [][]byte,
-) ([][]byte, error) {
+) [][]byte {
 	if s.retention <= 0 || s.now == nil {
-		return frags, nil
-	}
-	entries, err := s.List(ctx)
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "build session ledger list body failed")
+		return frags
 	}
 	kept := s.withinRetention(entries)
 	keep := make(map[string]struct{}, len(kept))
@@ -690,7 +714,7 @@ func (s *sessionLedgerStore) windowedFragments(
 			out = append(out, frags[i])
 		}
 	}
-	return out, nil
+	return out
 }
 
 // Import adds the rows that are not already present.
