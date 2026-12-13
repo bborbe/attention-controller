@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -750,6 +751,13 @@ func parseSessionLedgerRetention(
 	ctx context.Context,
 	raw string,
 ) (*libtime.Duration, error) {
+	// An empty value is "no window" — the behaviour before this bound existed —
+	// so a caller that builds the application without the flag (a test fixture, a
+	// second binary) keeps serving every row rather than failing to start.
+	if strings.TrimSpace(raw) == "" {
+		unbounded := libtime.Duration(0)
+		return &unbounded, nil
+	}
 	retention, err := libtime.ParseDuration(ctx, raw)
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "parse session ledger retention '%s' failed", raw)

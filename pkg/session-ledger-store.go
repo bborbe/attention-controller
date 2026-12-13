@@ -399,7 +399,13 @@ func NewSessionLedgerStoreWithRetention(
 }
 
 // withinRetention keeps a row the window would otherwise drop when it ended
-// inside the window, and keeps every row it cannot date.
+// inside the window.
+//
+// ⚠️ A row with a null `ended_at` and a spawn older than the window IS dropped,
+// even when the heartbeat still reports the session alive (measured 2026-12-13:
+// one such id). The store cannot see liveness — that lives in the heartbeat and
+// the registry — so this filter cannot keep it. Making the filter join-aware is
+// the fix, and it is tracked on the task rather than guessed at here.
 //
 // ⚠️ **`spawned_at` alone is the wrong key.** A resumed session keeps its
 // original spawn time, so a session spawned seventeen days ago and resumed today
