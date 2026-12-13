@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.152.2
 
 - fix: **the board reloads on a refused answer so a stale token self-heals.** `answerFailureMessage` now returns `reload` for a `401`/`403` — the answer route's only identity refusal — and both answer call sites reload the document instead of showing a raw error. A tab loaded before the controller restarted holds the previous process's board token, so its answers are refused until a manual refresh; the reload replaces the token with the current one, which is the only way the page can prove the operator's channel again. A stale card still re-reads in place; only a stale token reloads. Change set: `frontend/src/itemView.ts`, `frontend/src/Card.tsx`, `frontend/src/App.tsx`, `frontend/src/itemView.test.ts`, `CHANGELOG.md`. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
 
