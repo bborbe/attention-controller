@@ -4,7 +4,12 @@
 
 package pkg
 
-import "context"
+import (
+	"context"
+	"strconv"
+
+	"github.com/golang/glog"
+)
 
 // typedLine is the last line the carrier typed into one pane.
 //
@@ -14,8 +19,8 @@ import "context"
 // marker, and refused the leftover as text it did not type. The record is keyed
 // by pane so any later delivery to that pane can recognise the leftover.
 //
-// It is in-process only. A restart loses it, and the leftover is then refused as
-// foreign text exactly as before.
+// It is persisted per pane (PaneTypedLine), so a restart restores it instead of
+// refusing the leftover as foreign text.
 type typedLine struct {
 	sessionID string
 	line      string
@@ -24,22 +29,88 @@ type typedLine struct {
 	hasAt     bool
 }
 
-// rememberTyped records the line about to be typed into the pane.
-func (c *paneCarrier) rememberTyped(pane int, typed typedLine) {
+// rememberTyped records the line about to be typed into the pane, and persists
+// it so a restart can restore it.
+func (c *paneCarrier) rememberTyped(ctx context.Context, pane int, typed typedLine) {
+	c.typedMu.Lock()
+	if c.typed == nil {
+		c.typed = map[int]typedLine{}
+	}
+	c.typed[pane] = typed
+	c.typedMu.Unlock()
+	c.persistTyped(ctx, pane, typed)
+}
+
+// persistTyped writes the record to the durable store. A failure is logged, not
+// fatal: the delivery proceeds and only loses crash protection.
+func (c *paneCarrier) persistTyped(ctx context.Context, pane int, typed typedLine) {
+	if c.typedLines == nil {
+		return
+	}
+	err := c.typedLines.RecordTypedLine(ctx, pane, PaneTypedLine{
+		SessionID: typed.sessionID,
+		Line:      typed.line,
+		Bare:      typed.bare,
+		At:        typed.at,
+		HasAt:     typed.hasAt,
+	})
+	if err != nil {
+		glog.V(2).Infof("carrier=record-typed pane=%d error=%v", pane, err)
+	}
+}
+
+// forgetTyped drops the record once that line is proven submitted, in memory
+// and in the durable store.
+func (c *paneCarrier) forgetTyped(ctx context.Context, pane int, line string) {
+	c.typedMu.Lock()
+	matched := c.typed[pane].line == line
+	if matched {
+		delete(c.typed, pane)
+	}
+	c.typedMu.Unlock()
+	if !matched || c.typedLines == nil {
+		return
+	}
+	if err := c.typedLines.ClearTypedLine(ctx, pane); err != nil {
+		glog.V(2).Infof("carrier=clear-typed pane=%d error=%v", pane, err)
+	}
+}
+
+// ensureTypedRestored loads the durable per-pane records once, so a restart
+// recognises a stranded draft as its own. An entry already in memory wins: a
+// record written by this process is newer than the store's.
+func (c *paneCarrier) ensureTypedRestored(ctx context.Context) {
+	c.typedMu.Lock()
+	if c.typedRestored || c.typedLines == nil {
+		c.typedMu.Unlock()
+		return
+	}
+	c.typedRestored = true
+	c.typedMu.Unlock()
+	lines, err := c.typedLines.TypedLines(ctx)
+	if err != nil {
+		glog.V(2).Infof("carrier=restore-typed error=%v", err)
+		c.typedMu.Lock()
+		c.typedRestored = false
+		c.typedMu.Unlock()
+		return
+	}
 	c.typedMu.Lock()
 	defer c.typedMu.Unlock()
 	if c.typed == nil {
 		c.typed = map[int]typedLine{}
 	}
-	c.typed[pane] = typed
-}
-
-// forgetTyped drops the record once that line is proven submitted.
-func (c *paneCarrier) forgetTyped(pane int, line string) {
-	c.typedMu.Lock()
-	defer c.typedMu.Unlock()
-	if c.typed[pane].line == line {
-		delete(c.typed, pane)
+	for pane, line := range lines {
+		if _, exists := c.typed[pane]; exists {
+			continue
+		}
+		c.typed[pane] = typedLine{
+			sessionID: line.SessionID,
+			line:      line.Line,
+			bare:      line.Bare,
+			at:        line.At,
+			hasAt:     line.HasAt,
+		}
 	}
 }
 
@@ -73,7 +144,10 @@ func (c *paneCarrier) strandedLine(
 	if !ok || typed.sessionID != sessionID || typed.line == line {
 		return typedLine{}, false
 	}
-	if !composerHoldsLine(obs, typed.line) {
+	// A strict prefix counts: the TUI can draw a long line short, and that
+	// truncated draft is still this carrier's own. submitStranded sends the
+	// remainder before pressing Enter, so a prefix never submits a truncated line.
+	if _, prefix := composerPrefixLen(obs, typed.line); !prefix {
 		return typedLine{}, false
 	}
 	return typed, true
@@ -81,10 +155,16 @@ func (c *paneCarrier) strandedLine(
 
 // submitStranded presses Enter on an earlier delivery's leftover line. It goes
 // through submit, so every Enter is still preceded by its own read.
+//
+// ⚠️ A short draft — the rows are a strict prefix of the recorded line — is
+// COMPLETED, never submitted as-is: the remainder is typed first, then the line
+// is submitted. Submitting the prefix would deliver a truncated wake line, and
+// retyping the whole line would duplicate what the composer already holds.
 func (c *paneCarrier) submitStranded(
 	ctx context.Context,
 	pane int,
 	typed typedLine,
+	obs ComposerObservation,
 ) (DeliveryVerdict, string) {
 	leftover := &PaneDelivery{
 		SessionID:    typed.sessionID,
@@ -92,6 +172,18 @@ func (c *paneCarrier) submitStranded(
 		PendingLine:  typed.line,
 		PendingAt:    typed.at,
 		HasPendingAt: typed.hasAt,
+	}
+	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
+		consumed < len(typed.line) {
+		rest := typed.line[consumed:]
+		if err := c.writer.SendText(ctx, pane, rest); err != nil {
+			return DeliveryRetry, "send-text into pane " + strconv.Itoa(pane) +
+				" failed completing a short draft — delivery uncertain"
+		}
+		if !c.waitForDrawn(ctx, pane, typed.line) {
+			return DeliveryRetry, "completed a short draft in pane " + strconv.Itoa(pane) +
+				" but the whole line never showed — submit not sent, delivery uncertain"
+		}
 	}
 	return c.submit(ctx, leftover, pane, typed.line, typed.bare)
 }
