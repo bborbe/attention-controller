@@ -192,7 +192,11 @@ func collectBoardMissing(
 	now time.Time,
 ) []WhoNeedsMeSectionRow {
 	if !storeOK {
-		return nil
+		// An empty slice, never nil: the feed field must serialize as `[]` on the
+		// store-down fallback, not as JSON null. The script's board_missing_gates
+		// returns [] here for the same reason, and a null field is not "present
+		// but empty" to a consumer.
+		return make([]WhoNeedsMeSectionRow, 0)
 	}
 	out := make([]WhoNeedsMeSectionRow, 0)
 	for _, e := range enriched {
@@ -592,6 +596,13 @@ func taskStatusFromAssistantText(text string) string {
 	}
 	rel, err := url.QueryUnescape(m[1])
 	if err != nil {
+		return ""
+	}
+	// The link is transcript-supplied, so it is untrusted input: refuse any path
+	// that could leave the vault root before it is joined onto it, or a closer
+	// could make this endpoint read a file outside the vault.
+	rel = filepath.Clean(rel)
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return ""
 	}
 	for _, vault := range globFiles(obsidianRoot(), "*") {

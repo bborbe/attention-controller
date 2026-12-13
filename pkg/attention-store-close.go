@@ -245,9 +245,17 @@ func (a *attentionStore) closeTarget(
 	if err := ValidateTransition(ctx, item.State, ClosedState); err != nil {
 		return nil, false, err
 	}
-	// A HELD card is retired only by an ARM-CAUSED close — see heldCloseAllowed
-	// for why the no-arm paths must not retire one.
-	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
+	// A HELD card is retired only by an ARM-CAUSED close, and only once a
+	// delivery arm has looked at the answer — see heldCloseAllowed for why both
+	// halves are load-bearing.
+	attempt, attemptErr := a.attempts.Get(ctx, tx, itemID.String())
+	if attemptErr != nil && !isNotFound(attemptErr) {
+		// An unreadable trail is handed to heldCloseAllowed as-is; it treats that
+		// as never-attempted, which is the safe direction for an abandonment
+		// guard.
+		glog.Warningf("held-close attempt read for item %s failed: %v", itemID, attemptErr)
+	}
+	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy, attempt, attemptErr); err != nil {
 		return nil, false, err
 	}
 	return item, false, nil
