@@ -44,6 +44,17 @@ type Pages struct {
 	loadedAt time.Time
 	goals    []GoalItem
 	topics   []TopicItem
+	// goalsOK and topicsOK report whether that list has ever been loaded. They
+	// are per-list on purpose: one shared flag made a goals failure report the
+	// topics as unreadable too, so a topic manager resolved no subject whenever
+	// the goal list happened to miss — the asymmetry that let goal cards keep
+	// routing while topic cards fell to the fleet (measured 2026-12-13).
+	goalsOK  bool
+	topicsOK bool
+	// refreshing is the single-flight guard: one background read at a time, so a
+	// burst of callers observing the same lapsed TTL starts one refresh, not one
+	// each.
+	refreshing bool
 	// lastErr is the failure of the most recent refresh attempt, or nil when the
 	// last attempt succeeded. It is what Stale() reports.
 	lastErr error
@@ -52,6 +63,16 @@ type Pages struct {
 // NewPages returns a snapshot reader over client.
 func NewPages(client Client) *Pages {
 	return &Pages{client: client, ttl: pagesTTL}
+}
+
+// NewPagesWithTTL returns a snapshot reader over client with an explicit
+// freshness window.
+//
+// ⚠️ It exists for the specs, which must drive a refresh without sleeping for
+// the production TTL, and for any caller whose freshness bound genuinely differs
+// from the board's.
+func NewPagesWithTTL(client Client, ttl time.Duration) *Pages {
+	return &Pages{client: client, ttl: ttl}
 }
 
 // Stale reports whether the most recent refresh attempt failed, so callers can
@@ -72,49 +93,93 @@ func (p *Pages) Stale() bool {
 }
 
 // snapshot returns the cached goals and topics, refreshing them when the TTL has
-// lapsed.
+// lapsed, and reports for each list whether it has ever been loaded.
 //
-// ⚠️ A failed refresh keeps the previous snapshot and reports the error: the
-// callers all fail open, and discarding a good snapshot because one poll missed
-// would blank every goal link on the board for a transient outage.
-func (p *Pages) snapshot(ctx context.Context) ([]GoalItem, []TopicItem, error) {
+// ⚠️ The refresh runs in the BACKGROUND once a snapshot exists, and that is
+// load-bearing rather than an optimisation. These reads are slow — measured
+// 2026-12-13 against the live vault-api, `/api/v1/topics` took 3–22 s and
+// `/api/v1/goals` 0.04–4 s — while every caller is on a render or delivery path.
+// Holding the lock across them, as this did, put a full read behind every board
+// row; raising the timeout to cover the real latency would have made that worse,
+// not better. A caller that already has a snapshot is served it immediately and
+// the read happens behind it.
+//
+// ⚠️ The FIRST read is still synchronous: there is nothing to serve, and an
+// empty answer reads as "the vault has no goals" — the exact failure the
+// fail-open shape exists to prevent.
+func (p *Pages) snapshot(ctx context.Context) ([]GoalItem, []TopicItem, bool, bool) {
+	if p == nil || p.client == nil {
+		return nil, nil, false, false
+	}
+	p.mu.Lock()
+	cold := p.loadedAt.IsZero()
+	p.mu.Unlock()
+	if cold {
+		p.refresh(ctx)
+	}
+	p.mu.Lock()
+	goals, topics := p.goals, p.topics
+	goalsOK, topicsOK := p.goalsOK, p.topicsOK
+	start := !cold && time.Since(p.loadedAt) >= p.ttl && !p.refreshing
+	if start {
+		p.refreshing = true
+	}
+	p.mu.Unlock()
+	if start {
+		// ⚠️ WithoutCancel, not the caller's context: the caller returns as soon
+		// as it is served, so its cancellation would abort the very read the
+		// snapshot is refreshing for.
+		go p.refresh(context.WithoutCancel(ctx))
+	}
+	return goals, topics, goalsOK, topicsOK
+}
+
+// refresh re-reads both lists and installs whichever succeeded.
+//
+// ⚠️ The two lists are independent. A goals failure must not discard the topics
+// that were read, nor mark them unknown: the callers resolve a session through
+// either, and a shared error made a topic manager look unowned whenever the goal
+// list missed.
+func (p *Pages) refresh(ctx context.Context) {
+	goals, goalsErr := p.client.ListGoals(ctx)
+	topics, topicsErr := p.client.ListTopics(ctx)
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.client == nil {
-		return nil, nil, nil
-	}
-	if !p.loadedAt.IsZero() && time.Since(p.loadedAt) < p.ttl {
-		return p.goals, p.topics, nil
-	}
-	goals, err := p.client.ListGoals(ctx)
-	if err != nil {
-		glog.V(2).Infof("vault pages: list goals failed: %v", err)
-		p.lastErr = err
-		return p.goals, p.topics, err
-	}
-	topics, err := p.client.ListTopics(ctx)
-	if err != nil {
-		glog.V(2).Infof("vault pages: list topics failed: %v", err)
-		p.lastErr = err
-		return p.goals, p.topics, err
-	}
-	p.lastErr = nil
-	p.goals = goals
-	p.topics = topics
+	p.refreshing = false
+	// The attempt clock advances whatever the outcome: a permanently failing read
+	// must retry once per window, not once per caller.
 	p.loadedAt = time.Now()
-	return p.goals, p.topics, nil
+	if goalsErr == nil {
+		p.goals = goals
+		p.goalsOK = true
+	}
+	if topicsErr == nil {
+		p.topics = topics
+		p.topicsOK = true
+	}
+	switch {
+	case goalsErr != nil:
+		glog.V(2).Infof("vault pages: list goals failed: %v", goalsErr)
+		p.lastErr = goalsErr
+	case topicsErr != nil:
+		glog.V(2).Infof("vault pages: list topics failed: %v", topicsErr)
+		p.lastErr = topicsErr
+	default:
+		p.lastErr = nil
+	}
 }
 
-// Goals returns every goal page, and whether the snapshot is current.
+// Goals returns every goal page, and whether one has ever been loaded.
 func (p *Pages) Goals(ctx context.Context) ([]GoalItem, bool) {
-	goals, _, err := p.snapshot(ctx)
-	return goals, err == nil
+	goals, _, ok, _ := p.snapshot(ctx)
+	return goals, ok
 }
 
-// Topics returns every topic page, and whether the snapshot is current.
+// Topics returns every topic page, and whether one has ever been loaded.
 func (p *Pages) Topics(ctx context.Context) ([]TopicItem, bool) {
-	_, topics, err := p.snapshot(ctx)
-	return topics, err == nil
+	_, topics, _, ok := p.snapshot(ctx)
+	return topics, ok
 }
 
 // GoalByTitle returns the goal page with this title.

@@ -28,12 +28,21 @@ import (
 
 // requestTimeout bounds one vault-api request.
 //
-// ⚠️ It is deliberately short. Every caller here is on a render or delivery
-// path — the board polls, the sweep ticks — so an unresponsive vault-api must
-// degrade to the caller's own empty answer rather than park that path. The
-// callers already treat "no data" as a legal state (an unanchored session, an
-// empty subject set); they have no equivalent for "blocked".
-const requestTimeout = 5 * time.Second
+// ⚠️ It must sit ABOVE the live endpoint's latency, not near it, and that is a
+// correctness bound rather than a comfort setting: the callers treat a timeout as
+// "the list could not be read", which the goal scope answers with "this session
+// has no subject" — so a bound below the real latency silently reclassifies every
+// topic manager as unowned. Measured 2026-12-13 against the live vault-api:
+// `/api/v1/topics` 21.8 s / 3.0 s / 17.5 s, `/api/v1/goals` 3.9 s / 1.7 s / 0.04 s,
+// `/api/v1/tasks?vault=private-personal` 23.4 s. The previous 5 s bound was under
+// every topic read, which is why `ownerTierOf` fell through to `fleet` for every
+// card whose subject was a topic manager.
+//
+// ⚠️ The slow reads do not block a caller, because `Pages` refreshes in the
+// background and serves its previous snapshot meanwhile; the timeout bounds the
+// background read, not a request. The task index pays its own read behind a
+// single-flight guard.
+const requestTimeout = 60 * time.Second
 
 // DefaultBaseURL is the local vault-api the launchd service exposes.
 const DefaultBaseURL = "http://127.0.0.1:9091"
