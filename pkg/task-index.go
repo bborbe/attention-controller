@@ -109,6 +109,16 @@ type taskIndex struct {
 	refreshMu sync.Mutex
 	// builtAt is the clock reading at which the serving index was published.
 	builtAt libtime.DateTime
+	// lastAttemptAt is the clock reading of the most recent refresh ATTEMPT,
+	// successful or not. refreshDue consults it so a failing build cannot turn a
+	// per-window refresh into a per-lookup one.
+	//
+	// ⚠️ It is deliberately NOT builtAt. builtAt doubles as the delta window —
+	// buildFromAPI copies it into `UpdatedSince` — so advancing it on a failure
+	// would start the next delta AFTER the window that failed and silently drop
+	// every task that changed during it. This field tracks the attempt; builtAt
+	// keeps tracking the last SUCCESSFUL build.
+	lastAttemptAt libtime.DateTime
 	// bySession maps a session id to the task it anchors.
 	bySession map[string]taskEntry
 	// byPath holds every indexed task keyed by its vault-relative path, carrying
