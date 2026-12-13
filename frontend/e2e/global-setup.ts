@@ -33,6 +33,7 @@ const childPid = Number(process.argv[2]);
 const root = process.argv[3];
 const statePath = process.argv[4];
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -41,13 +42,27 @@ const alive = (pid) => {
     return err.code === "EPERM";
   }
 };
+// Identity, not just liveness: the child may already have exited (a clean run's
+// teardown kills it) and its pid may have been reused before the next tick.
+// Only kill a pid whose command still names this run's own temp root.
+const ownsChild = () => {
+  try {
+    return execFileSync("ps", ["-o", "command=", "-p", String(childPid)], {
+      encoding: "utf8",
+    }).includes(root);
+  } catch {
+    return false;
+  }
+};
 const timer = setInterval(() => {
   if (alive(parentPid)) return;
   clearInterval(timer);
-  try {
-    process.kill(childPid, "SIGKILL");
-  } catch {
-    /* already gone */
+  if (ownsChild()) {
+    try {
+      process.kill(childPid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
   }
   try {
     fs.rmSync(root, { recursive: true, force: true });
