@@ -54,6 +54,8 @@ func projectionValue(t *testing.T, registry *prometheus.Registry) float64 {
 			}
 		}
 	}
-	t.Fatal("series attention_session_ledger_projection_requests_total{projection=\"identity\"} is absent")
+	t.Fatal(
+		"series attention_session_ledger_projection_requests_total{projection=\"identity\"} is absent",
+	)
 	return 0
 }
