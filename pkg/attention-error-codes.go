@@ -88,6 +88,23 @@ const (
 	// is still open, and no answer was routed.
 	ErrorCodeHeldCardCloseNeedsArm = "HELD_CARD_CLOSE_NEEDS_ARM"
 
+	// ErrorCodeHeldCardNeverAttempted is the code a caller receives when it
+	// closes a HELD card naming its arm while NO delivery arm has ever written a
+	// record for the answer.
+	//
+	// It is the arm-named sibling of HELD_CARD_CLOSE_NEEDS_ARM, and it exists
+	// because naming an arm was not enough: the board's corner X names
+	// `attention-board`, so it passed the arm check, retired an answer no arm
+	// had ever looked at, and `countLostAnswer` then counted it as lost. Measured
+	// 2026-12-13 on the live board: eight such closes since the 2026-12-03
+	// baseline, the last two while this very counter was being investigated.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed and
+	// named a real item. The caller's fix is to let the delivery arm look at the
+	// answer first — the card becomes closable as soon as any arm writes a
+	// record, including the undeliverable marker.
+	ErrorCodeHeldCardNeverAttempted = "HELD_CARD_NEVER_ATTEMPTED"
+
 	// ErrorCodeUnansweredQuestionClose is the code a caller receives when it
 	// closes an open, unanswered card that carries `options` naming an arm that
 	// is not the operator's.

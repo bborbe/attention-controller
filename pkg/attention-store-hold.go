@@ -208,20 +208,54 @@ func stateAfterAnswer(item *Item, prior State, parked bool) {
 // the live board, nine `permission` cards left the open set `retrying` and
 // carrying no undeliverable marker this way.
 //
-// ⚠️ It refuses ONLY the no-arm close. The board's corner X names
-// `attention-board`, and the operator's 2026-11-21 ruling keeps that control on
-// every dimmed card, held included; its close records the abandonment rather
-// than hiding it (recordCloseAttempt upgrades a still-`retrying` record to the
-// undeliverable marker). See [[Attention Item Schema]] § The corner X's dimmed
-// row and § The held card.
-func heldCloseAllowed(ctx context.Context, item Item, itemID ItemID, answeredBy string) error {
-	if !heldCard(item) || answeredBy != "" {
+// ⚠️ It refuses a close in TWO shapes, and the second one is the one the counter
+// needed. The board's corner X names `attention-board` and the operator's
+// 2026-11-21 ruling keeps that control on every dimmed card, held included — so
+// an arm-named close is legal. But legal is not enough: when NO delivery arm has
+// ever written a record for the answer, that close retires an answer nothing has
+// looked at, and `countLostAnswer` then counts it as lost from the trail's
+// absence alone. Measured 2026-12-13: eight such closes since the 2026-12-03
+// baseline (counter 46 → 55), one of them the card that asked how to take the
+// zero-increment window. The operator's ruling of the same day is to keep
+// counting those losses and stop the path: a corner X may retire a held card
+// only once an arm has looked at the answer.
+//
+// ⚠️ The never-attempted refusal is what preserves the operator's ability to
+// clear a genuinely undeliverable card: the delivery arm writes `retrying` on
+// its first look and the undeliverable marker at AttentionDeliveryBound, so the
+// card becomes closable exactly when something is known about the answer. The
+// refusal is bounded by the arm's own cadence, not by a deadline of its own.
+// See [[Attention Item Schema]] § The corner X's dimmed row and § The held card.
+func heldCloseAllowed(
+	ctx context.Context,
+	item Item,
+	itemID ItemID,
+	answeredBy string,
+	attempt *DeliveryAttempt,
+	attemptErr error,
+) error {
+	if !heldCard(item) {
+		return nil
+	}
+	if answeredBy == "" {
+		return errors.Wrapf(
+			ctx,
+			ErrHeldCardCloseNeedsArm,
+			"item %s holds an undelivered answer; a close naming no arm cannot retire it",
+			itemID,
+		)
+	}
+	// ⚠️ An unreadable trail is treated as never-attempted, not as "an arm
+	// looked": the two failures are not symmetric. Refusing costs the operator a
+	// retry; allowing would abandon an answer on the strength of a read that
+	// failed.
+	if attemptErr == nil && attempt != nil {
 		return nil
 	}
 	return errors.Wrapf(
 		ctx,
-		ErrHeldCardCloseNeedsArm,
-		"item %s holds an undelivered answer; a close naming no arm cannot retire it",
+		ErrHeldCardNeverAttempted,
+		"item %s holds an undelivered answer no delivery arm has looked at; it becomes closable once an arm records an attempt",
 		itemID,
 	)
 }
