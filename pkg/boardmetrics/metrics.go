@@ -21,6 +21,7 @@ import (
 type Metrics interface {
 	pkg.Metrics
 	pkg.AnswerRefusalCounter
+	pkg.LedgerProjectionCounter
 }
 
 // NewMetrics creates the Prometheus-backed Metrics implementation and registers
@@ -111,6 +112,19 @@ func NewMetrics(
 			answerRefused.WithLabelValues(route, reason, answerRefusedModeEnforce).Add(0)
 		}
 	}
+	// The spawn ledger's identity projection. ⚠️ A CounterVec with ONE bounded
+	// label, not a bare Counter: the reading SC3 needs is "how many requests did
+	// the projection route serve", and naming the projection in the label keeps a
+	// future second projection from silently sharing this series. The label domain
+	// is a closed set owned here — never a requested field list, never a session id.
+	ledgerProjection := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "attention_session_ledger_projection_requests_total",
+		Help: "Total requests served by the spawn ledger's identity projection route.",
+	}, []string{"projection"})
+	// Pre-initialised so a scrape of a process that has served none reads 0 rather
+	// than "no data": an absent series and a zero count must not look the same to
+	// whoever reads the census window.
+	ledgerProjection.WithLabelValues(ledgerProjectionIdentity).Add(0)
 	registry.MustRegister(
 		renders,
 		rowsRendered,
@@ -118,6 +132,7 @@ func NewMetrics(
 		watcherCycle,
 		lostAnswers,
 		answerRefused,
+		ledgerProjection,
 	)
 	// The channel-abort cache counters and the per-pass touched gauge ride the same
 	// registry — /metrics and the push job both read it — so production can tell a
@@ -126,12 +141,13 @@ func NewMetrics(
 	// revive's 2000-line limit and cannot take another call.
 	pkg.RegisterChannelAbortCacheMetrics(registry)
 	return &boardMetrics{
-		renders:       renders,
-		rowsRendered:  rowsRendered,
-		pageRequests:  pageRequests,
-		watcherCycle:  watcherCycle,
-		lostAnswers:   lostAnswers,
-		answerRefused: answerRefused,
+		renders:          renders,
+		rowsRendered:     rowsRendered,
+		pageRequests:     pageRequests,
+		watcherCycle:     watcherCycle,
+		lostAnswers:      lostAnswers,
+		answerRefused:    answerRefused,
+		ledgerProjection: ledgerProjection,
 	}
 }
 
@@ -150,13 +166,19 @@ var answerRefusedReasons = []string{"unverified", "unavailable"}
 // refusal that never happened.
 const answerRefusedModeEnforce = "enforce"
 
+// ledgerProjectionIdentity is the only projection this service serves. It is a
+// constant rather than a caller-supplied string so the label cannot grow a series
+// from traffic.
+const ledgerProjectionIdentity = "identity"
+
 type boardMetrics struct {
-	renders       prometheus.Counter
-	rowsRendered  prometheus.Counter
-	pageRequests  prometheus.Counter
-	watcherCycle  prometheus.Histogram
-	lostAnswers   prometheus.Counter
-	answerRefused *prometheus.CounterVec
+	renders          prometheus.Counter
+	rowsRendered     prometheus.Counter
+	pageRequests     prometheus.Counter
+	watcherCycle     prometheus.Histogram
+	lostAnswers      prometheus.Counter
+	answerRefused    *prometheus.CounterVec
+	ledgerProjection *prometheus.CounterVec
 }
 
 // BoardRendersTotalCounterInc records that the shared renderer completed one
@@ -210,4 +232,10 @@ func boundedLabel(value string, allowed []string) string {
 		}
 	}
 	return "other"
+}
+
+// LedgerProjectionRequestsTotalCounterInc records one request served by the
+// spawn ledger's identity projection route.
+func (m *boardMetrics) LedgerProjectionRequestsTotalCounterInc() {
+	m.ledgerProjection.WithLabelValues(ledgerProjectionIdentity).Inc()
 }

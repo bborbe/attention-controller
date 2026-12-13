@@ -6,6 +6,7 @@ package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,7 @@ var _ = Describe("SessionLedgerListHandler", func() {
 	var ctx context.Context
 	var db libkv.DB
 	var store pkg.SessionLedgerStore
+	var counter *mocks.LedgerProjectionCounter
 
 	BeforeEach(func() {
 		ctx = context.Background()
@@ -43,24 +45,29 @@ var _ = Describe("SessionLedgerListHandler", func() {
 		db, err = libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
 		store = pkg.NewSessionLedgerStore(db)
+		counter = new(mocks.LedgerProjectionCounter)
 	})
 
 	AfterEach(func() {
 		Expect(db.Close()).To(BeNil())
 	})
 
-	list := func(target http.Handler) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/api/1.0/session-ledger", nil)
+	listURL := func(target http.Handler, url string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, url, nil)
 		rec := httptest.NewRecorder()
 		target.ServeHTTP(rec, req)
 		return rec
+	}
+
+	list := func(target http.Handler) *httptest.ResponseRecorder {
+		return listURL(target, "/api/1.0/session-ledger")
 	}
 
 	It("answers the stored rows with 200", func() {
 		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
 		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSecondSessionID))).To(BeNil())
 
-		rec := list(handler.NewSessionLedgerListHandler(store))
+		rec := list(handler.NewSessionLedgerListHandler(store, counter))
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		Expect(
 			rec.Header().Get(libhttp.ContentTypeHeaderName),
@@ -78,7 +85,7 @@ var _ = Describe("SessionLedgerListHandler", func() {
 	// the caller's unknown branch and make a working service read as a broken
 	// one — or, read the other way, make a broken fleet read as an empty one.
 	It("answers an empty ARRAY — never null — for an empty store", func() {
-		rec := list(handler.NewSessionLedgerListHandler(store))
+		rec := list(handler.NewSessionLedgerListHandler(store, counter))
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		Expect(rec.Body.String()).To(MatchJSON("[]"))
 	})
@@ -93,7 +100,7 @@ var _ = Describe("SessionLedgerListHandler", func() {
 		entry.Status = "running"
 		Expect(store.Post(ctx, entry)).To(BeNil())
 
-		rec := list(handler.NewSessionLedgerListHandler(store))
+		rec := list(handler.NewSessionLedgerListHandler(store, counter))
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		Expect(rec.Body.String()).To(ContainSubstring(handlerLedgerSessionID))
 		Expect(rec.Body.String()).To(ContainSubstring("running"))
@@ -106,8 +113,96 @@ var _ = Describe("SessionLedgerListHandler", func() {
 		failing := &mocks.SessionLedgerStore{}
 		failing.ListJSONReturns(errors.New("store unavailable"))
 
-		rec := list(handler.NewSessionLedgerListHandler(failing))
+		rec := list(handler.NewSessionLedgerListHandler(failing, counter))
 		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
 		Expect(rec.Body.String()).NotTo(MatchJSON("[]"))
+	})
+
+	// ⚠️ The projection must return the WHOLE population reduced, never a subset.
+	// A newest-N or truncated route satisfies every other property here — a small
+	// body, a fresh row, two fixtures — while every live session whose row is older
+	// silently stops being counted, which is the over-spawn this task exists to
+	// prevent.
+	It("returns the whole population reduced to the six identity fields", func() {
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSecondSessionID))).To(BeNil())
+
+		rec := listURL(
+			handler.NewSessionLedgerListHandler(store, counter),
+			"/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label",
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		var rows []map[string]json.RawMessage
+		Expect(json.Unmarshal(rec.Body.Bytes(), &rows)).To(BeNil())
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			Expect(row).To(HaveLen(6))
+			for _, field := range pkg.SessionLedgerIdentityProjectionFields {
+				Expect(row).To(HaveKey(field))
+			}
+			// The payloads are the reason the projection is a tenth of the body;
+			// a projection that carried them would pass the length check above.
+			Expect(row).NotTo(HaveKey("result"))
+			Expect(row).NotTo(HaveKey("parked_permission"))
+		}
+	})
+
+	It("refuses a fields value that is not exactly the identity set", func() {
+		for _, value := range []string{"session_id,role", "bogus", "session_id,agent_id,role,mode,cwd"} {
+			rec := listURL(
+				handler.NewSessionLedgerListHandler(store, counter),
+				"/api/1.0/session-ledger?fields="+value,
+			)
+			Expect(rec.Code).To(Equal(http.StatusBadRequest), value)
+			Expect(
+				rec.Body.String(),
+			).To(ContainSubstring("session_id,agent_id,role,mode,cwd,label"))
+		}
+	})
+
+	It("accepts the six fields in any order and with repetition", func() {
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
+
+		rec := listURL(
+			handler.NewSessionLedgerListHandler(store, counter),
+			"/api/1.0/session-ledger?fields=label,cwd,mode,role,agent_id,session_id,session_id",
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Body.String()).To(ContainSubstring(handlerLedgerSessionID))
+	})
+
+	// ⚠️ Every caller that does not ask for the projection must receive exactly
+	// what it received before this route existed — byte for byte, not merely an
+	// equal-looking JSON document.
+	It("serves the unchanged whole-array body when no fields value is given", func() {
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
+
+		target := handler.NewSessionLedgerListHandler(store, counter)
+		Expect(listURL(target, "/api/1.0/session-ledger").Body.String()).To(
+			Equal(listURL(target, "/api/1.0/session-ledger?fields=").Body.String()),
+		)
+	})
+
+	It("counts a projected request and not a whole-array one", func() {
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
+		target := handler.NewSessionLedgerListHandler(store, counter)
+
+		listURL(target, "/api/1.0/session-ledger")
+		Expect(counter.LedgerProjectionRequestsTotalCounterIncCallCount()).To(Equal(0))
+
+		listURL(target, "/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label")
+		Expect(counter.LedgerProjectionRequestsTotalCounterIncCallCount()).To(Equal(1))
+	})
+
+	It("answers an empty array for both shapes on an empty store", func() {
+		target := handler.NewSessionLedgerListHandler(store, counter)
+		Expect(listURL(target, "/api/1.0/session-ledger").Body.String()).To(MatchJSON("[]"))
+		Expect(
+			listURL(
+				target,
+				"/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label",
+			).Body.String(),
+		).To(MatchJSON("[]"))
 	})
 })

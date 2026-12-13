@@ -791,13 +791,14 @@ func registerSessionHeartbeatRoutes(
 // read. Identity comes from the ledger and liveness from the heartbeat, and a
 // service that joined them here would be inventing a third answer neither store
 // owns — the split `registry-rehydrate.mjs` keeps on the Node side.
-func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore) {
+func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore,
+	counter pkg.LedgerProjectionCounter) {
 	router.Path("/api/1.0/session-ledger").
 		Methods(http.MethodPost).
 		Handler(factory.CreateSessionLedgerPostHandler(store))
 	router.Path("/api/1.0/session-ledger").
 		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerListHandler(store))
+		Handler(factory.CreateSessionLedgerListHandler(store, counter))
 	router.Path("/api/1.0/session-ledger/{sessionID}").
 		Methods(http.MethodGet).
 		Handler(factory.CreateSessionLedgerGetHandler(store))
@@ -1268,7 +1269,7 @@ func (a *application) createHTTPServer(
 		// BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 		// readable error. The bucket is separate from the attention items', so
 		// the two lifetimes stay independent.
-		registerSessionLedgerRoutes(router, sessionLedger)
+		registerSessionLedgerRoutes(router, sessionLedger, deps.boardMetrics)
 
 		// ⚠️ Two listeners, one process — this is the fold's whole claim, and it
 		// is why SC1's evidence is `lsof` naming ONE pid on both ports. Both run
