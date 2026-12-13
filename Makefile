@@ -255,8 +255,9 @@ install-bin: frontend
 		stage="$(INSTALL_HOOK_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/permission-answer-hook; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-permission-answer-hook "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-permission-answer-hook" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_HOOK_BIN)"
 
 # Builds, signs and installs ONLY the approve-run client, so installing it never
@@ -270,8 +271,9 @@ install-approve-run:
 		stage="$(INSTALL_APPROVE_RUN_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/approve-run; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-approve-run "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-approve-run" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_APPROVE_RUN_BIN)"
 
 # Builds, signs and installs ONLY the attention-ask client (the Go replacement
@@ -286,8 +288,9 @@ install-attention-ask:
 		stage="$(INSTALL_ATTENTION_ASK_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/attention-ask; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-ask "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-ask" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_ATTENTION_ASK_BIN)"
 
 # Builds, signs and installs ONLY the board-count client, so installing it never
@@ -301,8 +304,9 @@ install-board-count:
 		stage="$(INSTALL_BOARD_COUNT_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/board-count; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-board-count "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-board-count" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
 
 # Builds, signs and installs ONLY the attention-store reading, so installing it
@@ -316,8 +320,9 @@ install-attention-store:
 		stage="$(INSTALL_ATTENTION_STORE_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/attention-store; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-store "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-store" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_ATTENTION_STORE_BIN)"
 
 # Builds, signs and installs ONLY the card-lookup client, so installing it never
@@ -331,8 +336,9 @@ install-card-lookup:
 		stage="$(INSTALL_CARD_LOOKUP_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/card-lookup; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-card-lookup "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-card-lookup" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_CARD_LOOKUP_BIN)"
 
 # Builds, signs and installs ONLY the operator-ask-card client, so installing it
@@ -346,8 +352,9 @@ install-operator-ask-card:
 		stage="$(INSTALL_OPERATOR_ASK_CARD_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/operator-ask-card; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-operator-ask-card "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-operator-ask-card" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_OPERATOR_ASK_CARD_BIN)"
 
 # Builds, signs and installs ONLY the gate guard, then loads its launchd job.
@@ -363,8 +370,9 @@ install-gate-guard:
 		stage="$(INSTALL_GATE_GUARD_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/gate-guard; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.gate-guard "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.gate-guard" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_GATE_GUARD_BIN)"
 	@mkdir -p "$(dir $(GATE_GUARD_PLIST))"
 	sed -e 's|@GATE_GUARD_BIN@|$(INSTALL_GATE_GUARD_BIN)|g' \

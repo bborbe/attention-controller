@@ -264,6 +264,58 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(req.RequestID).To(BeEmpty())
 	})
 
+	It("carries the harness tool_use_id as the question id at creation", func() {
+		req := bind(
+			permissionAt("tu-1", "Bash: ls"),
+			parked("req-42", "Bash", "tu-1", time.Second),
+		)
+		Expect(req.QuestionID).To(Equal("tu-1"),
+			"the card must carry the record's question.id from creation, not learn it at answer time")
+	})
+
+	It("carries the question id from a hook line alone, with no wrapper park", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		rec := permissionAt("tu-1", "Bash: ls")
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("tu-1"),
+			"the hook line's own tool_use_id is the same value the record derives its id from")
+	})
+
+	It("carries the question id on a choice card", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		rec := record("question", "which one?", `{}`)
+		rec.ToolUseID = "tu-ask"
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("tu-ask"),
+			"an AskUserQuestion card's question id is its own tool call, not a permission gate")
+	})
+
+	It("fills the question id from the park when the hook line carried none", func() {
+		// ⚠️ The hook line must carry NO id for this to test anything: with an id
+		// on both sides the two values are equal by the guard, so an assertion on
+		// the result could not tell the park's value from the hook line's.
+		req := bind(
+			permissionAt("", "Bash: ls"),
+			parked("req-42", "Bash", "tu-park", time.Second),
+		)
+		Expect(req.QuestionID).To(Equal("tu-park"),
+			"the park's tool_use_id is the value the record's question.id derives from")
+	})
+
+	It("leaves the question id empty for a closer, which has no tool call", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		Expect(sink.Open(ctx, record("question", "👤 You: pick — 1. go · 2. stop", `{}`))).
+			To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a closer's id is <session_id>:closer:<turn-key>, which this producer does not yet compute")
+	})
+
 	It("stamps the wrapper's own statement of the session mode", func() {
 		session := parked("req-42", "Bash", "", time.Second)
 		session.Mode = "headless"
