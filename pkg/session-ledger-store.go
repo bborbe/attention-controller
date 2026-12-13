@@ -341,16 +341,23 @@ func (c *ledgerListCache) fragsLocked(ctx context.Context) ([][]byte, bool, erro
 // payload-stripped, so a rebuild would silently drop `Result`. The projection
 // carries no payload field by construction, so the same snapshot is a sound
 // source and a miss costs one encode rather than a full re-list.
+// ⚠️ **It returns the entries it built the fragments from, and that is the fix
+// for a real race.** The caller used to take `entries` from
+// snapshotEntriesAndFrags and the bytes from this method — two locks — so an
+// `upsert` landing between them kept `loaded` true and rebuilt `identityFrags`
+// for a NEWER snapshot, leaving the window to pair old entries with new
+// fragments and filter the wrong rows. One critical section makes the pair
+// consistent by construction.
 func (c *ledgerListCache) snapshotIdentityFrags(
 	ctx context.Context,
-) ([][]byte, bool, error) {
+) (SessionLedgerEntries, [][]byte, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.loaded {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	if c.identityFrags != nil {
-		return c.identityFrags, true, nil
+		return c.entries, c.identityFrags, true, nil
 	}
 	if len(c.entries) > 0 && c.identityFragments == nil {
 		c.identityFragments = make(map[string][]byte, len(c.entries))
@@ -359,7 +366,7 @@ func (c *ledgerListCache) snapshotIdentityFrags(
 	for i, entry := range c.entries {
 		select {
 		case <-ctx.Done():
-			return nil, false, errors.Wrap(
+			return nil, nil, false, errors.Wrap(
 				ctx,
 				ctx.Err(),
 				"build session ledger identity body cancelled",
@@ -370,7 +377,7 @@ func (c *ledgerListCache) snapshotIdentityFrags(
 		if !ok {
 			encoded, err := json.Marshal(entry.IdentityProjection())
 			if err != nil {
-				return nil, false, errors.Wrap(
+				return nil, nil, false, errors.Wrap(
 					ctx,
 					err,
 					"encode session ledger identity row failed",
@@ -382,7 +389,7 @@ func (c *ledgerListCache) snapshotIdentityFrags(
 		frags[i] = frag
 	}
 	c.identityFrags = frags
-	return frags, true, nil
+	return c.entries, frags, true, nil
 }
 
 // upsert applies a Post to the cache: it replaces the row's slot, or inserts it
@@ -830,7 +837,7 @@ func (s *sessionLedgerStore) listFragments(ctx context.Context) ([][]byte, error
 // list it interrupted, and retrying turns that race into a cache miss.
 func (s *sessionLedgerStore) listIdentityFragments(ctx context.Context) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		entries, _, ok, err := s.cache.snapshotEntriesAndFrags(ctx)
+		entries, frags, ok, err := s.cache.snapshotIdentityFrags(ctx)
 		if err != nil {
 			return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
 		}
@@ -839,13 +846,6 @@ func (s *sessionLedgerStore) listIdentityFragments(ctx context.Context) ([][]byt
 				return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
 			}
 			continue
-		}
-		frags, ok, err := s.cache.snapshotIdentityFrags(ctx)
-		if err != nil {
-			return nil, errors.Wrap(ctx, err, "build session ledger identity body failed")
-		}
-		if !ok {
-			return nil, errors.Errorf(ctx, "session ledger identity cache did not load")
 		}
 		// ⚠️ The SAME retention window the whole-array body applies. Without it the
 		// projection would serve rows the whole array has already dropped, and the
