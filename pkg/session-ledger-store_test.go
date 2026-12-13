@@ -57,8 +57,12 @@ func ledgerEntry(sessionID string, spawnedAt string) pkg.SessionLedgerEntry {
 
 // listBodyIDs returns the session_id of every row the LIST BODY carries.
 func listBodyIDs(store pkg.SessionLedgerStore) []string {
+	return listBodyIDsWithJoin(store, nil)
+}
+
+func listBodyIDsWithJoin(store pkg.SessionLedgerStore, join pkg.SessionIDSet) []string {
 	var buf bytes.Buffer
-	Expect(store.ListJSON(context.Background(), &buf)).To(Succeed())
+	Expect(store.ListJSON(context.Background(), &buf, join)).To(Succeed())
 	var rows []struct {
 		SessionID string `json:"session_id"`
 	}
@@ -299,6 +303,34 @@ var _ = Describe("SessionLedgerStore", func() {
 		served := listBodyIDs(windowed)
 		Expect(served).To(HaveLen(1))
 		Expect(served[0]).To(Equal(ledgerSessionA))
+	})
+
+	// A row with a null `ended_at` and a spawn older than the window is dropped
+	// by the age test alone — the store cannot see liveness, so the caller
+	// supplies the join set (registry ∪ heartbeat) and a row in it is kept
+	// however old its spawn is.
+	//
+	// ⚠️ Both directions on the SAME id: a per-id allowlist or a
+	// keep-everything filter fails the second assertion. (Measured 2026-12-13:
+	// one such id, spawned 2026-11-26, `ended_at` null, still heartbeating, and
+	// absent from the served list while `Get` answered for it.)
+	It("keeps a never-closed row in the join set and drops the same row outside it", func() {
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(mustParseDateTime("2026-12-12T12:00:00Z")))
+		windowed := pkg.NewSessionLedgerStoreWithRetention(db, clock, 336*stdtime.Hour)
+
+		// Spawned seventeen days ago, never closed: no recent timestamp exists
+		// for the age test to keep it by.
+		orphan := ledgerEntry(ledgerSessionA, "2026-11-25T15:40:00Z")
+		orphan.EndedAt = nil
+		Expect(windowed.Post(ctx, orphan)).To(BeNil())
+
+		// Outside the join — the window drops it.
+		Expect(listBodyIDsWithJoin(windowed, pkg.SessionIDSet{})).To(BeEmpty())
+
+		// The SAME row, now in the join — kept regardless of age.
+		join := pkg.SessionIDSet{ledgerSessionA: struct{}{}}
+		Expect(listBodyIDsWithJoin(windowed, join)).To(Equal([]string{ledgerSessionA}))
 	})
 
 })

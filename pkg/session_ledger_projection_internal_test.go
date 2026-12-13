@@ -54,7 +54,7 @@ func BenchmarkLedgerIdentityList(b *testing.B) {
 
 	// Warm the projected fragments, so the measured loop reads cache only.
 	var warm bytes.Buffer
-	if err := store.ListJSONIdentity(ctx, &warm); err != nil {
+	if err := store.ListJSONIdentity(ctx, &warm, nil); err != nil {
 		b.Fatal(err)
 	}
 
@@ -63,7 +63,7 @@ func BenchmarkLedgerIdentityList(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		buf.Reset()
-		if err := store.ListJSONIdentity(ctx, buf); err != nil {
+		if err := store.ListJSONIdentity(ctx, buf, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
