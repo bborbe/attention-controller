@@ -205,4 +205,55 @@ var _ = Describe("SessionLedgerListHandler", func() {
 			).Body.String(),
 		).To(MatchJSON("[]"))
 	})
+
+	// ⚠️ SC2(a) on the projected cache: a row written AFTER a warm read must be
+	// counted on the next read. A projection served from a snapshot that never
+	// invalidates would answer the first population forever, and the census would
+	// authorise spawns from a fleet that no longer exists.
+	It("sees a row posted after a warm projected read", func() {
+		target := handler.NewSessionLedgerListHandler(store, counter)
+		projection := "/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label"
+
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
+		Expect(listURL(target, projection).Body.String()).To(ContainSubstring(handlerLedgerSessionID))
+
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSecondSessionID))).To(BeNil())
+		Expect(
+			listURL(target, projection).Body.String(),
+		).To(ContainSubstring(handlerLedgerSecondSessionID))
+	})
+
+	// ⚠️ A PATCH must reach the projected fragments too — the write path updates
+	// the identity cache beside the whole-row one, and a divergence between the
+	// two would make the census count a role the ledger no longer holds.
+	It("sees a patched role on the next projected read", func() {
+		entry := storedLedgerRow(handlerLedgerSessionID)
+		entry.Role = "agent"
+		Expect(store.Post(ctx, entry)).To(BeNil())
+
+		target := handler.NewSessionLedgerListHandler(store, counter)
+		projection := "/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label"
+		Expect(listURL(target, projection).Body.String()).To(ContainSubstring(`"role":"agent"`))
+
+		role := json.RawMessage(`"manager"`)
+		_, found, err := store.Patch(ctx, handlerLedgerSessionID, pkg.SessionLedgerPatch{"role": role})
+		Expect(err).To(BeNil())
+		Expect(found).To(BeTrue())
+		Expect(listURL(target, projection).Body.String()).To(ContainSubstring(`"role":"manager"`))
+	})
+
+	// ⚠️ The projected read's failure must be a 500, never a truncated 200 — the
+	// same rule the whole-array path carries, and the reason both paths wrap the
+	// store error instead of writing a partial body.
+	It("answers 500 when the projected read fails", func() {
+		failing := &mocks.SessionLedgerStore{}
+		failing.ListJSONIdentityReturns(errors.New("projection unavailable"))
+
+		rec := listURL(
+			handler.NewSessionLedgerListHandler(failing, counter),
+			"/api/1.0/session-ledger?fields=session_id,agent_id,role,mode,cwd,label",
+		)
+		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
+		Expect(rec.Body.String()).NotTo(MatchJSON("[]"))
+	})
 })
