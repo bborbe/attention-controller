@@ -62,11 +62,20 @@ func (p *wakePass) reapOrphanedParkCards() {
 // orphanedParkCard reports whether item is an open manager park card. It is the
 // ONE definition of that shape: `managerParkCardArmClose` reads it too, adding
 // only the arm, so the store's refusal and the reaper's target cannot drift.
+//
+// ⚠️ It matches BOTH shapes. A question park posts a `message` card so the board
+// can answer it, but a close or an orphan reaping still has to reach it: the
+// reaper is the only exit for a card whose session died while parked, and a
+// `message`-only exclusion would leave that card on the board until its 24 h
+// expiry. The shape is the `park:` key on a cron producer, and either the `ack`
+// mechanism or an `ask_tool` that makes the card a real question — a message
+// card with neither is some other producer's card that merely shares the key
+// prefix, and it keeps closing.
 func orphanedParkCard(item Item) bool {
 	return item.State == OpenState &&
 		item.AnsweredAt == nil &&
 		item.ProducerKind == CronProducerKind &&
-		item.AnswerMechanism == AckAnswerMechanism &&
+		(item.AnswerMechanism == AckAnswerMechanism || item.AskTool == AskUserQuestionTool) &&
 		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
 }
 

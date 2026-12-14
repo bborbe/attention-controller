@@ -26,12 +26,16 @@ func writeFixture(t *testing.T, root, dir, name, body string) {
 }
 
 // indexOver builds the vault-api-backed index over a fixture vault.
+//
+// ⚠️ A non-empty name, because "" is the documented "no vault-api read" state:
+// the index would short-circuit and every fidelity case would compare against an
+// empty index. The fixture client ignores the name.
 func indexOver(t *testing.T, root string) TaskIndex {
 	t.Helper()
 	return NewVaultAPITaskIndex(
 		context.Background(),
 		fixtureVaultClient(root),
-		"",
+		"fixture",
 		libtime.NewCurrentDateTime(),
 	)
 }

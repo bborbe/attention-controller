@@ -240,14 +240,20 @@ func (a *attentionStore) newItem(
 		Questions:         request.Questions,
 		AskTool:           request.AskTool,
 		RequestID:         request.RequestID,
+		QuestionID:        request.QuestionID,
 		WorkerMode:        request.WorkerMode,
 		State:             OpenState,
 		CreatedAt:         createdAt,
-		AskedAt:           askedAtOrNil(request.AskedAt),
-		ExpiresAt:         expiresAt,
-		Target:            target,
-		Subject:           request.Subject,
-		EscalateAt:        escalateAt,
+		// FirstSeenAt is written ONCE, here, from the same instant as CreatedAt —
+		// and never again. A duplicate re-push rewrites CreatedAt but leaves this
+		// alone, which is what keeps a card's board position stable. See
+		// Item.FirstSeenAt.
+		FirstSeenAt: &createdAt,
+		AskedAt:     askedAtOrNil(request.AskedAt),
+		ExpiresAt:   expiresAt,
+		Target:      target,
+		Subject:     request.Subject,
+		EscalateAt:  escalateAt,
 		// Recorded so the renewal pass can tell this deadline from a producer's
 		// own TTL. See Item.ExpiresAtDefaulted.
 		ExpiresAtDefaulted: defaulted,

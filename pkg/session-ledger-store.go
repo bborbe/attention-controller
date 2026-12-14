@@ -855,7 +855,10 @@ func writeLedgerFragments(ctx context.Context, w io.Writer, frags [][]byte) erro
 // unfiltered because its internal consumers (owner-tier, the manager wake job, the
 // provenance join) must keep seeing every row — bounding them would drop a live
 // long-running session out of card routing.
-func (s *sessionLedgerStore) listFragments(ctx context.Context, join SessionIDSet) ([][]byte, error) {
+func (s *sessionLedgerStore) listFragments(
+	ctx context.Context,
+	join SessionIDSet,
+) ([][]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		entries, frags, ok, err := s.cache.snapshotEntriesAndFrags(ctx)
 		if err != nil {

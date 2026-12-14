@@ -308,6 +308,16 @@ type AttentionStore interface {
 	// ClearSubmitIntent removes the submit-intent once the delivery is confirmed.
 	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
 
+	// RecordTypedLine writes the last line the carrier typed into a pane, so a
+	// restart recognises a stranded draft as its own. See PaneTypedLineStore.
+	RecordTypedLine(ctx context.Context, pane int, line PaneTypedLine) error
+
+	// TypedLines returns every recorded pane line, keyed by pane.
+	TypedLines(ctx context.Context) (map[int]PaneTypedLine, error)
+
+	// ClearTypedLine removes a pane's record once that line is proven submitted.
+	ClearTypedLine(ctx context.Context, pane int) error
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read
@@ -464,6 +474,21 @@ type AttentionStore interface {
 	// believes is live has lost a race it must report. Only the wake job's
 	// retract leg calls this.
 	CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error)
+
+	// CloseWithReason closes an item that is no longer its session's open
+	// question, recording WHY in `close_reason` — the field the schema reserves
+	// for "why the item left the queue without an answer".
+	//
+	// ⚠️ It is idempotent, like CloseIfOpen and unlike Close: the caller is a
+	// reconciler that reads the board once per pass, so another closer can retire
+	// the card in the gap, and "this card must not be open" is satisfied rather
+	// than raced. It names no arm — a producer-side reconcile is not an answer
+	// path, and a permission card must not be closed by a non-operator arm (see
+	// stampCloseArm).
+	//
+	// reason must be a legal CloseReason; an empty one is rejected rather than
+	// stored, because this method exists only to record one.
+	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
 
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
@@ -863,6 +888,14 @@ type PushRequest struct {
 	// session has parked at delivery time. Writing it at creation is what makes
 	// `expectRequestID` a check rather than a guess.
 	RequestID string `json:"request_id,omitempty"`
+	// QuestionID is the stable id of the question this card stands for — the
+	// same value the session record carries as `question.id`.
+	//
+	// ⚠️ Without this field on the REQUEST the declaration never reaches the
+	// store at all — the same silent drop `Risk`, `AskedAt` and `WorkerMode`
+	// document. It is the card-side half of the id `docs/session-record.md`
+	// § The question id defines.
+	QuestionID string `json:"question_id,omitempty"`
 	// WorkerMode is the producer's declaration of what kind of worker the asking
 	// session is — `headless` or `interactive`. Stored first-write-wins: the mode
 	// is fixed at spawn, so a later re-push cannot relabel the card.
