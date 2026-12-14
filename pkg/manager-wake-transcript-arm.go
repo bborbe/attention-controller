@@ -157,13 +157,6 @@ func (p *wakePass) managerStoreViews(
 	if len(managerParkedSessions(states)) == 0 {
 		return open, nil
 	}
-	// ⚠️ Memoised per pass, and still gated on a park: a manager with no parked
-	// session keeps getting nil, exactly as before, but the page read itself
-	// happens once rather than once per parked manager. The view is a pure
-	// projection of the same rows, so every parked manager gets the same answer.
-	if p.transcriptAnsweredRead {
-		return open, p.transcriptAnswered
-	}
 	// ⚠️ Filtered by PRODUCER, not by `park:` dedup key. A `park:` prefix filter
 	// answers only rows the re-post itself wrote, so the operator's answer to the
 	// session's QUESTION card (a hashed dedup key) never reaches the view and the
@@ -173,7 +166,17 @@ func (p *wakePass) managerStoreViews(
 	if len(fullIDs) == 0 {
 		return open, nil
 	}
-	p.transcriptAnsweredRead = true
+	// ⚠️ Memoised per PRODUCER SET, never per pass. A pass-wide cache was computed
+	// from the first parked manager and served to the rest, so a manager with a
+	// different parked worker re-posted an already-answered park — the exact defect
+	// this read removes (bot review on #555, chunk 2). Managers parking the same
+	// sessions still share one store read.
+	key := managerProducerSetKey(fullIDs)
+	if p.transcriptAnsweredByKey != nil {
+		if cached, ok := p.transcriptAnsweredByKey[key]; ok {
+			return open, cached
+		}
+	}
 	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
 	// additionally decodes the whole body into `Items` — and this page is ~7 MB of
 	// ~10,000 rows against an Item of ~30 fields, while the view below keeps four
@@ -192,8 +195,23 @@ func (p *wakePass) managerStoreViews(
 		glog.Warningf("job=manager-wake action=answered_decode_error error=%v", err)
 		return open, nil
 	}
-	p.transcriptAnswered = answered
-	return open, p.transcriptAnswered
+	if p.transcriptAnsweredByKey == nil {
+		p.transcriptAnsweredByKey = make(map[string]*ManagerAnswerView, 2)
+	}
+	p.transcriptAnsweredByKey[key] = answered
+	return open, answered
+}
+
+// managerProducerSetKey is the cache key for one parked producer set: the ids
+// sorted and joined, so two managers parking the same sessions share a read and
+// different sets never share an answer.
+func managerProducerSetKey(ids []ProducerID) string {
+	sorted := make([]string, 0, len(ids))
+	for _, id := range ids {
+		sorted = append(sorted, string(id))
+	}
+	sort.Strings(sorted)
+	return strings.Join(sorted, ",")
 }
 
 // managerOpenView projects the pass's open items onto the two fields the re-post

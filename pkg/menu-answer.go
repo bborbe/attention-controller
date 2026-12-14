@@ -649,6 +649,10 @@ func (j *menuAnswerJob) deliver(
 	if !sameKeys(progress.keys, keys) {
 		progress.keys = keys
 		progress.typed = false
+		// ⚠️ Cleared with `typed`: a re-answer types a NEW key sequence, and its
+		// review screen still needs its Enter. Left set, a re-answered bare-`Submit`
+		// menu never submits and the card settles `failed` (bot review, #555).
+		progress.submitSent = false
 		progress.cycles = 0
 		progress.retryRecorded = false
 		progress.done = false
