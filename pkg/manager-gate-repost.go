@@ -369,9 +369,9 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 	if err := json.Unmarshal(input, &ask); err != nil {
 		return managerParkContent{}
 	}
-	// withControls mirrors the single-question gate that sets content.Options
-	// below. It is read here, before the loop, because it decides whether the
-	// prompt carries the labels or the controls do.
+	// withControls decides which surface carries the labels: the prompt text or
+	// the board's answer controls. It is read before the loop because the prompt
+	// is built there, and reused below to set those controls.
 	withControls := len(ask.Questions) == 1
 	parts := make([]string, 0, len(ask.Questions))
 	options := make(AnswerOptions, 0, len(ask.Questions))
@@ -396,7 +396,10 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 		return managerParkContent{}
 	}
 	content := managerParkContent{Prompt: strings.Join(parts, "\n\n")}
-	if len(ask.Questions) == 1 && len(options) > 0 {
+	// withControls is reused rather than re-tested: the prompt's label emission
+	// above and this control surface must agree, or the card either repeats the
+	// labels or loses them.
+	if withControls && len(options) > 0 {
 		content.AskTool = AskUserQuestionTool
 		content.Options = options
 		// ⚠️ The cardinality travels with the options. Without it the board
