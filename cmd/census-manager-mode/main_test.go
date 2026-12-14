@@ -110,4 +110,44 @@ var _ = Describe("census-manager-mode", func() {
 		Expect(code).To(Equal(2))
 		Expect(errOut.String()).To(ContainSubstring("identity registry is unreadable"))
 	})
+
+	It("refuses (exit 2) when a vault page cannot be read", func() {
+		writePage("23 Topics", "secret.md", "---\nstatus: in_progress\n---\n")
+		pagePath := filepath.Join(vault, "23 Topics", "secret.md")
+		Expect(os.Chmod(pagePath, 0o000)).To(Succeed())
+		DeferCleanup(func() { _ = os.Chmod(pagePath, 0o644) })
+		writeRegistry("s1", "cli")
+		write(liveJSON, `[]`)
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(2))
+		Expect(errOut.String()).To(ContainSubstring("reading page"))
+	})
+
+	It("refuses (exit 2) when a registry file cannot be read", func() {
+		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		// A directory named like a registry file: filepath.Glob matches it and
+		// os.ReadFile fails ("is a directory").
+		Expect(os.MkdirAll(filepath.Join(sessionsDir, "bad.json"), 0o755)).To(Succeed())
+		write(liveJSON, `[]`)
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(2))
+		Expect(errOut.String()).To(ContainSubstring("identity registry is unreadable"))
+	})
+
+	It("refuses (exit 2) when the liveness probe is missing", func() {
+		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		writeRegistry("s1", "cli")
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--vault", vault, "--sessions-dir", sessionsDir, "--liveness", "/nonexistent/probe.py",
+		}, &out, &errOut)
+		Expect(code).To(Equal(2))
+		Expect(errOut.String()).To(ContainSubstring("liveness probe not found"))
+	})
 })

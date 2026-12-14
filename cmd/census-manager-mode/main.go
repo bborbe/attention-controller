@@ -104,7 +104,11 @@ func run(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 
-	bySession := scan(*vault)
+	bySession, err := scan(*vault)
+	if err != nil {
+		fmt.Fprintf(errOut, "manager-mode census REFUSED: %v\n", err)
+		return 2
+	}
 	defects := findDefects(live, entrypoints, bySession)
 	for _, d := range defects {
 		fmt.Fprintf(out, "%s %s DEFECT manager-running-headless\n", d.sid, d.subject)
@@ -161,14 +165,14 @@ func readEntrypoints(dir string) (map[string]string, error) {
 	for _, path := range entries {
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("reading registry %s: %w", path, err)
 		}
 		var record struct {
 			SessionID  string `json:"sessionId"`
 			Entrypoint string `json:"entrypoint"`
 		}
 		if err := json.Unmarshal(raw, &record); err != nil {
-			continue
+			return nil, fmt.Errorf("parsing registry %s: %w", path, err)
 		}
 		if record.SessionID != "" {
 			found[record.SessionID] = record.Entrypoint
@@ -243,7 +247,7 @@ func readLiveProbe(liveness string) ([]liveRecord, error) {
 }
 
 // scan reads every non-terminal page and indexes it by session id.
-func scan(vault string) map[string][]page {
+func scan(vault string) (map[string][]page, error) {
 	bySession := make(map[string][]page)
 	groups := []struct {
 		kind string
@@ -255,18 +259,25 @@ func scan(vault string) map[string][]page {
 	}
 	for _, group := range groups {
 		for _, dirname := range group.dirs {
-			scanDir(vault, group.kind, dirname, bySession)
+			if err := scanDir(vault, group.kind, dirname, bySession); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return bySession
+	return bySession, nil
 }
 
-// scanDir reads one page directory and indexes its non-terminal pages.
-func scanDir(vault, kind, dirname string, bySession map[string][]page) {
+// scanDir reads one page directory and indexes its non-terminal pages. A
+// directory that does not exist is skipped; any other read error is returned —
+// a silently skipped page could hide a headless manager (false clean).
+func scanDir(vault, kind, dirname string, bySession map[string][]page) error {
 	directory := filepath.Join(vault, dirname)
 	entries, err := os.ReadDir(directory)
 	if err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("reading page directory %s: %w", directory, err)
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -276,9 +287,10 @@ func scanDir(vault, kind, dirname string, bySession map[string][]page) {
 	}
 	sort.Strings(names)
 	for _, filename := range names {
-		raw, err := os.ReadFile(filepath.Join(directory, filename))
+		path := filepath.Join(directory, filename)
+		raw, err := os.ReadFile(path)
 		if err != nil {
-			continue
+			return fmt.Errorf("reading page %s: %w", path, err)
 		}
 		fm := frontmatter(string(raw))
 		if terminal[scalar(fm, "status")] {
@@ -293,6 +305,7 @@ func scanDir(vault, kind, dirname string, bySession map[string][]page) {
 			bySession[sid] = append(bySession[sid], p)
 		}
 	}
+	return nil
 }
 
 // defect is one headless manager finding.
@@ -343,7 +356,13 @@ func scalar(fm, key string) string {
 	if m == nil {
 		return ""
 	}
-	value := strings.TrimSpace(m[1])
+	return cleanScalar(m[1])
+}
+
+// cleanScalar trims a YAML scalar value of surrounding whitespace and quotes,
+// returning "" for the YAML null spellings.
+func cleanScalar(raw string) string {
+	value := strings.TrimSpace(raw)
 	value = strings.Trim(value, `"`)
 	value = strings.Trim(value, `'`)
 	if nulls[strings.ToLower(value)] {
@@ -360,8 +379,10 @@ func sessionIDs(fm string) map[string]bool {
 		ids[primary] = true
 	}
 	inBlock := false
-	for _, line := range strings.Split(fm, "\n") {
-		if line != "" && line[0] != ' ' && line[0] != '\t' {
+	for _, rawLine := range strings.Split(fm, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		indented := line != "" && (line[0] == ' ' || line[0] == '\t')
+		if !indented {
 			key := strings.TrimSpace(strings.SplitN(line, ":", 2)[0])
 			inBlock = key == "metrics_sessions"
 			continue
@@ -369,15 +390,12 @@ func sessionIDs(fm string) map[string]bool {
 		if !inBlock {
 			continue
 		}
-		trimmed := strings.TrimLeft(line, "- ")
-		parts := strings.SplitN(trimmed, ":", 2)
+		entry := strings.TrimPrefix(strings.TrimSpace(line), "-")
+		parts := strings.SplitN(entry, ":", 2)
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) != "session_id" {
 			continue
 		}
-		value := strings.TrimSpace(parts[1])
-		value = strings.Trim(value, `"`)
-		value = strings.Trim(value, `'`)
-		if !nulls[strings.ToLower(value)] {
+		if value := cleanScalar(parts[1]); value != "" {
 			ids[value] = true
 		}
 	}
