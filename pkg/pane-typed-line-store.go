@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+import (
+	"context"
+
+	libkv "github.com/bborbe/kv"
+)
+
+// PaneTypedLine is the durable record of the last line the carrier typed into
+// one pane.
+//
+// ⚠️ It is the pane-keyed sibling of SubmitIntent. That one is keyed by item, so
+// it can only recover the item's own line on that item's next attempt; a wake
+// line stranded in a composer has to be recognisable by ANY later delivery to
+// the same pane. Without this record a restart loses the in-process `typed` map
+// and every wake to that pane is refused as foreign text until an operator
+// clears the composer by hand.
+type PaneTypedLine struct {
+	// SessionID is the session the line was typed for.
+	SessionID string `json:"session_id"`
+	// Line is the exact text the carrier typed.
+	Line string `json:"line"`
+	// Bare reports a line typed without the delivery marker.
+	Bare bool `json:"bare"`
+	// At is the transcript byte mark taken before the line was typed.
+	At int64 `json:"at"`
+	// HasAt reports whether At is meaningful.
+	HasAt bool `json:"has_at"`
+}
+
+// PaneTypedLineStore persists the per-pane typed line so a restart can restore
+// it. Narrow on purpose, exactly like SubmitIntentStore: the carrier needs only
+// this, so a delivery does not depend on the whole attention store.
+type PaneTypedLineStore interface {
+	// RecordTypedLine writes the line about to be typed into the pane.
+	RecordTypedLine(ctx context.Context, pane int, line PaneTypedLine) error
+	// TypedLines returns every recorded pane line, keyed by pane.
+	TypedLines(ctx context.Context) (map[int]PaneTypedLine, error)
+	// ClearTypedLine removes the record once that line is proven submitted.
+	ClearTypedLine(ctx context.Context, pane int) error
+}
+
+// paneTypedLineBucketName is the bucket holding the per-pane typed lines.
+var paneTypedLineBucketName = libkv.NewBucketName("attention-pane-typed-lines")
