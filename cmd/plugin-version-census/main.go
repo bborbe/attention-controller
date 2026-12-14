@@ -8,8 +8,8 @@
 //
 // A plugin command body is read from disk when the session starts, so installing
 // a newer plugin does not reach a session that is already running. This prints
-// the fleet reading: how many live sessions are behind, which ones, and (once the
-// pane lever is ported) how to reach each.
+// the fleet reading: how many live sessions are behind, which ones, and how to
+// reach each.
 //
 //	installed: <ver> · live: N · stale: S [· unknown: U]
 //	  <sid8>  loaded <ver>  <name>  <jump>
@@ -20,10 +20,10 @@
 // once. The reading is therefore the newest marker carrying a live pid, newest by
 // mtime — never a count over the whole cache.
 //
-// ⚠️ This port covers the READ path (the census and `--json`). Pane resolution
-// (the `jump` target) and the `--reload` lever that types into panes are the next
-// slice; until then `jump` renders `—` and `--reload` is refused. The store's
-// target and the version comparison are unaffected.
+// Pane resolution (the `jump` target) and `--reload` — the one mutating mode,
+// which types `/reload-plugins` into each stale pane and confirms the reload by
+// the pid's newest `.in_use/<pid>` marker moving — are ported here too; the
+// census itself stays read-only.
 package main
 
 import (
@@ -62,6 +62,14 @@ type row struct {
 	Loaded      string  `json:"loaded"`
 	MarkerMtime float64 `json:"marker_mtime"`
 	State       string  `json:"state"`
+	Pane        string  `json:"pane,omitempty"`
+	Jump        string  `json:"jump,omitempty"`
+}
+
+// lever is the --reload summary carried into the JSON payload and the footer.
+type lever struct {
+	Reached int                     `json:"reached"`
+	Results map[string]reloadResult `json:"results"`
 }
 
 func main() {
@@ -100,14 +108,6 @@ func run(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "--reload needs pane resolution; --no-panes disables it")
 		return 2
 	}
-	if *reload {
-		// The pane-typing lever is not yet ported; refuse rather than silently no-op.
-		fmt.Fprintln(
-			errOut,
-			"--reload is not yet ported in the Go client; use the Python for the lever",
-		)
-		return 2
-	}
 
 	installed := installedVersion(*installedJSON, *plugin, *marketplace)
 
@@ -119,18 +119,151 @@ func run(args []string, out, errOut io.Writer) int {
 
 	rows := census(sessions, installed, *cacheDir, *marketplace, *plugin)
 
-	if *asJSON {
-		payload := map[string]interface{}{"installed": installed, "rows": rows}
-		encoded, err := json.MarshalIndent(payload, "", "  ")
-		if err != nil {
-			fmt.Fprintf(errOut, "encode census: %v\n", err)
-			return 2
+	stale := staleRows(rows)
+	panes, paneResolved := resolvePanes(stale, *noPanes, errOut)
+
+	var reloadSummary *lever
+	if *reload {
+		reloadSummary = runReload(
+			stale,
+			*asJSON,
+			*cacheDir,
+			*marketplace,
+			*plugin,
+			out,
+		)
+		// Re-read after the lever so the delta is measured, not inferred.
+		rows = census(sessions, installed, *cacheDir, *marketplace, *plugin)
+		if paneResolved {
+			attachPanes(staleRows(rows), panes)
 		}
-		fmt.Fprintln(out, string(encoded))
-		return 0
+	}
+
+	if *asJSON {
+		return emitJSON(installed, rows, reloadSummary, out, errOut)
 	}
 	fmt.Fprintln(out, render(rows, installed))
+	if reloadSummary != nil {
+		fmt.Fprintf(out, "lever: reached %d pane(s)\n", reloadSummary.Reached)
+	}
 	return 0
+}
+
+// resolvePanes attaches the jump target to each stale row. It returns the pane
+// map and whether pane resolution ran; a failed pane read says so once on
+// stderr and leaves every row without a jump target.
+func resolvePanes(stale []*row, noPanes bool, errOut io.Writer) (map[int]string, bool) {
+	if len(stale) == 0 || noPanes {
+		return nil, false
+	}
+	pids := make([]int, 0, len(stale))
+	for _, row := range stale {
+		if row.PID > 0 {
+			pids = append(pids, row.PID)
+		}
+	}
+	panes, ok := panesForPIDs(pids)
+	if !ok {
+		// The pane read failed. Say so once, and do not let the per-row
+		// fallback print `no resolvable pane` — that string would be a
+		// measurement this run did not take.
+		fmt.Fprintln(
+			errOut,
+			"pane read failed (wezterm or ps unreachable) — no jump targets resolved",
+		)
+		panes = map[int]string{}
+	}
+	attachPanes(stale, panes)
+	return panes, true
+}
+
+// runReload types /reload-plugins into every stale row's pane and returns the
+// lever summary. Human mode prints one line per stale row.
+func runReload(
+	stale []*row,
+	asJSON bool,
+	cacheDir, marketplace, plugin string,
+	out io.Writer,
+) *lever {
+	results := map[string]reloadResult{}
+	reached := 0
+	for _, row := range stale {
+		if row.Pane == "" {
+			results[row.SessionID] = reloadResult{OK: false, Why: "no resolvable pane"}
+			continue
+		}
+		result := reloadPane(row.Pane, row.PID, cacheDir, marketplace, plugin)
+		results[row.SessionID] = result
+		if result.OK {
+			reached++
+		}
+	}
+	if !asJSON {
+		for _, row := range stale {
+			result := results[row.SessionID]
+			verdict := "not reloaded"
+			if result.OK {
+				verdict = "reloaded"
+			}
+			pane := row.Pane
+			if pane == "" {
+				pane = "—"
+			}
+			fmt.Fprintf(
+				out,
+				"  %s  pane %s  %s  (%s)\n",
+				row.Sid8,
+				pane,
+				verdict,
+				result.Why,
+			)
+		}
+	}
+	return &lever{Reached: reached, Results: results}
+}
+
+// emitJSON writes the census payload, with the lever block when a reload ran.
+func emitJSON(
+	installed string,
+	rows []row,
+	reloadSummary *lever,
+	out, errOut io.Writer,
+) int {
+	payload := map[string]interface{}{"installed": installed, "rows": rows}
+	if reloadSummary != nil {
+		payload["lever"] = reloadSummary
+	}
+	encoded, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		fmt.Fprintf(errOut, "encode census: %v\n", err)
+		return 2
+	}
+	fmt.Fprintln(out, string(encoded))
+	return 0
+}
+
+// staleRows returns the stale rows of a census, preserving order.
+func staleRows(rows []row) []*row {
+	stale := make([]*row, 0, len(rows))
+	for i := range rows {
+		if rows[i].State == "stale" {
+			stale = append(stale, &rows[i])
+		}
+	}
+	return stale
+}
+
+// attachPanes sets each stale row's pane and jump target from the resolved map.
+func attachPanes(stale []*row, panes map[int]string) {
+	for _, row := range stale {
+		pane := panes[row.PID]
+		row.Pane = pane
+		if pane != "" {
+			row.Jump = "/supervisor:jump " + pane
+		} else {
+			row.Jump = ""
+		}
+	}
 }
 
 func defaultCacheDir() string {
@@ -306,8 +439,8 @@ func census(sessions []session, installed, cacheDir, marketplace, plugin string)
 	return rows
 }
 
-// render builds the human report: a header plus one line per stale session. The
-// jump target renders `—` until pane resolution is ported.
+// render builds the human report: a header plus one line per stale session. A
+// stale session with no resolved pane renders `—` as its jump target.
 func render(rows []row, installed string) string {
 	stale := 0
 	unknown := 0
@@ -331,9 +464,13 @@ func render(rows []row, installed string) string {
 	lines := []string{head}
 	for _, r := range rows {
 		if r.State == "stale" {
+			jump := r.Jump
+			if jump == "" {
+				jump = "—"
+			}
 			lines = append(
 				lines,
-				fmt.Sprintf("  %s  loaded %s  %s  %s", r.Sid8, r.Loaded, r.Name, "—"),
+				fmt.Sprintf("  %s  loaded %s  %s  %s", r.Sid8, r.Loaded, r.Name, jump),
 			)
 		}
 	}
