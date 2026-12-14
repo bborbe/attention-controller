@@ -35,10 +35,17 @@ type ManagerTranscriptSource interface {
 	// read once per pass by the caller. A nil set means the store was NOT
 	// consulted and must reproduce the rows as they were before the set
 	// existed — an unread store is never evidence that nothing is open.
+	//
+	// answeredItems is the subset of openItems whose cards are ALL answered,
+	// read from the same store read. Row 1 splits on it: a dead session whose
+	// card was answered owes a CLEARED, not a HELD that can never clear. A nil
+	// set means "not all answered" — never the reverse — so an unpopulated
+	// field can only leave a gate HELD.
 	GateStates(
 		ctx context.Context,
 		sessionIDs []string,
 		openItems map[string]struct{},
+		answeredItems map[string]struct{},
 	) (ManagerGateStates, error)
 }
 
@@ -80,6 +87,7 @@ func (s *managerTranscriptSource) GateStates(
 	ctx context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	answeredItems map[string]struct{},
 ) (ManagerGateStates, error) {
 	statuses, registryErr := readSessionStatuses(ctx, s.registryDir)
 	registryReadable := registryErr == nil
@@ -103,6 +111,7 @@ func (s *managerTranscriptSource) GateStates(
 				registryReadable,
 				now,
 				openItems,
+				answeredItems,
 			),
 		)
 	}
@@ -118,6 +127,7 @@ func (s *managerTranscriptSource) gateState(
 	registryReadable bool,
 	now libtime.DateTime,
 	openItems map[string]struct{},
+	answeredItems map[string]struct{},
 ) ManagerGateState {
 	status := managerRegisteredStatus(statuses, sessionID, registryReadable)
 	headlessLive := managerHeartbeatLive(ctx, s.heartbeats, sessionID, now)
@@ -145,15 +155,16 @@ func (s *managerTranscriptSource) gateState(
 		)
 	}
 	decision, reason := managerGateVerdict(managerGateInput{
-		Status:       status,
-		HeadlessLive: headlessLive,
-		Stuck:        stuck,
-		CloserKnown:  evidence.AssistantTextKnown,
-		CloserBody:   closerBody,
-		PendingTool:  evidence.PendingToolCall,
-		Frozen:       frozen,
-		SessionID:    sessionID,
-		OpenItems:    openItems,
+		Status:        status,
+		HeadlessLive:  headlessLive,
+		Stuck:         stuck,
+		CloserKnown:   evidence.AssistantTextKnown,
+		CloserBody:    closerBody,
+		PendingTool:   evidence.PendingToolCall,
+		Frozen:        frozen,
+		SessionID:     sessionID,
+		OpenItems:     openItems,
+		AnsweredItems: answeredItems,
 	})
 	content := s.parkPrompt(path, sessionID, decision, reason, openItems)
 	return ManagerGateState{

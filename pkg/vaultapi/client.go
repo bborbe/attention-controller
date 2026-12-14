@@ -222,7 +222,15 @@ type Client interface {
 	ListTopics(ctx context.Context) ([]TopicItem, error)
 	// GetPage returns one page's markdown by vault-relative path, e.g.
 	// "23 Topics/Development Pipeline Throughput.md".
-	GetPage(ctx context.Context, path string) (PageDocument, error)
+	//
+	// ⚠️ `vault` is not optional in a multi-vault deployment. The list endpoints
+	// report pages from every vault the service serves, while `/pages/{path}`
+	// resolves against the PRIMARY vault unless told otherwise — so reading a
+	// topic that lives in another vault without naming it answers 404, not 200.
+	// Measured 2026-12-14: 330 such 404s in ~1 h, every one a topic the list had
+	// just handed over. Pass the item's own `Vault`; an empty vault keeps the
+	// single-vault behaviour.
+	GetPage(ctx context.Context, vault, path string) (PageDocument, error)
 }
 
 // listResponse is vault-api's envelope around every list endpoint.
@@ -384,12 +392,16 @@ func (c *client) ListTopics(ctx context.Context) ([]TopicItem, error) {
 }
 
 // GetPage implements Client.
-func (c *client) GetPage(ctx context.Context, path string) (PageDocument, error) {
+func (c *client) GetPage(ctx context.Context, vault, path string) (PageDocument, error) {
 	if strings.TrimSpace(path) == "" {
 		return PageDocument{}, errors.New(ctx, "get page: path is empty")
 	}
+	query := url.Values{}
+	if strings.TrimSpace(vault) != "" {
+		query.Set("vault", vault)
+	}
 	document, err := getJSON[PageDocument](
-		ctx, c, "/api/v1/pages/"+escapePagePath(path), nil,
+		ctx, c, "/api/v1/pages/"+escapePagePath(path), query,
 	)
 	if err != nil {
 		return PageDocument{}, errors.Wrapf(ctx, err, "get page %s failed", path)

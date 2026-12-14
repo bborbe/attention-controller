@@ -1484,6 +1484,7 @@ func (r *recordingTranscriptSource) GateStates(
 	_ context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	_ map[string]struct{},
 ) (pkg.ManagerGateStates, error) {
 	r.calls++
 	r.seen = openItems
@@ -1584,6 +1585,7 @@ func (s *openItemStateSource) GateStates(
 	_ context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	_ map[string]struct{},
 ) (pkg.ManagerGateStates, error) {
 	s.seen = openItems
 	states := make(pkg.ManagerGateStates, 0, len(sessionIDs))

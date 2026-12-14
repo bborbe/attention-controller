@@ -402,7 +402,7 @@ func (p *Pages) topicFromGoalSection(
 			glog.V(2).Infof("vault pages: topic body sweep stopped early: %v", err)
 			break
 		}
-		page, err := p.client.GetPage(sweepCtx, topic.Path)
+		page, err := p.client.GetPage(sweepCtx, topic.Vault, topic.Path)
 		if err != nil {
 			glog.V(2).Infof("vault pages: read topic page %s failed: %v", topic.Path, err)
 			continue
@@ -452,13 +452,13 @@ func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, boo
 	}
 	p.mu.Unlock()
 
-	path := p.goalPath(ctx, goal)
-	if path == "" {
+	item, ok := p.goalItem(ctx, goal)
+	if !ok {
 		return "", false
 	}
-	page, err := p.client.GetPage(ctx, path)
+	page, err := p.client.GetPage(ctx, item.Vault, item.Path)
 	if err != nil {
-		glog.V(2).Infof("vault pages: read goal page %s failed: %v", path, err)
+		glog.V(2).Infof("vault pages: read goal page %s failed: %v", item.Path, err)
 		return "", false
 	}
 	title := ""
@@ -478,20 +478,21 @@ func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, boo
 	return title, title != ""
 }
 
-// goalPath returns the vault-relative path of the goal page with this title.
+// goalItem returns the goal page with this title.
 //
 // ⚠️ Taken from the goal list, never assembled from the title: the goals
 // directory is a vault-api setting (`GOALS_DIR`, default "24 Goals") and a title
 // may contain a slash, which would turn a constructed path into a different
-// page.
-func (p *Pages) goalPath(ctx context.Context, goal string) string {
+// page. The whole item, not just the path, because the page read needs the
+// item's vault too — a goal outside the primary vault 404s without it.
+func (p *Pages) goalItem(ctx context.Context, goal string) (GoalItem, bool) {
 	goals, _ := p.Goals(ctx)
 	for _, item := range goals {
 		if item.Title == goal {
-			return item.Path
+			return item, true
 		}
 	}
-	return ""
+	return GoalItem{}, false
 }
 
 // goalSectionTitles returns the `[[goal]]` titles listed under a page's
