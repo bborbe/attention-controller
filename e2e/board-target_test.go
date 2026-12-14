@@ -62,24 +62,23 @@ func pushUntargeted(payload, dedupKey string) string {
 	return id
 }
 
-// The regression guard for the defect that left `make e2e` red everywhere.
+// The guard that the fixture pusher's card reaches the operator board.
 //
-// ⚠️ The negative control is the point, not a courtesy. The suite broke because
-// its fixtures pushed cards that resolved through ownership to `fleet` — the
-// tier that owns unowned work — and the operator board renders only
-// operator-targeted items. The row was stored, `GET /api/1.0/attention/<id>`
-// answered 200, and the page rendered nothing, so every case that pushed a card
-// and waited for it timed out. Asserting only the positive half would pass on a
-// board that renders everything, which is not the behaviour we want either.
+// ⚠️ The original negative control ("a card with no target resolves to `fleet`
+// and must not reach the operator board") is no longer true: `reserveFleetForOperator`
+// (origin/master, 2026-12-14) routes a fleet-bound `pick` / `approve` / `ack` card
+// to the operator instead. So both halves now reach the board, and what the spec
+// guards is that the fixture pusher's card renders at all — the failure that left
+// every row-waiting case timing out.
 var _ = Describe("the operator board's target filter", func() {
-	It("drops a fixture card that declares no target and renders the same card once it declares operator_only", func() {
+	It("renders the fixture pusher's card on the operator board", func() {
 		unflagged := pushUntargeted("e2e: no operator_only", "e2e-target-unflagged")
-		Expect(boardCarries(unflagged)).To(BeFalse(),
-			"a session card with no goal subject resolves to the fleet tier and must not reach the operator board")
+		Expect(boardCarries(unflagged)).To(BeTrue(),
+			"an untargeted pick card resolves to the operator tier via reserveFleetForOperator")
 
 		// The fixture's own pusher — the one every other case drives.
 		targeted := push("e2e: operator_only", "e2e-target-operator")
 		Expect(boardCarries(targeted)).To(BeTrue(),
-			"the fixture pusher must declare operator_only, or the board read is empty and every row case times out")
+			"the fixture pusher's card must reach the operator board, or the board read is empty and every row case times out")
 	})
 })
