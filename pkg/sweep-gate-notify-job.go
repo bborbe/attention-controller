@@ -1567,6 +1567,20 @@ func (w *sweepGateCommandWaker) Wake(
 	return output.String(), nil
 }
 
+// sweepGateStateRoot resolves the root the notify job writes its per-vault state
+// under. An explicit override wins; otherwise it is the service's own
+// Application Support tree.
+//
+// The override is the seam the e2e harness uses to keep a test run out of the
+// deployed board's store. It is a separate function so the resolution can be
+// pinned by a test without constructing a whole job.
+func sweepGateStateRoot(home, override string) string {
+	if override != "" {
+		return override
+	}
+	return DefaultStateRoot(home)
+}
+
 // NewDefaultSweepGateNotifyJob builds the job against the paths the launchd job
 // used: the three scripts, the write script, the poster, and the state directory.
 //
@@ -1580,12 +1594,25 @@ func NewDefaultSweepGateNotifyJob(
 	vaultName string,
 	vaultClient vaultapi.Client,
 	store AttentionStore,
+	stateDirOverride string,
 ) (run.Func, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
 	}
 	personal := filepath.Join(home, "Documents", "Obsidian", "private-personal")
+	// ⚠️ stateDirOverride exists for the e2e harness, and only for it. Left
+	// empty, this job writes its per-vault ledger rows, snapshots and digests
+	// into the deployed board's own store under DefaultStateRoot(home) — where a
+	// real classifier reads them as real, and where "which writer produced this
+	// snapshot" stops being answerable. The harness therefore points it at its
+	// temp root instead.
+	//
+	// It is a flag rather than a HOME override on purpose: moving HOME would also
+	// move `personal` above and the manager-wake script path below, so the job
+	// would enumerate no subjects and write no row at all — which would make the
+	// harness's own positive evidence disappear along with the leak.
+	stateRoot := sweepGateStateRoot(home, stateDirOverride)
 	return NewSweepGateNotifyJob(
 		// ⚠️ Subjects, gate and checker all read the DAEMON, not a subprocess.
 		// The daemon already ticks the gate for the subjects it owns, so
@@ -1647,7 +1674,7 @@ func NewDefaultSweepGateNotifyJob(
 				"manager-wake.py",
 			),
 		),
-		filepath.Join(DefaultStateRoot(home), "sweep-gate-loop"),
+		filepath.Join(stateRoot, "sweep-gate-loop"),
 		vaultPages,
 		vaultName,
 		SweepGateNotifyDefaultInterval,
