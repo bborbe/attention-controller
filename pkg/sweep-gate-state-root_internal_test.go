@@ -23,8 +23,8 @@ const productionStateRoot = "Library/Application Support/attention-controller"
 // with no override the fallback IS the production root, so a harness that
 // forgot to pass one is caught here instead of by a polluted production ledger.
 func TestSweepGateStateRoot(t *testing.T) {
-	const home = "/Users/example"
-	const harnessRoot = "/var/folders/xy/T/attention-react-e2e-abc/sweep-gate"
+	home := t.TempDir()
+	harnessRoot := filepath.Join(t.TempDir(), "sweep-gate")
 
 	t.Run("override wins and is outside the production root", func(t *testing.T) {
 		got := sweepGateStateRoot(home, harnessRoot)
