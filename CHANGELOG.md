@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.157.8
 
 - chore: **releases build in GitHub Actions again and nothing is signed in the repo.** `.github/workflows/release.yml` is restored (fires on `release: published`, builds the frontend, runs GoReleaser, pushes the cask to `bborbe/homebrew-tap` with `HOMEBREW_TAP_TOKEN`), and `scripts/release.sh`, `scripts/sign-darwin.sh`, the four GoReleaser `hooks.post` signing entries, the `before: make frontend` hook and the `make release` / `make release-check` targets are removed. The four installed binaries are signed post-install by the centralized `de.bborbe.local-autosign`. Change set: `.github/workflows/release.yml`, `.goreleaser.yaml`, `Makefile`, `docs/release-process.md`, `scripts/release.sh`, `scripts/sign-darwin.sh`, `CHANGELOG.md`. Task: 5e9f8211-a3e2-41f6-bd4c-bf8a2383d590
 
