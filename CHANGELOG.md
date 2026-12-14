@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.155.3
 
 - docs: **`docs/release-process.md` now says how to tell a finished release from a started one.** `make release` reports success when goreleaser exits, which is not the same thing: the three checks it documents are the tag's asset list, the tap cask's `version`, and the installed binaries' designated requirements — plus the two traps the first signed release hit, that the tap clone only advances on `brew update` (without it `brew upgrade --cask` reports "already up to date" and installs nothing) and that the tap push prints `Bypassed rule violations`, which is the established path rather than a failure. Change set: `docs/release-process.md`, `CHANGELOG.md`. Task: e5b3c918-6f27-4a4d-b0c2-3d81f7a94e56
 
