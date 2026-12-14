@@ -110,7 +110,7 @@ func (d *Driver) Run(ctx context.Context) (Outcome, error) {
 // rollback-failure path below claims no card at all.
 func (d *Driver) rollback(ctx context.Context, failure Failure, t0 time.Time) (Outcome, error) {
 	if !d.Binary.HasPrev() {
-		return d.dark(ctx, failure, buildidentity.Identity{}, PrevUnknown)
+		return d.rebootstrap(ctx, failure, t0)
 	}
 	prev, err := d.Binary.PrevIdentity(ctx)
 	if err != nil {
@@ -315,6 +315,40 @@ func sameCommit(a, b string) bool {
 		a, b = b, a
 	}
 	return len(a) >= 7 && strings.HasPrefix(b, a)
+}
+
+// rebootstrap retries the installed build once when no previous binary was
+// retained.
+//
+// A brew-cask install has no `.prev` (the cask owns the binary and the next
+// upgrade replaces it), so the rollback path would otherwise exit leaving the
+// job booted out — the exact state the 2026-12-14 outage sat in. One more
+// bootout → bootstrap → readiness pass recovers a transient start failure; a
+// start that fails again reports the board dark loudly.
+func (d *Driver) rebootstrap(ctx context.Context, failure Failure, t0 time.Time) (Outcome, error) {
+	probe, startErr := d.startAndWait(
+		ctx, t0.Add(d.ReadinessTimeout+d.RollbackBudget), failure.Failed.Commit,
+	)
+	if startErr != nil {
+		return d.dark(
+			ctx,
+			failure,
+			buildidentity.Identity{},
+			"re-bootstrap failed: "+startErr.Error(),
+		)
+	}
+	if !probe.Ready {
+		return d.dark(
+			ctx, failure, buildidentity.Identity{}, "re-bootstrap did not serve: "+probe.Detail,
+		)
+	}
+	d.logf("deploy re-bootstrapped installed build commit=%s", failure.Failed.Commit)
+	return RolledBack, errors.Errorf(
+		ctx,
+		"deploy failed: commit %s did not serve (%s); no previous binary; "+
+			"re-bootstrapped the installed build and it serves",
+		failure.Failed.Commit, failure.Class,
+	)
 }
 
 // classify names the failure class from launchd's own view of the job.
