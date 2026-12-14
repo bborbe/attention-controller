@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.158.0
 
 - fix: **the menu delivery arm submits the cursor-prefixed `Submit` review row and no longer records a false `delivered`.** Measured live 2026-12-14 in pane 13: after the picks (`1`, `2`, `Tab`) the review screen drew `  ❯    Submit` with the footer `↑/↓ to navigate · enter to confirm · esc to cancel`. `bareSubmitRowPattern` (`^\s*Submit\s*$`) missed the cursor-prefixed row, the footer carries no menu mark (`enter to select` / `space to toggle`), and `finishMenu` returned `DeliveryOK` — the card settled `delivered` while the menu sat open at Submit. The pattern now accepts the optional `❯` cursor glyph, and a regression spec pins the cursor-prefixed Submit row with a multi-select answer. Change set: `pkg/menu-answer.go`, `pkg/menu-answer_test.go`, `CHANGELOG.md`.
 
