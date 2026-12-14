@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +27,29 @@ const (
 	SweepGateSubjectTopic SweepGateSubjectBranch = "topic"
 )
 
+// SweepGateIndexStaleThreshold is the index age above which a subject that is
+// missing from the lists is reported as an unready index rather than as a
+// genuine absence.
+//
+// ⚠️ It is a named constant, not a literal at the call site: the spec asserts on
+// this value and the pull request cites it. It sits far above the healthy steady
+// state measured on 2026-12-14 (`index_age_seconds` = 10 on two reads of
+// `/api/v1/goals`) and below the rebuild window that produced the 2026-12-13
+// flap, where every subject in flight failed open for ~30 minutes.
+const SweepGateIndexStaleThreshold = 5 * time.Minute
+
+// sweepGateIndexAgeReporter is the optional capability a vault-api client
+// exposes when it can report how old the index behind its last list response
+// was.
+//
+// ⚠️ Optional on purpose. The age belongs to a response the concrete client
+// already decoded, so it is NOT part of `vaultapi.Client`: adding it there would
+// force every test fake in the repo to grow a stub for a signal only this
+// resolver reads.
+type sweepGateIndexAgeReporter interface {
+	LastIndexAgeSeconds() (int64, bool)
+}
+
 // SweepGateResolveSubject resolves `subject` to its branch and member names.
 //
 // The gate's subject list unions the declared-manager state (which records
@@ -36,6 +60,13 @@ const (
 // ⚠️ Both-match and no-match are refusals, never a silent preference. Goal and
 // topic titles are not namespaced, so a name held by both is a real ambiguity,
 // and picking one would gate a tree the operator did not name.
+//
+// ⚠️ "No match" splits into two reasons. A missing subject on a READY index is
+// `no subject page`; the same miss on an unready index (a 503, a
+// `{"status":"starting"}` body, or an `index_age_seconds` above
+// SweepGateIndexStaleThreshold) is an unready index. Reporting both as
+// `no subject page` is what made a 30-minute index flap look like 28 subjects
+// whose pages had been deleted (2026-12-13).
 func SweepGateResolveSubject(
 	ctx context.Context,
 	client vaultapi.Client,
@@ -44,11 +75,11 @@ func SweepGateResolveSubject(
 ) (SweepGateSubjectBranch, []string, error) {
 	goals, err := client.ListGoals(ctx)
 	if err != nil {
-		return "", nil, errors.Wrap(ctx, err, "resolve subject: list goals failed")
+		return "", nil, sweepGateResolveListError(ctx, err, subject, "goals")
 	}
 	topics, err := client.ListTopics(ctx)
 	if err != nil {
-		return "", nil, errors.Wrap(ctx, err, "resolve subject: list topics failed")
+		return "", nil, sweepGateResolveListError(ctx, err, subject, "topics")
 	}
 
 	isGoal := false
@@ -81,10 +112,46 @@ func SweepGateResolveSubject(
 	case topic != nil:
 		return SweepGateSubjectTopic, append([]string(nil), topic.Goals...), nil
 	}
+	if reason := sweepGateStaleIndexReason(client); reason != "" {
+		return "", nil, errors.Errorf(ctx, "resolve subject %q failed: %s", subject, reason)
+	}
 	return "", nil, errors.Errorf(
 		ctx,
 		"no subject page for %q in 24 Goals/ or 23 Topics/",
 		subject,
+	)
+}
+
+// sweepGateResolveListError is the reason a list read failed. An unready index
+// keeps its own text, which names the index and the answer that proved it.
+func sweepGateResolveListError(
+	ctx context.Context,
+	err error,
+	subject string,
+	kind string,
+) error {
+	if unready := vaultapi.UnreadyIndexErrorOf(err); unready != nil {
+		return errors.Wrapf(ctx, unready, "resolve subject %q failed", subject)
+	}
+	return errors.Wrapf(ctx, err, "resolve subject %q: list %s failed", subject, kind)
+}
+
+// sweepGateStaleIndexReason reports the unready-index reason when the client's
+// last list response carried an age above the threshold, and the empty string
+// otherwise (including when the client cannot report an age at all).
+func sweepGateStaleIndexReason(client vaultapi.Client) string {
+	reporter, ok := client.(sweepGateIndexAgeReporter)
+	if !ok {
+		return ""
+	}
+	age, seen := reporter.LastIndexAgeSeconds()
+	if !seen || age <= int64(SweepGateIndexStaleThreshold/time.Second) {
+		return ""
+	}
+	return fmt.Sprintf(
+		"vault-api index is stale: index_age_seconds=%d exceeds %d, "+
+			"so a missing subject may only mean the index is not ready",
+		age, int64(SweepGateIndexStaleThreshold/time.Second),
 	)
 }
 
