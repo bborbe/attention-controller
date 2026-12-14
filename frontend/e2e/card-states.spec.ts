@@ -12,19 +12,21 @@ import {
   test,
 } from "./support";
 
-test("a held card renders dimmed with data-held and stays visible", async ({
+test("a held card renders dimmed with data-held and stays visible at hide=none", async ({
   page,
   request,
   st,
 }) => {
   const itemID = await pushPermission(request, st, "e2e: held card");
-  await openBoard(page, st, "?producer_kind=all");
+  // The held card is store-held, so the default (hide=all) and hide=pending
+  // levels park it; hide=none is the view where it stays visible.
+  await openBoard(page, st, "?producer_kind=all&hide=none");
 
   await row(page, itemID).locator('[data-decision="allow"]').click();
   await expect(page.locator("[data-undo-bar]")).toHaveClass(/is-active/);
 
-  // parity.md: "Held card: renders like a dimmed record but stays visible under
-  // the answerable filter (data-held)."
+  // parity.md: "Held card: renders like a dimmed record but stays visible at
+  // hide=none (data-held)."
   await expect(row(page, itemID)).toHaveAttribute("data-held", "true");
   await expect(row(page, itemID)).toHaveClass(/dimmed/);
 });
