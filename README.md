@@ -137,6 +137,16 @@ make launchd-reload   # restart only, same gate
 make install-bin      # build + install, no restart
 ```
 
+⚠️ **Never split `launchctl bootout` from `launchctl bootstrap` — reload is one command: `make launchd-reload`.**
+Run `make launchd-reload` as a single command (one `attention-controller-approve-run` card when
+the session is headless): it boots the job out, waits for launchd to release it, bootstraps, and
+gates on `/readiness`, `/healthz` and the footer commit. The installed binary path is resolved
+from the plist's `ProgramArguments[0]` — the brew-cask symlink
+`/opt/homebrew/bin/attention-controller` on a cask install, `~/.local/bin/attention-controller`
+on a source install — so the identity gate checks the binary the job actually executes. When no
+`.prev` binary exists (a cask install has none), a failed start re-bootstraps the installed build
+once before reporting the board dark.
+
 ⚠️ **`make install` is a gate, not a restart.** It is not done until the board
 serves the build it installed: `cmd/deploy` polls `/readiness`, `/healthz` and the
 serving page's own commit footer for 90 s and, when they do not answer, restores
