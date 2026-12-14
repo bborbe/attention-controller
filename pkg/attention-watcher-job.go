@@ -519,7 +519,7 @@ func (j *attentionWatcherJob) deliverable(
 	if _, ok := MenuQuestionsOf(ctx, item); ok {
 		return false
 	}
-	_, ok := answerText(item)
+	_, ok := deliveryText(item)
 	return ok
 }
 
@@ -634,7 +634,7 @@ func (j *attentionWatcherJob) deliver(
 	if !ok {
 		return
 	}
-	text, ok := answerText(item)
+	text, ok := deliveryText(item)
 	if !ok {
 		return
 	}
@@ -1256,6 +1256,27 @@ func answerText(item Item) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// deliveryText returns the prose this arm carries for the item's answer.
+//
+// ⚠️ answerText reads Decision and Answer only, and a question-bearing item
+// carries its content in Answers — mutually exclusive with Answer. An item
+// deliverable only through Answers therefore read as having nothing to carry:
+// deliverable() never selected it and deliver() returned before the carrier
+// ran, leaving the card held open forever (measured 2026-12-14 on CI run
+// 49338866624: six question-bearing specs timed out with the answer stored,
+// `open != answered`, and no `deliver` line logged). answerLines already
+// renders Answers for the headless arm, so this falls back to it.
+func deliveryText(item Item) (string, bool) {
+	if text, ok := answerText(item); ok {
+		return text, true
+	}
+	lines := answerLines(item)
+	if len(lines) == 0 {
+		return "", false
+	}
+	return strings.Join(lines, "\n"), true
 }
 
 // Compile-time guard: the job must satisfy its own interface.
