@@ -106,6 +106,7 @@ func (c *fixtureVault) ListTopics(_ context.Context) ([]vaultapi.TopicItem, erro
 // exercise the declaration forms the list endpoints do not project.
 func (c *fixtureVault) GetPage(
 	_ context.Context,
+	_ string,
 	path string,
 ) (vaultapi.PageDocument, error) {
 	return vaultapi.PageDocument{
