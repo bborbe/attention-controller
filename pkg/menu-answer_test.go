@@ -266,6 +266,31 @@ var _ = Describe("menu answer job", func() {
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
+	It("submits a review screen whose Submit row carries the cursor glyph", func() {
+		// Live 2026-12-14 (pane 13): the selected Submit row is drawn as
+		// `  ❯    Submit`. The bare `^\s*Submit\s*$` missed the cursor-prefixed
+		// row and the review screen's footer (`enter to confirm`) carries no menu
+		// mark, so the arm recorded `delivered` while the menu sat open at Submit.
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "x"}, {Label: "y"}}
+		item.AnswerCardinality = pkg.MultipleAnswerCardinality
+		item.Answer = &pkg.Answer{
+			Kind:   pkg.OptionAnswerKind,
+			Values: []string{"x", "y"},
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		writer.texts = []string{
+			"menu\n↑/↓ to navigate · space to toggle · esc to cancel\n",
+			"Review your answers\n1. [✔] x\n2. [✔] y\n  ❯    Submit\n" +
+				"↑/↓ to navigate · enter to confirm · esc to cancel\n",
+			"done\n",
+		}
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(writer.sent).To(Equal([]string{"1", "2", "\t", "\r"}))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+	})
+
 	It("submits a multi-question review screen with the row's own digit", func() {
 		item := answeredMenuItem("item-1", pkg.Questions{
 			{Tab: "A", Options: pkg.AnswerOptions{{Label: "x"}}},
