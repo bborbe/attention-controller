@@ -495,8 +495,10 @@ func composerGuard(
 // composerHoldsLine reports whether the composer's rows are exactly the line
 // this delivery typed.
 //
-// ⚠️ Byte-exact, except at a wrap point: the terminal drops the single space it
-// wrapped at, so one space may be skipped between rows. It is deliberately NOT
+// ⚠️ Byte-exact, except at a wrap point and at the line's trailing spaces: the
+// terminal drops the single space it wrapped at, so one space may be skipped
+// between rows, and composerRows trims trailing spaces from each drawn row, so
+// a wanted line ending in spaces is drawn without them. It is deliberately NOT
 // whitespace-insensitive — collapsing all spaces equated "do not run" with
 // "donotrun" — and a shorter draft that merely shares the tail can never match,
 // because every row must be the next slice of the line.
@@ -525,6 +527,13 @@ func composerPrefixLen(obs ComposerObservation, want string) (int, bool) {
 		if r < len(obs.Rows)-1 && i < len(want) && want[i] == ' ' {
 			i++
 		}
+	}
+	// ⚠️ composerRows trims trailing spaces from every drawn row, so a wanted
+	// line ending in spaces is drawn without them. That terminal run is the
+	// line, not a short draft: count it consumed so the Enter guard submits and
+	// recovery does not resend a space the parser strips again.
+	if strings.TrimRight(want[i:], " ") == "" {
+		return len(want), true
 	}
 	return i, true
 }

@@ -108,6 +108,11 @@ INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The census-manager-mode reading is a client binary installed from this repo:
+# the Go port of claude-supervisor's scripts/census-manager-mode.py. It has its
+# own target (install-census-manager-mode) so a client install never swaps the
+# daemon binary.
+INSTALL_CENSUS_MANAGER_MODE_BIN ?= $(HOME)/.local/bin/attention-controller-census-manager-mode
 # The plugin-version-census reading is a client binary installed from this repo:
 # the Go port of claude-supervisor's scripts/plugin-version-census.py. It has its
 # own target (install-plugin-version-census) so a client install never swaps the
@@ -181,12 +186,16 @@ launchd-baseline:
 # which is meant to serve whatever is installed.
 DEPLOY_MODE ?= reload
 EXPECT ?=
+# ⚠️ The installed binary path is resolved from the plist's ProgramArguments[0],
+# never passed as -bin=$(INSTALL_BIN): a brew-cask install runs
+# /opt/homebrew/bin/attention-controller (a symlink the cask re-points on
+# upgrade) while INSTALL_BIN names the source-install path, and passing it made
+# the identity gate reject the build the board actually served.
 .PHONY: launchd-reload
 launchd-reload:
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
 	go run -mod=mod ./cmd/deploy \
 		-mode=$(DEPLOY_MODE) \
-		-bin="$(INSTALL_BIN)" \
 		-label="$(LAUNCHD_LABEL)" \
 		-plist="$(LAUNCHD_PLIST)" \
 		$(if $(EXPECT),-expect="$(EXPECT)")
@@ -216,20 +225,6 @@ launchd-reload:
 # it because it polled the identity of the stale file. An unstamped build is
 # refused for the same reason: it would serve no identity at all.
 #
-# The release runs on this Mac, not in CI: every Darwin binary is signed with the
-# login-keychain identity before GoReleaser archives it, and this repo is public,
-# so the signing key is never a GitHub secret. `release` attaches the signed
-# assets to the Release the watcher already published and pushes the cask to
-# bborbe/homebrew-tap; `release-check` builds and signs every target without
-# publishing, and refuses before any build when the identity is absent.
-.PHONY: release
-release:
-	./scripts/release.sh
-
-.PHONY: release-check
-release-check:
-	./scripts/release.sh --snapshot
-
 # ⚠️ Orphaned `<bin>.new.<pid>` stages are swept after a successful promote, but
 # only those whose pid is no longer alive. A concurrent install's live stage is
 # left alone (the collision the per-shell staging path exists to prevent); a
@@ -327,6 +322,21 @@ install-board-count:
 		codesign --verify --strict "$$stage"; \
 		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-board-count" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the census-manager-mode reading, so installing
+# it never swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-census-manager-mode
+install-census-manager-mode:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_CENSUS_MANAGER_MODE_BIN))"
+	@set -e; \
+		stage="$(INSTALL_CENSUS_MANAGER_MODE_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/census-manager-mode; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-census-manager-mode "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_CENSUS_MANAGER_MODE_BIN)"
 
 # Builds, signs and installs ONLY the plugin-version-census reading, so installing
 # it never swaps the daemon binary. Mirrors the board-count staging block.
