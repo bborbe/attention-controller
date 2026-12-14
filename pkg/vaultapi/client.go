@@ -19,7 +19,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -288,6 +290,34 @@ type client struct {
 	baseURL       string
 	gatewaySecret string
 	httpClient    *http.Client
+
+	// ageMu guards the lastIndexAge pair. One client is shared by every job in
+	// the process, so the age is recorded under the lock rather than as a bare
+	// field.
+	ageMu         sync.Mutex
+	lastIndexAge  int64
+	lastIndexAgeS bool
+}
+
+// LastIndexAgeSeconds reports the `index_age_seconds` carried by the most recent
+// list response this client decoded, and whether any list response was seen.
+//
+// ⚠️ It is deliberately NOT on the Client interface. The age is a property of a
+// response this client already read, and adding a method to the interface would
+// force every test fake in the repo to grow a stub for it. Callers that need the
+// signal type-assert it.
+func (c *client) LastIndexAgeSeconds() (int64, bool) {
+	c.ageMu.Lock()
+	defer c.ageMu.Unlock()
+	return c.lastIndexAge, c.lastIndexAgeS
+}
+
+// recordIndexAge stores the age one list response carried.
+func (c *client) recordIndexAge(seconds int64) {
+	c.ageMu.Lock()
+	defer c.ageMu.Unlock()
+	c.lastIndexAge = seconds
+	c.lastIndexAgeS = true
 }
 
 // ListTasks implements Client.
@@ -339,6 +369,7 @@ func (c *client) ListGoals(ctx context.Context) ([]GoalItem, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list goals failed")
 	}
+	c.recordIndexAge(response.IndexAgeSeconds)
 	return response.Items, nil
 }
 
@@ -348,6 +379,7 @@ func (c *client) ListTopics(ctx context.Context) ([]TopicItem, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list topics failed")
 	}
+	c.recordIndexAge(response.IndexAgeSeconds)
 	return response.Items, nil
 }
 
@@ -378,6 +410,48 @@ func escapePagePath(path string) string {
 		parts[i] = url.PathEscape(part)
 	}
 	return strings.Join(parts, "/")
+}
+
+// UnreadyIndexError reports that vault-api answered from an index that is not
+// ready yet, as opposed to failing for any other reason.
+//
+// ⚠️ It exists so a caller can tell "the index could not answer" from "the index
+// answered and the page is not in it". Before this type both arrived as one
+// opaque string, and the sweep gate reported an unready index as
+// `no subject page` for every subject in flight (2026-12-13, 28 of 34 ledgers).
+type UnreadyIndexError struct {
+	// Path is the request path that was answered unready.
+	Path string
+	// Status is the HTTP status vault-api answered with.
+	Status int
+	// Body is the truncated response body, which carries vault-api's own
+	// `{"status":"starting"}` marker when that is how it reported unreadiness.
+	Body string
+}
+
+// Error implements error.
+func (e *UnreadyIndexError) Error() string {
+	return "vault-api index not ready: " + e.Path +
+		" answered " + strconv.Itoa(e.Status) + ": " + truncate(e.Body, 200)
+}
+
+// UnreadyIndexErrorOf returns the UnreadyIndexError err is or wraps, or nil.
+func UnreadyIndexErrorOf(err error) *UnreadyIndexError {
+	var target *UnreadyIndexError
+	if errors.As(err, &target) {
+		return target
+	}
+	return nil
+}
+
+// isUnreadyIndexAnswer reports whether a non-2xx answer means the index is not
+// ready: the service's own 503, or any answer whose body carries the
+// `{"status":"starting"}` marker.
+func isUnreadyIndexAnswer(status int, body []byte) bool {
+	if status == http.StatusServiceUnavailable {
+		return true
+	}
+	return strings.Contains(string(body), `"status":"starting"`)
 }
 
 // getJSON performs one GET and decodes the JSON body into T.
@@ -419,6 +493,13 @@ func getJSON[T any](
 		return zero, errors.Wrapf(ctx, err, "read %s body failed", path)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if isUnreadyIndexAnswer(response.StatusCode, body) {
+			return zero, &UnreadyIndexError{
+				Path:   path,
+				Status: response.StatusCode,
+				Body:   string(body),
+			}
+		}
 		return zero, errors.Errorf(
 			ctx, "request %s answered %d: %s",
 			path, response.StatusCode, truncate(string(body), 200),
