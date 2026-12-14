@@ -327,6 +327,12 @@ export default async function globalSetup(): Promise<void> {
       "-unforwarded-state-dir", path.join(root, "unforwarded"),
       "-attention-context-dir", path.join(root, "context"),
       "-session-heartbeat-dir", path.join(root, "heartbeat"),
+      // The sweep-gate notify job resolves its state root from the home dir by
+      // default, which would point this run at the DEPLOYED board's store under
+      // ~/Library/Application Support/attention-controller. Left unset, this
+      // harness writes ledger rows, snapshots and digests interleaved with the
+      // running board's own — a test row a real classifier reads as real.
+      "-sweep-gate-state-dir", path.join(root, "sweep-gate"),
       "-vault-dir", "",
       // Empty disables the legacy pane-addressed jump listener (default is a
       // real address this suite must not bind) and the bearer-token listener.
