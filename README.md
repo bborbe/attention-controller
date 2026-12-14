@@ -137,7 +137,7 @@ make launchd-reload   # restart only, same gate
 make install-bin      # build + install, no restart
 ```
 
-⚠️ **Reload is one command — never split `launchctl bootout` from `launchctl bootstrap`.**
+⚠️ **Never split `launchctl bootout` from `launchctl bootstrap` — reload is one command: `make launchd-reload`.**
 Run `make launchd-reload` as a single command (one `attention-controller-approve-run` card when
 the session is headless): it boots the job out, waits for launchd to release it, bootstraps, and
 gates on `/readiness`, `/healthz` and the footer commit. The installed binary path is resolved
