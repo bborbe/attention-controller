@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/golang/glog"
+
 	"github.com/bborbe/attention-controller/pkg"
 )
 
@@ -237,6 +239,11 @@ func fetchDeclineCard(cfg config, itemID string) (pkg.Item, string) {
 		)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	glog.V(2).Infof(
+		"job=attention-ask action=manager_declined_check item=%s status=%d",
+		itemID,
+		resp.StatusCode,
+	)
 	body, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
 		return pkg.Item{}, fmt.Sprintf(
