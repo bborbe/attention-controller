@@ -104,6 +104,32 @@ var _ = Describe("AttentionStore Close on a manager park card", func() {
 		Expect(closed.State).To(Equal(pkg.ClosedState))
 	})
 
+	// A question park is a message card that carries the pending question, so it
+	// is answerable from the board — and therefore still unclosable by an arm: a
+	// close writes a `park:` row that `managerAnswerSuppresses` reads as "this
+	// park is answered", silencing a live gate.
+	It("refuses a board close on a question park card", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "4046cac2-0000-0000-0000-000000000000",
+			ProducerKind:    pkg.CronProducerKind,
+			LivenessRef:     "session:4046cac2-0000-0000-0000-000000000000",
+			DedupKey:        "park:4046cac2",
+			InterruptClass:  pkg.PickInterruptClass,
+			Payload:         "goal manager: this session is parked on a question.",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			AskTool:         pkg.AskUserQuestionTool,
+			Options:         pkg.AnswerOptions{{Label: "Hook"}, {Label: "Card text"}},
+		})
+		Expect(err).To(BeNil())
+
+		_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
+
+		Expect(errors.Is(err, pkg.ErrParkCardCloseWhileParked)).To(BeTrue())
+		stored, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.OpenState))
+	})
+
 	It("leaves a session's own ack card with a park: key closable", func() {
 		item := push("park:4046cac2", pkg.SessionProducerKind, pkg.AckAnswerMechanism)
 

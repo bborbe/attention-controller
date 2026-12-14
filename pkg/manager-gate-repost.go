@@ -37,13 +37,21 @@ type ManagerAnswerView struct {
 	BySession map[string]ManagerParkAnswer
 }
 
-// managerTrackedEntry is one tracked session reduced to the two facts a re-post
-// needs: the full id that becomes the producer, and the label the card shows.
+// managerTrackedEntry is one tracked session reduced to the facts a re-post
+// needs: the full id that becomes the producer, the label the card shows, and
+// what the park is waiting on.
 type managerTrackedEntry struct {
 	FullID string
 	Label  string
 	// Prompt is what an ack-class park is waiting on (ManagerGateState.Prompt).
 	Prompt string
+	// AskTool is `AskUserQuestion` when the park is a question the board can
+	// answer, empty otherwise (ManagerGateState.AskTool).
+	AskTool string
+	// Options are that question's option labels (ManagerGateState.Options).
+	Options AnswerOptions
+	// Cardinality is that question's pick count (ManagerGateState.Cardinality).
+	Cardinality AnswerCardinality
 }
 
 // managerRepostInput is one pass's re-post decision input.
@@ -69,7 +77,15 @@ type ManagerRepostRequest struct {
 	DedupKey        DedupKey
 	Payload         Payload
 	AnswerMechanism AnswerMechanism
-	Options         AnswerOptions // always empty for an ack card
+	// Options are the pending question's option labels. Non-empty only for a
+	// park whose pending tool is `AskUserQuestion`; an ack card carries none.
+	Options AnswerOptions
+	// AskTool is `AskUserQuestion` when the card is answerable from the board.
+	// The menu arm requires it to prove a menu is actually open in the pane.
+	AskTool string
+	// Cardinality is the pending question's pick count. It must travel with the
+	// options: a multi-select menu answered with one digit never submits.
+	Cardinality AnswerCardinality
 }
 
 // ManagerRetractRequest is one open `park:<sid8>` card to close because its
@@ -157,12 +173,19 @@ func managerRepostRequest(
 	reasons map[string]string,
 ) ManagerRepostRequest {
 	reason := reasons[candidate.session]
-	return ManagerRepostRequest{
+	mechanism := managerRepostMechanism(reason, candidate.entry.AskTool)
+	request := ManagerRepostRequest{
 		ProducerID:      candidate.entry.FullID,
 		DedupKey:        DedupKey("park:" + candidate.session),
-		Payload:         managerRepostPayload(candidate, reason),
-		AnswerMechanism: managerRepostMechanism(reason),
+		Payload:         managerRepostPayload(candidate, mechanism),
+		AnswerMechanism: mechanism,
 	}
+	if mechanism == MessageAnswerMechanism {
+		request.Options = candidate.entry.Options
+		request.AskTool = candidate.entry.AskTool
+		request.Cardinality = candidate.entry.Cardinality
+	}
+	return request
 }
 
 // managerRepostPayload renders the card's operator-facing text.
@@ -171,16 +194,30 @@ func managerRepostRequest(
 // options, because a free-text field on a native permission modal is a lie: the
 // modal is answered by a keystroke in its own pane, so the text says where the
 // gate actually lives.
-func managerRepostPayload(candidate managerRepostCandidate, reason string) Payload {
+//
+// ⚠️ A QUESTION park is the exception and posts a `message` card carrying the
+// question's own option labels, so the operator can answer it from the board.
+// The menu arm already types a board answer into an open AskUserQuestion menu
+// (`pkg/menu-answer.go`); what was missing was a card whose payload carries the
+// options it needs to be picked up at all.
+func managerRepostPayload(candidate managerRepostCandidate, mechanism AnswerMechanism) Payload {
 	label := candidate.entry.Label
 	if label == "" {
 		label = candidate.session
 	}
-	if managerRepostMechanism(reason) == AckAnswerMechanism {
+	if mechanism == AckAnswerMechanism {
 		text := label + ": this session is parked on a prompt in its own pane. " +
 			"Answer it in the pane (the card's jump link opens it) — a board answer " +
 			"cannot release a prompt raised in another session. This card closes " +
 			"on its own once the prompt is answered."
+		if candidate.entry.Prompt != "" {
+			text += "\n\n" + candidate.entry.Prompt
+		}
+		return Payload(text)
+	}
+	if candidate.entry.AskTool == AskUserQuestionTool {
+		text := label + ": this session is parked on a question. Answer it here and " +
+			"the answer is typed into its pane — the card closes once the menu closes."
 		if candidate.entry.Prompt != "" {
 			text += "\n\n" + candidate.entry.Prompt
 		}
@@ -210,12 +247,20 @@ func managerAnswerCoversCurrentPark(row ManagerParkAnswer, since *libtime.DateTi
 	return row.CreatedAt.Time().After(since.Time())
 }
 
-// managerRepostMechanism is the card shape a park reason gets.
+// managerRepostMechanism is the card shape a park gets.
 //
 // `registry:waiting` and `busy+parked-modal` are permission-class: the worker is
 // parked on a native modal, so the card is an `ack` with no answer control.
 // Every other reason is a question whose free-text field IS the answer path.
-func managerRepostMechanism(reason string) AnswerMechanism {
+//
+// ⚠️ The pending TOOL overrides the reason for one case, and it has to: a park
+// waiting on an AskUserQuestion is a question whatever reason produced it, and
+// `registry:waiting` covers question parks as well as permission ones. Keying on
+// the reason alone would leave every `registry:waiting` question unanswerable.
+func managerRepostMechanism(reason string, askTool string) AnswerMechanism {
+	if askTool == AskUserQuestionTool {
+		return MessageAnswerMechanism
+	}
 	if reason == "registry:waiting" || reason == "busy+parked-modal" {
 		return AckAnswerMechanism
 	}
@@ -230,25 +275,33 @@ const managerPendingPromptMax = 2000
 // managerPendingQuestion is the part of an AskUserQuestion input the card names.
 type managerPendingQuestion struct {
 	Question string `json:"question"`
-	Options  []struct {
+	// MultiSelect is the ask's own cardinality declaration. It is load-bearing:
+	// a multi-select menu is answered by toggling boxes and then submitting, so
+	// a card that drops it renders single-pick controls and the arm sends ONE
+	// digit into a menu where that digit only toggles a box and never submits —
+	// the operator's answer is lost. Carried through to `answer_cardinality`.
+	MultiSelect bool `json:"multiSelect"`
+	Options     []struct {
 		Label string `json:"label"`
 	} `json:"options"`
 }
 
-// managerPendingPrompt renders a pending tool call as the text the operator
-// needs to decide without opening the pane.
+// managerPendingContent renders a pending tool call as what the operator needs
+// to decide without opening the pane — and, for a single question, the option
+// labels the card must carry to be answerable from the board.
 //
 // An AskUserQuestion names each question and every option label verbatim. Any
 // other call — a permission-class park — names the tool and its command (or the
 // file it targets). An input that does not decode still names the tool: the
 // card then says what is pending even when it cannot say more.
-func managerPendingPrompt(pending PendingToolInput) string {
+func managerPendingContent(pending PendingToolInput) managerParkContent {
 	if pending.Name == "" {
-		return ""
+		return managerParkContent{}
 	}
-	if pending.Name == "AskUserQuestion" {
-		if text := managerAskPrompt(pending.Input); text != "" {
-			return managerBoundPrompt(text)
+	if pending.Name == AskUserQuestionTool {
+		if content := managerAskContent(pending.Input); content.Prompt != "" {
+			content.Prompt = managerBoundPrompt(content.Prompt)
+			return content
 		}
 	}
 	var fields struct {
@@ -267,19 +320,26 @@ func managerPendingPrompt(pending PendingToolInput) string {
 			text += " — " + fields.Description
 		}
 	}
-	return managerBoundPrompt(text)
+	return managerParkContent{Prompt: managerBoundPrompt(text)}
 }
 
-// managerAskPrompt renders an AskUserQuestion input, or "" when it carries no
-// question.
-func managerAskPrompt(input json.RawMessage) string {
+// managerAskContent renders an AskUserQuestion input, or an empty content when
+// it carries no question.
+//
+// ⚠️ Options are offered only for a SINGLE-question ask. A multi-question ask
+// renders as tabs on the board, and flattening its labels into one option list
+// would submit the first question's pick as if it answered all of them — so a
+// multi-question park keeps the ack shape and the pane jump. Widening that is a
+// separate change, not a silent flattening here.
+func managerAskContent(input json.RawMessage) managerParkContent {
 	var ask struct {
 		Questions []managerPendingQuestion `json:"questions"`
 	}
 	if err := json.Unmarshal(input, &ask); err != nil {
-		return ""
+		return managerParkContent{}
 	}
 	parts := make([]string, 0, len(ask.Questions))
+	options := make(AnswerOptions, 0, len(ask.Questions))
 	for _, question := range ask.Questions {
 		if question.Question == "" {
 			continue
@@ -289,10 +349,29 @@ func managerAskPrompt(input json.RawMessage) string {
 		b.WriteString(question.Question)
 		for i, option := range question.Options {
 			fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
+			if option.Label != "" {
+				options = append(options, AnswerOption{Label: option.Label})
+			}
 		}
 		parts = append(parts, b.String())
 	}
-	return strings.Join(parts, "\n\n")
+	if len(parts) == 0 {
+		return managerParkContent{}
+	}
+	content := managerParkContent{Prompt: strings.Join(parts, "\n\n")}
+	if len(ask.Questions) == 1 && len(options) > 0 {
+		content.AskTool = AskUserQuestionTool
+		content.Options = options
+		// ⚠️ The cardinality travels with the options. Without it the board
+		// renders a pick-one list and the arm sends a single digit into a
+		// multi-select menu, where that digit only toggles a box and never
+		// submits — the answer is lost, which is the exact failure this row
+		// exists to remove.
+		if ask.Questions[0].MultiSelect {
+			content.Cardinality = MultipleAnswerCardinality
+		}
+	}
+	return content
 }
 
 // managerBoundPrompt truncates text to managerPendingPromptMax runes.

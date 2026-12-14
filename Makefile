@@ -216,6 +216,20 @@ launchd-reload:
 # it because it polled the identity of the stale file. An unstamped build is
 # refused for the same reason: it would serve no identity at all.
 #
+# The release runs on this Mac, not in CI: every Darwin binary is signed with the
+# login-keychain identity before GoReleaser archives it, and this repo is public,
+# so the signing key is never a GitHub secret. `release` attaches the signed
+# assets to the Release the watcher already published and pushes the cask to
+# bborbe/homebrew-tap; `release-check` builds and signs every target without
+# publishing, and refuses before any build when the identity is absent.
+.PHONY: release
+release:
+	./scripts/release.sh
+
+.PHONY: release-check
+release-check:
+	./scripts/release.sh --snapshot
+
 # ⚠️ Orphaned `<bin>.new.<pid>` stages are swept after a successful promote, but
 # only those whose pid is no longer alive. A concurrent install's live stage is
 # left alone (the collision the per-shell staging path exists to prevent); a

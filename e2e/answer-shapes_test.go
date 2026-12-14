@@ -672,11 +672,15 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-allow",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="allow"]`)
 
 		Expect(answeredItem(itemID).Decision).To(Equal(pkg.Decision("allow")))
+		// SC2: the answer reached the wrapper through the PRODUCT's delivery arm — a
+		// probe-only shim that wrote `delivered` directly would leave the stub at zero.
+		Expect(wrapper.deliveries()).To(Equal(1))
 	})
 
 	It("stores Deny on a permission card as decision deny", func() {
@@ -685,6 +689,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-deny",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="deny"]`)
@@ -722,6 +727,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 				Payload:         pkg.Payload("Write: /tmp/" + fixture.dedupKey),
 				InterruptClass:  pkg.InterruptClass("approve"),
 				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       nextPermGate(e2eSessionID),
 			})
 			page = newPage("")
 
@@ -773,6 +779,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "e2e: a lost-race Allow renders the store's own message",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 
 		page, err := browser.NewPage()

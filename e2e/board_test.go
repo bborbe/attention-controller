@@ -121,6 +121,11 @@ var (
 	baseURL     string
 	proc        *exec.Cmd
 	tts         *ttsStub
+	wrapper     *wrapperStub
+	// permGateSeq numbers the permission cards a spec pushes, so each card's
+	// RequestID tracks the wrapperStub's per-session counter (which advances on
+	// each /answer). Reset per spec alongside wrapper.reset().
+	permGateSeq int
 
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -168,6 +173,84 @@ func (s *ttsStub) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.says = nil
+}
+
+// wrapperStub stands in for the claude-wrapper the answer-delivery arm posts to.
+//
+// ⚠️ It exists so the suite exercises the PRODUCT's own delivery arm — the
+// attentionWatcherJob and headlessAnswerDelivery, registered by
+// `-probe-delivery-url` — with only the external sink stubbed. `deliveries`
+// counts the answer/message requests that actually reached it, which is what
+// SC2 reads: a probe-only shim that wrote `delivered` directly would leave it at
+// zero.
+//
+// ⚠️ The pending question is per-session and ADVANCES on each answer rather than
+// clearing. `AwaitRelease` only confirms a release when the wrapper stops naming
+// the answered request; clearing to "no question" would also release, but then
+// the NEXT card on the same session would probe `none` and be refused. Advancing
+// keeps one card's release observable while leaving a fresh question for the next.
+type wrapperStub struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	requests int            // answer + message calls that reached the stub
+	pending  map[string]int // sessionID -> request counter (0 = none yet)
+}
+
+func newWrapperStub() *wrapperStub {
+	stub := &wrapperStub{pending: map[string]int{}}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /api/1.0/sessions/<id>            (GET  = Probe)
+		// /api/1.0/sessions/<id>/answer      (POST = AnswerViaWrapper)
+		// /api/1.0/sessions/<id>/message     (POST = DeliverMessage)
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 4 || parts[0] != "api" || parts[2] != "sessions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sessionID := parts[3]
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && len(parts) == 4:
+			if stub.pending[sessionID] == 0 {
+				stub.pending[sessionID] = 1
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": "running",
+				"mode":  "headless",
+				"question": map[string]string{
+					"request_id": fmt.Sprintf("req-%s-%d", sessionID, stub.pending[sessionID]),
+				},
+			})
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "answer":
+			stub.requests++
+			stub.pending[sessionID]++
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "message":
+			stub.requests++
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	return stub
+}
+
+// deliveries returns how many answer/message requests reached the stub.
+func (s *wrapperStub) deliveries() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+// reset clears the request count and pending questions between specs.
+func (s *wrapperStub) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = 0
+	s.pending = map[string]int{}
 }
 
 // writeSessionRegistry creates a hermetic session registry holding one live
@@ -316,6 +399,19 @@ func startBinary(port int) error {
 		"-datadir", filepath.Join(tmpRoot, "data"),
 		"-sessions-dir", sessionsDir,
 		"-tts-url", tts.server.URL,
+		// ⚠️ Registers the REAL answer-delivery arm against the stub wrapper, so
+		// the suite exercises the product's own delivery path rather than a
+		// probe-only settle shim. Without it `-probe-mode` skips the arm and every
+		// held card stays open forever (see probe_mode_wiring.go).
+		"-probe-delivery-url", wrapper.server.URL,
+		// ⚠️ The wrapper URL is a SEPARATE default from the delivery URL: it points at
+		// the operator's live claude-wrapper on 127.0.0.1:18090, which on a running Mac
+		// is a real service. Unpinned, the suite's watcher probed and delivered through
+		// the LIVE wrapper and its stub never saw the request — measured 2026-12-14:
+		// 38 specs failed, cascading from one answer that never settled. The stub speaks
+		// the same three routes (Probe, AnswerViaWrapper, DeliverMessage), so pinning it
+		// here is the same hermeticity the other flags already give.
+		"-attention-wrapper-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
 		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
 		// Empty disables the legacy pane-addressed jump listener. It is passed
@@ -379,6 +475,7 @@ var _ = BeforeSuite(func() {
 	Expect(writeSessionRegistry(sessionsDir)).To(Succeed())
 
 	tts = newTTSStub()
+	wrapper = newWrapperStub()
 
 	binPath = filepath.Join(tmpRoot, "attention-controller")
 	Expect(buildBinary(repoRoot, binPath)).To(Succeed())
@@ -401,6 +498,25 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 })
 
+var _ = BeforeEach(func() {
+	// ⚠️ Reset the wrapper stub per spec so a spec's delivery count is its own.
+	// SC2 asserts `wrapper.deliveries()` after one answered permission card; without
+	// this reset the counter accumulates across specs and the assertion is meaningless.
+	wrapper.reset()
+	permGateSeq = 0
+})
+
+// nextPermGate returns the gate request id for the next permission card a spec
+// pushes, in lockstep with wrapperStub's per-session counter: after the per-spec
+// reset the stub's first Probe reports `req-<session>-1`, the next after an
+// /answer reports `req-<session>-2`, and so on. A permission card must carry the
+// id its gate will report at delivery time, or `deliverPermission` fails closed
+// ("no gate request id") and the card never settles.
+func nextPermGate(sessionID string) string {
+	permGateSeq++
+	return fmt.Sprintf("req-%s-%d", sessionID, permGateSeq)
+}
+
 var _ = AfterSuite(func() {
 	if browser != nil {
 		_ = browser.Close()
@@ -419,6 +535,9 @@ var _ = AfterSuite(func() {
 	}
 	if tts != nil && tts.server != nil {
 		tts.server.Close()
+	}
+	if wrapper != nil && wrapper.server != nil {
+		wrapper.server.Close()
 	}
 	if tmpRoot != "" {
 		_ = os.RemoveAll(tmpRoot)

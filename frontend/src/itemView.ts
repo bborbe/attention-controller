@@ -63,6 +63,10 @@ const EMPTY_VIEW: BoardView = {
   speak_enabled: false,
   risk: "",
   blast_radius: "",
+  // ⚠️ Added when `make types` was regenerated: `vault_stale` is a real BoardView
+  // field the checked-in types.ts predated. An entry with no render data cannot
+  // know the vault is stale, so it reads false.
+  vault_stale: false,
   // ⚠️ No claim awareness means no release: an entry with no board data must not
   // offer a decision the server cannot honour.
   can_release: false,
@@ -121,7 +125,16 @@ export function recordClient(item: Item): string {
 // answerFailureMessage reads the store's error envelope; a stale card (the item
 // moved underneath the page) gets the operator-facing line, anything else the
 // raw body.
-export function answerFailureMessage(status: number, body: string): { text: string; stale: boolean } {
+//
+// `reload` is set on a 401/403: the answer route returns those only when the
+// answerer's identity could not be proved (refuseUnverified), and for the board
+// that means its board token is stale or absent — a tab loaded before the
+// process's token, which a page reload replaces with the current one. A stale
+// card is re-read in place; a stale token needs the document reloaded.
+export function answerFailureMessage(
+  status: number,
+  body: string,
+): { text: string; stale: boolean; reload: boolean } {
   try {
     const envelope = JSON.parse(body) as {
       error?: { code?: string; details?: { closed_at?: string } };
@@ -131,6 +144,7 @@ export function answerFailureMessage(status: number, body: string): { text: stri
       const closedAt = failure.details?.closed_at ?? "";
       return {
         stale: true,
+        reload: false,
         text: closedAt
           ? `This item was already closed at ${closedAt} - it left the queue before this answer arrived. Returning to the queue.`
           : "This item had already left the queue before this answer arrived. Returning to the queue.",
@@ -139,11 +153,19 @@ export function answerFailureMessage(status: number, body: string): { text: stri
     if (failure?.code === "ALREADY_ANSWERED") {
       return {
         stale: true,
+        reload: false,
         text: "This item was already answered. Returning to the queue to show what was recorded.",
       };
     }
   } catch {
     // Not an envelope: fall through to the raw body.
   }
-  return { stale: false, text: `Answer failed - HTTP ${status} - ${body}` };
+  if (status === 401 || status === 403) {
+    return {
+      stale: false,
+      reload: true,
+      text: "Your board session is out of date - reloading to reconnect.",
+    };
+  }
+  return { stale: false, reload: false, text: `Answer failed - HTTP ${status} - ${body}` };
 }

@@ -71,6 +71,18 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		ctx:                   t.ctx,
 		currentDateTimeGetter: t.currentDateTimeGetter,
 	}
+	// ⚠️ An empty vault name is the documented "no vault-api read" state: `-vault-dir`
+	// and `-vault-name` are both optional, and main.go's VaultName doc says an empty
+	// value "disables every vault-api read". Without this guard the index read the API
+	// anyway and pulled in whatever vaults the service serves — which is not hermetic.
+	// The e2e suite starts the binary with no vault and depends on an empty index, so on
+	// a machine where vault-api runs the suite saw the LIVE vault, resolved targets to
+	// managers, and the board rendered zero operator rows (measured 2026-12-14: a
+	// pristine origin/master control failed 51 specs with `0 to equal 1`). CI passed only
+	// because nothing listens on 9091 there.
+	if t.vaultName == "" {
+		return fresh, true
+	}
 	fresh.readGoalTitlesFromItems(t.listGoals(ctx))
 	fresh.readGoalTopicsFromItems(ctx, t.listTopics(ctx))
 	// ⚠️ The delta window is measured from the SERVING index's build, so it must
@@ -165,7 +177,16 @@ func (t *taskIndex) indexItem(ctx context.Context, item vaultapi.TaskItem) {
 			task.TopicPath = topic.path
 		}
 	}
-	t.addCandidate(item.Path, sessionIDs[0], sessionIDs, taskEntry{
+	// ⚠️ The stamp is the page's OWN `claude_session_id`, never `sessionIDs[0]`. A page
+	// whose stamp is empty and whose id appears only in `metrics_sessions` has that id
+	// first in the deduplicated list, so passing the list head recorded a metrics-only
+	// page as if it STAMPED the session — and it then won the stamp rank in
+	// beatsForSession over a page that genuinely stamps it. Measured 2026-12-13 on a
+	// frozen 15 805-page snapshot: the old file-backed index resolved session
+	// 93f59f13… to `Dev Agents Spawn Nothing…` (the correct last-path answer) while
+	// this index resolved it to `Correct the Stale Prod Executor…` (aborted, metrics
+	// only) — one divergence in 8 614 sessions, and a real mis-anchoring.
+	t.addCandidate(item.Path, normalizeSessionID(item.ClaudeSessionID), sessionIDs, taskEntry{
 		task:          task,
 		terminal:      isTerminalTaskStatus(item.Status),
 		declaredGoals: declared,

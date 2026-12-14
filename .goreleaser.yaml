@@ -9,6 +9,15 @@ version: 2
 # onto different versions again.
 project_name: attention-controller
 
+# The board embeds frontend/dist via `go:embed all:frontend/dist`, and only
+# frontend/dist/.gitkeep is tracked — so a clean checkout (a fresh release
+# worktree at the tag) compiles but serves 503 on every board path. The release
+# used to build the frontend in .github/workflows/release.yml, which this change
+# deletes, so the build belongs here where the release actually runs.
+before:
+  hooks:
+    - make frontend
+
 builds:
   - id: attention-controller
     binary: attention-controller
@@ -24,6 +33,13 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    # Sign the Darwin binary after its last modification and BEFORE the archive is
+    # built, so the tar.gz, checksums.txt and the cask sha256 all describe the
+    # signed bytes. The Linux targets exit 0 inside the script. One identifier per
+    # binary: a shared one would let a grant on the board match its clients.
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-controller'
 
   - id: approve-run
     binary: attention-controller-approve-run
@@ -39,6 +55,9 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-controller-approve-run'
 
   - id: permission-answer-hook
     binary: attention-controller-permission-answer-hook
@@ -54,6 +73,9 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-controller-permission-answer-hook'
 
   - id: attention-log-event
     binary: attention-log-event
@@ -69,6 +91,9 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+    hooks:
+      post:
+        - cmd: 'sh scripts/sign-darwin.sh "{{ .Target }}" "{{ .Path }}" de.bborbe.attention-log-event'
 
 # ONE archive per os/arch carrying all four binaries. The cask format has a
 # single url/sha256 per platform, so a cask installing four binaries can only
@@ -123,8 +148,10 @@ homebrew_casks:
       - attention-controller-approve-run
       - attention-controller-permission-answer-hook
       - attention-log-event
-    # The binaries are unsigned; strip the download quarantine so they run
-    # without a Gatekeeper "unidentified developer" prompt on first use.
+    # The binaries are signed with the self-signed `bborbe local codesign` identity
+    # but NOT notarized (no paid Apple Developer Program membership), so a
+    # quarantined copy would still be blocked as an unidentified developer. Strip
+    # the download quarantine so they run on first use.
     hooks:
       post:
         install_steps: |
