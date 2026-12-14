@@ -150,4 +150,31 @@ var _ = Describe("census-manager-mode", func() {
 		Expect(code).To(Equal(2))
 		Expect(errOut.String()).To(ContainSubstring("liveness probe not found"))
 	})
+
+	It("joins an unindented metrics_sessions list item", func() {
+		writePage(
+			"24 Goals",
+			"U.md",
+			"---\nstatus: in_progress\nmetrics_sessions:\n- session_id: s5\n  started_at: x\n---\n",
+		)
+		writeRegistry("s5", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s5"}]`)
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(1))
+		Expect(out.String()).To(Equal("s5 U DEFECT manager-running-headless\n"))
+	})
+
+	It("is clean when the sdk-cli session owns only a completed topic page", func() {
+		writePage("23 Topics", "Done.md", "---\nstatus: completed\nclaude_session_id: s1\n---\n")
+		writeRegistry("s1", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s1"}]`)
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(0))
+	})
 })

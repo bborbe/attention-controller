@@ -30,6 +30,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/golang/glog"
 )
 
 const (
@@ -239,6 +241,7 @@ func readLiveProbe(liveness string) ([]liveRecord, error) {
 	if err != nil {
 		return nil, errors.New("the liveness probe could not be read")
 	}
+	glog.V(2).Infof("job=census-manager-mode action=liveness_probe bytes=%d", len(output))
 	var records []liveRecord
 	if err := json.Unmarshal(output, &records); err != nil {
 		return nil, errors.New("the liveness probe could not be read")
@@ -372,32 +375,61 @@ func cleanScalar(raw string) string {
 }
 
 // sessionIDs returns every session id the page records — `claude_session_id`
-// plus `metrics_sessions[].session_id`.
+// plus `metrics_sessions[].session_id`. It mirrors the repo's
+// frontmatterMetricsSessionIDs: once `metrics_sessions:` is seen, any line that
+// continues the list (a `-` item at any indent, or an indented continuation)
+// is read — so an unindented `- session_id:` is not dropped.
 func sessionIDs(fm string) map[string]bool {
 	ids := make(map[string]bool)
 	if primary := scalar(fm, "claude_session_id"); primary != "" {
 		ids[primary] = true
 	}
-	inBlock := false
+	inList := false
 	for _, rawLine := range strings.Split(fm, "\n") {
 		line := strings.TrimRight(rawLine, "\r")
-		indented := line != "" && (line[0] == ' ' || line[0] == '\t')
-		if !indented {
-			key := strings.TrimSpace(strings.SplitN(line, ":", 2)[0])
-			inBlock = key == "metrics_sessions"
+		if !inList {
+			name, value, ok := strings.Cut(line, ":")
+			if !ok || strings.TrimSpace(name) != "metrics_sessions" {
+				continue
+			}
+			if strings.TrimSpace(value) == "[]" {
+				break
+			}
+			inList = true
 			continue
 		}
-		if !inBlock {
-			continue
+		if !lineContinuesList(line) {
+			break
 		}
-		entry := strings.TrimPrefix(strings.TrimSpace(line), "-")
-		parts := strings.SplitN(entry, ":", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[0]) != "session_id" {
-			continue
-		}
-		if value := cleanScalar(parts[1]); value != "" {
-			ids[value] = true
+		if id, ok := metricsSessionIDFromLine(line); ok {
+			ids[id] = true
 		}
 	}
 	return ids
+}
+
+// lineContinuesList reports whether a frontmatter line still belongs to the
+// metrics_sessions list: a blank line, a `-` item, or an indented continuation.
+func lineContinuesList(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "-") ||
+		strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+}
+
+// metricsSessionIDFromLine returns the session id on one metrics_sessions list
+// line, or ok false for a line carrying another field (started_at) or none.
+func metricsSessionIDFromLine(line string) (string, bool) {
+	name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+	if !ok {
+		return "", false
+	}
+	name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "-"))
+	if name != "session_id" {
+		return "", false
+	}
+	id := cleanScalar(value)
+	return id, id != ""
 }
