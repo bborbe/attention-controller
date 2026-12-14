@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.157.2
 
 - fix: **a park card for a single-question `AskUserQuestion` no longer repeats its option labels as `1. … 2. …` text under the answer controls the board already renders for them.** `managerAskContent` wrote every option label into `Prompt` while setting `content.Options` from the same `option.Label` strings, so one card showed the operator the same choice twice — once as a radio/checkbox and once as inert text that does nothing. The numbered lines are now emitted only when the card carries no controls, which is the multi-question ask: `content.Options` is set only when `len(Questions) == 1`, so a multi-question card renders no controls and its labels stay the only rendering of its choices. Falsifiable: `pkg/manager-park-prompt_internal_test.go` asserts a single-question ask's prompt is the question alone with no `1. Hook (Recommended)` / `2. Card text` line while `Options` still carries both labels, and that a multi-question ask keeps `1. A` / `1. B`; `frontend/src/Card.test.tsx` asserts the rendered card shows the question once plus exactly one control per label. Change set: `pkg/manager-gate-repost.go`, `pkg/manager-park-prompt_internal_test.go`, `frontend/src/Card.test.tsx`, `CHANGELOG.md`. Task: 3c8e41d7-5a2f-4b96-9e17-8d4c2a6f0b53
 
