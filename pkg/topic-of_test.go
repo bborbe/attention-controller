@@ -46,7 +46,11 @@ func (c *topicOfClient) ListTopics(context.Context) ([]vaultapi.TopicItem, error
 	return c.topics, nil
 }
 
-func (c *topicOfClient) GetPage(_ context.Context, path string) (vaultapi.PageDocument, error) {
+func (c *topicOfClient) GetPage(
+	_ context.Context,
+	_ string,
+	path string,
+) (vaultapi.PageDocument, error) {
 	c.reads++
 	content, ok := c.pages[path]
 	if !ok {

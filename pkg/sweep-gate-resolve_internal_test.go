@@ -80,6 +80,7 @@ func (f *sweepGateFakeClient) ListTopics(_ context.Context) ([]vaultapi.TopicIte
 
 func (f *sweepGateFakeClient) GetPage(
 	_ context.Context,
+	_ string,
 	path string,
 ) (vaultapi.PageDocument, error) {
 	return vaultapi.PageDocument{Path: path}, nil
