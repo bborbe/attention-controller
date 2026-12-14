@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: **releases build in GitHub Actions again and nothing is signed in the repo.** `.github/workflows/release.yml` is restored (fires on `release: published`, builds the frontend, runs GoReleaser, pushes the cask to `bborbe/homebrew-tap` with `HOMEBREW_TAP_TOKEN`), and `scripts/release.sh`, `scripts/sign-darwin.sh`, the four GoReleaser `hooks.post` signing entries, the `before: make frontend` hook and the `make release` / `make release-check` targets are removed. The four installed binaries are signed post-install by the centralized `de.bborbe.local-autosign`. Change set: `.github/workflows/release.yml`, `.goreleaser.yaml`, `Makefile`, `docs/release-process.md`, `scripts/release.sh`, `scripts/sign-darwin.sh`, `CHANGELOG.md`. Task: 5e9f8211-a3e2-41f6-bd4c-bf8a2383d590
+
 ## v0.157.5
 
 - fix: **`make launchd-reload` resolves the installed binary from the launchd plist instead of the absent `~/.local/bin/attention-controller`, and a failed start with no `.prev` re-bootstraps the installed build once.** On the brew-cask install `make launchd-reload` aborted at the identity check (`read installed binary identity failed`), so a headless worker improvised with raw `launchctl bootout` followed by a separate `launchctl bootstrap`; the second call was permission-gated and parked, the job stayed booted out, and the board was dark 14 minutes (2026-12-14, 17:12–17:26). `cmd/deploy` now reads `ProgramArguments[0]` from the plist (`pkg/deploy.ProgramPath`, pure-Go XML) when `-bin` is not passed, and `launchd-reload` no longer passes the stale `-bin=$(INSTALL_BIN)`; the driver's rollback path re-bootstraps once when no `.prev` exists (cask installs have none) and reports `board is dark` if the retry also fails. README now states the one-command reload rule — never split `launchctl bootout` from `launchctl bootstrap`. Task: 2573b529-6cff-4a13-829f-e6376c2ffafd
