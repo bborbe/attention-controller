@@ -143,8 +143,8 @@ var _ = Describe("vault-api task index refresh", func() {
 		// ⚠️ The bug this pins: every refresh installs and moves builtAt, so
 		// measuring the resync window from builtAt reset it every 30 s and the
 		// complete read NEVER fired on a busy daemon — a rename or a delete stayed
-		// invisible forever. Measured 2026-12-14 by SC4(b): a renamed probe page
-		// still resolved under its old name six minutes later.
+		// invisible forever, because the delta read carries a changed-since cursor
+		// and cannot see a row that moved or went away.
 		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
 		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
 		Expect(client.ListTasksCallCount()).To(Equal(1))
