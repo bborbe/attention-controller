@@ -186,12 +186,16 @@ launchd-baseline:
 # which is meant to serve whatever is installed.
 DEPLOY_MODE ?= reload
 EXPECT ?=
+# ⚠️ The installed binary path is resolved from the plist's ProgramArguments[0],
+# never passed as -bin=$(INSTALL_BIN): a brew-cask install runs
+# /opt/homebrew/bin/attention-controller (a symlink the cask re-points on
+# upgrade) while INSTALL_BIN names the source-install path, and passing it made
+# the identity gate reject the build the board actually served.
 .PHONY: launchd-reload
 launchd-reload:
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
 	go run -mod=mod ./cmd/deploy \
 		-mode=$(DEPLOY_MODE) \
-		-bin="$(INSTALL_BIN)" \
 		-label="$(LAUNCHD_LABEL)" \
 		-plist="$(LAUNCHD_PLIST)" \
 		$(if $(EXPECT),-expect="$(EXPECT)")
