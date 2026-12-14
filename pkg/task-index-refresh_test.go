@@ -139,6 +139,35 @@ var _ = Describe("vault-api task index refresh", func() {
 		Expect(task.Name).To(Equal("A"))
 	})
 
+	It("resyncs on schedule even when delta refreshes keep succeeding", func() {
+		// ⚠️ The bug this pins: every refresh installs and moves builtAt, so
+		// measuring the resync window from builtAt reset it every 30 s and the
+		// complete read NEVER fired on a busy daemon — a rename or a delete stayed
+		// invisible forever. Measured 2026-12-14 by SC4(b): a renamed probe page
+		// still resolved under its old name six minutes later.
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+		Expect(client.ListTasksCallCount()).To(Equal(1))
+
+		// Nine delta refreshes, each 31 s apart — a busy daemon, still inside the
+		// 5-minute window (9 × 31 s = 279 s).
+		for i := 0; i < 9; i++ {
+			clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+			index.Lookup("sess-a")
+			_, filter := client.ListTasksArgsForCall(client.ListTasksCallCount() - 1)
+			Expect(filter.UpdatedSince.IsZero()).To(BeFalse(),
+				"refresh %d was a delta; the 5-minute clock must not have lapsed yet", i)
+		}
+
+		// The tenth lands at 310 s — past five minutes from the BOOT build — and
+		// must be a complete read.
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+		_, filter := client.ListTasksArgsForCall(client.ListTasksCallCount() - 1)
+		Expect(filter.UpdatedSince.IsZero()).To(BeTrue(),
+			"the resync window must be measured from the last COMPLETE read, not the last refresh")
+	})
+
 	It("resyncs with a complete read past the resync window", func() {
 		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
 		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)

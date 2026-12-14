@@ -50,6 +50,7 @@ func NewVaultAPITaskIndex(
 	}
 	fresh, _ := index.buildFromAPI(ctx, true)
 	index.install(fresh)
+	index.markResynced()
 	return index
 }
 
@@ -395,15 +396,31 @@ func (t *taskIndex) refreshFromAPI(ctx context.Context) {
 	}
 	t.clearStale()
 	t.install(fresh)
+	if full {
+		t.markResynced()
+	}
 }
 
 // resyncDue reports whether the next refresh must be a complete read.
 func (t *taskIndex) resyncDue() bool {
-	built := t.builtAt.Time()
-	if built.IsZero() {
+	// ⚠️ resyncedAt, never builtAt: a delta refresh installs and moves builtAt,
+	// so measuring from it reset the 5-minute clock every 30 s and the complete
+	// read never fired on a busy daemon.
+	t.mu.RLock()
+	resynced := t.resyncedAt.Time()
+	t.mu.RUnlock()
+	if resynced.IsZero() {
 		return true
 	}
-	return t.currentDateTimeGetter.Now().Time().Sub(built) >= vaultAPIIndexResyncWindow.Duration()
+	return t.currentDateTimeGetter.Now().Time().Sub(resynced) >= vaultAPIIndexResyncWindow.Duration()
+}
+
+// markResynced records that the serving index was just built from a COMPLETE
+// read, which is the only thing that advances the resync window.
+func (t *taskIndex) markResynced() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.resyncedAt = t.currentDateTimeGetter.Now()
 }
 
 // refreshDue reports whether a Lookup should refresh the serving index.
