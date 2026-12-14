@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.157.7
 
 - fix: **the carrier's composer match now tolerates the trailing space the composer parser trims, so a gate line ending in a space is submitted instead of stranding every later wake to that pane.** `composerRows` trims trailing spaces from every drawn row (`pkg/pane-text-writer.go`), while `composerPrefixLen` required full byte coverage of the wanted line (`pkg/pane-carrier.go`), so a line ending in a space was drawn one byte short, `composerHoldsLine` refused Enter, and every later delivery to that pane failed with `earlier carrier line in pane N not submitted`. Measured on pane 15 (v0.157.4, 2026-12-14): `want_len=246` against 245-byte rows ending `"suite's owned"`, 11 `not submitted` lines. `composerPrefixLen` now counts a terminal run of spaces in `want` as consumed when the rows match everything before it; internal spaces and every other character stay byte-exact, and recovery no longer resends a space the parser strips again. Falsifiable: `pkg/pane-carrier-trailing-space_internal_test.go` matches the captured pane-15 line, completes its recovery without resending the space, and still refuses near-miss drafts (changed last character, internal space, added edge space) with the draft byte-identical. Change set: `pkg/pane-carrier.go`, `pkg/pane-carrier-trailing-space_internal_test.go`, `CHANGELOG.md`. Task: a12c1d23-610f-4ee1-b876-9cebc615ab1c
 
