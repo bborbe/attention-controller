@@ -38,6 +38,54 @@ on both and the board page applies the hide as a client-side render filter. A
 reader looking for a missing card should check target, answered state, the probe
 tag and the answered-twin suppression before concluding anything was dropped.
 
+## What the answered-twin suppression costs
+
+Of the four conditions, the answered twin is the only one that withholds a card
+**indefinitely while the store still calls it open**, so the cost is stated here
+rather than left to be rediscovered from a count that looks wrong.
+
+The suppression is not a comparison against the items a read happened to decode.
+`read(ctx, includeAnswered=true)` calls `suppressAnsweredTwins`, which consults
+the durable answered index (`attention-store-answered-twins.go`), keyed on
+`askIdentity(item)` — `DedupKey + "\x00" + Payload`. That index outlives the twin
+itself: the answered sweep closes an answered item at `answeredMaxAge` (1 h by
+default), which removes it from the live index, and the index is what stops the
+next push of the same ask from re-rendering a question the operator has already
+answered. The cost is the other side of that rule — once an ask has been
+answered, **every later re-raise of it is withheld from the board** even though
+it is a fresh `state: open` item.
+
+Measured 2026-12-13 against the live store:
+
+```
+operator-targeted open=108  on-board=104  missing=4
+```
+
+All four were answered-twin suppressions, and all four were still `state: open`
+with `answered_at: null`:
+
+| Item | Dedup key | Class | Why it is withheld |
+|---|---|---|---|
+| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered |
+| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered |
+| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered |
+| `75481d5b84e5` | `park:d8f4586e` | ack | ask already answered (55 closed siblings) |
+
+So the count to expect per round is **not zero**: a producer that re-raises on a
+timer — a stale-round lapse, a park on a session that stays parked — contributes
+one withheld open row per re-raise until it stops pushing or the item expires. A
+reader must not treat `missing > 0` as proof of a defect, and must not treat
+`missing == 0` as proof the suppression is not firing: the three
+`fleet-keeper-lapse` rows above were a single ask pushed three times, which is
+why `missing` and "the number of distinct withheld asks" are different numbers.
+
+The consumer side is a manager's problem, not the board's, and it has its own
+signal: an asking session polls the re-raise and reads `OPEN`, which is true of
+the item and false of the operator's ability to see it. `claude-supervisor`'s
+`attention-ask.py poll` prints `ON_BOARD: no` beside `OPEN` for an
+operator-targeted item the board does not render, so the manager can tell "not
+answered yet" from "cannot be seen" without waiting a tick.
+
 ## What the SPA reads
 
 The board page fetches `GET /api/1.0/attention/board` for its population and
