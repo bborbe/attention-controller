@@ -67,6 +67,64 @@ var _ = Describe("Pages", func() {
 		Expect(pages.Stale()).To(BeFalse())
 	})
 
+	// ⚠️ Both specs below use goal and topic titles that appear in NO other test.
+	// That is the whole point: a resolver that hardcoded the names the task file
+	// happens to mention would pass every fixture built from those names, so the
+	// mechanism is only proven by resolving a goal nobody could have listed in
+	// advance. Measured 2026-12-14 — the task's own SC1 probes were satisfiable by
+	// such a map until these existed.
+	It("resolves an arbitrary goal its topic lists only in the `## Goals` body", func() {
+		client := &mocks.VaultAPIClient{}
+		client.ListGoalsReturns([]vaultapi.GoalItem{
+			{Title: "Arbitrary Body Goal", Path: "24 Goals/Arbitrary Body Goal.md"},
+		}, nil)
+		client.ListTopicsReturns([]vaultapi.TopicItem{
+			{Title: "Arbitrary Body Topic", Path: "23 Topics/Arbitrary Body Topic.md"},
+		}, nil)
+		client.GetPageReturnsOnCall(0, vaultapi.PageDocument{
+			Path: "23 Topics/Arbitrary Body Topic.md",
+			Content: "# Scope\n\n## Goals\n\n### A Group Heading\n\n" +
+				"- [[Arbitrary Body Goal]] — closes G1\n\n## Non-goals\n\n- [[Nope]]\n",
+		}, nil)
+		client.GetPageReturns(vaultapi.PageDocument{}, stderrors.New("no page"))
+
+		pages := vaultapi.NewPages(client)
+
+		topic, ok := pages.TopicOfGoal(ctx, "Arbitrary Body Goal")
+		Expect(ok).To(BeTrue())
+		Expect(topic.Title).To(Equal("Arbitrary Body Topic"))
+	})
+
+	It("resolves an arbitrary goal that names its topic in its own frontmatter", func() {
+		client := &mocks.VaultAPIClient{}
+		client.ListGoalsReturns([]vaultapi.GoalItem{
+			{Title: "Arbitrary Frontmatter Goal", Path: "24 Goals/Arbitrary Frontmatter Goal.md"},
+		}, nil)
+		client.ListTopicsReturns([]vaultapi.TopicItem{
+			{
+				Title: "Arbitrary Frontmatter Topic",
+				Path:  "23 Topics/Arbitrary Frontmatter Topic.md",
+			},
+		}, nil)
+		// Call 0 is the topic body sweep (nothing listed); call 1 is the goal page.
+		client.GetPageReturnsOnCall(0, vaultapi.PageDocument{
+			Path:    "23 Topics/Arbitrary Frontmatter Topic.md",
+			Content: "# Scope\n\n## Goals\n\n- [[Somebody Else]]\n",
+		}, nil)
+		client.GetPageReturnsOnCall(1, vaultapi.PageDocument{
+			Path: "24 Goals/Arbitrary Frontmatter Goal.md",
+			Content: "---\nstatus: in_progress\ntopics:\n" +
+				"    - '[[Arbitrary Frontmatter Topic]]'\n---\n\nBody.\n",
+		}, nil)
+		client.GetPageReturns(vaultapi.PageDocument{}, stderrors.New("no page"))
+
+		pages := vaultapi.NewPages(client)
+
+		topic, ok := pages.TopicOfGoal(ctx, "Arbitrary Frontmatter Goal")
+		Expect(ok).To(BeTrue())
+		Expect(topic.Title).To(Equal("Arbitrary Frontmatter Topic"))
+	})
+
 	// ⚠️ The defect this pins: one shared error for two lists made a goals
 	// failure report the topics as unreadable, so `topicPageNameOf` answered
 	// "this session has no topic" and every topic manager's card fell to the

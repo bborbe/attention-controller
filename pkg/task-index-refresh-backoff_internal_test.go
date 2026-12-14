@@ -49,6 +49,13 @@ func (c *recordingTaskClient) ListTopics(_ context.Context) ([]vaultapi.TopicIte
 	return nil, nil
 }
 
+func (c *recordingTaskClient) GetPage(
+	_ context.Context,
+	path string,
+) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{Path: path}, nil
+}
+
 // TestVaultAPIIndexFailedRefreshBacksOff is the regression bar for the
 // 2026-12-12 cost incident.
 //

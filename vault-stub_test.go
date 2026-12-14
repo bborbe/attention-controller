@@ -36,3 +36,8 @@ func (emptyVaultClient) ListGoals(context.Context) ([]vaultapi.GoalItem, error) 
 func (emptyVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, error) {
 	return nil, nil
 }
+
+// GetPage implements vaultapi.Client.
+func (emptyVaultClient) GetPage(context.Context, string) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{}, nil
+}

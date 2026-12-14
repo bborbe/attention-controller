@@ -78,6 +78,13 @@ func (f *sweepGateFakeClient) ListTopics(_ context.Context) ([]vaultapi.TopicIte
 	return f.topics, nil
 }
 
+func (f *sweepGateFakeClient) GetPage(
+	_ context.Context,
+	path string,
+) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{Path: path}, nil
+}
+
 var _ = Describe("sweep gate classifier port", func() {
 	ctx := context.Background()
 

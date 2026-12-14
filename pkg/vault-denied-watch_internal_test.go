@@ -42,6 +42,10 @@ func (failingVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, err
 	return nil, errors.New("vault-api unreachable")
 }
 
+func (failingVaultClient) GetPage(context.Context, string) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{}, errors.New("vault-api unreachable")
+}
+
 func newTestWatch(
 	t *testing.T,
 	dir string,

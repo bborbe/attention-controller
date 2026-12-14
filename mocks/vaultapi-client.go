@@ -9,6 +9,20 @@ import (
 )
 
 type VaultAPIClient struct {
+	GetPageStub        func(context.Context, string) (vaultapi.PageDocument, error)
+	getPageMutex       sync.RWMutex
+	getPageArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	getPageReturns struct {
+		result1 vaultapi.PageDocument
+		result2 error
+	}
+	getPageReturnsOnCall map[int]struct {
+		result1 vaultapi.PageDocument
+		result2 error
+	}
 	GetTaskStub        func(context.Context, string) (vaultapi.TaskDocument, error)
 	getTaskMutex       sync.RWMutex
 	getTaskArgsForCall []struct {
@@ -65,6 +79,71 @@ type VaultAPIClient struct {
 	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
+}
+
+func (fake *VaultAPIClient) GetPage(arg1 context.Context, arg2 string) (vaultapi.PageDocument, error) {
+	fake.getPageMutex.Lock()
+	ret, specificReturn := fake.getPageReturnsOnCall[len(fake.getPageArgsForCall)]
+	fake.getPageArgsForCall = append(fake.getPageArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.GetPageStub
+	fakeReturns := fake.getPageReturns
+	fake.recordInvocation("GetPage", []interface{}{arg1, arg2})
+	fake.getPageMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *VaultAPIClient) GetPageCallCount() int {
+	fake.getPageMutex.RLock()
+	defer fake.getPageMutex.RUnlock()
+	return len(fake.getPageArgsForCall)
+}
+
+func (fake *VaultAPIClient) GetPageCalls(stub func(context.Context, string) (vaultapi.PageDocument, error)) {
+	fake.getPageMutex.Lock()
+	defer fake.getPageMutex.Unlock()
+	fake.GetPageStub = stub
+}
+
+func (fake *VaultAPIClient) GetPageArgsForCall(i int) (context.Context, string) {
+	fake.getPageMutex.RLock()
+	defer fake.getPageMutex.RUnlock()
+	argsForCall := fake.getPageArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *VaultAPIClient) GetPageReturns(result1 vaultapi.PageDocument, result2 error) {
+	fake.getPageMutex.Lock()
+	defer fake.getPageMutex.Unlock()
+	fake.GetPageStub = nil
+	fake.getPageReturns = struct {
+		result1 vaultapi.PageDocument
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *VaultAPIClient) GetPageReturnsOnCall(i int, result1 vaultapi.PageDocument, result2 error) {
+	fake.getPageMutex.Lock()
+	defer fake.getPageMutex.Unlock()
+	fake.GetPageStub = nil
+	if fake.getPageReturnsOnCall == nil {
+		fake.getPageReturnsOnCall = make(map[int]struct {
+			result1 vaultapi.PageDocument
+			result2 error
+		})
+	}
+	fake.getPageReturnsOnCall[i] = struct {
+		result1 vaultapi.PageDocument
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *VaultAPIClient) GetTask(arg1 context.Context, arg2 string) (vaultapi.TaskDocument, error) {
