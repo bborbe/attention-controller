@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.155.0
 
 - feat: **`attention-controller-plugin-version-census` is the Go port of claude-supervisor's `scripts/plugin-version-census.py` (read path).** A new client binary (`cmd/plugin-version-census`) prints which supervisor plugin version each LIVE session is serving: `installed: <ver> · live: N · stale: S [· unknown: U]` then one line per stale session. The marker reading is the newest `.in_use/<pid>` by mtime (never a count over the cache, which a reload inflates), joined to the liveness records. `--json` emits the rows; `--sessions-json` / `--liveness` supply the live set; `--installed-json` / `--cache-dir` / `--marketplace` / `--plugin` mirror the Python. Pane resolution (the `jump` target) and the `--reload` lever are the next slice — `jump` renders `—` and `--reload` is refused until then. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
 
