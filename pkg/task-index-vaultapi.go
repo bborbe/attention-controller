@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -31,6 +32,24 @@ const vaultAPIIndexRefreshWindow = libtime.Duration(30 * 1e9)
 // so a task written while the process runs still resolves on a later lookup.
 const vaultAPIIndexResyncWindow = libtime.Duration(5 * 60 * 1e9)
 
+// taskIndexBuildTimeout bounds one index build, at its top.
+//
+// ⚠️ It is a path bound, not a read bound: both callers are on paths that cannot
+// wait (the constructor's startup, and `Lookup`'s refresh behind a board row), so
+// the build must give up rather than inherit the long page-list bound its goal and
+// topic reads carry.
+const taskIndexBuildTimeout = 5 * time.Second
+
+// taskIndexMarkerTimeout bounds the per-task body reads that carry the
+// production-touching marker, as its own phase.
+//
+// ⚠️ It is separate from `taskIndexBuildTimeout` because sharing one budget let
+// `ListTasks` consume the whole window before the first `GetTask` ran, silently
+// stripping the marker from every task — the wrong direction for the operator
+// gate. A read that still times out leaves the field unset, as a failed read
+// always did.
+const taskIndexMarkerTimeout = 15 * time.Second
+
 // NewVaultAPITaskIndex builds the vault-api-backed task index.
 //
 // ⚠️ It is the ONLY index: the file-backed reader it replaced was deleted once
@@ -48,6 +67,17 @@ func NewVaultAPITaskIndex(
 		vaultName:             vaultName,
 		currentDateTimeGetter: currentDateTimeGetter,
 	}
+	// ⚠️ The build is BOUNDED at its own top, not at the constructor. It reads the
+	// task list and then the goal and topic lists, and those carry the long
+	// page-list bound because a background refresh can afford it — but this build
+	// runs on two paths that cannot: the constructor (the process's startup delay)
+	// and `refreshFromAPI`, which `Lookup` calls and which the board reaches once
+	// per row. An unbounded build on either leaves the binary stuck at
+	// `init step=build-task-index` past every readiness probe (measured
+	// 2026-12-13: the e2e BeforeSuite failed with `binary did not become ready`
+	// after 36 s) or stalls the board for the full read. Giving up early leaves an
+	// empty index that the next `Lookup` refreshes, which is the state a failed
+	// read already produced.
 	fresh, _ := index.buildFromAPI(ctx, true)
 	index.install(fresh)
 	return index
@@ -83,8 +113,18 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 	if t.vaultName == "" {
 		return fresh, true
 	}
-	fresh.readGoalTitlesFromItems(t.listGoals(ctx))
-	fresh.readGoalTopicsFromItems(ctx, t.listTopics(ctx))
+	// ⚠️ EACH read gets its own budget. One shared budget let the two slow
+	// goal/topic reads (3–22 s live) consume it before `ListTasks` started, so the
+	// task list — the index's whole purpose — was starved and the index never
+	// populated exactly when vault-api was slow. Per-read budgets also keep one
+	// hung endpoint from denying the other two.
+	goalCtx, cancelGoal := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	fresh.readGoalTitlesFromItems(t.listGoals(goalCtx))
+	cancelGoal()
+
+	topicCtx, cancelTopic := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	fresh.readGoalTopicsFromItems(topicCtx, t.listTopics(topicCtx))
+	cancelTopic()
 	// ⚠️ The delta window is measured from the SERVING index's build, so it must
 	// be carried onto fresh before readTasksFromAPI asks for it: fresh has no
 	// build time of its own yet, and a zero one would silently ask for the
@@ -98,6 +138,11 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		// on every refresh.
 		t.carryForwardInto(fresh)
 	}
+	// ⚠️ The task phase manages its OWN two budgets — the list read and the
+	// per-task marker reads — because one budget over both starved the marker
+	// reads: `ListTasks` alone can consume the whole window, and the `GetTask`
+	// call per anchored task is what carries the production-touching marker the
+	// operator gate reads.
 	return fresh, fresh.readTasksFromAPI(ctx, full)
 }
 
@@ -141,13 +186,23 @@ func (t *taskIndex) readTasksFromAPI(ctx context.Context, full bool) bool {
 			filter.UpdatedSince = since.Time()
 		}
 	}
-	items, err := t.client.ListTasks(ctx, filter)
+	listCtx, cancelList := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	items, err := t.client.ListTasks(listCtx, filter)
+	cancelList()
 	if err != nil {
 		glog.V(2).Infof("task index: list tasks failed: %v", err)
 		return false
 	}
+	// ⚠️ The marker reads get their own budget. Sharing the list's left the
+	// `GetTask` per anchored task with whatever `ListTasks` did not consume — and
+	// that call is the only carrier of the production-touching marker, so a slow
+	// list silently stripped it from every task, which is the wrong direction for
+	// an operator gate. A marker read that still times out leaves the field unset,
+	// exactly as a failed read already did.
+	markerCtx, cancelMarker := context.WithTimeout(ctx, taskIndexMarkerTimeout)
+	defer cancelMarker()
 	for _, item := range items {
-		t.indexItem(ctx, item)
+		t.indexItem(markerCtx, item)
 	}
 	return true
 }
