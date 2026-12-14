@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.157.4
 
 - fix: **a page read now names the page's own vault, so the `## Goals` body sweep stops 404ing on every topic outside the primary vault and the index can actually cache.** The list endpoints report pages from every vault the service serves, while `GET /api/v1/pages/{path}` resolves against the PRIMARY vault unless told otherwise — so `GetPage` was answered `404 not_found` for every foreign topic the list had just handed over. Measured 2026-12-14 on the live controller: **330 such 404s in ~1 h**, on topics such as `23 Topics/Sentry.md` and `23 Topics/MDM Bugs.md`, both of which live in `seibert-brogrammers`. The cost was not only the failed read: because the body index caches only a complete sweep, one 404 forced a full re-sweep on every unresolved goal — the per-miss cost the body index exists to avoid. `Client.GetPage` now takes the vault, `Pages` passes `TopicItem.Vault` and `GoalItem.Vault` (an empty vault keeps the single-vault behaviour), and `goalPath` became `goalItem` so the goal read carries its vault too. Falsifiable: `pkg/vaultapi/pages_test.go` asserts the arguments `Pages` passes are the topic's own vault and path, not the primary vault. Task: 5efc5d7e-22c3-4e79-884a-3d6c22f4ebd6
 
