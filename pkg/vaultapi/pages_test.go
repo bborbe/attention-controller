@@ -100,7 +100,10 @@ var _ = Describe("Pages", func() {
 			{Title: "Arbitrary Frontmatter Goal", Path: "24 Goals/Arbitrary Frontmatter Goal.md"},
 		}, nil)
 		client.ListTopicsReturns([]vaultapi.TopicItem{
-			{Title: "Arbitrary Frontmatter Topic", Path: "23 Topics/Arbitrary Frontmatter Topic.md"},
+			{
+				Title: "Arbitrary Frontmatter Topic",
+				Path:  "23 Topics/Arbitrary Frontmatter Topic.md",
+			},
 		}, nil)
 		// Call 0 is the topic body sweep (nothing listed); call 1 is the goal page.
 		client.GetPageReturnsOnCall(0, vaultapi.PageDocument{
