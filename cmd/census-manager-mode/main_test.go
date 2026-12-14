@@ -128,9 +128,23 @@ var _ = Describe("census-manager-mode", func() {
 
 	It("refuses (exit 2) when a registry file cannot be read", func() {
 		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
-		// A directory named like a registry file: filepath.Glob matches it and
-		// os.ReadFile fails ("is a directory").
-		Expect(os.MkdirAll(filepath.Join(sessionsDir, "bad.json"), 0o755)).To(Succeed())
+		regPath := filepath.Join(sessionsDir, "bad.json")
+		Expect(os.WriteFile(regPath, []byte(`{"sessionId":"s1"}`), 0o644)).To(Succeed())
+		Expect(os.Chmod(regPath, 0o000)).To(Succeed())
+		DeferCleanup(func() { _ = os.Chmod(regPath, 0o644) })
+		write(liveJSON, `[]`)
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(2))
+		Expect(errOut.String()).To(ContainSubstring("identity registry is unreadable"))
+	})
+
+	It("refuses (exit 2) when the registry directory is unreadable", func() {
+		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		Expect(os.Chmod(sessionsDir, 0o000)).To(Succeed())
+		DeferCleanup(func() { _ = os.Chmod(sessionsDir, 0o755) })
 		write(liveJSON, `[]`)
 		var out, errOut bytes.Buffer
 		code := run([]string{

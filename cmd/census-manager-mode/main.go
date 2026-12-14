@@ -155,16 +155,19 @@ func pageDirs(vault string) []string {
 // readEntrypoints reads the identity registry: {sessionId: entrypoint}. An
 // unreadable registry is an error (a refusal), never an empty map.
 func readEntrypoints(dir string) (map[string]string, error) {
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return nil, errors.New("not a directory")
-	}
-	entries, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	// os.ReadDir, not filepath.Glob: Glob swallows an unreadable directory
+	// (returns nil, nil), which would render a clean census instead of the
+	// documented exit-2 refusal.
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	found := make(map[string]string, len(entries))
-	for _, path := range entries {
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("reading registry %s: %w", path, err)
