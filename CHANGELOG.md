@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: **releases build in GitHub Actions again and nothing is signed in the repo.** `.github/workflows/release.yml` is restored (fires on `release: published`, builds the frontend, runs GoReleaser, pushes the cask to `bborbe/homebrew-tap` with `HOMEBREW_TAP_TOKEN`), and `scripts/release.sh`, `scripts/sign-darwin.sh`, the four GoReleaser `hooks.post` signing entries, the `before: make frontend` hook and the `make release` / `make release-check` targets are removed. The four installed binaries are signed post-install by the centralized `de.bborbe.local-autosign`. Change set: `.github/workflows/release.yml`, `.goreleaser.yaml`, `Makefile`, `docs/release-process.md`, `scripts/release.sh`, `scripts/sign-darwin.sh`, `CHANGELOG.md`. Task: 5e9f8211-a3e2-41f6-bd4c-bf8a2383d590
+
 ## v0.157.7
 
 - fix: **the answer watcher now carries `Answers`-only (question-bearing) cards, so they deliver and settle instead of staying held open.** `deliverable()` and `deliver()` in `pkg/attention-watcher-job.go` gated on `answerText(item)`, which reads `Decision` and `Answer` only — never `Answers`, where a question-bearing card stores its content. Such an item was never selected as deliverable, the answer stayed HELD (`open` + `answered_at`), and six e2e question-bearing specs (`stores a multi-tab card…`, `stores Enter…`, `stores Dismiss as skip…`, `answers a question-bearing card through the helper…`, `keeps the open tab and its pick…`, `keeps a control working when a stream event replaces its row`) timed out with `open != answered` and no `deliver` line logged. `deliveryText` falls back to `answerLines` for `Answers`-carrying items. Falsifiable: `pkg/delivery-text_internal_test.go` renders the question answers, keeps the single-answer text unchanged, and reports nothing for a hidden-only list. Task: d49e40cf-68ce-4dcb-be71-182fab0e6c5d
