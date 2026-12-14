@@ -35,6 +35,7 @@ const (
 type fakeSupervisor struct {
 	bootstraps int
 	stops      int
+	calls      []string
 	status     deploy.ProcessStatus
 	bootstrap  error
 	stopErrs   []error
@@ -42,6 +43,7 @@ type fakeSupervisor struct {
 
 func (s *fakeSupervisor) Stop(ctx context.Context) error {
 	s.stops++
+	s.calls = append(s.calls, "stop")
 	if len(s.stopErrs) >= s.stops {
 		return s.stopErrs[s.stops-1]
 	}
@@ -50,6 +52,7 @@ func (s *fakeSupervisor) Stop(ctx context.Context) error {
 
 func (s *fakeSupervisor) Bootstrap(ctx context.Context) error {
 	s.bootstraps++
+	s.calls = append(s.calls, "bootstrap")
 	return s.bootstrap
 }
 
@@ -62,10 +65,14 @@ type fakeProber struct {
 	calls        int
 	result       deploy.ProbeResult
 	afterRestore *deploy.ProbeResult
+	readyWhen    func() bool
 }
 
 func (p *fakeProber) Probe(ctx context.Context, expectedCommit string) deploy.ProbeResult {
 	p.calls++
+	if p.readyWhen != nil && p.readyWhen() {
+		return deploy.ProbeResult{Ready: true, ServingCommit: expectedCommit}
+	}
 	if p.afterRestore != nil && restored {
 		result := *p.afterRestore
 		if result.Ready {
@@ -242,6 +249,7 @@ var _ = Describe("Driver", func() {
 			Expect(h.log.String()).To(ContainSubstring("commit=" + failedCommit))
 			Expect(h.board.posted()).To(BeEmpty())
 			Expect(h.supervisor.bootstraps).To(Equal(1))
+			Expect(h.supervisor.calls).To(Equal([]string{"stop", "bootstrap"}))
 			Expect(restored).To(BeFalse())
 		})
 	})
@@ -297,16 +305,30 @@ var _ = Describe("Driver", func() {
 			h.binary.hasPrev = false
 		})
 
-		It("exits naming the failed commit and prev=unknown, and claims no card", func() {
+		It(
+			"re-bootstraps the installed build once and reports the board dark when it still fails",
+			func() {
+				outcome, err := h.driver.Run(context.Background())
+
+				Expect(err).NotTo(BeNil())
+				Expect(outcome).To(Equal(deploy.RollbackFailed))
+				Expect(err.Error()).To(ContainSubstring(failedCommit))
+				Expect(err.Error()).To(ContainSubstring("board is dark"))
+				Expect(err.Error()).NotTo(ContainSubstring("\n"))
+				Expect(h.board.posted()).To(BeEmpty())
+				Expect(h.supervisor.bootstraps).To(Equal(2), "the installed build is retried once")
+			},
+		)
+
+		It("serves the installed build when the retry works", func() {
+			h.prober.readyWhen = func() bool { return h.supervisor.bootstraps >= 2 }
 			outcome, err := h.driver.Run(context.Background())
 
 			Expect(err).NotTo(BeNil())
-			Expect(outcome).To(Equal(deploy.RollbackFailed))
-			Expect(err.Error()).To(ContainSubstring(failedCommit))
-			Expect(err.Error()).To(ContainSubstring(deploy.PrevUnknown))
-			Expect(err.Error()).NotTo(ContainSubstring("\n"))
-			Expect(h.board.posted()).To(BeEmpty())
-			Expect(h.supervisor.bootstraps).To(Equal(1), "nothing to restore, nothing to restart")
+			Expect(outcome).To(Equal(deploy.RolledBack))
+			Expect(err.Error()).To(ContainSubstring("re-bootstrapped"))
+			Expect(h.log.String()).To(ContainSubstring("re-bootstrapped installed build"))
+			Expect(h.supervisor.bootstraps).To(Equal(2))
 		})
 	})
 
@@ -396,6 +418,23 @@ var _ = Describe("Driver", func() {
 			Expect(outcome).To(Equal(deploy.RollbackFailed))
 			Expect(err.Error()).To(ContainSubstring("prev has no build identity"))
 			Expect(restored).To(BeFalse(), "an unprovable prev must not be swapped in")
+			Expect(h.board.posted()).To(BeEmpty())
+		})
+	})
+
+	Context("a bootstrap error after the job was stopped", func() {
+		BeforeEach(func() {
+			h.supervisor.bootstrap = errors.New("launchctl bootstrap failed: 5: Input/output error")
+		})
+
+		It("returns RollbackFailed with the board is dark line", func() {
+			outcome, err := h.driver.Run(context.Background())
+
+			Expect(err).NotTo(BeNil())
+			Expect(outcome).To(Equal(deploy.RollbackFailed))
+			Expect(err.Error()).To(ContainSubstring("board is dark"))
+			Expect(err.Error()).To(ContainSubstring("bootstrap failed"))
+			Expect(h.supervisor.bootstraps).To(Equal(2))
 			Expect(h.board.posted()).To(BeEmpty())
 		})
 	})
