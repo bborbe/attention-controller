@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -75,4 +76,33 @@ var _ = Describe("plugin-version-census", func() {
 		Expect(out.String()).To(ContainSubstring(`"installed": "2.0.0"`))
 		Expect(out.String()).To(ContainSubstring(`"state": "current"`))
 	})
+
+	It("newestMarker picks the newest marker by mtime for one pid", func() {
+		writeMarker("0.9.0", 7)
+		writeMarker("0.114.1", 7)
+		oldPath := filepath.Join(cacheDir, "claude-supervisor", "supervisor", "0.9.0", ".in_use", "7")
+		newPath := filepath.Join(cacheDir, "claude-supervisor", "supervisor", "0.114.1", ".in_use", "7")
+		// Force distinct mtimes: 0.9.0 older, 0.114.1 newer — the reading must follow
+		// mtime, not the lexicographically-larger version string.
+		Expect(os.Chtimes(oldPath, mustTime(1000), mustTime(1000))).To(Succeed())
+		Expect(os.Chtimes(newPath, mustTime(2000), mustTime(2000))).To(Succeed())
+		m := newestMarker(cacheDir, "claude-supervisor", "supervisor", 7)
+		Expect(m).NotTo(BeNil())
+		Expect(m.Version).To(Equal("0.114.1"))
+	})
+
+	It("errors with exit 2 when the liveness probe is missing", func() {
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--installed-json", installedJSON, "--cache-dir", cacheDir,
+			"--liveness", "/nonexistent/session-liveness.py",
+		}, &out, &errOut)
+		Expect(code).To(Equal(2))
+		Expect(errOut.String()).To(ContainSubstring("session-liveness.py not found"))
+	})
 })
+
+// mustTime builds a fixed time for os.Chtimes in the multi-marker test.
+func mustTime(sec int64) time.Time {
+	return time.Unix(sec, 0)
+}

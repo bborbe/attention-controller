@@ -230,8 +230,12 @@ type marker struct {
 }
 
 // newestMarker returns the newest `.in_use/<pid>` marker for one pid, or nil.
-// Newest by mtime alone — a tie on mtime is genuinely ambiguous and must not be
-// broken lexicographically on the version string.
+// Newest by mtime; on an mtime tie the first hit in glob order wins — the same
+// first-max the Python's `max(..., key=mtime)` returns, since glob order and the
+// Python's hit order are both lexicographic on the path. The tie is genuinely
+// ambiguous and is deliberately NOT resolved by comparing version strings: a
+// `(mtime, version)` sort would pick `0.9.0` over `0.114.1`, a wrong answer that
+// reads as a measurement.
 func newestMarker(cacheDir, marketplace, plugin string, pid int) *marker {
 	if pid <= 0 {
 		return nil

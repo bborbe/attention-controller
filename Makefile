@@ -325,7 +325,7 @@ install-plugin-version-census:
 		stage="$(INSTALL_PLUGIN_CENSUS_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/plugin-version-census; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-plugin-version-census "$$stage"; \
 		codesign --verify --strict "$$stage"; \
 		mv -f "$$stage" "$(INSTALL_PLUGIN_CENSUS_BIN)"
 
