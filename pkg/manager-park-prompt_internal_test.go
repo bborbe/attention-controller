@@ -53,31 +53,80 @@ var _ = Describe("manager park prompt", func() {
 		})
 	})
 
-	Describe("managerPendingPrompt", func() {
-		It("names an AskUserQuestion's question and no option lines", func() {
-			// ⚠️ Inverted 2026-12-12. The card carries no answer control, so the
-			// numbered option lines read as a menu the operator cannot click.
-			text := managerPendingPrompt(PendingToolInput{Name: "AskUserQuestion", Input: askInput})
+	Describe("managerPendingContent", func() {
+		It("names an AskUserQuestion's question and every option label verbatim", func() {
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: askInput},
+			)
 
-			Expect(text).To(Equal("Question: Which fix ships first?"))
-			Expect(text).NotTo(ContainSubstring("1. Hook (Recommended)"))
+			Expect(content.Prompt).To(Equal(
+				"Question: Which fix ships first?\n1. Hook (Recommended)\n2. Card text",
+			))
+		})
+
+		It("carries the option labels and the ask tool so the board can answer it", func() {
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: askInput},
+			)
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.Options).To(HaveLen(2))
+			Expect(content.Options[0].Label).To(Equal("Hook (Recommended)"))
+			Expect(content.Options[1].Label).To(Equal("Card text"))
+		})
+
+		It("carries the cardinality of a multiSelect ask so the menu arm submits", func() {
+			multi := json.RawMessage(`{"questions":[{"question":"Which?","multiSelect":true,` +
+				`"options":[{"label":"A"},{"label":"B"}]}]}`)
+
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: multi},
+			)
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.Options).To(HaveLen(2))
+			Expect(content.Cardinality).To(Equal(MultipleAnswerCardinality))
+		})
+
+		It("leaves the cardinality empty for a single-pick ask", func() {
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: askInput},
+			)
+
+			Expect(content.Cardinality).To(BeEmpty())
+		})
+
+		It("offers no options for a multi-question ask", func() {
+			multi := json.RawMessage(`{"questions":[` +
+				`{"question":"Q1","options":[{"label":"A"}]},` +
+				`{"question":"Q2","options":[{"label":"B"}]}]}`)
+
+			content := managerPendingContent(
+				PendingToolInput{Name: "AskUserQuestion", Input: multi},
+			)
+
+			Expect(content.Prompt).To(ContainSubstring("Q1"))
+			Expect(content.AskTool).To(BeEmpty())
+			Expect(content.Options).To(BeEmpty())
 		})
 
 		It("names a permission park's tool and command", func() {
-			text := managerPendingPrompt(PendingToolInput{
+			content := managerPendingContent(PendingToolInput{
 				Name:  "Bash",
 				Input: json.RawMessage(`{"command":"git push origin fix/x","description":"push"}`),
 			})
 
-			Expect(text).To(Equal("Pending: Bash\ngit push origin fix/x"))
+			Expect(content.Prompt).To(Equal("Pending: Bash\ngit push origin fix/x"))
+			Expect(content.AskTool).To(BeEmpty())
+			Expect(content.Options).To(BeEmpty())
 		})
 
 		It("names the tool when the input does not decode", func() {
-			text := managerPendingPrompt(
+			content := managerPendingContent(
 				PendingToolInput{Name: "Edit", Input: json.RawMessage(`[]`)},
 			)
 
-			Expect(text).To(Equal("Pending: Edit"))
+			Expect(content.Prompt).To(Equal("Pending: Edit"))
 		})
 
 		It("bounds a pathological input", func() {
@@ -88,9 +137,9 @@ var _ = Describe("manager park prompt", func() {
 			input, err := json.Marshal(map[string]string{"command": string(long)})
 			Expect(err).To(BeNil())
 
-			text := managerPendingPrompt(PendingToolInput{Name: "Bash", Input: input})
+			content := managerPendingContent(PendingToolInput{Name: "Bash", Input: input})
 
-			Expect([]rune(text)).To(HaveLen(managerPendingPromptMax + 1))
+			Expect([]rune(content.Prompt)).To(HaveLen(managerPendingPromptMax + 1))
 		})
 	})
 
@@ -102,7 +151,7 @@ var _ = Describe("manager park prompt", func() {
 					Entries: map[string]managerTrackedEntry{"4046cac2": {
 						FullID: "4046cac2-0000-0000-0000-000000000000",
 						Label:  "goal manager",
-						Prompt: "Question: Which fix ships first?",
+						Prompt: "Question: Which fix ships first?\n1. Hook (Recommended)\n2. Card text",
 					}},
 					Open:     &ManagerOpenView{},
 					Answered: &ManagerAnswerView{},
@@ -112,10 +161,67 @@ var _ = Describe("manager park prompt", func() {
 				Expect(requests).To(HaveLen(1))
 				Expect(requests[0].AnswerMechanism).To(Equal(AckAnswerMechanism))
 				Expect(string(requests[0].Payload)).To(ContainSubstring("Which fix ships first?"))
-				// The card must not read as answerable: no numbered option lines.
-				Expect(string(requests[0].Payload)).NotTo(ContainSubstring("1. Hook (Recommended)"))
+				Expect(string(requests[0].Payload)).To(ContainSubstring("1. Hook (Recommended)"))
+				Expect(string(requests[0].Payload)).To(ContainSubstring("2. Card text"))
 			})
 		}
+	})
+
+	// A question park is answerable from the board: the card carries the pending
+	// question's own options and the ask tool the menu arm requires, and it
+	// declares hook provenance so `MenuQuestionsOf` admits it.
+	Describe("question park card", func() {
+		It("renders a message card with the question's options and the ask tool", func() {
+			requests := managerRepostPlan(managerRepostInput{
+				Parked: []string{"4046cac2"},
+				Entries: map[string]managerTrackedEntry{"4046cac2": {
+					FullID:  "4046cac2-0000-0000-0000-000000000000",
+					Label:   "goal manager",
+					Prompt:  "Question: Which fix ships first?\n1. Hook (Recommended)\n2. Card text",
+					AskTool: AskUserQuestionTool,
+					Options: AnswerOptions{
+						{Label: "Hook (Recommended)"},
+						{Label: "Card text"},
+					},
+				}},
+				Open:     &ManagerOpenView{},
+				Answered: &ManagerAnswerView{},
+				Reasons:  map[string]string{"4046cac2": "busy+parked-modal"},
+			})
+
+			Expect(requests).To(HaveLen(1))
+			Expect(requests[0].AnswerMechanism).To(Equal(MessageAnswerMechanism))
+			Expect(requests[0].AskTool).To(Equal(AskUserQuestionTool))
+			Expect(requests[0].Options).To(HaveLen(2))
+			Expect(string(requests[0].Payload)).To(ContainSubstring("Which fix ships first?"))
+
+			push := managerRepostPushRequest(requests[0], managerGateHistoryStart)
+			Expect(push.ProvenanceClass).To(Equal(HookProvenanceClass))
+			Expect(push.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(push.Options).To(HaveLen(2))
+			Expect(push.AnswerMechanism).To(Equal(MessageAnswerMechanism))
+		})
+
+		It("keeps the ack shape for a permission park under the same reason", func() {
+			requests := managerRepostPlan(managerRepostInput{
+				Parked: []string{"4046cac2"},
+				Entries: map[string]managerTrackedEntry{"4046cac2": {
+					FullID: "4046cac2-0000-0000-0000-000000000000",
+					Label:  "goal manager",
+					Prompt: "Pending: Bash\ngit push origin fix/x",
+				}},
+				Open:     &ManagerOpenView{},
+				Answered: &ManagerAnswerView{},
+				Reasons:  map[string]string{"4046cac2": "busy+parked-modal"},
+			})
+
+			Expect(requests).To(HaveLen(1))
+			Expect(requests[0].AnswerMechanism).To(Equal(AckAnswerMechanism))
+			Expect(requests[0].AskTool).To(BeEmpty())
+
+			push := managerRepostPushRequest(requests[0], managerGateHistoryStart)
+			Expect(push.ProvenanceClass).To(Equal(ExplicitProvenanceClass))
+		})
 	})
 
 	// SC3 regression guard: the retract leg still closes a park card once its

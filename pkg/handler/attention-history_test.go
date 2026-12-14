@@ -220,6 +220,12 @@ var _ = Describe("Attention history over HTTP", func() {
 			pkg.AllowDecision, nil, nil, nil,
 		)
 		Expect(err).To(BeNil())
+		// ⚠️ An attempt FIRST, since 2026-12-13: a held card may be closed only
+		// once a delivery arm has looked at the answer (see heldCloseAllowed).
+		_, err = store.RecordAttempt(
+			ctx, open.ItemID, "watcher:attention-watcher:retrying", pkg.RetriedOutcome, "",
+		)
+		Expect(err).To(BeNil())
 		_, err = store.Close(ctx, open.ItemID, "attention-board", nil)
 		Expect(err).To(BeNil())
 

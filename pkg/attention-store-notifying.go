@@ -268,6 +268,25 @@ func (n *notifyingAttentionStore) CloseIfOpen(
 	return closed, nil
 }
 
+// CloseWithReason delegates and signals only when it actually closed something.
+// An already-closed no-op is not a write, so signalling it would run a wake pass
+// for a store that did not change — the same amplification CloseIfOpen's
+// idempotency exists to stop.
+func (n *notifyingAttentionStore) CloseWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+) (*Item, error) {
+	item, err := n.store.CloseWithReason(ctx, itemID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to

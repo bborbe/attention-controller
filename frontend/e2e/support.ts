@@ -29,6 +29,10 @@ export interface State {
   root: string;
   pid: number;
   bin: string;
+  // The Playwright runner that spawned the binary. global-setup writes it so a
+  // later run can tell a stale binary (runner dead) from a concurrent run's
+  // (runner alive) before reaping; absent on state files written by older builds.
+  runnerPid?: number;
 }
 
 export function readState(): State {

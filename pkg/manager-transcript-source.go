@@ -155,14 +155,34 @@ func (s *managerTranscriptSource) gateState(
 		SessionID:    sessionID,
 		OpenItems:    openItems,
 	})
+	content := s.parkPrompt(path, sessionID, decision, reason, openItems)
 	return ManagerGateState{
-		SessionID: sessionID,
-		Label:     sessionID,
-		Decision:  decision,
-		Reason:    reason,
-		Detail:    managerGateDetail(reason, closerBody),
-		Prompt:    s.parkPrompt(path, sessionID, decision, reason, openItems),
+		SessionID:   sessionID,
+		Label:       sessionID,
+		Decision:    decision,
+		Reason:      reason,
+		Detail:      managerGateDetail(reason, closerBody),
+		Prompt:      content.Prompt,
+		AskTool:     content.AskTool,
+		Options:     content.Options,
+		Cardinality: content.Cardinality,
 	}
+}
+
+// managerParkContent is what a park card can say and offer about a park.
+type managerParkContent struct {
+	// Prompt is the operator-facing text (question + option labels, or the
+	// permission park's tool and command).
+	Prompt string
+	// AskTool is the pending tool's name when it is an AskUserQuestion, so the
+	// card can be answered from the board. Empty for every other park.
+	AskTool string
+	// Options are the pending question's option labels.
+	Options AnswerOptions
+	// Cardinality is the pending question's own pick count — multiple when the
+	// ask declared `multiSelect: true`. Carried so the card and the menu arm
+	// agree; dropping it makes a multi-select answer impossible.
+	Cardinality AnswerCardinality
 }
 
 // parkPrompt renders what an ack-class park is waiting on, for the park card.
@@ -178,18 +198,18 @@ func (s *managerTranscriptSource) parkPrompt(
 	decision ManagerGateDecision,
 	reason string,
 	openItems map[string]struct{},
-) string {
-	if decision != ManagerGateGated || managerRepostMechanism(reason) != AckAnswerMechanism {
-		return ""
+) managerParkContent {
+	if decision != ManagerGateGated || managerRepostMechanism(reason, "") != AckAnswerMechanism {
+		return managerParkContent{}
 	}
 	if _, open := openItems[sessionID]; open {
-		return ""
+		return managerParkContent{}
 	}
 	pending, ok := s.transcripts.PendingToolInput(path)
 	if !ok {
-		return ""
+		return managerParkContent{}
 	}
-	return managerPendingPrompt(pending)
+	return managerPendingContent(pending)
 }
 
 // managerRegisteredStatus returns the registry status for a session, or nil when
