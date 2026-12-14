@@ -422,6 +422,23 @@ var _ = Describe("Driver", func() {
 		})
 	})
 
+	Context("a bootstrap error after the job was stopped", func() {
+		BeforeEach(func() {
+			h.supervisor.bootstrap = errors.New("launchctl bootstrap failed: 5: Input/output error")
+		})
+
+		It("returns RollbackFailed with the board is dark line", func() {
+			outcome, err := h.driver.Run(context.Background())
+
+			Expect(err).NotTo(BeNil())
+			Expect(outcome).To(Equal(deploy.RollbackFailed))
+			Expect(err.Error()).To(ContainSubstring("board is dark"))
+			Expect(err.Error()).To(ContainSubstring("bootstrap failed"))
+			Expect(h.supervisor.bootstraps).To(Equal(2))
+			Expect(h.board.posted()).To(BeEmpty())
+		})
+	})
+
 	Context("a job launchd never releases", func() {
 		BeforeEach(func() {
 			h.supervisor.stopErrs = []error{errors.New("bootout did not finish")}
