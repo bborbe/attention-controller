@@ -7,6 +7,7 @@ package vaultapi_test
 import (
 	"context"
 	stderrors "errors"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -122,5 +123,52 @@ var _ = Describe("Pages", func() {
 		topic, ok := pages.TopicOfGoal(ctx, "Arbitrary Frontmatter Goal")
 		Expect(ok).To(BeTrue())
 		Expect(topic.Title).To(Equal("Arbitrary Frontmatter Topic"))
+	})
+
+	// ⚠️ The defect this pins: one shared error for two lists made a goals
+	// failure report the topics as unreadable, so `topicPageNameOf` answered
+	// "this session has no topic" and every topic manager's card fell to the
+	// fleet — while the goal path kept serving its cached list. Measured
+	// 2026-12-13 on the live controller: `topic:`-targeted cards 0 of 200.
+	It(
+		"keeps serving the previous topics when a refresh fails, and still reports them loaded",
+		func() {
+			client := &mocks.VaultAPIClient{}
+			client.ListGoalsReturns([]vaultapi.GoalItem{{Title: "A Goal"}}, nil)
+			client.ListTopicsReturns([]vaultapi.TopicItem{{Title: "A Topic"}}, nil)
+
+			// A zero window makes every call after the first refresh stale, so the
+			// spec can drive a refresh without sleeping for the production TTL.
+			pages := vaultapi.NewPagesWithTTL(client, time.Nanosecond)
+			topics, ok := pages.Topics(ctx)
+			Expect(ok).To(BeTrue())
+			Expect(topics).To(HaveLen(1))
+
+			client.ListTopicsReturns(nil, stderrors.New("vault-api unreachable"))
+			Eventually(func() bool {
+				_, _ = pages.Topics(ctx)
+				return pages.Stale()
+			}).Should(BeTrue())
+
+			topics, ok = pages.Topics(ctx)
+			Expect(ok).To(BeTrue())
+			Expect(topics).To(HaveLen(1))
+			Expect(topics[0].Title).To(Equal("A Topic"))
+		},
+	)
+
+	It("reports the topics loaded when only the goals read failed", func() {
+		client := &mocks.VaultAPIClient{}
+		client.ListGoalsReturns(nil, stderrors.New("vault-api unreachable"))
+		client.ListTopicsReturns([]vaultapi.TopicItem{{Title: "A Topic"}}, nil)
+
+		pages := vaultapi.NewPages(client)
+		topics, ok := pages.Topics(ctx)
+		Expect(ok).To(BeTrue())
+		Expect(topics).To(HaveLen(1))
+
+		goals, ok := pages.Goals(ctx)
+		Expect(ok).To(BeFalse())
+		Expect(goals).To(BeEmpty())
 	})
 })

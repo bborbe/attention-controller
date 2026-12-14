@@ -26,14 +26,46 @@ import (
 	"github.com/golang/glog"
 )
 
-// requestTimeout bounds one vault-api request.
+// requestTimeout bounds one TASK read — `ListTasks` and `GetTask`.
 //
-// ⚠️ It is deliberately short. Every caller here is on a render or delivery
-// path — the board polls, the sweep ticks — so an unresponsive vault-api must
-// degrade to the caller's own empty answer rather than park that path. The
-// callers already treat "no data" as a legal state (an unanchored session, an
-// empty subject set); they have no equivalent for "blocked".
+// ⚠️ It stays short on purpose. The task index builds synchronously in its
+// constructor, so this bound is also the process's startup delay: a longer one
+// stalls `init step=build-task-index` past the readiness probe and the whole
+// binary never comes up (measured 2026-12-13 — raising it to 60 s failed the e2e
+// BeforeSuite with `binary did not become ready` after 39 s).
+//
+// ⚠️ The cost is that a task list slower than this bound never loads, so a worker
+// card cannot resolve to its task. That is the pre-existing behaviour and it is
+// tracked separately: the fix is to make the read cheap, not to block startup on
+// it.
 const requestTimeout = 5 * time.Second
+
+// pageListTimeout bounds the GOAL and TOPIC list reads.
+//
+// ⚠️ It must sit above the live endpoint's latency, and that is a correctness
+// bound rather than a comfort setting: the goal scope treats a timeout as "the
+// list could not be read", which it answers with "this session has no subject" —
+// so a bound below the real latency silently reclassifies every topic manager as
+// unowned. Measured 2026-12-13 against the live vault-api: `/api/v1/topics`
+// 21.8 s / 3.0 s / 17.5 s and `/api/v1/goals` 3.9 s / 1.7 s / 0.04 s. The
+// previous 5 s bound was under every topic read, which is why `ownerTierOf` fell
+// through to `fleet` for every card whose subject was a topic manager.
+//
+// ⚠️ It bounds the BACKGROUND read only. `Pages` gives a request that arrives
+// before any snapshot exists `coldReadTimeout` instead, because a caller on a
+// render path must never wait this long — measured 2026-12-13: letting the first
+// load use this bound stalled the board until the e2e suite's 10 s expectations
+// failed.
+const pageListTimeout = 60 * time.Second
+
+// coldReadTimeout bounds the very first page-list read, the one a request pays
+// because there is no snapshot to serve yet.
+//
+// ⚠️ A caller must not block longer than this on a vault read. The cost is that
+// the first load usually fails against a slow vault-api and the board renders
+// without goal links for one TTL; the background refresh that the next call
+// starts populates the snapshot, and `Stale()` reports the degraded window.
+const coldReadTimeout = 5 * time.Second
 
 // DefaultBaseURL is the local vault-api the launchd service exposes.
 const DefaultBaseURL = "http://127.0.0.1:9091"
@@ -248,7 +280,7 @@ func NewClient(baseURL, gatewaySecret string) Client {
 	return &client{
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		gatewaySecret: gatewaySecret,
-		httpClient:    &http.Client{Timeout: requestTimeout},
+		httpClient:    &http.Client{Timeout: pageListTimeout},
 	}
 }
 
@@ -260,6 +292,8 @@ type client struct {
 
 // ListTasks implements Client.
 func (c *client) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	query := url.Values{}
 	if filter.Vault != "" {
 		query.Set("vault", filter.Vault)
@@ -288,6 +322,8 @@ func (c *client) GetTask(ctx context.Context, id string) (TaskDocument, error) {
 	if strings.TrimSpace(id) == "" {
 		return TaskDocument{}, errors.New(ctx, "get task: id is empty")
 	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	document, err := getJSON[TaskDocument](
 		ctx, c, "/api/v1/tasks/"+url.PathEscape(id), nil,
 	)

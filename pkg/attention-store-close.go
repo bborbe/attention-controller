@@ -228,7 +228,7 @@ func (a *attentionStore) close(
 	// — measured 1.08 % of the alloc_space delta on v0.134.0, above the < 1 % bar.
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent)
+		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent, reason)
 		if err != nil || done {
 			return err
 		}
@@ -258,6 +258,7 @@ func (a *attentionStore) closeTarget(
 	itemID ItemID,
 	answeredBy string,
 	idempotent bool,
+	reason CloseReason,
 ) (*Item, bool, error) {
 	item, err := a.store.Get(ctx, tx, itemID.String())
 	if err != nil {
@@ -286,6 +287,14 @@ func (a *attentionStore) closeTarget(
 		glog.Warningf("held-close attempt read for item %s failed: %v", itemID, attemptErr)
 	}
 	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy, attempt, attemptErr); err != nil {
+		return nil, false, err
+	}
+	// A manager-tier gate is not the producer's to withdraw: an arm-less,
+	// reason-less close must not retire it before a manager is dispatched. See
+	// managerTierCloseAllowed.
+	if err := managerTierCloseAllowed(
+		ctx, *item, itemID, answeredBy, reason, attempt, attemptErr,
+	); err != nil {
 		return nil, false, err
 	}
 	return item, false, nil
