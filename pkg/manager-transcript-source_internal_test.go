@@ -78,7 +78,12 @@ var _ = Describe("manager transcript source", func() {
 
 		By("(a) an unreadable transcript removes only that session's transcript half")
 		source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
-		states, err := source.GateStates(context.Background(), []string{"waiting", "silent"}, nil)
+		states, err := source.GateStates(
+			context.Background(),
+			[]string{"waiting", "silent"},
+			nil,
+			nil,
+		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states).To(HaveLen(2))
 		// The waiting session is still gated by the registry half.
@@ -90,7 +95,7 @@ var _ = Describe("manager transcript source", func() {
 		By("(b) an unreadable registry holds a session without a fresh heartbeat")
 		missing := filepath.Join(registryDir, "does-not-exist")
 		source = NewManagerTranscriptSource(missing, heartbeats, transcripts, clock)
-		states, err = source.GateStates(context.Background(), []string{"dead"}, nil)
+		states, err = source.GateStates(context.Background(), []string{"dead"}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states[0].Decision).To(Equal(ManagerGateHeld))
 		Expect(states[0].Reason).To(Equal("unregistered"))
@@ -102,7 +107,7 @@ var _ = Describe("manager transcript source", func() {
 		// exactly as the real reader maps it from the project tree.
 		transcripts.pathBySess = map[string]string{"live": "live.jsonl"}
 		transcripts.lastAssistantText["live"] = "👤 You: nothing"
-		states, err = source.GateStates(context.Background(), []string{"live"}, nil)
+		states, err = source.GateStates(context.Background(), []string{"live"}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states[0].Decision).To(Equal(ManagerGateCleared))
 		Expect(states[0].Reason).To(Equal("headless:no-ask"))
@@ -126,6 +131,7 @@ var _ = Describe("manager transcript source", func() {
 			context.Background(),
 			[]string{"idle"},
 			map[string]struct{}{"idle": {}},
+			nil,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states[0].Decision).To(Equal(ManagerGateGated))
@@ -136,6 +142,7 @@ var _ = Describe("manager transcript source", func() {
 			context.Background(),
 			[]string{"idle"},
 			map[string]struct{}{},
+			nil,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states[0].Decision).To(Equal(ManagerGateCleared))
@@ -148,7 +155,7 @@ var _ = Describe("manager transcript source", func() {
 		transcripts.pathBySess["b"] = "b.jsonl"
 		source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
 
-		_, err := source.GateStates(context.Background(), []string{"a", "b"}, nil)
+		_, err := source.GateStates(context.Background(), []string{"a", "b"}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(transcripts.pathsCalls).To(Equal(1))
 		Expect(transcripts.pathCalls).To(Equal(0))
@@ -341,7 +348,7 @@ var _ = Describe("manager transcript source", func() {
 			}
 			source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
 
-			states, err := source.GateStates(context.Background(), []string{"s"}, c.openItems)
+			states, err := source.GateStates(context.Background(), []string{"s"}, c.openItems, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(states).To(HaveLen(1))
 			Expect(states[0].Decision).To(Equal(c.decision), c.name)

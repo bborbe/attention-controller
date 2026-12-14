@@ -42,7 +42,10 @@ func (p *wakePass) prepareTranscriptArm() {
 	}
 	gateReadsStartedAt := p.job.currentDateTimeGetter.Now()
 	states, err := p.job.transcriptSource.GateStates(
-		p.ctx, sessions, managerOpenSessionSet(p.items),
+		p.ctx,
+		sessions,
+		managerOpenSessionSet(p.items),
+		managerAnsweredSessionSet(p.items),
 	)
 	p.stats.gateReadsS += p.job.currentDateTimeGetter.Now().
 		Sub(gateReadsStartedAt).
