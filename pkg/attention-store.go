@@ -308,6 +308,16 @@ type AttentionStore interface {
 	// ClearSubmitIntent removes the submit-intent once the delivery is confirmed.
 	ClearSubmitIntent(ctx context.Context, itemID ItemID) error
 
+	// RecordTypedLine writes the last line the carrier typed into a pane, so a
+	// restart recognises a stranded draft as its own. See PaneTypedLineStore.
+	RecordTypedLine(ctx context.Context, pane int, line PaneTypedLine) error
+
+	// TypedLines returns every recorded pane line, keyed by pane.
+	TypedLines(ctx context.Context) (map[int]PaneTypedLine, error)
+
+	// ClearTypedLine removes a pane's record once that line is proven submitted.
+	ClearTypedLine(ctx context.Context, pane int) error
+
 	// Escalate records which session is carrying this item to the operator, as
 	// an atomic compare-and-set. Exactly one of two concurrent escalations
 	// stamps the item; the loser receives ErrAlreadyEscalated and must read

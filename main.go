@@ -1494,6 +1494,7 @@ func (a *application) addAttentionWatcherJobs(
 		writer,
 		pkg.NewTranscriptReader(transcriptRoot),
 		store,
+		store,
 	)
 	// One store sink, two consumers: the ingest job forwards hook events and the
 	// hold-release arm posts an expired gate. A second sink would be a second

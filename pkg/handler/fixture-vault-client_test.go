@@ -18,11 +18,16 @@ import (
 
 // fixtureTaskIndex builds the vault-api-backed task index over a spec's own
 // vault fixture, so every case keeps its "write a vault, ask the board" shape.
+//
+// ⚠️ The name is non-empty on purpose: an empty vault name is the documented
+// "no vault-api read" state and short-circuits the index, so a fixture passing
+// "" would build an empty index and every board spec that resolves a task name
+// would fail. The fixture client ignores the name.
 func fixtureTaskIndex(dir string, clock libtime.CurrentDateTimeGetter) pkg.TaskIndex {
 	return pkg.NewVaultAPITaskIndex(
 		context.Background(),
 		&fixtureVault{dir: dir},
-		"",
+		"fixture",
 		clock,
 	)
 }
