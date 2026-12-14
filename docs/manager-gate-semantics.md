@@ -131,4 +131,14 @@ is correctly routed. See `Attention Item Schema` § The corner X's park row.
   modals in their own panes. Each `park:` card said only "parked on a prompt in its own pane";
   the operator acknowledged each within 15–30 s, the ack closed the card while the modal stayed
   open, and the operator was left with no card for a live gate. The `ack` park card now names the
-  question and its option labels, and the store refuses an arm-named close on it.
+  question, and the store refuses an arm-named close on it.
+- **The card that named options it would not accept** (2026-12-12, supersedes the option-label
+  half of the entry above). The card carries no answer control, so `1. … 2. …` under it read as a
+  menu the operator could not click — "it looks like a question that needs an answer, but I can't
+  answer it in this form". The ack payload now carries the question only (`managerAskPrompt`); the
+  pane remains the answer channel.
+- **The answered question beside an open park card** (2026-12-12). The operator's answer to a
+  session's question card carries a hashed dedup key, so a re-post suppression keyed on `park:`
+  rows alone could not see it: five of six park cards were created AFTER their question had been
+  answered, and the board showed every answered question as still open. The answered view is now
+  keyed by producer id as well, and `managerAnswerSuppresses` reads both keys.
