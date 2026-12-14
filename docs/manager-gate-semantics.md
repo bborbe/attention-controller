@@ -17,7 +17,7 @@ Evaluated in this order; the order is load-bearing.
 
 | # | Condition | Verdict | Reason |
 |---|---|---|---|
-| 1 | status is None and not headless_live | held | unregistered |
+| 1 | status is None and not headless_live | cleared / held | unregistered:answered / unregistered |
 | 2 | stuck truthy | gated | stuck:<cause> or stuck-tab:<cause> |
 | 3 | status is None and closer unknown | held | closer-unknown |
 | 4 | status is None and closer is an ask | gated | headless+closer |
@@ -40,6 +40,13 @@ The four causes that produce no positive answer keep four distinct behaviours:
 - `unregistered` — HELD, membership dropped, and **announced** to the pane only when the session
   holds an open store item; with no item there is no id to name, so the record is dropped
   silently. A dead worker answered nothing, but there is nothing left to hold.
+  **One split:** when the session's open items are ALL answered, row 1 clears instead
+  (`unregistered:answered`) — the answer already resolved the gate, no arm will ever deliver it,
+  and a HELD there is a line that can never clear. A session holding any UNANSWERED open item
+  keeps the HELD, because nothing was answered and so there is nothing to clear. The answered
+  set is `managerGateInput.AnsweredItems`, produced by `managerAnsweredSessionSet` from the same
+  store read as `OpenItems`; it is absent — never empty-by-default — for a store that was not
+  consulted, so an unpopulated field can only leave a gate HELD.
 - lost-sight — HELD, **recorded** and membership dropped, but **never announced**. A session
   absent from the tracked set (task completed, `claude_session_id` changed, transcript vanished)
   is ordinary bookkeeping, so its record carries the exact-matched `managerUntrackedDetail` and
