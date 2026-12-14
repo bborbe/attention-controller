@@ -88,8 +88,8 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	mode := flags.String("mode", string(deploy.InstallMode), "entry point: install or reload")
 	bin := flags.String(
-		"bin", filepath.Join(home, ".local", "bin", "attention-controller"),
-		"installed binary path",
+		"bin", "",
+		"installed binary path (default: ProgramArguments[0] from the launchd plist)",
 	)
 	expect := flags.String(
 		"expect", "",
@@ -111,6 +111,13 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	poll := flags.Duration("poll", deploy.PollInterval, "how often the board is probed")
 	if err := flags.Parse(args); err != nil {
 		return deploy.Aborted, err
+	}
+	if *bin == "" {
+		resolved, resolveErr := resolveBin(ctx, "", *plist)
+		if resolveErr != nil {
+			return deploy.Aborted, resolveErr
+		}
+		*bin = resolved
 	}
 	if *prev == "" {
 		*prev = *bin + ".prev"
@@ -149,4 +156,19 @@ func newProber(board string) *deploy.HTTPProber {
 		HealthURL:    base + "/healthz",
 		BoardURL:     base + "/",
 	}
+}
+
+// resolveBin returns the installed binary path: an explicit -bin wins, otherwise
+// the path is read from the launchd plist's ProgramArguments[0] so a brew-cask
+// install (which runs the cask symlink, not ~/.local/bin) resolves the binary
+// the job actually executes.
+func resolveBin(ctx context.Context, flagValue, plist string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	resolved, err := deploy.ProgramPath(ctx, plist)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "resolve installed binary from %s failed", plist)
+	}
+	return resolved, nil
 }
