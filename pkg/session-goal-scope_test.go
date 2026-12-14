@@ -128,6 +128,32 @@ var _ = Describe("session goal scope", func() {
 		Expect(goal).To(Equal("Someone Elses Goal"))
 	})
 
+	// ⚠️ Two sessions, not one. `ownerTierOf` reaches the topic rung only when
+	// `Subject` answers for the session the card is stamped with, and a single
+	// fixture lets a fix keyed on that one id pass while the rung stays dead for
+	// every other topic manager. Measured 2026-12-13: four live topic-manager
+	// sessions resolved `topic:` 0 times.
+	It("TestSubjectResolvesEveryTopicManagerToItsOwnTopic", func() {
+		writeTopic("Fleet Services Have One Owner Each", "topic-mgr-a")
+		writeTopic("Trading Strategy Factory", "topic-mgr-b")
+		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), &stubTaskIndex{})
+
+		for session, want := range map[string]string{
+			"topic-mgr-a": "Fleet Services Have One Owner Each",
+			"topic-mgr-b": "Trading Strategy Factory",
+		} {
+			goal, topic, ok := scope.Subject(session)
+			Expect(ok).To(BeTrue(), "session %s resolved no subject", session)
+			Expect(goal).To(BeEmpty())
+			Expect(topic).To(Equal(want))
+		}
+
+		// A session stamped on nothing still resolves nothing: the guard above
+		// must not be satisfiable by answering every session.
+		_, _, ok := scope.Subject("no-such-session")
+		Expect(ok).To(BeFalse())
+	})
+
 	It("TestGoalScopeFiltersNonGoalTitlesOutOfATopicPage", func() {
 		// A topic page's `## Goals` section is documented as mixing goals and
 		// tasks. Without the goal-file filter those task titles would count as the
