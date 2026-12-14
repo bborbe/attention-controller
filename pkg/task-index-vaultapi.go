@@ -40,6 +40,16 @@ const vaultAPIIndexResyncWindow = libtime.Duration(5 * 60 * 1e9)
 // topic reads carry.
 const taskIndexBuildTimeout = 5 * time.Second
 
+// taskIndexMarkerTimeout bounds the per-task body reads that carry the
+// production-touching marker, as its own phase.
+//
+// ⚠️ It is separate from `taskIndexBuildTimeout` because sharing one budget let
+// `ListTasks` consume the whole window before the first `GetTask` ran, silently
+// stripping the marker from every task — the wrong direction for the operator
+// gate. A read that still times out leaves the field unset, as a failed read
+// always did.
+const taskIndexMarkerTimeout = 15 * time.Second
+
 // NewVaultAPITaskIndex builds the vault-api-backed task index.
 //
 // ⚠️ It is the ONLY index: the file-backed reader it replaced was deleted once
@@ -117,9 +127,12 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		// on every refresh.
 		t.carryForwardInto(fresh)
 	}
-	taskCtx, cancelTask := context.WithTimeout(ctx, taskIndexBuildTimeout)
-	defer cancelTask()
-	return fresh, fresh.readTasksFromAPI(taskCtx, full)
+	// ⚠️ The task phase manages its OWN two budgets — the list read and the
+	// per-task marker reads — because one budget over both starved the marker
+	// reads: `ListTasks` alone can consume the whole window, and the `GetTask`
+	// call per anchored task is what carries the production-touching marker the
+	// operator gate reads.
+	return fresh, fresh.readTasksFromAPI(ctx, full)
 }
 
 // carryForwardInto seeds fresh with the serving index's tasks, re-resolving each
@@ -162,13 +175,23 @@ func (t *taskIndex) readTasksFromAPI(ctx context.Context, full bool) bool {
 			filter.UpdatedSince = since.Time()
 		}
 	}
-	items, err := t.client.ListTasks(ctx, filter)
+	listCtx, cancelList := context.WithTimeout(ctx, taskIndexBuildTimeout)
+	items, err := t.client.ListTasks(listCtx, filter)
+	cancelList()
 	if err != nil {
 		glog.V(2).Infof("task index: list tasks failed: %v", err)
 		return false
 	}
+	// ⚠️ The marker reads get their own budget. Sharing the list's left the
+	// `GetTask` per anchored task with whatever `ListTasks` did not consume — and
+	// that call is the only carrier of the production-touching marker, so a slow
+	// list silently stripped it from every task, which is the wrong direction for
+	// an operator gate. A marker read that still times out leaves the field unset,
+	// exactly as a failed read already did.
+	markerCtx, cancelMarker := context.WithTimeout(ctx, taskIndexMarkerTimeout)
+	defer cancelMarker()
 	for _, item := range items {
-		t.indexItem(ctx, item)
+		t.indexItem(markerCtx, item)
 	}
 	return true
 }
