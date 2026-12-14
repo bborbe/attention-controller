@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	berrors "github.com/bborbe/errors"
+	"github.com/golang/glog"
 )
 
 // composerGlyph is the TUI prompt glyph. Readiness is the composer glyph, not a
@@ -440,9 +443,9 @@ func processErr(result processResult) error {
 		return result.startErr
 	}
 	if result.timedOut {
-		return errors.New("timed out")
+		return berrors.Errorf(context.Background(), "timed out")
 	}
-	return fmt.Errorf("exit %d", result.exitCode)
+	return berrors.Errorf(context.Background(), "exit %d", result.exitCode)
 }
 
 // runProcess runs name with args under processTimeout, capturing stdout and
@@ -460,6 +463,12 @@ func runProcess(name string, args ...string) processResult {
 		stdout: outBuf.String(),
 		stderr: errBuf.String(),
 	}
+	glog.V(2).Infof(
+		"job=plugin-version-census action=exec cmd=%s exit=%d timed_out=%t",
+		name,
+		result.exitCode,
+		result.timedOut,
+	)
 	if err == nil {
 		return result
 	}
