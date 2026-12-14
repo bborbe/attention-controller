@@ -247,6 +247,68 @@ function startTTSStub(): Promise<string> {
   });
 }
 
+// startWrapperStub stands in for claude-wrapper, mirroring the Go suite's
+// wrapperStub (e2e/board_test.go): the same three routes the delivery arm calls
+// — Probe (GET sessions/<id>), AnswerViaWrapper (POST .../answer) and
+// DeliverMessage (POST .../message).
+//
+// ⚠️ It is what makes an answer SETTLE. `answered` means DELIVERED
+// (attention-store-impl.go § the HOLD), so an answered card stays `open` +
+// answered_at — a HELD card the board renders by design — until the watcher's
+// delivery arm observes a delivery and SettleAnswer moves it. Without an arm to
+// deliver to, every answered card stays held forever and no spec that waits for
+// the card to leave the board can pass. The arm is registered by
+// `-probe-delivery-url`; this stub is the external half it delivers through.
+function startWrapperStub(): Promise<string> {
+  const pending = new Map<string, number>();
+  const server = http.createServer((req, res) => {
+    const parts = (req.url ?? "").split("/").filter((p) => p.length > 0);
+    if (parts.length < 4 || parts[0] !== "api" || parts[2] !== "sessions") {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    const sessionId = parts[3];
+    req.resume();
+    req.on("end", () => {
+      if (req.method === "GET" && parts.length === 4) {
+        const n = pending.get(sessionId) ?? 1;
+        pending.set(sessionId, n);
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            state: "running",
+            mode: "headless",
+            question: { request_id: `req-${sessionId}-${n}` },
+          }),
+        );
+        return;
+      }
+      if (
+        req.method === "POST" &&
+        parts.length === 5 &&
+        (parts[4] === "answer" || parts[4] === "message")
+      ) {
+        pending.set(sessionId, (pending.get(sessionId) ?? 0) + 1);
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({}));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.unref();
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      resolve(`http://127.0.0.1:${port}`);
+    });
+  });
+}
+
 function writeSessionRegistry(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   // `nameSource: user` is load-bearing: only that source renders a session
@@ -312,6 +374,7 @@ export default async function globalSetup(): Promise<void> {
   writeSessionRegistry(sessionsDir);
 
   const ttsURL = await startTTSStub();
+  const wrapperURL = await startWrapperStub();
   const port = await freePort();
   const baseURL = `http://127.0.0.1:${port}`;
   const logPath = path.join(root, "server.log");
@@ -338,9 +401,21 @@ export default async function globalSetup(): Promise<void> {
       // real address this suite must not bind) and the bearer-token listener.
       "-jump-listen", "",
       "-attention-store-listen", "",
-      // Empty leaves the routine-gate settle arm unregistered: it would answer
-      // gates in a wrapper process this run does not own.
-      "-attention-wrapper-url", "",
+      // ⚠️ `-probe-mode` + `-probe-delivery-url` register the REAL
+      // answer-delivery arm against the stub wrapper — the product's own
+      // watcher + headless delivery, not a settle shim — which is what lets an
+      // answered card reach `answered` and leave the board. Without it every
+      // held card stays open forever (probe_mode_wiring.go), and the specs that
+      // assert the card leaves the board can never pass.
+      //
+      // ⚠️ It also skips the arms that read outside the datadir (event-ingest,
+      // manager-wake, context-crossing, …), which is what keeps this run
+      // hermetic: unpinned, the suite's watcher probed and delivered through the
+      // LIVE claude-wrapper on 127.0.0.1:18090 and its stub never saw the
+      // request. The Go suite pins the same two URLs for the same reason.
+      "-probe-mode",
+      "-probe-delivery-url", wrapperURL,
+      "-attention-wrapper-url", wrapperURL,
       // The stub tts server, so the board renders its read-aloud control as
       // it does in production; the speak specs still intercept the request
       // in the browser to assert its shape.
