@@ -9,11 +9,12 @@ import (
 )
 
 type VaultAPIClient struct {
-	GetPageStub        func(context.Context, string) (vaultapi.PageDocument, error)
+	GetPageStub        func(context.Context, string, string) (vaultapi.PageDocument, error)
 	getPageMutex       sync.RWMutex
 	getPageArgsForCall []struct {
 		arg1 context.Context
 		arg2 string
+		arg3 string
 	}
 	getPageReturns struct {
 		result1 vaultapi.PageDocument
@@ -81,19 +82,20 @@ type VaultAPIClient struct {
 	invocationsMutex sync.RWMutex
 }
 
-func (fake *VaultAPIClient) GetPage(arg1 context.Context, arg2 string) (vaultapi.PageDocument, error) {
+func (fake *VaultAPIClient) GetPage(arg1 context.Context, arg2 string, arg3 string) (vaultapi.PageDocument, error) {
 	fake.getPageMutex.Lock()
 	ret, specificReturn := fake.getPageReturnsOnCall[len(fake.getPageArgsForCall)]
 	fake.getPageArgsForCall = append(fake.getPageArgsForCall, struct {
 		arg1 context.Context
 		arg2 string
-	}{arg1, arg2})
+		arg3 string
+	}{arg1, arg2, arg3})
 	stub := fake.GetPageStub
 	fakeReturns := fake.getPageReturns
-	fake.recordInvocation("GetPage", []interface{}{arg1, arg2})
+	fake.recordInvocation("GetPage", []interface{}{arg1, arg2, arg3})
 	fake.getPageMutex.Unlock()
 	if stub != nil {
-		return stub(arg1, arg2)
+		return stub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1, ret.result2
@@ -107,17 +109,17 @@ func (fake *VaultAPIClient) GetPageCallCount() int {
 	return len(fake.getPageArgsForCall)
 }
 
-func (fake *VaultAPIClient) GetPageCalls(stub func(context.Context, string) (vaultapi.PageDocument, error)) {
+func (fake *VaultAPIClient) GetPageCalls(stub func(context.Context, string, string) (vaultapi.PageDocument, error)) {
 	fake.getPageMutex.Lock()
 	defer fake.getPageMutex.Unlock()
 	fake.GetPageStub = stub
 }
 
-func (fake *VaultAPIClient) GetPageArgsForCall(i int) (context.Context, string) {
+func (fake *VaultAPIClient) GetPageArgsForCall(i int) (context.Context, string, string) {
 	fake.getPageMutex.RLock()
 	defer fake.getPageMutex.RUnlock()
 	argsForCall := fake.getPageArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *VaultAPIClient) GetPageReturns(result1 vaultapi.PageDocument, result2 error) {

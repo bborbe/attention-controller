@@ -38,6 +38,6 @@ func (emptyVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, error
 }
 
 // GetPage implements vaultapi.Client.
-func (emptyVaultClient) GetPage(context.Context, string) (vaultapi.PageDocument, error) {
+func (emptyVaultClient) GetPage(context.Context, string, string) (vaultapi.PageDocument, error) {
 	return vaultapi.PageDocument{}, nil
 }
