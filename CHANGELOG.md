@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the vault-api task index measures its resync window from the last COMPLETE read, so a rename or a delete converges instead of staying invisible forever.** `builtAt` doubles as the delta window and every delta refresh installs and moves it, so measuring the 5-minute resync from `builtAt` reset the clock every 30 s and the complete read never fired on a busy daemon — the one thing the delta read cannot see is a page that moved or went away. A new `resyncedAt` advances only when a full build installs, seeded by the boot build. Measured 2026-12-14 by SC4(b) against the live service: a renamed probe page still resolved under its old name and a deleted one still resolved at all, both six minutes after the change; the delta-only path is now covered by a spec that fails on the old `builtAt` reading and passes on this one. Change set: `pkg/task-index.go`, `pkg/task-index-vaultapi.go`, `pkg/task-index-refresh_test.go`, `CHANGELOG.md`. Task: accecef0-82bf-4555-9cbd-f58f17827c92
+
 ## v0.155.0
 
 - feat: **`attention-controller-plugin-version-census` is the Go port of claude-supervisor's `scripts/plugin-version-census.py` (read path).** A new client binary (`cmd/plugin-version-census`) prints which supervisor plugin version each LIVE session is serving: `installed: <ver> · live: N · stale: S [· unknown: U]` then one line per stale session. The marker reading is the newest `.in_use/<pid>` by mtime (never a count over the cache, which a reload inflates), joined to the liveness records. `--json` emits the rows; `--sessions-json` / `--liveness` supply the live set; `--installed-json` / `--cache-dir` / `--marketplace` / `--plugin` mirror the Python. Pane resolution (the `jump` target) and the `--reload` lever are the next slice — `jump` renders `—` and `--reload` is refused until then. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
