@@ -4,43 +4,35 @@ How a change reaches a `vX.Y.Z` tag in this repo, and the gate that stands betwe
 
 ## The release is a side effect of the merge
 
-`.maintainer.yaml` sets `release.autoRelease: true`. When a commit lands on `master` carrying a non-empty `## Unreleased` section in `CHANGELOG.md`, the `github-release` watcher emits a release task and `github-releaser-agent` rewrites `## Unreleased` → `## vX.Y.Z`, commits, tags and pushes. The tag and the Release object are the bot's; attaching the signed assets is one local step (below).
+`.maintainer.yaml` sets `release.autoRelease: true`. When a commit lands on `master` carrying a non-empty `## Unreleased` section in `CHANGELOG.md`, the `github-release` watcher emits a release task and `github-releaser-agent` rewrites `## Unreleased` → `## vX.Y.Z`, commits, tags, pushes and publishes the GitHub Release. The tag and the Release object are the bot's; the assets and the cask are built by GitHub Actions.
 
 That is the whole reason the gate sits at the pull request: **the merge is the last moment a person is involved.** Anything not checked before the merge is not checked at all.
 
-## Attaching the signed assets — a local step
+## Building the assets — the GitHub Actions workflow
 
-All four Darwin binaries are signed with the `bborbe local codesign` certificate from this Mac's login keychain, so that a `brew upgrade --cask` installs bytes whose designated requirement is still `identifier "de.bborbe.attention-controller" and certificate leaf = H"…"` — the thing TCC matches — instead of a `cdhash` that changes with every build. This repo is public, so the signing key is never a GitHub secret and there is no CI release job: `.github/workflows/release.yml` is deleted.
+`.github/workflows/release.yml` fires on `release: published` — deliberately not on tag push, so a bare tag never reaches the tap. It builds the frontend, runs GoReleaser (`release --clean`), attaches `checksums.txt` and the archives to the already-published Release, and pushes the generated cask to `bborbe/homebrew-tap` using `HOMEBREW_TAP_TOKEN` (a fine-grained PAT scoped to the tap only). Nothing is signed in CI: the archives hold ad-hoc binaries.
 
-After the bot has published the tag and the Release, on the Mac that holds the key and on the tagged commit:
-
-```bash
-make release         # goreleaser release --clean: signs, uploads assets, pushes the cask
-make release-check   # goreleaser release --snapshot --clean: builds and signs, publishes nothing
-```
-
-`scripts/release.sh` refuses before any build starts when the identity is absent from the login keychain or when `HEAD` is not tagged, so a release can never publish unsigned bytes. It takes both `GITHUB_TOKEN` and `HOMEBREW_TAP_TOKEN` from `gh auth token` — no second credential is stored. Signing happens in `scripts/sign-darwin.sh`, wired as a build hook on each of the four build entries, so the archive, `checksums.txt` and the cask `sha256` all describe the signed bytes. Each binary carries its own identifier (`de.bborbe.attention-controller`, `-approve-run`, `-permission-answer-hook`, `attention-log-event`); a shared one would let a grant on the board match its clients.
-
-The cask's postflight still strips `com.apple.quarantine`: the binaries are signed but not notarized (no paid Apple Developer Program membership), so a quarantined copy would otherwise be blocked by Gatekeeper. Re-signing the installed Caskroom copy after install remains forbidden — the signature must come from the artifact.
-
+Signing happens after install. `de.bborbe.local-autosign` on the Mac signs every allowlisted binary under `/opt/homebrew/bin` (including all four attention-controller binaries) with the self-signed `bborbe local codesign` certificate, giving each its stable designated requirement `identifier "de.bborbe.<binary>" and certificate leaf = H"…"` — the thing TCC matches — instead of a `cdhash` that changes with every build. The cask's postflight strips `com.apple.quarantine` because the binaries are signed but not notarized (no paid Apple Developer Program membership); re-signing the installed Caskroom copy is still forbidden — the signature comes from `de.bborbe.local-autosign`.
 
 Do not rename `## Unreleased` → `## vX.Y.Z`, do not create a local tag, and do not push a release commit — the bot owns the release commit, and a local copy of it races the bot for the same version number.
 
 ## Verifying a release
 
-`make release` reports success as soon as goreleaser exits, which is not the same as the release being complete. Check three things, in this order:
+The merge and the bot's tag are not the same as the assets being attached: check the workflow run, then the assets, then the cask, then the installed binaries:
 
 ```bash
+gh run list --workflow=release.yml --branch master --limit 1
 gh release view <tag> -R bborbe/attention-controller --json assets --jq '.assets[].name'
 grep -m1 'version "' /opt/homebrew/Library/Taps/bborbe/homebrew-tap/Casks/attention-controller.rb
 brew update && brew list --cask --versions attention-controller
 ```
 
-1. **The assets are attached.** The tag must carry `checksums.txt` and all four archives (`attention-controller_{darwin,linux}_{amd64,arm64}.tar.gz`), each holding all four binaries. A tag with no assets is the normal state between the bot's cut and `make release` — it means the local run has not happened yet, not that it failed.
-2. **The tap cask moved.** `make release` pushes `Casks/attention-controller.rb` to `bborbe/homebrew-tap`; the push prints `remote: Bypassed rule violations … Changes must be made through a pull request.` because the tap's `master` carries a `pull_request` ruleset and the bot bypasses it — that is the established path, not a failure. Confirm the cask's `version` matches the tag.
-3. **`brew update` before `brew upgrade --cask`.** The tap clone `brew` reads only advances on `brew update`; without it `brew upgrade --cask attention-controller` reports "already up to date" and installs nothing, which reads as a failed release.
+1. **The workflow run is green.** `gh run list --workflow=release.yml --branch master --limit 1` shows success for the post-merge commit. A failed run is visible there before the release looks broken at install time.
+2. **The assets are attached.** The tag must carry `checksums.txt` and all four archives (`attention-controller_{darwin,linux}_{amd64,arm64}.tar.gz`), each holding all four binaries. A tag with no assets means the workflow run has not finished or failed — not that a local step is pending.
+3. **The tap cask moved.** The workflow pushes `Casks/attention-controller.rb` to `bborbe/homebrew-tap`; the push prints `remote: Bypassed rule violations … Changes must be made through a pull request.` because the tap's `master` carries a `pull_request` ruleset and the bot bypasses it — that is the established path, not a failure. Confirm the cask's `version` matches the tag.
+4. **`brew update` before `brew upgrade --cask`.** The tap clone `brew` reads only advances on `brew update`; without it `brew upgrade --cask attention-controller` reports "already up to date" and installs nothing, which reads as a failed release.
 
-Then confirm all four installed binaries are the signed ones:
+Then confirm all four installed binaries are the cert-keyed ones (after `de.bborbe.local-autosign` has run, at most ~60 s after install):
 
 ```bash
 for b in attention-controller attention-controller-approve-run \
@@ -50,7 +42,7 @@ done
 # each prints: designated => identifier "de.bborbe.<binary>" and certificate leaf = H"…"
 ```
 
-A `cdhash` on any of them means an unsigned release was installed — check that the tag you released contains the signing change, not just that it is newer.
+A `cdhash` on any of them means the binary was not signed post-install — confirm the name is in `~/.config/local-autosign/binaries.txt` and that the launchd job `de.bborbe.local-autosign` ran.
 
 ## The release gate: run `make e2e` before you merge
 

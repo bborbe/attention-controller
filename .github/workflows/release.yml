@@ -1,0 +1,57 @@
+name: Release
+
+# Triggered when a GitHub Release is PUBLISHED — deliberately not on tag push.
+#
+# The maintainer bot's auto-release flow (`.maintainer.yaml: release.autoRelease:
+# true`) rewrites `## Unreleased`, commits, tags, pushes AND publishes the GitHub
+# Release. Publishing is the event that fires this workflow, so a release is
+# built exactly once, after the tag exists, and never for a bare tag push.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # goreleaser needs full history + tags to resolve {{ .Tag }}.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The board embeds frontend/dist via go:embed. A release built without it
+      # still compiles — the directory carries a .gitkeep — but serves 503 on
+      # every board path, so the frontend is built before goreleaser runs.
+      - name: Build frontend
+        run: make frontend
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: 'v2.20.3'
+          args: release --clean
+        env:
+          # Attaches archives to the already-published Release on this repo.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Pushes the generated Homebrew cask to bborbe/homebrew-tap
+          # (cross-repo). SECURITY: a fine-grained PAT scoped to ONLY the
+          # homebrew-tap repo with Contents: Read and write. This limits blast
+          # radius if the secret leaks.
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
