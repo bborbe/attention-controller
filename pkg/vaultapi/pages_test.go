@@ -171,4 +171,29 @@ var _ = Describe("Pages", func() {
 		Expect(ok).To(BeFalse())
 		Expect(goals).To(BeEmpty())
 	})
+
+	// ⚠️ The page read must name the item's OWN vault. The list endpoints report
+	// pages from every vault the service serves, while `/pages/{path}` resolves
+	// against the primary vault unless told otherwise — so omitting it answers
+	// 404 for every topic outside the primary vault, and the body index then
+	// never caches. Measured 2026-12-14: 330 such 404s in ~1 h on the live
+	// controller, every one a topic the list had just handed over.
+	It("asks for a topic page in the topic's own vault, not the primary one", func() {
+		client := &mocks.VaultAPIClient{}
+		client.ListGoalsReturns(nil, nil)
+		client.ListTopicsReturns([]vaultapi.TopicItem{{
+			Title: "Cross Vault Topic",
+			Path:  "23 Topics/Cross Vault Topic.md",
+			Vault: "other-vault",
+		}}, nil)
+		client.GetPageReturns(vaultapi.PageDocument{Content: "## Goals\n\n- [[Nowhere]]\n"}, nil)
+
+		pages := vaultapi.NewPages(client)
+		_, _ = pages.TopicOfGoal(ctx, "Any Goal")
+
+		Expect(client.GetPageCallCount()).To(BeNumerically(">=", 1))
+		_, vault, path := client.GetPageArgsForCall(0)
+		Expect(vault).To(Equal("other-vault"))
+		Expect(path).To(Equal("23 Topics/Cross Vault Topic.md"))
+	})
 })

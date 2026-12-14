@@ -102,6 +102,7 @@ func (c *fixtureVault) ListTopics(_ context.Context) ([]vaultapi.TopicItem, erro
 // topic's `## Goals` body and a goal's `topics:`.
 func (c *fixtureVault) GetPage(
 	_ context.Context,
+	_ string,
 	path string,
 ) (vaultapi.PageDocument, error) {
 	content, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(path)))

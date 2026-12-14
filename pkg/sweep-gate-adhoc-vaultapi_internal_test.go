@@ -41,7 +41,7 @@ func (c *adhocStubClient) ListTopics(context.Context) ([]vaultapi.TopicItem, err
 	return nil, nil
 }
 
-func (c *adhocStubClient) GetPage(context.Context, string) (vaultapi.PageDocument, error) {
+func (c *adhocStubClient) GetPage(context.Context, string, string) (vaultapi.PageDocument, error) {
 	return vaultapi.PageDocument{}, nil
 }
 

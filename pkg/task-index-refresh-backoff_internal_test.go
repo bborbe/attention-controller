@@ -51,6 +51,7 @@ func (c *recordingTaskClient) ListTopics(_ context.Context) ([]vaultapi.TopicIte
 
 func (c *recordingTaskClient) GetPage(
 	_ context.Context,
+	_ string,
 	path string,
 ) (vaultapi.PageDocument, error) {
 	return vaultapi.PageDocument{Path: path}, nil

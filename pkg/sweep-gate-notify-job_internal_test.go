@@ -885,7 +885,7 @@ func (c staticVaultClient) ListTopics(context.Context) ([]vaultapi.TopicItem, er
 	return c.topics, nil
 }
 
-func (c staticVaultClient) GetPage(context.Context, string) (vaultapi.PageDocument, error) {
+func (c staticVaultClient) GetPage(context.Context, string, string) (vaultapi.PageDocument, error) {
 	return vaultapi.PageDocument{}, nil
 }
 
