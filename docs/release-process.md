@@ -26,6 +26,32 @@ The cask's postflight still strips `com.apple.quarantine`: the binaries are sign
 
 Do not rename `## Unreleased` → `## vX.Y.Z`, do not create a local tag, and do not push a release commit — the bot owns the release commit, and a local copy of it races the bot for the same version number.
 
+## Verifying a release
+
+`make release` reports success as soon as goreleaser exits, which is not the same as the release being complete. Check three things, in this order:
+
+```bash
+gh release view <tag> -R bborbe/attention-controller --json assets --jq '.assets[].name'
+grep -m1 'version "' /opt/homebrew/Library/Taps/bborbe/homebrew-tap/Casks/attention-controller.rb
+brew update && brew list --cask --versions attention-controller
+```
+
+1. **The assets are attached.** The tag must carry `checksums.txt` and all four archives (`attention-controller_{darwin,linux}_{amd64,arm64}.tar.gz`), each holding all four binaries. A tag with no assets is the normal state between the bot's cut and `make release` — it means the local run has not happened yet, not that it failed.
+2. **The tap cask moved.** `make release` pushes `Casks/attention-controller.rb` to `bborbe/homebrew-tap`; the push prints `remote: Bypassed rule violations … Changes must be made through a pull request.` because the tap's `master` carries a `pull_request` ruleset and the bot bypasses it — that is the established path, not a failure. Confirm the cask's `version` matches the tag.
+3. **`brew update` before `brew upgrade --cask`.** The tap clone `brew` reads only advances on `brew update`; without it `brew upgrade --cask attention-controller` reports "already up to date" and installs nothing, which reads as a failed release.
+
+Then confirm all four installed binaries are the signed ones:
+
+```bash
+for b in attention-controller attention-controller-approve-run \
+         attention-controller-permission-answer-hook attention-log-event; do
+  codesign -d -r- "$(brew --prefix)/bin/$b"
+done
+# each prints: designated => identifier "de.bborbe.<binary>" and certificate leaf = H"…"
+```
+
+A `cdhash` on any of them means an unsigned release was installed — check that the tag you released contains the signing change, not just that it is newer.
+
 ## The release gate: run `make e2e` before you merge
 
 `make precommit` is necessary but not sufficient. It runs format, lint, unit tests and the licence check; it does **not** run the browser suite, and it cannot catch the class of defect this repo keeps producing — post-load behaviour in a real browser, where a toggle disappears, hide defaults the wrong way, or a submit button sends the wrong answer shape.
