@@ -29,6 +29,10 @@ export interface State {
   root: string;
   pid: number;
   bin: string;
+  // The Playwright runner that spawned the binary. global-setup writes it so a
+  // later run can tell a stale binary (runner dead) from a concurrent run's
+  // (runner alive) before reaping; absent on state files written by older builds.
+  runnerPid?: number;
 }
 
 export function readState(): State {
@@ -62,6 +66,7 @@ export interface PushOverrides {
   answer_cardinality?: string;
   questions?: unknown[];
   risk?: string;
+  operator_only?: boolean;
 }
 
 export function messageCard(overrides: PushOverrides = {}): PushOverrides {
@@ -86,6 +91,12 @@ export async function pushItem(
     dedup_key: dedupKey(),
     interrupt_class: "pick",
     payload: "e2e: a fixture card",
+    // ⚠️ Load-bearing. The operator board renders only operator-targeted items,
+    // and a fixture session card with no goal subject resolves through ownership
+    // to `fleet` — on the store, off the board. The page's initial read then
+    // comes back empty and no stream event names the row, so every spec that
+    // pushes a card and waits for it times out.
+    operator_only: true,
     ...overrides,
   };
   const res = await request.post(`${st.baseURL}/api/1.0/attention`, { data: body });

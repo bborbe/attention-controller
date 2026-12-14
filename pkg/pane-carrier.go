@@ -192,11 +192,13 @@ func NewPaneCarrier(
 	writer PaneTextWriter,
 	transcripts TranscriptReader,
 	intents SubmitIntentStore,
+	typedLines PaneTypedLineStore,
 ) PaneCarrierAndLocator {
 	return &paneCarrier{
 		writer:             writer,
 		transcripts:        transcripts,
 		intents:            intents,
+		typedLines:         typedLines,
 		submitPollInterval: defaultSubmitPollInterval,
 		submitWaitPolls:    defaultSubmitWaitPolls,
 		submitAttempts:     defaultSubmitAttempts,
@@ -219,6 +221,12 @@ type paneCarrier struct {
 	// typed is the last line the carrier typed into each pane; see typedLine.
 	typedMu sync.Mutex
 	typed   map[int]typedLine
+	// typedLines persists that map so a restart recognises a stranded draft as
+	// its own. Nil is tolerated (tests only): the carrier then behaves exactly
+	// as before this field existed.
+	typedLines PaneTypedLineStore
+	// typedRestored reports that the durable records have been loaded once.
+	typedRestored bool
 }
 
 // TypeIntoPane types the answer and submits it.
@@ -241,6 +249,10 @@ func (c *paneCarrier) TypeIntoPane(
 	text string,
 	bare bool,
 ) (DeliveryVerdict, string) {
+	// Load the durable per-pane records once, so a restart recognises a draft an
+	// earlier process typed into this pane. A failure is logged and retried on
+	// the next turn; it never blocks the delivery.
+	c.ensureTypedRestored(ctx)
 	verdict, reason := c.typeIntoPane(ctx, delivery, text, bare)
 	// ⚠️ A confirmed delivery clears the durable intent: the line landed, so a
 	// later answer must not inherit it. Only on `ok` — a retry/uncertain keeps the
@@ -311,7 +323,7 @@ func (c *paneCarrier) typeIntoPane(
 	// later send until a human pressed Enter (2026-12-08, pane 3: one stranded
 	// wake line, 201 refusals).
 	if stranded, ok := c.strandedLine(pane, delivery.SessionID, line, obs); ok {
-		if verdict, why := c.submitStranded(ctx, pane, stranded); verdict != DeliveryOK {
+		if verdict, why := c.submitStranded(ctx, pane, stranded, obs); verdict != DeliveryOK {
 			return DeliveryRetry, "earlier carrier line in pane " + strconv.Itoa(pane) +
 				" not submitted (" + why + ")"
 		}
@@ -483,26 +495,47 @@ func composerGuard(
 // composerHoldsLine reports whether the composer's rows are exactly the line
 // this delivery typed.
 //
-// ⚠️ Byte-exact, except at a wrap point: the terminal drops the single space it
-// wrapped at, so one space may be skipped between rows. It is deliberately NOT
+// ⚠️ Byte-exact, except at a wrap point and at the line's trailing spaces: the
+// terminal drops the single space it wrapped at, so one space may be skipped
+// between rows, and composerRows trims trailing spaces from each drawn row, so
+// a wanted line ending in spaces is drawn without them. It is deliberately NOT
 // whitespace-insensitive — collapsing all spaces equated "do not run" with
 // "donotrun" — and a shorter draft that merely shares the tail can never match,
 // because every row must be the next slice of the line.
 func composerHoldsLine(obs ComposerObservation, want string) bool {
+	consumed, ok := composerPrefixLen(obs, want)
+	return ok && consumed == len(want)
+}
+
+// composerPrefixLen reports how many bytes of want the composer's rows
+// reproduce, and whether they are a prefix of want (the whole line included).
+//
+// ⚠️ A prefix is not a match: the TUI can draw a long line short, and Enter on
+// the short draft would submit a truncated line. The caller sends the remainder
+// before submitting. The byte-exact rule and the wrap-space skip are the same as
+// composerHoldsLine's — this is that comparison, stopped early.
+func composerPrefixLen(obs ComposerObservation, want string) (int, bool) {
 	if len(obs.Rows) == 0 {
-		return false
+		return 0, false
 	}
 	i := 0
 	for r, row := range obs.Rows {
 		if row == "" || !strings.HasPrefix(want[i:], row) {
-			return false
+			return 0, false
 		}
 		i += len(row)
 		if r < len(obs.Rows)-1 && i < len(want) && want[i] == ' ' {
 			i++
 		}
 	}
-	return i == len(want)
+	// ⚠️ composerRows trims trailing spaces from every drawn row, so a wanted
+	// line ending in spaces is drawn without them. That terminal run is the
+	// line, not a short draft: count it consumed so the Enter guard submits and
+	// recovery does not resend a space the parser strips again.
+	if strings.TrimRight(want[i:], " ") == "" {
+		return len(want), true
+	}
+	return i, true
 }
 
 // describeComposer names what the composer holds, for a reason string.
@@ -559,7 +592,7 @@ func (c *paneCarrier) send(
 	// would make the next attempt misread it as an ambiguous delivery and never
 	// type the answer (review finding, 2026-12-08).
 	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
-	c.rememberTyped(pane, typedLine{
+	c.rememberTyped(ctx, pane, typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
 	})
 	if err := c.writer.SendText(ctx, pane, line); err != nil {
@@ -672,7 +705,7 @@ func (c *paneCarrier) submit(
 		// lagging screen re-submits an answer that already landed.
 		if attempt > 1 && c.delivered(ctx, delivery, pane, line, bare) {
 			delivery.clearPending()
-			c.forgetTyped(pane, line)
+			c.forgetTyped(ctx, pane, line)
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
 		}
@@ -682,7 +715,7 @@ func (c *paneCarrier) submit(
 		time.Sleep(c.submitPollInterval * 2)
 		if c.delivered(ctx, delivery, pane, line, bare) {
 			delivery.clearPending()
-			c.forgetTyped(pane, line)
+			c.forgetTyped(ctx, pane, line)
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt) + ")"
 		}

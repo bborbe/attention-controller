@@ -268,6 +268,25 @@ func (n *notifyingAttentionStore) CloseIfOpen(
 	return closed, nil
 }
 
+// CloseWithReason delegates and signals only when it actually closed something.
+// An already-closed no-op is not a write, so signalling it would run a wake pass
+// for a store that did not change — the same amplification CloseIfOpen's
+// idempotency exists to stop.
+func (n *notifyingAttentionStore) CloseWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+) (*Item, error) {
+	item, err := n.store.CloseWithReason(ctx, itemID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to
@@ -604,6 +623,29 @@ func (n *notifyingAttentionStore) SubmitIntent(
 // RecordSubmitIntent does not: it changes no rendered item.
 func (n *notifyingAttentionStore) ClearSubmitIntent(ctx context.Context, itemID ItemID) error {
 	return n.store.ClearSubmitIntent(ctx, itemID)
+}
+
+// RecordTypedLine delegates and never signals: the per-pane typed line is
+// delivery bookkeeping, not item state.
+func (n *notifyingAttentionStore) RecordTypedLine(
+	ctx context.Context,
+	pane int,
+	line PaneTypedLine,
+) error {
+	return n.store.RecordTypedLine(ctx, pane, line)
+}
+
+// TypedLines delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) TypedLines(
+	ctx context.Context,
+) (map[int]PaneTypedLine, error) {
+	return n.store.TypedLines(ctx)
+}
+
+// ClearTypedLine delegates and never signals, for the same reason
+// RecordTypedLine does not.
+func (n *notifyingAttentionStore) ClearTypedLine(ctx context.Context, pane int) error {
+	return n.store.ClearTypedLine(ctx, pane)
 }
 
 // SweepAnswered delegates and signals ONLY when it closed something.

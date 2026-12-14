@@ -97,6 +97,21 @@ func (c *fixtureVault) ListTopics(_ context.Context) ([]vaultapi.TopicItem, erro
 	return items, nil
 }
 
+// GetPage implements vaultapi.Client from the fixture's own tree, so a spec can
+// exercise the declaration forms vault-api's list endpoints do not project — a
+// topic's `## Goals` body and a goal's `topics:`.
+func (c *fixtureVault) GetPage(
+	_ context.Context,
+	_ string,
+	path string,
+) (vaultapi.PageDocument, error) {
+	content, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(path)))
+	if err != nil {
+		return vaultapi.PageDocument{}, err
+	}
+	return vaultapi.PageDocument{Path: path, Content: string(content)}, nil
+}
+
 // fixtureMarkdownNames lists the `.md` files in dir.
 func fixtureMarkdownNames(dir string) []string {
 	entries, err := os.ReadDir(dir)

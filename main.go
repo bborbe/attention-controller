@@ -26,7 +26,6 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	bolt "go.etcd.io/bbolt"
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/attnlog"
@@ -56,8 +55,15 @@ type application struct {
 	DataDir     string `required:"true"  arg:"datadir"                     env:"DATADIR"                     usage:"data directory"`
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
-	ProbeMode   bool                 `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
-	deniedWatch pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	ProbeMode bool `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
+	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
+	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
+	// the harness runs a stub wrapper at this URL, so the arm is real and only the
+	// external sink is stubbed. Empty keeps the arm skipped, so a plain probe is
+	// still fully inert. See probe_mode_wiring.go.
+	ProbeDeliveryURL string               `required:"false" arg:"probe-delivery-url"          env:"PROBE_DELIVERY_URL"          usage:"with -probe-mode, register the real answer-delivery arm against this claude-wrapper URL (empty keeps the arm skipped)"                           default:""`
+	deniedWatch      pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
 	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
 	// vaultPages() so it can carry the denial handler that start-up installs.
 	vaultPagesValue *vaultapi.Pages
@@ -83,6 +89,18 @@ type application struct {
 	// plausibly reach while stopping the unbounded accumulation that made the
 	// list 1,600 rows and 318 KB.
 	SessionHeartbeatRetention string `required:"false" arg:"session-heartbeat-retention" env:"SESSION_HEARTBEAT_RETENTION" usage:"how long a posted session heartbeat row is kept before the store prunes it"                                                                      default:"168h"`
+	// SessionLedgerRetention bounds how far back the session-ledger LIST answers.
+	//
+	// ⚠️ It FILTERS, it does not prune: the rows stay in the store and `Get`
+	// still resolves one outside the window, so `absent` and `ended` stay
+	// distinguishable. Measured 2026-12-12: the list had grown to 9 015 rows /
+	// 22.2 MB, one per session spawned since 2026-09-14, for a fleet of ~54 live
+	// sessions — every consumer decodes the whole body every 5 s.
+	//
+	// Fourteen days keeps every row a resume or a stop can plausibly reach
+	// (measured growth ~36 rows/hour, so ~1 400 rows / ~1.6 MB) while cutting
+	// the body by an order of magnitude.
+	SessionLedgerRetention string `required:"false" arg:"session-ledger-retention"    env:"SESSION_LEDGER_RETENTION"    usage:"how far back the session-ledger list answers; rows stay in the store and Get still resolves them"                                                default:"336h"`
 	// SessionHeartbeatDir is the heartbeat store directory. ⚠️ Empty resolves
 	// to the EXISTING supervisor store (`~/.local/state/claude-supervisor/live`)
 	// rather than to a new one — this endpoint extends that store, and the
@@ -133,6 +151,19 @@ type application struct {
 	// the provenance setting would make that probe also blind the page's
 	// provenance read, which is a different failure.
 	UnforwardedStateDir string `required:"false" arg:"unforwarded-state-dir" env:"UNFORWARDED_STATE_DIR" usage:"directory the unforwarded-closers job scans for attention event logs (empty resolves to ~/.claude/state/attention)"`
+
+	// SweepGateStateDir overrides the root the sweep-gate notify job writes its
+	// per-vault state under. Empty resolves to DefaultStateRoot(home), i.e.
+	// ~/Library/Application Support/attention-controller — the deployed board's
+	// own tree.
+	//
+	// ⚠️ It exists for the e2e harness, and only for it. An e2e run that leaves
+	// it empty writes its ledger rows, snapshots and digests into the production
+	// store, interleaved with the running board's own writes, where a real
+	// classifier reads a test row as real. It is a flag rather than a HOME
+	// override because moving HOME would also move the job's `personal` vault
+	// path and its manager-wake script path, leaving the job enumerating nothing.
+	SweepGateStateDir string `required:"false" arg:"sweep-gate-state-dir" env:"SWEEP_GATE_STATE_DIR" usage:"root the sweep-gate notify job writes per-vault state under (empty resolves to ~/Library/Application Support/attention-controller)"`
 
 	// VaultDir is the directory holding the vault whose task files record the
 	// session each task belongs to. ⚠️ Deliberately without a `default:`, unlike
@@ -210,28 +241,6 @@ type application struct {
 	BuildGitVersion string            `required:"false" arg:"build-git-version"      env:"BUILD_GIT_VERSION"      usage:"Build Git version"                                                                                                          default:"dev"`
 	BuildGitCommit  string            `required:"false" arg:"build-git-commit"       env:"BUILD_GIT_COMMIT"       usage:"Build Git commit hash"                                                                                                      default:"none"`
 	BuildDate       *libtime.DateTime `required:"false" arg:"build-date"             env:"BUILD_DATE"             usage:"Build timestamp (RFC3339)"`
-}
-
-// boltOpenLockTimeout bounds how long a fresh process waits for the BoltDB file
-// lock before failing the open.
-//
-// ⚠️ bbolt's DefaultOptions carries `Timeout: 0`, which waits FOREVER for the
-// lock and ignores ctx. When a second process holds the file — a probe opened
-// against the datadir, or a predecessor that has not finished exiting — the new
-// instance parks in bbolt's 50 ms `flock` retry loop: it logs `application
-// started`, never binds the listener, never logs an error, and launchd restarts
-// it into the same hang. Proven 2026-11-16 by a copy-based reproduction; the
-// SIGQUIT goroutine dump showed `main.(*application).Run → boltkv.OpenDir →
-// OpenFile → bbolt.Open → bbolt.flock → time.Sleep(50ms)`. A bounded timeout
-// turns that silent, unbounded hang into a logged `open db failed` error that
-// KeepAlive can retry, instead of a process that looks alive and serves nothing.
-const boltOpenLockTimeout = 15 * time.Second
-
-// boltOpenOptions returns the BoltDB open options that bound the lock wait.
-func boltOpenOptions() libboltkv.ChangeOptions {
-	return func(opts *bolt.Options) {
-		opts.Timeout = boltOpenLockTimeout
-	}
 }
 
 // Run binds the board listener FIRST and initializes behind a startup gate.
@@ -340,32 +349,6 @@ func serveUntilDone(
 		}
 	}
 	return nil
-}
-
-// dbCloseTimeout bounds how long Run waits for the db to close on shutdown.
-const dbCloseTimeout = 1500 * time.Millisecond
-
-// closeDBBounded closes db, giving up after timeout.
-//
-// ⚠️ bbolt's Close waits for every open transaction, and a handler the drain
-// could not stop may still hold one. Waiting without a bound turned a stuck
-// handler into a process that ignored SIGTERM until launchd killed it, so the
-// wait is bounded: on timeout the process exits anyway and the OS releases the
-// file lock. A committed transaction is already on disk, so nothing that was
-// acknowledged is lost.
-func closeDBBounded(db libkv.DB, timeout time.Duration) {
-	closed := make(chan error, 1)
-	go func() { closed <- db.Close() }()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case err := <-closed:
-		if err != nil {
-			glog.Warningf("close db failed: %v", err)
-		}
-	case <-timer.C:
-		glog.Warningf("close db did not finish within %s; exiting without it", timeout)
-	}
 }
 
 // beginStartJobs marks the last init step, which registers the runner's jobs.
@@ -502,7 +485,13 @@ func (a *application) createStoreDeps(
 	// attention store and the HTTP server share it. A second instance would
 	// carry a second ledgerListCache — a second retained copy of every encoded
 	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
-	sessionLedger := pkg.NewSessionLedgerStore(db)
+	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	if err != nil {
+		return storeDeps{}, err
+	}
+	sessionLedger := pkg.NewSessionLedgerStoreWithRetention(
+		db, nil, time.Duration(*ledgerRetention),
+	)
 
 	rawStore, err := a.createAttentionStore(
 		ctx, db, livenessChecker, boardMetrics, sessionLedger, tasks,
@@ -552,9 +541,13 @@ func (a *application) createStoreDeps(
 	if err != nil {
 		return storeDeps{}, errors.Wrap(ctx, err, "mint board token failed")
 	}
+	childTokens, err := newChildTokenRegistry(ctx, db)
+	if err != nil {
+		return storeDeps{}, err
+	}
 	return storeDeps{
 		boardToken:      boardToken,
-		childTokens:     handler.NewChildTokenRegistry(),
+		childTokens:     childTokens,
 		spawnerToken:    os.Getenv("ATTENTION_SPAWNER_TOKEN"),
 		store:           store,
 		notifier:        notifier,
@@ -714,30 +707,6 @@ func parseSessionHeartbeatWindow(ctx context.Context, raw string) (libtime.Durat
 	return *window, nil
 }
 
-// parseSessionHeartbeatRetention resolves the session-heartbeat retention bound
-// and refuses a non-positive one.
-//
-// ⚠️ **A zero or negative retention is a startup error, not a value to accept.**
-// The prune compares `at` against `now - retention`, so either value makes every
-// row expired on the first reconcile — deleting the whole store at startup,
-// including rows a reader still needs. Same rule, same reason as the sibling
-// window parser.
-func parseSessionHeartbeatRetention(
-	ctx context.Context,
-	raw string,
-) (*libtime.Duration, error) {
-	retention, err := libtime.ParseDuration(ctx, raw)
-	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "parse session heartbeat retention '%s' failed", raw)
-	}
-	if *retention <= 0 {
-		return nil, errors.Errorf(
-			ctx, "session heartbeat retention must be positive, got '%s'", raw,
-		)
-	}
-	return retention, nil
-}
-
 // registerSessionHeartbeatRoutes wires the session-heartbeat endpoints under
 // /api/1.0/.
 //
@@ -773,42 +742,8 @@ func registerSessionHeartbeatRoutes(
 }
 
 // registerSessionLedgerRoutes wires the spawn-ledger endpoints under
-// /api/1.0/.
-//
-// ⚠️ **It shares the heartbeat's two-route shape, and for the same reason.** The
-// bare path lists every row while the /{sessionID} path answers one and returns
-// 404 for a row that does not exist — a caller that read the 404 as "not live"
-// would collapse `never spawned` onto `ended`, which is the distinction a
-// manager deciding whether to resume a worker has to make.
-//
-// ⚠️ **The third route, PATCH, is what makes the ledger writable by a server that
-// did not spawn the row.** The worker a manager stops is often the one it did NOT
-// spawn, and until PATCH existed that stop had nowhere to land: POST replaces a
-// whole row, so an adopting server's write would have blanked the owner's fields,
-// and the supervisor's single-writer guard refused it rather than lose them.
-//
-// ⚠️ The two stores are deliberately SEPARATE endpoints rather than one joined
-// read. Identity comes from the ledger and liveness from the heartbeat, and a
-// service that joined them here would be inventing a third answer neither store
-// owns — the split `registry-rehydrate.mjs` keeps on the Node side.
-func registerSessionLedgerRoutes(router *mux.Router, store pkg.SessionLedgerStore) {
-	router.Path("/api/1.0/session-ledger").
-		Methods(http.MethodPost).
-		Handler(factory.CreateSessionLedgerPostHandler(store))
-	router.Path("/api/1.0/session-ledger").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerListHandler(store))
-	router.Path("/api/1.0/session-ledger/{sessionID}").
-		Methods(http.MethodGet).
-		Handler(factory.CreateSessionLedgerGetHandler(store))
-	// ⚠️ PATCH is the one write that is NOT a whole row, and it is what lets a
-	// supervisor that adopted a row record a field on it. POST stays a full
-	// replace: its callers hold the whole spawn record, and relaxing it would make
-	// every existing writer's payload ambiguous.
-	router.Path("/api/1.0/session-ledger/{sessionID}").
-		Methods(http.MethodPatch).
-		Handler(factory.CreateSessionLedgerPatchHandler(store))
-}
+// /api/1.0/. See session_ledger_wiring.go — moved out of this file to keep it
+// inside the 2000-line limit.
 
 // sessionLivenessChecker resolves the checker the store prunes through.
 //
@@ -1268,7 +1203,15 @@ func (a *application) createHTTPServer(
 		// BoltDB refuses, and the refusal arrives as a lock timeout rather than a
 		// readable error. The bucket is separate from the attention items', so
 		// the two lifetimes stay independent.
-		registerSessionLedgerRoutes(router, sessionLedger)
+		// ⚠️ The join set is built HERE, from the two stores this process already
+		// owns, and handed to the LIST route only: `List` and `Get` stay unbounded
+		// so the three internal consumers keep seeing every row. A row whose
+		// session is still live is kept by the window however old its spawn is —
+		// without this, a session that never closed falls out of the list while
+		// the heartbeat still reports it alive.
+		if err := a.registerSessionLedger(ctx, router, sessionLedger, heartbeat, deps.boardMetrics); err != nil {
+			return err
+		}
 
 		// ⚠️ Two listeners, one process — this is the fold's whole claim, and it
 		// is why SC1's evidence is `lsof` naming ONE pid on both ports. Both run
@@ -1311,11 +1254,10 @@ func (a *application) createHTTPServer(
 		// interval of loss counting and loses nothing, so it logs action=error and
 		// keeps ticking.
 		// ⚠️ The capacity must EXCEED the number of `runner.Add` sites reachable
-		// from here in the MAXIMAL configuration (twenty-three: twenty in main.go
-		// plus one each in manager_wake_wiring.go, compact_trio_wiring.go and
-		// watcher_reaper_wiring.go — settle arm, jump listener, store API listener
-		// and watcher reaper all enabled; the stage-delta backfill job is the
-		// twentieth in main.go), not equal it. The runner buffers
+		// from here in the MAXIMAL configuration (twenty-four: twenty in main.go,
+		// plus one each in manager_wake_wiring.go, compact_trio_wiring.go,
+		// watcher_reaper_wiring.go and question_reconcile_wiring.go), not equal it.
+		// The runner buffers
 		// `make(chan Func, maxConcurrent)` and `Add` blocks before `Run` drains,
 		// so a full buffer hangs startup with no log line — one spare slot is the
 		// margin, as 6→7, 10→11 and 12→19 before it. Count the sites, not the
@@ -1388,7 +1330,9 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
-	a.addSessionRecordWatcher(ctx, runner, sessionRecordStore)
+	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore); err != nil {
+		return err
+	}
 	return a.addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		sessionHeartbeatStore, tasks, claims,
@@ -1454,7 +1398,7 @@ func (a *application) addInProcessJobs(
 	claims pkg.ClaimStore,
 ) error {
 	if a.ProbeMode {
-		a.addProbeModeJobs(ctx, runner, store, tasks)
+		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims)
 		return nil
 	}
 	runner.Add(ctx, pkg.NewMetricsPushJob(
@@ -1505,7 +1449,8 @@ func (a *application) addInProcessJobs(
 	// only the 3600 s lifecycle moves in here.
 	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
 		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
-		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
+		a.SweepGateStateDir,
 	)
 	if err != nil {
 		return errors.Wrap(ctx, err, "create sweep gate notify job failed")
@@ -1524,32 +1469,6 @@ func (a *application) addInProcessJobs(
 		ctx, runner, store, panes, liveness, provenance, sessionLedger, notifier,
 		heartbeats, tasks, claims,
 	)
-}
-
-// addAttentionWatcherDeliveryJob registers the answer-delivery arm: the one job
-// that carries an answered card toward its session.
-//
-// ⚠️ It is a function rather than an inline call because addAttentionWatcherJobs
-// sits at the linter's length bound, and the registration's argument list is the
-// part that grows.
-func addAttentionWatcherDeliveryJob(
-	ctx context.Context,
-	runner run.ConcurrentRunner,
-	store pkg.AttentionStore,
-	carrier pkg.PaneCarrier,
-	headless pkg.HeadlessAnswerDeliverer,
-	signaller pkg.AnsweredSignaller,
-	claims pkg.ClaimStore,
-) {
-	runner.Add(ctx, pkg.NewAttentionWatcherJob(
-		store,
-		carrier,
-		headless,
-		pkg.AttentionWatcherDeliveryInterval,
-		libtime.NewCurrentDateTime(),
-		pkg.WithAttentionWatcherSignaller(signaller),
-		pkg.WithAttentionWatcherClaims(claims),
-	).Run)
 }
 
 // addAttentionWatcherJobs registers the jobs ported from the Python
@@ -1589,6 +1508,7 @@ func (a *application) addAttentionWatcherJobs(
 		writer,
 		pkg.NewTranscriptReader(transcriptRoot),
 		store,
+		store,
 	)
 	// One store sink, two consumers: the ingest job forwards hook events and the
 	// hold-release arm posts an expired gate. A second sink would be a second
@@ -1619,22 +1539,12 @@ func (a *application) addAttentionWatcherJobs(
 		)),
 		pkg.EventIngestInterval,
 	).Run)
-	// The ANSWERED line goes to the process's own stdout because that is where
-	// the Python watcher's `ANSWERED <id>` line came from. ONE signaller serves
-	// all four arms, so the vocabulary and the in-process dedupe map are shared.
-	signaller := pkg.NewAnsweredSignaller(pkg.NewAnsweredSignalRecorder(os.Stdout))
-	// The headless delivery arm carries an answer into a session with no pane,
-	// which is the normal shape for every `sdk-cli` worker. Its cwd and task come
-	// from the item's own provenance, resolved through the SAME resolver the board
-	// renders from, so the turn cannot name a task the board does not show.
-	headless := pkg.NewHeadlessAnswerDelivery(
-		store,
-		wrapper,
-		pkg.NewProvenanceAnswerContext(provenance),
-		libtime.NewCurrentDateTime(),
-		pkg.WithHeadlessAnswerSignaller(signaller),
+	// The ONE signaller and headless deliverer are shared by the delivery arm and
+	// the menu arm; the helper builds them, registers the delivery job, and hands
+	// both back so the menu arm wires the same instances.
+	signaller, headless := addAnswerDeliveryArms(
+		ctx, runner, store, wrapper, provenance, carrier, claims,
 	)
-	addAttentionWatcherDeliveryJob(ctx, runner, store, carrier, headless, signaller, claims)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
 		carrier,

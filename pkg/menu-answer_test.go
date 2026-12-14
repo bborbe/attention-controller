@@ -23,6 +23,11 @@ type fakeMenuWriter struct {
 	texts []string
 	index int
 	sent  []string
+	// panes records the pane each SendText went to, in order.
+	panes []int
+	// byPane overrides `texts` for a pane-keyed replay, so a spec can drive two
+	// sessions' dialogs at once.
+	byPane map[int][]string
 	// unreadableAfter is the Text-call index from which the pane reports
 	// unreadable; -1 means never.
 	unreadableAfter int
@@ -30,7 +35,8 @@ type fakeMenuWriter struct {
 
 func (w *fakeMenuWriter) Activate(_ context.Context, _ string) error { return nil }
 
-func (w *fakeMenuWriter) SendText(_ context.Context, _ int, text string) error {
+func (w *fakeMenuWriter) SendText(_ context.Context, pane int, text string) error {
+	w.panes = append(w.panes, pane)
 	w.sent = append(w.sent, text)
 	return nil
 }
@@ -46,9 +52,20 @@ func (w *fakeMenuWriter) ObserveComposer(
 	return pkg.ComposerObservation{State: pkg.ComposerUnknown}
 }
 
-func (w *fakeMenuWriter) Text(_ context.Context, _ int) (string, bool) {
+func (w *fakeMenuWriter) Text(_ context.Context, pane int) (string, bool) {
 	if w.unreadableAfter >= 0 && w.index >= w.unreadableAfter {
 		return "", false
+	}
+	if w.byPane != nil {
+		seq := w.byPane[pane]
+		if len(seq) == 0 {
+			return "", true
+		}
+		text := seq[0]
+		if len(seq) > 1 {
+			w.byPane[pane] = seq[1:]
+		}
+		return text, true
 	}
 	if len(w.texts) == 0 {
 		return "", true
@@ -77,12 +94,20 @@ type fakeLocator struct {
 	verdict pkg.DeliveryVerdict
 	pane    int
 	reason  string
+	// panesBySession overrides `pane` per session id, so a spec can prove two
+	// sessions' answers land in their own panes.
+	panesBySession map[string]int
 }
 
 func (l *fakeLocator) Locate(
 	_ context.Context,
-	_ *pkg.PaneDelivery,
+	delivery *pkg.PaneDelivery,
 ) (pkg.DeliveryVerdict, int, string) {
+	if delivery != nil && l.panesBySession != nil {
+		if pane, ok := l.panesBySession[delivery.SessionID]; ok {
+			return l.verdict, pane, l.reason
+		}
+	}
 	return l.verdict, l.pane, l.reason
 }
 
@@ -161,6 +186,82 @@ var _ = Describe("menu answer job", func() {
 		}
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"1"}))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+	})
+
+	It("picks the option when the footer is the multi-select dialog's", func() {
+		// ⚠️ The multi-select AskUserQuestion dialog draws
+		// `↑/↓ to navigate · space to toggle · esc to cancel` and carries no
+		// "enter to select" anywhere. Measured on the live board 2026-12-12: six
+		// parked sessions, every board answer undeliverable, the panes still
+		// showing their menus while the arm recorded `pane N shows no open menu`
+		// and gave up after 15 cycles.
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		writer.texts = []string{
+			"Which probes should I file?\n" +
+				"1. [ ] SC3 restart half\n2. [ ] SC4 hold half\n" +
+				"↑/↓ to navigate · space to toggle · esc to cancel\n",
+			"working\n",
+		}
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(writer.sent).To(Equal([]string{"1"}))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+	})
+
+	It("delivers each card into its own session's pane", func() {
+		// Two sessions can show a dialog at once. Each answer must go to the pane
+		// of the session that asked it, and must press that card's own option.
+		a := answeredMenuItem("item-a", nil)
+		a.Options = pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}}
+		a.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		a.LivenessRef = pkg.LivenessRef("session:aaaaaaaa-2222-3333-4444-555555555555")
+
+		b := answeredMenuItem("item-b", nil)
+		b.Options = pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}}
+		b.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "No"}
+		b.LivenessRef = pkg.LivenessRef("session:bbbbbbbb-2222-3333-4444-555555555555")
+
+		store.ReadBoardReturns(pkg.Items{a, b}, nil)
+		locator.panesBySession = map[string]int{
+			"aaaaaaaa-2222-3333-4444-555555555555": 11,
+			"bbbbbbbb-2222-3333-4444-555555555555": 22,
+		}
+		menu := "Which one?\n↑/↓ to navigate · space to toggle · esc to cancel\n"
+		writer.byPane = map[int][]string{
+			11: {menu, "working\n"},
+			22: {menu, "working\n"},
+		}
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(writer.panes).To(Equal([]int{11, 22}))
+		Expect(writer.sent).To(Equal([]string{"1", "2"}))
+	})
+
+	It("submits a review screen whose Submit row carries no digit", func() {
+		// The current review screen draws a bare `Submit` under
+		// `4. [ ] Type something else` — no digit and no word "answers", so the
+		// row's own digit cannot be read off the screen. Enter is the submit key.
+		item := answeredMenuItem("item-1", pkg.Questions{
+			{Tab: "A", Options: pkg.AnswerOptions{{Label: "x"}}},
+			{Tab: "B", Options: pkg.AnswerOptions{{Label: "y"}}},
+		})
+		item.Answers = pkg.Answers{
+			{Question: "A", Answer: pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "x"}},
+			{Question: "B", Answer: pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "y"}},
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		writer.texts = []string{
+			"menu\n↑/↓ to navigate · space to toggle · esc to cancel\n",
+			"Review your answers\n1. A: x\n2. B: y\n4. [ ] Type something else\nSubmit\n",
+			"done\n",
+		}
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(writer.sent).To(Equal([]string{"1", "1", "\r"}))
 		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
 	})
@@ -409,8 +510,11 @@ var _ = Describe("menu answer job", func() {
 		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(2))
 		_, _, _, outcome, storedReason, _ := store.RecordAttemptWithReasonArgsForCall(1)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
-		Expect(storedReason).To(HavePrefix("gave up after"))
+		// ⚠️ The record must be actionable: which session, and where the answer
+		// has to be given. A bare "gave up" line tells the operator nothing.
+		Expect(storedReason).To(ContainSubstring("session 11111111"))
 		Expect(storedReason).To(ContainSubstring("shows no open menu"))
+		Expect(storedReason).To(ContainSubstring("answer it in the pane"))
 	})
 
 	It("records nothing when the session is pane-less and no headless arm is wired", func() {

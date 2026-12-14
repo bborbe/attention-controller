@@ -41,6 +41,10 @@ func (c *adhocStubClient) ListTopics(context.Context) ([]vaultapi.TopicItem, err
 	return nil, nil
 }
 
+func (c *adhocStubClient) GetPage(context.Context, string, string) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{}, nil
+}
+
 var _ = Describe("the vault-api ad-hoc park pass", func() {
 	var ctx context.Context
 	var clock libtime.CurrentDateTime
