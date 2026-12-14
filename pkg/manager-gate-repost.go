@@ -354,6 +354,14 @@ func managerPendingContent(pending PendingToolInput) managerParkContent {
 // would submit the first question's pick as if it answered all of them — so a
 // multi-question park keeps the ack shape and the pane jump. Widening that is a
 // separate change, not a silent flattening here.
+//
+// ⚠️ The numbered labels are emitted into the prompt ONLY when no controls
+// carry them. On a single-question ask the board renders the options as radio
+// or checkbox controls, and Options below is built from those same label
+// strings — so writing `1. … 2. …` under the question shows the operator one
+// choice twice, once clickable and once inert. On a multi-question ask there
+// are no controls, so the labels are the only rendering of the choices and
+// must stay.
 func managerAskContent(input json.RawMessage) managerParkContent {
 	var ask struct {
 		Questions []managerPendingQuestion `json:"questions"`
@@ -361,6 +369,10 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 	if err := json.Unmarshal(input, &ask); err != nil {
 		return managerParkContent{}
 	}
+	// withControls mirrors the single-question gate that sets content.Options
+	// below. It is read here, before the loop, because it decides whether the
+	// prompt carries the labels or the controls do.
+	withControls := len(ask.Questions) == 1
 	parts := make([]string, 0, len(ask.Questions))
 	options := make(AnswerOptions, 0, len(ask.Questions))
 	for _, question := range ask.Questions {
@@ -371,9 +383,11 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 		b.WriteString("Question: ")
 		b.WriteString(question.Question)
 		for i, option := range question.Options {
-			fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
 			if option.Label != "" {
 				options = append(options, AnswerOption{Label: option.Label})
+			}
+			if !withControls {
+				fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
 			}
 		}
 		parts = append(parts, b.String())

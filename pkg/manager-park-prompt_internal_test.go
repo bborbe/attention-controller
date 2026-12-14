@@ -54,14 +54,14 @@ var _ = Describe("manager park prompt", func() {
 	})
 
 	Describe("managerPendingContent", func() {
-		It("names an AskUserQuestion's question and every option label verbatim", func() {
+		It("names the question alone when the board renders the labels as controls", func() {
 			content := managerPendingContent(
 				PendingToolInput{Name: "AskUserQuestion", Input: askInput},
 			)
 
-			Expect(content.Prompt).To(Equal(
-				"Question: Which fix ships first?\n1. Hook (Recommended)\n2. Card text",
-			))
+			Expect(content.Prompt).To(Equal("Question: Which fix ships first?"))
+			Expect(content.Prompt).ToNot(ContainSubstring("1. Hook (Recommended)"))
+			Expect(content.Prompt).ToNot(ContainSubstring("2. Card text"))
 		})
 
 		It("carries the option labels and the ask tool so the board can answer it", func() {
@@ -108,6 +108,12 @@ var _ = Describe("manager park prompt", func() {
 			Expect(content.Prompt).To(ContainSubstring("Q1"))
 			Expect(content.AskTool).To(BeEmpty())
 			Expect(content.Options).To(BeEmpty())
+			// No controls are offered here, so the numbered labels are the ONLY
+			// rendering of the choices. A future change to the single-question
+			// gate that strips them everywhere would leave this card with no
+			// way to show what it is asking.
+			Expect(content.Prompt).To(ContainSubstring("1. A"))
+			Expect(content.Prompt).To(ContainSubstring("1. B"))
 		})
 
 		It("names a permission park's tool and command", func() {
