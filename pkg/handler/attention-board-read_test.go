@@ -73,6 +73,20 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 		return decoded
 	}
 
+	// rowOf finds a board row by id. ⚠️ The board is ordered by arrival, so a spec
+	// that cares about a specific card must select it rather than index into the
+	// list — position is a contract of its own now (see the board-ordering specs),
+	// and these fixtures share one created_at, which leaves item_id as the tie-break.
+	rowOf := func(board []pkg.BoardItem, id pkg.ItemID) pkg.BoardView {
+		for _, entry := range board {
+			if entry.ItemID == id {
+				return entry.Board
+			}
+		}
+		Fail("no board row for " + string(id))
+		return pkg.BoardView{}
+	}
+
 	It("keeps the item's own fields flat and carries the render data under board", func() {
 		store.ReadBoardReturns(pkg.Items{item("flat", pkg.MessageAnswerMechanism)}, nil)
 
@@ -141,14 +155,14 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 
 		board := read()
 		Expect(board).To(HaveLen(2))
-		unroutable := board[0].Board
+		unroutable := rowOf(board, recordedID)
 		Expect(unroutable.JumpURL).To(BeEmpty())
 		Expect(unroutable.NoJump).To(Equal(
 			"The pane recorded for this item does not resolve to this session."))
 		Expect(unroutable.Provenance.Unroutable).To(BeTrue())
 		Expect(unroutable.Provenance.Pane).To(BeEmpty())
 
-		none := board[1].Board
+		none := rowOf(board, noneID)
 		Expect(none.JumpURL).To(BeEmpty())
 		Expect(none.NoJump).To(Equal(
 			"No pane was recorded for this item, so there is no session to jump to."))
@@ -168,8 +182,8 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 		})
 
 		board := read()
-		Expect(board[0].Board.Uncovered).To(BeTrue())
-		Expect(board[1].Board.Uncovered).To(BeFalse())
+		Expect(rowOf(board, uncoveredID).Uncovered).To(BeTrue())
+		Expect(rowOf(board, coveredID).Uncovered).To(BeFalse())
 	})
 
 	It("carries the navigation line with vault links and a de-duplicated session name", func() {
@@ -194,7 +208,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 		})
 
 		board := read()
-		linked := board[0].Board.Provenance
+		linked := rowOf(board, linkedID).Provenance
 		Expect(linked.TaskName).To(Equal("Fix the Board"))
 		Expect(linked.TaskHref).To(Equal(
 			"obsidian://open?vault=Personal&file=25%20Tasks%2FFix%20the%20Board"))
@@ -207,7 +221,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 		Expect(linked.Cwd).To(Equal("/work"))
 		Expect(linked.Tool).To(Equal("claude"))
 
-		Expect(board[1].Board.Provenance.SessionName).To(Equal("e2e"))
+		Expect(rowOf(board, namedID).Provenance.SessionName).To(Equal("e2e"))
 	})
 
 	It("renders no task link when no vault is configured", func() {
@@ -245,7 +259,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 		}, nil)
 
 		board := read()
-		ok := board[0].Board
+		ok := rowOf(board, deliveredID)
 		Expect(ok.DeliveryStatus).To(Equal("delivered"))
 		Expect(ok.DeliveryOutcome).To(Equal("delivered"))
 		Expect(ok.Undeliverable).To(BeFalse())
@@ -257,7 +271,7 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 			"released 2026-11-11T10:00:06Z",
 		))
 
-		bad := board[1].Board
+		bad := rowOf(board, failedID)
 		Expect(bad.DeliveryStatus).To(Equal("failed"))
 		Expect(bad.DeliveryOutcome).To(Equal("failed"))
 		Expect(bad.Undeliverable).To(BeTrue())

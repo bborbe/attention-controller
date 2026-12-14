@@ -46,6 +46,38 @@ never reads `GET /api/1.0/attention`. A reader who equates "the board" with
 `/attention/board` and "the open set" with `/attention` will see two sets that do
 not line up, and that is the reading this page exists to prevent.
 
+## The order the board renders in
+
+The board sorts its population by arrival, ascending — the oldest card first, the
+newest last — in `boardItemsOf` (`pkg/handler/attention-board-view.go`), before any
+row is built. The sort is `(first_seen_at, item_id)`:
+
+- **`first_seen_at`, not `created_at`.** `created_at` is rewritten on every
+  duplicate re-push (`updateExistingIfLive`), because a suppressed re-push is a
+  re-ask. Ordering by it would move a card every time its producer re-asked — a
+  worse jump than no order at all. `first_seen_at` is first-write-wins, written
+  once at insert, so a card's place is fixed when it first arrives.
+- **`item_id` breaks ties.** A batch push writes several items inside one
+  transaction and they can share a nanosecond, so `first_seen_at` alone is not a
+  total order. The id makes it total, and it never changes, so two rows cannot
+  swap between reads.
+- **A nil `first_seen_at` falls back to `created_at`.** That is a row written
+  before the field existed and never re-pushed since; it is filled on its first
+  re-push from that row's *prior* `created_at`, so a legacy card freezes where it
+  already sits instead of jumping once.
+- **Answered rows stay interleaved.** They are ordered by the same key, not
+  grouped below the open ones — grouping would make every answer a visible jump.
+
+This is the only ordering the board adopts, and it is neutral between classes:
+arrival carries no interrupt class, risk or producer. See `[[Attention Item
+Schema]]` § The stack does not rank, which permits an ordering on exactly that
+condition.
+
+⚠️ The sort lives in the handler, **not** in the store's read. `Read` and
+`ReadBoard` still return their items in index order and the store still ranks
+nothing — the ordering is a property of this page's rendering, which is the
+boundary the schema page draws.
+
 ## How the split is pinned
 
 `pkg/handler/attention-board-vs-attention_test.go` asserts both directions

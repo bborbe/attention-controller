@@ -20,10 +20,15 @@ import (
 // knowledge stays at the fixture boundary rather than being re-implemented here
 // with a weaker parser.
 func fixtureTaskIndex(dir string, clock libtime.CurrentDateTimeGetter) pkg.TaskIndex {
+	// ⚠️ The name is non-empty on purpose. An empty vault name is the documented
+	// "no vault-api read" state and now short-circuits the index, so a fixture
+	// that passed "" would silently build an empty index and every resolution
+	// spec would fail. The fixture client ignores the name; this keeps the
+	// helper on the reading path it exists to exercise.
 	return pkg.NewVaultAPITaskIndex(
 		context.Background(),
 		pkg.FixtureVaultClient(dir),
-		"",
+		"fixture",
 		clock,
 	)
 }

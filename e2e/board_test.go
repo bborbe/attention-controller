@@ -404,6 +404,14 @@ func startBinary(port int) error {
 		// probe-only settle shim. Without it `-probe-mode` skips the arm and every
 		// held card stays open forever (see probe_mode_wiring.go).
 		"-probe-delivery-url", wrapper.server.URL,
+		// ⚠️ The wrapper URL is a SEPARATE default from the delivery URL: it points at
+		// the operator's live claude-wrapper on 127.0.0.1:18090, which on a running Mac
+		// is a real service. Unpinned, the suite's watcher probed and delivered through
+		// the LIVE wrapper and its stub never saw the request — measured 2026-12-14:
+		// 38 specs failed, cascading from one answer that never settled. The stub speaks
+		// the same three routes (Probe, AnswerViaWrapper, DeliverMessage), so pinning it
+		// here is the same hermeticity the other flags already give.
+		"-attention-wrapper-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
 		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
 		// Empty disables the legacy pane-addressed jump listener. It is passed
