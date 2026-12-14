@@ -108,6 +108,11 @@ INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The census-manager-mode reading is a client binary installed from this repo:
+# the Go port of claude-supervisor's scripts/census-manager-mode.py. It has its
+# own target (install-census-manager-mode) so a client install never swaps the
+# daemon binary.
+INSTALL_CENSUS_MANAGER_MODE_BIN ?= $(HOME)/.local/bin/attention-controller-census-manager-mode
 # The plugin-version-census reading is a client binary installed from this repo:
 # the Go port of claude-supervisor's scripts/plugin-version-census.py. It has its
 # own target (install-plugin-version-census) so a client install never swaps the
@@ -317,6 +322,21 @@ install-board-count:
 		codesign --verify --strict "$$stage"; \
 		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-board-count" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the census-manager-mode reading, so installing
+# it never swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-census-manager-mode
+install-census-manager-mode:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_CENSUS_MANAGER_MODE_BIN))"
+	@set -e; \
+		stage="$(INSTALL_CENSUS_MANAGER_MODE_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/census-manager-mode; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-census-manager-mode "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_CENSUS_MANAGER_MODE_BIN)"
 
 # Builds, signs and installs ONLY the plugin-version-census reading, so installing
 # it never swaps the daemon binary. Mirrors the board-count staging block.

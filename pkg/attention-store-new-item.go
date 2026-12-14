@@ -141,12 +141,45 @@ func (a *attentionStore) resolveTarget(
 			target = next
 		}
 	}
+	target = reserveFleetForOperator(target, request.InterruptClass)
 	after, escalates := target.EscalateAfter()
 	if !escalates {
 		return target, nil
 	}
 	escalateAt := now.Add(after)
 	return target, &escalateAt
+}
+
+// reserveFleetForOperator returns the target to store, replacing a `fleet`
+// resolution with the operator for every class a manager answers from the board
+// — an approve, a pick or an ack.
+//
+// ⚠️ The fleet tier answers no answerable card. The answer side's scope test
+// (`claude-supervisor` `scripts/gate-answer-check.py`, `manager_subjects()`)
+// builds its subject set from `goal:`/`topic:` prefixes, so a card targeted
+// `fleet` is refused by every manager with `target 'fleet' is not this
+// manager's subject`. Such a card could then only reach an answerer by climbing
+// goal 120 s + topic 300 s + fleet 600 s = 1020 s — exactly the headless
+// worker's park budget, so it arrived as the worker gave up and the push it was
+// holding never ran (card 01a5f8a0, worker 108d79cf, 2026-12-14).
+//
+// The operator is terminal, so the returned target carries no `escalate_at` and
+// the climb is never entered. A `permission` card is included: it is
+// `approve`-class, it reaches this point only after its own classifier path has
+// already cleared it, and the fleet tier cannot answer it for the same reason.
+//
+// ⚠️ It is a function rather than an inline branch because `resolveTarget` sits
+// at the `gocognit` limit — the decision belongs here, not as a second nesting
+// level in the caller.
+func reserveFleetForOperator(target Target, class InterruptClass) Target {
+	if target != FleetTarget {
+		return target
+	}
+	switch class {
+	case ApproveInterruptClass, PickInterruptClass, AckInterruptClass:
+		return OperatorTarget
+	}
+	return target
 }
 
 // permissionTierIsManager reports whether the classifier placed this card at or
