@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.154.0
 
 - fix: **an empty `-vault-name` now really disables every vault-api read, so a binary started with no vault builds an empty task index.** `buildFromAPI` short-circuits on an empty name — which is what the flag's own usage text already claimed — instead of reading whatever the service served. The e2e suite starts the binary with no vault and depends on an empty index, so on any machine running vault-api it read the LIVE vault, resolved targets to managers, and the board rendered zero operator rows: a pristine `origin/master` control failed 51 specs with `0 to equal 1`, and the branch failed earlier, in `BeforeSuite`, because the vault read pushed `build-task-index` past the 30 s readiness deadline. CI passed only because nothing listens on `:9091` there. `fixtureTaskIndex` now passes a non-empty name, since `""` is the no-read state. The e2e harness also pins `-attention-wrapper-url` at its own stub — that flag defaulted to the operator's live claude-wrapper on `:18090`, so on a running Mac the watcher probed and delivered through the real service and 38 specs cascaded from one answer that never settled. Change set: `pkg/task-index-vaultapi.go`, `pkg/task-index-vaultapi_test.go`, `pkg/task-index-fixture_test.go`, `e2e/board_test.go`, `CHANGELOG.md`.
 
