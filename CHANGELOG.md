@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.157.2
 
 - fix: **the frontend Playwright harness now registers the real answer-delivery arm, so an answered card settles out of `open` and leaves the board.** `answered` means DELIVERED: an answer carrying something to deliver is HELD (`open` + `answered_at`) until an arm observes delivery and `SettleAnswer` moves it, and the board renders a held card by design (`card-states.spec.ts:15`). The suite ran with `-attention-wrapper-url ""`, which registered no arm at all, so every answered card stayed held forever and the five specs asserting the card leaves the board (`answer-form.spec.ts:17`, `:38`, `:82`, `filters.spec.ts:21`, `live-channel.spec.ts:30`) timed out at `toHaveCount(0)`. `frontend/e2e/global-setup.ts` now starts a stub claude-wrapper (the three routes the arm calls: Probe, AnswerViaWrapper, DeliverMessage — mirroring the Go suite's `wrapperStub`) and passes `-probe-mode -probe-delivery-url <stub> -attention-wrapper-url <stub>`, the Go suite's own mechanism, which also keeps the run hermetic by skipping the arms that read outside the datadir. `frontend/e2e/support.ts` additionally targets the fixture push at the operator (`operator_only: true`), without which no pushed card renders on the board. Falsifiable: `npx playwright test` in `frontend/` reports **51 passed / 0 failed** with no spec file or `playwright.config.ts` changed, no `test.skip`, no raised timeout. Change set: `frontend/e2e/global-setup.ts`, `frontend/e2e/support.ts`, `CHANGELOG.md`. Task: 35b9b623-9f92-45ab-bf2d-90cf2fab1e42
 
