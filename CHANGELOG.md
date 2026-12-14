@@ -8,11 +8,9 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.155.2
+## Unreleased
 
 - docs: **`docs/release-process.md` now says how to tell a finished release from a started one.** `make release` reports success when goreleaser exits, which is not the same thing: the three checks it documents are the tag's asset list, the tap cask's `version`, and the installed binaries' designated requirements — plus the two traps the first signed release hit, that the tap clone only advances on `brew update` (without it `brew upgrade --cask` reports "already up to date" and installs nothing) and that the tap push prints `Bypassed rule violations`, which is the established path rather than a failure. Change set: `docs/release-process.md`, `CHANGELOG.md`. Task: e5b3c918-6f27-4a4d-b0c2-3d81f7a94e56
-
-## v0.155.2
 
 - fix: **the vault-api task index measures its resync window from the last COMPLETE read, so a rename or a delete converges instead of staying invisible forever.** `builtAt` doubles as the delta window and every delta refresh installs and moves it, so measuring the 5-minute resync from `builtAt` reset the clock every 30 s and the complete read never fired on a busy daemon — the one thing the delta read cannot see is a page that moved or went away. A new `resyncedAt` advances only when a full build installs, seeded by the boot build. Found while executing the vault-conversion task's live convergence criterion: the delta read carries a changed-since cursor, so a rename or a delete can only ever converge on a complete read — and that read was never happening on a daemon with traffic. The new spec fails on the old `builtAt` reading (`Expected <bool>: false to be true`) and passes on this one. Change set: `pkg/task-index.go`, `pkg/task-index-vaultapi.go`, `pkg/task-index-refresh_test.go`, `CHANGELOG.md`. Task: accecef0-82bf-4555-9cbd-f58f17827c92
 
