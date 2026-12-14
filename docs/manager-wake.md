@@ -198,6 +198,11 @@ hourly re-emit and the repeated store drain, not the first wake.
   counts as one wake, is not refunded, and is not retyped as if it had never been sent. The exact
   line goes on the wake record before the text enters the pane, so the next attempt — on this process
   or after a restart — proves whether that line already landed instead of typing it a second time.
+  The per-pane record of that line is durable, so a restart restores it; a composer whose rows are a
+  strict **prefix** of the recorded line is completed by typing only the missing remainder before the
+  Enter, never submitted truncated and never retyped whole. A draft that is not a prefix of the
+  recorded line belongs to a human and is never touched, and a `[Pasted text #N]` placeholder is
+  opaque — the delivery reports it uncertain rather than clearing text it cannot prove it wrote.
 
 ## Failure directions
 
