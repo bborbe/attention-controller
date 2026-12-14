@@ -80,8 +80,22 @@ var _ = Describe("plugin-version-census", func() {
 	It("newestMarker picks the newest marker by mtime for one pid", func() {
 		writeMarker("0.9.0", 7)
 		writeMarker("0.114.1", 7)
-		oldPath := filepath.Join(cacheDir, "claude-supervisor", "supervisor", "0.9.0", ".in_use", "7")
-		newPath := filepath.Join(cacheDir, "claude-supervisor", "supervisor", "0.114.1", ".in_use", "7")
+		oldPath := filepath.Join(
+			cacheDir,
+			"claude-supervisor",
+			"supervisor",
+			"0.9.0",
+			".in_use",
+			"7",
+		)
+		newPath := filepath.Join(
+			cacheDir,
+			"claude-supervisor",
+			"supervisor",
+			"0.114.1",
+			".in_use",
+			"7",
+		)
 		// Force distinct mtimes: 0.9.0 older, 0.114.1 newer — the reading must follow
 		// mtime, not the lexicographically-larger version string.
 		Expect(os.Chtimes(oldPath, mustTime(1000), mustTime(1000))).To(Succeed())

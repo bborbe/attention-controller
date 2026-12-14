@@ -6,7 +6,12 @@ package pkg
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -76,6 +81,14 @@ func (f *sweepGateFakeClient) ListGoals(_ context.Context) ([]vaultapi.GoalItem,
 
 func (f *sweepGateFakeClient) ListTopics(_ context.Context) ([]vaultapi.TopicItem, error) {
 	return f.topics, nil
+}
+
+func (f *sweepGateFakeClient) GetPage(
+	_ context.Context,
+	_ string,
+	path string,
+) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{Path: path}, nil
 }
 
 var _ = Describe("sweep gate classifier port", func() {
@@ -241,5 +254,101 @@ var _ = Describe("sweep gate classifier port", func() {
 			// answers membership on its own.
 			Expect(client.getTaskCalls).To(Equal(0))
 		})
+	})
+})
+
+// sweepGateListServer answers the list endpoints with one fixed shape, so the
+// unready-index specs exercise the REAL client and the REAL classifier over the
+// wire rather than a hand-written fake that could not carry an index age.
+func sweepGateListServer(status int, goals, topics, tasks string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			switch r.URL.Path {
+			case "/api/v1/tasks":
+				_, _ = w.Write([]byte(tasks))
+			case "/api/v1/topics":
+				_, _ = w.Write([]byte(topics))
+			default:
+				_, _ = w.Write([]byte(goals))
+			}
+		},
+	))
+}
+
+var _ = Describe("sweep gate unready index", func() {
+	ctx := context.Background()
+
+	// classifyFailOpen runs the real classifier against the stub and returns the
+	// fail-open line it emitted — the reason the gate actually reports.
+	classifyFailOpen := func(server *httptest.Server, subject string) string {
+		classifier := NewSweepGateGoClassifier(
+			vaultapi.NewClient(server.URL, ""), nil, libtime.NewCurrentDateTime(),
+		).WithGateFeed(sweepGateFakeFeed{})
+		result, err := classifier.Classify(
+			ctx, subject, "private-personal", "", GinkgoT().TempDir(),
+		)
+		Expect(err).To(BeNil())
+		Expect(result.ExitCode).To(Equal(sweepGateClassifyActionableCode))
+		return result.Output
+	}
+
+	It("names the index when vault-api answers 503 starting", func() {
+		server := sweepGateListServer(
+			http.StatusServiceUnavailable,
+			`{"status":"starting"}`,
+			`{"status":"starting"}`,
+			`{"status":"starting"}`,
+		)
+		defer server.Close()
+
+		line := classifyFailOpen(server, "Some Goal")
+		Expect(line).To(ContainSubstring("vault-api index not ready"))
+		Expect(line).To(ContainSubstring("/api/v1/goals"))
+		Expect(line).NotTo(ContainSubstring("no subject page"))
+	})
+
+	It("names the index when index_age_seconds exceeds the threshold", func() {
+		stale := int64(SweepGateIndexStaleThreshold/time.Second) + 1
+		body := fmt.Sprintf(`{"items":[],"total":0,"index_age_seconds":%d}`, stale)
+		server := sweepGateListServer(http.StatusOK, body, body, body)
+		defer server.Close()
+
+		line := classifyFailOpen(server, "Some Goal")
+		Expect(line).To(ContainSubstring("vault-api index is stale"))
+		Expect(line).To(ContainSubstring(fmt.Sprintf("index_age_seconds=%d", stale)))
+		Expect(line).To(ContainSubstring(fmt.Sprintf(
+			"exceeds %d", int64(SweepGateIndexStaleThreshold/time.Second),
+		)))
+		Expect(line).NotTo(ContainSubstring("no subject page"))
+	})
+
+	It("still reports no subject page on a healthy index", func() {
+		fresh := `{"items":[],"total":0,"index_age_seconds":10}`
+		server := sweepGateListServer(http.StatusOK, fresh, fresh, fresh)
+		defer server.Close()
+
+		line := classifyFailOpen(server, "Some Goal")
+		Expect(line).To(ContainSubstring("no subject page"))
+		Expect(line).NotTo(ContainSubstring("index is stale"))
+		Expect(line).NotTo(ContainSubstring("index not ready"))
+	})
+
+	It("resolves a present subject on a healthy index", func() {
+		server := sweepGateListServer(
+			http.StatusOK,
+			`{"items":[{"title":"Some Goal","vault":"private-personal"}],"total":1,"index_age_seconds":10}`,
+			`{"items":[],"total":0,"index_age_seconds":10}`,
+			`{"items":[],"total":0,"index_age_seconds":10}`,
+		)
+		defer server.Close()
+
+		branch, members, err := SweepGateResolveSubject(
+			ctx, vaultapi.NewClient(server.URL, ""), "private-personal", "Some Goal",
+		)
+		Expect(err).To(BeNil())
+		Expect(branch).To(Equal(SweepGateSubjectGoal))
+		Expect(members).To(Equal([]string{"Some Goal"}))
 	})
 })

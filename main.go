@@ -152,6 +152,19 @@ type application struct {
 	// provenance read, which is a different failure.
 	UnforwardedStateDir string `required:"false" arg:"unforwarded-state-dir" env:"UNFORWARDED_STATE_DIR" usage:"directory the unforwarded-closers job scans for attention event logs (empty resolves to ~/.claude/state/attention)"`
 
+	// SweepGateStateDir overrides the root the sweep-gate notify job writes its
+	// per-vault state under. Empty resolves to DefaultStateRoot(home), i.e.
+	// ~/Library/Application Support/attention-controller — the deployed board's
+	// own tree.
+	//
+	// ⚠️ It exists for the e2e harness, and only for it. An e2e run that leaves
+	// it empty writes its ledger rows, snapshots and digests into the production
+	// store, interleaved with the running board's own writes, where a real
+	// classifier reads a test row as real. It is a flag rather than a HOME
+	// override because moving HOME would also move the job's `personal` vault
+	// path and its manager-wake script path, leaving the job enumerating nothing.
+	SweepGateStateDir string `required:"false" arg:"sweep-gate-state-dir" env:"SWEEP_GATE_STATE_DIR" usage:"root the sweep-gate notify job writes per-vault state under (empty resolves to ~/Library/Application Support/attention-controller)"`
+
 	// VaultDir is the directory holding the vault whose task files record the
 	// session each task belongs to. ⚠️ Deliberately without a `default:`, unlike
 	// SessionsDir and AttentionStateDir: an unset vault is a legitimate state,
@@ -1437,6 +1450,7 @@ func (a *application) addInProcessJobs(
 	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
 		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
 		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
+		a.SweepGateStateDir,
 	)
 	if err != nil {
 		return errors.Wrap(ctx, err, "create sweep gate notify job failed")

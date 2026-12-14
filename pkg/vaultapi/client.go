@@ -19,7 +19,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -148,6 +150,19 @@ type TaskDocument struct {
 	Body        string                 `json:"body"`
 }
 
+// PageDocument is one page's markdown as GET /api/v1/pages/{path} serves it.
+//
+// Only Content is declared, and deliberately: the endpoint also returns `links`
+// and `embeds` for a renderer, which nothing here reads, and pinning them would
+// make a renderer-shaped change break a parser that only wants the text. Content
+// carries the whole page — the frontmatter block included — so a caller can read
+// a key the list endpoints do not project (a goal's `topics:`) or a body section
+// they do not serve (a topic's `## Goals`).
+type PageDocument struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
 // GoalItem is one goal page as vault-api's list endpoint reports it.
 type GoalItem struct {
 	ID              string   `json:"id"`
@@ -168,9 +183,13 @@ type GoalItem struct {
 
 // TopicItem is one topic page as vault-api's list endpoint reports it.
 //
-// ⚠️ Goals is the topic's own `## Goals` membership, which is what makes a
-// topic the rung above a goal: the index resolves a task's topic by asking
-// which topic lists the task's goal.
+// ⚠️ Goals is the topic page's frontmatter `goals:` list, NOT its `## Goals`
+// body — vault-api projects only the frontmatter key. The two disagree often:
+// measured 2026-12-13, 1 of 37 topics carried `goals:` frontmatter while 29
+// carried goals in the body, so a reader that trusts this field alone resolves
+// almost nothing. Pages.TopicOfGoal is the reader: it checks this list first
+// because it is free, then falls back to the body and to the goal's own
+// `topics:`.
 type TopicItem struct {
 	ID              string   `json:"id"`
 	Title           string   `json:"title"`
@@ -201,6 +220,17 @@ type Client interface {
 	ListGoals(ctx context.Context) ([]GoalItem, error)
 	// ListTopics returns every topic page.
 	ListTopics(ctx context.Context) ([]TopicItem, error)
+	// GetPage returns one page's markdown by vault-relative path, e.g.
+	// "23 Topics/Development Pipeline Throughput.md".
+	//
+	// ⚠️ `vault` is not optional in a multi-vault deployment. The list endpoints
+	// report pages from every vault the service serves, while `/pages/{path}`
+	// resolves against the PRIMARY vault unless told otherwise — so reading a
+	// topic that lives in another vault without naming it answers 404, not 200.
+	// Measured 2026-12-14: 330 such 404s in ~1 h, every one a topic the list had
+	// just handed over. Pass the item's own `Vault`; an empty vault keeps the
+	// single-vault behaviour.
+	GetPage(ctx context.Context, vault, path string) (PageDocument, error)
 }
 
 // listResponse is vault-api's envelope around every list endpoint.
@@ -268,6 +298,34 @@ type client struct {
 	baseURL       string
 	gatewaySecret string
 	httpClient    *http.Client
+
+	// ageMu guards the lastIndexAge pair. One client is shared by every job in
+	// the process, so the age is recorded under the lock rather than as a bare
+	// field.
+	ageMu         sync.Mutex
+	lastIndexAge  int64
+	lastIndexAgeS bool
+}
+
+// LastIndexAgeSeconds reports the `index_age_seconds` carried by the most recent
+// list response this client decoded, and whether any list response was seen.
+//
+// ⚠️ It is deliberately NOT on the Client interface. The age is a property of a
+// response this client already read, and adding a method to the interface would
+// force every test fake in the repo to grow a stub for it. Callers that need the
+// signal type-assert it.
+func (c *client) LastIndexAgeSeconds() (int64, bool) {
+	c.ageMu.Lock()
+	defer c.ageMu.Unlock()
+	return c.lastIndexAge, c.lastIndexAgeS
+}
+
+// recordIndexAge stores the age one list response carried.
+func (c *client) recordIndexAge(seconds int64) {
+	c.ageMu.Lock()
+	defer c.ageMu.Unlock()
+	c.lastIndexAge = seconds
+	c.lastIndexAgeS = true
 }
 
 // ListTasks implements Client.
@@ -319,6 +377,7 @@ func (c *client) ListGoals(ctx context.Context) ([]GoalItem, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list goals failed")
 	}
+	c.recordIndexAge(response.IndexAgeSeconds)
 	return response.Items, nil
 }
 
@@ -328,7 +387,83 @@ func (c *client) ListTopics(ctx context.Context) ([]TopicItem, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list topics failed")
 	}
+	c.recordIndexAge(response.IndexAgeSeconds)
 	return response.Items, nil
+}
+
+// GetPage implements Client.
+func (c *client) GetPage(ctx context.Context, vault, path string) (PageDocument, error) {
+	if strings.TrimSpace(path) == "" {
+		return PageDocument{}, errors.New(ctx, "get page: path is empty")
+	}
+	query := url.Values{}
+	if strings.TrimSpace(vault) != "" {
+		query.Set("vault", vault)
+	}
+	document, err := getJSON[PageDocument](
+		ctx, c, "/api/v1/pages/"+escapePagePath(path), query,
+	)
+	if err != nil {
+		return PageDocument{}, errors.Wrapf(ctx, err, "get page %s failed", path)
+	}
+	return document, nil
+}
+
+// escapePagePath escapes each segment of a vault-relative path and leaves the
+// separators alone.
+//
+// ⚠️ Not url.PathEscape on the whole string: it encodes the slashes too, and the
+// server's `{path:.+}` route then sees one segment named
+// "23%20Topics%2FSome%20Topic.md" and answers 404. Only the spaces and other
+// reserved bytes inside a segment need escaping.
+func escapePagePath(path string) string {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
+// UnreadyIndexError reports that vault-api answered from an index that is not
+// ready yet, as opposed to failing for any other reason.
+//
+// ⚠️ It exists so a caller can tell "the index could not answer" from "the index
+// answered and the page is not in it". Before this type both arrived as one
+// opaque string, and the sweep gate reported an unready index as
+// `no subject page` for every subject in flight (2026-12-13, 28 of 34 ledgers).
+type UnreadyIndexError struct {
+	// Path is the request path that was answered unready.
+	Path string
+	// Status is the HTTP status vault-api answered with.
+	Status int
+	// Body is the truncated response body, which carries vault-api's own
+	// `{"status":"starting"}` marker when that is how it reported unreadiness.
+	Body string
+}
+
+// Error implements error.
+func (e *UnreadyIndexError) Error() string {
+	return "vault-api index not ready: " + e.Path +
+		" answered " + strconv.Itoa(e.Status) + ": " + truncate(e.Body, 200)
+}
+
+// UnreadyIndexErrorOf returns the UnreadyIndexError err is or wraps, or nil.
+func UnreadyIndexErrorOf(err error) *UnreadyIndexError {
+	var target *UnreadyIndexError
+	if errors.As(err, &target) {
+		return target
+	}
+	return nil
+}
+
+// isUnreadyIndexAnswer reports whether a non-2xx answer means the index is not
+// ready: the service's own 503, or any answer whose body carries the
+// `{"status":"starting"}` marker.
+func isUnreadyIndexAnswer(status int, body []byte) bool {
+	if status == http.StatusServiceUnavailable {
+		return true
+	}
+	return strings.Contains(string(body), `"status":"starting"`)
 }
 
 // getJSON performs one GET and decodes the JSON body into T.
@@ -370,6 +505,13 @@ func getJSON[T any](
 		return zero, errors.Wrapf(ctx, err, "read %s body failed", path)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if isUnreadyIndexAnswer(response.StatusCode, body) {
+			return zero, &UnreadyIndexError{
+				Path:   path,
+				Status: response.StatusCode,
+				Body:   string(body),
+			}
+		}
 		return zero, errors.Errorf(
 			ctx, "request %s answered %d: %s",
 			path, response.StatusCode, truncate(string(body), 200),

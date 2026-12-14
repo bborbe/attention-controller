@@ -109,6 +109,17 @@ type taskIndex struct {
 	refreshMu sync.Mutex
 	// builtAt is the clock reading at which the serving index was published.
 	builtAt libtime.DateTime
+	// resyncedAt is the clock reading at which the serving index was last built
+	// from a COMPLETE read, and it is the clock the resync window measures from.
+	//
+	// ⚠️ It is deliberately NOT builtAt. Every delta refresh installs and so moves
+	// builtAt; measuring the resync window from builtAt therefore reset the
+	// 5-minute clock every 30 s, and on a busy daemon the complete read NEVER
+	// fired. Measured 2026-12-14 by SC4(b): a renamed probe page still resolved
+	// under its old name and a deleted one still resolved at all, both six minutes
+	// after the change — a delete or rename was invisible forever, which is the
+	// one thing the delta read cannot see.
+	resyncedAt libtime.DateTime
 	// lastAttemptAt is the clock reading of the most recent refresh ATTEMPT,
 	// successful or not. refreshDue consults it so a failing build cannot turn a
 	// per-window refresh into a per-lookup one.

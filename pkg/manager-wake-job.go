@@ -949,6 +949,35 @@ func managerOpenSessionSet(items Items) map[string]struct{} {
 	return set
 }
 
+// managerAnsweredSessionSet is the set of sessions whose open store items are
+// ALL answered — the card was answered but no arm has delivered or closed it.
+//
+// ⚠️ It is the answered-ONLY set, not "holds an answered card". A session with
+// one answered card and one unanswered one is NOT in it, because the unanswered
+// card is a gate nobody has answered; row 1 must keep holding that session.
+func managerAnsweredSessionSet(items Items) map[string]struct{} {
+	open := make(map[string]struct{}, len(items))
+	unanswered := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		session := sessionIDFromItem(item)
+		if session == "" {
+			continue
+		}
+		open[session] = struct{}{}
+		if item.AnsweredAt == nil {
+			unanswered[session] = struct{}{}
+		}
+	}
+	answered := make(map[string]struct{}, len(open))
+	for session := range open {
+		if _, held := unanswered[session]; held {
+			continue
+		}
+		answered[session] = struct{}{}
+	}
+	return answered
+}
+
 // wakeProducerKey groups an item by the session that raised it. An item naming
 // no session is grouped with the other session-less items.
 func wakeProducerKey(item Item) string {

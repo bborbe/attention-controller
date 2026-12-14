@@ -83,13 +83,7 @@ func managerTierAnswerGraceRefused(
 	if attempt == nil {
 		return false
 	}
-	heldCarrier := ""
-	if attempt.Held != nil {
-		heldCarrier = attempt.Held.Carrier
-	} else if attempt.Settled == nil && attempt.Outcome == HeldOutcome {
-		heldCarrier = attempt.Carrier
-	}
-	if heldCarrier != routineBashRuleTierManager {
+	if heldCarrierOf(attempt) != routineBashRuleTierManager {
 		return false
 	}
 	if operatorArm(answeredBy) || managerArm(answeredBy) {
@@ -256,6 +250,87 @@ func heldCloseAllowed(
 		ctx,
 		ErrHeldCardNeverAttempted,
 		"item %s holds an undelivered answer no delivery arm has looked at; it becomes closable once an arm records an attempt",
+		itemID,
+	)
+}
+
+// heldCarrierOf returns the carrier that recorded the manager-tier hold, reading
+// the durable Held marker first and the legacy top-level fields only when no Held
+// record exists.
+//
+// ⚠️ ONE definition for both guards that ask the question — the answer-grace
+// refusal and the close-before-dispatch refusal. A second copy would drift, and
+// the two would disagree about whether a gate is held the moment the legacy
+// fallback changes.
+func heldCarrierOf(attempt *DeliveryAttempt) string {
+	if attempt == nil {
+		return ""
+	}
+	if attempt.Held != nil {
+		return attempt.Held.Carrier
+	}
+	if attempt.Settled == nil && attempt.Outcome == HeldOutcome {
+		return attempt.Carrier
+	}
+	return ""
+}
+
+// managerTierCloseAllowed refuses an ARM-LESS, REASON-LESS close of a
+// `permission` gate the routine policy held for a manager (`rule=tier-manager`)
+// that no manager has answered yet.
+//
+// ⚠️ This is the close-path sibling of managerTierAnswerGraceRefused. That guard
+// stops an automated arm from ANSWERING a held gate inside the grace window; this
+// one stops the producer from CLOSING it outright. Both are needed because the
+// close, not the answer, is what actually retires the card: the event feed's
+// producer-side clear names no arm, and without this refusal it retires the held
+// gate 30–90 s after it was raised, before the manager can be dispatched —
+// measured 2026-12-14: 5,419 of 7,129 `rule=tier-manager` gates in a 7-day window
+// closed with no answer, every one via this arm-less close, 16 min to 24 h before
+// the gate's own `expires_at`.
+//
+// ⚠️ A REASON is exempt, and that exemption is load-bearing: `CloseWithReason` is
+// the expiry sweep and the question reconciler, both of which end the card for a
+// real reason (`expired`, `question_closed`) rather than the producer withdrawing
+// it. Only the arm-less, reason-less withdrawal is refused, so a genuinely
+// resolved question and a card past its deadline still retire normally.
+func managerTierCloseAllowed(
+	ctx context.Context,
+	item Item,
+	itemID ItemID,
+	answeredBy string,
+	reason CloseReason,
+	attempt *DeliveryAttempt,
+	attemptErr error,
+) error {
+	if item.AnswerMechanism != PermissionAnswerMechanism {
+		return nil
+	}
+	// A reason names a real close path (expiry, reconcile) — never the producer
+	// withdrawal this guard exists to stop.
+	if reason != "" {
+		return nil
+	}
+	// An operator or manager arm is entitled to settle the gate.
+	if operatorArm(answeredBy) || managerArm(answeredBy) {
+		return nil
+	}
+	// An already-answered card is the held-card path, guarded by heldCloseAllowed.
+	if item.AnsweredAt != nil {
+		return nil
+	}
+	// An unreadable trail is not evidence of a hold; fail open here, as the answer
+	// guard does, so a store read fault cannot strand a closeable card.
+	if attemptErr != nil || attempt == nil {
+		return nil
+	}
+	if heldCarrierOf(attempt) != routineBashRuleTierManager {
+		return nil
+	}
+	return errors.Wrapf(
+		ctx,
+		ErrManagerTierCloseBeforeDispatch,
+		"item %s is held for a manager (rule=tier-manager) and not yet answered; an arm-less close cannot retire it before dispatch",
 		itemID,
 	)
 }
