@@ -56,9 +56,11 @@ const (
 	e2eTabSessionID = "22222222-2222-4222-8222-222222222222"
 	// e2eProducerID is the producer every fixture item is pushed under.
 	e2eProducerID = "e2e-producer"
-	// switchSelector is the board's Hide-answered control. It is a
-	// role="switch" button, not a checkbox.
-	switchSelector = "button[data-board-filter]"
+	// hideNoneSelector and hideAllSelector are the two ends of the board's
+	// three-level answered control: `none` shows every card, `all` (the
+	// default) hides every answered card.
+	hideNoneSelector = `button[data-hide-level="none"]`
+	hideAllSelector  = `button[data-hide-level="all"]`
 	// speakSelector is the read-aloud control, present only when -tts-url is set.
 	speakSelector = "button[data-speak]"
 	// infoToggleSelector is the card's info affordance — the `i` button at the
@@ -122,10 +124,10 @@ var (
 	proc        *exec.Cmd
 	tts         *ttsStub
 	wrapper     *wrapperStub
-	// permGateSeq numbers the permission cards a spec pushes, so each card's
-	// RequestID tracks the wrapperStub's per-session counter (which advances on
-	// each /answer). Reset per spec alongside wrapper.reset().
-	permGateSeq int
+	// permGateSeq numbers the permission cards a spec pushes per session, so each
+	// card's RequestID tracks the wrapperStub's per-session counter (which
+	// advances on each /answer). Reset per spec alongside wrapper.reset().
+	permGateSeq map[string]int
 
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -513,7 +515,7 @@ var _ = BeforeEach(func() {
 	// SC2 asserts `wrapper.deliveries()` after one answered permission card; without
 	// this reset the counter accumulates across specs and the assertion is meaningless.
 	wrapper.reset()
-	permGateSeq = 0
+	permGateSeq = map[string]int{}
 })
 
 // nextPermGate returns the gate request id for the next permission card a spec
@@ -523,8 +525,8 @@ var _ = BeforeEach(func() {
 // id its gate will report at delivery time, or `deliverPermission` fails closed
 // ("no gate request id") and the card never settles.
 func nextPermGate(sessionID string) string {
-	permGateSeq++
-	return fmt.Sprintf("req-%s-%d", sessionID, permGateSeq)
+	permGateSeq[sessionID]++
+	return fmt.Sprintf("req-%s-%d", sessionID, permGateSeq[sessionID])
 }
 
 var _ = AfterSuite(func() {
@@ -691,6 +693,12 @@ func pushQuestions(payload, dedupKey string) string {
 // reach question-bearing cards too, so the helper has to speak both shapes or
 // those specs fail on the guard rather than on the thing they assert.
 func answer(itemID string) {
+	// An item that already carries an answer (store-held: open + answered_at)
+	// rejects a second answer with 409; the cleanup loops that walk the open set
+	// must skip it rather than fail on the guard.
+	if getItem(itemID).AnsweredAt != nil {
+		return
+	}
 	questions := getItem(itemID).Questions
 	if len(questions) == 0 {
 		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
@@ -1067,7 +1075,7 @@ var _ = Describe("the attention board", func() {
 	})
 
 	It(
-		"returns a parked answered card to the DOM when the Hide answered switch is clicked",
+		"returns a parked answered card to the DOM when the Hide none level is clicked",
 		func() {
 			itemID := push("e2e: the switch case", "e2e-switch")
 			answer(itemID)
@@ -1081,14 +1089,14 @@ var _ = Describe("the attention board", func() {
 			// with every line of inline JS deleted.
 			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(0))
 
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 
 			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 		},
 	)
 
 	It(
-		"rebuilds the kind link after the Hide answered switch rewrites the URL",
+		"rebuilds the kind link after the answered control rewrites the URL",
 		func() {
 			// ⚠️ The kind link's href is server-rendered from the load-time
 			// request, while the answered switch rewrites the query with
@@ -1103,9 +1111,9 @@ var _ = Describe("the attention board", func() {
 			page := newPage("")
 			defer func() { _ = page.Close() }()
 
-			// Toggle Hide answered OFF: the URL gains hide=none, and the kind
+			// Pick the Hide none level: the URL gains hide=none, and the kind
 			// link must be rebuilt from it.
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 			Eventually(func() string { return page.URL() }).Should(ContainSubstring("hide=none"))
 
 			// ⚠️ The assertion that actually catches the defect: FOLLOW the
@@ -1125,7 +1133,7 @@ var _ = Describe("the attention board", func() {
 		"keeps the hide choice when the kind link is followed from the managers-only view",
 		func() {
 			// The other direction, and the one the review named second: from the
-			// managers-only view, toggling Hide answered OFF and then following
+			// managers-only view, picking Hide none and then following
 			// the link must land on the all-kinds view with the answered records
 			// still showing, not silently re-hide them.
 			itemID := push("e2e: the kind link back", "e2e-kind-link-back")
@@ -1134,7 +1142,7 @@ var _ = Describe("the attention board", func() {
 			page := newPage("?producer_kind=manager")
 			defer func() { _ = page.Close() }()
 
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 			Eventually(func() string { return page.URL() }).Should(ContainSubstring("hide=none"))
 
 			Expect(page.Locator(`[data-board-kind]`).Click()).To(Succeed())
@@ -1369,7 +1377,7 @@ var _ = Describe("the attention board", func() {
 	// its own all-answered precondition, then pushes and answers one fresh card
 	// so the toggle has exactly one parked record to restore.
 	It(
-		"replaces the empty statement with the parked record when the Hide answered switch is clicked",
+		"replaces the empty statement with the parked record when the Hide none level is clicked",
 		func() {
 			for _, itemID := range openItemIDs() {
 				answer(itemID)
@@ -1389,7 +1397,7 @@ var _ = Describe("the attention board", func() {
 			Eventually(func() int { return emptyStateCount(page) }).
 				WithTimeout(5 * time.Second).Should(Equal(1))
 
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 
 			// The record returns and the statement is gone.
 			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
@@ -2367,12 +2375,12 @@ var _ = Describe("the attention board", func() {
 		Expect(disabled).To(BeFalse())
 	})
 
-	// The live half of the decoupling: toggling Hide answered OFF in a browser
+	// The live half of the decoupling: picking the Hide none level in a browser
 	// must leave the flag switch on and keep flagged cards parked. The server
 	// render alone cannot show this — it is the client state that used to
 	// recompute flagsOn from hideOn.
 	It(
-		"keeps the flag switch on and flagged rows parked when Hide answered is toggled off",
+		"keeps the flag switch on and flagged rows parked when the Hide none level is picked",
 		func() {
 			answeredID := push("e2e: the answered card to un-hide", "e2e-decouple-answered")
 			flaggedID := push("e2e: the open flagged card to keep parked", "e2e-decouple-flagged")
@@ -2382,20 +2390,21 @@ var _ = Describe("the attention board", func() {
 			page := newPage("")
 			defer func() { _ = page.Close() }()
 
-			answeredSwitch := page.Locator("[data-board-filter]")
+			hideAll := page.Locator(hideAllSelector)
+			hideNone := page.Locator(hideNoneSelector)
 			flagSwitch := page.Locator("[data-flag-filter]")
 
 			// The landing state for this page: both filters on (newPage opts into
 			// the all-kinds view, so this case is not about the kind filter).
 			Eventually(func() (string, error) {
-				return answeredSwitch.GetAttribute("aria-checked")
+				return hideAll.GetAttribute("aria-checked")
 			}).Should(Equal("true"))
 			Expect(flagSwitch.GetAttribute("aria-checked")).To(Equal("true"))
 			Eventually(func() int { return rowCount(page, answeredID) }).Should(Equal(0))
 			Eventually(func() int { return rowCount(page, flaggedID) }).Should(Equal(0))
 
 			// Un-hide the answered records.
-			Expect(answeredSwitch.Click()).To(Succeed())
+			Expect(hideNone.Click()).To(Succeed())
 			Eventually(func() string { return page.URL() }).Should(ContainSubstring("hide=none"))
 			Eventually(func() int { return rowCount(page, answeredID) }).Should(Equal(1))
 

@@ -83,19 +83,15 @@ func storedItem(itemID string) pkg.Item {
 }
 
 // answeredItem waits until the store records the item as answered and returns it.
-//
-// ⚠️ The window is wider than Gomega's 1 s default because a permission card's
-// Allow/Deny is HELD client-side for 4.5 s before the answer is sent
-// (frontend/src/useHeldAnswer.ts HOLD_MS). A 1 s window timed out on a card the
-// board was answering correctly, so the assertion named the hold rather than the
-// stored shape it exists to check. Every other card answers on the click and
-// still returns immediately.
+// The timeout clears the permission cards' 4.5 s client-side hold plus the
+// delivery arm's poll, so an Allow/Deny click is not read as a failure while
+// the answer is still held.
 func answeredItem(itemID string) pkg.Item {
 	var item pkg.Item
 	Eventually(func() pkg.State {
 		item = storedItem(itemID)
 		return item.State
-	}, "15s").Should(Equal(pkg.AnsweredState))
+	}, "10s", "100ms").Should(Equal(pkg.AnsweredState))
 	return item
 }
 
@@ -734,7 +730,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 				Payload:         pkg.Payload("Write: /tmp/" + fixture.dedupKey),
 				InterruptClass:  pkg.InterruptClass("approve"),
 				AnswerMechanism: pkg.PermissionAnswerMechanism,
-				RequestID:       nextPermGate(e2eSessionID),
+				RequestID:       nextPermGate(fixture.session),
 			})
 			page = newPage("")
 
