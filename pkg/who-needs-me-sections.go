@@ -162,7 +162,7 @@ func (r *whoNeedsMeReader) enrichAll(
 	}
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
-		enriched = append(enriched, enrichNeed(ev, evFor(ev.SessionID), statuses, paths))
+		enriched = append(enriched, enrichNeed(ev, evFor(ev.SessionID), statuses, paths, r.stateDir))
 	}
 	return enriched
 }
@@ -368,6 +368,7 @@ func enrichNeed(
 	evidence TranscriptGateEvidence,
 	statuses map[string]string,
 	paths map[string]string,
+	stateDir string,
 ) enrichedNeed {
 	e := enrichedNeed{ev: ev}
 	e.closer = closerFromAssistantText(evidence.LastAssistantText)
@@ -381,7 +382,7 @@ func enrichNeed(
 	// question, unless it merely echoes the closer this session already posted.
 	if ev.Kind == "idle" {
 		if e.closer != "" && !strings.HasPrefix(e.closer, "nothing") &&
-			!isParkedVerb(e.closer) && e.closer != postedCloser(ev.SessionID) {
+			!isParkedVerb(e.closer) && e.closer != postedCloser(stateDir, ev.SessionID) {
 			e.ev.Kind = "question"
 			e.ev.Detail = e.closer
 		}
@@ -745,21 +746,18 @@ func obsidianRoot() string {
 
 // postedCloser returns the closer this session already posted a card for, or ""
 // when there is none within the TTL. It fails open.
-func postedCloser(sessionID string) string {
-	if sessionID == "" || !safeSessionID(sessionID) {
+//
+// The hook's `echoes_posted_card` exemption, mirrored. stateDir is the reader's
+// configured attention state dir — the directory the writer drops
+// `<sid>.posted.json` into, and the one `loadTools` already reads. Reading a
+// separate env var here made the exemption never fire by default.
+func postedCloser(stateDir string, sessionID string) string {
+	if stateDir == "" || sessionID == "" || !safeSessionID(sessionID) {
 		return ""
 	}
-	dir := os.Getenv("WHO_NEEDS_ME_STATE_DIR")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".claude", "state", "who-needs-me")
-	}
 	// #nosec G703 -- sessionID is validated by safeSessionID, so the path stays
-	// under dir and cannot traverse.
-	content, err := os.ReadFile(filepath.Join(dir, sessionID+".posted.json"))
+	// under stateDir and cannot traverse.
+	content, err := os.ReadFile(filepath.Join(stateDir, sessionID+".posted.json"))
 	if err != nil {
 		return ""
 	}

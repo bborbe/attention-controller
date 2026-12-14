@@ -339,6 +339,41 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			"each gate restates a pane that is itself a gate, so neither is a missing card")
 	})
 
+	It("reads the posted-card exemption from the reader's own state dir", func() {
+		// An idle record whose closer is the one this session already posted is not
+		// a new gate — the hook's echoes_posted_card exemption. It only fires when
+		// `<sid>.posted.json` is read from the directory the writer uses, which is
+		// the reader's configured state dir.
+		nowUnix := stdtime.Now().Unix()
+		closer := "approve: /vault-cli:session-close"
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-posted.jsonl"),
+			transcriptWith("working\n👤 You: "+closer),
+		)
+		writeEvent("sess-posted", fmt.Sprintf(
+			`{"type":"open","item_id":"id1","session_id":"sess-posted","kind":"idle","detail":"idle","ts":%d}`,
+			nowUnix-100,
+		))
+
+		// Control: with no posted record the idle record IS reclassified to a
+		// question and reaches board_missing, so the empty result below is not an
+		// artifact of the row never qualifying.
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		before, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(before.BoardMissing).To(HaveLen(1), "control: the echo is a gate while no card is posted")
+
+		writeFile(
+			filepath.Join(stateDir, "sess-posted.posted.json"),
+			fmt.Sprintf(`{"ts":%d,"closer":%q}`, nowUnix, closer),
+		)
+		after, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(after.BoardMissing).To(BeEmpty(),
+			"the closer echoes the posted card, so it is not a new gate")
+	})
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row
