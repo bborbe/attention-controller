@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: rename the Mac launchd job label from `com.bborbe.attention-controller` to `com.github.bborbe.attention-controller`, matching the `com.github.bborbe.*` reverse-DNS prefix used by the other local agents (`claude-wrapper`, `vault-ui`, `git-ai-sync`). `defaultLabel` in `cmd/deploy` and `LAUNCHD_LABEL` in the Makefile follow, as do the plist fixture strings and README. Change set: `cmd/deploy/main.go`, `Makefile`, `README.md`, `pkg/deploy/plist_test.go`, `pkg/approve-card-manager-tier_test.go`, `CHANGELOG.md`.
+
 ## v0.160.0
 
 - feat: **`plugin-version-census` resolves each stale session's jump target and runs the `--reload` lever.** Ports `plugin-version-census.py`'s pane resolution (`wezterm cli list --format json` joined to `ps -o pid=,tty=` by tty; a failed read is reported once as `pane read failed` rather than per-row `no resolvable pane`) and `--reload` (types `/reload-plugins` into each stale pane's empty composer — dim placeholder counts as empty, typed draft does not — then confirms the reload by the pid's newest `.in_use/<pid>` marker moving, re-reads the census, and prints `lever: reached N pane(s)` / a `lever` block in `--json`). ANSI escape handling (`plainLine`, `sgrAttrs`, `visibleIsDim`) is parsed positionally so truecolor/256-colour `2` parameters are not mistaken for faint. Falsifiable: `cmd/plugin-version-census/pane_test.go` covers the SGR/readiness tables, the tty join, a failed wezterm read, and reload success/no-marker/typed-draft; `main_test.go` runs the lever end to end with fake `wezterm`/`ps`. Change set: `cmd/plugin-version-census/main.go`, `cmd/plugin-version-census/pane.go`, `cmd/plugin-version-census/main_test.go`, `cmd/plugin-version-census/pane_test.go`, `CHANGELOG.md`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377

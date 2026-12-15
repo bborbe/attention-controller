@@ -21,7 +21,7 @@ const plistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.bborbe.attention-controller</string>
+	<string>com.github.bborbe.attention-controller</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>%s</string>
@@ -53,7 +53,7 @@ var _ = Describe("ProgramPath", func() {
 
 	It("refuses a plist with no ProgramArguments array", func() {
 		path := writePlist(`<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Label</key><string>com.bborbe.attention-controller</string></dict></plist>`)
+<plist version="1.0"><dict><key>Label</key><string>com.github.bborbe.attention-controller</string></dict></plist>`)
 
 		_, err := deploy.ProgramPath(context.Background(), path)
 

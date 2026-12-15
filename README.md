@@ -129,7 +129,7 @@ Configuration is managed through environment variables. See `example.env` for de
 ### Local (launchd)
 
 There is no Kubernetes deploy. The store runs on this machine as the launchd job
-`com.bborbe.attention-controller`, serving `http://127.0.0.1:18080`:
+`com.github.bborbe.attention-controller`, serving `http://127.0.0.1:18080`:
 
 ```bash
 make install          # build → codesign → retain .prev → restart → readiness gate
@@ -184,7 +184,7 @@ That reads the running binary, not the checkout: it answers *which build is
 deployed*, which is the question the footer exists to answer. The binary's mtime
 does not — it proves a build happened, not what was built.
 
-The plist lives at `~/Library/LaunchAgents/com.bborbe.attention-controller.plist`.
+The plist lives at `~/Library/LaunchAgents/com.github.bborbe.attention-controller.plist`.
 
 ### Docker
 

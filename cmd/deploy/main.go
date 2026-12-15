@@ -35,7 +35,7 @@ import (
 )
 
 // defaultLabel is the launchd job the Mac board runs as.
-const defaultLabel = "com.bborbe.attention-controller"
+const defaultLabel = "com.github.bborbe.attention-controller"
 
 func main() {
 	// ⚠️ A signal must reach the driver, not kill it. An interrupt between

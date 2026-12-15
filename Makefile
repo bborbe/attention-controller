@@ -6,7 +6,7 @@ include example.env
 SERVICE = bborbe/attention-controller
 
 # Local launchd service, not a cluster deploy. The store runs on this machine as
-# the launchd job com.bborbe.attention-controller, built straight to
+# the launchd job com.github.bborbe.attention-controller, built straight to
 # ~/.local/bin/attention-controller and serving localhost:18080. There is no
 # in-repo k8s/ tree, no cluster manifests, and no image is pushed to a registry —
 # see CLAUDE.md § Deploy.
@@ -142,7 +142,7 @@ GATE_GUARD_LOG ?= $(HOME)/Library/Logs/gate-guard.log
 # The binary is built and signed at a staging path and only moved into place
 # once signed and verified, so a failed codesign never leaves an unsigned binary
 # where the plist will load it on the next start.
-LAUNCHD_LABEL ?= com.bborbe.attention-controller
+LAUNCHD_LABEL ?= com.github.bborbe.attention-controller
 LAUNCHD_PLIST ?= $(HOME)/Library/LaunchAgents/$(LAUNCHD_LABEL).plist
 
 # Enforces the launchd baseline on the installed plist, which stays hand-installed
