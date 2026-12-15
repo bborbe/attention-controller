@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.160.0
 
 - fix: **the dialog-footer guard ignores the composer's own wrapped draft rows, so a wake line quoting a menu footer is submitted instead of stranded.** `hasDialogFooter` scanned every row below the `❯` glyph for `enter to select` / `space to toggle`; the draft's own continuation rows sit there, so a gate line quoting "(no 'space to toggle' footer)" classified its own pane as `ComposerDialog` (Live=false), the carrier never pressed Enter, and every later wake to that pane was refused `pane N shows a dialog — no keystroke sent` (measured 2026-12-15 09:11:43Z pane 18 and 09:18:53Z pane 0). The scan now starts below `composerRows`, and regression + control specs pin both a wrapped draft quoting the footer and a real dialog whose footer sits under its option rows. Change set: `pkg/pane-text-writer.go`, `pkg/pane-text-writer_observe_test.go`, `CHANGELOG.md`. Task: b0419473-445a-4aca-aa6c-b3f26abaecfd
 
