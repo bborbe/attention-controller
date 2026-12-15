@@ -84,14 +84,20 @@ operator-targeted open=108  on-board=104  missing=4
 ```
 
 All four were answered-twin suppressions, all four were `producer_kind: cron`
-(hence still open), and all four were `state: open` with `answered_at: null`:
+(hence still open), and all four were `state: open` with `answered_at: null`.
+Each row carries the probe's per-id fields and the three other documented
+conditions ruled out for that id:
 
-| Item | Dedup key | Class | Why it is withheld |
-|---|---|---|---|
-| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered; cron, so not closed |
-| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered; cron, so not closed |
-| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered; cron, so not closed |
-| `75481d5b84e5` | `park:d8f4586e` | ack | ask already answered; cron, so not closed (55 closed siblings) |
+| Item | Dedup key | Class | Probe fields | Ruled out | Withheld by |
+|---|---|---|---|---|---|
+| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: none in the 1000-row window | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin (`askIdentity` in the durable index); cron, so `closeRedundantReraises` leaves it open |
+| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 1 open (`1d79d15fa7a5`) | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 1 open (`1d79d15fa7a5`) | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+| `75481d5b84e5` | `park:d8f4586e` | ack | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 55 closed | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+
+The siblings are counted over the 1000-row `/attention/history` window, so the
+three `fleet-keeper-lapse` rows sharing one identity are the same ask pushed
+three times, and `75481d5b84e5`'s 55 closed siblings are its earlier re-raises.
 
 So the count to expect per round is **not zero**: a cron producer that re-raises
 on a timer — a stale-round lapse, a park on a session that stays parked —
