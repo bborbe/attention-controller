@@ -28,10 +28,22 @@ const (
 // options on a card with no real choice leaves the operator facing a
 // meaningless selection, which is the defect this exists to remove.
 func normalizeInterruptClass(request PushRequest) PushRequest {
-	if request.InterruptClass == PickInterruptClass && !hasSelectableOptions(request) {
+	if request.InterruptClass == PickInterruptClass && !hasSelectableOptions(request) &&
+		!isQuestionCardRequest(request) {
 		request.InterruptClass = AckInterruptClass
 	}
 	return request
+}
+
+// isQuestionCardRequest reports whether the request is an AskUserQuestion card
+// published as a permission card: its choices live in the wrapper's park, not
+// in the item's options, so it is a pick with no top-level options. The class
+// stays `pick` (normalizeInterruptClass leaves it) so the store can tell it
+// apart from a permission gate that merely claims the tool name.
+func isQuestionCardRequest(request PushRequest) bool {
+	return request.AnswerMechanism == PermissionAnswerMechanism &&
+		request.InterruptClass == PickInterruptClass &&
+		request.AskTool == AskUserQuestionTool
 }
 
 // hasSelectableOptions reports whether the request offers the operator at

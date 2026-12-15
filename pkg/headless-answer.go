@@ -451,14 +451,12 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		}
 		return HeadlessDeliveryResult{}
 	}
-	// ⚠️ A question park's deny carries the chosen label as `message`: the
-	// wrapper's answer route refuses a bare deny on a question park
-	// (QuestionSelectionRefusal), so the text the answerer recorded must travel
-	// with the verdict. A permission card records no Answer, so the message is
-	// empty and the call shape is unchanged.
-	message := ""
-	if item.Answer != nil {
-		message = item.Answer.Value
+	message, ok := questionParkMessage(item)
+	if !ok {
+		d.settle(ctx, item, FailedOutcome,
+			"the question card carries no answer text to send as the park's deny message",
+			sessionID)
+		return d.result(item.ItemID)
 	}
 	verdict, reason := d.wrapper.AnswerViaWrapper(
 		ctx, sessionID, item.Decision.String(), &gate, message,
@@ -951,6 +949,49 @@ func answerLines(item Item) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// questionParkMessage returns the `message` a question park's deny carries.
+//
+// ⚠️ The wrapper's answer route refuses a bare deny on a question park
+// (QuestionSelectionRefusal), so the answer text must travel with the verdict.
+// Every answer shape the item can hold is rendered — a text or option answer in
+// `Answer` (including an option's `Values`), the per-question `Answers` of a
+// multi-question card, and a `skip` — and a question card with no renderable
+// message returns ok=false, so the caller fails closed instead of posting a
+// bare deny. A permission card carries no answer text: its message is empty and
+// the call shape is unchanged.
+func questionParkMessage(item Item) (string, bool) {
+	if item.AskTool != AskUserQuestionTool {
+		return "", true
+	}
+	return questionAnswerMessage(item)
+}
+
+// questionAnswerMessage renders the answer content a question park's deny
+// carries as `message`, covering every answer shape the item can hold: a single
+// Answer (text, option with Values, skip) and the per-question Answers of a
+// multi-question card. False means there is nothing to send — a nil, hidden or
+// empty answer — so the caller fails closed instead of posting a bare deny.
+func questionAnswerMessage(item Item) (string, bool) {
+	lines := make([]string, 0, len(item.Answers)+1)
+	if line, ok := answerLine(item.Answer); ok {
+		lines = append(lines, line)
+	}
+	for _, answer := range item.Answers {
+		line, ok := answerLine(&answer.Answer)
+		if !ok {
+			continue
+		}
+		if answer.Question != "" {
+			line = answer.Question + ": " + line
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return "", false
+	}
+	return strings.Join(lines, "; "), true
 }
 
 // answerLine renders one answer, or false when it carries no content.

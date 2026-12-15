@@ -147,6 +147,77 @@ var _ = Describe("AttentionStore target routing", func() {
 		},
 	)
 
+	It("routes an operator-word question card to the operator", func() {
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		defer func() { Expect(db.Close()).To(BeNil()) }()
+		checker := &mocks.SessionLivenessChecker{}
+		checker.IsLiveReturns(true)
+		store := pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			checker,
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+			pkg.WithOwnerTier(
+				pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+			),
+			pkg.WithPermissionTier(&stubPermissionTier{tier: pkg.RoutineBashTierOperator}),
+		)
+
+		card := pkg.PushRequest{
+			ProducerID:      "worker-1",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:worker-1"),
+			DedupKey:        "dedup-question-operator",
+			InterruptClass:  pkg.PickInterruptClass,
+			Payload:         "Deploy to prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			AskTool:         pkg.AskUserQuestionTool,
+		}
+		item, err := store.Push(ctx, card)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.OperatorTarget),
+			"an operator-only word in the question text keeps the card with the operator")
+	})
+
+	It(
+		"keeps the classifier path for a permission card claiming AskUserQuestion but not pick-class",
+		func() {
+			db, err := libboltkv.OpenTemp(ctx)
+			Expect(err).To(BeNil())
+			defer func() { Expect(db.Close()).To(BeNil()) }()
+			checker := &mocks.SessionLivenessChecker{}
+			checker.IsLiveReturns(true)
+			store := pkg.NewAttentionStore(
+				db,
+				pkg.NewItemIDGenerator(),
+				checker,
+				libtime.NewCurrentDateTime(),
+				libtime.Duration(15*60*1e9),
+				pkg.WithOwnerTier(
+					pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+				),
+				pkg.WithPermissionTier(&stubPermissionTier{tier: pkg.RoutineBashTierOperator}),
+			)
+
+			card := pkg.PushRequest{
+				ProducerID:      "worker-1",
+				ProducerKind:    pkg.SessionProducerKind,
+				LivenessRef:     pkg.LivenessRef("session:worker-1"),
+				DedupKey:        "dedup-claiming-asktool",
+				InterruptClass:  pkg.ApproveInterruptClass,
+				Payload:         "Bash: rm -rf /",
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				AskTool:         pkg.AskUserQuestionTool,
+			}
+			item, err := store.Push(ctx, card)
+			Expect(err).To(BeNil())
+			Expect(item.Target).To(Equal(pkg.OperatorTarget),
+				"a permission card that merely claims ask_tool=AskUserQuestion keeps the classifier path")
+		},
+	)
+
 	It("moves a card to the operator when a re-push sets operator_only", func() {
 		// Defect (3). `operator_only` was honoured only on first creation, because
 		// the re-push path refreshed every mutable field but Target/EscalateAt.

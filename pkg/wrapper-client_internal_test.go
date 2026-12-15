@@ -120,7 +120,7 @@ var _ = Describe("claude wrapper client", func() {
 						`"input":{"questions":[{"question":"Which?"}]}}}`))
 				return
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer server.Close()
@@ -140,7 +140,7 @@ var _ = Describe("claude wrapper client", func() {
 					`{"question":{"request_id":"req-1","input":{"tool_name":"Read"}}}`))
 				return
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer server.Close()

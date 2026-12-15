@@ -198,6 +198,7 @@ var _ = Describe("headless permission answer delivery", func() {
 	// so the answer text the answerer recorded must travel with the verdict.
 	It("forwards the recorded answer text as the message of a question-park deny", func() {
 		item := parkedPermissionItem("item-question", "req-q")
+		item.AskTool = pkg.AskUserQuestionTool
 		item.Decision = pkg.DenyDecision
 		item.Answer = &pkg.Answer{
 			Kind:  pkg.TextAnswerKind,
@@ -211,6 +212,50 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.messages).To(Equal([]string{
 			"Manager answer, via supervisor: split the helper",
 		}))
+	})
+
+	It("forwards a multi-select option answer's values as the message", func() {
+		item := parkedPermissionItem("item-question-multi", "req-q")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Decision = pkg.DenyDecision
+		item.Answer = &pkg.Answer{
+			Kind:   pkg.OptionAnswerKind,
+			Values: []string{"Postgres", "SQLite"},
+		}
+
+		Expect(delivery.DeliverHeadless(context.Background(), item).Delivered()).To(BeTrue())
+
+		Expect(wrapper.answers).To(HaveLen(1))
+		Expect(wrapper.messages).To(Equal([]string{"Postgres, SQLite"}))
+	})
+
+	It("forwards a multi-question card's answers as the message", func() {
+		item := parkedPermissionItem("item-question-tabs", "req-q")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Decision = pkg.DenyDecision
+		item.Answers = pkg.Answers{
+			{Question: "DB", Answer: pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Postgres"}},
+			{Question: "Mode", Answer: pkg.Answer{Kind: pkg.TextAnswerKind, Value: "read-only"}},
+		}
+
+		Expect(delivery.DeliverHeadless(context.Background(), item).Delivered()).To(BeTrue())
+
+		Expect(wrapper.answers).To(HaveLen(1))
+		Expect(wrapper.messages).To(Equal([]string{"DB: Postgres; Mode: read-only"}))
+	})
+
+	It("does not post a bare deny when a question card carries no answer text", func() {
+		item := parkedPermissionItem("item-question-empty", "req-q")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Decision = pkg.DenyDecision
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeFalse())
+		Expect(wrapper.answers).To(BeEmpty(),
+			"a question park with no message must fail closed, not post a bare deny")
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
 
 	// The accepted phase is durable, so a later cycle resumes CONFIRMATION

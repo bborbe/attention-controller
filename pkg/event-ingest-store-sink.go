@@ -638,35 +638,38 @@ func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
 		gateCommandMatches(record.Detail, question.Input)
 }
 
-// hookDetailLimit is the length the hook cuts an event's detail to.
-const hookDetailLimit = 4000
-
 // gateQuestionTextMatches reports whether the event's detail is a question the
 // park asks.
 //
-// ⚠️ The detail is the hook's redacted question text (the hook redacts every
-// credential-shaped `name: value` / `name=value` token and bare bearer, then
-// cuts at 4000 characters), while the park carries the raw question — so both
-// sides are compared after the same credential masking. A plain equality leaves
-// a colon-bearing question whose text holds a credential-shaped word unbound.
-// The text is read from the park's `input.questions` AND its top-level
-// `questions` array: a multi-question ask carries one entry per question and
-// either source may be the one the park populated. A park carrying no question
-// text is not a mismatch — the tool-use-id and ask-time guards still ran.
+// ⚠️ The detail is the hook writer's redacted question text cut at
+// attnlog.DetailLimit runes, while the park carries the raw question — so both
+// sides are compared after the same credential masking. Two detail shapes are
+// produced by the two writers and both must match: the Go writer joins ALL
+// question texts with "\n" (`pkg/attnlog/gate.go` `questionDetail`), while the
+// Python hook writes only the first question's text. The text is read from the
+// park's `input.questions` AND its top-level `questions` array. A park carrying
+// no question text is not a mismatch — the tool-use-id and ask-time guards
+// still ran.
 func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
 	texts := questionParkTexts(question)
 	if len(texts) == 0 {
 		return true
 	}
+	candidates := make([]string, 0, len(texts)+1)
+	candidates = append(candidates, texts...)
+	if len(texts) > 1 {
+		candidates = append(candidates, strings.Join(texts, "\n"))
+	}
 	normDetail := normalizeQuestionForJoin(detail)
-	for _, text := range texts {
-		normText := normalizeQuestionForJoin(text)
-		if normDetail == truncateRunes(normText, hookDetailLimit) {
+	for _, candidate := range candidates {
+		normText := normalizeQuestionForJoin(candidate)
+		if normDetail == truncateRunes(normText, attnlog.DetailLimit) {
 			return true
 		}
-		// The hook cuts its detail at 4000 runes, so a longer question whose
-		// normalized form exceeds the cut matches on its prefix.
-		if len([]rune(detail)) >= hookDetailLimit && strings.HasPrefix(normText, normDetail) {
+		// The writer cuts its detail at DetailLimit runes, so a longer question
+		// whose normalized form exceeds the cut matches on its prefix.
+		if len([]rune(detail)) >= attnlog.DetailLimit &&
+			strings.HasPrefix(normText, normDetail) {
 			return true
 		}
 	}
@@ -698,20 +701,25 @@ func questionParkTexts(question *WrapperQuestion) []string {
 	return texts
 }
 
-// questionSecretPattern and questionBareBearerPattern mirror the live hook's
-// `_SECRET` and `_BEARER` redaction so the hook's redacted detail and the raw
-// park question can be compared.
+// questionSecretPattern and questionBareBearerPattern cover BOTH writers'
+// credential redaction — the Go writer's `pkg/attnlog.ScrubDetail` (assignment
+// form `NAME=value` for names containing TOKEN/SECRET/PASSWORD/PASSWD/APIKEY/
+// API_KEY/ACCESS_KEY/PRIVATE_KEY) and the Python hook's broader `_SECRET`
+// (`name: value` / `name=value` / bare bearer). Each side is masked through the
+// same normalizer, so a producer-redacted value and its raw counterpart land on
+// the same `<redacted>` token and compare equal.
 var (
 	questionSecretPattern = regexp.MustCompile(
-		`(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key` +
-			`|access[-_]?token|refresh[-_]?token|bearer|password|passwd|secret|private[-_]?key` +
-			`|client[-_]?secret)\b\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+`)
+		`(?i)\b([A-Za-z0-9_-]*(?:authorization|cookie|api[-_]?key|apikey|token|bearer` +
+			`|password|passwd|secret|private[-_]?key|access[-_]?key|credential|auth)` +
+			`[A-Za-z0-9_-]*)\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+`)
 	questionBareBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
 )
 
-// normalizeQuestionForJoin masks the credential-shaped forms the hook redacts
-// so the hook's redacted detail and the raw question text compare equal.
+// normalizeQuestionForJoin masks the credential-shaped forms both writers redact
+// so the writer's redacted detail and the raw question text compare equal.
 func normalizeQuestionForJoin(text string) string {
+	text = attnlog.ScrubDetail(text)
 	text = questionSecretPattern.ReplaceAllString(text, "<redacted>")
 	text = questionBareBearerPattern.ReplaceAllString(text, "<redacted>")
 	return text

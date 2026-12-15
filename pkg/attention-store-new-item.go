@@ -107,15 +107,15 @@ func (a *attentionStore) resolveTarget(
 	// off switch's meaning — the pre-classifier interim, restored without a
 	// second, silently-`manager` fallback.
 	//
-	// ⚠️ An AskUserQuestion card is EXCLUDED: a headless worker's question park
-	// is published as `permission` so the wrapper's answer route can deliver the
-	// chosen label, but its payload is the question text — naming no tool — so
-	// the permission-tier classifier reads it as operator. It is judged by the
-	// pick rules instead (one question, one recommended option, no operator-only
-	// class) and routed by ownership exactly like a pick card.
+	// ⚠️ A question card published as `permission` (an AskUserQuestion park the
+	// wrapper holds) is routed by ownership like a pick card ONLY when it has
+	// the question-card shape — `pick` class plus the AskUserQuestion tool name
+	// — AND its question text carries no operator-only word. A permission card
+	// that merely claims the tool name keeps the classifier path, and a question
+	// text naming an operator-only word targets the operator, the same rule a
+	// message-class pick gets (`operatorTier`).
 	if request.AnswerMechanism == PermissionAnswerMechanism &&
-		request.AskTool != AskUserQuestionTool &&
-		!a.permissionTierIsManager(ctx, request.Payload) {
+		a.permissionCardTargetsOperator(ctx, request) {
 		return OperatorTarget, nil
 	}
 	// ⚠️ Ownership resolves from the LIVENESS subject, but the producer is named
@@ -188,6 +188,34 @@ func reserveFleetForOperator(target Target, class InterruptClass) Target {
 		return OperatorTarget
 	}
 	return target
+}
+
+// permissionCardTargetsOperator reports whether a permission card is the
+// operator's before ownership is consulted.
+//
+// A question card (an AskUserQuestion park published as `permission`) skips the
+// payload classifier — its payload is question text that names no tool — and is
+// instead judged by the pick rule's operator-word check. Every other permission
+// card keeps the classifier path.
+func (a *attentionStore) permissionCardTargetsOperator(
+	ctx context.Context,
+	request PushRequest,
+) bool {
+	if isQuestionCardRequest(request) {
+		return questionCardIsOperatorTier(request)
+	}
+	return !a.permissionTierIsManager(ctx, request.Payload)
+}
+
+// questionCardIsOperatorTier reports whether a question card is operator-tier by
+// the same rule a message-class pick gets (`operatorTier`): a manager-produced
+// card is the operator's, and a session card whose text names an operator-only
+// word is the operator's.
+func questionCardIsOperatorTier(request PushRequest) bool {
+	if request.ProducerKind == ManagerProducerKind {
+		return true
+	}
+	return operatorOnlyWords.MatchString(string(request.Payload))
 }
 
 // permissionTierIsManager reports whether the classifier placed this card at or
