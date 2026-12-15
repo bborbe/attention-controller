@@ -8,10 +8,10 @@
 // It ports the `poll` verb — the read half of the board-answers pair:
 // `poll <item-id>` fetches one card and prints a single terminal token the
 // caller gates on — and the `post` verb's core store POST, its pane-ask
-// refusal and its store-verified manager-decline path. The remaining
-// manager-first routing guards (manager-first gate, wide-reach and reload-route
-// refusals) are the next slice; until then this binary and the Python script
-// coexist, each covering what it owns.
+// refusal, its store-verified manager-decline path, and the reload-route and
+// wide-reach refusals. The manager-first gate and the manager-settleable rule
+// are the next slice; until then this binary and the Python script coexist,
+// each covering what it owns.
 //
 // OUTPUT TOKENS — the vocabulary is the store's, not this command's, and a
 // caller must read every non-ANSWERED token the same way: the gate is NOT
@@ -488,8 +488,25 @@ func runPost(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
 		return 2
 	}
+	routeRefusal, routeNote := reloadRouteVerdict(
+		body.Options, pa.payload, pa.subject, supervisorScriptsDir(),
+	)
+	if routeRefusal != "" && !pa.force {
+		fmt.Fprintf(out, "REFUSED: %s\n", routeRefusal)
+		return 2
+	}
+	if routeNote != "" {
+		fmt.Fprintln(out, routeNote)
+	}
 	if refusal := paneAskRefusal(pa.payload, pa.context); refusal != "" {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
+		return 2
+	}
+	wideReach := wideReachRefusal(
+		body.Options, body.ProducerID, supervisorScriptsDir(), obsidianRoot(),
+	)
+	if wideReach != "" && !pa.force {
+		fmt.Fprintf(out, "REFUSED: %s\n", wideReach)
 		return 2
 	}
 	if pa.managerDeclined != "" {
@@ -523,6 +540,8 @@ type postArgs struct {
 	expiresAt       string
 	optionLabels    []string
 	managerDeclined string
+	force           bool
+	subject         string
 }
 
 // parsePostArgs parses the flag vector. A parse error (or a stray positional) is
@@ -543,6 +562,8 @@ func parsePostArgs(args []string) (postArgs, error) {
 	flags.StringVar(&pa.mechanism, "mechanism", "message", "")
 	flags.StringVar(&pa.expiresAt, "expires-at", "", "")
 	flags.StringVar(&pa.managerDeclined, "manager-declined", "", "")
+	flags.BoolVar(&pa.force, "force", false, "")
+	flags.StringVar(&pa.subject, "subject", "", "")
 	var opts multiFlag
 	flags.Var(&opts, "option", "")
 	if err := flags.Parse(args); err != nil {
