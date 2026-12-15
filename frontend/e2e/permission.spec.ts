@@ -19,7 +19,9 @@ import {
 
 test("Allow is held, then posts answer{decision:allow}", async ({ page, request, st }) => {
   const itemID = await pushPermission(request, st, "e2e: allow me");
-  await openBoard(page, st, "?producer_kind=all");
+  // hide=none: the card comes back as a store-held record, which the default
+  // (hide=all) and hide=pending levels park.
+  await openBoard(page, st, "?producer_kind=all&hide=none");
 
   const card = row(page, itemID);
   const clickedAt = Date.now();

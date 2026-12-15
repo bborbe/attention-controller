@@ -65,7 +65,13 @@ var submitRowPattern = regexp.MustCompile(`(\d)\.\s+Submit answers`)
 // bareSubmitRowPattern finds the CURRENT review screen's Submit row, which
 // carries no digit and no word "answers": it is drawn as a bare `Submit` under
 // the last option, so there is no key to read off the screen. Enter submits it.
-var bareSubmitRowPattern = regexp.MustCompile(`(?m)^\s*Submit\s*$`)
+//
+// ⚠️ The cursor glyph is optional because the selected row is drawn with it
+// (`  ❯    Submit`) — measured live 2026-12-14 in pane 13: the bare
+// `^\s*Submit\s*$` missed the cursor-prefixed row, the review screen's footer
+// (`enter to confirm`) carries no menu mark, and finishMenu recorded `delivered`
+// while the menu sat open at Submit.
+var bareSubmitRowPattern = regexp.MustCompile(`(?m)^\s*(?:` + composerPromptGlyph + `\s*)?Submit\s*$`)
 
 // MenuAnswerInterval is how often the menu arm looks for an answered menu card.
 // It matches the prose arm's pace, which is the cadence the board's

@@ -480,7 +480,7 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	}
 	pass.stats.pending = pending
 	glog.V(2).Infof(
-		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d",
+		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d gate_states=%d",
 		setupAt.Sub(startedAt).Duration().Seconds(),
 		pass.stats.storeS,
 		pass.stats.transcriptS,
@@ -496,6 +496,7 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 		pass.stats.flushed,
 		pass.stats.pending,
 		pass.stats.parked,
+		pass.stats.gateStates,
 	)
 	return nil
 }
@@ -592,6 +593,16 @@ type passStats struct {
 	flushed int
 	// parked is how many managers the pass skipped for a park.
 	parked int
+	// gateStates is how many gate states the transcript arm projected and handed
+	// to the tracker this pass — the sum of `len(statesFor(manager))` over every
+	// manager the arm ran for. It is the output-volume half of the output-
+	// equivalence probe (docs/manager-wake.md): divided by (managers × passes)
+	// it reads states per manager-pass, a statistic that does NOT track the
+	// store's item population because `GateStates` returns one state per
+	// requested tracked session whatever the session's decision is. It changes
+	// when the projection changes (unfiltered: managers × the union; dropped:
+	// zero for the dropped manager), which is what the probe must catch.
+	gateStates int
 	// pending is how many entries were still buffered when the pass ended. A
 	// pass with enqueued > 0 and flushed == 0 is not necessarily slow: the batch
 	// may be waiting out its window, a park, or the wake budget, and this count
