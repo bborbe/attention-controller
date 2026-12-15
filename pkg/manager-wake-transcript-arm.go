@@ -112,6 +112,7 @@ func (p *wakePass) wakeTranscript(manager string) {
 		return
 	}
 	states := p.statesFor(manager)
+	p.stats.gateStates += len(states)
 	storeViewsStartedAt := p.job.currentDateTimeGetter.Now()
 	open, answered := p.managerStoreViews(states)
 	observeStartedAt := p.job.currentDateTimeGetter.Now()
