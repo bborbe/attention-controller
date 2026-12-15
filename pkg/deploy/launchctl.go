@@ -36,6 +36,10 @@ type CommandRunner func(ctx context.Context, name string, args ...string) ([]byt
 type LaunchctlSupervisor struct {
 	// Label is the launchd job label.
 	Label string
+	// LegacyLabel is an optional pre-rename job label stopped before the new
+	// job starts, so an upgraded machine does not keep the old job running
+	// beside the new one.
+	LegacyLabel string
 	// Plist is the job's plist path.
 	Plist string
 	// UID is the user's uid; the job lives in gui/<uid>.
@@ -51,17 +55,27 @@ type LaunchctlSupervisor struct {
 // A bootout of a job that is not loaded is not an error: the caller's contract
 // is "the job is gone afterwards", and a job that was already gone satisfies it.
 func (s *LaunchctlSupervisor) Stop(ctx context.Context) error {
-	_, _ = s.run(ctx, "bootout", s.domain()+"/"+s.Label)
+	if s.LegacyLabel != "" && s.LegacyLabel != s.Label {
+		if err := s.stopLabel(ctx, s.LegacyLabel); err != nil {
+			return err
+		}
+	}
+	return s.stopLabel(ctx, s.Label)
+}
+
+// stopLabel boots one job out and waits for launchd to let go of it.
+func (s *LaunchctlSupervisor) stopLabel(ctx context.Context, label string) error {
+	_, _ = s.run(ctx, "bootout", s.domain()+"/"+label)
 	for i := 0; i < stopAttempts; i++ {
 		if err := ctx.Err(); err != nil {
-			return errors.Wrap(ctx, err, "waiting for bootout of "+s.Label+" cancelled")
+			return errors.Wrap(ctx, err, "waiting for bootout of "+label+" cancelled")
 		}
-		if !s.loaded(ctx) {
+		if !s.loadedLabel(ctx, label) {
 			return nil
 		}
 		s.sleep()
 	}
-	return errors.Errorf(ctx, "bootout of %s did not finish", s.Label)
+	return errors.Errorf(ctx, "bootout of %s did not finish", label)
 }
 
 // Bootstrap starts the job.
@@ -85,9 +99,9 @@ func (s *LaunchctlSupervisor) Status(ctx context.Context) (ProcessStatus, error)
 	return parseLaunchctlStatus(out), nil
 }
 
-// loaded reports whether launchd holds the job at all.
-func (s *LaunchctlSupervisor) loaded(ctx context.Context) bool {
-	_, err := s.run(ctx, "print", s.domain()+"/"+s.Label)
+// loadedLabel reports whether launchd holds the given job at all.
+func (s *LaunchctlSupervisor) loadedLabel(ctx context.Context, label string) bool {
+	_, err := s.run(ctx, "print", s.domain()+"/"+label)
 	return err == nil
 }
 
