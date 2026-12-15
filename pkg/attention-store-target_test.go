@@ -97,6 +97,56 @@ var _ = Describe("AttentionStore target routing", func() {
 		Expect(item.EscalateAt).ToNot(BeNil(), "a goal target carries its escalation deadline")
 	})
 
+	It(
+		"routes an AskUserQuestion permission card by ownership, not the payload classifier",
+		func() {
+			// A headless worker's AskUserQuestion park is published as `permission` so
+			// the wrapper's answer route can deliver the chosen label, but its payload
+			// is the question text — no `Tool: text` prefix — so the permission-tier
+			// classifier reads it as operator. It is judged by the pick rules and
+			// routed by ownership exactly like a pick card.
+			db, err := libboltkv.OpenTemp(ctx)
+			Expect(err).To(BeNil())
+			defer func() { Expect(db.Close()).To(BeNil()) }()
+			checker := &mocks.SessionLivenessChecker{}
+			checker.IsLiveReturns(true)
+			store := pkg.NewAttentionStore(
+				db,
+				pkg.NewItemIDGenerator(),
+				checker,
+				libtime.NewCurrentDateTime(),
+				libtime.Duration(15*60*1e9),
+				pkg.WithOwnerTier(
+					pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+				),
+				pkg.WithPermissionTier(&stubPermissionTier{tier: pkg.RoutineBashTierOperator}),
+			)
+
+			card := pkg.PushRequest{
+				ProducerID:      "worker-1",
+				ProducerKind:    pkg.SessionProducerKind,
+				LivenessRef:     pkg.LivenessRef("session:worker-1"),
+				DedupKey:        "dedup-question",
+				InterruptClass:  pkg.PickInterruptClass,
+				Payload:         "Which approach?",
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				AskTool:         pkg.AskUserQuestionTool,
+			}
+			item, err := store.Push(ctx, card)
+			Expect(err).To(BeNil())
+			Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")))
+
+			// Control: the same permission card WITHOUT the AskUserQuestion tool keeps
+			// the classifier's operator verdict — the exception is narrow.
+			control := card
+			control.DedupKey = "dedup-control"
+			control.AskTool = ""
+			other, err := store.Push(ctx, control)
+			Expect(err).To(BeNil())
+			Expect(other.Target).To(Equal(pkg.OperatorTarget))
+		},
+	)
+
 	It("moves a card to the operator when a re-push sets operator_only", func() {
 		// Defect (3). `operator_only` was honoured only on first creation, because
 		// the re-push path refreshed every mutable field but Target/EscalateAt.

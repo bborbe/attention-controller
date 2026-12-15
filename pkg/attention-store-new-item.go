@@ -106,7 +106,15 @@ func (a *attentionStore) resolveTarget(
 	// undetermined, which is the schema's fail-open default. It is also the
 	// off switch's meaning — the pre-classifier interim, restored without a
 	// second, silently-`manager` fallback.
+	//
+	// ⚠️ An AskUserQuestion card is EXCLUDED: a headless worker's question park
+	// is published as `permission` so the wrapper's answer route can deliver the
+	// chosen label, but its payload is the question text — naming no tool — so
+	// the permission-tier classifier reads it as operator. It is judged by the
+	// pick rules instead (one question, one recommended option, no operator-only
+	// class) and routed by ownership exactly like a pick card.
 	if request.AnswerMechanism == PermissionAnswerMechanism &&
+		request.AskTool != AskUserQuestionTool &&
 		!a.permissionTierIsManager(ctx, request.Payload) {
 		return OperatorTarget, nil
 	}

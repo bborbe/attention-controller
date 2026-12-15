@@ -31,6 +31,7 @@ type fakeGateWrapper struct {
 	mode      string
 	delivered []string
 	answers   []string
+	messages  []string
 	released  bool
 	verdict   pkg.DeliveryVerdict
 	reason    string
@@ -80,12 +81,14 @@ func (f *fakeGateWrapper) AnswerViaWrapper(
 	sessionID string,
 	decision string,
 	expectRequestID *string,
+	message string,
 ) (pkg.DeliveryVerdict, string) {
 	expected := ""
 	if expectRequestID != nil {
 		expected = *expectRequestID
 	}
 	f.answers = append(f.answers, sessionID+"|"+decision+"|"+expected)
+	f.messages = append(f.messages, message)
 	// A real swap: the wrapper holds a DIFFERENT request now, so the answer must
 	// not land. This is derived from the ids, not scripted, so a spec cannot
 	// pass by asserting a verdict it supplied itself.
@@ -188,6 +191,26 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.delivered).To(BeEmpty())
 		Expect(wrapper.answers).To(HaveLen(1))
 		Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|deny|" + gateRequestID))
+	})
+
+	// A question park's deny needs the chosen label as `message`: the wrapper's
+	// answer route refuses a bare deny on a question park (QuestionSelectionRefusal),
+	// so the answer text the answerer recorded must travel with the verdict.
+	It("forwards the recorded answer text as the message of a question-park deny", func() {
+		item := parkedPermissionItem("item-question", "req-q")
+		item.Decision = pkg.DenyDecision
+		item.Answer = &pkg.Answer{
+			Kind:  pkg.TextAnswerKind,
+			Value: "Manager answer, via supervisor: split the helper",
+		}
+
+		Expect(delivery.DeliverHeadless(context.Background(), item).Delivered()).To(BeTrue())
+
+		Expect(wrapper.answers).To(HaveLen(1))
+		Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|deny|req-q"))
+		Expect(wrapper.messages).To(Equal([]string{
+			"Manager answer, via supervisor: split the helper",
+		}))
 	})
 
 	// The accepted phase is durable, so a later cycle resumes CONFIRMATION

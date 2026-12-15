@@ -138,11 +138,15 @@ func WithHeadlessAnswerSignaller(
 type HeadlessWrapperDeliverer interface {
 	WrapperMessageDeliverer
 	// AnswerViaWrapper delivers an existing verdict to the parked request.
+	//
+	// message is the answer text a question park's deny carries; empty for a
+	// permission park, whose answer is the verdict alone.
 	AnswerViaWrapper(
 		ctx context.Context,
 		sessionID string,
 		decision string,
 		expectRequestID *string,
+		message string,
 	) (DeliveryVerdict, string)
 	// AwaitRelease reports whether the wrapper has stopped reporting requestID as
 	// the session's pending question, within the arm's delivery bound. An accepted
@@ -447,8 +451,17 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		}
 		return HeadlessDeliveryResult{}
 	}
+	// ⚠️ A question park's deny carries the chosen label as `message`: the
+	// wrapper's answer route refuses a bare deny on a question park
+	// (QuestionSelectionRefusal), so the text the answerer recorded must travel
+	// with the verdict. A permission card records no Answer, so the message is
+	// empty and the call shape is unchanged.
+	message := ""
+	if item.Answer != nil {
+		message = item.Answer.Value
+	}
 	verdict, reason := d.wrapper.AnswerViaWrapper(
-		ctx, sessionID, item.Decision.String(), &gate,
+		ctx, sessionID, item.Decision.String(), &gate, message,
 	)
 	switch verdict {
 	case DeliveryOK:

@@ -206,17 +206,25 @@ func NewEventIngestSink(
 
 // Open forwards one open record as a push.
 //
-// ⚠️ A `question` card whose producer has no pane is not published. That card
-// is answered by a keystroke in the asking session's pane (`MenuQuestionsOf`),
-// so a session with no pane has no channel the card offers — while the store's
-// answer path refuses the same card as a hook menu. Publishing it leaves the
-// operator a live decision that was already settled by another channel.
+// ⚠️ A `question` card whose producer has no pane is not published — unless the
+// wrapper holds that session's question park. Such a card is answered by a
+// keystroke in the asking session's pane (`MenuQuestionsOf`), so a session with
+// no pane has no channel the card offers — while the store's answer path
+// refuses the same card as a hook menu. Publishing it leaves the operator a live
+// decision that was already settled by another channel. A wrapper-held park is
+// the exception: the wrapper owns the child's stdin and releases the park on a
+// `deny` carrying the chosen label, so the card is published as a permission
+// card the wrapper's answer route delivers.
 func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) error {
+	answerMechanism := eventIngestAnswerMechanism[record.Kind]
 	if s.paneLessQuestion(ctx, record) {
-		s.recordPaneLessSuppression(record)
-		return nil
+		if s.wrapperQuestionPark(ctx, record) == nil {
+			s.recordPaneLessSuppression(record)
+			return nil
+		}
+		answerMechanism = PermissionAnswerMechanism
 	}
-	request := s.pushRequest(ctx, record)
+	request := s.pushRequest(ctx, record, answerMechanism)
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
 	}
@@ -231,6 +239,32 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 // paneLessReason is the suppression record's reason for a question card whose
 // producer has no pane to answer it in.
 const paneLessReason = "producer has no pane"
+
+// wrapperQuestionPark returns the wrapper's pending question park for the
+// record's session, or nil when there is none.
+//
+// ⚠️ It is the one exception to the pane-less suppression: a headless worker
+// has no pane to type an answer into, but the wrapper holds its AskUserQuestion
+// park and releases it with a `deny` carrying the chosen label — the same
+// delivery arm a permission gate takes. A producer the wrapper does not hold
+// (no record, no pending question, or a permission park) has no such channel
+// and keeps the suppression.
+func (s *StoreEventSink) wrapperQuestionPark(
+	ctx context.Context,
+	record EventIngestRecord,
+) *WrapperQuestion {
+	if s.prober == nil || record.Kind != "question" || record.SessionID == "" {
+		return nil
+	}
+	state, session := s.prober.Probe(ctx, record.SessionID)
+	if state != WrapperProbeOK || session == nil || session.Question == nil {
+		return nil
+	}
+	if session.Question.Kind != "question" {
+		return nil
+	}
+	return session.Question
+}
 
 // paneLessQuestion reports whether the record is a question card whose producer
 // has no pane.
@@ -377,6 +411,7 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 func (s *StoreEventSink) pushRequest(
 	ctx context.Context,
 	record EventIngestRecord,
+	answerMechanism AnswerMechanism,
 ) PushRequest {
 	// ⚠️ The manager kind applies to CLOSER questions only. A permission gate is
 	// tiered by the permission-tier classifier, and relabelling a manager's
@@ -398,7 +433,7 @@ func (s *StoreEventSink) pushRequest(
 		DedupKey:        DedupKey(record.ItemID),
 		InterruptClass:  eventIngestInterruptClass[record.Kind],
 		Payload:         Payload(truncateRunes(record.Detail, eventIngestPayloadLimit)),
-		AnswerMechanism: eventIngestAnswerMechanism[record.Kind],
+		AnswerMechanism: answerMechanism,
 	}
 	if record.TS != nil {
 		// The gate's own ask time, forwarded from the hook. Omitted when the
@@ -509,10 +544,7 @@ func (s *StoreEventSink) bindGateRequestID(
 	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
 		return
 	}
-	if !gateToolNameMatches(record.Detail, question.ToolName) {
-		return
-	}
-	if !gateCommandMatches(record.Detail, question.Input) {
+	if !gateParkMatches(record, question) {
 		return
 	}
 	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
@@ -572,6 +604,51 @@ func gateToolNameMatches(detail string, toolName string) bool {
 		return !strings.Contains(detail, ": ")
 	}
 	return true
+}
+
+// gateParkMatches reports whether the record describes the SAME park as the
+// wrapper's pending question.
+//
+// ⚠️ A question record's detail is the question text itself (the hook writes
+// `question_text()`), not a `<tool>: <detail>` pair, so the permission-shaped
+// tool-name and command guards do not apply to it — its own exact join is the
+// question text against the park's `questions[0].question`.
+func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
+	if question.Kind == "question" {
+		return gateQuestionTextMatches(record.Detail, question.Input)
+	}
+	return gateToolNameMatches(record.Detail, question.ToolName) &&
+		gateCommandMatches(record.Detail, question.Input)
+}
+
+// gateQuestionTextMatches reports whether the event's detail is the question
+// the park asks.
+//
+// The event detail is the question text (scrubbed and cut at 4000 characters by
+// the hook), and the park carries the raw AskUserQuestion input; the two are the
+// same question only when the scrubbed text agrees exactly. An input carrying no
+// question is not a mismatch — the tool-use-id and ask-time guards still ran.
+func gateQuestionTextMatches(detail string, input json.RawMessage) bool {
+	if len(input) == 0 {
+		return true
+	}
+	var parsed struct {
+		Questions []struct {
+			Question string `json:"question"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(input, &parsed); err != nil || len(parsed.Questions) == 0 {
+		return true
+	}
+	subject := attnlog.ScrubDetail(parsed.Questions[0].Question)
+	if subject == "" {
+		return true
+	}
+	const hookDetailLimit = 4000
+	if runes := []rune(subject); len(runes) > hookDetailLimit {
+		subject = string(runes[:hookDetailLimit])
+	}
+	return detail == subject
 }
 
 // gateCommandMatches reports whether the park is asking about the SAME command
@@ -678,16 +755,26 @@ func (s *StoreEventSink) applyCarriedFields(
 	if carried.Context != nil && *carried.Context != "" {
 		request.Context = ItemContext(*carried.Context)
 	}
-	if carried.AnswerCardinality != nil && *carried.AnswerCardinality != "" {
+	// ⚠️ A question card published as `permission` (a wrapper-held park) cannot
+	// carry `options`, `answer_cardinality` or `questions`: the store refuses
+	// them on any item whose mechanism is not `message` (validateOptions,
+	// validateAnswerCardinality, validateQuestions), and a refused push drops the
+	// whole card. The gate-answerer reads the options from the wrapper's park,
+	// not from the item, so nothing is lost. Every other record keeps the fields
+	// it always carried.
+	questionAsPermission := record.Kind == "question" &&
+		request.AnswerMechanism == PermissionAnswerMechanism
+	if !questionAsPermission && carried.AnswerCardinality != nil &&
+		*carried.AnswerCardinality != "" {
 		request.AnswerCardinality = AnswerCardinality(*carried.AnswerCardinality)
 	}
-	if len(carried.Options) > 0 {
+	if !questionAsPermission && len(carried.Options) > 0 {
 		var options AnswerOptions
 		if err := json.Unmarshal(carried.Options, &options); err == nil {
 			request.Options = options
 		}
 	}
-	if len(carried.Questions) > 0 {
+	if !questionAsPermission && len(carried.Questions) > 0 {
 		var questions Questions
 		if err := json.Unmarshal(carried.Questions, &questions); err == nil {
 			request.Questions = questions

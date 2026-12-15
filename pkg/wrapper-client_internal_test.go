@@ -106,9 +106,48 @@ var _ = Describe("claude wrapper client", func() {
 		}))
 		defer server.Close()
 		verdict, reason := NewClaudeWrapperClient(server.URL).
-			AnswerViaWrapper(ctx, sessionID, "allow", nil)
+			AnswerViaWrapper(ctx, sessionID, "allow", nil, "")
 		Expect(verdict).To(Equal(DeliveryOK))
 		Expect(reason).To(ContainSubstring("answered allow"))
+	})
+
+	It("sends the answer text as message for a question park", func() {
+		var body map[string]string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/1.0/sessions/"+sessionID {
+				_, _ = w.Write([]byte(
+					`{"question":{"request_id":"req-q","kind":"question",` +
+						`"input":{"questions":[{"question":"Which?"}]}}}`))
+				return
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+		verdict, _ := NewClaudeWrapperClient(server.URL).
+			AnswerViaWrapper(ctx, sessionID, "deny", nil,
+				"Manager answer, via supervisor: split the helper")
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(body["behavior"]).To(Equal("deny"))
+		Expect(body["message"]).To(Equal("Manager answer, via supervisor: split the helper"))
+	})
+
+	It("omits message from a permission verdict's body", func() {
+		var body map[string]string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/1.0/sessions/"+sessionID {
+				_, _ = w.Write([]byte(
+					`{"question":{"request_id":"req-1","input":{"tool_name":"Read"}}}`))
+				return
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+		verdict, _ := NewClaudeWrapperClient(server.URL).
+			AnswerViaWrapper(ctx, sessionID, "allow", nil, "")
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(body).NotTo(HaveKey("message"))
 	})
 
 	It("retries when the gate changed under the decision", func() {
@@ -119,7 +158,7 @@ var _ = Describe("claude wrapper client", func() {
 		defer server.Close()
 		expected := "req-1"
 		verdict, reason := NewClaudeWrapperClient(server.URL).
-			AnswerViaWrapper(ctx, sessionID, "allow", &expected)
+			AnswerViaWrapper(ctx, sessionID, "allow", &expected, "")
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Expect(reason).To(ContainSubstring("gate changed"))
 	})
@@ -130,7 +169,7 @@ var _ = Describe("claude wrapper client", func() {
 		}))
 		defer server.Close()
 		verdict, reason := NewClaudeWrapperClient(server.URL).
-			AnswerViaWrapper(ctx, sessionID, "allow", nil)
+			AnswerViaWrapper(ctx, sessionID, "allow", nil, "")
 		Expect(verdict).To(Equal(DeliveryResolved))
 		Expect(reason).To(ContainSubstring("already resolved"))
 	})
@@ -146,13 +185,13 @@ var _ = Describe("claude wrapper client", func() {
 		}))
 		defer server.Close()
 		verdict, _ := NewClaudeWrapperClient(server.URL).
-			AnswerViaWrapper(ctx, sessionID, "allow", nil)
+			AnswerViaWrapper(ctx, sessionID, "allow", nil, "")
 		Expect(verdict).To(Equal(DeliveryRefuse))
 	})
 
 	It("disables the arm for a non-loopback URL", func() {
 		verdict, reason := NewClaudeWrapperClient("http://example.com").
-			AnswerViaWrapper(ctx, sessionID, "allow", nil)
+			AnswerViaWrapper(ctx, sessionID, "allow", nil, "")
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("no wrapper configured"))
 	})

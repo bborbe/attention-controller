@@ -249,6 +249,7 @@ func (j *routineGateSettleJob) settle(
 		sessionID,
 		routineGateDecision,
 		&question.RequestID,
+		"",
 	)
 	glog.V(2).Infof(
 		"job=attention-watcher action=settle_routine_gate item=%s rule=%s verdict=%s reason=%q",

@@ -520,6 +520,57 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 		Expect(lines[0]["reason"]).To(Equal("producer has no pane"))
 	})
 
+	It(
+		"publishes a wrapper-held pane-less question card as a permission card bound to its park",
+		func() {
+			ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+			park := &pkg.WrapperSession{
+				Question: &pkg.WrapperQuestion{
+					RequestID: "req-q",
+					Kind:      "question",
+					ToolName:  "AskUserQuestion",
+					Input: json.RawMessage(
+						`{"questions":[{"question":"pick — 1. Postgres · 2. SQLite"}]}`,
+					),
+					RequestedAt: time.Unix(1700000000, 0),
+				},
+			}
+			sink := pkg.NewStoreEventSink(
+				store,
+				nil,
+				pkg.WithEventIngestSessionLedger(ledger, stateDir),
+				pkg.WithEventIngestGateProber(
+					fakeGateProber{state: pkg.WrapperProbeOK, session: park},
+				),
+			)
+
+			Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+			Expect(store.requests).To(HaveLen(1))
+			request := store.requests[0]
+			Expect(request.AnswerMechanism).To(Equal(pkg.PermissionAnswerMechanism))
+			Expect(request.RequestID).To(Equal("req-q"))
+			Expect(request.Options).To(BeEmpty(),
+				"a permission item cannot carry options — the store refuses the whole card")
+			Expect(request.Questions).To(BeEmpty())
+			Expect(filepath.Join(stateDir, "suppressed.jsonl")).NotTo(BeAnExistingFile())
+		},
+	)
+
+	It("still suppresses a pane-less question card the wrapper does not hold", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeNone}),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(BeEmpty())
+		Expect(readLines(filepath.Join(stateDir, "suppressed.jsonl"))).To(HaveLen(1))
+	})
+
 	It("publishes the question card when the producer has a pane", func() {
 		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: "42"}, true, nil)
 		sink := pkg.NewStoreEventSink(
