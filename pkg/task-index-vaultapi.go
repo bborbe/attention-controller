@@ -78,7 +78,19 @@ func NewVaultAPITaskIndex(
 	// after 36 s) or stalls the board for the full read. Giving up early leaves an
 	// empty index that the next `Lookup` refreshes, which is the state a failed
 	// read already produced.
-	fresh, _ := index.buildFromAPI(ctx, true)
+	//
+	// ⚠️ A FAILED boot build is NOT installed and NOT marked resynced. Installing it
+	// stamped `builtAt` and `resyncedAt`, so the next 5 minutes of refreshes were
+	// delta reads (`updated_since` = boot time) over an empty base — the index
+	// stayed empty for tasks that had not changed since boot, and every card from
+	// them routed past its goal (measured 2026-12-15: a boot while vault-api was
+	// restarting left a goal-less/empty index serving). Leaving both clocks zero
+	// makes the first `Lookup` retry a complete build.
+	fresh, ok := index.buildFromAPI(ctx, true)
+	if !ok {
+		index.markStale()
+		return index
+	}
 	index.install(fresh)
 	index.markResynced()
 	return index
@@ -119,13 +131,30 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 	// task list — the index's whole purpose — was starved and the index never
 	// populated exactly when vault-api was slow. Per-read budgets also keep one
 	// hung endpoint from denying the other two.
+	// ⚠️ A FAILED goal or topic list FAILS the build; it must never install an index
+	// with an empty rung. `readGoalTitlesFromItems(nil)` clears `goals`, and
+	// `resolveGoal` then returns "" for EVERY task — so a build whose goal read timed
+	// out (5 s) while the task read succeeded installed an index in which every
+	// task-anchored session had no goal, `Subject` returned ok=false, and cards
+	// routed to the spawner's topic instead of their goal (measured 2026-12-15:
+	// 39 `list goals failed` builds on 2026-12-14, each followed by topic-routed
+	// cards from goal-declaring producers). Returning false keeps the previous index
+	// serving and marks it stale, exactly as a failed task list already does.
 	goalCtx, cancelGoal := context.WithTimeout(ctx, taskIndexBuildTimeout)
-	fresh.readGoalTitlesFromItems(t.listGoals(goalCtx))
+	goals, goalsOK := t.listGoals(goalCtx)
 	cancelGoal()
+	if !goalsOK {
+		return fresh, false
+	}
+	fresh.readGoalTitlesFromItems(goals)
 
 	topicCtx, cancelTopic := context.WithTimeout(ctx, taskIndexBuildTimeout)
-	fresh.readGoalTopicsFromItems(topicCtx, t.listTopics(topicCtx))
+	topics, topicsOK := t.listTopics(topicCtx)
 	cancelTopic()
+	if !topicsOK {
+		return fresh, false
+	}
+	fresh.readGoalTopicsFromItems(topicCtx, topics)
 	// ⚠️ The delta window is measured from the SERVING index's build, so it must
 	// be carried onto fresh before readTasksFromAPI asks for it: fresh has no
 	// build time of its own yet, and a zero one would silently ask for the
@@ -344,30 +373,34 @@ func (t *taskIndex) readGoalTopicsFromItems(
 	}
 }
 
-// listGoals returns every goal page, or nil when vault-api cannot answer.
-func (t *taskIndex) listGoals(ctx context.Context) []vaultapi.GoalItem {
+// listGoals returns every goal page, and whether vault-api answered. A failed
+// read returns nil and ok=false so the build fails instead of installing an
+// index with an empty goal rung.
+func (t *taskIndex) listGoals(ctx context.Context) ([]vaultapi.GoalItem, bool) {
 	if t.client == nil {
-		return nil
+		return nil, false
 	}
 	goals, err := t.client.ListGoals(ctx)
 	if err != nil {
 		glog.V(2).Infof("task index: list goals failed: %v", err)
-		return nil
+		return nil, false
 	}
-	return goals
+	return goals, true
 }
 
-// listTopics returns every topic page, or nil when vault-api cannot answer.
-func (t *taskIndex) listTopics(ctx context.Context) []vaultapi.TopicItem {
+// listTopics returns every topic page, and whether vault-api answered. A failed
+// read returns nil and ok=false so the build fails instead of installing an
+// index with an empty topic rung.
+func (t *taskIndex) listTopics(ctx context.Context) ([]vaultapi.TopicItem, bool) {
 	if t.client == nil {
-		return nil
+		return nil, false
 	}
 	topics, err := t.client.ListTopics(ctx)
 	if err != nil {
 		glog.V(2).Infof("task index: list topics failed: %v", err)
-		return nil
+		return nil, false
 	}
-	return topics
+	return topics, true
 }
 
 // lastBuildTime returns when the serving index was built.
@@ -467,7 +500,10 @@ func (t *taskIndex) resyncDue() bool {
 	if resynced.IsZero() {
 		return true
 	}
-	return t.currentDateTimeGetter.Now().Time().Sub(resynced) >= vaultAPIIndexResyncWindow.Duration()
+	return t.currentDateTimeGetter.Now().
+		Time().
+		Sub(resynced) >=
+		vaultAPIIndexResyncWindow.Duration()
 }
 
 // markResynced records that the serving index was just built from a COMPLETE
