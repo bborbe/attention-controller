@@ -40,9 +40,11 @@ tag and the answered-twin suppression before concluding anything was dropped.
 
 ## What the answered-twin suppression costs
 
-Of the four conditions, the answered twin is the only one that withholds a card
-**indefinitely while the store still calls it open**, so the cost is stated here
-rather than left to be rediscovered from a count that looks wrong.
+The answered twin withholds a card the store still holds `state: open`, so the
+cost is stated here rather than left to be rediscovered from a count that looks
+wrong. It is not the only condition that withholds an open card — a synthetic
+probe is omitted too — but it is the one whose withholding is not the end of the
+story.
 
 The suppression is not a comparison against the items a read happened to decode.
 `read(ctx, includeAnswered=true)` calls `suppressAnsweredTwins`, which consults
@@ -51,9 +53,29 @@ the durable answered index (`attention-store-answered-twins.go`), keyed on
 itself: the answered sweep closes an answered item at `answeredMaxAge` (1 h by
 default), which removes it from the live index, and the index is what stops the
 next push of the same ask from re-rendering a question the operator has already
-answered. The cost is the other side of that rule — once an ask has been
-answered, **every later re-raise of it is withheld from the board** even though
-it is a fresh `state: open` item.
+answered.
+
+Two exemptions are load-bearing and both are checked on the read **and** on the
+close, so neither half can undo the other:
+
+- **Escalated.** An item with `escalated_at` set is never suppressed. Escalation
+  is the store's own act of raising the ask to a higher tier (`Escalate` stamps
+  `escalated_by`/`escalated_at`); withholding the card it just raised would make
+  the escalation a no-op. The un-escalated byte-identical re-raise is still
+  withheld, so one-ask-one-card still holds.
+- **Held.** An item that is open **with `answered_at` set** is the answered card
+  itself, not a re-raise of it — the hold keeps the answer on an open card until
+  delivery — so it is never suppressed against its own record.
+
+The row is **dropped from the board, not deleted**: the store still writes the
+re-raise (suppression is open-scoped, and that rule belongs to the schema).
+`closeRedundantReraises`, the second pass of `SweepAnswered` (ticked every
+minute), closes a redundant re-raise `open -> closed` so the producer gets its
+outcome instead of being parked on the twin's remaining lifetime. ⚠️ **A cron
+producer is exempt from that close** (`item.ProducerKind == CronProducerKind`) —
+a cron re-scans and re-pushes on its own interval, so closing its re-raise is
+what makes the next scan post it again. A cron re-raise therefore stays
+`state: open` and withheld from the board until it expires.
 
 Measured 2026-12-13 against the live store:
 
@@ -61,21 +83,21 @@ Measured 2026-12-13 against the live store:
 operator-targeted open=108  on-board=104  missing=4
 ```
 
-All four were answered-twin suppressions, and all four were still `state: open`
-with `answered_at: null`:
+All four were answered-twin suppressions, all four were `producer_kind: cron`
+(hence still open), and all four were `state: open` with `answered_at: null`:
 
 | Item | Dedup key | Class | Why it is withheld |
 |---|---|---|---|
-| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered |
-| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered |
-| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered |
-| `75481d5b84e5` | `park:d8f4586e` | ack | ask already answered (55 closed siblings) |
+| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered; cron, so not closed |
+| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered; cron, so not closed |
+| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | ask already answered; cron, so not closed |
+| `75481d5b84e5` | `park:d8f4586e` | ack | ask already answered; cron, so not closed (55 closed siblings) |
 
-So the count to expect per round is **not zero**: a producer that re-raises on a
-timer — a stale-round lapse, a park on a session that stays parked — contributes
-one withheld open row per re-raise until it stops pushing or the item expires. A
-reader must not treat `missing > 0` as proof of a defect, and must not treat
-`missing == 0` as proof the suppression is not firing: the three
+So the count to expect per round is **not zero**: a cron producer that re-raises
+on a timer — a stale-round lapse, a park on a session that stays parked —
+contributes one withheld open row per re-raise until it stops pushing or the
+item expires. A reader must not treat `missing > 0` as proof of a defect, and
+must not treat `missing == 0` as proof the suppression is not firing: the three
 `fleet-keeper-lapse` rows above were a single ask pushed three times, which is
 why `missing` and "the number of distinct withheld asks" are different numbers.
 
