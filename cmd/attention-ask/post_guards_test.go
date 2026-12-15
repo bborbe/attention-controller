@@ -157,6 +157,29 @@ var _ = Describe("attention-ask post guards", func() {
 			cardBody(`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
 				`"target":"goal:G","decision":"deny"`),
 			"carries no resolved_by"),
+		Entry("released via values",
+			cardBody(`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
+				`"target":"goal:G","answer":{"kind":"option","values":["Run It"]},`+
+				`"resolved_by":"mgr1"`),
+			"was approved, not declined"),
+		Entry("released with case and whitespace",
+			cardBody(`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
+				`"target":"goal:G","answer":{"kind":"text","value":"  RUN IT now"},`+
+				`"resolved_by":"mgr1"`),
+			"was approved, not declined"),
+		Entry("hidden answer is not a decline",
+			cardBody(`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
+				`"target":"goal:G","answer":{"kind":"hidden"},"resolved_by":"mgr1"`),
+			"not a decline"),
+		Entry("arbitrary text is not a decline",
+			cardBody(`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
+				`"target":"goal:G","answer":{"kind":"text","value":"maybe later"},`+
+				`"resolved_by":"mgr1"`),
+			"not a decline"),
+		Entry("resolved_by naming the producer itself",
+			cardBody(`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
+				`"target":"goal:G","decision":"deny","resolved_by":"sess1"`),
+			"self-declared"),
 	)
 
 	It("sets operator_only on a verified manager decline", func() {
@@ -175,6 +198,17 @@ var _ = Describe("attention-ask post guards", func() {
 		captured := serveDeclineStore(http.StatusOK, cardBody(
 			`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
 				`"target":"topic:T","answer":{"kind":"skip"},"resolved_by":"mgr1"`))
+		var buf bytes.Buffer
+		code := run(postArgsFor("--manager-declined", itemID), &buf)
+		Expect(code).To(Equal(0))
+		Expect(captured.Body).To(ContainSubstring(`"operator_only":true`))
+	})
+
+	It("accepts a no label answer with resolved_by as a manager decline", func() {
+		captured := serveDeclineStore(http.StatusOK, cardBody(
+			`"producer_id":"sess1","dedup_key":"command-approval:dk1",`+
+				`"target":"goal:G","answer":{"kind":"option","value":"No"},`+
+				`"resolved_by":"mgr1"`))
 		var buf bytes.Buffer
 		code := run(postArgsFor("--manager-declined", itemID), &buf)
 		Expect(code).To(Equal(0))

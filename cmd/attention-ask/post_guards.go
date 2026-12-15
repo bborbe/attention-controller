@@ -120,10 +120,37 @@ func managerDeclineVerdict(card pkg.Item, producerID, dedupKey string) (bool, st
 			itemID, truncateRunes(key, 40), truncateRunes(dedupKey, 40),
 		)
 	}
+	if refusal := checkDeclineAnswer(card, itemID); refusal != "" {
+		return false, refusal
+	}
+	if refusal := checkDeclineResolver(card, itemID, producerID); refusal != "" {
+		return false, refusal
+	}
+	return true, ""
+}
+
+// checkDeclineAnswer verifies the card's stored answer is a DECLINE, mirroring
+// cmd/approve-run's verdict(): a release wins over everything, a `deny` decision
+// is the manager-decline field, and otherwise only a skip kind / `no…` label /
+// bare `skip` text counts. It returns a refusal clause, or "" when ok.
+func checkDeclineAnswer(card pkg.Item, itemID string) string {
 	var kind, value string
+	var values []string
 	if card.Answer != nil {
 		kind = string(card.Answer.Kind)
 		value = card.Answer.Value
+		values = card.Answer.Values
+	}
+	text := strings.TrimSpace(answerText(card))
+	lowered := strings.ToLower(text)
+	// Release check first, matching cmd/approve-run's verdict(): a case or
+	// whitespace variant, or an Answer.Values release, still releases and is
+	// NOT a manager decline.
+	if strings.HasPrefix(lowered, releasingAnswerPrefix) {
+		return fmt.Sprintf(
+			"card %s was approved, not declined: its stored answer releases ('%s')",
+			itemID, releasingAnswerPrefix,
+		)
 	}
 	decision := string(card.Decision)
 	// The verdict is stored in ONE OF TWO FIELDS, and both must be read:
@@ -131,36 +158,81 @@ func managerDeclineVerdict(card pkg.Item, producerID, dedupKey string) (bool, st
 	// option label into `answer: {kind, value}`.
 	if decision != "" {
 		if decision != decliningDecision {
-			return false, fmt.Sprintf(
+			return fmt.Sprintf(
 				"card %s was decided '%s', not denied: only '%s' is a manager decline",
 				itemID, decision, decliningDecision,
 			)
 		}
-	} else if kind == "" && value == "" {
+		return ""
+	}
+	if kind == "" && value == "" && len(values) == 0 {
 		// A card can sit `closed` with NO answer recorded — a CLEAR, not a
 		// decline. An absent answer is UNKNOWN and never licences the bypass.
-		return false, fmt.Sprintf(
+		return fmt.Sprintf(
 			"card %s carries no recorded answer: a cleared or unanswered card "+
 				"is not a manager decline",
 			itemID,
 		)
 	}
-	if strings.HasPrefix(value, releasingAnswerPrefix) {
-		return false, fmt.Sprintf(
-			"card %s was approved, not declined: its stored answer releases ('%s')",
-			itemID, releasingAnswerPrefix,
+	if !isDeclineAnswer(kind, lowered) {
+		// Mirror cmd/approve-run's verdict(): only a skip, a `no…` label or a
+		// bare `skip` text is a decline. A hidden card or arbitrary typed text
+		// is not a manager decline even when resolved_by is set.
+		return fmt.Sprintf(
+			"card %s carries an answer that is not a decline (kind '%s', text '%s')",
+			itemID, kind, truncateRunes(text, 40),
 		)
 	}
+	return ""
+}
+
+// checkDeclineResolver verifies the card records a manager resolver distinct
+// from the posting producer. resolved_by is caller-declared, so the
+// manager-tier target is the structural proof; this rejects an operator answer
+// (no resolved_by) and a self-declared decline naming the producer itself.
+func checkDeclineResolver(card pkg.Item, itemID, producerID string) string {
+	resolvedBy := strings.TrimSpace(card.ResolvedBy)
 	// WHO answered: the discriminator is `resolved_by`, not the answerer's
 	// name — an absent resolved_by is the operator's own arm by construction.
-	if card.ResolvedBy == "" {
-		return false, fmt.Sprintf(
+	if resolvedBy == "" {
+		return fmt.Sprintf(
 			"card %s carries no resolved_by: an operator answer, not a manager "+
 				"one — an operator decline keeps its cooldown and is not re-posted",
 			itemID,
 		)
 	}
-	return true, ""
+	if resolvedBy == producerID {
+		return fmt.Sprintf(
+			"card %s names the posting producer as resolved_by: a self-declared "+
+				"decline is not a manager decline",
+			itemID,
+		)
+	}
+	return ""
+}
+
+// answerText mirrors cmd/approve-run's answerText: a multiple-values answer
+// joins its values, else the single value.
+func answerText(card pkg.Item) string {
+	if card.Answer == nil {
+		return ""
+	}
+	if len(card.Answer.Values) > 0 {
+		return strings.Join(card.Answer.Values, ", ")
+	}
+	return card.Answer.Value
+}
+
+// isDeclineAnswer mirrors cmd/approve-run's verdict() decline arm: a skip
+// kind, a `no…` label prefix, or a bare `skip` text.
+func isDeclineAnswer(kind, lowered string) bool {
+	if kind == string(pkg.SkipAnswerKind) {
+		return true
+	}
+	if kind == string(pkg.HiddenAnswerKind) {
+		return false
+	}
+	return strings.HasPrefix(lowered, "no") || lowered == "skip"
 }
 
 // isManagerTarget reports whether target names a manager tier.
