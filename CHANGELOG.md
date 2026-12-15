@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.163.1
 
 - fix: **the e2e cleanup helper answers a permission card with a decision, and the unflag case waits for its re-render, so the post-`v0.158.0` suite no longer flakes on the shared store.** `answer()` in `e2e/board_test.go` posted a text answer for any item with no `questions`; on a permission card the store accepted it but the delivery arm refused it ("the card carries no permission verdict (decision )"), so the card stayed held-open forever and the three empty-state specs' `Eventually(openItemIDs).Should(BeEmpty())` timed out at 1 s whenever a held-answer spec had left a permission card open. It now posts `decision: deny` for a `permission` item. The unflag spec awaits the row after the flag-filter click before its `Consistently` assertion (failed after 0.004 s on the pre-re-render DOM). New spec: `answers a permission card with a decision so the delivery arm settles it` (fails 5/5 pre-fix, passes 10/10 post-fix). Change set: `e2e/board_test.go`, `CHANGELOG.md`. Task: 8fe2a6dd-b46a-471c-81bf-e28d607f6981
 
