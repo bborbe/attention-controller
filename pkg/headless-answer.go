@@ -551,6 +551,13 @@ func (d *headlessAnswerDelivery) rebindGate(
 		item.QuestionID != question.ToolUseID {
 		return ""
 	}
+	// ⚠️ The card's own kind and the park's kind must AGREE: a question card
+	// must never bind to a permission park (the colon-less permission join
+	// would accept it) and a permission card must never bind to a question park
+	// (the empty-question-text branch would accept it).
+	if isQuestionPark(question) != isQuestionCardItem(item) {
+		return ""
+	}
 	// ⚠️ A question park's card payload is the question text (cut at
 	// eventIngestPayloadLimit), not a `<tool>: <detail>` pair, so the join must
 	// be the question-aware one the creation-time bind uses — the permission
@@ -977,10 +984,34 @@ func answerLines(item Item) []string {
 // bare deny. A permission card carries no answer text: its message is empty and
 // the call shape is unchanged.
 func questionParkMessage(item Item) (string, bool) {
-	if item.AskTool != AskUserQuestionTool {
+	if !isQuestionCardItem(item) {
 		return "", true
 	}
-	return questionAnswerMessage(item)
+	if message, ok := questionAnswerMessage(item); ok {
+		return message, true
+	}
+	// A bare `deny` with no answer text is what the board's permission control
+	// sends when the operator answers a question card there. The wrapper refuses
+	// an empty deny on a question park, so carry the refusal as text instead of
+	// dropping the operator's answer.
+	if item.Decision == DenyDecision {
+		return questionDenyFallbackMessage, true
+	}
+	return "", false
+}
+
+// questionDenyFallbackMessage is the deny message a question card carries when
+// the answerer gave no label — the operator board's permission control.
+const questionDenyFallbackMessage = "denied on the attention board"
+
+// isQuestionCardItem reports whether the stored item is an AskUserQuestion card
+// published as a permission card: the pick class plus the AskUserQuestion tool
+// name on a permission item. A permission card that merely claims the tool name
+// is not a question card and keeps its permission verdict path.
+func isQuestionCardItem(item Item) bool {
+	return item.AnswerMechanism == PermissionAnswerMechanism &&
+		item.InterruptClass == PickInterruptClass &&
+		item.AskTool == AskUserQuestionTool
 }
 
 // questionAnswerMessage renders the answer content a question park's deny

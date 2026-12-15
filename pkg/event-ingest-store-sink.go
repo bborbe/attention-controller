@@ -651,12 +651,21 @@ func gateToolNameMatches(detail string, toolName string) bool {
 // gateParkMatches reports whether the record describes the SAME park as the
 // wrapper's pending question.
 //
-// ⚠️ A question record's detail is the question text itself (the hook writes
-// `question_text()`), not a `<tool>: <detail>` pair, so the permission-shaped
-// tool-name and command guards do not apply to it — its own join is the
-// question text against the park's question texts.
+// ⚠️ The record kind and the park kind must AGREE: a question record's detail
+// is the question text itself (the hook writes `question_text()`), not a
+// `<tool>: <detail>` pair, so the permission-shaped tool-name and command
+// guards do not apply to it — and a permission record must never bind to a
+// question park. A question park carrying no question text fails closed unless
+// a present tool-use-id proves identity.
 func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
+	if (record.Kind == "question") != isQuestionPark(question) {
+		return false
+	}
 	if isQuestionPark(question) {
+		if len(questionParkTexts(question)) == 0 {
+			return record.ToolUseID != "" && question.ToolUseID != "" &&
+				record.ToolUseID == question.ToolUseID
+		}
 		return gateQuestionTextMatches(record.Detail, question)
 	}
 	return gateToolNameMatches(record.Detail, question.ToolName) &&
@@ -673,8 +682,7 @@ func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
 // question texts with "\n" (`pkg/attnlog/gate.go` `questionDetail`), while the
 // Python hook writes only the first question's text. The text is read from the
 // park's `input.questions` AND its top-level `questions` array. A park carrying
-// no question text is not a mismatch — the tool-use-id and ask-time guards
-// still ran.
+// no question text fails closed.
 func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
 	return gateQuestionDetailMatches(detail, question, attnlog.DetailLimit)
 }
@@ -683,10 +691,14 @@ func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
 // have been cut at detailCut runes: the event detail is cut at
 // attnlog.DetailLimit, while a stored card's payload is cut at
 // eventIngestPayloadLimit. A detail at or beyond the cut matches on its prefix.
+//
+// The candidate is scrubbed then cut at DetailLimit before normalizing, so the
+// cut lands where the writer's cut landed — normalizing first would let the
+// cut fall inside a credential assignment and change both sides differently.
 func gateQuestionDetailMatches(detail string, question *WrapperQuestion, detailCut int) bool {
 	texts := questionParkTexts(question)
 	if len(texts) == 0 {
-		return true
+		return false
 	}
 	candidates := make([]string, 0, len(texts)+1)
 	candidates = append(candidates, texts...)
@@ -696,8 +708,9 @@ func gateQuestionDetailMatches(detail string, question *WrapperQuestion, detailC
 	normDetail := normalizeQuestionForJoin(detail)
 	detailRunes := len([]rune(detail))
 	for _, candidate := range candidates {
-		normText := normalizeQuestionForJoin(candidate)
-		if normDetail == truncateRunes(normText, attnlog.DetailLimit) {
+		cut := truncateRunes(attnlog.ScrubDetail(candidate), attnlog.DetailLimit)
+		normText := normalizeQuestionForJoin(cut)
+		if normDetail == normText {
 			return true
 		}
 		if detailRunes >= detailCut && strings.HasPrefix(normText, normDetail) {
@@ -709,25 +722,33 @@ func gateQuestionDetailMatches(detail string, question *WrapperQuestion, detailC
 
 // questionParkTexts returns every question text an AskUserQuestion park
 // carries — from the tool input's `questions` array and from the park's own
-// top-level `questions` array.
+// top-level `questions` array — deduplicated in order.
+//
+// ⚠️ The wrapper mirrors the prompts in BOTH places, so without the dedupe a
+// multi-question park would yield [q1, q2, q1, q2] and the joined candidate
+// would never match the writer's "q1\nq2" detail.
 func questionParkTexts(question *WrapperQuestion) []string {
 	texts := make([]string, 0, len(question.Questions))
+	seen := make(map[string]bool, len(question.Questions))
+	add := func(text string) {
+		if text == "" || seen[text] {
+			return
+		}
+		seen[text] = true
+		texts = append(texts, text)
+	}
 	if len(question.Input) > 0 {
 		var parsed struct {
 			Questions []WrapperQuestionPrompt `json:"questions"`
 		}
 		if err := json.Unmarshal(question.Input, &parsed); err == nil {
 			for _, prompt := range parsed.Questions {
-				if prompt.Question != "" {
-					texts = append(texts, prompt.Question)
-				}
+				add(prompt.Question)
 			}
 		}
 	}
 	for _, prompt := range question.Questions {
-		if prompt.Question != "" {
-			texts = append(texts, prompt.Question)
-		}
+		add(prompt.Question)
 	}
 	return texts
 }
@@ -738,11 +759,13 @@ func questionParkTexts(question *WrapperQuestion) []string {
 // API_KEY/ACCESS_KEY/PRIVATE_KEY) and the Python hook's broader `_SECRET`
 // (`name: value` / `name=value` / bare bearer). Each side is masked through the
 // same normalizer, so a producer-redacted value and its raw counterpart land on
-// the same `<redacted>` token and compare equal.
+// the same `<redacted>` token and compare equal. The alternation is bounded to
+// credential words — a bare `auth` substring would collapse ordinary words like
+// `author: Alice` and let two distinct questions normalize alike.
 var (
 	questionSecretPattern = regexp.MustCompile(
 		`(?i)\b([A-Za-z0-9_-]*(?:authorization|cookie|api[-_]?key|apikey|token|bearer` +
-			`|password|passwd|secret|private[-_]?key|access[-_]?key|credential|auth)` +
+			`|password|passwd|secret|private[-_]?key|access[-_]?key)` +
 			`[A-Za-z0-9_-]*)\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+`)
 	questionBareBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
 )

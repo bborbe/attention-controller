@@ -646,6 +646,178 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 		Expect(store.requests[0].RequestID).To(Equal("req-assign"))
 	})
 
+	It("binds a multi-question park mirrored in both input and top-level questions", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		prompts := []pkg.WrapperQuestionPrompt{
+			{Question: "pick — 1. Postgres · 2. SQLite"},
+			{Question: "second question?"},
+		}
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-mirrored",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				Input: json.RawMessage(`{"questions":[` +
+					`{"question":"pick — 1. Postgres · 2. SQLite","header":"DB"},` +
+					`{"question":"second question?","header":"Other"}]}`),
+				Questions:   prompts,
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+		ts := float64(1700000000)
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question", TS: &ts, Open: true,
+			Detail: "pick — 1. Postgres · 2. SQLite\nsecond question?",
+			Raw:    []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-mirrored"))
+	})
+
+	It("suppresses a pane-less question record whose tool-use-id differs from the park", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-tu",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				ToolUseID: "tu-park",
+				Input: json.RawMessage(
+					`{"questions":[{"question":"pick — 1. Postgres · 2. SQLite"}]}`,
+				),
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+		ts := float64(1700000000)
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question", TS: &ts, Open: true,
+			Detail:    "pick — 1. Postgres · 2. SQLite",
+			ToolUseID: "tu-record",
+			Raw:       []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(BeEmpty())
+	})
+
+	It("suppresses a pane-less question record whose ask time is outside the park window", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-late",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				Input: json.RawMessage(
+					`{"questions":[{"question":"pick — 1. Postgres · 2. SQLite"}]}`,
+				),
+				RequestedAt: time.Unix(1700000000+120, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(BeEmpty())
+	})
+
+	It("suppresses a pane-less question record with no timestamp", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-nots",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				Input: json.RawMessage(
+					`{"questions":[{"question":"pick — 1. Postgres · 2. SQLite"}]}`,
+				),
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question", Open: true,
+			Detail: "pick — 1. Postgres · 2. SQLite",
+			Raw:    []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(BeEmpty())
+	})
+
+	It("suppresses a pane-less question park carrying no question text and no tool-use-id", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID:   "req-empty-text",
+				Kind:        "question",
+				ToolName:    "AskUserQuestion",
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(BeEmpty())
+	})
+
+	It("binds a text-less question park when the tool-use-id proves identity", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID:   "req-tu-match",
+				Kind:        "question",
+				ToolName:    "AskUserQuestion",
+				ToolUseID:   "tu-1",
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+		ts := float64(1700000000)
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question", TS: &ts, Open: true,
+			Detail:    "pick — 1. Postgres · 2. SQLite",
+			ToolUseID: "tu-1",
+			Raw:       []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-tu-match"))
+	})
+
 	It("suppresses a pane-less question record that does not match the held park", func() {
 		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
 		park := &pkg.WrapperSession{

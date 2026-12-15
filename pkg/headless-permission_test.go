@@ -200,6 +200,7 @@ var _ = Describe("headless permission answer delivery", func() {
 	It("forwards the recorded answer text as the message of a question-park deny", func() {
 		item := parkedPermissionItem("item-question", "req-q")
 		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
 		item.Decision = pkg.DenyDecision
 		item.Answer = &pkg.Answer{
 			Kind:  pkg.TextAnswerKind,
@@ -218,6 +219,7 @@ var _ = Describe("headless permission answer delivery", func() {
 	It("forwards a multi-select option answer's values as the message", func() {
 		item := parkedPermissionItem("item-question-multi", "req-q")
 		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
 		item.Decision = pkg.DenyDecision
 		item.Answer = &pkg.Answer{
 			Kind:   pkg.OptionAnswerKind,
@@ -233,6 +235,7 @@ var _ = Describe("headless permission answer delivery", func() {
 	It("forwards a multi-question card's answers as the message", func() {
 		item := parkedPermissionItem("item-question-tabs", "req-q")
 		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
 		item.Decision = pkg.DenyDecision
 		item.Answers = pkg.Answers{
 			{Question: "DB", Answer: pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Postgres"}},
@@ -245,19 +248,55 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.messages).To(Equal([]string{"DB: Postgres; Mode: read-only"}))
 	})
 
-	It("does not post a bare deny when a question card carries no answer text", func() {
-		item := parkedPermissionItem("item-question-empty", "req-q")
+	It(
+		"carries a fallback deny message when the board denies a question card with no text",
+		func() {
+			item := parkedPermissionItem("item-question-empty", "req-q")
+			item.AskTool = pkg.AskUserQuestionTool
+			item.InterruptClass = pkg.PickInterruptClass
+			item.Decision = pkg.DenyDecision
+
+			result := delivery.DeliverHeadless(context.Background(), item)
+
+			Expect(result.Delivered()).To(BeTrue(),
+				"a board deny of a question card must carry a message, not a bare deny")
+			Expect(wrapper.answers).To(HaveLen(1))
+			Expect(wrapper.messages).To(Equal([]string{"denied on the attention board"}))
+		},
+	)
+
+	It("fails closed when a question card is allowed with no answer text", func() {
+		item := parkedPermissionItem("item-question-allow-empty", "req-q")
 		item.AskTool = pkg.AskUserQuestionTool
-		item.Decision = pkg.DenyDecision
+		item.InterruptClass = pkg.PickInterruptClass
+		item.Decision = pkg.AllowDecision
 
 		result := delivery.DeliverHeadless(context.Background(), item)
 
 		Expect(result.Delivered()).To(BeFalse())
 		Expect(wrapper.answers).To(BeEmpty(),
-			"a question park with no message must fail closed, not post a bare deny")
+			"an allow with no selection would leave the worker parked — fail closed")
 		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.FailedOutcome))
 	})
+
+	It(
+		"delivers a permission card that merely claims AskUserQuestion as a permission verdict",
+		func() {
+			item := parkedPermissionItem("item-claiming-asktool", gateRequestID)
+			item.AskTool = pkg.AskUserQuestionTool
+			item.InterruptClass = pkg.ApproveInterruptClass
+			item.Decision = pkg.AllowDecision
+
+			result := delivery.DeliverHeadless(context.Background(), item)
+
+			Expect(result.Delivered()).To(BeTrue(),
+				"a permission card claiming the tool name is not a question card")
+			Expect(wrapper.answers).To(HaveLen(1))
+			Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|allow|" + gateRequestID))
+			Expect(wrapper.messages).To(Equal([]string{""}))
+		},
+	)
 
 	// The accepted phase is durable, so a later cycle resumes CONFIRMATION
 	// instead of posting the answer a second time. A re-post comes back
@@ -461,6 +500,7 @@ var _ = Describe("headless permission answer delivery", func() {
 		askedAt := libtime.DateTime(asked)
 		item := parkedPermissionItem("item-question-unbound", "")
 		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
 		item.Decision = pkg.DenyDecision
 		item.Payload = "Which approach: A or B?"
 		item.AskedAt = &askedAt
@@ -490,6 +530,7 @@ var _ = Describe("headless permission answer delivery", func() {
 		askedAt := libtime.DateTime(asked)
 		item := parkedPermissionItem("item-question-mismatch", "")
 		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
 		item.Decision = pkg.DenyDecision
 		item.Payload = "Which approach"
 		item.AskedAt = &askedAt
@@ -510,6 +551,52 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(result.Delivered()).To(BeFalse(),
 			"a question card must never bind on ask-time alone to a different question")
 		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
+		Expect(wrapper.answers).To(BeEmpty())
+	})
+
+	It("refuses to rebind a question card against a permission park", func() {
+		asked := time.Now().Add(-10 * time.Second)
+		askedAt := libtime.DateTime(asked)
+		item := parkedPermissionItem("item-question-cross", "")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
+		item.Decision = pkg.DenyDecision
+		item.Payload = "Which approach"
+		item.AskedAt = &askedAt
+		item.Answer = &pkg.Answer{
+			Kind:  pkg.TextAnswerKind,
+			Value: "Manager answer, via supervisor: A",
+		}
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-perm-other",
+			Kind:        "permission",
+			ToolName:    "Bash",
+			RequestedAt: asked.Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeFalse(),
+			"a question card must never bind to a permission park")
+		Expect(wrapper.answers).To(BeEmpty())
+	})
+
+	It("refuses to rebind a permission card against a question park with no text", func() {
+		asked := time.Now().Add(-10 * time.Second)
+		askedAt := libtime.DateTime(asked)
+		item := parkedPermissionItem("item-perm-cross", "")
+		item.AskedAt = &askedAt
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-question-empty",
+			Kind:        "question",
+			ToolName:    "AskUserQuestion",
+			RequestedAt: asked.Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeFalse(),
+			"a permission card must never bind to a question park")
 		Expect(wrapper.answers).To(BeEmpty())
 	})
 
