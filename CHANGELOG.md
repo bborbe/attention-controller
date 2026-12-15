@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.162.0
 
 - feat: **`attention-ask post` refuses a `/reload-plugins` route to a live session and a deciding card whose asking task has a wide-reach decision pending.** Ports `attention-ask.py`'s `reload_route_verdict` (`--subject` is required when an option or payload names `/reload-plugins`; a live subject refuses because the route is `/supervisor:restart <sid>`; an absent or unknown subject is accepted with the `no addressable session` note, read from `session-liveness.py --list --json`) and `wide_reach_refusal` (option-less cards always pass; a task-bearing producer is refused when `task-decision-resolver.py resolve --task <path>` reports `pending`, `scan-failed` or unparseable output, while `no-task`/`none`/`accepted` allow; the session→task lookup scans the vault task directories by `claude_session_id`). Adds `--force` (bypasses these two refusals, as in the Python; never the manager-first gate) and `--subject`. Falsifiable: `cmd/attention-ask/post_routing_guards_test.go` covers the route-rule outcomes, the wide-reach verdict mapping, the task-dir scan, and `runPost` refusal/`--force`/note integration. Change set: `cmd/attention-ask/main.go`, `cmd/attention-ask/post_routing_guards.go`, `cmd/attention-ask/post_routing_guards_test.go`, `cmd/attention-ask/main_suite_test.go`, `CHANGELOG.md`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
 
