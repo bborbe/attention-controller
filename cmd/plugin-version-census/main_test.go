@@ -170,6 +170,91 @@ exit 1
 		Expect(out.String()).To(ContainSubstring("installed: 2.0.0 · live: 1 · stale: 0"))
 	})
 
+	It("reports a failed pane read once and emits no per-row no-resolvable-pane", func() {
+		writeMarker("1.0.0", 7)
+		sessionsJSON := filepath.Join(GinkgoT().TempDir(), "sessions.json")
+		Expect(os.WriteFile(sessionsJSON,
+			[]byte(`[{"sessionId":"aaaa1111bbbb","name":"n1","pid":7}]`), 0o644)).To(Succeed())
+		binDir := GinkgoT().TempDir()
+		prior, had := os.LookupEnv("PATH")
+		Expect(os.Setenv("PATH", binDir+":"+prior)).To(Succeed())
+		DeferCleanup(func() {
+			if had {
+				_ = os.Setenv("PATH", prior)
+			} else {
+				_ = os.Unsetenv("PATH")
+			}
+		})
+		Expect(os.WriteFile(filepath.Join(binDir, "wezterm"),
+			[]byte("#!/bin/sh\nexit 1\n"), 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(binDir, "ps"),
+			[]byte("#!/bin/sh\necho '  7 ttys003'\n"), 0o755)).To(Succeed())
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--reload", "--installed-json", installedJSON,
+			"--cache-dir", cacheDir, "--sessions-json", sessionsJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(0))
+		Expect(errOut.String()).To(ContainSubstring("pane read failed"))
+		Expect(out.String()).NotTo(ContainSubstring("no resolvable pane"))
+		Expect(out.String()).To(ContainSubstring("lever: reached 0 pane(s)"))
+	})
+
+	It("emits the lever block in --json", func() {
+		writeMarker("1.0.0", 7)
+		sessionsJSON := filepath.Join(GinkgoT().TempDir(), "sessions.json")
+		Expect(os.WriteFile(sessionsJSON,
+			[]byte(`[{"sessionId":"aaaa1111bbbb","name":"n1","pid":7}]`), 0o644)).To(Succeed())
+		binDir := GinkgoT().TempDir()
+		prior, had := os.LookupEnv("PATH")
+		Expect(os.Setenv("PATH", binDir+":"+prior)).To(Succeed())
+		DeferCleanup(func() {
+			if had {
+				_ = os.Setenv("PATH", prior)
+			} else {
+				_ = os.Unsetenv("PATH")
+			}
+		})
+		newMarker := filepath.Join(
+			cacheDir, "claude-supervisor", "supervisor", "2.0.0", ".in_use", "7",
+		)
+		wezterm := `#!/bin/sh
+if [ "$1" = "cli" ] && [ "$2" = "list" ]; then
+  echo '[{"pane_id":4,"tty_name":"/dev/ttys003"}]'
+  exit 0
+fi
+if [ "$1" = "cli" ] && [ "$2" = "get-text" ]; then
+  printf '❯ \n'
+  exit 0
+fi
+if [ "$1" = "cli" ] && [ "$2" = "send-text" ]; then
+  mkdir -p '` + filepath.Dir(newMarker) + `' && touch '` + newMarker + `'
+  exit 0
+fi
+exit 1
+`
+		Expect(os.WriteFile(filepath.Join(binDir, "wezterm"), []byte(wezterm), 0o755)).
+			To(Succeed())
+		Expect(os.WriteFile(filepath.Join(binDir, "ps"),
+			[]byte("#!/bin/sh\necho '  7 ttys003'\n"), 0o755)).To(Succeed())
+		ready, settle, poll := reloadReadyTimeout, reloadSettleTimeout, reloadPollInterval
+		reloadReadyTimeout, reloadSettleTimeout, reloadPollInterval =
+			2*time.Second, 2*time.Second, 10*time.Millisecond
+		DeferCleanup(func() {
+			reloadReadyTimeout, reloadSettleTimeout, reloadPollInterval = ready, settle, poll
+		})
+		var out, errOut bytes.Buffer
+		code := run([]string{
+			"--json", "--reload", "--installed-json", installedJSON,
+			"--cache-dir", cacheDir, "--sessions-json", sessionsJSON,
+		}, &out, &errOut)
+		Expect(code).To(Equal(0))
+		Expect(out.String()).To(ContainSubstring(`"lever"`))
+		Expect(out.String()).To(ContainSubstring(`"reached": 1`))
+		Expect(out.String()).To(ContainSubstring(`"ok": true`))
+		Expect(out.String()).To(ContainSubstring(`"pane": "4"`))
+	})
+
 	It("errors with exit 2 when the liveness probe is missing", func() {
 		var out, errOut bytes.Buffer
 		code := run([]string{

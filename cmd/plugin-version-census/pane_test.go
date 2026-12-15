@@ -15,6 +15,15 @@ import (
 )
 
 var _ = Describe("plugin-version-census pane lever", func() {
+	DescribeTable("plainLine",
+		func(line, want string) {
+			Expect(plainLine(line)).To(Equal(want))
+		},
+		Entry("SGR", "\x1b[0;2mghost\x1b[0m", "ghost"),
+		Entry("OSC", "\x1b]0;title\x07text", "text"),
+		Entry("DCS", "\x1bP1$r0m\x1b\\text", "text"),
+	)
+
 	DescribeTable("sgrAttrs",
 		func(escape string, want []int) {
 			Expect(sgrAttrs(escape)).To(Equal(want))

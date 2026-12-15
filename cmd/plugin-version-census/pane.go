@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	berrors "github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -43,6 +44,9 @@ var (
 	reloadPollInterval  = time.Second
 )
 
+// clock is the libtime clock the reload deadlines read from.
+var clock = libtime.NewCurrentDateTime()
+
 // Every escape shape a real `get-text --escapes` read carries, not just the SGR
 // ones: CSI with private/intermediate bytes, OSC/DCS, charset selection and the
 // remaining two-char escapes. A narrower pattern leaves those bytes in the
@@ -51,6 +55,7 @@ var (
 var sgrPattern = regexp.MustCompile(
 	`\x1b\[[0-?]*[ -/]*[@-~]` +
 		`|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` +
+		`|\x1b[PX^_][^\x1b]*\x1b\\` +
 		`|\x1b[()][A-Za-z0-9]` +
 		`|\x1b[@-Z\\-_]`,
 )
@@ -329,8 +334,8 @@ func reloadPane(paneID string, pid int, cacheDir, marketplace, plugin string) re
 // waitForComposerReady polls the pane until the composer is empty, returning
 // (failure, false) when it cannot prove readiness or the deadline passes.
 func waitForComposerReady(paneID string) (reloadResult, bool) {
-	deadline := time.Now().Add(reloadReadyTimeout)
-	for time.Now().Before(deadline) {
+	deadline := clock.Now().Time().Add(reloadReadyTimeout)
+	for clock.Now().Time().Before(deadline) {
 		probe := runProcess("wezterm", "cli", "get-text", "--pane-id", paneID, "--escapes")
 		if probe.timedOut {
 			// A slow read is retried inside the readiness deadline, never aborted
@@ -409,8 +414,8 @@ func waitForMarkerMove(
 	before *marker,
 	cacheDir, marketplace, plugin string,
 ) reloadResult {
-	deadline := time.Now().Add(reloadSettleTimeout)
-	for time.Now().Before(deadline) {
+	deadline := clock.Now().Time().Add(reloadSettleTimeout)
+	for clock.Now().Time().Before(deadline) {
 		after := newestMarker(cacheDir, marketplace, plugin, pid)
 		if after != nil && (after.Version != before.Version || after.Mtime > before.Mtime) {
 			return reloadResult{
@@ -464,21 +469,30 @@ func runProcess(name string, args ...string) processResult {
 		stderr: errBuf.String(),
 	}
 	glog.V(2).Infof(
-		"job=plugin-version-census action=exec cmd=%s exit=%d timed_out=%t",
+		"job=plugin-version-census action=exec cmd=%s exit=%d timed_out=%t "+
+			"stdout_bytes=%d stderr_bytes=%d",
 		name,
 		result.exitCode,
 		result.timedOut,
+		len(result.stdout),
+		len(result.stderr),
 	)
 	if err == nil {
-		return result
-	}
-	if ctx.Err() == context.DeadlineExceeded {
-		result.timedOut = true
 		return result
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		result.exitCode = exitErr.ExitCode()
+		// A process killed by the deadline has exit code -1 and the context
+		// expired; a real non-zero exit that raced the deadline keeps its code.
+		if result.exitCode == -1 && ctx.Err() == context.DeadlineExceeded {
+			result.timedOut = true
+			result.exitCode = 0
+		}
+		return result
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		result.timedOut = true
 		return result
 	}
 	result.startErr = err

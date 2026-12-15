@@ -120,12 +120,13 @@ func run(args []string, out, errOut io.Writer) int {
 	rows := census(sessions, installed, *cacheDir, *marketplace, *plugin)
 
 	stale := staleRows(rows)
-	panes, paneResolved := resolvePanes(stale, *noPanes, errOut)
+	panes, paneResolved, paneReadFailed := resolvePanes(stale, *noPanes, errOut)
 
 	var reloadSummary *lever
 	if *reload {
 		reloadSummary = runReload(
 			stale,
+			paneReadFailed,
 			*asJSON,
 			*cacheDir,
 			*marketplace,
@@ -152,9 +153,13 @@ func run(args []string, out, errOut io.Writer) int {
 // resolvePanes attaches the jump target to each stale row. It returns the pane
 // map and whether pane resolution ran; a failed pane read says so once on
 // stderr and leaves every row without a jump target.
-func resolvePanes(stale []*row, noPanes bool, errOut io.Writer) (map[int]string, bool) {
+func resolvePanes(
+	stale []*row,
+	noPanes bool,
+	errOut io.Writer,
+) (map[int]string, bool, bool) {
 	if len(stale) == 0 || noPanes {
-		return nil, false
+		return nil, false, false
 	}
 	pids := make([]int, 0, len(stale))
 	for _, row := range stale {
@@ -171,22 +176,36 @@ func resolvePanes(stale []*row, noPanes bool, errOut io.Writer) (map[int]string,
 			errOut,
 			"pane read failed (wezterm or ps unreachable) — no jump targets resolved",
 		)
-		panes = map[int]string{}
+		attachPanes(stale, nil)
+		return nil, false, true
 	}
 	attachPanes(stale, panes)
-	return panes, true
+	return panes, true, false
 }
 
 // runReload types /reload-plugins into every stale row's pane and returns the
 // lever summary. Human mode prints one line per stale row.
 func runReload(
 	stale []*row,
+	paneReadFailed bool,
 	asJSON bool,
 	cacheDir, marketplace, plugin string,
 	out io.Writer,
 ) *lever {
 	results := map[string]reloadResult{}
 	reached := 0
+	if paneReadFailed {
+		// The pane read failed: the single stderr line already named the cause,
+		// so do not repeat a per-row `no resolvable pane` verdict this run did
+		// not measure. The lever results still carry the failure for --json.
+		for _, row := range stale {
+			results[row.SessionID] = reloadResult{
+				OK:  false,
+				Why: "pane read failed (wezterm or ps unreachable)",
+			}
+		}
+		return &lever{Reached: reached, Results: results}
+	}
 	for _, row := range stale {
 		if row.Pane == "" {
 			results[row.SessionID] = reloadResult{OK: false, Why: "no resolvable pane"}
