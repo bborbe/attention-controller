@@ -416,6 +416,16 @@ func startBinary(port int) error {
 		"-attention-wrapper-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
 		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
+		// ⚠️ Empty disables every vault-api read (main.go: `-vault-name` empty
+		// disables them). Without it the binary defaults to
+		// `-vault-api-url http://127.0.0.1:9091` and reads the OPERATOR'S vault:
+		// the task-index init step then waits on that service, and on a host where
+		// it is up but slow the binary never reaches ready — measured 2026-12-13,
+		// `BeforeSuite` failed at 35 s with `binary did not become ready`, 0 of 67
+		// specs run. On a host with no vault-api the connection is refused fast and
+		// the step fails soft, which is why CI never showed this. The frontend
+		// harness has passed `-vault-dir ""` all along (global-setup.ts:330).
+		"-vault-dir", "",
 		// Empty disables the legacy pane-addressed jump listener. It is passed
 		// explicitly because its default is a real address (127.0.0.1:1337),
 		// which the suite must not bind.
@@ -576,6 +586,15 @@ func push(payload, dedupKey string) string {
 // pushOfKind seeds one card of the given producer kind. The kind is a parameter
 // rather than a second helper because the board's filter reads exactly this
 // field, so a spec about the filter has to be able to choose it.
+//
+// ⚠️ `OperatorOnly` is load-bearing, not decoration. The operator board renders
+// only operator-targeted items (row C, a6c80c9), and a fixture session card with
+// no goal subject resolves through ownership to `fleet` — the tier that owns
+// unowned work. A fleet-targeted card is on the store and off the board, so the
+// page's initial read comes back empty and no stream event ever names the row:
+// every case that pushes a card and waits for it times out. Measured on a quiet
+// CI runner 2026-12-12: 60/66 Go and 38/51 frontend specs red, with the push
+// answering 2xx and `GET /api/1.0/attention/<id>` returning the item.
 func pushOfKind(payload, dedupKey string, kind pkg.ProducerKind) string {
 	request := pkg.PushRequest{
 		ProducerID:      pkg.ProducerID(e2eProducerID),
@@ -682,7 +701,7 @@ func answer(itemID string) {
 	}
 	questions := getItem(itemID).Questions
 	if len(questions) == 0 {
-		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
+		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
 			"answered_by": "e2e",
 			"answer":      map[string]string{"kind": "text", "value": "e2e answer"},
 		})
@@ -699,10 +718,38 @@ func answer(itemID string) {
 			"value":    "e2e answer",
 		})
 	}
-	post("api/1.0/attention/"+itemID+"/answer", map[string]any{
+	postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
 		"answered_by": "e2e",
 		"answers":     answers,
 	})
+}
+
+// postIdempotentAnswer sends one answer and treats the store's ALREADY_ANSWERED
+// refusal as success.
+//
+// ⚠️ The cleanup loops that call answer() run over every item the list returns,
+// and a HELD permission card — open, answered_at set, delivery not yet observed —
+// is still on that list while its verdict is already recorded. Re-answering it is
+// refused 409 by design, and that refusal IS the end state a helper whose
+// contract is "ensure this item is answered" is asking for. Treating it as a
+// failure made the three empty-state cases red on their own cleanup loop rather
+// than on the thing they assert.
+func postIdempotentAnswer(path string, body any) {
+	raw, err := json.Marshal(body)
+	Expect(err).NotTo(HaveOccurred())
+	resp, err := http.Post(
+		baseURL+strings.TrimPrefix(path, "/"),
+		"application/json",
+		bytes.NewReader(raw),
+	)
+	Expect(err).NotTo(HaveOccurred())
+	defer resp.Body.Close()
+	content, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusConflict && strings.Contains(string(content), "ALREADY_ANSWERED") {
+		return
+	}
+	Expect(resp.StatusCode).To(BeNumerically(">=", 200), "POST %s: %s", path, string(content))
+	Expect(resp.StatusCode).To(BeNumerically("<", 300), "POST %s: %s", path, string(content))
 }
 
 // answerAs answers a card through the API with an explicit User-Agent, so a case
