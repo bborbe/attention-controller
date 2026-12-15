@@ -97,6 +97,10 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	)
 	prev := flags.String("prev", "", "previous binary path (default <bin>.prev)")
 	label := flags.String("label", defaultLabel, "launchd job label")
+	legacyLabel := flags.String(
+		"legacy-label", "",
+		"optional pre-rename launchd job label stopped before the new job starts",
+	)
 	plist := flags.String(
 		"plist", filepath.Join(home, "Library", "LaunchAgents", defaultLabel+".plist"),
 		"launchd plist path",
@@ -125,9 +129,10 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	driver := &deploy.Driver{
 		Mode: deploy.Mode(*mode),
 		Supervisor: &deploy.LaunchctlSupervisor{
-			Label: *label,
-			Plist: *plist,
-			UID:   os.Getuid(),
+			Label:       *label,
+			LegacyLabel: *legacyLabel,
+			Plist:       *plist,
+			UID:         os.Getuid(),
 		},
 		Prober: newProber(*board),
 		Binary: &deploy.FileBinary{Bin: *bin, Prev: *prev},

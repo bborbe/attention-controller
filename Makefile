@@ -149,23 +149,30 @@ LEGACY_LAUNCHD_LABEL := com.bborbe.attention-controller
 LEGACY_GATE_GUARD_LABEL := com.bborbe.gate-guard
 
 .PHONY: launchd-migrate-legacy
-# Non-destructive: move a hand-installed legacy attention-controller plist to the
-# new path and Label so build checks and the deploy driver see it. Stops and
-# deletes nothing — launchd-retire-legacy runs only after a build succeeds.
+# Non-destructive: copy a hand-installed legacy attention-controller plist to the
+# new path and Label so build checks and the deploy driver see it. The legacy
+# plist is removed only after the new copy is written and validated, so a failed
+# edit leaves the legacy file intact. Stops nothing — the deploy driver stops
+# the legacy job inside its own gate (see launchd-reload) so rollback restores
+# service on failure.
 launchd-migrate-legacy:
-	@old="$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"; \
+	@set -e; \
+	old="$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"; \
 	if [ -f "$$old" ] && [ ! -f "$(LAUNCHD_PLIST)" ]; then \
-		mv "$$old" "$(LAUNCHD_PLIST)"; \
+		cp -p "$$old" "$(LAUNCHD_PLIST)"; \
 		/usr/libexec/PlistBuddy -c 'Set :Label $(LAUNCHD_LABEL)' "$(LAUNCHD_PLIST)"; \
+		plutil -lint "$(LAUNCHD_PLIST)" >/dev/null; \
 	fi
 
 .PHONY: launchd-retire-legacy
-# Boot out the old attention-controller job and remove its legacy plist. Run only
-# after the new build is installed/validated (launchd-reload / make install).
+# Remove the legacy attention-controller plist after the deploy gate has run.
+# The deploy driver already stopped the legacy job (via -legacy-label); this only
+# removes the leftover plist so launchd does not load the old label at login.
 launchd-retire-legacy:
-	@if launchctl print gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL) >/dev/null 2>&1; then \
-		launchctl bootout gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL); \
-		for i in $$(seq 1 40); do launchctl print gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL) >/dev/null 2>&1 || break; sleep 0.5; done; \
+	@set -e; \
+	if launchctl print gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL) >/dev/null 2>&1; then \
+		echo "legacy job $(LEGACY_LAUNCHD_LABEL) is still loaded" >&2; \
+		exit 1; \
 	fi
 	@rm -f "$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"
 
@@ -174,9 +181,14 @@ launchd-retire-legacy:
 # new gate-guard binary is built and signed; install-gate-guard regenerates the
 # plist from the repo template.
 launchd-retire-legacy-gate-guard:
-	@if launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1; then \
+	@set -e; \
+	if launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1; then \
 		launchctl bootout gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL); \
-		for i in $$(seq 1 40); do launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1 || break; sleep 0.5; done; \
+		for i in $$(seq 1 40); do \
+			launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1 || break; \
+			[ $$i -lt 40 ] || { echo "bootout of $(LEGACY_GATE_GUARD_LABEL) did not finish" >&2; exit 1; }; \
+			sleep 0.5; \
+		done; \
 	fi
 	@rm -f "$(HOME)/Library/LaunchAgents/$(LEGACY_GATE_GUARD_LABEL).plist"
 
@@ -227,13 +239,15 @@ EXPECT ?=
 # upgrade) while INSTALL_BIN names the source-install path, and passing it made
 # the identity gate reject the build the board actually served.
 .PHONY: launchd-reload
-launchd-reload: launchd-migrate-legacy launchd-retire-legacy
+launchd-reload: launchd-migrate-legacy
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
 	go run -mod=mod ./cmd/deploy \
 		-mode=$(DEPLOY_MODE) \
 		-label="$(LAUNCHD_LABEL)" \
+		-legacy-label="$(LEGACY_LAUNCHD_LABEL)" \
 		-plist="$(LAUNCHD_PLIST)" \
 		$(if $(EXPECT),-expect="$(EXPECT)")
+	$(MAKE) launchd-retire-legacy
 
 # Builds, signs and installs the binary WITHOUT restarting the service.
 #
