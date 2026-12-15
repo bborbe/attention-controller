@@ -279,7 +279,11 @@ func expectOpenItemOutranksNoAsk() {
 // reordered or edited table is a failing spec rather than a silent drift.
 func expectGateTableMirrorsRows() {
 	Expect(ManagerGateRows).To(Equal([]ManagerGateRow{
-		{"status is None and not headless_live", "held", "unregistered"},
+		{
+			"status is None and not headless_live",
+			"cleared / held",
+			"unregistered:answered / unregistered",
+		},
 		{"stuck truthy", "gated", "stuck:<cause> or stuck-tab:<cause>"},
 		{"status is None and closer unknown", "held", "closer-unknown"},
 		{"status is None and closer is an ask", "gated", "headless+closer"},

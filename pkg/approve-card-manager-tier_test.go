@@ -443,7 +443,7 @@ var _ = Describe("approve card tiering by its fenced command", func() {
 		Entry("cluster mutation", "kubectl delete pod worker-1", "cluster-unknown-env"),
 		Entry(
 			"service restart",
-			"launchctl kickstart -k gui/501/com.bborbe.attention-controller",
+			"launchctl kickstart -k gui/501/com.github.bborbe.attention-controller",
 			"service-restart",
 		),
 		Entry("publish", "docker push bborbe/x:1.0", "publish"),

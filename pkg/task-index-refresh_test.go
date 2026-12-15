@@ -139,6 +139,35 @@ var _ = Describe("vault-api task index refresh", func() {
 		Expect(task.Name).To(Equal("A"))
 	})
 
+	It("resyncs on schedule even when delta refreshes keep succeeding", func() {
+		// ⚠️ The bug this pins: every refresh installs and moves builtAt, so
+		// measuring the resync window from builtAt reset it every 30 s and the
+		// complete read NEVER fired on a busy daemon — a rename or a delete stayed
+		// invisible forever, because the delta read carries a changed-since cursor
+		// and cannot see a row that moved or went away.
+		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+		Expect(client.ListTasksCallCount()).To(Equal(1))
+
+		// Nine delta refreshes, each 31 s apart — a busy daemon, still inside the
+		// 5-minute window (9 × 31 s = 279 s).
+		for i := 0; i < 9; i++ {
+			clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+			index.Lookup("sess-a")
+			_, filter := client.ListTasksArgsForCall(client.ListTasksCallCount() - 1)
+			Expect(filter.UpdatedSince.IsZero()).To(BeFalse(),
+				"refresh %d was a delta; the 5-minute clock must not have lapsed yet", i)
+		}
+
+		// The tenth lands at 310 s — past five minutes from the BOOT build — and
+		// must be a complete read.
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+		_, filter := client.ListTasksArgsForCall(client.ListTasksCallCount() - 1)
+		Expect(filter.UpdatedSince.IsZero()).To(BeTrue(),
+			"the resync window must be measured from the last COMPLETE read, not the last refresh")
+	})
+
 	It("resyncs with a complete read past the resync window", func() {
 		client.ListTasksReturns([]vaultapi.TaskItem{taskItem("A", "sess-a")}, nil)
 		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
@@ -248,5 +277,62 @@ var _ = Describe("vault-api task index refresh", func() {
 		Expect(ok).To(BeTrue())
 		Expect(task.GoalName).To(Equal("Later Goal"),
 			"a carried task must be re-resolved against the refreshed goal list")
+	})
+
+	// ⚠️ A failed goal read must FAIL the build, not install an index with an empty
+	// goal rung. `readGoalTitlesFromItems(nil)` clears `goals`, `resolveGoal` then
+	// returns "" for every task, `Subject` answers ok=false and every card from a
+	// goal-declaring producer routes to its spawner's topic instead of its goal.
+	It("keeps the previous goal-bearing index when the goal list fails on refresh", func() {
+		client.ListGoalsReturns([]vaultapi.GoalItem{
+			{Title: "A Goal", Path: "24 Goals/A Goal.md"},
+		}, nil)
+		client.ListTasksReturns([]vaultapi.TaskItem{{
+			ID:              "A",
+			Title:           "A",
+			Path:            "25 Tasks/A.md",
+			Status:          "in_progress",
+			ClaudeSessionID: "sess-a",
+			Goals:           []string{"[[A Goal]]"},
+		}}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		client.ListGoalsReturns(nil, stderrors.New("vault-api unreachable"))
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		index.Lookup("sess-a")
+
+		task, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeTrue(), "a failed goal read must keep the previous index serving")
+		Expect(task.GoalName).To(Equal("A Goal"),
+			"the previous goal-bearing entry must survive a failed goal read")
+	})
+
+	It("retries a complete build after a failed boot build", func() {
+		client.ListGoalsReturns(nil, stderrors.New("vault-api unreachable"))
+		client.ListTasksReturns([]vaultapi.TaskItem{{
+			ID:              "A",
+			Title:           "A",
+			Path:            "25 Tasks/A.md",
+			Status:          "in_progress",
+			ClaudeSessionID: "sess-a",
+			Goals:           []string{"[[A Goal]]"},
+		}}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		_, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeFalse(),
+			"a failed boot build must not install a task list without its goal rung")
+
+		client.ListGoalsReturns([]vaultapi.GoalItem{
+			{Title: "A Goal", Path: "24 Goals/A Goal.md"},
+		}, nil)
+		clock.SetNow(clock.Now().Add(libtime.Duration(31 * time.Second)))
+		task, ok := index.Lookup("sess-a")
+		Expect(ok).To(BeTrue())
+		Expect(task.GoalName).To(Equal("A Goal"))
+
+		_, filter := client.ListTasksArgsForCall(client.ListTasksCallCount() - 1)
+		Expect(filter.UpdatedSince.IsZero()).To(BeTrue(),
+			"the first lookup after a failed boot build must be a complete read, not a delta over an empty base")
 	})
 })

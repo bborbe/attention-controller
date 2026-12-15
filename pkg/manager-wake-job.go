@@ -480,7 +480,7 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	}
 	pass.stats.pending = pending
 	glog.V(2).Infof(
-		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d",
+		"job=manager-wake action=pass_elapsed setup_s=%.3f store_s=%.3f transcript_s=%.3f gatereads_s=%.3f storeviews_s=%.3f observe_s=%.3f typing_s=%.3f total_s=%.3f managers=%d items=%d kept=%d enqueued=%d flushed=%d pending=%d parked=%d gate_states=%d",
 		setupAt.Sub(startedAt).Duration().Seconds(),
 		pass.stats.storeS,
 		pass.stats.transcriptS,
@@ -496,6 +496,7 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 		pass.stats.flushed,
 		pass.stats.pending,
 		pass.stats.parked,
+		pass.stats.gateStates,
 	)
 	return nil
 }
@@ -558,11 +559,16 @@ type wakePass struct {
 	// transcriptOpen is `managerOpenView(p.items)`, built once: it reads only
 	// pass-level input, so it is identical for every manager.
 	transcriptOpen *ManagerOpenView
-	// transcriptAnswered caches the park-answer read. It is still taken only when
-	// a manager actually has a parked session, but the store read happens at most
-	// once per pass instead of once per parked manager.
-	transcriptAnswered     *ManagerAnswerView
-	transcriptAnsweredRead bool
+	// transcriptAnsweredByKey caches the park-answer read PER PRODUCER SET.
+	// It is still taken only when a manager actually has a parked session.
+	//
+	// ⚠️ Keyed, not a single bool. A pass-wide bool was computed from the FIRST
+	// parked manager's states and then served to every later manager, so a manager
+	// with a different parked worker re-posted an already-answered park — the exact
+	// defect this read exists to prevent (bot review on #555, chunk 2). The key is
+	// the sorted producer id set, so two managers parking the same sessions share
+	// one read and different sets never share an answer.
+	transcriptAnsweredByKey map[string]*ManagerAnswerView
 	// stats is this pass's work tally and per-stage time, logged once at the end
 	// as action=pass_elapsed. ⚠️ It exists because the job could not say WHERE a
 	// pass's time went: between `keeps()`, the enqueue condition, the flush gate
@@ -587,6 +593,16 @@ type passStats struct {
 	flushed int
 	// parked is how many managers the pass skipped for a park.
 	parked int
+	// gateStates is how many gate states the transcript arm projected and handed
+	// to the tracker this pass — the sum of `len(statesFor(manager))` over every
+	// manager the arm ran for. It is the output-volume half of the output-
+	// equivalence probe (docs/manager-wake.md): divided by (managers × passes)
+	// it reads states per manager-pass, a statistic that does NOT track the
+	// store's item population because `GateStates` returns one state per
+	// requested tracked session whatever the session's decision is. It changes
+	// when the projection changes (unfiltered: managers × the union; dropped:
+	// zero for the dropped manager), which is what the probe must catch.
+	gateStates int
 	// pending is how many entries were still buffered when the pass ended. A
 	// pass with enqueued > 0 and flushed == 0 is not necessarily slow: the batch
 	// may be waiting out its window, a park, or the wake budget, and this count
@@ -942,6 +958,35 @@ func managerOpenSessionSet(items Items) map[string]struct{} {
 		}
 	}
 	return set
+}
+
+// managerAnsweredSessionSet is the set of sessions whose open store items are
+// ALL answered — the card was answered but no arm has delivered or closed it.
+//
+// ⚠️ It is the answered-ONLY set, not "holds an answered card". A session with
+// one answered card and one unanswered one is NOT in it, because the unanswered
+// card is a gate nobody has answered; row 1 must keep holding that session.
+func managerAnsweredSessionSet(items Items) map[string]struct{} {
+	open := make(map[string]struct{}, len(items))
+	unanswered := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		session := sessionIDFromItem(item)
+		if session == "" {
+			continue
+		}
+		open[session] = struct{}{}
+		if item.AnsweredAt == nil {
+			unanswered[session] = struct{}{}
+		}
+	}
+	answered := make(map[string]struct{}, len(open))
+	for session := range open {
+		if _, held := unanswered[session]; held {
+			continue
+		}
+		answered[session] = struct{}{}
+	}
+	return answered
 }
 
 // wakeProducerKey groups an item by the session that raised it. An item naming

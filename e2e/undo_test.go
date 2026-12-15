@@ -329,11 +329,17 @@ var _ = Describe("the held answer", func() {
 		Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(0))
 		Eventually(func() bool { return undoBarActive(page) }).Should(BeTrue())
 
-		// Another arm answers it through the API while the board is holding.
-		answer(itemID)
+		// Another arm answers it through the API while the board is holding. A
+		// permission card carries a verdict, not text: an answer without a
+		// decision cannot be delivered and would leave the item open.
+		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
+			"answered_by": "e2e",
+			"decision":    "allow",
+		})
 
 		Eventually(func() bool { return undoBarActive(page) }, "5s").Should(BeFalse())
-		Expect(getItem(itemID).State).To(Equal(pkg.AnsweredState))
+		Eventually(func() pkg.State { return getItem(itemID).State }, "6s", "100ms").
+			Should(Equal(pkg.AnsweredState))
 	})
 })
 

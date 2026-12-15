@@ -26,15 +26,19 @@ type ManagerOpenView struct {
 
 // ManagerParkAnswer is one answered `park:<sid8>` history row.
 type ManagerParkAnswer struct {
-	ItemID    ItemID
+	ItemID ItemID
+	// CreatedAt is when the card was ASKED. Never compare it to a park clock.
 	CreatedAt libtime.DateTime
-	Answer    string
+	// AnsweredAt is when the operator answered — the only timestamp the
+	// suppression may compare against `park_since`.
+	AnsweredAt libtime.DateTime
+	Answer     string
 }
 
-// ManagerAnswerView is the answered park rows, keyed by the 8-char session
-// prefix. A nil view means the store read FAILED.
+// ManagerAnswerView is the answered rows, keyed by the 8-char session prefix
+// AND by the full producer id. A nil view means the store read FAILED.
 type ManagerAnswerView struct {
-	BySession map[string]ManagerParkAnswer
+	ByProducer map[string]ManagerParkAnswer
 }
 
 // managerTrackedEntry is one tracked session reduced to the facts a re-post
@@ -121,7 +125,12 @@ func managerRepostPlan(in managerRepostInput) []ManagerRepostRequest {
 	}
 	requests := make([]ManagerRepostRequest, 0, len(candidates))
 	for _, candidate := range candidates {
-		if managerAnswerSuppresses(in.Answered, candidate.session, in.ParkSince) {
+		if managerAnswerSuppresses(
+			in.Answered,
+			candidate.session,
+			candidate.entry.FullID,
+			in.ParkSince,
+		) {
 			continue
 		}
 		requests = append(requests, managerRepostRequest(candidate, in.Reasons))
@@ -154,17 +163,29 @@ func managerRepostCandidates(in managerRepostInput) []managerRepostCandidate {
 func managerAnswerSuppresses(
 	answered *ManagerAnswerView,
 	session string,
+	fullID string,
 	parkSince map[string]libtime.DateTime,
 ) bool {
-	row, found := answered.BySession[session]
-	if !found {
+	if answered == nil {
 		return false
 	}
 	var since *libtime.DateTime
 	if value, ok := parkSince[session]; ok {
 		since = &value
 	}
-	return managerAnswerCoversCurrentPark(row, since)
+	// ⚠️ BOTH keys, and the producer one is the load-bearing half: an answer to
+	// the session's QUESTION card carries a hashed dedup key, so a view keyed on
+	// `park:` alone cannot see it and re-posts the park as if unanswered.
+	for _, key := range []string{session, fullID} {
+		if key == "" {
+			continue
+		}
+		row, found := answered.ByProducer[key]
+		if found && managerAnswerCoversCurrentPark(row, since) {
+			return true
+		}
+	}
+	return false
 }
 
 // managerRepostRequest renders one card. The card's SHAPE follows the park.
@@ -244,7 +265,9 @@ func managerAnswerCoversCurrentPark(row ManagerParkAnswer, since *libtime.DateTi
 	if since == nil {
 		return false
 	}
-	return row.CreatedAt.Time().After(since.Time())
+	// ⚠️ AnsweredAt, never CreatedAt: the ask predates the park clock in the
+	// normal first-park case, so a CreatedAt comparison suppresses nothing.
+	return row.AnsweredAt.Time().After(since.Time())
 }
 
 // managerRepostMechanism is the card shape a park gets.
@@ -331,6 +354,14 @@ func managerPendingContent(pending PendingToolInput) managerParkContent {
 // would submit the first question's pick as if it answered all of them — so a
 // multi-question park keeps the ack shape and the pane jump. Widening that is a
 // separate change, not a silent flattening here.
+//
+// ⚠️ The numbered labels are emitted into the prompt ONLY when no controls
+// carry them. On a single-question ask the board renders the options as radio
+// or checkbox controls, and Options below is built from those same label
+// strings — so writing `1. … 2. …` under the question shows the operator one
+// choice twice, once clickable and once inert. On a multi-question ask there
+// are no controls, so the labels are the only rendering of the choices and
+// must stay.
 func managerAskContent(input json.RawMessage) managerParkContent {
 	var ask struct {
 		Questions []managerPendingQuestion `json:"questions"`
@@ -338,6 +369,10 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 	if err := json.Unmarshal(input, &ask); err != nil {
 		return managerParkContent{}
 	}
+	// withControls decides which surface carries the labels: the prompt text or
+	// the board's answer controls. It is read before the loop because the prompt
+	// is built there, and reused below to set those controls.
+	withControls := len(ask.Questions) == 1
 	parts := make([]string, 0, len(ask.Questions))
 	options := make(AnswerOptions, 0, len(ask.Questions))
 	for _, question := range ask.Questions {
@@ -348,9 +383,11 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 		b.WriteString("Question: ")
 		b.WriteString(question.Question)
 		for i, option := range question.Options {
-			fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
 			if option.Label != "" {
 				options = append(options, AnswerOption{Label: option.Label})
+			}
+			if !withControls {
+				fmt.Fprintf(&b, "\n%d. %s", i+1, option.Label)
 			}
 		}
 		parts = append(parts, b.String())
@@ -359,7 +396,10 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 		return managerParkContent{}
 	}
 	content := managerParkContent{Prompt: strings.Join(parts, "\n\n")}
-	if len(ask.Questions) == 1 && len(options) > 0 {
+	// withControls is reused rather than re-tested: the prompt's label emission
+	// above and this control surface must agree, or the card either repeats the
+	// labels or loses them.
+	if withControls && len(options) > 0 {
 		content.AskTool = AskUserQuestionTool
 		content.Options = options
 		// ⚠️ The cardinality travels with the options. Without it the board

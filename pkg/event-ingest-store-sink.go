@@ -347,6 +347,17 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 			return nil
 		}
 		if _, err := s.store.Close(ctx, item.ItemID, "", nil); err != nil {
+			// A manager-tier gate the store refuses to close before dispatch is a
+			// deliberate no-op, not a store fault: the card stays open for its
+			// manager. Keep it out of the job's error log, as the held-card skip
+			// above does.
+			if errors.Is(err, ErrManagerTierCloseBeforeDispatch) {
+				glog.V(3).Infof(
+					"job=attention-watcher action=close_skip_manager_tier item=%s (held for manager, undispatched)",
+					item.ItemID,
+				)
+				return nil
+			}
 			return errors.Wrapf(ctx, err, "close %s failed", item.ItemID)
 		}
 		glog.V(2).Infof(

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,3 +16,15 @@ func TestAttentionAsk(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "attention-ask Suite")
 }
+
+// Isolate the post routing guards from the real vault and claude-supervisor
+// scripts: every spec gets empty temp dirs unless it overrides them.
+var _ = BeforeEach(func() {
+	absentRoot := GinkgoT().TempDir() + "/obsidian-absent"
+	Expect(os.Setenv("OBSIDIAN_DIR", absentRoot)).To(Succeed())
+	Expect(os.Setenv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", GinkgoT().TempDir())).To(Succeed())
+	DeferCleanup(func() {
+		_ = os.Unsetenv("OBSIDIAN_DIR")
+		_ = os.Unsetenv("ATTENTION_SUPERVISOR_SCRIPTS_DIR")
+	})
+})
