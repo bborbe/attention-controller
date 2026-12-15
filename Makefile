@@ -145,30 +145,40 @@ GATE_GUARD_LOG ?= $(HOME)/Library/Logs/gate-guard.log
 LAUNCHD_LABEL ?= com.github.bborbe.attention-controller
 LAUNCHD_PLIST ?= $(HOME)/Library/LaunchAgents/$(LAUNCHD_LABEL).plist
 
-LEGACY_LAUNCHD_LABELS := com.bborbe.attention-controller com.bborbe.gate-guard
+LEGACY_LAUNCHD_LABEL := com.bborbe.attention-controller
+LEGACY_GATE_GUARD_LABEL := com.bborbe.gate-guard
 
 .PHONY: launchd-migrate-legacy
-# Migrate a machine that still has the pre-rename com.bborbe.* jobs installed:
-# move the hand-installed attention-controller plist to the new path and Label,
-# boot out the old labels, and drop the old gate-guard plist (install-gate-guard
-# regenerates it from the repo template). No-op once migrated.
+# Non-destructive: move a hand-installed legacy attention-controller plist to the
+# new path and Label so build checks and the deploy driver see it. Stops and
+# deletes nothing — launchd-retire-legacy runs only after a build succeeds.
 launchd-migrate-legacy:
-	@old="$(HOME)/Library/LaunchAgents/com.bborbe.attention-controller.plist"; \
-	if [ -f "$$old" ]; then \
-		if [ ! -f "$(LAUNCHD_PLIST)" ]; then \
-			mv "$$old" "$(LAUNCHD_PLIST)"; \
-			/usr/libexec/PlistBuddy -c 'Set :Label $(LAUNCHD_LABEL)' "$(LAUNCHD_PLIST)"; \
-		else \
-			rm -f "$$old"; \
-		fi; \
+	@old="$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"; \
+	if [ -f "$$old" ] && [ ! -f "$(LAUNCHD_PLIST)" ]; then \
+		mv "$$old" "$(LAUNCHD_PLIST)"; \
+		/usr/libexec/PlistBuddy -c 'Set :Label $(LAUNCHD_LABEL)' "$(LAUNCHD_PLIST)"; \
 	fi
-	@for label in $(LEGACY_LAUNCHD_LABELS); do \
-		if launchctl print gui/$$(id -u)/$$label >/dev/null 2>&1; then \
-			launchctl bootout gui/$$(id -u)/$$label; \
-			for i in $$(seq 1 40); do launchctl print gui/$$(id -u)/$$label >/dev/null 2>&1 || break; sleep 0.5; done; \
-		fi; \
-	done
-	@rm -f "$(HOME)/Library/LaunchAgents/com.bborbe.gate-guard.plist"
+
+.PHONY: launchd-retire-legacy
+# Boot out the old attention-controller job and remove its legacy plist. Run only
+# after the new build is installed/validated (launchd-reload / make install).
+launchd-retire-legacy:
+	@if launchctl print gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL) >/dev/null 2>&1; then \
+		launchctl bootout gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL); \
+		for i in $$(seq 1 40); do launchctl print gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL) >/dev/null 2>&1 || break; sleep 0.5; done; \
+	fi
+	@rm -f "$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"
+
+.PHONY: launchd-retire-legacy-gate-guard
+# Boot out the old gate-guard job and remove its legacy plist. Run only after the
+# new gate-guard binary is built and signed; install-gate-guard regenerates the
+# plist from the repo template.
+launchd-retire-legacy-gate-guard:
+	@if launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1; then \
+		launchctl bootout gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL); \
+		for i in $$(seq 1 40); do launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1 || break; sleep 0.5; done; \
+	fi
+	@rm -f "$(HOME)/Library/LaunchAgents/$(LEGACY_GATE_GUARD_LABEL).plist"
 
 # Enforces the launchd baseline on the installed plist, which stays hand-installed
 # because it carries secrets: ThrottleInterval 30 and NumberOfFiles 4096. A
@@ -217,7 +227,7 @@ EXPECT ?=
 # upgrade) while INSTALL_BIN names the source-install path, and passing it made
 # the identity gate reject the build the board actually served.
 .PHONY: launchd-reload
-launchd-reload: launchd-migrate-legacy
+launchd-reload: launchd-migrate-legacy launchd-retire-legacy
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
 	go run -mod=mod ./cmd/deploy \
 		-mode=$(DEPLOY_MODE) \
@@ -255,7 +265,7 @@ launchd-reload: launchd-migrate-legacy
 # left alone (the collision the per-shell staging path exists to prevent); a
 # killed install's corpse is removed so it cannot be mistaken for a live one.
 .PHONY: install-bin
-install-bin: frontend
+install-bin: frontend launchd-migrate-legacy
 	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
 		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
@@ -431,7 +441,7 @@ install-operator-ask-card:
 # GATEWAY_SECRET window on the vault-api plist, posts a card past the deadline,
 # and removes the key past the ceiling. Mirrors the board-count staging block.
 .PHONY: install-gate-guard
-install-gate-guard: launchd-migrate-legacy
+install-gate-guard:
 	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
 		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
 	@mkdir -p "$(dir $(INSTALL_GATE_GUARD_BIN))"
@@ -443,6 +453,7 @@ install-gate-guard: launchd-migrate-legacy
 		codesign --verify --strict "$$stage"; \
 		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.gate-guard" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_GATE_GUARD_BIN)"
+	$(MAKE) launchd-retire-legacy-gate-guard
 	@mkdir -p "$(dir $(GATE_GUARD_PLIST))"
 	sed -e 's|@GATE_GUARD_BIN@|$(INSTALL_GATE_GUARD_BIN)|g' \
 		-e 's|@GATE_GUARD_LOG@|$(GATE_GUARD_LOG)|g' \
