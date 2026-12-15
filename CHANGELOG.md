@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.160.1
 
 - fix: **a failed goal or topic list now fails the task-index build instead of installing a goal-less index, and a failed boot build is not installed as an empty index.** `buildFromAPI` read goals (`listGoals`), topics and tasks each under its own 5 s `taskIndexBuildTimeout` and returned `ok` from `readTasksFromAPI` alone; `readGoalTitlesFromItems(nil)` left `fresh.goals` empty, `resolveGoal` then returned `""` for every task, `GoalScope.Subject` answered `ok=false` and every card from a goal-declaring producer routed to its spawner's topic instead of its goal (measured 2026-12-15: 39 `list goals failed` builds on 2026-12-14, each followed by topic-routed cards). `listGoals`/`listTopics` now return an `ok` and a failed read fails the build, keeping the previous index serving and marking it stale. `NewVaultAPITaskIndex` no longer installs a failed boot build or marks it resynced, so the first `Lookup` retries a complete read instead of running delta reads over an empty base for 5 minutes. Change set: `pkg/task-index-vaultapi.go`, `pkg/task-index-refresh_test.go`, `CHANGELOG.md`. Task: 43b1e780-f9fe-4133-bf53-846bf48c644e
 
