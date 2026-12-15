@@ -738,6 +738,13 @@ var _ = Describe("an answer given on the rendered board", func() {
 			// Deny control's only while that control renders, so a fixture whose
 			// `Decide` were false would test the other class and pass for the
 			// wrong reason.
+			//
+			// ⚠️ The row is waited for first. The React board renders its rows
+			// after its own board read, not at `load` (the vanilla page this case
+			// was written against inlined them into the served markup), so a bare
+			// Count() right after newPage() reads the pre-fetch DOM and returns 0
+			// on a board that renders the control perfectly.
+			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 			Expect(page.Locator(rowSelector(itemID)+` button[data-decision="deny"]`).Count()).
 				To(Equal(1), "the %s fixture must render the Deny control the X dispatches", fixture.class)
 
