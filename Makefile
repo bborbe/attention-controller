@@ -159,9 +159,12 @@ launchd-migrate-legacy:
 	@set -e; \
 	old="$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"; \
 	if [ -f "$$old" ] && [ ! -f "$(LAUNCHD_PLIST)" ]; then \
-		cp -p "$$old" "$(LAUNCHD_PLIST)"; \
-		/usr/libexec/PlistBuddy -c 'Set :Label $(LAUNCHD_LABEL)' "$(LAUNCHD_PLIST)"; \
-		plutil -lint "$(LAUNCHD_PLIST)" >/dev/null; \
+		tmp="$(LAUNCHD_PLIST).tmp"; \
+		trap 'rm -f "$$tmp"' EXIT INT TERM; \
+		cp -p "$$old" "$$tmp"; \
+		/usr/libexec/PlistBuddy -c 'Set :Label $(LAUNCHD_LABEL)' "$$tmp"; \
+		plutil -lint "$$tmp" >/dev/null; \
+		mv -f "$$tmp" "$(LAUNCHD_PLIST)"; \
 	fi
 
 .PHONY: launchd-retire-legacy
@@ -467,12 +470,12 @@ install-gate-guard:
 		codesign --verify --strict "$$stage"; \
 		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.gate-guard" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_GATE_GUARD_BIN)"
-	$(MAKE) launchd-retire-legacy-gate-guard
 	@mkdir -p "$(dir $(GATE_GUARD_PLIST))"
 	sed -e 's|@GATE_GUARD_BIN@|$(INSTALL_GATE_GUARD_BIN)|g' \
 		-e 's|@GATE_GUARD_LOG@|$(GATE_GUARD_LOG)|g' \
 		launchd/com.github.bborbe.gate-guard.plist > "$(GATE_GUARD_PLIST)"
 	plutil -lint "$(GATE_GUARD_PLIST)"
+	$(MAKE) launchd-retire-legacy-gate-guard
 	-@launchctl bootout "gui/$(shell id -u)/com.github.bborbe.gate-guard" 2>/dev/null
 	@for i in $$(seq 1 40); do \
 		launchctl print "gui/$(shell id -u)/com.github.bborbe.gate-guard" >/dev/null 2>&1 || break; \

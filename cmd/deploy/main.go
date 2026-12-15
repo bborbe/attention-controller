@@ -37,6 +37,10 @@ import (
 // defaultLabel is the launchd job the Mac board runs as.
 const defaultLabel = "com.github.bborbe.attention-controller"
 
+// legacyDefaultLabel is the pre-rename job label stopped by default before the
+// new job starts, so a direct cmd/deploy invocation also retires it.
+const legacyDefaultLabel = "com.bborbe.attention-controller"
+
 func main() {
 	// ⚠️ A signal must reach the driver, not kill it. An interrupt between
 	// `launchctl bootout` and the readiness proof would otherwise leave the job
@@ -98,8 +102,8 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	prev := flags.String("prev", "", "previous binary path (default <bin>.prev)")
 	label := flags.String("label", defaultLabel, "launchd job label")
 	legacyLabel := flags.String(
-		"legacy-label", "",
-		"optional pre-rename launchd job label stopped before the new job starts",
+		"legacy-label", legacyDefaultLabel,
+		"pre-rename launchd job label stopped before the new job starts",
 	)
 	plist := flags.String(
 		"plist", filepath.Join(home, "Library", "LaunchAgents", defaultLabel+".plist"),
