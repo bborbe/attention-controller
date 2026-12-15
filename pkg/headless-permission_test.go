@@ -6,6 +6,7 @@ package pkg_test
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -451,6 +452,63 @@ var _ = Describe("headless permission answer delivery", func() {
 		result := delivery.DeliverHeadless(context.Background(), item)
 
 		Expect(result.Delivered()).To(BeFalse(), "a later park must never be bound to an old card")
+		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
+		Expect(wrapper.answers).To(BeEmpty())
+	})
+
+	It("binds an unbound question card at delivery when the park matches", func() {
+		asked := time.Now().Add(-10 * time.Second)
+		askedAt := libtime.DateTime(asked)
+		item := parkedPermissionItem("item-question-unbound", "")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Decision = pkg.DenyDecision
+		item.Payload = "Which approach: A or B?"
+		item.AskedAt = &askedAt
+		item.Answer = &pkg.Answer{
+			Kind:  pkg.TextAnswerKind,
+			Value: "Manager answer, via supervisor: A",
+		}
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-q-rebound",
+			Kind:        "question",
+			ToolName:    "AskUserQuestion",
+			Input:       json.RawMessage(`{"questions":[{"question":"Which approach: A or B?"}]}`),
+			RequestedAt: asked.Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeTrue(),
+			"a matching question park inside the ask window must rebind and deliver")
+		Expect(wrapper.answers).To(HaveLen(1))
+		Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|deny|req-q-rebound"))
+		Expect(wrapper.messages).To(Equal([]string{"Manager answer, via supervisor: A"}))
+	})
+
+	It("refuses to rebind an unbound question card whose question text differs", func() {
+		asked := time.Now().Add(-10 * time.Second)
+		askedAt := libtime.DateTime(asked)
+		item := parkedPermissionItem("item-question-mismatch", "")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Decision = pkg.DenyDecision
+		item.Payload = "Which approach"
+		item.AskedAt = &askedAt
+		item.Answer = &pkg.Answer{
+			Kind:  pkg.TextAnswerKind,
+			Value: "Manager answer, via supervisor: A",
+		}
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-q-other",
+			Kind:        "question",
+			ToolName:    "AskUserQuestion",
+			Input:       json.RawMessage(`{"questions":[{"question":"Something else entirely?"}]}`),
+			RequestedAt: asked.Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeFalse(),
+			"a question card must never bind on ask-time alone to a different question")
 		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
 		Expect(wrapper.answers).To(BeEmpty())
 	})

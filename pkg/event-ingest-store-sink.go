@@ -208,18 +208,22 @@ func NewEventIngestSink(
 // Open forwards one open record as a push.
 //
 // ⚠️ A `question` card whose producer has no pane is not published — unless the
-// wrapper holds that session's question park. Such a card is answered by a
-// keystroke in the asking session's pane (`MenuQuestionsOf`), so a session with
-// no pane has no channel the card offers — while the store's answer path
-// refuses the same card as a hook menu. Publishing it leaves the operator a live
-// decision that was already settled by another channel. A wrapper-held park is
-// the exception: the wrapper owns the child's stdin and releases the park on a
-// `deny` carrying the chosen label, so the card is published as a permission
-// card the wrapper's answer route delivers.
+// wrapper holds a question park that MATCHES this record. Such a card is
+// answered by a keystroke in the asking session's pane (`MenuQuestionsOf`), so a
+// session with no pane has no channel the card offers — while the store's answer
+// path refuses the same card as a hook menu. Publishing it leaves the operator a
+// live decision that was already settled by another channel. A matching
+// wrapper-held park is the exception: the wrapper owns the child's stdin and
+// releases the park on a `deny` carrying the chosen label, so the card is
+// published as a permission card the wrapper's answer route delivers. A record
+// that does NOT match the held park is suppressed rather than published as an
+// unbound card, which would invite an answer the delivery-time rebind could
+// attach to the wrong park.
 func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) error {
 	answerMechanism := eventIngestAnswerMechanism[record.Kind]
 	if s.paneLessQuestion(ctx, record) {
-		if s.wrapperQuestionPark(ctx, record) == nil {
+		park := s.wrapperQuestionPark(ctx, record)
+		if park == nil || !questionParkMatches(record, park) {
 			s.recordPaneLessSuppression(record)
 			return nil
 		}
@@ -240,6 +244,20 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 // paneLessReason is the suppression record's reason for a question card whose
 // producer has no pane to answer it in.
 const paneLessReason = "producer has no pane"
+
+// questionParkMatches reports whether the record is the park the wrapper holds
+// — the same tool-use-id, question-text and ask-time join the creation-time
+// bind applies. A record that fails it is suppressed rather than published as
+// an unbound permission card.
+func questionParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
+	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
+		return false
+	}
+	if !gateParkMatches(record, question) {
+		return false
+	}
+	return record.TS != nil && gateAskTimeMatches(*record.TS, question.RequestedAt)
+}
 
 // wrapperQuestionPark returns the wrapper's pending question park for the
 // record's session, or nil when there is none.
@@ -476,6 +494,13 @@ func (s *StoreEventSink) pushRequest(
 		request.ExpiresAt = &deadline
 	}
 	s.applyCarriedFields(record, &request)
+	// ⚠️ A question card published as `permission` is always an AskUserQuestion
+	// park the wrapper holds, so its tool name is stamped here even when the
+	// hook line carried no `tool_name` (a Notification-derived question record
+	// carries none). The delivery arm and the routing exemption both key on it.
+	if record.Kind == "question" && answerMechanism == PermissionAnswerMechanism {
+		request.AskTool = AskUserQuestionTool
+	}
 	s.bindGateRequestID(ctx, record, &request)
 	return request
 }
@@ -651,6 +676,14 @@ func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
 // no question text is not a mismatch — the tool-use-id and ask-time guards
 // still ran.
 func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
+	return gateQuestionDetailMatches(detail, question, attnlog.DetailLimit)
+}
+
+// gateQuestionDetailMatches is gateQuestionTextMatches for a detail that may
+// have been cut at detailCut runes: the event detail is cut at
+// attnlog.DetailLimit, while a stored card's payload is cut at
+// eventIngestPayloadLimit. A detail at or beyond the cut matches on its prefix.
+func gateQuestionDetailMatches(detail string, question *WrapperQuestion, detailCut int) bool {
 	texts := questionParkTexts(question)
 	if len(texts) == 0 {
 		return true
@@ -661,15 +694,13 @@ func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
 		candidates = append(candidates, strings.Join(texts, "\n"))
 	}
 	normDetail := normalizeQuestionForJoin(detail)
+	detailRunes := len([]rune(detail))
 	for _, candidate := range candidates {
 		normText := normalizeQuestionForJoin(candidate)
 		if normDetail == truncateRunes(normText, attnlog.DetailLimit) {
 			return true
 		}
-		// The writer cuts its detail at DetailLimit runes, so a longer question
-		// whose normalized form exceeds the cut matches on its prefix.
-		if len([]rune(detail)) >= attnlog.DetailLimit &&
-			strings.HasPrefix(normText, normDetail) {
+		if detailRunes >= detailCut && strings.HasPrefix(normText, normDetail) {
 			return true
 		}
 	}

@@ -113,6 +113,7 @@ var _ = Describe("claude wrapper client", func() {
 
 	It("sends the answer text as message for a question park", func() {
 		var body map[string]string
+		var decodeErr error
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/1.0/sessions/"+sessionID {
 				_, _ = w.Write([]byte(
@@ -120,7 +121,7 @@ var _ = Describe("claude wrapper client", func() {
 						`"input":{"questions":[{"question":"Which?"}]}}}`))
 				return
 			}
-			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
+			decodeErr = json.NewDecoder(r.Body).Decode(&body)
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer server.Close()
@@ -128,25 +129,28 @@ var _ = Describe("claude wrapper client", func() {
 			AnswerViaWrapper(ctx, sessionID, "deny", nil,
 				"Manager answer, via supervisor: split the helper")
 		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(decodeErr).NotTo(HaveOccurred())
 		Expect(body["behavior"]).To(Equal("deny"))
 		Expect(body["message"]).To(Equal("Manager answer, via supervisor: split the helper"))
 	})
 
 	It("omits message from a permission verdict's body", func() {
 		var body map[string]string
+		var decodeErr error
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/1.0/sessions/"+sessionID {
 				_, _ = w.Write([]byte(
 					`{"question":{"request_id":"req-1","input":{"tool_name":"Read"}}}`))
 				return
 			}
-			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
+			decodeErr = json.NewDecoder(r.Body).Decode(&body)
 			w.WriteHeader(http.StatusOK)
 		}))
 		defer server.Close()
 		verdict, _ := NewClaudeWrapperClient(server.URL).
 			AnswerViaWrapper(ctx, sessionID, "allow", nil, "")
 		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(decodeErr).NotTo(HaveOccurred())
 		Expect(body).NotTo(HaveKey("message"))
 	})
 

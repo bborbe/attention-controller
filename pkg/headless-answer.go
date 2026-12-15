@@ -547,7 +547,22 @@ func (d *headlessAnswerDelivery) rebindGate(
 	if question.RequestID == "" {
 		return ""
 	}
-	if !gateToolNameMatches(string(item.Payload), question.ToolName) {
+	if item.QuestionID != "" && question.ToolUseID != "" &&
+		item.QuestionID != question.ToolUseID {
+		return ""
+	}
+	// ⚠️ A question park's card payload is the question text (cut at
+	// eventIngestPayloadLimit), not a `<tool>: <detail>` pair, so the join must
+	// be the question-aware one the creation-time bind uses — the permission
+	// tool-name guard would reject every question text containing ": " and bind
+	// the rest on ask-time alone.
+	if isQuestionPark(question) {
+		if !gateQuestionDetailMatches(
+			string(item.Payload), question, eventIngestPayloadLimit,
+		) {
+			return ""
+		}
+	} else if !gateToolNameMatches(string(item.Payload), question.ToolName) {
 		return ""
 	}
 	if !gateAskTimeMatches(float64(item.AskedAt.Time().Unix()), question.RequestedAt) {

@@ -550,6 +550,8 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 			request := store.requests[0]
 			Expect(request.AnswerMechanism).To(Equal(pkg.PermissionAnswerMechanism))
 			Expect(request.RequestID).To(Equal("req-q"))
+			Expect(request.AskTool).To(Equal(pkg.AskUserQuestionTool),
+				"the question card must always name the tool the routing and delivery arms key on")
 			Expect(request.Options).To(BeEmpty(),
 				"a permission item cannot carry options — the store refuses the whole card")
 			Expect(request.Questions).To(BeEmpty())
@@ -644,7 +646,7 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 		Expect(store.requests[0].RequestID).To(Equal("req-assign"))
 	})
 
-	It("leaves the card unbound when the question text differs", func() {
+	It("suppresses a pane-less question record that does not match the held park", func() {
 		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
 		park := &pkg.WrapperSession{
 			Question: &pkg.WrapperQuestion{
@@ -671,9 +673,9 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 
 		Expect(sink.Open(ctx, record)).To(Succeed())
 
-		Expect(store.requests).To(HaveLen(1))
-		Expect(store.requests[0].RequestID).To(BeEmpty(),
-			"a different question must leave the card unbound, not bind to the wrong park")
+		Expect(store.requests).To(BeEmpty(),
+			"a record that does not match the held park must be suppressed, not published unbound")
+		Expect(readLines(filepath.Join(stateDir, "suppressed.jsonl"))).To(HaveLen(1))
 	})
 
 	It("binds a question whose detail was cut at the 4000-rune limit", func() {
