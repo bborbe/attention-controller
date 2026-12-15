@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -260,10 +261,26 @@ func (s *StoreEventSink) wrapperQuestionPark(
 	if state != WrapperProbeOK || session == nil || session.Question == nil {
 		return nil
 	}
-	if session.Question.Kind != "question" {
+	if !isQuestionPark(session.Question) {
 		return nil
 	}
 	return session.Question
+}
+
+// isQuestionPark reports whether the wrapper's park is an AskUserQuestion
+// park.
+//
+// ⚠️ The tool name is checked beside the kind because a park that carries no
+// kind still names the tool it is about, and a question park's detail is the
+// question text — which the permission-shaped tool-name guard rejects for any
+// colon-bearing text (`AskUserQuestion: ` is never its prefix). A park whose
+// kind is `permission` keeps its permission handling even if its tool name is
+// AskUserQuestion, so the kind is read first.
+func isQuestionPark(question *WrapperQuestion) bool {
+	if question.Kind != "" {
+		return question.Kind == "question"
+	}
+	return question.ToolName == AskUserQuestionTool
 }
 
 // paneLessQuestion reports whether the record is a question card whose producer
@@ -611,44 +628,93 @@ func gateToolNameMatches(detail string, toolName string) bool {
 //
 // ⚠️ A question record's detail is the question text itself (the hook writes
 // `question_text()`), not a `<tool>: <detail>` pair, so the permission-shaped
-// tool-name and command guards do not apply to it — its own exact join is the
-// question text against the park's `questions[0].question`.
+// tool-name and command guards do not apply to it — its own join is the
+// question text against the park's question texts.
 func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
-	if question.Kind == "question" {
-		return gateQuestionTextMatches(record.Detail, question.Input)
+	if isQuestionPark(question) {
+		return gateQuestionTextMatches(record.Detail, question)
 	}
 	return gateToolNameMatches(record.Detail, question.ToolName) &&
 		gateCommandMatches(record.Detail, question.Input)
 }
 
-// gateQuestionTextMatches reports whether the event's detail is the question
-// the park asks.
+// hookDetailLimit is the length the hook cuts an event's detail to.
+const hookDetailLimit = 4000
+
+// gateQuestionTextMatches reports whether the event's detail is a question the
+// park asks.
 //
-// The event detail is the question text (scrubbed and cut at 4000 characters by
-// the hook), and the park carries the raw AskUserQuestion input; the two are the
-// same question only when the scrubbed text agrees exactly. An input carrying no
-// question is not a mismatch — the tool-use-id and ask-time guards still ran.
-func gateQuestionTextMatches(detail string, input json.RawMessage) bool {
-	if len(input) == 0 {
+// ⚠️ The detail is the hook's redacted question text (the hook redacts every
+// credential-shaped `name: value` / `name=value` token and bare bearer, then
+// cuts at 4000 characters), while the park carries the raw question — so both
+// sides are compared after the same credential masking. A plain equality leaves
+// a colon-bearing question whose text holds a credential-shaped word unbound.
+// The text is read from the park's `input.questions` AND its top-level
+// `questions` array: a multi-question ask carries one entry per question and
+// either source may be the one the park populated. A park carrying no question
+// text is not a mismatch — the tool-use-id and ask-time guards still ran.
+func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
+	texts := questionParkTexts(question)
+	if len(texts) == 0 {
 		return true
 	}
-	var parsed struct {
-		Questions []struct {
-			Question string `json:"question"`
-		} `json:"questions"`
+	normDetail := normalizeQuestionForJoin(detail)
+	for _, text := range texts {
+		normText := normalizeQuestionForJoin(text)
+		if normDetail == truncateRunes(normText, hookDetailLimit) {
+			return true
+		}
+		// The hook cuts its detail at 4000 runes, so a longer question whose
+		// normalized form exceeds the cut matches on its prefix.
+		if len([]rune(detail)) >= hookDetailLimit && strings.HasPrefix(normText, normDetail) {
+			return true
+		}
 	}
-	if err := json.Unmarshal(input, &parsed); err != nil || len(parsed.Questions) == 0 {
-		return true
+	return false
+}
+
+// questionParkTexts returns every question text an AskUserQuestion park
+// carries — from the tool input's `questions` array and from the park's own
+// top-level `questions` array.
+func questionParkTexts(question *WrapperQuestion) []string {
+	texts := make([]string, 0, len(question.Questions))
+	if len(question.Input) > 0 {
+		var parsed struct {
+			Questions []WrapperQuestionPrompt `json:"questions"`
+		}
+		if err := json.Unmarshal(question.Input, &parsed); err == nil {
+			for _, prompt := range parsed.Questions {
+				if prompt.Question != "" {
+					texts = append(texts, prompt.Question)
+				}
+			}
+		}
 	}
-	subject := attnlog.ScrubDetail(parsed.Questions[0].Question)
-	if subject == "" {
-		return true
+	for _, prompt := range question.Questions {
+		if prompt.Question != "" {
+			texts = append(texts, prompt.Question)
+		}
 	}
-	const hookDetailLimit = 4000
-	if runes := []rune(subject); len(runes) > hookDetailLimit {
-		subject = string(runes[:hookDetailLimit])
-	}
-	return detail == subject
+	return texts
+}
+
+// questionSecretPattern and questionBareBearerPattern mirror the live hook's
+// `_SECRET` and `_BEARER` redaction so the hook's redacted detail and the raw
+// park question can be compared.
+var (
+	questionSecretPattern = regexp.MustCompile(
+		`(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key` +
+			`|access[-_]?token|refresh[-_]?token|bearer|password|passwd|secret|private[-_]?key` +
+			`|client[-_]?secret)\b\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+`)
+	questionBareBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
+)
+
+// normalizeQuestionForJoin masks the credential-shaped forms the hook redacts
+// so the hook's redacted detail and the raw question text compare equal.
+func normalizeQuestionForJoin(text string) string {
+	text = questionSecretPattern.ReplaceAllString(text, "<redacted>")
+	text = questionBareBearerPattern.ReplaceAllString(text, "<redacted>")
+	return text
 }
 
 // gateCommandMatches reports whether the park is asking about the SAME command

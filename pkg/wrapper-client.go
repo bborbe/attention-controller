@@ -71,11 +71,23 @@ type WrapperQuestion struct {
 	// Input is the tool call's own input — `{"command": ...}` for a Bash gate —
 	// which the routine policy evaluates beside the tool name.
 	Input json.RawMessage `json:"input"`
+	// Questions is the AskUserQuestion prompts the park carries, mirrored by the
+	// wrapper on the question object's top-level `questions` array beside
+	// `input`. A question park may carry them here when `input` is absent, so
+	// the question-text join reads both.
+	Questions []WrapperQuestionPrompt `json:"questions"`
 	// Raw is the whole question object as the wrapper sent it, kept so the
 	// routine policy sees the envelope it was written for
 	// (`question.tool_name` beside `question.input`) rather than a
 	// re-marshalled subset.
 	Raw json.RawMessage `json:"-"`
+}
+
+// WrapperQuestionPrompt is one question inside an AskUserQuestion park.
+type WrapperQuestionPrompt struct {
+	// Question is the prompt's text — the value the hook writes as the event's
+	// detail for the first question of the ask.
+	Question string `json:"question"`
 }
 
 // WrapperSession is the wrapper's record for one session.

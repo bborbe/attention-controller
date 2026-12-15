@@ -557,6 +557,117 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 		},
 	)
 
+	It("binds a multi-question park to the event whose detail is its first question", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-multi",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				Input: json.RawMessage(`{"questions":[` +
+					`{"question":"pick — 1. Postgres · 2. SQLite","header":"DB"},` +
+					`{"question":"second question?","header":"Other"}]}`),
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-multi"))
+	})
+
+	It("binds a colon-bearing question whose text holds a credential-shaped word", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-secret",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				Input: json.RawMessage(
+					`{"questions":[{"question":"Use password: hunter2 for the test?"}]}`,
+				),
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+		ts := float64(1700000000)
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question", TS: &ts, Open: true,
+			Detail: "Use password: [REDACTED] for the test?",
+			Raw:    []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-secret"))
+	})
+
+	It("binds a question park with no kind that names AskUserQuestion and colon text", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-colon",
+				ToolName:  "AskUserQuestion",
+				Input: json.RawMessage(
+					`{"questions":[{"question":"Which approach: A or B?"}]}`,
+				),
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+		ts := float64(1700000000)
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question", TS: &ts, Open: true,
+			Detail: "Which approach: A or B?",
+			Raw:    []byte(`{}`),
+		}
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-colon"))
+	})
+
+	It("binds a question park whose questions are only on the top-level array", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		park := &pkg.WrapperSession{
+			Question: &pkg.WrapperQuestion{
+				RequestID: "req-top",
+				Kind:      "question",
+				ToolName:  "AskUserQuestion",
+				Questions: []pkg.WrapperQuestionPrompt{
+					{Question: "pick — 1. Postgres · 2. SQLite"},
+				},
+				RequestedAt: time.Unix(1700000000, 0),
+			},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(fakeGateProber{state: pkg.WrapperProbeOK, session: park}),
+		)
+
+		Expect(sink.Open(ctx, question("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1))
+		Expect(store.requests[0].RequestID).To(Equal("req-top"))
+	})
+
 	It("still suppresses a pane-less question card the wrapper does not hold", func() {
 		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
 		sink := pkg.NewStoreEventSink(
