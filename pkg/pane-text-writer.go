@@ -232,9 +232,6 @@ func observeComposerText(text string) ComposerObservation {
 		// was never seen.
 		return ComposerObservation{State: ComposerUnknown}
 	}
-	if hasDialogFooter(lines, composerAt) {
-		return ComposerObservation{State: ComposerDialog}
-	}
 	// ⚠️ A multi-word suggestion draws its SEPARATING spaces at normal weight
 	// (pane 14: `ESC[0;2mapprove ESC[0m ESC[0;2mRecord …`), so removing the faint
 	// runs leaves a row of spaces that would read as a human's space-only draft.
@@ -245,6 +242,15 @@ func observeComposerText(text string) ComposerObservation {
 		drafts[composerAt] = composerPromptGlyph
 	}
 	rows := composerRows(drafts, composerAt)
+	// ⚠️ The draft's own wrapped rows sit BELOW the composer glyph, inside the
+	// window hasDialogFooter reads. A draft that quotes a menu footer ("space to
+	// toggle" / "enter to select") therefore classified its own pane as a dialog,
+	// the carrier refused Enter, and the line sat unsubmitted in the composer
+	// (2026-12-15, pane 18). Skip the draft's own rows: a real dialog's footer
+	// sits under its option rows, which composerRows also collects.
+	if hasDialogFooter(lines, composerAt+len(rows)) {
+		return ComposerObservation{State: ComposerDialog}
+	}
 	content := strings.Join(rows, "")
 	live := composerIsLive(lines, composerAt, len(rows))
 	if content == "" || isComposerPlaceholder(content) {
@@ -490,14 +496,17 @@ func composerContent(line string) string {
 }
 
 // hasDialogFooter reports whether a dialog footer is drawn BELOW the composer
-// line.
+// line and its own wrapped draft rows.
 //
 // ⚠️ Searching the whole viewport was wrong: an answer whose own text contains
 // "Enter to select" made its composer read as a dialog and blocked its own
 // submission. The footer a menu draws sits under the options, i.e. below the
-// selected row that carries the glyph.
-func hasDialogFooter(lines []string, composerAt int) bool {
-	for i := composerAt + 1; i < len(lines) && i <= composerAt+menuScanLines; i++ {
+// selected row that carries the glyph — and the composer's own wrapped draft
+// rows sit there too, so the scan starts after them (2026-12-15: a wake line
+// quoting "(no 'space to toggle' footer)" classified its own pane as a dialog
+// and sat unsubmitted in the composer).
+func hasDialogFooter(lines []string, start int) bool {
+	for i := start; i < len(lines) && i <= start+menuScanLines; i++ {
 		if hasMenuMark(lines[i]) {
 			return true
 		}
