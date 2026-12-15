@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - chore: rename the Mac launchd job label from `com.bborbe.attention-controller` to `com.github.bborbe.attention-controller`, matching the `com.github.bborbe.*` reverse-DNS prefix used by the other local agents (`claude-wrapper`, `vault-ui`, `git-ai-sync`). `defaultLabel` in `cmd/deploy` and `LAUNCHD_LABEL` in the Makefile follow, as do the plist fixture strings and README. Change set: `cmd/deploy/main.go`, `Makefile`, `README.md`, `pkg/deploy/plist_test.go`, `pkg/approve-card-manager-tier_test.go`, `CHANGELOG.md`.
+- fix: `make install` / `launchd-reload` / `install-gate-guard` migrate a machine still carrying the old `com.bborbe.attention-controller` and `com.bborbe.gate-guard` jobs (`launchd-migrate-legacy`): move the hand-installed plist to the new path and Label, boot out the old labels, and remove the old gate-guard plist so it does not run beside the new job.
 
 ## v0.160.1
 
