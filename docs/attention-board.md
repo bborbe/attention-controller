@@ -90,14 +90,15 @@ conditions ruled out for that id:
 
 | Item | Dedup key | Class | Probe fields | Ruled out | Withheld by |
 |---|---|---|---|---|---|
-| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: none in the 1000-row window | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin (`askIdentity` in the durable index); cron, so `closeRedundantReraises` leaves it open |
-| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 1 open (`1d79d15fa7a5`) | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
-| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 1 open (`1d79d15fa7a5`) | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 2 open — the other two rows of this ask identity | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin (`askIdentity` in the durable index); cron, so `closeRedundantReraises` leaves it open |
+| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 2 open — the other two rows of this ask identity | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 2 open — the other two rows of this ask identity | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
 | `75481d5b84e5` | `park:d8f4586e` | ack | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 55 closed | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
 
-The siblings are counted over the 1000-row `/attention/history` window, so the
-three `fleet-keeper-lapse` rows sharing one identity are the same ask pushed
-three times, and `75481d5b84e5`'s 55 closed siblings are its earlier re-raises.
+The three `fleet-keeper-lapse` rows share one `askIdentity` — the same ask pushed
+three times — so each sees the other two as open siblings. `75481d5b84e5`'s 55
+closed siblings are its earlier re-raises, counted over the 1000-row
+`/attention/history` window.
 
 So the count to expect per round is **not zero**: a cron producer that re-raises
 on a timer — a stale-round lapse, a park on a session that stays parked —
