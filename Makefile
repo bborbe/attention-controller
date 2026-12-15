@@ -135,7 +135,7 @@ INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
 INSTALL_OPERATOR_ASK_CARD_BIN ?= $(HOME)/.local/bin/attention-controller-operator-ask-card
 
 INSTALL_GATE_GUARD_BIN ?= $(HOME)/.local/bin/gate-guard
-GATE_GUARD_PLIST ?= $(HOME)/Library/LaunchAgents/com.bborbe.gate-guard.plist
+GATE_GUARD_PLIST ?= $(HOME)/Library/LaunchAgents/com.github.bborbe.gate-guard.plist
 GATE_GUARD_LOG ?= $(HOME)/Library/Logs/gate-guard.log
 
 #
@@ -421,11 +421,11 @@ install-gate-guard:
 	@mkdir -p "$(dir $(GATE_GUARD_PLIST))"
 	sed -e 's|@GATE_GUARD_BIN@|$(INSTALL_GATE_GUARD_BIN)|g' \
 		-e 's|@GATE_GUARD_LOG@|$(GATE_GUARD_LOG)|g' \
-		launchd/com.bborbe.gate-guard.plist > "$(GATE_GUARD_PLIST)"
+		launchd/com.github.bborbe.gate-guard.plist > "$(GATE_GUARD_PLIST)"
 	plutil -lint "$(GATE_GUARD_PLIST)"
-	-@launchctl bootout "gui/$(shell id -u)/com.bborbe.gate-guard" 2>/dev/null
+	-@launchctl bootout "gui/$(shell id -u)/com.github.bborbe.gate-guard" 2>/dev/null
 	@for i in $$(seq 1 40); do \
-		launchctl print "gui/$(shell id -u)/com.bborbe.gate-guard" >/dev/null 2>&1 || break; \
+		launchctl print "gui/$(shell id -u)/com.github.bborbe.gate-guard" >/dev/null 2>&1 || break; \
 		sleep 0.5; \
 	done
 	launchctl bootstrap "gui/$(shell id -u)" "$(GATE_GUARD_PLIST)"

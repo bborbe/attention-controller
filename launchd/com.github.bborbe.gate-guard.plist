@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.bborbe.gate-guard</string>
+	<string>com.github.bborbe.gate-guard</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>@GATE_GUARD_BIN@</string>
