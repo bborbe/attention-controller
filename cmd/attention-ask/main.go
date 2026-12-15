@@ -473,10 +473,10 @@ type postedItem struct {
 
 // runPost implements `post --dedup-key … --payload …`. It posts one card and
 // prints `ITEM_ID:` + `POLL:` on success. Ported from attention-ask.py: the
-// core store POST, the pane-ask refusal, and the store-verified
-// --manager-declined path. The manager-first gate and the wide-reach /
-// reload-route / manager-settleable refusals are the remaining slice — the
-// store still resolves `target` from the producer and payload.
+// core store POST, the pane-ask refusal, the store-verified --manager-declined
+// path, the reload-route and wide-reach refusals, and the manager-first gate.
+// The manager-settleable rule and producer_kind resolution are the remaining
+// slice — the store still resolves `target` from the producer and payload.
 func runPost(args []string, out io.Writer) int {
 	pa, err := parsePostArgs(args)
 	if err != nil {
@@ -509,12 +509,45 @@ func runPost(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "REFUSED: %s\n", wideReach)
 		return 2
 	}
+	managerDeclined := false
 	if pa.managerDeclined != "" {
 		verified, code := verifyManagerDeclined(loadConfig(), pa, body.ProducerID, out)
 		if code != 0 {
 			return code
 		}
+		managerDeclined = verified
 		body.OperatorOnly = verified
+	}
+	scriptsDir := supervisorScriptsDir()
+	accept, reason, managerSID, roundSeconds, tag := managerFirstInputs(
+		body.ProducerID,
+		pa.dedupKey,
+		pa.vault,
+		operatorOnlyByForm(pa, body.Payload, scriptsDir),
+		managerDeclined,
+		scriptsDir,
+	)
+	if !accept {
+		if code := refuseAndRoute(
+			body.ProducerID,
+			pa.dedupKey,
+			reason,
+			managerSID,
+			roundSeconds,
+			body.Payload,
+			tag,
+			out,
+			scriptsDir,
+		); code != 0 {
+			return code
+		}
+	}
+	if tag != "" {
+		if body.Context != "" {
+			body.Context = body.Context + " | " + tag
+		} else {
+			body.Context = tag
+		}
 	}
 	itemID, code := postItem(loadConfig(), body, out)
 	if code != 0 {
@@ -542,6 +575,8 @@ type postArgs struct {
 	managerDeclined string
 	force           bool
 	subject         string
+	vault           string
+	closer          string
 }
 
 // parsePostArgs parses the flag vector. A parse error (or a stray positional) is
@@ -564,6 +599,8 @@ func parsePostArgs(args []string) (postArgs, error) {
 	flags.StringVar(&pa.managerDeclined, "manager-declined", "", "")
 	flags.BoolVar(&pa.force, "force", false, "")
 	flags.StringVar(&pa.subject, "subject", "", "")
+	flags.StringVar(&pa.vault, "vault", "", "")
+	flags.StringVar(&pa.closer, "closer", "", "")
 	var opts multiFlag
 	flags.Var(&opts, "option", "")
 	if err := flags.Parse(args); err != nil {
