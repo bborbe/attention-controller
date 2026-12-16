@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.163.2
 
 - perf: **the `who-needs-me` section fold answers inside 250 ms at p95 by narrowing the record population to the open/recent window and caching the per-record transcript and task reads.** `buildSections` now keeps only records whose pane is live in the host pane list or whose timestamp is within 24 h of `now` (live datadir 2026-12-16: 207 of 1,328 folded open items), so `enrichAll` runs over the open/recent subset rather than every historical record. The transcript-tail supersession verdict (`turnAfterCloser` / `readCloserTurnTail`, up to 200 KB per record) is cached per session, and the vault task-status lookup caches the Obsidian-root vault listing and the resolved status — both bounded by TTL and keyed on the file's size+mtime so a changed transcript or task file is re-read. Parity against the raw `who-needs-me.py` section output is kept on the frozen fixtures with `now` pinned via `CurrentDateTimeGetter`. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `pkg/who-needs-me-parity_test.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
 
