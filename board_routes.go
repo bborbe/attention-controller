@@ -8,15 +8,22 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
+	"time"
 
 	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
+
+// subjectLookupCacheTTL is how long a subject page's existence answer is reused
+// across board renders.
+const subjectLookupCacheTTL = 30 * time.Second
 
 // registerBoardRoutes mounts the operator board's own surface on the board
 // router: the page at `/`, its live channel and its JSON read. The three share
@@ -79,6 +86,17 @@ func (a *application) registerBoardRoutes(
 	// and carrying the vault-denial handler: `a.vaultPages()` builds it lazily so
 	// the handler exists by the time the first read runs.
 	vaultPages := a.vaultPages()
+	// The board's subject-existence check goes through vault-api, the one vault
+	// reader; the handler never opens the vault directory itself.
+	// The lookup is cached for subjectLookupCacheTTL: the board re-renders on
+	// every store change and each render asks about the same handful of subject
+	// pages, so an uncached lookup would be one vault-api call per row per render.
+	vaultClient := vaultapi.NewCachedPageLookup(
+		vaultapi.NewPageLookup(a.VaultAPIURL, a.VaultAPISecret),
+		subjectLookupCacheTTL,
+		libtime.NewCurrentDateTime(),
+	)
+	vaultName := vaultName(a.VaultDir, a.VaultName)
 
 	router.Path("/api/1.0/attention/stream").
 		Methods(http.MethodGet).
@@ -89,7 +107,9 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultName,
 			vaultPages,
+			vaultClient,
 			boardMetrics,
 		)))
 
@@ -115,7 +135,9 @@ func (a *application) registerBoardRoutes(
 			provenance,
 			a.TTSURL != "",
 			a.VaultDir,
+			vaultName,
 			vaultPages,
+			vaultClient,
 		))
 	return nil
 }

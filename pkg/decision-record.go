@@ -7,14 +7,13 @@ package pkg
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/bborbe/errors"
-	libtime "github.com/bborbe/time"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // DecisionRecord is the written record [[Decision Table]] row 46 requires for a
@@ -227,134 +226,39 @@ func yamlScalar(value string) string {
 	return `"` + replacer.Replace(value) + `"`
 }
 
-// NewVaultDecisionRecordWriter returns a writer that puts Decision Record pages
-// in `<vaultDir>/50 Knowledge Base/`, the location
+// NewVaultAPIDecisionRecordWriter returns a writer that asks vault-api to put
+// Decision Record pages in `50 Knowledge Base/`, the location
 // [[One-Way and Two-Way Door Decisions]] § Where the decision is made names.
-func NewVaultDecisionRecordWriter(
-	vaultDir string,
-	currentDateTimeGetter libtime.CurrentDateTimeGetter,
-) DecisionRecordWriter {
-	return &vaultDecisionRecordWriter{
-		vaultDir: vaultDir,
-		clock:    currentDateTimeGetter,
-	}
+//
+// The server owns the filename and the dedup lookup, so a producer re-pushing
+// the same decision gets the existing page's path back rather than a second
+// page, and this process never opens a file under the vault root.
+func NewVaultAPIDecisionRecordWriter(client vaultapi.DecisionRecordCreator) DecisionRecordWriter {
+	return &vaultAPIDecisionRecordWriter{client: client}
 }
 
-type vaultDecisionRecordWriter struct {
-	vaultDir string
-	clock    libtime.CurrentDateTimeGetter
+type vaultAPIDecisionRecordWriter struct {
+	client vaultapi.DecisionRecordCreator
 }
 
-// decisionRecordDir is the vault-relative directory the pages live in.
-const decisionRecordDir = "50 Knowledge Base"
-
-// Write writes the page and returns its vault-relative path. A page already
-// carrying this decision's dedup key is reused rather than duplicated, so a
-// producer re-pushing the same decision points at one page.
-func (w *vaultDecisionRecordWriter) Write(
+// Write sends the page to vault-api and returns its vault-relative path.
+func (w *vaultAPIDecisionRecordWriter) Write(
 	ctx context.Context,
 	record DecisionRecord,
 ) (string, error) {
-	if strings.TrimSpace(w.vaultDir) == "" {
-		return "", errors.New(ctx, "decision record writer has no vault dir")
+	if w.client == nil {
+		return "", errors.New(ctx, "decision record writer has no vault-api client")
 	}
-	directory := filepath.Join(w.vaultDir, decisionRecordDir)
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return "", errors.Wrap(ctx, err, "create decision record dir failed")
-	}
-	if existing, ok := w.findByDedupKey(directory, record.DedupKey); ok {
-		return existing, nil
-	}
-	date := w.clock.Now().Time().Format("2006-01-02")
-	base := date + " - " + sanitizeFilename(record.Title)
-	relative := filepath.Join(decisionRecordDir, base+".md")
-	target := filepath.Join(w.vaultDir, relative)
-	for suffix := 2; fileExists(target); suffix++ {
-		relative = filepath.Join(decisionRecordDir, fmt.Sprintf("%s (%d).md", base, suffix))
-		target = filepath.Join(w.vaultDir, relative)
-	}
-	if err := os.WriteFile(target, []byte(record.Markdown()), 0o600); err != nil {
+	response, err := w.client.CreateDecisionRecord(ctx, vaultapi.DecisionRecordRequest{
+		Title:    record.Title,
+		DedupKey: record.DedupKey.String(),
+		Content:  record.Markdown(),
+	})
+	if err != nil {
 		return "", errors.Wrap(ctx, err, "write decision record failed")
 	}
-	return relative, nil
-}
-
-// findByDedupKey returns the vault-relative path of an existing page carrying
-// this dedup key, so a re-push reuses it.
-func (w *vaultDecisionRecordWriter) findByDedupKey(
-	directory string,
-	dedupKey DedupKey,
-) (string, bool) {
-	if dedupKey == "" {
-		return "", false
+	if strings.TrimSpace(response.Path) == "" {
+		return "", errors.New(ctx, "vault-api answered no decision record path")
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return "", false
-	}
-	needle := "dedup_key: " + yamlScalar(dedupKey.String())
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		body, readErr := os.ReadFile(
-			filepath.Join(directory, entry.Name()),
-		) //#nosec G304 -- bounded to the configured vault dir
-		if readErr != nil {
-			continue
-		}
-		if frontmatterHasLine(frontmatterOf(string(body)), needle) {
-			return filepath.Join(decisionRecordDir, entry.Name()), true
-		}
-	}
-	return "", false
-}
-
-// frontmatterHasLine reports whether the frontmatter block carries the exact
-// line, so a dedup key `sun` never matches a different key `sun-extra` — a
-// substring match would link the operator (and their `decision ack`) to the
-// wrong page.
-func frontmatterHasLine(frontmatter string, line string) bool {
-	for _, candidate := range strings.Split(frontmatter, "\n") {
-		if strings.TrimRight(candidate, " \r") == line {
-			return true
-		}
-	}
-	return false
-}
-
-// frontmatterOf returns the frontmatter block of a markdown document, or an
-// empty string when it carries none.
-func frontmatterOf(document string) string {
-	if !strings.HasPrefix(document, "---\n") {
-		return ""
-	}
-	rest := document[len("---\n"):]
-	end := strings.Index(rest, "\n---\n")
-	if end < 0 {
-		return ""
-	}
-	return rest[:end]
-}
-
-// fileExists reports whether the path names an existing file.
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
-// filenameUnsafe matches every character a filename should not carry on the
-// platforms this runs on.
-var filenameUnsafe = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)
-
-// sanitizeFilename turns a title into a filename stem, collapsing runs of
-// separators so a payload full of punctuation does not produce a ragged name.
-func sanitizeFilename(title string) string {
-	name := filenameUnsafe.ReplaceAllString(title, "-")
-	name = strings.Join(strings.Fields(name), " ")
-	name = strings.Trim(name, " .-")
-	if name == "" {
-		return "Untitled decision"
-	}
-	return name
+	return response.Path, nil
 }

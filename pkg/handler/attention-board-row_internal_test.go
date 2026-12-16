@@ -11,6 +11,8 @@
 package handler
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -19,7 +21,19 @@ import (
 
 var _ = Describe("board row blast radius", func() {
 	viewOf := func(item pkg.Item) pkg.BoardView {
-		return newBoardView(newBoardRow(item, pkg.Provenance{}, nil, nil, false, "", "", nil))
+		return newBoardView(
+			newBoardRow(
+				context.Background(),
+				item,
+				pkg.Provenance{},
+				nil,
+				nil,
+				false,
+				"",
+				nil,
+				nil,
+			),
+		)
 	}
 
 	It("carries a novel irreversible-infra payload at risk with a blast radius", func() {
@@ -70,16 +84,29 @@ var _ = Describe("board row blast radius", func() {
 			InterruptClass:  pkg.PickInterruptClass,
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 		}
-		plain := newBoardView(newBoardRow(item, pkg.Provenance{}, nil, nil, false, "", "", nil))
+		plain := newBoardView(
+			newBoardRow(
+				context.Background(),
+				item,
+				pkg.Provenance{},
+				nil,
+				nil,
+				false,
+				"",
+				nil,
+				nil,
+			),
+		)
 		marked := newBoardView(
 			newBoardRow(
+				context.Background(),
 				item,
 				pkg.Provenance{ProductionTouching: true},
 				nil,
 				nil,
 				false,
 				"",
-				"",
+				nil,
 				nil,
 			),
 		)
@@ -95,7 +122,17 @@ var _ = Describe("board row blast radius", func() {
 // must key on the stored fate rather than the derived delivery status.
 var _ = Describe("boardRow.Undeliverable", func() {
 	rowOf := func(item pkg.Item) boardRow {
-		return newBoardRow(item, pkg.Provenance{}, nil, nil, false, "", "", nil)
+		return newBoardRow(
+			context.Background(),
+			item,
+			pkg.Provenance{},
+			nil,
+			nil,
+			false,
+			"",
+			nil,
+			nil,
+		)
 	}
 
 	It("marks a failed_closed card as undeliverable even with no live answered_at", func() {

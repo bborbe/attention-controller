@@ -42,7 +42,9 @@ func CreateAttentionBoardReadHandler(
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
+	vaultName string,
 	pages *vaultapi.Pages,
+	client handler.SubjectPageLookup,
 ) http.Handler {
 	return handler.NewAttentionBoardReadHandler(
 		store,
@@ -51,6 +53,8 @@ func CreateAttentionBoardReadHandler(
 		speakEnabled,
 		vaultDir,
 		handler.WithVaultPages(pages),
+		handler.WithSubjectPageLookup(client),
+		handler.WithVaultName(vaultName),
 	)
 }
 
@@ -398,7 +402,9 @@ func CreateAttentionStreamHandler(
 	provenance pkg.ProvenanceResolver,
 	speakEnabled bool,
 	vaultDir string,
+	vaultName string,
 	pages *vaultapi.Pages,
+	client handler.SubjectPageLookup,
 	metrics pkg.Metrics,
 ) http.Handler {
 	return handler.NewAttentionStreamHandler(
@@ -410,6 +416,8 @@ func CreateAttentionStreamHandler(
 		vaultDir,
 		metrics,
 		handler.WithVaultPages(pages),
+		handler.WithSubjectPageLookup(client),
+		handler.WithVaultName(vaultName),
 	)
 }
 
