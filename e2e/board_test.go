@@ -255,6 +255,31 @@ func (s *wrapperStub) reset() {
 	s.pending = map[string]int{}
 }
 
+// alignPending points the stub's pending question at the gate a permission card
+// names, so a card left open by an earlier spec can still be delivered. The
+// pending counter advances on every answer so AwaitRelease can confirm a
+// release; a card pushed in an earlier spec still names the gate it was created
+// for (req-<session>-1), which the stub has already moved past. Without the
+// alignment the delivery arm retries "gate changed under the decision" until the
+// next spec resets the stub — past the empty-state specs' 1 s Eventually timeout.
+func (s *wrapperStub) alignPending(requestID string) {
+	// requestID is "req-<session>-<n>", where the session id itself carries
+	// hyphens, so split on the LAST hyphen.
+	trimmed := strings.TrimPrefix(requestID, "req-")
+	idx := strings.LastIndex(trimmed, "-")
+	if idx <= 0 {
+		return
+	}
+	sessionID := trimmed[:idx]
+	var n int
+	if _, err := fmt.Sscanf(trimmed[idx+1:], "%d", &n); err != nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending[sessionID] = n
+}
+
 // writeSessionRegistry creates a hermetic session registry holding one live
 // entry, and returns its directory.
 //
@@ -711,10 +736,22 @@ func answer(itemID string) {
 	// the empty-state specs' Eventually(openItemIDs).Should(BeEmpty()) then waits
 	// on until its 1 s timeout.
 	if item.AnswerMechanism == pkg.PermissionAnswerMechanism {
+		// ⚠️ The stub's pending question advances on every answer (so AwaitRelease
+		// can confirm a release). A permission card left open by an earlier spec
+		// still names the gate it was pushed with (req-<session>-1) while the stub
+		// has moved past it, so the delivery arm retries "gate changed under the
+		// decision" until the next spec resets the stub — past the empty-state
+		// specs' 1 s Eventually timeout. Align the stub to the card's gate, post
+		// the decision, and wait for the card to settle before returning so a
+		// cleanup loop answering several stale permission cards in a row aligns
+		// each one after the previous delivery advanced the gate.
+		wrapper.alignPending(item.RequestID)
 		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
 			"answered_by": "e2e",
 			"decision":    "deny",
 		})
+		Eventually(func() pkg.State { return getItem(itemID).State }, "5s").
+			Should(Equal(pkg.AnsweredState))
 		return
 	}
 	questions := item.Questions
@@ -1445,6 +1482,42 @@ var _ = Describe("the attention board", func() {
 		Expect(getItem(itemID).Decision).To(Equal(pkg.DenyDecision))
 		Eventually(openItemIDs).ShouldNot(ContainElement(itemID))
 	})
+
+	// ⚠️ Two permission cards naming the SAME gate — what two specs each pushing
+	// their first permission card produce (permGateSeq resets per spec, so both
+	// carry req-<session>-1). The cleanup loop answers both in one spec: the
+	// first delivery advances the stub's pending question to -2, so the second
+	// card's gate no longer matches and the delivery arm retries "gate changed
+	// under the decision" until the next spec resets the stub — past the
+	// empty-state Eventually's 1 s timeout (v0.163.2 run 49748711246).
+	It(
+		"settles a second permission card the cleanup loop answers after an earlier one advanced the stub gate",
+		func() {
+			gate := nextPermGate(e2eSessionID)
+			first := pushCardFor(e2eSessionID, pkg.PushRequest{
+				DedupKey:        "e2e-cleanup-perm-1",
+				Payload:         "e2e: the first cleanup permission card",
+				InterruptClass:  pkg.InterruptClass("approve"),
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       gate,
+			})
+			second := pushCardFor(e2eSessionID, pkg.PushRequest{
+				DedupKey:        "e2e-cleanup-perm-2",
+				Payload:         "e2e: the second cleanup permission card",
+				InterruptClass:  pkg.InterruptClass("approve"),
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       gate,
+			})
+
+			answer(first)
+			answer(second)
+
+			Eventually(func() pkg.State { return getItem(first).State }, "5s").
+				Should(Equal(pkg.AnsweredState))
+			Eventually(func() pkg.State { return getItem(second).State }, "5s").
+				Should(Equal(pkg.AnsweredState))
+		},
+	)
 
 	It("renders the answered card too when the view is hide=none", func() {
 		openID := push("e2e: the open card", "e2e-none-open")
