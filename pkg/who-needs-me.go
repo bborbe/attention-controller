@@ -280,7 +280,7 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 	}
 	sections := r.buildSections(
 		ctx, now, storeNeeds(items, provenances), carded, true,
-		liveSessionSet(sessions), sources.Panes == sourceOK,
+		liveSessionSet(sessions), sources.Panes == sourceOK && sources.Registry == sourceOK,
 	)
 	return WhoNeedsMeFeed{
 		Source: "store",
@@ -505,7 +505,8 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
 	sections := r.buildSections(
 		ctx, now, nil, nil, false,
-		liveSessionSet(sessions), hostSources.Panes == sourceOK,
+		liveSessionSet(sessions),
+		hostSources.Panes == sourceOK && hostSources.Registry == sourceOK,
 	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",

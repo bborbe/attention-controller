@@ -122,12 +122,12 @@ func (r *whoNeedsMeReader) buildSections(
 	carded map[string]struct{},
 	storeOK bool,
 	liveSessions map[string]struct{},
-	panesKnown bool,
+	livenessKnown bool,
 ) whoNeedsMeSections {
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
 	needs := mergeNeeds(
-		recentNeeds(r.loadNeeds(), now, liveSessions, panesKnown),
+		recentNeeds(r.loadNeeds(), now, liveSessions, livenessKnown),
 		storeNeeds,
 	)
 	enriched := r.enrichAll(ctx, needs, now)
@@ -180,16 +180,17 @@ func (r *whoNeedsMeReader) enrichAll(
 // whoNeedsMeRecentWindow of now. A record with no timestamp is kept — an absent
 // clock is not proof the record is old.
 //
-// ⚠️ When the pane listing failed (panesKnown false) the window is NOT applied:
-// a failed listing makes no claim about which sessions are live, and dropping
-// an old record whose pane is live would hide a real gate.
+// ⚠️ When the pane listing or the session-registry read failed (livenessKnown
+// false) the window is NOT applied: neither read makes a claim about which
+// sessions are live, and dropping an old record whose session is live would
+// hide a real gate.
 func recentNeeds(
 	needs []whoNeedsMeEvent,
 	now time.Time,
 	liveSessions map[string]struct{},
-	panesKnown bool,
+	livenessKnown bool,
 ) []whoNeedsMeEvent {
-	if !panesKnown {
+	if !livenessKnown {
 		return needs
 	}
 	out := make([]whoNeedsMeEvent, 0, len(needs))
