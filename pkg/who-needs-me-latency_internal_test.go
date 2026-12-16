@@ -502,7 +502,8 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(third).To(HaveLen(2))
 		Expect(bytesRead).To(Equal(eventLogOverlapBytes + len(appended)))
 
-		// Close the first item: the next fold drops it.
+		// Close the first item: the next fold marks it answered (the last record
+		// decides the state) and keeps the open one.
 		closed := `{"type":"close","item_id":"a1"}` + "\n"
 		f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 		Expect(err).To(BeNil())
@@ -510,8 +511,13 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(err).To(BeNil())
 		Expect(f.Close()).To(Succeed())
 		fourth := reader.caches.cachedEventLogFold(path, now)
-		Expect(fourth).To(HaveLen(1))
-		Expect(fourth[0].ItemID).To(Equal("a2"))
+		Expect(fourth).To(HaveLen(2))
+		states := map[string]string{}
+		for _, ev := range fourth {
+			states[ev.ItemID] = ev.State
+		}
+		Expect(states["a1"]).To(Equal("answered"))
+		Expect(states["a2"]).To(Equal("open"))
 
 		// A replaced file (new inode) larger than the old offset is folded whole.
 		replacement := filepath.Join(stateDir, "s1.events.jsonl.tmp")

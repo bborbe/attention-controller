@@ -94,7 +94,8 @@ type eventLogFoldEntry struct {
 	info   os.FileInfo
 	offset int64
 	tail   []byte
-	last   map[string]whoNeedsMeEventLine
+	opened map[string]whoNeedsMeEventLine
+	closed map[string]struct{}
 	order  []string
 	events []whoNeedsMeEvent
 	at     time.Time
@@ -361,9 +362,9 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 	if err != nil {
 		return foldEventLogFile(path)
 	}
-	// The fold state (last map, order slice) is shared with the cached entry, so
-	// the whole read-fold-store runs under the lock: a concurrent request must
-	// not mutate the same map or append to the same order slice.
+	// The fold state (opened/closed maps, order slice) is shared with the cached
+	// entry, so the whole read-fold-store runs under the lock: a concurrent
+	// request must not mutate the same maps or append to the same order slice.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.eventLogs[path]
@@ -375,7 +376,8 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 	// AND the overlap bytes before the cached offset are unchanged: a replaced
 	// file (different inode) or an in-place truncate-then-regrow that reaches a
 	// size >= the offset falls through to a full fold.
-	if ok && entry.last != nil && os.SameFile(entry.info, info) && info.Size() >= entry.offset {
+	if ok && entry.opened != nil && os.SameFile(entry.info, info) &&
+		info.Size() >= entry.offset {
 		overlap := len(entry.tail)
 		start := entry.offset - int64(overlap)
 		if start < 0 {
@@ -386,11 +388,11 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 			len(content) >= overlap && bytesEqual(content[:overlap], entry.tail) {
 			data := content[overlap:]
 			consumed := lastCompleteLineEnd(data)
-			applyEventLogBytes(entry.last, &entry.order, data[:consumed])
+			applyEventLogBytes(entry.opened, entry.closed, &entry.order, data[:consumed])
 			entry.offset += int64(consumed)
 			entry.tail = tailBytes(append(append([]byte{}, entry.tail...), data[:consumed]...))
 			entry.info = info
-			entry.events = eventsFromEventLogFold(entry.last, entry.order)
+			entry.events = eventsFromEventLogFold(entry.opened, entry.closed, entry.order)
 			entry.at = now
 			c.eventLogs[path] = entry
 			return entry.events
@@ -401,15 +403,17 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 		return nil
 	}
 	consumed := lastCompleteLineEnd(content)
-	last := map[string]whoNeedsMeEventLine{}
+	opened := map[string]whoNeedsMeEventLine{}
+	closed := map[string]struct{}{}
 	order := make([]string, 0)
-	applyEventLogBytes(last, &order, content[:consumed])
-	events := eventsFromEventLogFold(last, order)
+	applyEventLogBytes(opened, closed, &order, content[:consumed])
+	events := eventsFromEventLogFold(opened, closed, order)
 	c.eventLogs[path] = eventLogFoldEntry{
 		info:   info,
 		offset: int64(consumed),
 		tail:   tailBytes(content[:consumed]),
-		last:   last,
+		opened: opened,
+		closed: closed,
 		order:  order,
 		events: events,
 		at:     now,
@@ -466,7 +470,12 @@ func lastCompleteLineEnd(data []byte) int {
 
 // applyEventLogBytes folds complete event-log lines into the (last, order)
 // state: the last record per item id wins, and an item id enters order once.
-func applyEventLogBytes(last map[string]whoNeedsMeEventLine, order *[]string, data []byte) {
+func applyEventLogBytes(
+	opened map[string]whoNeedsMeEventLine,
+	closed map[string]struct{},
+	order *[]string,
+	data []byte,
+) {
 	for _, raw := range strings.Split(string(data), "\n") {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -479,28 +488,40 @@ func applyEventLogBytes(last map[string]whoNeedsMeEventLine, order *[]string, da
 		if line.ItemID == "" {
 			continue
 		}
-		if _, seen := last[line.ItemID]; !seen {
-			*order = append(*order, line.ItemID)
+		if line.Type == "open" {
+			if _, seen := opened[line.ItemID]; !seen {
+				*order = append(*order, line.ItemID)
+			}
+			opened[line.ItemID] = line
+			// A later open re-opens an item a close had ended: the LAST record
+			// decides the state, so a re-asked gate (same deterministic item_id)
+			// stays open rather than being permanently answered by an earlier
+			// close line.
+			delete(closed, line.ItemID)
+			continue
 		}
-		last[line.ItemID] = line
+		closed[line.ItemID] = struct{}{}
 	}
 }
 
-// eventsFromEventLogFold projects the folded state into its open items.
+// eventsFromEventLogFold projects the folded state into its items; an item
+// whose last record is a close is emitted with State "answered".
 func eventsFromEventLogFold(
-	last map[string]whoNeedsMeEventLine,
+	opened map[string]whoNeedsMeEventLine,
+	closed map[string]struct{},
 	order []string,
 ) []whoNeedsMeEvent {
 	out := make([]whoNeedsMeEvent, 0, len(order))
 	for _, id := range order {
-		line := last[id]
-		if line.Type != "open" {
-			continue
-		}
+		line := opened[id]
 		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
 			continue
 		}
-		out = append(out, eventFromLine(line))
+		ev := eventFromLine(line)
+		if _, wasClosed := closed[id]; wasClosed {
+			ev.State = "answered"
+		}
+		out = append(out, ev)
 	}
 	return out
 }

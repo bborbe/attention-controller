@@ -142,25 +142,25 @@ func (r *whoNeedsMeReader) buildSections(
 ) whoNeedsMeSections {
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
-	needs := mergeNeeds(
-		r.recentNeeds(
-			r.loadNeeds(now, liveSessions, livenessKnown),
-			now,
-			liveSessions,
-			livenessKnown,
-		),
-		storeNeeds,
-	)
+	raw := r.loadNeeds(now, liveSessions, livenessKnown)
+	windowed := r.recentNeeds(raw, now, liveSessions, livenessKnown)
+	storeNeeds = r.resolveStoreLogFields(storeNeeds, windowed, now)
+	needs := mergeNeeds(windowed, storeNeeds)
 	// The script's liveness filter: resolve a missing pane first, then drop a
 	// row whose pane is not in the live pane map (unless empty and store-vouched)
 	// or whose session is quiet. The quiet set is computed from the full merged
 	// population before any row is dropped.
 	needs = resolveMissingPanes(needs, sessionPanes)
-	quiet := r.quietSessionIDs(needs, liveSessions, livenessKnown, now)
+	vouched := vouchedSessionIDs(needs)
+	quiet := r.quietSessionIDs(needs, liveSessions, livenessKnown, vouched, now)
 	needs = filterLiveEvents(needs, panesByID, quiet)
 	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
-	tools := filterLiveEvents(r.loadTools(now), panesByID, quiet)
+	rawTools := r.loadTools(now)
+	toolQuiet := r.quietToolSessions(
+		rawTools, quiet, liveSessions, livenessKnown, vouched, now,
+	)
+	tools := filterLiveEvents(rawTools, panesByID, toolQuiet)
 	sections := whoNeedsMeSections{
 		IdleTurnEnded:  collectIdle(enriched, now),
 		Reapable:       collectReapable(enriched, now),
@@ -172,6 +172,44 @@ func (r *whoNeedsMeReader) buildSections(
 	sortSections(&sections)
 	logSectionCounts(sections)
 	return sections
+}
+
+// resolveStoreLogFields fills a store item's event-time fields from its session's
+// event log when the log record fell outside the recent window: the window
+// narrows the section population, not the fields a store-backed row inherits
+// from the open record (the script's normalize_store_item joins the event
+// regardless of file age). A record already in the windowed population is left
+// to mergeNeeds, which merges the same fields.
+func (r *whoNeedsMeReader) resolveStoreLogFields(
+	storeNeeds []whoNeedsMeEvent,
+	windowed []whoNeedsMeEvent,
+	now time.Time,
+) []whoNeedsMeEvent {
+	if len(storeNeeds) == 0 {
+		return storeNeeds
+	}
+	covered := make(map[string]struct{}, len(windowed))
+	for _, ev := range windowed {
+		covered[ev.ItemID] = struct{}{}
+	}
+	for i := range storeNeeds {
+		if _, ok := covered[storeNeeds[i].ItemID]; ok {
+			continue
+		}
+		sid := storeNeeds[i].SessionID
+		if sid == "" || r.stateDir == "" {
+			continue
+		}
+		path := filepath.Join(r.stateDir, sid+".events.jsonl")
+		for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+			if ev.ItemID == storeNeeds[i].ItemID {
+				storeNeeds[i].Event = ev.Event
+				storeNeeds[i].Pane = ev.Pane
+				break
+			}
+		}
+	}
+	return storeNeeds
 }
 
 // resolveMissingPanes fills an empty recorded pane from the session registry's
@@ -204,17 +242,12 @@ func (r *whoNeedsMeReader) quietSessionIDs(
 	needs []whoNeedsMeEvent,
 	liveSessions map[string]struct{},
 	livenessKnown bool,
+	vouched map[string]struct{},
 	now time.Time,
 ) map[string]struct{} {
 	quiet := map[string]struct{}{}
 	if !livenessKnown {
 		return quiet
-	}
-	vouched := map[string]struct{}{}
-	for _, ev := range needs {
-		if ev.StoreVouched && ev.SessionID != "" {
-			vouched[ev.SessionID] = struct{}{}
-		}
 	}
 	paths := r.transcripts.Paths()
 	stale := map[string]bool{}
@@ -253,6 +286,77 @@ func transcriptStale(path string, now time.Time) bool {
 		return true
 	}
 	return now.Sub(info.ModTime()) > liveWindow
+}
+
+// quietToolSessions extends the quiet set for tool markers. The script computes
+// quiet from the needs records, which hold a session's idle event-log records
+// (the store's own rows are vouched and never quiet). A tool session whose
+// event-log file fell outside the recent window is still absent from the
+// registry and stale, and its idle record still puts it in quiet — so check the
+// session's own idle record before deciding the marker is live. A store-vouched
+// session is never quiet (the script's vouched exemption), so it is skipped.
+func (r *whoNeedsMeReader) quietToolSessions(
+	tools []whoNeedsMeEvent,
+	quiet map[string]struct{},
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+	vouched map[string]struct{},
+	now time.Time,
+) map[string]struct{} {
+	if !livenessKnown {
+		return quiet
+	}
+	paths := r.transcripts.Paths()
+	for _, tool := range tools {
+		sid := tool.SessionID
+		if sid == "" {
+			continue
+		}
+		if _, ok := quiet[sid]; ok {
+			continue
+		}
+		if _, live := liveSessions[sid]; live {
+			continue
+		}
+		if _, isVouched := vouched[sid]; isVouched {
+			continue
+		}
+		if !transcriptStale(paths[sid], now) {
+			continue
+		}
+		if r.sessionHasIdleRecord(sid, now) {
+			quiet[sid] = struct{}{}
+		}
+	}
+	return quiet
+}
+
+// vouchedSessionIDs is the session-id set of store-backed records — the
+// script's `vouched` set, whose sessions the quiet check never drops.
+func vouchedSessionIDs(needs []whoNeedsMeEvent) map[string]struct{} {
+	vouched := map[string]struct{}{}
+	for _, ev := range needs {
+		if ev.StoreVouched && ev.SessionID != "" {
+			vouched[ev.SessionID] = struct{}{}
+		}
+	}
+	return vouched
+}
+
+// sessionHasIdleRecord reports whether the session's event log holds an idle
+// record — the population the script's quiet set is computed over for a
+// non-store session.
+func (r *whoNeedsMeReader) sessionHasIdleRecord(sessionID string, now time.Time) bool {
+	if r.stateDir == "" {
+		return false
+	}
+	path := filepath.Join(r.stateDir, sessionID+".events.jsonl")
+	for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+		if ev.Kind == "idle" {
+			return true
+		}
+	}
+	return false
 }
 
 // isLive mirrors the script's `is_live(rec, pmap, quiet)`. It returns true when
@@ -542,34 +646,46 @@ func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNe
 	if len(storeNeeds) == 0 {
 		return fromLog
 	}
-	storeIDs := make(map[string]struct{}, len(storeNeeds))
-	for _, ev := range storeNeeds {
-		storeIDs[ev.ItemID] = struct{}{}
-	}
+	byID := make(map[string]int, len(fromLog))
 	for i := range fromLog {
-		if _, ok := storeIDs[fromLog[i].ItemID]; ok {
-			fromLog[i].StoreVouched = true
-		}
+		byID[fromLog[i].ItemID] = i
 	}
-	covered := make(map[string]struct{}, len(fromLog))
-	for _, ev := range fromLog {
-		covered[ev.ItemID] = struct{}{}
-	}
-	for _, ev := range storeNeeds {
-		if _, ok := covered[ev.ItemID]; ok {
+	appended := make(map[string]struct{}, len(storeNeeds))
+	for _, store := range storeNeeds {
+		store.StoreVouched = true
+		if i, ok := byID[store.ItemID]; ok {
+			// The store's own state/kind/detail win; the event log's open record
+			// supplies the event-time fields the store item lacks (event, pane),
+			// exactly as the script's normalize_store_item merges them — including
+			// when a close line followed the open line (the store item stays open
+			// while the log record reads answered).
+			merged := store
+			merged.Event = fromLog[i].Event
+			merged.Pane = fromLog[i].Pane
+			fromLog[i] = merged
 			continue
 		}
-		ev.StoreVouched = true
-		fromLog = append(fromLog, ev)
+		if _, ok := appended[store.ItemID]; ok {
+			continue
+		}
+		appended[store.ItemID] = struct{}{}
+		fromLog = append(fromLog, store)
 	}
 	return fromLog
 }
 
 // storeNeeds projects the store's open items into section records, keyed by the
 // event log's join id (`DedupKey`) so mergeNeeds dedups them against the log.
+// An item targeted at a manager tier (`goal:` / `topic:` / `fleet`) is not the
+// operator's row: the script's `operator_targeted` drops it from the section
+// population, so the operator board never renders a card addressed elsewhere.
+// An empty target reads as operator (the fail-open default).
 func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
 	out := make([]whoNeedsMeEvent, 0, len(items))
 	for _, item := range items {
+		if target := item.Target; target != "" && target != OperatorTarget {
+			continue
+		}
 		kind, ok := kindFromMechanism(item.AnswerMechanism)
 		if !ok {
 			continue
@@ -825,17 +941,22 @@ func foldToolFile(path string) []whoNeedsMeEvent {
 	return []whoNeedsMeEvent{ev}
 }
 
-// foldEventLogFile folds one append-only event log into its open items. The LAST
-// record per item id decides, so a key opened, closed, then re-opened stays open.
+// foldEventLogFile folds one append-only event log keeping every `open` line
+// (the script's load_events population) with the LAST record deciding the state:
+// an item whose last record is a close reads `answered`, and an open after a
+// close re-opens it. Keeping the answered records is load-bearing — a store item
+// whose log line was closed still takes its event-time `event`/`pane` fields from
+// the open record, which is what makes a store-backed Stop panel render.
 func foldEventLogFile(path string) []whoNeedsMeEvent {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	last := map[string]whoNeedsMeEventLine{}
+	opened := map[string]whoNeedsMeEventLine{}
+	closed := map[string]struct{}{}
 	order := make([]string, 0)
-	applyEventLogBytes(last, &order, content)
-	return eventsFromEventLogFold(last, order)
+	applyEventLogBytes(opened, closed, &order, content)
+	return eventsFromEventLogFold(opened, closed, order)
 }
 
 // eventFromLine maps one on-disk line onto the section record.
