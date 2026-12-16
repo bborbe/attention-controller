@@ -115,4 +115,58 @@ var _ = Describe("a cron producer's answer", func() {
 		Expect(err).To(BeNil())
 		Expect(got.State).To(Equal(pkg.AnsweredState))
 	})
+
+	It("settles a cron card whose target is not its own producer label", func() {
+		// Isolates the notDeliverableByDesign branch: the liveness ref is a
+		// non-session label that does NOT equal the producer id, so only the
+		// cron-kind rule can exempt the hold.
+		item := push(
+			pkg.CronProducerKind,
+			"cron-probe",
+			pkg.LivenessRef("owner:close-obsolete-agent-tasks"),
+		)
+
+		got, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "restart it"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.AnsweredState))
+	})
+
+	It("still holds a session-kind card whose label ref is not its own producer id", func() {
+		// Isolates the legacy-label branch's equality check: the ref names a
+		// non-UUID label, but not the producer's own id, so it is not a
+		// producer-label card and the answer keeps its hold.
+		item := push(
+			pkg.SessionProducerKind,
+			"session-a",
+			pkg.LivenessRef("owner:some-other-label"),
+		)
+
+		got, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "restart it"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
+	It("still holds a session-kind card whose own owner ref is a UUID", func() {
+		// Isolates the UUID guard: the ref equals the producer id, but the id is
+		// a real session id, so the card is deliverable and keeps its hold.
+		const session = "11111111-2222-3333-4444-555555555555"
+		item := push(
+			pkg.SessionProducerKind,
+			session,
+			pkg.LivenessRef("owner:"+session),
+		)
+
+		got, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "restart it"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
 })
