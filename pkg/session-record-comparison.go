@@ -40,8 +40,9 @@ const (
 	// LedgerTaskSessionRecordComparisonClass is the ledger's `task`/`vault` against
 	// the record's.
 	LedgerTaskSessionRecordComparisonClass SessionRecordComparisonClass = "ledger.task"
-	// LedgerRecordAbsentSessionRecordComparisonClass is a ledger row with no
-	// record at all.
+	// LedgerRecordAbsentSessionRecordComparisonClass is a ledger row the ledger
+	// still believes is live that has no record at all. A finished row with no
+	// record is retention asymmetry, not drift, and is not counted.
 	LedgerRecordAbsentSessionRecordComparisonClass SessionRecordComparisonClass = "ledger.record_absent"
 	// AttentionQuestionSessionRecordComparisonClass is the number of open
 	// attention cards for a session against the record's one open question.
@@ -225,6 +226,15 @@ func CompareSessionRecords(
 		if _, found := records[entry.SessionID]; found {
 			continue
 		}
+		// ⚠️ Only a ledger row the ledger still believes is live can disagree
+		// with the record. The ledger is append-only spawn history — thousands of
+		// rows, most of them finished long before the record existed — so
+		// counting every record-less row would make this class a measure of
+		// retention asymmetry, not drift, and drown the live rows the class
+		// exists to find. A finished session having no record is expected.
+		if !ledgerEntryIsLive(entry) {
+			continue
+		}
 		comparison.Disagreements = append(
 			comparison.Disagreements,
 			SessionRecordDisagreement{
@@ -236,6 +246,13 @@ func CompareSessionRecords(
 		)
 	}
 	return comparison
+}
+
+// ledgerEntryIsLive reports whether the ledger itself still believes the
+// session is running: it recorded no end, no deliberate stop and no supervisor
+// exit. Any of the three means the row is history, and history is not drift.
+func ledgerEntryIsLive(entry SessionLedgerEntry) bool {
+	return entry.EndedAt == nil && entry.StoppedAt == nil && entry.SupervisorExitedAt == nil
 }
 
 // compareOneRecord compares one live record against every store that holds a

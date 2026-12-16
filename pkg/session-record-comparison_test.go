@@ -233,6 +233,35 @@ var _ = Describe("Session record comparison", func() {
 		)
 	})
 
+	// The ledger is append-only spawn history, most of it finished long before
+	// the record existed. Counting a finished row as a missing record would make
+	// ledger.record_absent a measure of retention asymmetry and drown the live
+	// rows it exists to find — the counter would jump by the whole ledger on the
+	// first pass and never come back down.
+	It("does not report a finished ledger row with no record", func() {
+		input := agreeingInput()
+		input.Records = pkg.SessionRecords{}
+		input.Heartbeats = pkg.SessionHeartbeats{}
+		endedAt := libtime.DateTime(stdtime.Time(now).Add(-2 * stdtime.Hour))
+		finished := ledgerEntry()
+		finished.EndedAt = &endedAt
+		input.Ledger = pkg.SessionLedgerEntries{finished}
+
+		Expect(compare(input).Disagreements).To(BeEmpty())
+	})
+
+	It("does not report a stopped ledger row with no record", func() {
+		input := agreeingInput()
+		input.Records = pkg.SessionRecords{}
+		input.Heartbeats = pkg.SessionHeartbeats{}
+		stoppedAt := libtime.DateTime(stdtime.Time(now).Add(-2 * stdtime.Hour))
+		stopped := ledgerEntry()
+		stopped.StoppedAt = &stoppedAt
+		input.Ledger = pkg.SessionLedgerEntries{stopped}
+
+		Expect(compare(input).Disagreements).To(BeEmpty())
+	})
+
 	It("does not compare a heartbeat row outside the freshness window", func() {
 		input := agreeingInput()
 		stale := heartbeat()

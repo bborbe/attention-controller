@@ -390,7 +390,11 @@ func logSessionRecordComparison(
 		if count == 0 {
 			continue
 		}
-		glog.Infof(
+		// ⚠️ V(2), like the summary: a persistent disagreement fires this line
+		// every 60 s for the process's lifetime, and at default verbosity nine
+		// such classes would be nine lines a minute. The counter is the durable
+		// record; the log line is for a reader already at -v=2.
+		glog.V(2).Infof(
 			"job=%s action=class class=%s count=%d examples=%s",
 			SessionRecordComparisonJobName,
 			class.String(),
