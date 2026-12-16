@@ -287,6 +287,29 @@ func (n *notifyingAttentionStore) CloseWithReason(
 	return item, nil
 }
 
+// CloseUndeliveredQuestionEnded delegates and signals only when the item
+// actually changed state — an idempotent no-op on an already-closed card is not
+// a write.
+func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.CloseUndeliveredQuestionEnded(ctx, itemID, reason, expectedAnsweredAt)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && item.State != before.State {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to

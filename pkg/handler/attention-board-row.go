@@ -134,7 +134,8 @@ func (r boardRow) Undeliverable() bool {
 	// arrive — AnswerDelivery carries that fact. Without this branch the reopened
 	// row would hide the failure marker exactly when the operator most needs to
 	// see why their answer did not land.
-	if r.Item.AnswerDelivery == pkg.FailedReturnedAnswerDelivery {
+	if r.Item.AnswerDelivery == pkg.FailedReturnedAnswerDelivery ||
+		r.Item.AnswerDelivery == pkg.FailedClosedAnswerDelivery {
 		return true
 	}
 	if r.AnsweredAt == nil {

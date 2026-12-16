@@ -22,10 +22,11 @@ import (
 // recordingReconcileStore records the reconciler's closes instead of performing
 // them, so a spec asserts the DECISION without a store round-trip.
 type recordingReconcileStore struct {
-	board    Items
-	readErr  error
-	closeErr error
-	closed   map[ItemID]CloseReason
+	board             Items
+	readErr           error
+	closeErr          error
+	closed            map[ItemID]CloseReason
+	closedUndelivered map[ItemID]CloseReason
 }
 
 func (s *recordingReconcileStore) ReadBoard(_ context.Context) (Items, error) {
@@ -47,6 +48,22 @@ func (s *recordingReconcileStore) CloseWithReason(
 		s.closed = map[ItemID]CloseReason{}
 	}
 	s.closed[itemID] = reason
+	return &Item{ItemID: itemID, CloseReason: reason}, nil
+}
+
+func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
+	_ context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	_ *libtime.DateTime,
+) (*Item, error) {
+	if s.closeErr != nil {
+		return nil, s.closeErr
+	}
+	if s.closedUndelivered == nil {
+		s.closedUndelivered = map[ItemID]CloseReason{}
+	}
+	s.closedUndelivered[itemID] = reason
 	return &Item{ItemID: itemID, CloseReason: reason}, nil
 }
 
@@ -231,7 +248,7 @@ var _ = Describe("questionReconcileJob", func() {
 			"a stale record is a snapshot, not a statement about now")
 	})
 
-	It("leaves a held card alone", func() {
+	It("closes a held card as undelivered when its question provably ended", func() {
 		writeRecord(SessionRecord{
 			SessionID: sessionID,
 			Activity:  IdleSessionRecordActivity,
@@ -245,7 +262,24 @@ var _ = Describe("questionReconcileJob", func() {
 		job(writeClock).cycle(ctx)
 
 		Expect(store.closed).To(BeEmpty(),
-			"the delivery hold owns a held card, not the reconciler")
+			"a held card is closed through the undelivered transition, not CloseWithReason")
+		Expect(store.closedUndelivered).To(HaveKeyWithValue(
+			ItemID("card-1"), QuestionClosedCloseReason,
+		), "a question that ended has no menu left to carry the answer into")
+	})
+
+	It("leaves a held card alone while its question is still open", func() {
+		writeRecord(permissionRecord("tu-1"))
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty())
+		Expect(store.closedUndelivered).To(BeEmpty(),
+			"a live question still owns its held answer")
 	})
 
 	It("leaves a closed card alone", func() {
