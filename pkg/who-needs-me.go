@@ -279,7 +279,8 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 		}
 	}
 	sections := r.buildSections(
-		ctx, now, storeNeeds(items, provenances), carded, true, livePaneSet(panes),
+		ctx, now, storeNeeds(items, provenances), carded, true,
+		liveSessionSet(sessions), sources.Panes == sourceOK,
 	)
 	return WhoNeedsMeFeed{
 		Source: "store",
@@ -455,12 +456,15 @@ func resolveSessionPane(panesByID map[int]Pane, name string) string {
 	return ""
 }
 
-// livePaneSet is the string-id set of the host's current pane listing, used by
-// the open/recent record window to keep a record whose pane is still live.
-func livePaneSet(panes []WhoNeedsMePane) map[string]struct{} {
-	out := make(map[string]struct{}, len(panes))
-	for _, pane := range panes {
-		out[strconv.Itoa(pane.PaneID)] = struct{}{}
+// liveSessionSet is the session-id set whose pane resolved with ownership in
+// the host snapshot; the open/recent record window keeps such a session's
+// records regardless of age.
+func liveSessionSet(sessions []WhoNeedsMeSession) map[string]struct{} {
+	out := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		if session.Pane != "" {
+			out[session.SessionID] = struct{}{}
+		}
 	}
 	return out
 }
@@ -499,7 +503,10 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
-	sections := r.buildSections(ctx, now, nil, nil, false, livePaneSet(panes))
+	sections := r.buildSections(
+		ctx, now, nil, nil, false,
+		liveSessionSet(sessions), hostSources.Panes == sourceOK,
+	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{

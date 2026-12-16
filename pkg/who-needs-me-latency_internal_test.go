@@ -91,21 +91,40 @@ func TestWhoNeedsMeRecentWindowExcludesOldRecords(t *testing.T) {
 		latencyEvent("sess-new", "c1", "", "recent gate", now.Add(-time.Hour).Unix())+"\n")
 
 	reader := whoNeedsMeLatencyReader(t, stateDir, t.TempDir(), now)
+	// A store-backed open card older than the window is a live gate, not
+	// history: the window narrows the event-log population only.
+	storeNeeds := []whoNeedsMeEvent{{
+		SessionID: "sess-store",
+		ItemID:    "s1",
+		Kind:      "question",
+		Detail:    "store gate",
+		TS:        floatPtr(float64(now.Add(-72 * time.Hour).Unix())),
+	}}
 	sections := reader.buildSections(
-		context.Background(), now, nil, nil, false, map[string]struct{}{"10": {}},
+		context.Background(), now, storeNeeds, nil, false,
+		map[string]struct{}{"sess-old-live": {}}, true,
 	)
 	seen := map[string]bool{}
 	for _, row := range sections.LastClosers {
 		seen[row.SessionID] = true
 	}
-	if !seen["sess-old-live"] || !seen["sess-new"] {
-		t.Fatalf("live-pane and recent records must stay: %v", seen)
+	if !seen["sess-old-live"] || !seen["sess-new"] || !seen["sess-store"] {
+		t.Fatalf("live-session, recent and store records must stay: %v", seen)
 	}
 	if seen["sess-old-gone"] {
-		t.Fatalf("an old record whose pane is not live must be excluded: %v", seen)
+		t.Fatalf("an old record whose session is not live must be excluded: %v", seen)
 	}
-	if len(sections.LastClosers) != 2 {
-		t.Fatalf("expected 2 rows, got %d", len(sections.LastClosers))
+	if len(sections.LastClosers) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(sections.LastClosers))
+	}
+
+	// A failed pane listing makes no claim about live sessions: no record is
+	// dropped by the window.
+	failed := reader.buildSections(
+		context.Background(), now, storeNeeds, nil, false, nil, false,
+	)
+	if len(failed.LastClosers) != 4 {
+		t.Fatalf("a failed pane listing must keep every record, got %d", len(failed.LastClosers))
 	}
 }
 
@@ -118,7 +137,7 @@ func TestWhoNeedsMeRecentWindowBoundary(t *testing.T) {
 		{SessionID: "at", ItemID: "1", TS: floatPtr(float64(at))},
 		{SessionID: "over", ItemID: "2", TS: floatPtr(float64(over))},
 		{SessionID: "none", ItemID: "3"},
-	}, now, map[string]struct{}{})
+	}, now, map[string]struct{}{}, true)
 	if len(kept) != 2 {
 		t.Fatalf("expected at-boundary and nil-ts records kept, got %d", len(kept))
 	}

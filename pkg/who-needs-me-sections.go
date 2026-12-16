@@ -121,9 +121,15 @@ func (r *whoNeedsMeReader) buildSections(
 	storeNeeds []whoNeedsMeEvent,
 	carded map[string]struct{},
 	storeOK bool,
-	livePanes map[string]struct{},
+	liveSessions map[string]struct{},
+	panesKnown bool,
 ) whoNeedsMeSections {
-	needs := recentNeeds(mergeNeeds(r.loadNeeds(), storeNeeds), now, livePanes)
+	// The window narrows the EVENT-LOG population only: the store's own open
+	// items are live cards, not history, so a store-only gate is never aged out.
+	needs := mergeNeeds(
+		recentNeeds(r.loadNeeds(), now, liveSessions, panesKnown),
+		storeNeeds,
+	)
 	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
 	sections := whoNeedsMeSections{
@@ -168,19 +174,28 @@ func (r *whoNeedsMeReader) enrichAll(
 	return enriched
 }
 
-// recentNeeds narrows the folded population to the open/recent window: a record
-// is kept when its pane is live in the host pane listing or its timestamp is
-// within whoNeedsMeRecentWindow of now. A record with no timestamp is kept — an
-// absent clock is not proof the record is old.
+// recentNeeds narrows the folded event-log population to the open/recent
+// window: a record is kept when its session is live (its pane resolved with
+// ownership in the host pane listing) or its timestamp is within
+// whoNeedsMeRecentWindow of now. A record with no timestamp is kept — an absent
+// clock is not proof the record is old.
+//
+// ⚠️ When the pane listing failed (panesKnown false) the window is NOT applied:
+// a failed listing makes no claim about which sessions are live, and dropping
+// an old record whose pane is live would hide a real gate.
 func recentNeeds(
 	needs []whoNeedsMeEvent,
 	now time.Time,
-	livePanes map[string]struct{},
+	liveSessions map[string]struct{},
+	panesKnown bool,
 ) []whoNeedsMeEvent {
+	if !panesKnown {
+		return needs
+	}
 	out := make([]whoNeedsMeEvent, 0, len(needs))
 	for _, ev := range needs {
-		if ev.Pane != "" {
-			if _, live := livePanes[ev.Pane]; live {
+		if ev.SessionID != "" {
+			if _, live := liveSessions[ev.SessionID]; live {
 				out = append(out, ev)
 				continue
 			}

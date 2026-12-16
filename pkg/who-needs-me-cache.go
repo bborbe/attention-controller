@@ -146,11 +146,17 @@ func (c *whoNeedsMeCaches) taskStatusCached(text string, now time.Time) string {
 			continue
 		}
 		path := filepath.Join(vault, rel+".md")
+		// Stat BEFORE reading so the cached identity is the one the read saw; a
+		// write between read and stat must not cache the old status under the
+		// new identity.
+		fileInfo, statErr := c.stat(path)
 		status, found := readTaskStatus(path)
 		if !found {
 			continue
 		}
-		c.storeTask(rel, path, status, now)
+		if statErr == nil {
+			c.storeTask(rel, path, status, fileInfo, now)
+		}
 		return status
 	}
 	return ""
@@ -191,12 +197,13 @@ func (c *whoNeedsMeCaches) cachedTask(rel string, now time.Time) (string, bool) 
 	return entry.status, true
 }
 
-// storeTask records one resolved task status keyed on the file's identity.
-func (c *whoNeedsMeCaches) storeTask(rel, path, status string, now time.Time) {
-	info, err := c.stat(path)
-	if err != nil {
-		return
-	}
+// storeTask records one resolved task status keyed on the file identity taken
+// before the read.
+func (c *whoNeedsMeCaches) storeTask(
+	rel, path, status string,
+	info os.FileInfo,
+	now time.Time,
+) {
 	c.mu.Lock()
 	c.tasks[rel] = taskCacheEntry{
 		path:    path,
