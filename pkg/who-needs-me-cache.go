@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 
 const (
 	// whoNeedsMeRecentWindow is the open/recent record window: a record whose
-	// pane is not live in the host pane list is kept only while its timestamp
+	// session is not in the session registry is kept only while its timestamp
 	// is within this window of `now`.
 	whoNeedsMeRecentWindow = 24 * time.Hour
 	// whoNeedsMeTurnCacheTTL bounds a cached transcript-tail verdict. The cache
@@ -48,6 +49,15 @@ type taskCacheEntry struct {
 	at      time.Time
 }
 
+// postedCacheEntry is one cached `<sid>.posted.json` closer lookup.
+type postedCacheEntry struct {
+	path    string
+	size    int64
+	modTime time.Time
+	closer  string
+	at      time.Time
+}
+
 // vaultCacheEntry is the cached vault listing under the Obsidian root.
 type vaultCacheEntry struct {
 	root    string
@@ -68,6 +78,7 @@ type whoNeedsMeCaches struct {
 	mu         sync.Mutex
 	turns      map[string]turnCacheEntry
 	tasks      map[string]taskCacheEntry
+	posted     map[string]postedCacheEntry
 	vaults     vaultCacheEntry
 	readTurn   func(path string) ([]string, bool)
 	listVaults func(root string) []string
@@ -79,6 +90,7 @@ func newWhoNeedsMeCaches() *whoNeedsMeCaches {
 	return &whoNeedsMeCaches{
 		turns:    map[string]turnCacheEntry{},
 		tasks:    map[string]taskCacheEntry{},
+		posted:   map[string]postedCacheEntry{},
 		readTurn: readCloserTurnTail,
 		listVaults: func(root string) []string {
 			return globFiles(root, "*")
@@ -240,6 +252,87 @@ func (c *whoNeedsMeCaches) vaultList(now time.Time) []string {
 	c.vaults = vaultCacheEntry{root: root, rootMod: rootMod, list: list, valid: true, at: now}
 	c.mu.Unlock()
 	return list
+}
+
+// postedCloserCached returns the closer this session already posted a card for,
+// or "" when there is none within the TTL. It reads `<sid>.posted.json` at most
+// once per session while its size and mtime are unchanged and the entry is
+// younger than the TTL. It fails open.
+func (c *whoNeedsMeCaches) postedCloserCached(
+	stateDir string,
+	sessionID string,
+	now time.Time,
+) string {
+	if stateDir == "" || sessionID == "" || !safeSessionID(sessionID) {
+		return ""
+	}
+	// #nosec G703 -- sessionID is validated by safeSessionID, so the path stays
+	// under stateDir and cannot traverse.
+	path := filepath.Join(stateDir, sessionID+".posted.json")
+	info, err := c.stat(path)
+	if err != nil {
+		return ""
+	}
+	c.mu.Lock()
+	entry, ok := c.posted[sessionID]
+	c.mu.Unlock()
+	if ok && entry.path == path && entry.size == info.Size() &&
+		entry.modTime.Equal(info.ModTime()) && now.Sub(entry.at) < whoNeedsMeTurnCacheTTL {
+		return entry.closer
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var rec struct {
+		TS     float64 `json:"ts"`
+		Closer string  `json:"closer"`
+	}
+	if err := json.Unmarshal(content, &rec); err != nil {
+		return ""
+	}
+	nowSeconds := float64(now.Unix())
+	if !isFinite(rec.TS) || rec.TS > nowSeconds+60 ||
+		nowSeconds-rec.TS > postedCloserTTL.Seconds() {
+		return ""
+	}
+	closer := normalizeCloserText(rec.Closer)
+	c.mu.Lock()
+	c.posted[sessionID] = postedCacheEntry{
+		path:    path,
+		size:    info.Size(),
+		modTime: info.ModTime(),
+		closer:  closer,
+		at:      now,
+	}
+	prunePostedLocked(c.posted, now)
+	c.mu.Unlock()
+	return closer
+}
+
+// prunePostedLocked keeps the posted-closer cache bounded the same way.
+func prunePostedLocked(posted map[string]postedCacheEntry, now time.Time) {
+	if len(posted) <= whoNeedsMeCacheMaxEntries {
+		return
+	}
+	for id, entry := range posted {
+		if now.Sub(entry.at) >= whoNeedsMeTurnCacheTTL {
+			delete(posted, id)
+		}
+	}
+	for len(posted) > whoNeedsMeCacheMaxEntries {
+		oldestID := ""
+		var oldest time.Time
+		for id, entry := range posted {
+			if oldestID == "" || entry.at.Before(oldest) {
+				oldestID, oldest = id, entry.at
+			}
+		}
+		if oldestID == "" {
+			return
+		}
+		delete(posted, oldestID)
+	}
 }
 
 // pruneTurnsLocked keeps the transcript cache bounded: it drops expired entries

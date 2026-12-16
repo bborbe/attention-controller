@@ -100,9 +100,10 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 	})
 
 	It("keeps a record exactly at the 24 h boundary and drops one a second past", func() {
+		reader := whoNeedsMeLatencyReader(GinkgoT().TempDir(), GinkgoT().TempDir(), now)
 		at := now.Add(-24 * time.Hour).Unix()
 		over := now.Add(-24*time.Hour - time.Second).Unix()
-		kept := recentNeeds([]whoNeedsMeEvent{
+		kept := reader.recentNeeds([]whoNeedsMeEvent{
 			{SessionID: "at", ItemID: "1", TS: floatPtr(float64(at))},
 			{SessionID: "over", ItemID: "2", TS: floatPtr(float64(over))},
 			{SessionID: "none", ItemID: "3"},
@@ -113,14 +114,23 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		}
 	})
 
-	It("does not apply the window when the pane listing or registry read failed", func() {
+	It("does not apply the window when the session-registry read failed", func() {
 		stateDir := GinkgoT().TempDir()
 		writeLatencyFile(filepath.Join(stateDir, "sess-old.events.jsonl"),
 			latencyEvent("sess-old", "a1", "99", "old gate", now.Add(-48*time.Hour).Unix())+"\n")
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
 		failed := reader.buildSections(ctx, now, nil, nil, false, nil, false)
 		Expect(failed.LastClosers).To(HaveLen(1),
-			"a failed pane listing or registry read must keep every record")
+			"a failed registry read must keep every record")
+	})
+
+	It("treats every registry session as live, even without a resolved pane", func() {
+		set := liveSessionSet([]WhoNeedsMeSession{
+			{SessionID: "s-headless"},
+			{SessionID: "s-paned", Pane: "10"},
+		})
+		Expect(set).To(HaveKey("s-headless"))
+		Expect(set).To(HaveKey("s-paned"))
 	})
 
 	It("reads transcript tails once per session, not once per record", func() {

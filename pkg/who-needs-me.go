@@ -280,7 +280,7 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 	}
 	sections := r.buildSections(
 		ctx, now, storeNeeds(items, provenances), carded, true,
-		liveSessionSet(sessions), sources.Panes == sourceOK && sources.Registry == sourceOK,
+		liveSessionSet(sessions), sources.Registry == sourceOK,
 	)
 	return WhoNeedsMeFeed{
 		Source: "store",
@@ -456,15 +456,14 @@ func resolveSessionPane(panesByID map[int]Pane, name string) string {
 	return ""
 }
 
-// liveSessionSet is the session-id set whose pane resolved with ownership in
-// the host snapshot; the open/recent record window keeps such a session's
-// records regardless of age.
+// liveSessionSet is the session-id set the session registry reports, which is
+// the liveness membership the open/recent record window keeps regardless of
+// age. A session without a resolved pane (headless, unnamed, title-mismatched)
+// is still live.
 func liveSessionSet(sessions []WhoNeedsMeSession) map[string]struct{} {
 	out := make(map[string]struct{}, len(sessions))
 	for _, session := range sessions {
-		if session.Pane != "" {
-			out[session.SessionID] = struct{}{}
-		}
+		out[session.SessionID] = struct{}{}
 	}
 	return out
 }
@@ -505,8 +504,7 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
 	sections := r.buildSections(
 		ctx, now, nil, nil, false,
-		liveSessionSet(sessions),
-		hostSources.Panes == sourceOK && hostSources.Registry == sourceOK,
+		liveSessionSet(sessions), hostSources.Registry == sourceOK,
 	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",

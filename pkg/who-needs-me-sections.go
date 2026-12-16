@@ -127,7 +127,7 @@ func (r *whoNeedsMeReader) buildSections(
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
 	needs := mergeNeeds(
-		recentNeeds(r.loadNeeds(), now, liveSessions, livenessKnown),
+		r.recentNeeds(r.loadNeeds(), now, liveSessions, livenessKnown),
 		storeNeeds,
 	)
 	enriched := r.enrichAll(ctx, needs, now)
@@ -175,16 +175,15 @@ func (r *whoNeedsMeReader) enrichAll(
 }
 
 // recentNeeds narrows the folded event-log population to the open/recent
-// window: a record is kept when its session is live (its pane resolved with
-// ownership in the host pane listing) or its timestamp is within
+// window: a record is kept when its session is a member of the session
+// registry (live, whatever its pane resolution) or its timestamp is within
 // whoNeedsMeRecentWindow of now. A record with no timestamp is kept — an absent
 // clock is not proof the record is old.
 //
-// ⚠️ When the pane listing or the session-registry read failed (livenessKnown
-// false) the window is NOT applied: neither read makes a claim about which
-// sessions are live, and dropping an old record whose session is live would
-// hide a real gate.
-func recentNeeds(
+// ⚠️ When the session-registry read failed (livenessKnown false) the window is
+// NOT applied: a failed read makes no claim about which sessions are live, and
+// dropping an old record whose session is live would hide a real gate.
+func (r *whoNeedsMeReader) recentNeeds(
 	needs []whoNeedsMeEvent,
 	now time.Time,
 	liveSessions map[string]struct{},
@@ -436,7 +435,8 @@ func (r *whoNeedsMeReader) enrichNeed(
 	// question, unless it merely echoes the closer this session already posted.
 	if ev.Kind == "idle" {
 		if e.closer != "" && !strings.HasPrefix(e.closer, "nothing") &&
-			!isParkedVerb(e.closer) && e.closer != postedCloser(r.stateDir, ev.SessionID) {
+			!isParkedVerb(e.closer) &&
+			e.closer != r.caches.postedCloserCached(r.stateDir, ev.SessionID, now) {
 			e.ev.Kind = "question"
 			e.ev.Detail = e.closer
 		}
@@ -766,37 +766,6 @@ func obsidianRoot() string {
 		return ""
 	}
 	return filepath.Join(home, "Documents", "Obsidian")
-}
-
-// postedCloser returns the closer this session already posted a card for, or ""
-// when there is none within the TTL. It fails open.
-//
-// The hook's `echoes_posted_card` exemption, mirrored. stateDir is the reader's
-// configured attention state dir — the directory the writer drops
-// `<sid>.posted.json` into, and the one `loadTools` already reads. Reading a
-// separate env var here made the exemption never fire by default.
-func postedCloser(stateDir string, sessionID string) string {
-	if stateDir == "" || sessionID == "" || !safeSessionID(sessionID) {
-		return ""
-	}
-	// #nosec G703 -- sessionID is validated by safeSessionID, so the path stays
-	// under stateDir and cannot traverse.
-	content, err := os.ReadFile(filepath.Join(stateDir, sessionID+".posted.json"))
-	if err != nil {
-		return ""
-	}
-	var rec struct {
-		TS     float64 `json:"ts"`
-		Closer string  `json:"closer"`
-	}
-	if err := json.Unmarshal(content, &rec); err != nil {
-		return ""
-	}
-	now := float64(time.Now().Unix())
-	if !isFinite(rec.TS) || rec.TS > now+60 || now-rec.TS > postedCloserTTL.Seconds() {
-		return ""
-	}
-	return normalizeCloserText(rec.Closer)
 }
 
 // isFinite reports whether f is neither NaN nor an infinity.
