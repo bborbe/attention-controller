@@ -229,6 +229,7 @@ func NewWhoNeedsMeReader(
 		sessionsDir: sessionsDir,
 		stateDir:    stateDir,
 		now:         now,
+		caches:      newWhoNeedsMeCaches(),
 	}
 }
 
@@ -240,6 +241,7 @@ type whoNeedsMeReader struct {
 	sessionsDir string
 	stateDir    string
 	now         libtime.CurrentDateTimeGetter
+	caches      *whoNeedsMeCaches
 }
 
 // Read builds the feed, falling back to the event log when the store is down.
@@ -276,7 +278,10 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 			carded[sessionID] = struct{}{}
 		}
 	}
-	sections := r.buildSections(ctx, now, storeNeeds(items, provenances), carded, true)
+	sections := r.buildSections(
+		ctx, now, storeNeeds(items, provenances), carded, true,
+		liveSessionSet(sessions), sources.Registry == sourceOK,
+	)
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -451,6 +456,18 @@ func resolveSessionPane(panesByID map[int]Pane, name string) string {
 	return ""
 }
 
+// liveSessionSet is the session-id set the session registry reports, which is
+// the liveness membership the open/recent record window keeps regardless of
+// age. A session without a resolved pane (headless, unnamed, title-mismatched)
+// is still live.
+func liveSessionSet(sessions []WhoNeedsMeSession) map[string]struct{} {
+	out := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		out[session.SessionID] = struct{}{}
+	}
+	return out
+}
+
 // paneRows flattens the pane listing into a stable, sorted slice.
 func paneRows(panesByID map[int]Pane) []WhoNeedsMePane {
 	rows := make([]WhoNeedsMePane, 0, len(panesByID))
@@ -485,7 +502,10 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
-	sections := r.buildSections(ctx, now, nil, nil, false)
+	sections := r.buildSections(
+		ctx, now, nil, nil, false,
+		liveSessionSet(sessions), hostSources.Registry == sourceOK,
+	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{
