@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -122,9 +121,10 @@ func (r *whoNeedsMeReader) buildSections(
 	storeNeeds []whoNeedsMeEvent,
 	carded map[string]struct{},
 	storeOK bool,
+	livePanes map[string]struct{},
 ) whoNeedsMeSections {
-	needs := mergeNeeds(r.loadNeeds(), storeNeeds)
-	enriched := r.enrichAll(ctx, needs)
+	needs := recentNeeds(mergeNeeds(r.loadNeeds(), storeNeeds), now, livePanes)
+	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
 	sections := whoNeedsMeSections{
 		IdleTurnEnded:  collectIdle(enriched, now),
@@ -145,6 +145,7 @@ func (r *whoNeedsMeReader) buildSections(
 func (r *whoNeedsMeReader) enrichAll(
 	ctx context.Context,
 	needs []whoNeedsMeEvent,
+	now time.Time,
 ) []enrichedNeed {
 	statuses, _ := readSessionStatuses(ctx, r.sessionsDir)
 	paths := r.transcripts.Paths()
@@ -162,9 +163,33 @@ func (r *whoNeedsMeReader) enrichAll(
 	}
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
-		enriched = append(enriched, enrichNeed(ev, evFor(ev.SessionID), statuses, paths, r.stateDir))
+		enriched = append(enriched, r.enrichNeed(ev, evFor(ev.SessionID), statuses, paths, now))
 	}
 	return enriched
+}
+
+// recentNeeds narrows the folded population to the open/recent window: a record
+// is kept when its pane is live in the host pane listing or its timestamp is
+// within whoNeedsMeRecentWindow of now. A record with no timestamp is kept — an
+// absent clock is not proof the record is old.
+func recentNeeds(
+	needs []whoNeedsMeEvent,
+	now time.Time,
+	livePanes map[string]struct{},
+) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(needs))
+	for _, ev := range needs {
+		if ev.Pane != "" {
+			if _, live := livePanes[ev.Pane]; live {
+				out = append(out, ev)
+				continue
+			}
+		}
+		if ev.TS == nil || now.Sub(time.Unix(int64(*ev.TS), 0)) <= whoNeedsMeRecentWindow {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 // openPaneSet is the pane set that carries a real gate, computed WITHOUT the
@@ -363,12 +388,12 @@ type enrichedNeed struct {
 }
 
 // enrichNeed joins one event record to its transcript tail and registry status.
-func enrichNeed(
+func (r *whoNeedsMeReader) enrichNeed(
 	ev whoNeedsMeEvent,
 	evidence TranscriptGateEvidence,
 	statuses map[string]string,
 	paths map[string]string,
-	stateDir string,
+	now time.Time,
 ) enrichedNeed {
 	e := enrichedNeed{ev: ev}
 	e.closer = closerFromAssistantText(evidence.LastAssistantText)
@@ -376,13 +401,14 @@ func enrichNeed(
 	if e.liveCloser == "" {
 		e.liveCloser = ev.Detail
 	}
-	e.taskStatus = taskStatusFromAssistantText(evidence.LastAssistantText)
-	e.superseded = statuses[ev.SessionID] == "busy" || turnAfterCloser(paths[ev.SessionID])
+	e.taskStatus = r.caches.taskStatusCached(evidence.LastAssistantText, now)
+	e.superseded = statuses[ev.SessionID] == "busy" ||
+		r.caches.turnAfterCloserCached(ev.SessionID, paths[ev.SessionID], now)
 	// `reclassify_idle`: an idle record whose transcript holds a real ask is a
 	// question, unless it merely echoes the closer this session already posted.
 	if ev.Kind == "idle" {
 		if e.closer != "" && !strings.HasPrefix(e.closer, "nothing") &&
-			!isParkedVerb(e.closer) && e.closer != postedCloser(stateDir, ev.SessionID) {
+			!isParkedVerb(e.closer) && e.closer != postedCloser(r.stateDir, ev.SessionID) {
 			e.ev.Kind = "question"
 			e.ev.Detail = e.closer
 		}
@@ -676,36 +702,6 @@ func closerFromAssistantText(text string) string {
 	return normalizeCloserText(last)
 }
 
-// taskStatusFromAssistantText reads the `status:` of the vault task a closer
-// links to, searching the vaults under the Obsidian root. It fails open.
-func taskStatusFromAssistantText(text string) string {
-	m := taskLinkRE.FindStringSubmatch(text)
-	if len(m) != 2 {
-		return ""
-	}
-	rel, err := url.QueryUnescape(m[1])
-	if err != nil {
-		return ""
-	}
-	// The link is transcript-supplied, so it is untrusted input: refuse any path
-	// that could leave the vault root before it is joined onto it, or a closer
-	// could make this endpoint read a file outside the vault.
-	rel = filepath.Clean(rel)
-	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return ""
-	}
-	for _, vault := range globFiles(obsidianRoot(), "*") {
-		info, err := os.Stat(vault)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		if status, ok := readTaskStatus(filepath.Join(vault, rel+".md")); ok {
-			return status
-		}
-	}
-	return ""
-}
-
 // readTaskStatus reads the `status:` value from a task file's frontmatter.
 func readTaskStatus(path string) (string, bool) {
 	content, err := os.ReadFile(path)
@@ -778,18 +774,6 @@ func postedCloser(stateDir string, sessionID string) string {
 // isFinite reports whether f is neither NaN nor an infinity.
 func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
-}
-
-// turnAfterCloser reports whether the transcript holds a user or tool turn after
-// its last `👤 You:` closer. An unreadable or closer-less transcript reports
-// false — the row is kept, never dropped.
-func turnAfterCloser(path string) bool {
-	lines, ok := readCloserTurnTail(path)
-	if !ok {
-		return false
-	}
-	found, superseded := scanCloserTurn(lines)
-	return found && superseded
 }
 
 // readCloserTurnTail reads the transcript tail the supersession scan walks. An

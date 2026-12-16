@@ -229,6 +229,7 @@ func NewWhoNeedsMeReader(
 		sessionsDir: sessionsDir,
 		stateDir:    stateDir,
 		now:         now,
+		caches:      newWhoNeedsMeCaches(),
 	}
 }
 
@@ -240,6 +241,7 @@ type whoNeedsMeReader struct {
 	sessionsDir string
 	stateDir    string
 	now         libtime.CurrentDateTimeGetter
+	caches      *whoNeedsMeCaches
 }
 
 // Read builds the feed, falling back to the event log when the store is down.
@@ -276,7 +278,9 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 			carded[sessionID] = struct{}{}
 		}
 	}
-	sections := r.buildSections(ctx, now, storeNeeds(items, provenances), carded, true)
+	sections := r.buildSections(
+		ctx, now, storeNeeds(items, provenances), carded, true, livePaneSet(panes),
+	)
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -451,6 +455,16 @@ func resolveSessionPane(panesByID map[int]Pane, name string) string {
 	return ""
 }
 
+// livePaneSet is the string-id set of the host's current pane listing, used by
+// the open/recent record window to keep a record whose pane is still live.
+func livePaneSet(panes []WhoNeedsMePane) map[string]struct{} {
+	out := make(map[string]struct{}, len(panes))
+	for _, pane := range panes {
+		out[strconv.Itoa(pane.PaneID)] = struct{}{}
+	}
+	return out
+}
+
 // paneRows flattens the pane listing into a stable, sorted slice.
 func paneRows(panesByID map[int]Pane) []WhoNeedsMePane {
 	rows := make([]WhoNeedsMePane, 0, len(panesByID))
@@ -485,7 +499,7 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
 	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
-	sections := r.buildSections(ctx, now, nil, nil, false)
+	sections := r.buildSections(ctx, now, nil, nil, false, livePaneSet(panes))
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{
