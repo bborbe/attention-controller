@@ -84,7 +84,8 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		panes.ListReturns(map[int]pkg.Pane{}, nil)
 		return pkg.NewWhoNeedsMeReader(
 			store, provenance, panes, pkg.NewTranscriptReader(transcriptsRoot),
-			sessionsDir, stateDir, now,
+			sessionsDir, stateDir,
+			pkg.FixtureVaultClient(filepath.Join(obsidianDir, "Vault")), "Vault", now,
 		)
 	}
 
@@ -364,7 +365,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		store.ReadReturns(pkg.Items{}, nil)
 		before, err := newReader(store).Read(ctx)
 		Expect(err).To(BeNil())
-		Expect(before.BoardMissing).To(HaveLen(1), "control: the echo is a gate while no card is posted")
+		Expect(
+			before.BoardMissing,
+		).To(HaveLen(1), "control: the echo is a gate while no card is posted")
 
 		writeFile(
 			filepath.Join(stateDir, "sess-posted.posted.json"),

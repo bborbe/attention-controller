@@ -16,6 +16,8 @@ import (
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // whoNeedsMeTimeFormat is the wire timestamp format for this feed.
@@ -209,9 +211,9 @@ type WhoNeedsMeReader interface {
 // NewWhoNeedsMeReader creates the reader over the store, the provenance
 // resolver, the pane lister, the transcript reader and the registry.
 //
-// ⚠️ Every input is already held by this process, so this adds no HTTP client
-// and no second liveness model — which is the whole point of moving the read
-// here from the per-tick Python script.
+// ⚠️ The vault task status is read through vault-api (`client` + `vaultName`),
+// never from a vault file: an empty vaultName disables that read, matching the
+// rest of the process's vault-api wiring.
 func NewWhoNeedsMeReader(
 	store AttentionStore,
 	provenance ProvenanceResolver,
@@ -219,6 +221,8 @@ func NewWhoNeedsMeReader(
 	transcripts TranscriptReader,
 	sessionsDir string,
 	stateDir string,
+	client vaultapi.Client,
+	vaultName string,
 	now libtime.CurrentDateTimeGetter,
 ) WhoNeedsMeReader {
 	return &whoNeedsMeReader{
@@ -229,7 +233,7 @@ func NewWhoNeedsMeReader(
 		sessionsDir: sessionsDir,
 		stateDir:    stateDir,
 		now:         now,
-		caches:      newWhoNeedsMeCaches(),
+		caches:      newWhoNeedsMeCaches(client, vaultName),
 	}
 }
 
