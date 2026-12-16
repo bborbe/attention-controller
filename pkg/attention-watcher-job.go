@@ -336,6 +336,16 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		if j.claimHeld(ctx, item) {
 			continue
 		}
+		// ⚠️ A held card with no deliverable session target can never be settled
+		// by an arm: a producer label (`stalled-tab:<slug>`, `keeper-census`) is
+		// not a session id, so no pane or headless worker can receive the answer.
+		// Settle it at once so the producer's poll reads ANSWERED — these are the
+		// legacy held cards from before `holdsAnswer` exempted them (measured
+		// 2026-12-16: 135 cards, 85 of them stalled-tab restart cards).
+		if itemHasNoDeliverableSession(item) {
+			j.settleAnswer(ctx, item)
+			continue
+		}
 		if j.currentDateTimeGetter.Now().Time().Before(
 			item.AnsweredAt.Time().Add(AttentionDeliveryBound),
 		) {

@@ -469,6 +469,31 @@ var _ = Describe("attention watcher delivery job", func() {
 			"an undelivered card must never be settled as answered")
 	})
 
+	It("settles a held card whose target is a producer label, not a session", func() {
+		// The legacy stalled-tab / keeper-census shape: producer_kind is not
+		// cron, yet the liveness ref is the producer's own label, so no arm can
+		// ever deliver the answer. It must settle at once so the producer's poll
+		// reads ANSWERED — not wait out the bound and reopen.
+		held := answeredItem("item-1", "operator", pkg.Decision("allow"))
+		held.State = pkg.OpenState
+		held.ProducerID = "stalled-tab:legacy"
+		held.ProducerKind = pkg.SessionProducerKind
+		held.LivenessRef = "owner:stalled-tab:legacy"
+		old := libtime.DateTime(time.Now().Add(-10 * time.Minute))
+		held.AnsweredAt = &old
+		carrier.verdict = pkg.DeliveryRefuse
+		carrier.reason = `target "stalled-tab:legacy" is not a session id — no pane to deliver to`
+		store.ReadBoardReturns(pkg.Items{held}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+		Expect(store.SettleAnswerCallCount()).To(Equal(1),
+			"a producer-label target has no session to deliver into and must settle")
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+			"a non-deliverable answer must not be reopened to ask again")
+	})
+
 	It("keeps the pane path for a tab session", func() {
 		// A tab session's answer still goes through the carrier: the headless arm
 		// must not take a card that has a pane.
