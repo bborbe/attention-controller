@@ -68,7 +68,7 @@ func NewAttentionStore(
 		// The live-invocation claim, read inside the answer's own transaction so
 		// admission and the write cannot be split by a release or an expiry.
 		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
-		pendingWakes: libkv.NewStoreTx[string, Item](
+		pendingWakes: libkv.NewStoreTx[string, pendingWakeRecord](
 			pendingWakeBucketName,
 		),
 		wakeEvents: libkv.NewStoreTx[string, WakeEvent](
@@ -251,7 +251,7 @@ type attentionStore struct {
 	// that changes a count invalidates it. See attemptCountsCache.
 	attemptCountsCache     *attemptCountsCache
 	parks                  libkv.StoreTx[string, DeliveryPark]
-	pendingWakes           libkv.StoreTx[string, Item]
+	pendingWakes           libkv.StoreTx[string, pendingWakeRecord]
 	claims                 libkv.StoreTx[string, Claim]
 	wakeEvents             libkv.StoreTx[string, WakeEvent]
 	db                     libkv.DB
