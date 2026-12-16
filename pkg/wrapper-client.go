@@ -49,6 +49,11 @@ type WrapperQuestion struct {
 	// race is closed: the caller decided against one gate, and the answer must
 	// land on that same gate.
 	RequestID string `json:"request_id"`
+	// Kind is the park's own kind: `permission` for a tool-approval park,
+	// `question` for an AskUserQuestion park. It decides how the answer is
+	// shaped — a question park's deny carries the chosen label as `message`,
+	// which the wrapper refuses a bare deny without.
+	Kind string `json:"kind"`
 	// ToolName is the tool the gate is about (`Bash`, `Monitor`, …). It is the
 	// cheap half of the creation-time join: a card whose event names one tool
 	// must never be bound to a park for another.
@@ -66,11 +71,23 @@ type WrapperQuestion struct {
 	// Input is the tool call's own input — `{"command": ...}` for a Bash gate —
 	// which the routine policy evaluates beside the tool name.
 	Input json.RawMessage `json:"input"`
+	// Questions is the AskUserQuestion prompts the park carries, mirrored by the
+	// wrapper on the question object's top-level `questions` array beside
+	// `input`. A question park may carry them here when `input` is absent, so
+	// the question-text join reads both.
+	Questions []WrapperQuestionPrompt `json:"questions"`
 	// Raw is the whole question object as the wrapper sent it, kept so the
 	// routine policy sees the envelope it was written for
 	// (`question.tool_name` beside `question.input`) rather than a
 	// re-marshalled subset.
 	Raw json.RawMessage `json:"-"`
+}
+
+// WrapperQuestionPrompt is one question inside an AskUserQuestion park.
+type WrapperQuestionPrompt struct {
+	// Question is the prompt's text — the value the hook writes as the event's
+	// detail for the first question of the ask.
+	Question string `json:"question"`
 }
 
 // WrapperSession is the wrapper's record for one session.
@@ -111,11 +128,15 @@ type ClaudeWrapperClient interface {
 	// check-then-act race: the caller decided against one gate, and if the
 	// wrapper now holds a different one the delivery is retried rather than
 	// landed on a gate nothing evaluated.
+	//
+	// message is the answer text a question park's deny carries; it is empty
+	// for a permission park, whose answer is the verdict alone.
 	AnswerViaWrapper(
 		ctx context.Context,
 		sessionID string,
 		decision string,
 		expectRequestID *string,
+		message string,
 	) (DeliveryVerdict, string)
 
 	// AwaitRelease reports whether the wrapper stopped reporting requestID as the
@@ -267,6 +288,7 @@ func (c *claudeWrapperClient) AnswerViaWrapper(
 	sessionID string,
 	decision string,
 	expectRequestID *string,
+	message string,
 ) (DeliveryVerdict, string) {
 	if c.baseURL == "" {
 		return DeliveryRefuse, "no wrapper configured (ATTENTION_WRAPPER_URL unset)"
@@ -301,10 +323,18 @@ func (c *claudeWrapperClient) AnswerViaWrapper(
 		return DeliveryRetry, "gate changed under the decision (" +
 			shortID(*expectRequestID) + " -> " + shortID(requestID) + ")"
 	}
-	payload, err := json.Marshal(map[string]string{
+	body := map[string]string{
 		"request_id": requestID,
 		"behavior":   decision,
-	})
+	}
+	// ⚠️ A question park's deny needs `message`: the wrapper's route refuses a
+	// bare deny on a question park (QuestionSelectionRefusal) — the worker would
+	// read `denied by claude-wrapper` with no option and no provenance. Omitted
+	// when empty so a permission verdict keeps the exact call shape it had.
+	if message != "" {
+		body["message"] = message
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return DeliveryRefuse, "encode wrapper answer failed"
 	}
