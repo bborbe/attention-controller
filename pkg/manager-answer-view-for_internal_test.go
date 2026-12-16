@@ -57,4 +57,30 @@ var _ = Describe("managerAnswerViewFor", func() {
 		Expect(filtered).NotTo(BeNil())
 		Expect(filtered.ByProducer).To(HaveKey("worker-1"))
 	})
+
+	It("DoesNotAdmitAnotherManagersAliasWhenProducerIdsShareAPrefix", func() {
+		// Two producer ids share the 8-char prefix "worker-1". The alias key
+		// "worker-1" belongs to worker-1-bbbb's park row, so worker-1-aaaa's
+		// manager must not receive it.
+		view := &ManagerAnswerView{
+			ByProducer: map[string]ManagerParkAnswer{
+				"worker-1-aaaa": {ItemID: "item-a", AnsweredAt: answerAt, Answer: "yes"},
+				"worker-1-bbbb": {ItemID: "item-b", AnsweredAt: answerAt, Answer: "no"},
+				"worker-1":      {ItemID: "item-b", AnsweredAt: answerAt, Answer: "no"},
+			},
+			AliasProducer: map[string]string{"worker-1": "worker-1-bbbb"},
+		}
+
+		mgrA := view.managerAnswerViewFor([]ProducerID{"worker-1-aaaa"})
+		Expect(mgrA).NotTo(BeNil())
+		Expect(mgrA.ByProducer).To(HaveKey("worker-1-aaaa"))
+		Expect(mgrA.ByProducer).NotTo(HaveKey("worker-1"))
+		Expect(mgrA.ByProducer).NotTo(HaveKey("worker-1-bbbb"))
+
+		mgrB := view.managerAnswerViewFor([]ProducerID{"worker-1-bbbb"})
+		Expect(mgrB).NotTo(BeNil())
+		Expect(mgrB.ByProducer).To(HaveKey("worker-1-bbbb"))
+		Expect(mgrB.ByProducer).To(HaveKey("worker-1"))
+		Expect(mgrB.ByProducer).NotTo(HaveKey("worker-1-aaaa"))
+	})
 })
