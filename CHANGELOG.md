@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- perf: **the `who-needs-me` section fold caches each event-log and tool-marker file's fold across requests, re-folding only a file whose size or mtime changed.** `loadNeeds` and `loadTools` previously re-read and re-parsed the ~331 in-window `*.events.jsonl` files and the ~198 `*.tool.json` files on every request (~190 ms + ~71 ms measured 2026-12-16 on the live datadir). `whoNeedsMeCaches.cachedFileEvents` now keeps each file's folded open items keyed on its size and mtime (a changed file is re-folded immediately; an unreadable stat folds directly), bounded at 4096 entries. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
+- perf: **the `who-needs-me` section fold caches each event-log and tool-marker file's fold across requests, re-folding only a file whose size or mtime changed.** `loadNeeds` and `loadTools` previously re-read and re-parsed the ~331 in-window `*.events.jsonl` files and the ~198 `*.tool.json` files on every request (~190 ms + ~71 ms measured 2026-12-16 on the live datadir). `whoNeedsMeCaches.cachedFileEvents` now keeps each file's folded open items keyed on its size and mtime (a changed file is re-folded immediately; an unreadable stat folds directly, and a failed read is never cached so a transient error cannot stick), bounded at 4096 entries. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
 
 ## v0.164.1
 

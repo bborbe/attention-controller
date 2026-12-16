@@ -340,6 +340,12 @@ func (c *whoNeedsMeCaches) cachedFileEvents(
 		return entry.events
 	}
 	events := fold(path)
+	if events == nil {
+		// A failed read must not be cached: the empty answer would stick until
+		// the file's size or mtime changed. A successful fold of an empty file
+		// returns a non-nil empty slice.
+		return nil
+	}
 	c.mu.Lock()
 	c.fileEvents[path] = fileEventsCacheEntry{
 		size:    info.Size(),
