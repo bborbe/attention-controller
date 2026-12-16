@@ -10,12 +10,44 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
+
+// countingVaultClient counts the vault-api task-list calls a spec makes.
+type countingVaultClient struct {
+	vaultapi.Client
+	lists int
+}
+
+func (c *countingVaultClient) ListTasks(
+	ctx context.Context,
+	filter vaultapi.TaskFilter,
+) ([]vaultapi.TaskItem, error) {
+	c.lists++
+	return c.Client.ListTasks(ctx, filter)
+}
+
+// failingListClient answers every ListTasks call with err and counts the calls.
+type failingListClient struct {
+	vaultapi.Client
+	err   error
+	lists int
+}
+
+func (c *failingListClient) ListTasks(
+	_ context.Context,
+	_ vaultapi.TaskFilter,
+) ([]vaultapi.TaskItem, error) {
+	c.lists++
+	return nil, c.err
+}
 
 // whoNeedsMeLatencyReader builds a reader over a temp datadir for the latency
 // specs: no store, no registry, a real transcript reader over projectsRoot.
@@ -27,7 +59,7 @@ func whoNeedsMeLatencyReader(stateDir, projectsRoot string, now time.Time) *whoN
 		transcripts: NewTranscriptReader(projectsRoot),
 		stateDir:    stateDir,
 		now:         clock,
-		caches:      newWhoNeedsMeCaches(),
+		caches:      newWhoNeedsMeCaches(nil, ""),
 	}
 }
 
@@ -221,49 +253,103 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(reads).To(Equal(5), "both sessions re-read after TTL expiry")
 	})
 
-	It("lists the vault at most once per request and re-reads a changed task file", func() {
+	It(
+		"reads task status from vault-api, lists once per TTL, and never touches the vault files",
+		func() {
+			vaultDir := GinkgoT().TempDir()
+			taskPath := filepath.Join(vaultDir, "25 Tasks", "T.md")
+			writeLatencyFile(taskPath, "---\nstatus: completed\n---\n\n# Task\n")
+			client := &countingVaultClient{Client: fixtureVaultClient(vaultDir)}
+
+			// The direct-file fallback would find this completed file; the vault-api
+			// answer is in_progress, so a file read would return the wrong status.
+			obsidianDir := GinkgoT().TempDir()
+			GinkgoT().Setenv("OBSIDIAN", obsidianDir)
+			writeLatencyFile(filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+				"---\nstatus: in_progress\n---\n\n# Task\n")
+
+			projectsRoot := GinkgoT().TempDir()
+			proj := filepath.Join(projectsRoot, "proj")
+			link := "📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"
+			var needs []whoNeedsMeEvent
+			for i := 0; i < 3; i++ {
+				sid := fmt.Sprintf("s%d", i)
+				writeLatencyFile(filepath.Join(proj, sid+".jsonl"),
+					latencyTranscript("done\n👤 You: "+link))
+				needs = append(needs, whoNeedsMeEvent{
+					SessionID: sid,
+					ItemID:    fmt.Sprintf("id-%d", i),
+					Kind:      "question",
+					Detail:    "approve: /vault-cli:session-close",
+					TS:        floatPtr(float64(now.Unix() - 60)),
+				})
+			}
+			reader := whoNeedsMeLatencyReader(GinkgoT().TempDir(), projectsRoot, now)
+			reader.caches.client = client
+			reader.caches.vaultName = "Vault"
+			var vaultStats []string
+			origStat := reader.caches.stat
+			reader.caches.stat = func(path string) (os.FileInfo, error) {
+				if strings.HasPrefix(path, obsidianDir) || strings.HasPrefix(path, vaultDir) {
+					vaultStats = append(vaultStats, path)
+				}
+				return origStat(path)
+			}
+
+			enriched := reader.enrichAll(ctx, needs, now)
+			Expect(client.lists).To(Equal(1), "1 vault-api task list for 3 task-link records")
+			for _, e := range enriched {
+				Expect(e.taskStatus).To(Equal("completed"))
+			}
+			Expect(vaultStats).To(BeEmpty(), "no stat under the vault root")
+
+			// A changed task is re-read after the TTL, from vault-api only.
+			writeLatencyFile(taskPath, "---\nstatus: in_progress\n---\n\n# Task\n")
+			enriched = reader.enrichAll(ctx, needs, now.Add(whoNeedsMeTaskCacheTTL+time.Second))
+			Expect(client.lists).To(Equal(2), "task list re-read after TTL expiry")
+			for _, e := range enriched {
+				Expect(e.taskStatus).To(Equal("in_progress"))
+			}
+			Expect(vaultStats).To(BeEmpty(), "no stat under the vault root")
+		},
+	)
+
+	It("returns no task status on a missing or unready index, never a file read", func() {
 		obsidianDir := GinkgoT().TempDir()
 		GinkgoT().Setenv("OBSIDIAN", obsidianDir)
-		taskPath := filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md")
-		writeLatencyFile(taskPath, "---\nstatus: completed\n---\n\n# Task\n")
-
-		projectsRoot := GinkgoT().TempDir()
-		proj := filepath.Join(projectsRoot, "proj")
+		writeLatencyFile(filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+			"---\nstatus: completed\n---\n\n# Task\n")
 		link := "📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"
-		var needs []whoNeedsMeEvent
-		for i := 0; i < 3; i++ {
-			sid := fmt.Sprintf("s%d", i)
-			writeLatencyFile(filepath.Join(proj, sid+".jsonl"),
-				latencyTranscript("done\n👤 You: "+link))
-			needs = append(needs, whoNeedsMeEvent{
-				SessionID: sid,
-				ItemID:    fmt.Sprintf("id-%d", i),
-				Kind:      "question",
-				Detail:    "approve: /vault-cli:session-close",
-				TS:        floatPtr(float64(now.Unix() - 60)),
-			})
+		reader := whoNeedsMeLatencyReader(GinkgoT().TempDir(), GinkgoT().TempDir(), now)
+		reader.caches.vaultName = "Vault"
+		unready := &failingListClient{err: &vaultapi.UnreadyIndexError{
+			Path: "/api/v1/tasks", Status: 503, Body: `{"status":"starting"}`,
+		}}
+		reader.caches.client = unready
+		statCalled := false
+		reader.caches.stat = func(path string) (os.FileInfo, error) {
+			statCalled = true
+			return nil, os.ErrNotExist
 		}
-		reader := whoNeedsMeLatencyReader(GinkgoT().TempDir(), projectsRoot, now)
-		listings := 0
-		orig := reader.caches.listVaults
-		reader.caches.listVaults = func(root string) []string {
-			listings++
-			return orig(root)
-		}
+		Expect(reader.caches.taskStatusCached(ctx, link, now)).To(Equal(""))
+		Expect(statCalled).To(BeFalse(), "no file-call seam is invoked on an unready index")
+		// A failed list is cached for the TTL: the second record does not retry.
+		Expect(reader.caches.taskStatusCached(ctx, link, now)).To(Equal(""))
+		Expect(unready.lists).To(Equal(1), "a failed list is cached for the TTL")
+		Expect(
+			reader.caches.taskStatusCached(ctx, link, now.Add(whoNeedsMeTaskCacheTTL+time.Second)),
+		).To(Equal(""))
+		Expect(unready.lists).To(Equal(2), "a failed list is retried after TTL expiry")
 
-		enriched := reader.enrichAll(ctx, needs, now)
-		Expect(listings).To(Equal(1), "1 vault listing for 3 task-link records")
-		for _, e := range enriched {
-			Expect(e.taskStatus).To(Equal("completed"))
-		}
+		// A list that answers without the linked task also yields no status.
+		later := now.Add(2*whoNeedsMeTaskCacheTTL + 2*time.Second)
+		reader.caches.client = fixtureVaultClient(GinkgoT().TempDir())
+		Expect(reader.caches.taskStatusCached(ctx, link, later)).To(Equal(""))
 
-		// A changed task file is re-read (mtime/size keyed) without another listing.
-		writeLatencyFile(taskPath, "---\nstatus: in_progress\n---\n\n# Task\n")
-		enriched = reader.enrichAll(ctx, needs, now)
-		Expect(listings).To(Equal(1), "vault listing stays cached across requests")
-		for _, e := range enriched {
-			Expect(e.taskStatus).To(Equal("in_progress"))
-		}
+		// An empty vault name disables the vault-api read entirely.
+		reader.caches.vaultName = ""
+		Expect(reader.caches.taskStatusCached(ctx, link, later)).To(Equal(""))
+		Expect(statCalled).To(BeFalse())
 	})
 
 	It(

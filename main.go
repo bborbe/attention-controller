@@ -895,6 +895,8 @@ func (a *application) createWhoNeedsMeReader(
 		pkg.NewTranscriptReader(transcriptsRoot),
 		sessionsDir,
 		stateDir,
+		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
+		vaultName(a.VaultDir, a.VaultName),
 		libtime.NewCurrentDateTime(),
 	)
 }

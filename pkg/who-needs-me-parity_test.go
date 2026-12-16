@@ -139,6 +139,7 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 			pkg.NewTranscriptReader(filepath.Join(dir, "projects")),
 			filepath.Join(dir, "sessions"),
 			filepath.Join(dir, "state"),
+			pkg.FixtureVaultClient(filepath.Join(dir, "Documents", "Obsidian", "Vault")), "Vault",
 			clock,
 		)
 		feed, err := reader.Read(ctx)

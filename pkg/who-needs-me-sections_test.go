@@ -86,7 +86,8 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		panes.ListReturns(paneMap, nil)
 		return pkg.NewWhoNeedsMeReader(
 			store, provenance, panes, pkg.NewTranscriptReader(transcriptsRoot),
-			sessionsDir, stateDir, now,
+			sessionsDir, stateDir,
+			pkg.FixtureVaultClient(filepath.Join(obsidianDir, "Vault")), "Vault", now,
 		)
 	}
 

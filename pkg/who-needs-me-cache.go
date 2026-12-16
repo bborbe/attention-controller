@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/url"
@@ -13,6 +14,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 const (
@@ -24,8 +29,8 @@ const (
 	// is also keyed on the transcript's size and mtime, so a changed transcript
 	// is re-read without waiting for the TTL.
 	whoNeedsMeTurnCacheTTL = 30 * time.Second
-	// whoNeedsMeTaskCacheTTL bounds a cached task-status lookup and the cached
-	// vault listing, both also keyed on the underlying directory/file mtime.
+	// whoNeedsMeTaskCacheTTL bounds a cached vault-api task list (path -> status),
+	// so a burst of records does not list the vault once per record.
 	whoNeedsMeTaskCacheTTL = 30 * time.Second
 	// whoNeedsMeCacheMaxEntries bounds each per-key cache so a long-lived
 	// process cannot accumulate an entry per session ever seen.
@@ -41,13 +46,14 @@ type turnCacheEntry struct {
 	at         time.Time
 }
 
-// taskCacheEntry is one cached task-status lookup.
-type taskCacheEntry struct {
-	path    string
-	status  string
-	size    int64
-	modTime time.Time
-	at      time.Time
+// vaultTasksEntry is the cached vault-api task-list projection: vault-relative
+// path -> status. failed records a failed list so a vault-api outage is retried
+// at most once per TTL rather than once per task-link record.
+type vaultTasksEntry struct {
+	statuses map[string]string
+	valid    bool
+	failed   bool
+	at       time.Time
 }
 
 // postedCacheEntry is one cached `<sid>.posted.json` closer lookup.
@@ -59,22 +65,14 @@ type postedCacheEntry struct {
 	at      time.Time
 }
 
-// vaultCacheEntry is the cached vault listing under the Obsidian root.
-type vaultCacheEntry struct {
-	root    string
-	rootMod time.Time
-	list    []string
-	valid   bool
-	at      time.Time
-}
-
 // whoNeedsMeCaches holds the per-process lookups the who-needs-me read reuses
-// across records and requests: the transcript-tail supersession verdict, the
-// vault task status, and the vault directory listing.
+// across records and requests: the transcript-tail supersession verdict and the
+// vault-api task-status projection.
 //
 // ⚠️ Every cache is bounded by age (TTL) AND keyed on the underlying file's
-// size+mtime, so a changed transcript or task file is re-read immediately
-// rather than waiting for the TTL to expire.
+// size+mtime, so a changed transcript is re-read immediately rather than waiting
+// for the TTL to expire. The task-status projection is read through vault-api
+// and cached by TTL only — it never opens a file under the vault root.
 // fileEventsCacheEntry is one cached per-file fold result (event-log or tool
 // marker), keyed on the file's size and mtime.
 type fileEventsCacheEntry struct {
@@ -97,32 +95,32 @@ type eventLogFoldEntry struct {
 
 type whoNeedsMeCaches struct {
 	mu         sync.Mutex
+	taskListMu sync.Mutex
 	turns      map[string]turnCacheEntry
-	tasks      map[string]taskCacheEntry
 	posted     map[string]postedCacheEntry
 	fileEvents map[string]fileEventsCacheEntry
 	eventLogs  map[string]eventLogFoldEntry
-	vaults     vaultCacheEntry
+	vaultTasks vaultTasksEntry
+	client     vaultapi.Client
+	vaultName  string
 	readTurn   func(path string) ([]string, bool)
-	listVaults func(root string) []string
 	readFrom   func(path string, offset int64) ([]byte, error)
 	stat       func(path string) (os.FileInfo, error)
 }
 
-// newWhoNeedsMeCaches creates the reader's caches over the real file system.
-func newWhoNeedsMeCaches() *whoNeedsMeCaches {
+// newWhoNeedsMeCaches creates the reader's caches over the real file system and
+// the vault-api client the task-status read uses.
+func newWhoNeedsMeCaches(client vaultapi.Client, vaultName string) *whoNeedsMeCaches {
 	return &whoNeedsMeCaches{
 		turns:      map[string]turnCacheEntry{},
-		tasks:      map[string]taskCacheEntry{},
 		posted:     map[string]postedCacheEntry{},
 		fileEvents: map[string]fileEventsCacheEntry{},
 		eventLogs:  map[string]eventLogFoldEntry{},
+		client:     client,
+		vaultName:  vaultName,
 		readTurn:   readCloserTurnTail,
 		readFrom:   readFileFrom,
-		listVaults: func(root string) []string {
-			return globFiles(root, "*")
-		},
-		stat: os.Stat,
+		stat:       os.Stat,
 	}
 }
 
@@ -168,37 +166,67 @@ func (c *whoNeedsMeCaches) turnAfterCloserCached(
 	return superseded
 }
 
-// taskStatusCached reads the `status:` of the vault task a closer links to,
-// reusing the vault listing and a per-link cached status while the task file's
-// size and mtime are unchanged.
-func (c *whoNeedsMeCaches) taskStatusCached(text string, now time.Time) string {
+// taskStatusCached returns the status of the vault task a closer links to,
+// read from the vault-api task list. It never opens a file under the vault
+// root, and it returns "" when the index is missing or unready — never a
+// file-read fallback.
+func (c *whoNeedsMeCaches) taskStatusCached(
+	ctx context.Context,
+	text string,
+	now time.Time,
+) string {
 	rel, ok := taskLinkRel(text)
 	if !ok {
 		return ""
 	}
-	if status, hit := c.cachedTask(rel, now); hit {
-		return status
+	statuses, ok := c.taskStatuses(ctx, now)
+	if !ok {
+		return ""
 	}
-	for _, vault := range c.vaultList(now) {
-		info, err := c.stat(vault)
-		if err != nil || !info.IsDir() {
+	return statuses[rel+".md"]
+}
+
+// taskStatuses returns the vault-api task list projected to path -> status,
+// listing at most once per TTL. A failed or unready list returns ok=false and is
+// cached for the TTL too, so a vault-api outage costs one HTTP attempt per
+// window rather than one per task-link record.
+func (c *whoNeedsMeCaches) taskStatuses(
+	ctx context.Context,
+	now time.Time,
+) (map[string]string, bool) {
+	if c.client == nil || c.vaultName == "" {
+		return nil, false
+	}
+	c.taskListMu.Lock()
+	defer c.taskListMu.Unlock()
+	c.mu.Lock()
+	entry := c.vaultTasks
+	c.mu.Unlock()
+	if entry.valid && now.Sub(entry.at) < whoNeedsMeTaskCacheTTL {
+		if entry.failed {
+			return nil, false
+		}
+		return entry.statuses, true
+	}
+	items, err := c.client.ListTasks(ctx, vaultapi.TaskFilter{Vault: c.vaultName})
+	if err != nil {
+		glog.V(2).Infof("who-needs-me: list tasks failed: %v", err)
+		c.mu.Lock()
+		c.vaultTasks = vaultTasksEntry{failed: true, valid: true, at: now}
+		c.mu.Unlock()
+		return nil, false
+	}
+	statuses := make(map[string]string, len(items))
+	for _, item := range items {
+		if item.Path == "" || item.Status == "" {
 			continue
 		}
-		path := filepath.Join(vault, rel+".md")
-		// Stat BEFORE reading so the cached identity is the one the read saw; a
-		// write between read and stat must not cache the old status under the
-		// new identity.
-		fileInfo, statErr := c.stat(path)
-		status, found := readTaskStatus(path)
-		if !found {
-			continue
-		}
-		if statErr == nil {
-			c.storeTask(rel, path, status, fileInfo, now)
-		}
-		return status
+		statuses[item.Path] = item.Status
 	}
-	return ""
+	c.mu.Lock()
+	c.vaultTasks = vaultTasksEntry{statuses: statuses, valid: true, at: now}
+	c.mu.Unlock()
+	return statuses, true
 }
 
 // taskLinkRel extracts the vault-relative task path from a closer's `📌 Task:`
@@ -218,67 +246,6 @@ func taskLinkRel(text string) (string, bool) {
 		return "", false
 	}
 	return rel, true
-}
-
-// cachedTask returns the cached status when the task file is unchanged and the
-// entry is younger than the TTL.
-func (c *whoNeedsMeCaches) cachedTask(rel string, now time.Time) (string, bool) {
-	c.mu.Lock()
-	entry, ok := c.tasks[rel]
-	c.mu.Unlock()
-	if !ok || now.Sub(entry.at) >= whoNeedsMeTaskCacheTTL {
-		return "", false
-	}
-	info, err := c.stat(entry.path)
-	if err != nil || info.Size() != entry.size || !info.ModTime().Equal(entry.modTime) {
-		return "", false
-	}
-	return entry.status, true
-}
-
-// storeTask records one resolved task status keyed on the file identity taken
-// before the read.
-func (c *whoNeedsMeCaches) storeTask(
-	rel, path, status string,
-	info os.FileInfo,
-	now time.Time,
-) {
-	c.mu.Lock()
-	c.tasks[rel] = taskCacheEntry{
-		path:    path,
-		status:  status,
-		size:    info.Size(),
-		modTime: info.ModTime(),
-		at:      now,
-	}
-	pruneTasksLocked(c.tasks, now)
-	c.mu.Unlock()
-}
-
-// vaultList returns the directories under the Obsidian root, listing the root
-// at most once per TTL while its own mtime is unchanged.
-func (c *whoNeedsMeCaches) vaultList(now time.Time) []string {
-	root := obsidianRoot()
-	if root == "" {
-		return nil
-	}
-	info, statErr := c.stat(root)
-	c.mu.Lock()
-	entry := c.vaults
-	c.mu.Unlock()
-	if entry.valid && entry.root == root && now.Sub(entry.at) < whoNeedsMeTaskCacheTTL &&
-		statErr == nil && entry.rootMod.Equal(info.ModTime()) {
-		return entry.list
-	}
-	var rootMod time.Time
-	if statErr == nil {
-		rootMod = info.ModTime()
-	}
-	list := c.listVaults(root)
-	c.mu.Lock()
-	c.vaults = vaultCacheEntry{root: root, rootMod: rootMod, list: list, valid: true, at: now}
-	c.mu.Unlock()
-	return list
 }
 
 // postedCloserCached returns the closer this session already posted a card for,
@@ -598,30 +565,5 @@ func pruneTurnsLocked(turns map[string]turnCacheEntry, now time.Time) {
 			return
 		}
 		delete(turns, oldestID)
-	}
-}
-
-// pruneTasksLocked keeps the task-status cache bounded the same way.
-func pruneTasksLocked(tasks map[string]taskCacheEntry, now time.Time) {
-	if len(tasks) <= whoNeedsMeCacheMaxEntries {
-		return
-	}
-	for rel, entry := range tasks {
-		if now.Sub(entry.at) >= whoNeedsMeTaskCacheTTL {
-			delete(tasks, rel)
-		}
-	}
-	for len(tasks) > whoNeedsMeCacheMaxEntries {
-		oldestRel := ""
-		var oldest time.Time
-		for rel, entry := range tasks {
-			if oldestRel == "" || entry.at.Before(oldest) {
-				oldestRel, oldest = rel, entry.at
-			}
-		}
-		if oldestRel == "" {
-			return
-		}
-		delete(tasks, oldestRel)
 	}
 }
