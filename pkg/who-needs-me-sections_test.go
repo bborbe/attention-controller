@@ -631,6 +631,28 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		},
 	)
 
+	It("keeps a store-vouched session's tool marker (vouched beats quiet)", func() {
+		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{52: {PaneID: 52}}
+		idleFile := filepath.Join(stateDir, "sess-vouchedtool.events.jsonl")
+		writeFile(idleFile, fmt.Sprintf(
+			`{"type":"open","item_id":"i1","session_id":"sess-vouchedtool","kind":"idle","detail":"idle","pane":"52","ts":%d}`,
+			nowUnix-48*3600,
+		)+"\n")
+		old := stdtime.Now().Add(-48 * stdtime.Hour)
+		Expect(os.Chtimes(idleFile, old, old)).To(Succeed())
+		writeFile(filepath.Join(stateDir, "sess-vouchedtool.tool.json"), fmt.Sprintf(
+			`{"session_id":"sess-vouchedtool","kind":"tool","detail":"Bash","pane":"52","ts":%d}`,
+			nowUnix-3600,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{storeItem("sess-vouchedtool", "sv1")}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.Stuck).To(HaveLen(1), "a store-vouched session is never quiet")
+		Expect(feed.Stuck[0].SessionID).To(Equal("sess-vouchedtool"))
+	})
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row

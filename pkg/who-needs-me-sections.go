@@ -156,12 +156,15 @@ func (r *whoNeedsMeReader) buildSections(
 	// or whose session is quiet. The quiet set is computed from the full merged
 	// population before any row is dropped.
 	needs = resolveMissingPanes(needs, sessionPanes)
-	quiet := r.quietSessionIDs(needs, liveSessions, livenessKnown, now)
+	vouched := vouchedSessionIDs(needs)
+	quiet := r.quietSessionIDs(needs, liveSessions, livenessKnown, vouched, now)
 	needs = filterLiveEvents(needs, panesByID, quiet)
 	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
 	rawTools := r.loadTools(now)
-	toolQuiet := r.quietToolSessions(rawTools, quiet, liveSessions, livenessKnown, now)
+	toolQuiet := r.quietToolSessions(
+		rawTools, quiet, liveSessions, livenessKnown, vouched, now,
+	)
 	tools := filterLiveEvents(rawTools, panesByID, toolQuiet)
 	sections := whoNeedsMeSections{
 		IdleTurnEnded:  collectIdle(enriched, now),
@@ -206,17 +209,12 @@ func (r *whoNeedsMeReader) quietSessionIDs(
 	needs []whoNeedsMeEvent,
 	liveSessions map[string]struct{},
 	livenessKnown bool,
+	vouched map[string]struct{},
 	now time.Time,
 ) map[string]struct{} {
 	quiet := map[string]struct{}{}
 	if !livenessKnown {
 		return quiet
-	}
-	vouched := map[string]struct{}{}
-	for _, ev := range needs {
-		if ev.StoreVouched && ev.SessionID != "" {
-			vouched[ev.SessionID] = struct{}{}
-		}
 	}
 	paths := r.transcripts.Paths()
 	stale := map[string]bool{}
@@ -262,12 +260,14 @@ func transcriptStale(path string, now time.Time) bool {
 // (the store's own rows are vouched and never quiet). A tool session whose
 // event-log file fell outside the recent window is still absent from the
 // registry and stale, and its idle record still puts it in quiet — so check the
-// session's own idle record before deciding the marker is live.
+// session's own idle record before deciding the marker is live. A store-vouched
+// session is never quiet (the script's vouched exemption), so it is skipped.
 func (r *whoNeedsMeReader) quietToolSessions(
 	tools []whoNeedsMeEvent,
 	quiet map[string]struct{},
 	liveSessions map[string]struct{},
 	livenessKnown bool,
+	vouched map[string]struct{},
 	now time.Time,
 ) map[string]struct{} {
 	if !livenessKnown {
@@ -285,6 +285,9 @@ func (r *whoNeedsMeReader) quietToolSessions(
 		if _, live := liveSessions[sid]; live {
 			continue
 		}
+		if _, isVouched := vouched[sid]; isVouched {
+			continue
+		}
 		if !transcriptStale(paths[sid], now) {
 			continue
 		}
@@ -293,6 +296,18 @@ func (r *whoNeedsMeReader) quietToolSessions(
 		}
 	}
 	return quiet
+}
+
+// vouchedSessionIDs is the session-id set of store-backed records — the
+// script's `vouched` set, whose sessions the quiet check never drops.
+func vouchedSessionIDs(needs []whoNeedsMeEvent) map[string]struct{} {
+	vouched := map[string]struct{}{}
+	for _, ev := range needs {
+		if ev.StoreVouched && ev.SessionID != "" {
+			vouched[ev.SessionID] = struct{}{}
+		}
+	}
+	return vouched
 }
 
 // sessionHasIdleRecord reports whether the session's event log holds an idle
