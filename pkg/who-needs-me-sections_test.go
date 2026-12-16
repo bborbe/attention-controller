@@ -573,6 +573,63 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		},
 	)
 
+	It("excludes a store item targeted at a manager tier from the sections", func() {
+		paneMap = map[int]pkg.Pane{}
+		item := storeItem("sess-fleet", "f1")
+		item.Target = pkg.Target("fleet")
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{item}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(BeEmpty(),
+			"a fleet-targeted item is not the operator's row")
+
+		// Control: the same item targeted at the operator is included.
+		operatorItem := storeItem("sess-fleet", "f1")
+		operatorItem.Target = pkg.OperatorTarget
+		operatorStore := &mocks.AttentionStore{}
+		operatorStore.ReadReturns(pkg.Items{operatorItem}, nil)
+		operatorFeed, err := newReader(operatorStore).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(operatorFeed.LastClosers).To(HaveLen(1))
+	})
+
+	It(
+		"drops a stale tool marker whose session has an idle event-log record (quiet)",
+		func() {
+			nowUnix := stdtime.Now().Unix()
+			paneMap = map[int]pkg.Pane{50: {PaneID: 50}, 51: {PaneID: 51}}
+			// The idle record is 48h old and its file is aged past the 24h
+			// open/recent window, so it never enters the needs population — yet
+			// the session's own idle record still makes it quiet for the tool
+			// marker (the script's quiet set is computed over the idle record).
+			idleFile := filepath.Join(stateDir, "sess-quiettool.events.jsonl")
+			writeFile(idleFile, fmt.Sprintf(
+				`{"type":"open","item_id":"q1","session_id":"sess-quiettool","kind":"idle","detail":"idle","pane":"50","ts":%d}`,
+				nowUnix-48*3600,
+			)+"\n")
+			old := stdtime.Now().Add(-48 * stdtime.Hour)
+			Expect(os.Chtimes(idleFile, old, old)).To(Succeed())
+			writeFile(filepath.Join(stateDir, "sess-quiettool.tool.json"), fmt.Sprintf(
+				`{"session_id":"sess-quiettool","kind":"tool","detail":"Bash","pane":"50","ts":%d}`,
+				nowUnix-3600,
+			))
+			// Control: a stale tool marker with no idle record and no registry
+			// entry is not quiet (the script's quiet set holds only sessions in
+			// the needs population), so it stays.
+			writeFile(filepath.Join(stateDir, "sess-livetool.tool.json"), fmt.Sprintf(
+				`{"session_id":"sess-livetool","kind":"tool","detail":"Bash","pane":"51","ts":%d}`,
+				nowUnix-3600,
+			))
+			store := &mocks.AttentionStore{}
+			store.ReadReturns(pkg.Items{}, nil)
+			feed, err := newReader(store).Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.Stuck).To(HaveLen(1), "only the session without an idle record stays")
+			Expect(feed.Stuck[0].SessionID).To(Equal("sess-livetool"))
+		},
+	)
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row

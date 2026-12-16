@@ -160,7 +160,9 @@ func (r *whoNeedsMeReader) buildSections(
 	needs = filterLiveEvents(needs, panesByID, quiet)
 	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
-	tools := filterLiveEvents(r.loadTools(now), panesByID, quiet)
+	rawTools := r.loadTools(now)
+	toolQuiet := r.quietToolSessions(rawTools, quiet, liveSessions, livenessKnown, now)
+	tools := filterLiveEvents(rawTools, panesByID, toolQuiet)
 	sections := whoNeedsMeSections{
 		IdleTurnEnded:  collectIdle(enriched, now),
 		Reapable:       collectReapable(enriched, now),
@@ -253,6 +255,60 @@ func transcriptStale(path string, now time.Time) bool {
 		return true
 	}
 	return now.Sub(info.ModTime()) > liveWindow
+}
+
+// quietToolSessions extends the quiet set for tool markers. The script computes
+// quiet from the needs records, which hold a session's idle event-log records
+// (the store's own rows are vouched and never quiet). A tool session whose
+// event-log file fell outside the recent window is still absent from the
+// registry and stale, and its idle record still puts it in quiet — so check the
+// session's own idle record before deciding the marker is live.
+func (r *whoNeedsMeReader) quietToolSessions(
+	tools []whoNeedsMeEvent,
+	quiet map[string]struct{},
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+	now time.Time,
+) map[string]struct{} {
+	if !livenessKnown {
+		return quiet
+	}
+	paths := r.transcripts.Paths()
+	for _, tool := range tools {
+		sid := tool.SessionID
+		if sid == "" {
+			continue
+		}
+		if _, ok := quiet[sid]; ok {
+			continue
+		}
+		if _, live := liveSessions[sid]; live {
+			continue
+		}
+		if !transcriptStale(paths[sid], now) {
+			continue
+		}
+		if r.sessionHasIdleRecord(sid, now) {
+			quiet[sid] = struct{}{}
+		}
+	}
+	return quiet
+}
+
+// sessionHasIdleRecord reports whether the session's event log holds an idle
+// record — the population the script's quiet set is computed over for a
+// non-store session.
+func (r *whoNeedsMeReader) sessionHasIdleRecord(sessionID string, now time.Time) bool {
+	if r.stateDir == "" {
+		return false
+	}
+	path := filepath.Join(r.stateDir, sessionID+".events.jsonl")
+	for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+		if ev.Kind == "idle" {
+			return true
+		}
+	}
+	return false
 }
 
 // isLive mirrors the script's `is_live(rec, pmap, quiet)`. It returns true when
@@ -569,9 +625,16 @@ func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNe
 
 // storeNeeds projects the store's open items into section records, keyed by the
 // event log's join id (`DedupKey`) so mergeNeeds dedups them against the log.
+// An item targeted at a manager tier (`goal:` / `topic:` / `fleet`) is not the
+// operator's row: the script's `operator_targeted` drops it from the section
+// population, so the operator board never renders a card addressed elsewhere.
+// An empty target reads as operator (the fail-open default).
 func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
 	out := make([]whoNeedsMeEvent, 0, len(items))
 	for _, item := range items {
+		if target := item.Target; target != "" && target != OperatorTarget {
+			continue
+		}
 		kind, ok := kindFromMechanism(item.AnswerMechanism)
 		if !ok {
 			continue
