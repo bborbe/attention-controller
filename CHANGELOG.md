@@ -8,9 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.165.1
+## Unreleased
 
 - perf: **the `who-needs-me` task-status read goes through vault-api instead of opening task files.** `taskStatusCached` now projects the vault-api task list (`ListTasks` for the configured vault) to `path -> status`, cached for 30 s; the Obsidian-root directory listing, the per-file `stat` and the frontmatter `readTaskStatus` parser are removed, so the live daemon no longer opens `25 Tasks` files on the who-needs-me path (44 636 `open` hits in the first ~6 min of the 2026-12-16 trace). A missing or unready index returns no status and never falls back to a file read. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `main.go`, tests, `CHANGELOG.md`. Task: eb8311bf-6b8e-40d0-aed0-5d4e0046f7ec
+
+## v0.165.1
+
 - fix: **the manager-wake pass queues a wake at card creation, and the drain skips a card the typed arm already delivered.** Measured 2026-12-13 on the live emission log: the store drain's p50 delivery latency was 231 s against an 81 s turn gap, and the enqueue leg — `created_at` to the moment the card is persisted as a pending wake — carried 90% of the excess (p50 135 s of 150 s). The wake was persisted only from `persistDeferredWakes`, which runs from `deferBatch` after a pass has tried and failed to type the card, so a card sat unqueued for over a turn. `enqueue` now calls `PutPendingWake` as the card enters the batch, so the drain can deliver it at the manager's next POST while the typed arm is still deferring. Exactly-once is kept by the drain: `drainPendingWake` skips a card that has a `WakeDelivered` event since its creation (`reservePendingWake`, via `wakeDeliveredSinceTx`), and a successful type still clears the record (`clearDeliveredWakes`). Change set: `pkg/manager-wake-job.go`, `pkg/attention-store-pending-wake.go`, `pkg/manager-wake-job_test.go`, `CHANGELOG.md`. Task: 889963bb-e693-4b01-a9de-6eb9b70691ef
 
 ## v0.165.0
