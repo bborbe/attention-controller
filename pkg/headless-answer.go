@@ -138,11 +138,15 @@ func WithHeadlessAnswerSignaller(
 type HeadlessWrapperDeliverer interface {
 	WrapperMessageDeliverer
 	// AnswerViaWrapper delivers an existing verdict to the parked request.
+	//
+	// message is the answer text a question park's deny carries; empty for a
+	// permission park, whose answer is the verdict alone.
 	AnswerViaWrapper(
 		ctx context.Context,
 		sessionID string,
 		decision string,
 		expectRequestID *string,
+		message string,
 	) (DeliveryVerdict, string)
 	// AwaitRelease reports whether the wrapper has stopped reporting requestID as
 	// the session's pending question, within the arm's delivery bound. An accepted
@@ -447,8 +451,15 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		}
 		return HeadlessDeliveryResult{}
 	}
+	message, ok := questionParkMessage(item)
+	if !ok {
+		d.settle(ctx, item, FailedOutcome,
+			"the question card carries no answer text to send as the park's deny message",
+			sessionID)
+		return d.result(item.ItemID)
+	}
 	verdict, reason := d.wrapper.AnswerViaWrapper(
-		ctx, sessionID, item.Decision.String(), &gate,
+		ctx, sessionID, item.Decision.String(), &gate, message,
 	)
 	switch verdict {
 	case DeliveryOK:
@@ -536,7 +547,29 @@ func (d *headlessAnswerDelivery) rebindGate(
 	if question.RequestID == "" {
 		return ""
 	}
-	if !gateToolNameMatches(string(item.Payload), question.ToolName) {
+	if item.QuestionID != "" && question.ToolUseID != "" &&
+		item.QuestionID != question.ToolUseID {
+		return ""
+	}
+	// ⚠️ The card's own kind and the park's kind must AGREE: a question card
+	// must never bind to a permission park (the colon-less permission join
+	// would accept it) and a permission card must never bind to a question park
+	// (the empty-question-text branch would accept it).
+	if isQuestionPark(question) != isQuestionCardItem(item) {
+		return ""
+	}
+	// ⚠️ A question park's card payload is the question text (cut at
+	// eventIngestPayloadLimit), not a `<tool>: <detail>` pair, so the join must
+	// be the question-aware one the creation-time bind uses — the permission
+	// tool-name guard would reject every question text containing ": " and bind
+	// the rest on ask-time alone.
+	if isQuestionPark(question) {
+		if !gateQuestionDetailMatches(
+			string(item.Payload), question, eventIngestPayloadLimit,
+		) {
+			return ""
+		}
+	} else if !gateToolNameMatches(string(item.Payload), question.ToolName) {
 		return ""
 	}
 	if !gateAskTimeMatches(float64(item.AskedAt.Time().Unix()), question.RequestedAt) {
@@ -938,6 +971,73 @@ func answerLines(item Item) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// questionParkMessage returns the `message` a question park's deny carries.
+//
+// ⚠️ The wrapper's answer route refuses a bare deny on a question park
+// (QuestionSelectionRefusal), so the answer text must travel with the verdict.
+// Every answer shape the item can hold is rendered — a text or option answer in
+// `Answer` (including an option's `Values`), the per-question `Answers` of a
+// multi-question card, and a `skip` — and a question card with no renderable
+// message returns ok=false, so the caller fails closed instead of posting a
+// bare deny. A permission card carries no answer text: its message is empty and
+// the call shape is unchanged.
+func questionParkMessage(item Item) (string, bool) {
+	if !isQuestionCardItem(item) {
+		return "", true
+	}
+	if message, ok := questionAnswerMessage(item); ok {
+		return message, true
+	}
+	// A bare `deny` with no answer text is what the board's permission control
+	// sends when the operator answers a question card there. The wrapper refuses
+	// an empty deny on a question park, so carry the refusal as text instead of
+	// dropping the operator's answer.
+	if item.Decision == DenyDecision {
+		return questionDenyFallbackMessage, true
+	}
+	return "", false
+}
+
+// questionDenyFallbackMessage is the deny message a question card carries when
+// the answerer gave no label — the operator board's permission control.
+const questionDenyFallbackMessage = "denied on the attention board"
+
+// isQuestionCardItem reports whether the stored item is an AskUserQuestion card
+// published as a permission card: the pick class plus the AskUserQuestion tool
+// name on a permission item. A permission card that merely claims the tool name
+// is not a question card and keeps its permission verdict path.
+func isQuestionCardItem(item Item) bool {
+	return item.AnswerMechanism == PermissionAnswerMechanism &&
+		item.InterruptClass == PickInterruptClass &&
+		item.AskTool == AskUserQuestionTool
+}
+
+// questionAnswerMessage renders the answer content a question park's deny
+// carries as `message`, covering every answer shape the item can hold: a single
+// Answer (text, option with Values, skip) and the per-question Answers of a
+// multi-question card. False means there is nothing to send — a nil, hidden or
+// empty answer — so the caller fails closed instead of posting a bare deny.
+func questionAnswerMessage(item Item) (string, bool) {
+	lines := make([]string, 0, len(item.Answers)+1)
+	if line, ok := answerLine(item.Answer); ok {
+		lines = append(lines, line)
+	}
+	for _, answer := range item.Answers {
+		line, ok := answerLine(&answer.Answer)
+		if !ok {
+			continue
+		}
+		if answer.Question != "" {
+			line = answer.Question + ": " + line
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return "", false
+	}
+	return strings.Join(lines, "; "), true
 }
 
 // answerLine renders one answer, or false when it carries no content.

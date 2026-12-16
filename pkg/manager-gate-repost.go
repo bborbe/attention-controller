@@ -39,6 +39,11 @@ type ManagerParkAnswer struct {
 // AND by the full producer id. A nil view means the store read FAILED.
 type ManagerAnswerView struct {
 	ByProducer map[string]ManagerParkAnswer
+	// AliasProducer maps each 8-char session-alias key in ByProducer to the
+	// producer id its `park:` row carried, so a per-manager filter can keep an
+	// alias only for the manager whose producer wrote it — a prefix match would
+	// admit another manager's alias when two producer ids share an 8-char prefix.
+	AliasProducer map[string]string
 }
 
 // managerTrackedEntry is one tracked session reduced to the facts a re-post

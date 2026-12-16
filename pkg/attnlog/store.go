@@ -41,6 +41,11 @@ const (
 	toolDetailLimit = 4000
 )
 
+// DetailLimit is the exported form of the hook's detail cut (toolDetailLimit),
+// for a reader that compares an event detail against a raw value — a second
+// copy of the constant would drift silently and break the truncation join.
+const DetailLimit = toolDetailLimit
+
 // toolMarker is the shape of `<sid>.tool.json`, written by PreToolUse and
 // cleared by the finishing tool or SessionEnd.
 type toolMarker struct {
