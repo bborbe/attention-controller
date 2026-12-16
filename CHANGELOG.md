@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.163.7
 
 - fix: **a card with no deliverable session settles to `answered` instead of holding the answer open forever.** `holdsAnswer` now returns false when the card has no session an arm could deliver into — a cron producer's card with a non-session target (the schema's `not_deliverable` class), or a card whose liveness ref is the producer's own label (`owner:<producer-id>`, a non-UUID id) — and `closeOverdueHeld` settles the held cards of that shape that predate the rule. Without this a cron producer's answer stayed `state: open`, `attention-ask.py poll` printed `OPEN` for every `state: open` item, and the producer never read the answer: measured 2026-12-16, 85 stalled-tab cards and 47 other cron cards sat open with answers set while the stalled-tabs tick logged `reason=carded` 2,441 times and `reason=restart` zero times. Change set: `pkg/attention-store-hold.go`, `pkg/attention-watcher-job.go`, `pkg/cron-producer-answer-settle_test.go`, `pkg/attention-watcher-job_test.go`, `CHANGELOG.md`. Task: 87562712-d876-480e-b668-dbaa828e28f0
 
