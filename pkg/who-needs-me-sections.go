@@ -602,7 +602,7 @@ func (r *whoNeedsMeReader) loadNeeds(
 		if !eventLogInWindow(path, now, liveSessions, livenessKnown) {
 			continue
 		}
-		for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+		for _, ev := range r.caches.cachedEventLogFold(path, now) {
 			covered[ev.SessionID] = struct{}{}
 			out = append(out, ev)
 		}
@@ -659,35 +659,8 @@ func foldEventLogFile(path string) []whoNeedsMeEvent {
 	}
 	last := map[string]whoNeedsMeEventLine{}
 	order := make([]string, 0)
-	for _, raw := range strings.Split(string(content), "\n") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		var line whoNeedsMeEventLine
-		if err := json.Unmarshal([]byte(raw), &line); err != nil {
-			continue
-		}
-		if line.ItemID == "" {
-			continue
-		}
-		if _, seen := last[line.ItemID]; !seen {
-			order = append(order, line.ItemID)
-		}
-		last[line.ItemID] = line
-	}
-	out := make([]whoNeedsMeEvent, 0, len(order))
-	for _, id := range order {
-		line := last[id]
-		if line.Type != "open" {
-			continue
-		}
-		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
-			continue
-		}
-		out = append(out, eventFromLine(line))
-	}
-	return out
+	applyEventLogBytes(last, &order, content)
+	return eventsFromEventLogFold(last, order)
 }
 
 // eventFromLine maps one on-disk line onto the section record.

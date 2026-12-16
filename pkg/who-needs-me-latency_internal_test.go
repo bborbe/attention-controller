@@ -319,4 +319,32 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(got).To(HaveLen(1))
 		Expect(folds).To(Equal(2))
 	})
+
+	It("folds an event log incrementally as it grows", func() {
+		stateDir := GinkgoT().TempDir()
+		path := filepath.Join(stateDir, "s1.events.jsonl")
+		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		first := reader.caches.cachedEventLogFold(path, now)
+		Expect(first).To(HaveLen(1))
+
+		// Append a new open item: the incremental fold sees it.
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		Expect(err).To(BeNil())
+		_, err = f.WriteString(latencyEvent("s1", "a2", "", "gate2", now.Unix()) + "\n")
+		Expect(err).To(BeNil())
+		Expect(f.Close()).To(Succeed())
+		second := reader.caches.cachedEventLogFold(path, now)
+		Expect(second).To(HaveLen(2))
+
+		// Close the first item: the next fold drops it.
+		f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		Expect(err).To(BeNil())
+		_, err = f.WriteString(`{"type":"close","item_id":"a1"}` + "\n")
+		Expect(err).To(BeNil())
+		Expect(f.Close()).To(Succeed())
+		third := reader.caches.cachedEventLogFold(path, now)
+		Expect(third).To(HaveLen(1))
+		Expect(third[0].ItemID).To(Equal("a2"))
+	})
 })

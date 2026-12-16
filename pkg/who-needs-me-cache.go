@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"encoding/json"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -83,12 +84,25 @@ type fileEventsCacheEntry struct {
 	at      time.Time
 }
 
+// eventLogFoldEntry is the incremental fold state of one event-log file: the
+// bytes consumed so far and the last record per item id those bytes decoded to.
+type eventLogFoldEntry struct {
+	size    int64
+	modTime time.Time
+	offset  int64
+	last    map[string]whoNeedsMeEventLine
+	order   []string
+	events  []whoNeedsMeEvent
+	at      time.Time
+}
+
 type whoNeedsMeCaches struct {
 	mu         sync.Mutex
 	turns      map[string]turnCacheEntry
 	tasks      map[string]taskCacheEntry
 	posted     map[string]postedCacheEntry
 	fileEvents map[string]fileEventsCacheEntry
+	eventLogs  map[string]eventLogFoldEntry
 	vaults     vaultCacheEntry
 	readTurn   func(path string) ([]string, bool)
 	listVaults func(root string) []string
@@ -102,6 +116,7 @@ func newWhoNeedsMeCaches() *whoNeedsMeCaches {
 		tasks:      map[string]taskCacheEntry{},
 		posted:     map[string]postedCacheEntry{},
 		fileEvents: map[string]fileEventsCacheEntry{},
+		eventLogs:  map[string]eventLogFoldEntry{},
 		readTurn:   readCloserTurnTail,
 		listVaults: func(root string) []string {
 			return globFiles(root, "*")
@@ -356,6 +371,155 @@ func (c *whoNeedsMeCaches) cachedFileEvents(
 	pruneFileEventsLocked(c.fileEvents, now)
 	c.mu.Unlock()
 	return events
+}
+
+// cachedEventLogFold returns the folded open items of one event log. An
+// append-only file is folded incrementally: only the bytes written since the
+// last request are read, because a hot session's log reaches several megabytes
+// and re-folding it whole on every request was the remaining per-request cost
+// (measured 2026-12-16: 10 hot files, 13.6 MB, re-read on each request).
+//
+// A file that shrank or was replaced falls back to a full fold; a failed read
+// returns nil without caching, so a transient error cannot stick.
+func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoNeedsMeEvent {
+	info, err := c.stat(path)
+	if err != nil {
+		return foldEventLogFile(path)
+	}
+	c.mu.Lock()
+	entry, ok := c.eventLogs[path]
+	c.mu.Unlock()
+	if ok && entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
+		return entry.events
+	}
+	if ok && entry.last != nil && info.Size() >= entry.offset {
+		if content, readErr := readFileFrom(path, entry.offset); readErr == nil {
+			consumed := lastCompleteLineEnd(content)
+			applyEventLogBytes(entry.last, &entry.order, content[:consumed])
+			entry.offset += int64(consumed)
+			entry.size = info.Size()
+			entry.modTime = info.ModTime()
+			entry.events = eventsFromEventLogFold(entry.last, entry.order)
+			entry.at = now
+			c.mu.Lock()
+			c.eventLogs[path] = entry
+			c.mu.Unlock()
+			return entry.events
+		}
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	consumed := lastCompleteLineEnd(content)
+	last := map[string]whoNeedsMeEventLine{}
+	order := make([]string, 0)
+	applyEventLogBytes(last, &order, content[:consumed])
+	events := eventsFromEventLogFold(last, order)
+	c.mu.Lock()
+	c.eventLogs[path] = eventLogFoldEntry{
+		size:    info.Size(),
+		modTime: info.ModTime(),
+		offset:  int64(consumed),
+		last:    last,
+		order:   order,
+		events:  events,
+		at:      now,
+	}
+	pruneEventLogsLocked(c.eventLogs, now)
+	c.mu.Unlock()
+	return events
+}
+
+// readFileFrom reads a file's bytes from offset to the end.
+func readFileFrom(path string, offset int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(file)
+}
+
+// lastCompleteLineEnd is the index just past the last newline in data, or 0
+// when the data carries no complete line yet (a partial tail is left for the
+// next read rather than decoded mid-line).
+func lastCompleteLineEnd(data []byte) int {
+	for i := len(data) - 1; i >= 0; i-- {
+		if data[i] == '\n' {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// applyEventLogBytes folds complete event-log lines into the (last, order)
+// state: the last record per item id wins, and an item id enters order once.
+func applyEventLogBytes(last map[string]whoNeedsMeEventLine, order *[]string, data []byte) {
+	for _, raw := range strings.Split(string(data), "\n") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var line whoNeedsMeEventLine
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			continue
+		}
+		if line.ItemID == "" {
+			continue
+		}
+		if _, seen := last[line.ItemID]; !seen {
+			*order = append(*order, line.ItemID)
+		}
+		last[line.ItemID] = line
+	}
+}
+
+// eventsFromEventLogFold projects the folded state into its open items.
+func eventsFromEventLogFold(
+	last map[string]whoNeedsMeEventLine,
+	order []string,
+) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(order))
+	for _, id := range order {
+		line := last[id]
+		if line.Type != "open" {
+			continue
+		}
+		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
+			continue
+		}
+		out = append(out, eventFromLine(line))
+	}
+	return out
+}
+
+// pruneEventLogsLocked keeps the event-log fold cache bounded the same way.
+func pruneEventLogsLocked(entries map[string]eventLogFoldEntry, now time.Time) {
+	if len(entries) <= whoNeedsMeCacheMaxEntries {
+		return
+	}
+	for path, entry := range entries {
+		if now.Sub(entry.at) >= whoNeedsMeTurnCacheTTL {
+			delete(entries, path)
+		}
+	}
+	for len(entries) > whoNeedsMeCacheMaxEntries {
+		oldestPath := ""
+		var oldest time.Time
+		for path, entry := range entries {
+			if oldestPath == "" || entry.at.Before(oldest) {
+				oldestPath, oldest = path, entry.at
+			}
+		}
+		if oldestPath == "" {
+			return
+		}
+		delete(entries, oldestPath)
+	}
 }
 
 // pruneFileEventsLocked keeps the per-file fold cache bounded: expired entries
