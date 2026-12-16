@@ -212,6 +212,12 @@ func (a *attentionStore) applyEvidenceVerdict(
 		); err != nil {
 			return false, errors.Wrap(ctx, err, "remove answered index entry failed")
 		}
+		if err := a.removeIndexKey(
+			ctx, tx, a.answeredByProducerIndex,
+			answeredByProducerIndexKey(item.ProducerID, *item), "answered-by-producer",
+		); err != nil {
+			return false, errors.Wrap(ctx, err, "remove answered-by-producer index entry failed")
+		}
 	}
 	// ⚠️ The expiry must be re-armed. A parked item keeps the producer's original
 	// ExpiresAt, and only OpenState items are renewed by the live sweep — so the

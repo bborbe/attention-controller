@@ -252,12 +252,16 @@ should be re-based on `states_per_manager_pass`.
 
 ### The answered-history read
 
-The wake job reads the answered park-answer view with ONE `HistoryJSON` walk per pass over the
-**union** of every unparked manager's parked producer set (`prepareAnsweredUnion`), then filters
-that decoded view per manager to its own producer set (`managerAnswerViewFor`) before the tracker
-observes it. Previously the read was taken once per distinct producer set per pass, so a pass with
-N managers parking different workers walked the whole history index N times. The per-manager
-filtering is what keeps the `#555` invariant: a manager only ever sees the answers for its own
+The wake job reads the answered park-answer view with ONE `AnsweredByProducersJSON` walk per pass
+over the **union** of every unparked manager's parked producer set (`prepareAnsweredUnion`), then
+filters that decoded view per manager to its own producer set (`managerAnswerViewFor`) before the
+tracker observes it. The read walks the producer-keyed answered index
+(`attention-answered-by-producer`, keyed by `producer_id` + the time-ordered item key) — one
+reverse cursor per producer over its own prefix — not the whole history index, which used to cost a
+`bytes.Contains` scan over every row's value for one or two producers. Previously the read was
+taken once per distinct producer set per pass, so a pass with N managers parking different workers
+walked the whole history index N times. The per-manager filtering is what keeps the `#555`
+invariant: a manager only ever sees the answers for its own
 producers (and their 8-char `park:` session aliases), never another manager's. A failed read
 leaves the union view nil, which suppresses the re-post rather than firing it. The read is per
 pass — no cache is carried across passes, so a fresh answer is seen on the next pass. Its duration

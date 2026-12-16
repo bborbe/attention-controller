@@ -118,6 +118,14 @@ func (n *notifyingAttentionStore) HistoryJSON(
 	return n.store.HistoryJSON(ctx, limit, offset, filters...)
 }
 
+// AnsweredByProducersJSON delegates and never signals: it is a counting read.
+func (n *notifyingAttentionStore) AnsweredByProducersJSON(
+	ctx context.Context,
+	producers []ProducerID,
+) ([]byte, error) {
+	return n.store.AnsweredByProducersJSON(ctx, producers)
+}
+
 // HistoryCreatedSince delegates and never signals: it is a counting read.
 func (n *notifyingAttentionStore) HistoryCreatedSince(
 	ctx context.Context,

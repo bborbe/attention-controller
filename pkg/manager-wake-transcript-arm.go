@@ -18,8 +18,8 @@ import (
 // unit — everything here is reached only through `wake()` → `wakeTranscript`.
 
 // prepareTranscriptArm takes the transcript arm's shared reads once for the pass:
-// the one GateStates call, the open view and (lazily, in managerStoreViews) the
-// park-answer read.
+// the one GateStates call, the open view and the park-answer read
+// (prepareAnsweredUnion, one AnsweredByProducersJSON walk over the union).
 //
 // ⚠️ It runs BEFORE the manager loop, and that placement is the fix. Every input
 // here except the session list is pass-level, and the session list is the union
@@ -66,7 +66,7 @@ func (p *wakePass) prepareTranscriptArm() {
 
 // prepareAnsweredUnion takes the pass's ONE answered-history read: the union of
 // every unparked manager's parked producer set. managerStoreViews then filters
-// this view per manager, so one HistoryJSON walk covers every manager where the
+// this view per manager, so one AnsweredByProducersJSON walk covers every manager where the
 // per-set read walked the whole history index once per distinct producer set.
 //
 // ⚠️ It is taken only when some manager has a parked session: an idle arm must
@@ -94,16 +94,13 @@ func (p *wakePass) prepareAnsweredUnion() {
 		unionIDs = append(unionIDs, id)
 	}
 	sort.Slice(unionIDs, func(i, j int) bool { return unionIDs[i] < unionIDs[j] })
-	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
-	// additionally decodes the whole body into `Items` — and this page is ~7 MB of
-	// ~10,000 rows against an Item of ~30 fields, while the view below keeps four
-	// of them for a few hundred sessions. That whole-page unmarshal measured
-	// 20.73 % of the wake path (v0.147.3, pid 54249); HistoryJSON serves the cached
-	// body with no decode at all, so the only decode left is the narrow row below.
+	// ⚠️ AnsweredByProducersJSON, not HistoryJSON with a producer filter: the
+	// filter path walked the whole history index (~10k rows, `bytes.Contains`
+	// over every value) to find one or two producers — 0.94 s of the 1.13 s
+	// HistoryJSON in the after3 profile (2026-12-16 13:23 UTC). The producer-keyed
+	// answered index visits only the requested producers' answered rows.
 	startedAt := p.job.currentDateTimeGetter.Now()
-	body, err := p.job.store.HistoryJSON(
-		p.ctx, 0, 0, HistoryFilter{Producers: unionIDs},
-	)
+	body, err := p.job.store.AnsweredByProducersJSON(p.ctx, unionIDs)
 	if err != nil {
 		p.stats.storeViewsS += p.job.currentDateTimeGetter.Now().
 			Sub(startedAt).
@@ -290,5 +287,5 @@ func managerOpenView(items Items) *ManagerOpenView {
 }
 
 // managerAnswerView lives in manager-answer-view.go: it takes the page BODY and
-// decodes it narrowly, which is why managerStoreViews hands it HistoryJSON's
+// decodes it narrowly, which is why prepareAnsweredUnion hands it AnsweredByProducersJSON's
 // output rather than a decoded `Items`.
