@@ -228,6 +228,32 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			Expect(drained).To(BeEmpty())
 		})
 
+		It("drains a card whose delivery predates the pending record", func() {
+			// A delivery that predates this record must not suppress the drain: a
+			// card delivered once and re-opened is owed a fresh wake.
+			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
+			Expect(err).To(BeNil())
+			Expect(store.AppendWakeEvent(ctx, pkg.WakeEvent{
+				ItemID:         item.ItemID,
+				ManagerSession: "manager-1",
+				Carrier:        pkg.WakeCarrierTypedLine,
+				Kind:           pkg.WakeDelivered,
+				At:             libtime.NewCurrentDateTime().Now().Add(libtime.Duration(-60 * 1e9)),
+			})).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
+
+			drained, err := store.DrainPendingWakes(ctx, "manager-1")
+			Expect(err).To(BeNil())
+			Expect(drained).To(HaveLen(1))
+		})
+
 		It("drops a wake whose item is no longer open, and still deletes its record", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
