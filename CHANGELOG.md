@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.1
 
 - fix: **the manager-wake pass queues a wake at card creation, and the drain skips a card the typed arm already delivered.** Measured 2026-12-13 on the live emission log: the store drain's p50 delivery latency was 231 s against an 81 s turn gap, and the enqueue leg — `created_at` to the moment the card is persisted as a pending wake — carried 90% of the excess (p50 135 s of 150 s). The wake was persisted only from `persistDeferredWakes`, which runs from `deferBatch` after a pass has tried and failed to type the card, so a card sat unqueued for over a turn. `enqueue` now calls `PutPendingWake` as the card enters the batch, so the drain can deliver it at the manager's next POST while the typed arm is still deferring. Exactly-once is kept by the drain: `drainPendingWake` skips a card that has a `WakeDelivered` event since its creation (`reservePendingWake`, via `wakeDeliveredSinceTx`), and a successful type still clears the record (`clearDeliveredWakes`). Change set: `pkg/manager-wake-job.go`, `pkg/attention-store-pending-wake.go`, `pkg/manager-wake-job_test.go`, `CHANGELOG.md`. Task: 889963bb-e693-4b01-a9de-6eb9b70691ef
 
