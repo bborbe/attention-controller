@@ -235,6 +235,7 @@ func (a *attentionStore) markIndexesBuilt(ctx context.Context, tx libkv.Tx) erro
 		{a.openIndex, openIndexMarkerKey, "open"},
 		{a.dedupIndex, dedupIndexMarkerKey, "dedup"},
 		{a.answeredIndex, answeredIndexMarkerKey, "answered"},
+		{a.answeredByProducerIndex, answeredByProducerIndexMarkerKey, "answered-by-producer"},
 	} {
 		if err := index.store.Add(ctx, tx, index.key, Item{}); err != nil {
 			return errors.Wrapf(ctx, err, "mark %s index built failed", index.name)
@@ -243,11 +244,12 @@ func (a *attentionStore) markIndexesBuilt(ctx context.Context, tx libkv.Tx) erro
 	return nil
 }
 
-// reconcileIndexes brings ALL FIVE derived indexes in line with one item: the
+// reconcileIndexes brings ALL SIX derived indexes in line with one item: the
 // live index holds everything not closed, the open-only index holds open items
 // only, the dedup index holds open items keyed by producer and dedup key, the
-// answered index holds one entry per answered ASK, and the history index holds
-// everything, keyed by creation time.
+// answered index holds one entry per answered ASK, the answered-by-producer
+// index holds every answered item keyed by producer and time, and the history
+// index holds everything, keyed by creation time.
 //
 // ⚠️ One function for all five rather than five call sites that must agree. An
 // item moving between states has to leave one index as it enters the other, and
@@ -284,6 +286,12 @@ func (a *attentionStore) reconcileIndexes(
 	// reconcileAnsweredIndex — because the generic remove-on-unworthy would erase
 	// the record when a re-raise (an open item) is written.
 	if err := a.reconcileAnsweredIndex(ctx, tx, item); err != nil {
+		return err
+	}
+	// ⚠️ The answered-by-producer index is per ITEM (its key carries the item
+	// id), so the generic add/remove reconcile is correct: an item whose
+	// AnsweredAt is cleared leaves the index on its next write.
+	if err := a.reconcileAnsweredByProducerIndex(ctx, tx, item); err != nil {
 		return err
 	}
 	// ⚠️ History is the one index whose predicate is constant — every item belongs
@@ -415,6 +423,16 @@ func (a *attentionStore) removeIndexEntry(
 	if item.AnsweredAt != nil {
 		if err := a.removeIndexKey(
 			ctx, tx, a.answeredIndex, askIdentity(*item), "answered",
+		); err != nil {
+			return err
+		}
+		// The item is GONE, so no later putItem reconcile can repair a missing
+		// removal: an entry left behind would be returned by
+		// AnsweredByProducersJSON until a rebuild, which never runs while the
+		// marker is set.
+		if err := a.removeIndexKey(
+			ctx, tx, a.answeredByProducerIndex,
+			answeredByProducerIndexKey(item.ProducerID, *item), "answered-by-producer",
 		); err != nil {
 			return err
 		}

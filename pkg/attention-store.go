@@ -110,6 +110,19 @@ type AttentionStore interface {
 		filters ...HistoryFilter,
 	) ([]byte, error)
 
+	// AnsweredByProducersJSON returns every answered item of the requested
+	// producers as one JSON array, newest-first within each producer (producers
+	// in sorted order), in the same row shape HistoryJSON serves.
+	//
+	// ⚠️ It walks the producer-keyed answered index — one reverse cursor per
+	// producer over its own prefix — never the whole history index, so a
+	// producer-filtered answered read costs that producer's rows rather than
+	// every row in the store. The wake job's answered view is its caller.
+	AnsweredByProducersJSON(
+		ctx context.Context,
+		producers []ProducerID,
+	) ([]byte, error)
+
 	// HistoryCreatedSince returns every item whose CreatedAt is at or after
 	// since, in ANY state, newest-first.
 	//

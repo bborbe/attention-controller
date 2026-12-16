@@ -573,7 +573,7 @@ type wakePass struct {
 	// over the UNION of every unparked manager's parked producer set. It is never
 	// served unfiltered: managerStoreViews filters it per manager through
 	// managerAnswerViewFor, so each manager still sees only its own producer
-	// set's answers — the #555 invariant holds while one HistoryJSON walk covers
+	// set's answers — the #555 invariant holds while one AnsweredByProducersJSON walk covers
 	// every manager. Nil means the read failed or nothing was parked.
 	transcriptAnsweredUnion *ManagerAnswerView
 	// stats is this pass's work tally and per-stage time, logged once at the end

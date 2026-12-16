@@ -40,6 +40,9 @@ func NewAttentionStore(
 		answeredIndex: libkv.NewStoreTx[string, Item](
 			attentionAnsweredIndexBucketName,
 		),
+		answeredByProducerIndex: libkv.NewStoreTx[string, Item](
+			attentionAnsweredByProducerIndexBucketName,
+		),
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
@@ -225,13 +228,14 @@ func (o decisionRecordWriterOption) applyAttentionStoreOption(store *attentionSt
 }
 
 type attentionStore struct {
-	store         libkv.StoreTx[string, Item]
-	liveIndex     libkv.StoreTx[string, Item]
-	openIndex     libkv.StoreTx[string, Item]
-	historyIndex  libkv.StoreTx[string, Item]
-	dedupIndex    libkv.StoreTx[string, Item]
-	answeredIndex libkv.StoreTx[string, Item]
-	attempts      libkv.StoreTx[string, DeliveryAttempt]
+	store                   libkv.StoreTx[string, Item]
+	liveIndex               libkv.StoreTx[string, Item]
+	openIndex               libkv.StoreTx[string, Item]
+	historyIndex            libkv.StoreTx[string, Item]
+	dedupIndex              libkv.StoreTx[string, Item]
+	answeredIndex           libkv.StoreTx[string, Item]
+	answeredByProducerIndex libkv.StoreTx[string, Item]
+	attempts                libkv.StoreTx[string, DeliveryAttempt]
 	// submitIntents holds the line+offset a delivery typed, written BEFORE the
 	// Enter so a restart can tell "transcript lagging" from "did not land".
 	submitIntents libkv.StoreTx[string, SubmitIntent]
