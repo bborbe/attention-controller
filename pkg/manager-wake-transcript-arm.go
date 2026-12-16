@@ -61,6 +61,67 @@ func (p *wakePass) prepareTranscriptArm() {
 	}
 	p.transcriptStates = bySession
 	p.transcriptArmReady = true
+	p.prepareAnsweredUnion()
+}
+
+// prepareAnsweredUnion takes the pass's ONE answered-history read: the union of
+// every unparked manager's parked producer set. managerStoreViews then filters
+// this view per manager, so one HistoryJSON walk covers every manager where the
+// per-set read walked the whole history index once per distinct producer set.
+//
+// ⚠️ It is taken only when some manager has a parked session: an idle arm must
+// not depend on the store being up.
+func (p *wakePass) prepareAnsweredUnion() {
+	union := make(map[ProducerID]struct{})
+	for _, manager := range p.managers {
+		if _, parked := p.job.parks[manager]; parked {
+			continue
+		}
+		states := p.statesFor(manager)
+		parked := managerParkedSessions(states)
+		if len(parked) == 0 {
+			continue
+		}
+		for _, id := range managerParkedProducers(states, parked) {
+			union[id] = struct{}{}
+		}
+	}
+	if len(union) == 0 {
+		return
+	}
+	unionIDs := make([]ProducerID, 0, len(union))
+	for id := range union {
+		unionIDs = append(unionIDs, id)
+	}
+	sort.Slice(unionIDs, func(i, j int) bool { return unionIDs[i] < unionIDs[j] })
+	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
+	// additionally decodes the whole body into `Items` — and this page is ~7 MB of
+	// ~10,000 rows against an Item of ~30 fields, while the view below keeps four
+	// of them for a few hundred sessions. That whole-page unmarshal measured
+	// 20.73 % of the wake path (v0.147.3, pid 54249); HistoryJSON serves the cached
+	// body with no decode at all, so the only decode left is the narrow row below.
+	startedAt := p.job.currentDateTimeGetter.Now()
+	body, err := p.job.store.HistoryJSON(
+		p.ctx, 0, 0, HistoryFilter{Producers: unionIDs},
+	)
+	if err != nil {
+		p.stats.storeViewsS += p.job.currentDateTimeGetter.Now().
+			Sub(startedAt).
+			Duration().
+			Seconds()
+		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
+		return
+	}
+	answered, err := managerAnswerView(p.ctx, body)
+	p.stats.storeViewsS += p.job.currentDateTimeGetter.Now().
+		Sub(startedAt).
+		Duration().
+		Seconds()
+	if err != nil {
+		glog.Warningf("job=manager-wake action=answered_decode_error error=%v", err)
+		return
+	}
+	p.transcriptAnsweredUnion = answered
 }
 
 // trackedSessions is the union of every unparked manager's tracked set — the one
@@ -174,29 +235,17 @@ func (p *wakePass) managerStoreViews(
 	// from the first parked manager and served to the rest, so a manager with a
 	// different parked worker re-posted an already-answered park — the exact defect
 	// this read removes (bot review on #555, chunk 2). Managers parking the same
-	// sessions still share one store read.
+	// sessions still share one filtered view. The union read in
+	// prepareAnsweredUnion is safe ONLY because every manager receives its own
+	// filtered slice (managerAnswerViewFor) — never the union itself.
 	key := managerProducerSetKey(fullIDs)
 	if p.transcriptAnsweredByKey != nil {
 		if cached, ok := p.transcriptAnsweredByKey[key]; ok {
 			return open, cached
 		}
 	}
-	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
-	// additionally decodes the whole body into `Items` — and this page is ~7 MB of
-	// ~10,000 rows against an Item of ~30 fields, while the view below keeps four
-	// of them for a few hundred sessions. That whole-page unmarshal measured
-	// 20.73 % of the wake path (v0.147.3, pid 54249); HistoryJSON serves the cached
-	// body with no decode at all, so the only decode left is the narrow row below.
-	body, err := p.job.store.HistoryJSON(
-		p.ctx, 0, 0, HistoryFilter{Producers: fullIDs},
-	)
-	if err != nil {
-		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
-		return open, nil
-	}
-	answered, err := managerAnswerView(p.ctx, body)
-	if err != nil {
-		glog.Warningf("job=manager-wake action=answered_decode_error error=%v", err)
+	answered := p.transcriptAnsweredUnion.managerAnswerViewFor(fullIDs)
+	if answered == nil {
 		return open, nil
 	}
 	if p.transcriptAnsweredByKey == nil {

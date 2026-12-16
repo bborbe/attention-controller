@@ -559,7 +559,7 @@ type wakePass struct {
 	// transcriptOpen is `managerOpenView(p.items)`, built once: it reads only
 	// pass-level input, so it is identical for every manager.
 	transcriptOpen *ManagerOpenView
-	// transcriptAnsweredByKey caches the park-answer read PER PRODUCER SET.
+	// transcriptAnsweredByKey caches the park-answer view PER PRODUCER SET.
 	// It is still taken only when a manager actually has a parked session.
 	//
 	// ⚠️ Keyed, not a single bool. A pass-wide bool was computed from the FIRST
@@ -569,6 +569,13 @@ type wakePass struct {
 	// the sorted producer id set, so two managers parking the same sessions share
 	// one read and different sets never share an answer.
 	transcriptAnsweredByKey map[string]*ManagerAnswerView
+	// transcriptAnsweredUnion is the pass's ONE answered-history read, taken
+	// over the UNION of every unparked manager's parked producer set. It is never
+	// served unfiltered: managerStoreViews filters it per manager through
+	// managerAnswerViewFor, so each manager still sees only its own producer
+	// set's answers — the #555 invariant holds while one HistoryJSON walk covers
+	// every manager. Nil means the read failed or nothing was parked.
+	transcriptAnsweredUnion *ManagerAnswerView
 	// stats is this pass's work tally and per-stage time, logged once at the end
 	// as action=pass_elapsed. ⚠️ It exists because the job could not say WHERE a
 	// pass's time went: between `keeps()`, the enqueue condition, the flush gate

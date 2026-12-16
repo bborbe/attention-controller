@@ -76,6 +76,7 @@ func (f *fakeMessageWrapper) AnswerViaWrapper(
 	_ string,
 	_ string,
 	_ *string,
+	_ string,
 ) (pkg.DeliveryVerdict, string) {
 	return pkg.DeliveryOK, "scripted answer"
 }
