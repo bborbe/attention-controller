@@ -176,16 +176,18 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(feed.BoardMissing[0].SessionID).To(Equal("sess-bbbb"))
 
 		// last_closers: one row per session. A and D carry an approve closer
-		// (ask); B (a question with no transcript) and C (idle) read none.
-		Expect(feed.LastClosers).To(HaveLen(4))
+		// (ask); C (idle) reads none. B (the uncarded question) is board_missing
+		// and never gets a last-closers row — the script builds last-closers from
+		// `needs`, which with a healthy store holds only the store-backed rows.
+		Expect(feed.LastClosers).To(HaveLen(3))
 		classes := map[string]string{}
 		for _, row := range feed.LastClosers {
 			classes[row.SessionID] = row.Class
 		}
 		Expect(classes).To(HaveKeyWithValue("sess-aaaa", "ask"))
 		Expect(classes).To(HaveKeyWithValue("sess-dddd", "ask"))
-		Expect(classes).To(HaveKeyWithValue("sess-bbbb", "none"))
 		Expect(classes).To(HaveKeyWithValue("sess-cccc", "none"))
+		Expect(classes).NotTo(HaveKey("sess-bbbb"))
 
 		// Shape (SC5): every section is a typed list, and no row carries a
 		// pre-rendered table row or a newline.

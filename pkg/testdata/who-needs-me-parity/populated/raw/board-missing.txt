@@ -1,0 +1,5 @@
+
+Board card missing (1)  — parked, but the board carries no card
+  [  30] 8993h48m  name-sess-bbbb                                      awaiting-operator [board-card-missing] · question: Answer me
+         —:— · —
+         wezterm cli activate-pane --pane-id 30

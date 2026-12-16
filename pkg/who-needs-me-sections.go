@@ -131,7 +131,7 @@ func (r *whoNeedsMeReader) buildSections(
 		Reapable:       collectReapable(enriched, now),
 		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
 		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
-		LastClosers:    collectLastClosers(enriched, now),
+		LastClosers:    collectLastClosers(enriched, openPanes, carded, storeOK, now),
 		Stuck:          collectStuck(r.loadTools(), now),
 	}
 	sortSections(&sections)
@@ -275,10 +275,22 @@ func collectBoardMissing(
 
 // collectLastClosers is the `Last closers` section: one row per session, newest
 // wins — the digest's CLOSERS source.
-func collectLastClosers(enriched []enrichedNeed, now time.Time) []WhoNeedsMeSectionRow {
+func collectLastClosers(
+	enriched []enrichedNeed,
+	openPanes map[string]struct{},
+	carded map[string]struct{},
+	storeOK bool,
+	now time.Time,
+) []WhoNeedsMeSectionRow {
 	bySession := map[string]enrichedNeed{}
 	for _, e := range enriched {
 		if e.answered() || e.ev.SessionID == "" {
+			continue
+		}
+		// The script builds last-closers from `needs`, which with a healthy store
+		// holds only the store-backed rows: an event-only open gate is reported
+		// under board_missing instead and never gets a last-closers row.
+		if storeOK && e.isOpenGate(openPanes, false) && !e.cardedIn(carded) {
 			continue
 		}
 		if prior, ok := bySession[e.ev.SessionID]; !ok || e.tsSeconds() > prior.tsSeconds() {
