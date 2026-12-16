@@ -84,9 +84,16 @@ type fileEventsCacheEntry struct {
 
 // eventLogFoldEntry is the incremental fold state of one event-log file: the
 // bytes consumed so far and the last record per item id those bytes decoded to.
+// eventLogOverlapBytes is how many bytes before the fold offset are kept and
+// re-read to prove an in-place rewrite did not change the prefix. A truncate-
+// then-regrow of the same inode can reach a size >= the cached offset with
+// different content; the overlap check turns that case into a full fold.
+const eventLogOverlapBytes = 64
+
 type eventLogFoldEntry struct {
 	info   os.FileInfo
 	offset int64
+	tail   []byte
 	last   map[string]whoNeedsMeEventLine
 	order  []string
 	events []whoNeedsMeEvent
@@ -364,14 +371,24 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 		entry.info.ModTime().Equal(info.ModTime()) && os.SameFile(entry.info, info) {
 		return entry.events
 	}
-	// Incremental append only when it is the SAME file (SameFile) that only grew;
-	// a replaced file (different inode, even when larger) falls through to a
-	// full fold.
+	// Incremental append only when it is the SAME file (SameFile) that only grew
+	// AND the overlap bytes before the cached offset are unchanged: a replaced
+	// file (different inode) or an in-place truncate-then-regrow that reaches a
+	// size >= the offset falls through to a full fold.
 	if ok && entry.last != nil && os.SameFile(entry.info, info) && info.Size() >= entry.offset {
-		if content, readErr := c.readFrom(path, entry.offset); readErr == nil {
-			consumed := lastCompleteLineEnd(content)
-			applyEventLogBytes(entry.last, &entry.order, content[:consumed])
+		overlap := len(entry.tail)
+		start := entry.offset - int64(overlap)
+		if start < 0 {
+			start = 0
+			overlap = int(entry.offset)
+		}
+		if content, readErr := c.readFrom(path, start); readErr == nil &&
+			len(content) >= overlap && bytesEqual(content[:overlap], entry.tail) {
+			data := content[overlap:]
+			consumed := lastCompleteLineEnd(data)
+			applyEventLogBytes(entry.last, &entry.order, data[:consumed])
 			entry.offset += int64(consumed)
+			entry.tail = tailBytes(append(append([]byte{}, entry.tail...), data[:consumed]...))
 			entry.info = info
 			entry.events = eventsFromEventLogFold(entry.last, entry.order)
 			entry.at = now
@@ -391,6 +408,7 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 	c.eventLogs[path] = eventLogFoldEntry{
 		info:   info,
 		offset: int64(consumed),
+		tail:   tailBytes(content[:consumed]),
 		last:   last,
 		order:  order,
 		events: events,
@@ -398,6 +416,27 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 	}
 	pruneEventLogsLocked(c.eventLogs, now)
 	return events
+}
+
+// tailBytes keeps at most eventLogOverlapBytes bytes from the end of data.
+func tailBytes(data []byte) []byte {
+	if len(data) <= eventLogOverlapBytes {
+		return append([]byte(nil), data...)
+	}
+	return append([]byte(nil), data[len(data)-eventLogOverlapBytes:]...)
+}
+
+// bytesEqual reports whether two byte slices hold the same bytes.
+func bytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // readFileFrom reads a file's bytes from offset to the end.

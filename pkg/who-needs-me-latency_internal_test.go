@@ -484,7 +484,8 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(first).To(HaveLen(1))
 		Expect(bytesRead).To(Equal(0), "the first fold reads the whole file, not from an offset")
 
-		// Append a new open item: the incremental fold reads ONLY the appended bytes.
+		// Append a new open item: the incremental fold reads the overlap prefix
+		// plus ONLY the appended bytes.
 		appended := latencyEvent("s1", "a2", "", "gate2", now.Unix()) + "\n"
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 		Expect(err).To(BeNil())
@@ -493,12 +494,13 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(f.Close()).To(Succeed())
 		second := reader.caches.cachedEventLogFold(path, now)
 		Expect(second).To(HaveLen(2))
-		Expect(bytesRead).To(Equal(len(appended)), "only the appended bytes are read")
+		Expect(bytesRead).To(Equal(eventLogOverlapBytes+len(appended)),
+			"only the overlap prefix and the appended bytes are read")
 
 		// Unchanged file: served from the cache, no read.
 		third := reader.caches.cachedEventLogFold(path, now)
 		Expect(third).To(HaveLen(2))
-		Expect(bytesRead).To(Equal(len(appended)))
+		Expect(bytesRead).To(Equal(eventLogOverlapBytes + len(appended)))
 
 		// Close the first item: the next fold drops it.
 		closed := `{"type":"close","item_id":"a1"}` + "\n"
@@ -527,5 +529,15 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		sixth := reader.caches.cachedEventLogFold(path, now)
 		Expect(sixth).To(HaveLen(1))
 		Expect(sixth[0].ItemID).To(Equal("c1"))
+
+		// An in-place rewrite (same inode) that reaches a size >= the old offset
+		// is caught by the overlap bytes and folded whole, not read as an append.
+		writeLatencyFile(path,
+			latencyEvent("s1", "d1", "", "gate-d1", now.Unix())+"\n"+
+				latencyEvent("s1", "d2", "", "gate-d2", now.Unix())+"\n")
+		seventh := reader.caches.cachedEventLogFold(path, now)
+		Expect(seventh).To(HaveLen(2))
+		Expect(seventh[0].ItemID).To(Equal("d1"))
+		Expect(seventh[1].ItemID).To(Equal("d2"))
 	})
 })
