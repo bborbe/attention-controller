@@ -826,12 +826,12 @@ func foldToolFile(path string) []whoNeedsMeEvent {
 	return []whoNeedsMeEvent{ev}
 }
 
-// foldEventLogFile folds one append-only event log the way the script's
-// load_events does: every `open` line is kept, its `state` is `answered` when a
-// close line followed it, and the last `open` line wins for the fields. Keeping
-// the answered records is load-bearing — a store item whose log line was closed
-// still takes its event-time `event`/`pane` fields from the open record, which
-// is what makes a store-backed Stop panel render.
+// foldEventLogFile folds one append-only event log keeping every `open` line
+// (the script's load_events population) with the LAST record deciding the state:
+// an item whose last record is a close reads `answered`, and an open after a
+// close re-opens it. Keeping the answered records is load-bearing — a store item
+// whose log line was closed still takes its event-time `event`/`pane` fields from
+// the open record, which is what makes a store-backed Stop panel render.
 func foldEventLogFile(path string) []whoNeedsMeEvent {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -857,6 +857,11 @@ func foldEventLogFile(path string) []whoNeedsMeEvent {
 				order = append(order, line.ItemID)
 			}
 			opened[line.ItemID] = line
+			// A later open re-opens an item a close had ended: the LAST record
+			// decides the state, so a re-asked gate (same deterministic item_id)
+			// stays open rather than being permanently answered by an earlier
+			// close line.
+			delete(closed, line.ItemID)
 			continue
 		}
 		closed[line.ItemID] = struct{}{}

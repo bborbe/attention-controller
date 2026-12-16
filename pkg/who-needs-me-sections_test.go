@@ -543,6 +543,36 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		},
 	)
 
+	It(
+		"keeps an item re-opened after a close (last record decides the state)",
+		func() {
+			nowUnix := stdtime.Now().Unix()
+			paneMap = map[int]pkg.Pane{70: {PaneID: 70}}
+			writeFile(
+				filepath.Join(sessionsDir, "sess-reopen.json"),
+				registryEntry("sess-reopen", "name-sess-reopen", "idle"),
+			)
+			// open -> close -> open on the SAME item id (a re-asked gate reuses the
+			// deterministic session:kind:detail hash). The last record is open, so
+			// the gate is live and must stay in the sections.
+			writeFile(filepath.Join(stateDir, "sess-reopen.events.jsonl"),
+				fmt.Sprintf(
+					`{"type":"open","item_id":"r1","session_id":"sess-reopen","kind":"question","detail":"Re-asked?","pane":"70","ts":%d}`,
+					nowUnix-300,
+				)+"\n"+`{"type":"close","item_id":"r1"}`+"\n"+
+					fmt.Sprintf(
+						`{"type":"open","item_id":"r1","session_id":"sess-reopen","kind":"question","detail":"Re-asked?","pane":"70","ts":%d}`,
+						nowUnix-100,
+					)+"\n")
+			store := &mocks.AttentionStore{}
+			store.ReadReturns(pkg.Items{}, nil)
+			feed, err := newReader(store).Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.BoardMissing).To(HaveLen(1), "the re-opened gate is live")
+			Expect(feed.BoardMissing[0].SessionID).To(Equal("sess-reopen"))
+		},
+	)
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row
