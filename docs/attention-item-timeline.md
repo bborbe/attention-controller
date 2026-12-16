@@ -100,3 +100,9 @@ Two consequences an implementer must not miss:
 
 - **The marker keeps its class and its row-level position.** This widens one predicate; it does not add a second element and does not move the marker into the info panel.
 - **A shipped test asserts the old behaviour and changes with this.** `pkg/handler/attention-undeliverable-page_test.go` has a case asserting a `never_attempted` row carries no marker. That assertion is the one this change inverts; the `delivered` and `held` cases stay as they are.
+
+### A held card whose question provably ended closes as `failed_closed`
+
+A HELD card (open + `answered_at`) whose question provably ended — the session record no longer holds it open, or the hook's close event cleared its gate — is closed with `answer_delivery: failed_closed`. The close preserves the answer fields on the closed card and writes a `failed` attempt under carrier `watcher:question-ended`. It is terminal: a closed card is never reopened, and re-answering is impossible because no menu remains.
+
+`failed_closed` is distinct from `failed_returned`: `failed_returned` reopens the card because the question might still be open, while `failed_closed` records that the question is gone. Both make `boardRow.Undeliverable()` and the frontend delivery-outbox badge (`frontend/src/deliveryOutbox.ts`) treat the card as failed. The transition no-ops on closed, delivered, accepted, `sent_unrecorded`, stale-`answered_at`, and unanswered cards.

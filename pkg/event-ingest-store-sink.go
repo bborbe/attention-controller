@@ -75,6 +75,12 @@ type eventIngestStore interface {
 		answeredBy string,
 		answeredClient *AnsweredClient,
 	) (*Item, error)
+	CloseUndeliveredQuestionEnded(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
 }
 
 // StoreEventSink writes the ingest's records into the attention store.
@@ -411,15 +417,21 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 			continue
 		}
 		// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
-		// arm has not carried yet. This event close names no arm, so it is the
-		// producer-side clear and must not retire the card: the hold owns that
-		// transition, and a close here abandons the answer while the asking
-		// session is still parked. The store refuses the same write; skipping
-		// here keeps the refusal out of the job's error log, where it would read
-		// as a store fault rather than a deliberate no-op.
+		// arm has not carried yet. This close event says the question's gate
+		// CLEARED: the question is over, so there is no menu left to type the
+		// answer into and the hold can only retry to the bound and reopen a card
+		// nobody can answer. Close it as undelivered with the answer preserved
+		// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
 		if heldCard(item) {
-			glog.V(3).Infof(
-				"job=attention-watcher action=close_skip_held item=%s (answer undelivered)",
+			if _, err := s.store.CloseUndeliveredQuestionEnded(
+				ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+			); err != nil {
+				return errors.Wrapf(
+					ctx, err, "close undelivered question-ended %s failed", item.ItemID,
+				)
+			}
+			glog.V(2).Infof(
+				"job=attention-watcher action=close_question_ended item=%s",
 				item.ItemID,
 			)
 			return nil
