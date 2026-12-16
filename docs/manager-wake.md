@@ -165,6 +165,105 @@ subject — and the unchanged *handle it now* otherwise. That half ships with
 unconditional *handle them now* header.
 
 
+## The output-equivalence probe
+
+The per-pass `GateStates` fix (PR #560) moved the transcript arm's cost without changing its
+output: `prepareTranscriptArm` takes one shared `GateStates` call per pass and `statesFor(manager)`
+projects that reading onto the manager's tracked set, where the pre-fix code called
+`GateStates(trackedFor(manager))` once per manager. Grading "the output was preserved" on the raw
+`kept` / `flushed` means does **not** work: both track the board's open-item population, which
+fell from `items` p50 ~126 to ~15–18 between the windows, so one ±10 % band flipped sign between
+two consecutive post-fix windows (`kept` +12.4 % then −10.9 %). Those means measure the population,
+not the fix.
+
+**The statistic.** `states_per_manager_pass` — the gate states the transcript arm projects and
+hands to `tracker.Observe`, divided by the work the arm actually does:
+
+```
+states_per_manager_pass = Σ_passes Σ_managers |statesFor(manager)| / (managers × passes)
+```
+
+- **Numerator** — `|statesFor(manager)|`, the states projected for one manager (`statesFor` is the
+  transcript arm's projection of the shared `GateStates` reading onto `trackedFor(manager)`).
+- **Denominator** — `managers × passes`: one `tracker.Observe` call per manager per pass. That is
+  the arm's work, so the statistic is comparable across board shapes.
+- **Why it does not track the population** — `GateStates` returns one `ManagerGateState` per
+  requested tracked session whatever that session's decision is, so the projected state count is
+  the tracked-set size (the manager plus its non-manager spawned sessions) and does not move when
+  the store's open-item population does. The raw `kept` mean does move with it.
+- **What changes it** — a broken projection. `statesFor` returning the shared reading unfiltered
+  makes every manager project the union (managers × the union, so the statistic jumps by roughly
+  the manager count); dropping one manager's states drops that manager's whole tracked set.
+
+**The live counter.** `pass_elapsed` carries `gate_states=%d` — the pass's
+`Σ_managers |statesFor(manager)|`. Over a window, `states_per_manager_pass` is
+`Σ gate_states / Σ managers`; per pass it is `gate_states / managers`. (The archived windows
+predate this field, which is why the probe below replays them by shape.)
+
+**The probe and its verdict.** `pkg/manager-wake-output-probe_test.go` replays a window's board
+shape (`managers` p50, `items` p50) through the real wake job with the real `ManagerGateTracker`
+and a recording tracker that captures the states `Observe` received. For each manager it computes
+the per-manager reference reading — `GateStates(trackedFor(manager))`, the pre-fix call shape —
+and grades **exact equivalence** of the projected state set (session id, label, decision, reason,
+detail). `mismatched == 0` is the verdict; the equivalence rate is `matched / max(observed,
+expected)`.
+
+Run it:
+
+```bash
+go test ./pkg -run TestSuite -count=1 -v \
+  -ginkgo.focus="manager wake output-equivalence probe" -ginkgo.v
+```
+
+**Windows validated on** (the four archived `stderr.log` windows the parent row graded DoD3 on;
+the `kept` means are those windows' own `pass_elapsed` readings, quoted from
+`[[The Manager Wake Latency Tail Is Bounded]]`):
+
+| window | passes | `managers` p50 | `items` p50 | raw `kept` mean | `states_per_manager_pass` | equivalence |
+|---|---|---|---|---|---|---|
+| pre-fix A, 2026-12-13 10:30–10:41Z | 142 | 18 | 15 | 8.542 | 3.000 | 1.000 |
+| pre-fix B, 2026-12-12 21:26 → 12-13 10:41Z | 19 799 | 18 | 126 | 8.685 | 3.000 | 1.000 |
+| post-fix A, 2026-12-13 22:42 → 12-14 00:42Z | 2 596 | 19 | 18 | 9.601 | 3.000 | 1.000 |
+| post-fix B, 2026-12-14 12:23–14:02Z | 1 414 | 15 | 17 | 7.612 | 3.000 | 1.000 |
+
+Across these four windows the probe statistic varies by **0 %** (well inside the ±10 % band),
+while the raw `kept` mean varies by **26 %** (`9.601 / 7.612`). Pre-fix A/B differ 8.4× in
+`items` p50. The probe fixture fixes two workers per manager, so the expected
+`states_per_manager_pass` is `1 + 2 = 3.000`; the fixture varies only the window's manager count
+and open-item count.
+
+**Broken-projection demonstration** (the same pre-fix A window, same fixture):
+
+| build | `states_per_manager_pass` | equivalence | mismatched |
+|---|---|---|---|
+| fixed | 3.000 | 1.000 | 0 |
+| `statesFor` unfiltered (shared reading) | 54.000 | 0.056 | 918 |
+| `statesFor` dropping one manager's states | 2.833 | 0.944 | 3 |
+
+Both broken builds fail the probe: the unfiltered projection hands every manager all 54 states
+(18 managers × 3 tracked sessions) instead of its own 3; the dropped projection loses 3 states
+from one manager.
+
+⚠️ **What the probe does not measure.** It grades the projection's output (the states the arm
+hands `tracker.Observe`), not the downstream typed lines or `tracker.Observe` transitions, which
+depend on the gate decisions and therefore on the open-item population. It is the statistic for
+output-preservation criteria on this arm; a criterion phrased on the raw `kept` / `flushed` means
+should be re-based on `states_per_manager_pass`.
+
+### The answered-history read
+
+The wake job reads the answered park-answer view with ONE `HistoryJSON` walk per pass over the
+**union** of every unparked manager's parked producer set (`prepareAnsweredUnion`), then filters
+that decoded view per manager to its own producer set (`managerAnswerViewFor`) before the tracker
+observes it. Previously the read was taken once per distinct producer set per pass, so a pass with
+N managers parking different workers walked the whole history index N times. The per-manager
+filtering is what keeps the `#555` invariant: a manager only ever sees the answers for its own
+producers (and their 8-char `park:` session aliases), never another manager's. A failed read
+leaves the union view nil, which suppresses the re-post rather than firing it. The read is per
+pass — no cache is carried across passes, so a fresh answer is seen on the next pass. Its duration
+is added to `storeviews_s` in `pass_elapsed`.
+
+
 ## The wake budget
 
 One named constant, `WakeBudgetCap` (3), bounds the wakes one **open** card sends to one **target**
@@ -198,6 +297,11 @@ hourly re-emit and the repeated store drain, not the first wake.
   counts as one wake, is not refunded, and is not retyped as if it had never been sent. The exact
   line goes on the wake record before the text enters the pane, so the next attempt — on this process
   or after a restart — proves whether that line already landed instead of typing it a second time.
+  The per-pane record of that line is durable, so a restart restores it; a composer whose rows are a
+  strict **prefix** of the recorded line is completed by typing only the missing remainder before the
+  Enter, never submitted truncated and never retyped whole. A draft that is not a prefix of the
+  recorded line belongs to a human and is never touched, and a `[Pasted text #N]` placeholder is
+  opaque — the delivery reports it uncertain rather than clearing text it cannot prove it wrote.
 
 ## Failure directions
 

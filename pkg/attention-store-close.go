@@ -14,6 +14,7 @@ import (
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
+	"github.com/bborbe/validation"
 	"github.com/golang/glog"
 )
 
@@ -154,7 +155,7 @@ func (a *attentionStore) Close(
 	answeredBy string,
 	answeredClient *AnsweredClient,
 ) (*Item, error) {
-	return a.close(ctx, itemID, answeredBy, answeredClient, false)
+	return a.close(ctx, itemID, answeredBy, answeredClient, false, "")
 }
 
 // CloseIfOpen closes an item that is still open, answered or awaiting evidence,
@@ -169,22 +170,48 @@ func (a *attentionStore) Close(
 // taken before it, ran at 19:22:45 — logging `transition closed -> closed` for a
 // card the retract had, in effect, already closed.
 func (a *attentionStore) CloseIfOpen(ctx context.Context, itemID ItemID) (bool, error) {
-	item, err := a.close(ctx, itemID, "", nil, true)
+	item, err := a.close(ctx, itemID, "", nil, true, "")
 	if err != nil {
 		return false, err
 	}
 	return item != nil, nil
 }
 
-// close is the shared body of Close and CloseIfOpen. idempotent is the ONLY
-// difference between them: when it is set, an item already in ClosedState ends
-// the transaction successfully with a nil result instead of a transition error.
+// CloseWithReason closes an item its session record no longer reports as the
+// open question, recording why in `close_reason`.
+//
+// ⚠️ It is idempotent and names NO arm. The caller is the question reconciler,
+// which reads the board once per pass; another closer may retire the card in the
+// gap, and a reconcile is a withdrawal, not an answer path. Naming an arm would
+// also be refused for a permission card — stampCloseArm allows only the
+// operator's arm to close one — while an arm-less close is the producer-side
+// withdrawal the schema already provides for.
+func (a *attentionStore) CloseWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+) (*Item, error) {
+	if reason == "" {
+		return nil, errors.Wrapf(ctx, validation.Error, "close reason is required")
+	}
+	if err := reason.Validate(ctx); err != nil {
+		return nil, errors.Wrap(ctx, err, "validate close reason failed")
+	}
+	return a.close(ctx, itemID, "", nil, true, reason)
+}
+
+// close is the shared body of Close, CloseIfOpen and CloseWithReason.
+// idempotent is the ONLY difference between the first two: when it is set, an
+// item already in ClosedState ends the transaction successfully with a nil
+// result instead of a transition error. reason, when set, is written to
+// `close_reason` before the transition commits.
 func (a *attentionStore) close(
 	ctx context.Context,
 	itemID ItemID,
 	answeredBy string,
 	answeredClient *AnsweredClient,
 	idempotent bool,
+	reason CloseReason,
 ) (*Item, error) {
 	// Every write drops the cached history page: the answer it would
 	// otherwise serve predates this change.
@@ -201,12 +228,15 @@ func (a *attentionStore) close(
 	// — measured 1.08 % of the alloc_space delta on v0.134.0, above the < 1 % bar.
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent)
+		item, done, err := a.closeTarget(ctx, tx, itemID, answeredBy, idempotent, reason)
 		if err != nil || done {
 			return err
 		}
 		if err := a.stampArmForClose(ctx, tx, item, itemID, answeredBy, answeredClient); err != nil {
 			return err
+		}
+		if reason != "" {
+			item.CloseReason = reason
 		}
 		if err := a.closeItem(ctx, tx, item, answeredBy); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
@@ -228,6 +258,7 @@ func (a *attentionStore) closeTarget(
 	itemID ItemID,
 	answeredBy string,
 	idempotent bool,
+	reason CloseReason,
 ) (*Item, bool, error) {
 	item, err := a.store.Get(ctx, tx, itemID.String())
 	if err != nil {
@@ -245,9 +276,25 @@ func (a *attentionStore) closeTarget(
 	if err := ValidateTransition(ctx, item.State, ClosedState); err != nil {
 		return nil, false, err
 	}
-	// A HELD card is retired only by an ARM-CAUSED close — see heldCloseAllowed
-	// for why the no-arm paths must not retire one.
-	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy); err != nil {
+	// A HELD card is retired only by an ARM-CAUSED close, and only once a
+	// delivery arm has looked at the answer — see heldCloseAllowed for why both
+	// halves are load-bearing.
+	attempt, attemptErr := a.attempts.Get(ctx, tx, itemID.String())
+	if attemptErr != nil && !isNotFound(attemptErr) {
+		// An unreadable trail is handed to heldCloseAllowed as-is; it treats that
+		// as never-attempted, which is the safe direction for an abandonment
+		// guard.
+		glog.Warningf("held-close attempt read for item %s failed: %v", itemID, attemptErr)
+	}
+	if err := heldCloseAllowed(ctx, *item, itemID, answeredBy, attempt, attemptErr); err != nil {
+		return nil, false, err
+	}
+	// A manager-tier gate is not the producer's to withdraw: an arm-less,
+	// reason-less close must not retire it before a manager is dispatched. See
+	// managerTierCloseAllowed.
+	if err := managerTierCloseAllowed(
+		ctx, *item, itemID, answeredBy, reason, attempt, attemptErr,
+	); err != nil {
 		return nil, false, err
 	}
 	return item, false, nil

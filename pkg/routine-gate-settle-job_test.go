@@ -40,6 +40,7 @@ func (f *fakeWrapper) AnswerViaWrapper(
 	sessionID string,
 	decision string,
 	_ *string,
+	_ string,
 ) (pkg.DeliveryVerdict, string) {
 	f.answered = append(f.answered, sessionID+":"+decision)
 	return f.verdict, "scripted"

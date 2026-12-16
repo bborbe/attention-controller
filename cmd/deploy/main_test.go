@@ -5,6 +5,9 @@
 package main
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/bborbe/attention-controller/pkg/deploy"
@@ -28,5 +31,35 @@ func TestExitCode(t *testing.T) {
 		if got := exitCode(c.outcome); got != c.want {
 			t.Errorf("exitCode(%d) = %d, want %d", c.outcome, got, c.want)
 		}
+	}
+}
+
+// TestResolveBin pins the -bin default: an explicit flag wins, and with no flag
+// the path comes from the plist's ProgramArguments[0] — a brew-cask install
+// names /opt/homebrew/bin/attention-controller there, not ~/.local/bin.
+func TestResolveBin(t *testing.T) {
+	plist := filepath.Join(t.TempDir(), "job.plist")
+	const program = "/opt/homebrew/bin/attention-controller"
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProgramArguments</key><array><string>` +
+		program + `</string><string>-v=2</string></array></dict></plist>`
+	if err := os.WriteFile(plist, []byte(content), 0o600); err != nil {
+		t.Fatalf("write plist: %v", err)
+	}
+
+	got, err := resolveBin(context.Background(), "", plist)
+	if err != nil {
+		t.Fatalf("resolveBin from plist: %v", err)
+	}
+	if got != program {
+		t.Errorf("resolveBin from plist = %q, want %q", got, program)
+	}
+
+	got, err = resolveBin(context.Background(), "/custom/bin", plist)
+	if err != nil {
+		t.Fatalf("resolveBin explicit: %v", err)
+	}
+	if got != "/custom/bin" {
+		t.Errorf("resolveBin explicit = %q, want /custom/bin", got)
 	}
 }

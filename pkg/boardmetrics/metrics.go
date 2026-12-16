@@ -21,6 +21,8 @@ import (
 type Metrics interface {
 	pkg.Metrics
 	pkg.AnswerRefusalCounter
+	pkg.LedgerProjectionCounter
+	pkg.AnswererObservationCounter
 }
 
 // NewMetrics creates the Prometheus-backed Metrics implementation and registers
@@ -93,6 +95,15 @@ func NewMetrics(
 	if len(initialLostAnswersTotal) > 0 && initialLostAnswersTotal[0] > 0 {
 		lostAnswers.Add(float64(initialLostAnswersTotal[0]))
 	}
+	// ⚠️ A Counter, never a Gauge, for the same reason lostAnswers is: the
+	// observer publishes how many observations it lost, and a reader takes a
+	// rate over it. A missing `answerer identity` line is otherwise ambiguous
+	// three ways — verified, dropped, or the observer not wired — and this
+	// series is what tells the first from the other two.
+	observationDropped := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "attention_answerer_observation_dropped_total",
+		Help: "Total number of answerer identity observations dropped because the observer's queue was full.",
+	})
 	// ⚠️ A CounterVec, not a Counter: the three labels are the whole point —
 	// "how many answers were refused, on which route, for which reason, with
 	// enforcement on" is the reading SC7 asks for, and a single counter could
@@ -111,6 +122,19 @@ func NewMetrics(
 			answerRefused.WithLabelValues(route, reason, answerRefusedModeEnforce).Add(0)
 		}
 	}
+	// The spawn ledger's identity projection. ⚠️ A CounterVec with ONE bounded
+	// label, not a bare Counter: the reading SC3 needs is "how many requests did
+	// the projection route serve", and naming the projection in the label keeps a
+	// future second projection from silently sharing this series. The label domain
+	// is a closed set owned here — never a requested field list, never a session id.
+	ledgerProjection := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "attention_session_ledger_projection_requests_total",
+		Help: "Total requests served by the spawn ledger's identity projection route.",
+	}, []string{"projection"})
+	// Pre-initialised so a scrape of a process that has served none reads 0 rather
+	// than "no data": an absent series and a zero count must not look the same to
+	// whoever reads the census window.
+	ledgerProjection.WithLabelValues(ledgerProjectionIdentity).Add(0)
 	registry.MustRegister(
 		renders,
 		rowsRendered,
@@ -118,6 +142,8 @@ func NewMetrics(
 		watcherCycle,
 		lostAnswers,
 		answerRefused,
+		ledgerProjection,
+		observationDropped,
 	)
 	// The channel-abort cache counters and the per-pass touched gauge ride the same
 	// registry — /metrics and the push job both read it — so production can tell a
@@ -126,12 +152,14 @@ func NewMetrics(
 	// revive's 2000-line limit and cannot take another call.
 	pkg.RegisterChannelAbortCacheMetrics(registry)
 	return &boardMetrics{
-		renders:       renders,
-		rowsRendered:  rowsRendered,
-		pageRequests:  pageRequests,
-		watcherCycle:  watcherCycle,
-		lostAnswers:   lostAnswers,
-		answerRefused: answerRefused,
+		renders:          renders,
+		rowsRendered:     rowsRendered,
+		pageRequests:     pageRequests,
+		watcherCycle:     watcherCycle,
+		lostAnswers:      lostAnswers,
+		answerRefused:    answerRefused,
+		ledgerProjection: ledgerProjection,
+		dropped:          observationDropped,
 	}
 }
 
@@ -150,13 +178,20 @@ var answerRefusedReasons = []string{"unverified", "unavailable"}
 // refusal that never happened.
 const answerRefusedModeEnforce = "enforce"
 
+// ledgerProjectionIdentity is the only projection this service serves. It is a
+// constant rather than a caller-supplied string so the label cannot grow a series
+// from traffic.
+const ledgerProjectionIdentity = "identity"
+
 type boardMetrics struct {
-	renders       prometheus.Counter
-	rowsRendered  prometheus.Counter
-	pageRequests  prometheus.Counter
-	watcherCycle  prometheus.Histogram
-	lostAnswers   prometheus.Counter
-	answerRefused *prometheus.CounterVec
+	renders          prometheus.Counter
+	rowsRendered     prometheus.Counter
+	pageRequests     prometheus.Counter
+	watcherCycle     prometheus.Histogram
+	lostAnswers      prometheus.Counter
+	answerRefused    *prometheus.CounterVec
+	ledgerProjection *prometheus.CounterVec
+	dropped          prometheus.Counter
 }
 
 // BoardRendersTotalCounterInc records that the shared renderer completed one
@@ -202,6 +237,12 @@ func (m *boardMetrics) AnswerRefusedTotalCounterInc(route string, reason string,
 	).Inc()
 }
 
+// AnswererObservationDroppedTotalCounterInc records one answerer-identity
+// observation the observer dropped because its queue was full.
+func (m *boardMetrics) AnswererObservationDroppedTotalCounterInc() {
+	m.dropped.Inc()
+}
+
 // boundedLabel returns value when it is one of allowed, and "other" otherwise.
 func boundedLabel(value string, allowed []string) string {
 	for _, a := range allowed {
@@ -210,4 +251,10 @@ func boundedLabel(value string, allowed []string) string {
 		}
 	}
 	return "other"
+}
+
+// LedgerProjectionRequestsTotalCounterInc records one request served by the
+// spawn ledger's identity projection route.
+func (m *boardMetrics) LedgerProjectionRequestsTotalCounterInc() {
+	m.ledgerProjection.WithLabelValues(ledgerProjectionIdentity).Inc()
 }

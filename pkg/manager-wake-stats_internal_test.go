@@ -5,12 +5,24 @@
 package pkg
 
 import (
+	"context"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// probeCountTracker is a ManagerGateTracker that emits nothing: the specs that
+// only read the pass tally do not need transitions, just the Observe call.
+type probeCountTracker struct{}
+
+func (probeCountTracker) Observe(
+	_ context.Context,
+	_ ManagerGateObserveInput,
+) (ManagerGateOutcome, error) {
+	return ManagerGateOutcome{}, nil
+}
 
 // The pass counters are the reading SC3b depends on: a card reaches the store,
 // a pass sees it within one tick, and it is still typed ~46 s later. Without a
@@ -66,5 +78,40 @@ var _ = Describe("wakePass stats", func() {
 		Expect(pass.stats.kept).To(Equal(0))
 		Expect(pass.stats.enqueued).To(Equal(0))
 		Expect(pass.stats.flushed).To(Equal(0))
+		Expect(pass.stats.gateStates).To(Equal(0))
+	})
+
+	// gateStates is the output-volume half of the output-equivalence probe
+	// (docs/manager-wake.md): the states the transcript arm projected for one
+	// manager — its tracked set, never the shared reading's foreign sessions.
+	It("counts the states the transcript arm projected for the manager", func() {
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.NewDateTime(2026, stdtime.December, 8, 12, 0, 0, 0, stdtime.UTC)
+		})
+		pass = &wakePass{
+			job: &managerWakeJob{
+				pending:               map[string]map[string]*managerWakeBatch{},
+				gateTracker:           probeCountTracker{},
+				currentDateTimeGetter: clock,
+			},
+			managers: []string{"mgr-1"},
+			owners: map[string]SessionLedgerEntry{
+				"mgr-1": {SessionID: "mgr-1", Role: "manager"},
+				"w-1": {
+					SessionID:        "w-1",
+					Role:             "agent",
+					SpawnerSessionID: "mgr-1",
+				},
+			},
+			transcriptArmReady: true,
+			transcriptStates: map[string]ManagerGateState{
+				"mgr-1":   {SessionID: "mgr-1"},
+				"w-1":     {SessionID: "w-1"},
+				"foreign": {SessionID: "foreign"},
+			},
+			now: libtime.NewDateTime(2026, stdtime.December, 8, 12, 0, 0, 0, stdtime.UTC),
+		}
+		pass.wakeTranscript("mgr-1")
+		Expect(pass.stats.gateStates).To(Equal(2))
 	})
 })

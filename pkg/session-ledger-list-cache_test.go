@@ -38,7 +38,7 @@ var _ = Describe("SessionLedgerStore ListJSON cache", func() {
 	// the response writer — the store no longer returns a []byte.
 	listJSON := func() []byte {
 		var buf bytes.Buffer
-		Expect(store.ListJSON(ctx, &buf)).To(Succeed())
+		Expect(store.ListJSON(ctx, &buf, nil)).To(Succeed())
 		return buf.Bytes()
 	}
 

@@ -5,11 +5,13 @@
 // Command attention-ask is the Go replacement for claude-supervisor's
 // attention-ask.py — a thin client of the attention store's HTTP API.
 //
-// This file ports the `poll` verb. It is the read half of the board-answers
-// pair: `poll <item-id>` fetches one card and prints a single terminal token
-// the caller gates on. The `post` verb (the write half, with its manager guard,
-// env allowlist and TTL) lands in a follow-up; until then this binary and the
-// Python script coexist, each covering the verb it owns.
+// It ports the `poll` verb — the read half of the board-answers pair:
+// `poll <item-id>` fetches one card and prints a single terminal token the
+// caller gates on — and the `post` verb's core store POST, its pane-ask
+// refusal, its store-verified manager-decline path, and the reload-route and
+// wide-reach refusals. The manager-first gate and the manager-settleable rule
+// are the next slice; until then this binary and the Python script coexist,
+// each covering what it owns.
 //
 // OUTPUT TOKENS — the vocabulary is the store's, not this command's, and a
 // caller must read every non-ANSWERED token the same way: the gate is NOT
@@ -458,6 +460,10 @@ type postBody struct {
 	Context         string       `json:"context,omitempty"`
 	Options         []postOption `json:"options,omitempty"`
 	ExpiresAt       string       `json:"expires_at,omitempty"`
+	// OperatorOnly is the store's one producer lever over routing, set only
+	// after --manager-declined verified against the store: a manager has
+	// already declined, so the re-post must not resolve back to that manager.
+	OperatorOnly bool `json:"operator_only,omitempty"`
 }
 
 // postedItem is the store's reply to a create — only the id is read.
@@ -466,11 +472,11 @@ type postedItem struct {
 }
 
 // runPost implements `post --dedup-key … --payload …`. It posts one card and
-// prints `ITEM_ID:` + `POLL:` on success. This is the core store POST; the
-// manager-first routing guards (manager-first gate, decline verification,
-// wide-reach and pane-ask refusals) that attention-ask.py layers on top are the
-// next slice and are not yet ported — the store still resolves `target` from the
-// producer and payload, so a card posts to its structural owner as before.
+// prints `ITEM_ID:` + `POLL:` on success. Ported from attention-ask.py: the
+// core store POST, the pane-ask refusal, and the store-verified
+// --manager-declined path. The manager-first gate and the wide-reach /
+// reload-route / manager-settleable refusals are the remaining slice — the
+// store still resolves `target` from the producer and payload.
 func runPost(args []string, out io.Writer) int {
 	pa, err := parsePostArgs(args)
 	if err != nil {
@@ -481,6 +487,34 @@ func runPost(args []string, out io.Writer) int {
 	if refusal != "" {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
 		return 2
+	}
+	routeRefusal, routeNote := reloadRouteVerdict(
+		body.Options, pa.payload, pa.subject, supervisorScriptsDir(),
+	)
+	if routeRefusal != "" && !pa.force {
+		fmt.Fprintf(out, "REFUSED: %s\n", routeRefusal)
+		return 2
+	}
+	if routeNote != "" {
+		fmt.Fprintln(out, routeNote)
+	}
+	if refusal := paneAskRefusal(pa.payload, pa.context); refusal != "" {
+		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
+		return 2
+	}
+	wideReach := wideReachRefusal(
+		body.Options, body.ProducerID, supervisorScriptsDir(), obsidianRoot(),
+	)
+	if wideReach != "" && !pa.force {
+		fmt.Fprintf(out, "REFUSED: %s\n", wideReach)
+		return 2
+	}
+	if pa.managerDeclined != "" {
+		verified, code := verifyManagerDeclined(loadConfig(), pa, body.ProducerID, out)
+		if code != 0 {
+			return code
+		}
+		body.OperatorOnly = verified
 	}
 	itemID, code := postItem(loadConfig(), body, out)
 	if code != 0 {
@@ -493,18 +527,21 @@ func runPost(args []string, out io.Writer) int {
 
 // postArgs is the parsed command line for `post`.
 type postArgs struct {
-	dedupKey       string
-	payload        string
-	context        string
-	recommend      string
-	producerID     string
-	producerKind   string
-	livenessRef    string
-	interruptClass string
-	risk           string
-	mechanism      string
-	expiresAt      string
-	optionLabels   []string
+	dedupKey        string
+	payload         string
+	context         string
+	recommend       string
+	producerID      string
+	producerKind    string
+	livenessRef     string
+	interruptClass  string
+	risk            string
+	mechanism       string
+	expiresAt       string
+	optionLabels    []string
+	managerDeclined string
+	force           bool
+	subject         string
 }
 
 // parsePostArgs parses the flag vector. A parse error (or a stray positional) is
@@ -524,6 +561,9 @@ func parsePostArgs(args []string) (postArgs, error) {
 	flags.StringVar(&pa.risk, "risk", "", "")
 	flags.StringVar(&pa.mechanism, "mechanism", "message", "")
 	flags.StringVar(&pa.expiresAt, "expires-at", "", "")
+	flags.StringVar(&pa.managerDeclined, "manager-declined", "", "")
+	flags.BoolVar(&pa.force, "force", false, "")
+	flags.StringVar(&pa.subject, "subject", "", "")
 	var opts multiFlag
 	flags.Var(&opts, "option", "")
 	if err := flags.Parse(args); err != nil {
@@ -545,10 +585,7 @@ func buildPostBody(pa postArgs) (postBody, string) {
 	if pa.payload == "" {
 		return postBody{}, "--payload is required"
 	}
-	pid := strings.TrimSpace(pa.producerID)
-	if pid == "" {
-		pid = strings.TrimSpace(os.Getenv("CLAUDE_CODE_SESSION_ID"))
-	}
+	pid := resolveProducerID(pa)
 	if pid == "" {
 		return postBody{}, "no --producer-id and CLAUDE_CODE_SESSION_ID is unset, " +
 			"so this item would have no producer to poll it back. Pass " +
@@ -582,6 +619,17 @@ func buildPostBody(pa postArgs) (postBody, string) {
 		Options:         options,
 		ExpiresAt:       expires,
 	}, ""
+}
+
+// resolveProducerID returns the producer id a post names: --producer-id, else
+// CLAUDE_CODE_SESSION_ID. Shared by the body builder and the manager-declined
+// binding check so the two cannot disagree about whose card this is.
+func resolveProducerID(pa postArgs) string {
+	pid := strings.TrimSpace(pa.producerID)
+	if pid == "" {
+		pid = strings.TrimSpace(os.Getenv("CLAUDE_CODE_SESSION_ID"))
+	}
+	return pid
 }
 
 // validatePostEnums checks the closed-enum flags (producer-kind, mechanism,

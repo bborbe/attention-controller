@@ -83,12 +83,15 @@ func storedItem(itemID string) pkg.Item {
 }
 
 // answeredItem waits until the store records the item as answered and returns it.
+// The timeout clears the permission cards' 4.5 s client-side hold plus the
+// delivery arm's poll, so an Allow/Deny click is not read as a failure while
+// the answer is still held.
 func answeredItem(itemID string) pkg.Item {
 	var item pkg.Item
 	Eventually(func() pkg.State {
 		item = storedItem(itemID)
 		return item.State
-	}).Should(Equal(pkg.AnsweredState))
+	}, "10s", "100ms").Should(Equal(pkg.AnsweredState))
 	return item
 }
 
@@ -672,11 +675,15 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-allow",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="allow"]`)
 
 		Expect(answeredItem(itemID).Decision).To(Equal(pkg.Decision("allow")))
+		// SC2: the answer reached the wrapper through the PRODUCT's delivery arm — a
+		// probe-only shim that wrote `delivered` directly would leave the stub at zero.
+		Expect(wrapper.deliveries()).To(Equal(1))
 	})
 
 	It("stores Deny on a permission card as decision deny", func() {
@@ -685,6 +692,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "Write: /tmp/e2e-deny",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 		page = newPage("")
 		click(page, itemID, `button[data-decision="deny"]`)
@@ -722,6 +730,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 				Payload:         pkg.Payload("Write: /tmp/" + fixture.dedupKey),
 				InterruptClass:  pkg.InterruptClass("approve"),
 				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       nextPermGate(fixture.session),
 			})
 			page = newPage("")
 
@@ -729,6 +738,13 @@ var _ = Describe("an answer given on the rendered board", func() {
 			// Deny control's only while that control renders, so a fixture whose
 			// `Decide` were false would test the other class and pass for the
 			// wrong reason.
+			//
+			// ⚠️ The row is waited for first. The React board renders its rows
+			// after its own board read, not at `load` (the vanilla page this case
+			// was written against inlined them into the served markup), so a bare
+			// Count() right after newPage() reads the pre-fetch DOM and returns 0
+			// on a board that renders the control perfectly.
+			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 			Expect(page.Locator(rowSelector(itemID)+` button[data-decision="deny"]`).Count()).
 				To(Equal(1), "the %s fixture must render the Deny control the X dispatches", fixture.class)
 
@@ -773,6 +789,7 @@ var _ = Describe("an answer given on the rendered board", func() {
 			Payload:         "e2e: a lost-race Allow renders the store's own message",
 			InterruptClass:  pkg.InterruptClass("approve"),
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       nextPermGate(e2eSessionID),
 		})
 
 		page, err := browser.NewPage()

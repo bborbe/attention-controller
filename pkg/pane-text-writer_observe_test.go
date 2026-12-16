@@ -48,6 +48,29 @@ var observeComposerCases = []observeComposerCase{
 			"abcdef0123456789]",
 	},
 	{
+		// ⚠️ 2026-12-15, pane 18: the gate line quoted "(no 'space to toggle'
+		// footer)" and wrapped across rows. The draft's own continuation rows sit
+		// below the glyph, so the dialog-footer scan read the draft's own text as
+		// a dialog footer — the carrier refused Enter and the line sat unsubmitted
+		// in the composer until the operator pressed Enter by hand.
+		name: "a wrapped draft quoting the multi-select footer is busy, not a dialog",
+		text: "output\n❯ attention gate: c0d50224194620a8bba33d90202960cc\n" +
+			"  (no 'space to toggle' footer) — please run /ask\n" +
+			"─────────────────────────────\n" +
+			"  model ████\n",
+		state: ComposerBusy,
+		line:  "attention gate: c0d50224194620a8bba33d90202960cc(no 'space to toggle' footer) — please run /ask",
+	},
+	{
+		name: "a wrapped draft quoting enter to select is busy, not a dialog",
+		text: "output\n❯ Operator answer, via attention board: press\n" +
+			"  enter to select the option [abcdef0123456789]\n" +
+			"─────────────────────────────\n" +
+			"  model ████\n",
+		state: ComposerBusy,
+		line:  "Operator answer, via attention board: pressenter to select the option [abcdef0123456789]",
+	},
+	{
 		name:  "a permission prompt with numbered rows is a dialog",
 		text:  "Do you want to proceed?\n❯ 1. Yes\n  2. No\n  3. No, and tell Claude what to do differently\n",
 		state: ComposerDialog,
@@ -55,6 +78,14 @@ var observeComposerCases = []observeComposerCase{
 	{
 		name:  "a menu with the footer below the selected row is a dialog",
 		text:  "Pick one\n❯ 1. Rebase\n  2. Merge\nEnter to select · Esc to cancel\n",
+		state: ComposerDialog,
+	},
+	{
+		// Control for the 2026-12-15 fix: a real multi-select dialog's footer sits
+		// under its option rows, so skipping the rows composerRows collects must
+		// still find the footer below them.
+		name:  "a multi-select dialog with the footer below its options is a dialog",
+		text:  "Pick one\n❯ 1. Yes\n  2. No\n↑/↓ to navigate · space to toggle · esc to cancel\n",
 		state: ComposerDialog,
 	},
 	{

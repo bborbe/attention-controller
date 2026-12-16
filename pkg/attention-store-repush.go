@@ -72,6 +72,19 @@ func (a *attentionStore) updateExistingIfLive(
 	// (the field returns to absent rather than keeping a stale instant from the
 	// previous push).
 	existing.AskedAt = askedAtOrNil(request.AskedAt)
+	// ⚠️ FIRST-SEEN IS FIRST-WRITE-WINS, and the PRIOR CreatedAt must be read
+	// before the rewrite below. A row written before the field existed carries no
+	// FirstSeenAt; filling it from the value CreatedAt is about to lose freezes
+	// that card where it already sits. Leaving it nil would instead let the
+	// re-push move it to the bottom on the first tick after deploy — the exact
+	// symptom the field exists to remove, on the whole legacy population at once.
+	//
+	// ⚠️ `prior` is a copy on purpose: `&existing.CreatedAt` would point at the
+	// NEW value once the next line runs.
+	if existing.FirstSeenAt == nil {
+		prior := existing.CreatedAt
+		existing.FirstSeenAt = &prior
+	}
 	existing.CreatedAt = createdAt
 	// ⚠️ FIRST-WRITE-WINS. The worker mode is fixed when the session was spawned,
 	// so a re-push that disagrees is not a newer fact — it is a producer that
@@ -79,6 +92,13 @@ func (a *attentionStore) updateExistingIfLive(
 	// interactive and change which answers it admits.
 	if existing.WorkerMode == "" {
 		existing.WorkerMode = request.WorkerMode
+	}
+	// ⚠️ FIRST-WRITE-WINS, for the same reason as WorkerMode: the question id is
+	// the card's identity, and a re-push that disagreed would re-point the card at
+	// a different question. A creation that could not resolve the record may leave
+	// it empty, so a later re-push is allowed to fill it — but never to replace it.
+	if existing.QuestionID == "" {
+		existing.QuestionID = request.QuestionID
 	}
 	// ⚠️ ROUTING IS REFRESHED HERE TOO, and the raise-only guard is the point.
 	// A dedup re-push reflects the latest declaration, so `operator_only` set on

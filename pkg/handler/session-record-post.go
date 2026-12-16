@@ -29,11 +29,12 @@ import (
 func NewSessionRecordPostHandler(
 	store pkg.SessionRecordStore,
 	tokens *ChildTokenRegistry,
+	samplers *SessionRefusalSamplers,
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleSessionRecordPost(ctx, resp, req, store, tokens)
+				return handleSessionRecordPost(ctx, resp, req, store, tokens, samplers)
 			},
 		),
 	)
@@ -45,25 +46,12 @@ func handleSessionRecordPost(
 	req *http.Request,
 	store pkg.SessionRecordStore,
 	tokens *ChildTokenRegistry,
+	samplers *SessionRefusalSamplers,
 ) error {
 	sessionID := mux.Vars(req)["sessionID"]
 	token := req.Header.Get(ChildTokenHeader)
 	if !tokens.Verify(sessionID, token) {
-		// ⚠️ One log line naming the refused writer and the session, as the
-		// contract requires. It names whether a token was SUPPLIED, never the
-		// token itself: this line is served to whoever reads the service log, and
-		// the token is a credential.
-		glog.Warningf(
-			"session-record write refused: no token matched session %s (token supplied: %t)",
-			sessionID,
-			token != "",
-		)
-		return libhttp.WrapWithDetails(
-			errors.Wrap(ctx, pkg.ErrSessionRecordRefused, "writer is not the session's own"),
-			libhttp.ErrorCodeForbidden,
-			http.StatusForbidden,
-			map[string]any{"session_id": sessionID},
-		)
+		return refuseSessionRecordWrite(ctx, resp, samplers, sessionID, token)
 	}
 
 	var record pkg.SessionRecord
@@ -126,6 +114,60 @@ func handleSessionRecordPost(
 	// have no way to tell whether the stamp was applied.
 	if err := libhttp.SendJSONResponse(ctx, resp, stored, http.StatusOK); err != nil {
 		return errors.Wrap(ctx, err, "send response failed")
+	}
+	return nil
+}
+
+// refuseSessionRecordWrite logs the refusal at most once per session per sampler
+// interval and writes the 403 itself rather than returning it to the middleware.
+//
+// ⚠️ Both halves are load-bearing, and the contract comment this replaces
+// claimed "one log line" while the service emitted two per request. The
+// middleware in github.com/bborbe/http logs its own line at glog V(1) for every
+// error it renders, and the LaunchAgent runs this controller at `-v=2`, so that
+// line printed for every refused write and could not be sampled from here —
+// sampling only this handler's warning would have halved the flood, not stopped
+// it. Writing the response and returning nil keeps the middleware's error branch
+// out of the path entirely.
+//
+// The line names whether a token was SUPPLIED, never the token itself: this line
+// is served to whoever reads the service log, and the token is a credential.
+func refuseSessionRecordWrite(
+	ctx context.Context,
+	resp http.ResponseWriter,
+	samplers *SessionRefusalSamplers,
+	sessionID string,
+	token string,
+) error {
+	if samplers.ShouldLog(sessionID) {
+		glog.Warningf(
+			"session-record write refused: no token matched session %s (token supplied: %t)",
+			sessionID,
+			token != "",
+		)
+	}
+	// The body stays byte-compatible with what the middleware rendered: the same
+	// wrapper builds the message, the same details map is passed, and the code
+	// and status are the ones that wrapper carries, so a client cannot tell which
+	// path produced the response.
+	//
+	// This is a deliberate departure from go-json-error-handler-guide.md, which
+	// returns the wrapped error to the middleware. That pattern assumes the
+	// middleware's log line is acceptable; here it is the flood.
+	refusal := libhttp.WrapWithDetails(
+		errors.Wrap(ctx, pkg.ErrSessionRecordRefused, "writer is not the session's own"),
+		libhttp.ErrorCodeForbidden,
+		http.StatusForbidden,
+		map[string]any{"session_id": sessionID},
+	)
+	if err := libhttp.SendJSONResponse(ctx, resp, libhttp.ErrorResponse{
+		Error: libhttp.ErrorDetails{
+			Code:    libhttp.ErrorCodeForbidden,
+			Message: refusal.Error(),
+			Details: map[string]any{"session_id": sessionID},
+		},
+	}, http.StatusForbidden); err != nil {
+		return errors.Wrap(ctx, err, "send refusal response failed")
 	}
 	return nil
 }

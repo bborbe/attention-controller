@@ -69,10 +69,17 @@ type GoalScope interface {
 	// resolved here", and every caller keeps walking its own fallback chain.
 	Subject(session string) (goal, topic string, ok bool)
 
-	// TopicOf returns the topic page that declares goal under its `## Goals`
-	// heading, or ok=false when no topic lists it. It is the reverse of the
-	// topic rung Subject returns: here the goal is known and its declaring
-	// topic is what the escalation chain needs to climb one tier.
+	// TopicOf returns the topic page that declares goal, or ok=false when no
+	// topic declares it. It is the reverse of the topic rung Subject returns:
+	// here the goal is known and its declaring topic is what the escalation
+	// chain needs to climb one tier.
+	//
+	// "Declared under a topic" means any one of: the topic page's frontmatter
+	// `goals:` list names the goal, the topic page's `## Goals` body lists it
+	// (including under a `###` sub-heading), or the goal page's own `topics:`
+	// frontmatter names the topic. Pages.TopicOfGoal owns the order and the
+	// reasoning; this interface states the contract so a reader does not have to
+	// reverse-engineer it from the parser.
 	TopicOf(goal string) (topic string, ok bool)
 }
 
@@ -234,6 +241,12 @@ func (s *goalScope) Subject(session string) (string, string, bool) {
 }
 
 // TopicOf implements GoalScope.
+//
+// A goal is declared under a topic when the topic page's frontmatter `goals:`
+// names it, when the topic page's `## Goals` body lists it (a `###` sub-heading
+// included), or when the goal page's own `topics:` frontmatter names the topic —
+// in that order, which is the cost order. Pages.TopicOfGoal carries the full
+// rationale and the measured populations.
 func (s *goalScope) TopicOf(goal string) (string, bool) {
 	if s.pages == nil || goal == "" {
 		return "", false

@@ -35,7 +35,11 @@ import (
 )
 
 // defaultLabel is the launchd job the Mac board runs as.
-const defaultLabel = "com.bborbe.attention-controller"
+const defaultLabel = "com.github.bborbe.attention-controller"
+
+// legacyDefaultLabel is the pre-rename job label stopped by default before the
+// new job starts, so a direct cmd/deploy invocation also retires it.
+const legacyDefaultLabel = "com.bborbe.attention-controller"
 
 func main() {
 	// ⚠️ A signal must reach the driver, not kill it. An interrupt between
@@ -88,8 +92,8 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	mode := flags.String("mode", string(deploy.InstallMode), "entry point: install or reload")
 	bin := flags.String(
-		"bin", filepath.Join(home, ".local", "bin", "attention-controller"),
-		"installed binary path",
+		"bin", "",
+		"installed binary path (default: ProgramArguments[0] from the launchd plist)",
 	)
 	expect := flags.String(
 		"expect", "",
@@ -97,6 +101,10 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	)
 	prev := flags.String("prev", "", "previous binary path (default <bin>.prev)")
 	label := flags.String("label", defaultLabel, "launchd job label")
+	legacyLabel := flags.String(
+		"legacy-label", legacyDefaultLabel,
+		"pre-rename launchd job label stopped before the new job starts",
+	)
 	plist := flags.String(
 		"plist", filepath.Join(home, "Library", "LaunchAgents", defaultLabel+".plist"),
 		"launchd plist path",
@@ -112,15 +120,23 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	if err := flags.Parse(args); err != nil {
 		return deploy.Aborted, err
 	}
+	if *bin == "" {
+		resolved, resolveErr := resolveBin(ctx, "", *plist)
+		if resolveErr != nil {
+			return deploy.Aborted, resolveErr
+		}
+		*bin = resolved
+	}
 	if *prev == "" {
 		*prev = *bin + ".prev"
 	}
 	driver := &deploy.Driver{
 		Mode: deploy.Mode(*mode),
 		Supervisor: &deploy.LaunchctlSupervisor{
-			Label: *label,
-			Plist: *plist,
-			UID:   os.Getuid(),
+			Label:       *label,
+			LegacyLabel: *legacyLabel,
+			Plist:       *plist,
+			UID:         os.Getuid(),
 		},
 		Prober: newProber(*board),
 		Binary: &deploy.FileBinary{Bin: *bin, Prev: *prev},
@@ -149,4 +165,19 @@ func newProber(board string) *deploy.HTTPProber {
 		HealthURL:    base + "/healthz",
 		BoardURL:     base + "/",
 	}
+}
+
+// resolveBin returns the installed binary path: an explicit -bin wins, otherwise
+// the path is read from the launchd plist's ProgramArguments[0] so a brew-cask
+// install (which runs the cask symlink, not ~/.local/bin) resolves the binary
+// the job actually executes.
+func resolveBin(ctx context.Context, flagValue, plist string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	resolved, err := deploy.ProgramPath(ctx, plist)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "resolve installed binary from %s failed", plist)
+	}
+	return resolved, nil
 }

@@ -71,7 +71,7 @@ var _ = Describe("manager mint e2e (SC2)", func() {
 					DedupKeys: map[string]struct{}{},
 					ParkItems: map[string]ItemID{},
 				},
-				Answered: &ManagerAnswerView{BySession: map[string]ManagerParkAnswer{}},
+				Answered: &ManagerAnswerView{ByProducer: map[string]ManagerParkAnswer{}},
 				Reasons:  reasons,
 			})
 			// Exactly one card: the pick manager. The foo manager mints nothing.

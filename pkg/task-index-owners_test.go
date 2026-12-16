@@ -90,6 +90,25 @@ var _ = Describe("task index session owners", func() {
 		Expect(ok).To(BeFalse(), "an empty session id must never resolve")
 	})
 
+	It("does not treat a metrics-only page as stamping the session", func() {
+		// ⚠️ The case `sessionIDs[0]` got wrong. Both pages list `session-shared` only in
+		// metrics; the later path (Z Stamped) ALSO stamps a different session, the earlier
+		// one (A Metrics Only) stamps nothing. Passing the list head as the stamp made
+		// A look like a stamping page and it beat Z on the stamp rank; the documented
+		// tie-break is terminal, then stamp, then LAST PATH — so Z must win.
+		metricsOnly := item("A Metrics Only", "")
+		metricsOnly.MetricsSessions = []string{"session-shared"}
+		stampsAnother := item("Z Stamped", "session-other")
+		stampsAnother.MetricsSessions = []string{"session-shared"}
+		client.ListTasksReturns([]vaultapi.TaskItem{metricsOnly, stampsAnother}, nil)
+		index := pkg.NewVaultAPITaskIndex(ctx, client, "v", clock)
+
+		task, ok := index.Lookup("session-shared")
+		Expect(ok).To(BeTrue())
+		Expect(task.Name).To(Equal("Z Stamped"),
+			"a metrics-only page must not outrank the later path on the stamp rank")
+	})
+
 	It("prefers the task that stamps a session over one that only lists it", func() {
 		stamped := item("B Stamped", "session-shared")
 		lister := item("A Lister", "")

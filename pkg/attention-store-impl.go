@@ -46,6 +46,9 @@ func NewAttentionStore(
 		submitIntents: libkv.NewStoreTx[string, SubmitIntent](
 			submitIntentBucketName,
 		),
+		paneTypedLines: libkv.NewStoreTx[string, PaneTypedLine](
+			paneTypedLineBucketName,
+		),
 		stageDeltaObservations: libkv.NewStoreTx[string, StageDeltaObservation](
 			attentionStageDeltaObservationsBucketName,
 		),
@@ -232,6 +235,9 @@ type attentionStore struct {
 	// submitIntents holds the line+offset a delivery typed, written BEFORE the
 	// Enter so a restart can tell "transcript lagging" from "did not land".
 	submitIntents libkv.StoreTx[string, SubmitIntent]
+	// paneTypedLines holds the last line the carrier typed into each pane, so a
+	// restart can recognise a stranded draft as its own. See PaneTypedLine.
+	paneTypedLines libkv.StoreTx[string, PaneTypedLine]
 	// stageDeltaObservations holds one record per completed leg; DERIVED data,
 	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
 	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]

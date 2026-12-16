@@ -6,7 +6,7 @@ include example.env
 SERVICE = bborbe/attention-controller
 
 # Local launchd service, not a cluster deploy. The store runs on this machine as
-# the launchd job com.bborbe.attention-controller, built straight to
+# the launchd job com.github.bborbe.attention-controller, built straight to
 # ~/.local/bin/attention-controller and serving localhost:18080. There is no
 # in-repo k8s/ tree, no cluster manifests, and no image is pushed to a registry —
 # see CLAUDE.md § Deploy.
@@ -108,6 +108,21 @@ INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
 INSTALL_BOARD_COUNT_BIN ?= $(HOME)/.local/bin/attention-controller-board-count
+# The census-manager-mode reading is a client binary installed from this repo:
+# the Go port of claude-supervisor's scripts/census-manager-mode.py. It has its
+# own target (install-census-manager-mode) so a client install never swaps the
+# daemon binary.
+INSTALL_CENSUS_MANAGER_MODE_BIN ?= $(HOME)/.local/bin/attention-controller-census-manager-mode
+# The plugin-version-census reading is a client binary installed from this repo:
+# the Go port of claude-supervisor's scripts/plugin-version-census.py. It has its
+# own target (install-plugin-version-census) so a client install never swaps the
+# daemon binary.
+INSTALL_PLUGIN_CENSUS_BIN ?= $(HOME)/.local/bin/attention-controller-plugin-version-census
+# The attention-store reading is a client binary installed from this repo: the Go
+# port of claude-supervisor's scripts/attention-store.py, printing the store's
+# open-item count and per-producer split. It has its own target
+# (install-attention-store) so a client install never swaps the daemon binary.
+INSTALL_ATTENTION_STORE_BIN ?= $(HOME)/.local/bin/attention-controller-store
 # The card-lookup helper is a fifth binary installed from this repo: the Go port
 # of claude-supervisor's scripts/attention-card-lookup.py, resolving a dedup key
 # to its latest-answered attention card. Its own target (install-card-lookup) so
@@ -119,19 +134,73 @@ INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
 # install never swaps the daemon binary.
 INSTALL_OPERATOR_ASK_CARD_BIN ?= $(HOME)/.local/bin/attention-controller-operator-ask-card
 
+INSTALL_GATE_GUARD_BIN ?= $(HOME)/.local/bin/gate-guard
+GATE_GUARD_PLIST ?= $(HOME)/Library/LaunchAgents/com.github.bborbe.gate-guard.plist
+GATE_GUARD_LOG ?= $(HOME)/Library/Logs/gate-guard.log
+
 #
 # The binary is built and signed at a staging path and only moved into place
 # once signed and verified, so a failed codesign never leaves an unsigned binary
 # where the plist will load it on the next start.
-LAUNCHD_LABEL ?= com.bborbe.attention-controller
+LAUNCHD_LABEL ?= com.github.bborbe.attention-controller
 LAUNCHD_PLIST ?= $(HOME)/Library/LaunchAgents/$(LAUNCHD_LABEL).plist
+
+LEGACY_LAUNCHD_LABEL := com.bborbe.attention-controller
+LEGACY_GATE_GUARD_LABEL := com.bborbe.gate-guard
+
+.PHONY: launchd-migrate-legacy
+# Non-destructive: copy a hand-installed legacy attention-controller plist to the
+# new path and Label so build checks and the deploy driver see it. The legacy
+# plist is removed only after the new copy is written and validated, so a failed
+# edit leaves the legacy file intact. Stops nothing — the deploy driver stops
+# the legacy job inside its own gate (see launchd-reload) so rollback restores
+# service on failure.
+launchd-migrate-legacy:
+	@set -e; \
+	old="$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"; \
+	if [ -f "$$old" ] && [ ! -f "$(LAUNCHD_PLIST)" ]; then \
+		tmp="$(LAUNCHD_PLIST).tmp"; \
+		trap 'rm -f "$$tmp"' EXIT INT TERM; \
+		cp -p "$$old" "$$tmp"; \
+		/usr/libexec/PlistBuddy -c 'Set :Label $(LAUNCHD_LABEL)' "$$tmp"; \
+		plutil -lint "$$tmp" >/dev/null; \
+		mv -f "$$tmp" "$(LAUNCHD_PLIST)"; \
+	fi
+
+.PHONY: launchd-retire-legacy
+# Remove the legacy attention-controller plist after the deploy gate has run.
+# The deploy driver already stopped the legacy job (via -legacy-label); this only
+# removes the leftover plist so launchd does not load the old label at login.
+launchd-retire-legacy:
+	@set -e; \
+	if launchctl print gui/$$(id -u)/$(LEGACY_LAUNCHD_LABEL) >/dev/null 2>&1; then \
+		echo "legacy job $(LEGACY_LAUNCHD_LABEL) is still loaded" >&2; \
+		exit 1; \
+	fi
+	@rm -f "$(HOME)/Library/LaunchAgents/$(LEGACY_LAUNCHD_LABEL).plist"
+
+.PHONY: launchd-retire-legacy-gate-guard
+# Boot out the old gate-guard job and remove its legacy plist. Run only after the
+# new gate-guard binary is built and signed; install-gate-guard regenerates the
+# plist from the repo template.
+launchd-retire-legacy-gate-guard:
+	@set -e; \
+	if launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1; then \
+		launchctl bootout gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL); \
+		for i in $$(seq 1 40); do \
+			launchctl print gui/$$(id -u)/$(LEGACY_GATE_GUARD_LABEL) >/dev/null 2>&1 || break; \
+			[ $$i -lt 40 ] || { echo "bootout of $(LEGACY_GATE_GUARD_LABEL) did not finish" >&2; exit 1; }; \
+			sleep 0.5; \
+		done; \
+	fi
+	@rm -f "$(HOME)/Library/LaunchAgents/$(LEGACY_GATE_GUARD_LABEL).plist"
 
 # Enforces the launchd baseline on the installed plist, which stays hand-installed
 # because it carries secrets: ThrottleInterval 30 and NumberOfFiles 4096. A
 # KeepAlive job relaunching an invalidly signed binary at launchd's 10 s default
 # preceded the 2026-10-17 kernel panic. Idempotent; touches only these two keys.
 .PHONY: launchd-baseline
-launchd-baseline:
+launchd-baseline: launchd-migrate-legacy
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
 	/usr/libexec/PlistBuddy -c 'Set :ThrottleInterval 30' "$(LAUNCHD_PLIST)" 2>/dev/null \
 		|| /usr/libexec/PlistBuddy -c 'Add :ThrottleInterval integer 30' "$(LAUNCHD_PLIST)"
@@ -167,15 +236,21 @@ launchd-baseline:
 # which is meant to serve whatever is installed.
 DEPLOY_MODE ?= reload
 EXPECT ?=
+# ⚠️ The installed binary path is resolved from the plist's ProgramArguments[0],
+# never passed as -bin=$(INSTALL_BIN): a brew-cask install runs
+# /opt/homebrew/bin/attention-controller (a symlink the cask re-points on
+# upgrade) while INSTALL_BIN names the source-install path, and passing it made
+# the identity gate reject the build the board actually served.
 .PHONY: launchd-reload
-launchd-reload:
+launchd-reload: launchd-migrate-legacy
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
 	go run -mod=mod ./cmd/deploy \
 		-mode=$(DEPLOY_MODE) \
-		-bin="$(INSTALL_BIN)" \
 		-label="$(LAUNCHD_LABEL)" \
+		-legacy-label="$(LEGACY_LAUNCHD_LABEL)" \
 		-plist="$(LAUNCHD_PLIST)" \
 		$(if $(EXPECT),-expect="$(EXPECT)")
+	$(MAKE) launchd-retire-legacy
 
 # Builds, signs and installs the binary WITHOUT restarting the service.
 #
@@ -207,7 +282,7 @@ launchd-reload:
 # left alone (the collision the per-shell staging path exists to prevent); a
 # killed install's corpse is removed so it cannot be mistaken for a live one.
 .PHONY: install-bin
-install-bin: frontend
+install-bin: frontend launchd-migrate-legacy
 	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
 		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
 	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
@@ -246,8 +321,9 @@ install-bin: frontend
 		stage="$(INSTALL_HOOK_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/permission-answer-hook; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-permission-answer-hook "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-permission-answer-hook" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_HOOK_BIN)"
 
 # Builds, signs and installs ONLY the approve-run client, so installing it never
@@ -261,8 +337,9 @@ install-approve-run:
 		stage="$(INSTALL_APPROVE_RUN_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/approve-run; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-approve-run "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-approve-run" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_APPROVE_RUN_BIN)"
 
 # Builds, signs and installs ONLY the attention-ask client (the Go replacement
@@ -277,8 +354,9 @@ install-attention-ask:
 		stage="$(INSTALL_ATTENTION_ASK_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/attention-ask; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-ask "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-ask" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_ATTENTION_ASK_BIN)"
 
 # Builds, signs and installs ONLY the board-count client, so installing it never
@@ -292,9 +370,56 @@ install-board-count:
 		stage="$(INSTALL_BOARD_COUNT_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/board-count; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-board-count "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-board-count" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_BOARD_COUNT_BIN)"
+
+# Builds, signs and installs ONLY the census-manager-mode reading, so installing
+# it never swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-census-manager-mode
+install-census-manager-mode:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_CENSUS_MANAGER_MODE_BIN))"
+	@set -e; \
+		stage="$(INSTALL_CENSUS_MANAGER_MODE_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/census-manager-mode; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-census-manager-mode "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_CENSUS_MANAGER_MODE_BIN)"
+
+# Builds, signs and installs ONLY the plugin-version-census reading, so installing
+# it never swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-plugin-version-census
+install-plugin-version-census:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_PLUGIN_CENSUS_BIN))"
+	@set -e; \
+		stage="$(INSTALL_PLUGIN_CENSUS_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/plugin-version-census; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-plugin-version-census "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		mv -f "$$stage" "$(INSTALL_PLUGIN_CENSUS_BIN)"
+
+# Builds, signs and installs ONLY the attention-store reading, so installing it
+# never swaps the daemon binary. Mirrors the board-count staging block.
+.PHONY: install-attention-store
+install-attention-store:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_ATTENTION_STORE_BIN))"
+	@set -e; \
+		stage="$(INSTALL_ATTENTION_STORE_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/attention-store; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-store "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-store" and certificate leaf = H"'; \
+		mv -f "$$stage" "$(INSTALL_ATTENTION_STORE_BIN)"
 
 # Builds, signs and installs ONLY the card-lookup client, so installing it never
 # swaps the daemon binary. Mirrors the board-count staging block.
@@ -307,8 +432,9 @@ install-card-lookup:
 		stage="$(INSTALL_CARD_LOOKUP_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/card-lookup; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-card-lookup "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-card-lookup" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_CARD_LOOKUP_BIN)"
 
 # Builds, signs and installs ONLY the operator-ask-card client, so installing it
@@ -322,9 +448,40 @@ install-operator-ask-card:
 		stage="$(INSTALL_OPERATOR_ASK_CARD_BIN).new.$$$$"; \
 		trap 'rm -f "$$stage"' EXIT INT TERM; \
 		go build -o "$$stage" ./cmd/operator-ask-card; \
-		codesign -f -s "$(CODESIGN_IDENTITY)" "$$stage"; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-operator-ask-card "$$stage"; \
 		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-operator-ask-card" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_OPERATOR_ASK_CARD_BIN)"
+
+# Builds, signs and installs ONLY the gate guard, then loads its launchd job.
+# The job runs `gate-guard tick` every 5 minutes: it records an unclaimed
+# GATEWAY_SECRET window on the vault-api plist, posts a card past the deadline,
+# and removes the key past the ceiling. Mirrors the board-count staging block.
+.PHONY: install-gate-guard
+install-gate-guard:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_GATE_GUARD_BIN))"
+	@set -e; \
+		stage="$(INSTALL_GATE_GUARD_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/gate-guard; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.gate-guard "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.gate-guard" and certificate leaf = H"'; \
+		mv -f "$$stage" "$(INSTALL_GATE_GUARD_BIN)"
+	@mkdir -p "$(dir $(GATE_GUARD_PLIST))"
+	sed -e 's|@GATE_GUARD_BIN@|$(INSTALL_GATE_GUARD_BIN)|g' \
+		-e 's|@GATE_GUARD_LOG@|$(GATE_GUARD_LOG)|g' \
+		launchd/com.github.bborbe.gate-guard.plist > "$(GATE_GUARD_PLIST)"
+	plutil -lint "$(GATE_GUARD_PLIST)"
+	$(MAKE) launchd-retire-legacy-gate-guard
+	-@launchctl bootout "gui/$(shell id -u)/com.github.bborbe.gate-guard" 2>/dev/null
+	@for i in $$(seq 1 40); do \
+		launchctl print "gui/$(shell id -u)/com.github.bborbe.gate-guard" >/dev/null 2>&1 || break; \
+		sleep 0.5; \
+	done
+	launchctl bootstrap "gui/$(shell id -u)" "$(GATE_GUARD_PLIST)"
 
 .PHONY: install
 install: install-bin

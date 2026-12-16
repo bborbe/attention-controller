@@ -59,6 +59,16 @@ type ManagerGateState struct {
 	// the session already holds an open store item, or when the transcript
 	// yielded no pending call.
 	Prompt string
+	// AskTool is the pending tool's own name when the park is an
+	// AskUserQuestion — the fact that lets the park card carry answer controls
+	// instead of only reporting the park. Empty for every other park.
+	AskTool string
+	// Options are the pending question's option labels, so a park card can
+	// render one answer control per option. Empty whenever AskTool is.
+	Options AnswerOptions
+	// Cardinality is the pending question's pick count (`multiple` for a
+	// `multiSelect: true` ask). Empty means single.
+	Cardinality AnswerCardinality
 }
 
 // ManagerGateStates is a collection of ManagerGateState.
@@ -84,6 +94,19 @@ type managerGateInput struct {
 	// nil means "the store was not consulted" and reproduces the rows as they
 	// were before this field existed.
 	OpenItems map[string]struct{}
+	// AnsweredItems is the set of sessions whose open store items are ALL
+	// answered — the card was answered but no arm has delivered or closed it.
+	//
+	// ⚠️ A SEPARATE set, never a state carried on OpenItems. The two answer
+	// different questions: OpenItems asks "is there a card at all", which rows 5
+	// and 9 need (an answered card is still a live gate while it is open), while
+	// AnsweredItems asks "is the card done", which only row 1 needs. Folding
+	// both into one map would change rows 5 and 9, which is out of scope.
+	//
+	// ⚠️ Absent means "not all answered", never the reverse. A producer that
+	// forgets to populate this field can only leave a gate HELD; it can never
+	// manufacture a CLEARED for a card nobody answered.
+	AnsweredItems map[string]struct{}
 }
 
 // managerGateOpenItem reports whether the session holds an open store item.
@@ -94,6 +117,34 @@ type managerGateInput struct {
 func managerGateOpenItem(in managerGateInput) bool {
 	_, ok := in.OpenItems[in.SessionID]
 	return ok
+}
+
+// managerUnregisteredVerdict is row 1's body, split out so the row stays ONE
+// statement in the union.
+//
+// An answered card on a dead session is a gate the answer already resolved: the
+// session is gone, no arm will ever deliver the answer, and a HELD here emits a
+// line that can never clear. An UNANSWERED card keeps the HELD — nothing was
+// answered, so there is nothing to clear.
+func managerUnregisteredVerdict(in managerGateInput) (ManagerGateDecision, string) {
+	if managerGateAnsweredOnly(in) {
+		return ManagerGateCleared, "unregistered:answered"
+	}
+	return ManagerGateHeld, "unregistered"
+}
+
+// managerGateAnsweredOnly reports whether the session holds at least one open
+// store item and every one of them carries an answer.
+//
+// ⚠️ It is row 1's companion to managerGateOpenItem and deliberately NOT folded
+// into it: rows 5 and 9 must keep gating on an answered card, so the two
+// questions stay two predicates.
+func managerGateAnsweredOnly(in managerGateInput) bool {
+	if !managerGateOpenItem(in) {
+		return false
+	}
+	_, answered := in.AnsweredItems[in.SessionID]
+	return answered
 }
 
 // managerGateVerdict computes one session's verdict as the ten-row union.
@@ -109,7 +160,7 @@ func managerGateVerdict(in managerGateInput) (ManagerGateDecision, string) {
 	// transcript still carries a stuck marker. Running `stuck` first offered the
 	// operator a gate nothing can answer.
 	if in.Status == nil && !in.HeadlessLive {
-		return ManagerGateHeld, "unregistered"
+		return managerUnregisteredVerdict(in)
 	}
 	// Row 2 — the stall test. `stuck:` is a headless worker, `stuck-tab:` a
 	// registered one; registry presence is the discriminator.
@@ -174,7 +225,11 @@ type ManagerGateRow struct {
 
 // ManagerGateRows is the gate table, in evaluation order.
 var ManagerGateRows = []ManagerGateRow{
-	{"status is None and not headless_live", "held", "unregistered"},
+	{
+		"status is None and not headless_live",
+		"cleared / held",
+		"unregistered:answered / unregistered",
+	},
 	{"stuck truthy", "gated", "stuck:<cause> or stuck-tab:<cause>"},
 	{"status is None and closer unknown", "held", "closer-unknown"},
 	{"status is None and closer is an ask", "gated", "headless+closer"},

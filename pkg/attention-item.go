@@ -192,7 +192,24 @@ type Item struct {
 	// State is where the item is in its lifecycle. Written by the store.
 	State State `json:"state"`
 	// CreatedAt is when the item entered the stack. Written by the store.
+	//
+	// ⚠️ It is a re-ask timestamp, not a first sighting: a duplicate-suppressed
+	// re-push rewrites it (updateExistingIfLive). It is therefore NOT the board's
+	// ordering key — FirstSeenAt is. See [[Attention Item Schema]] § Fields.
 	CreatedAt libtime.DateTime `json:"created_at"`
+	// FirstSeenAt is when the store FIRST received this item — the board's
+	// ordering key. Written once at insert from the same instant as CreatedAt,
+	// and FIRST WRITE WINS: a duplicate re-push rewrites CreatedAt (it is a
+	// re-ask) but never this field, so a card keeps its place while the operator
+	// works the queue.
+	//
+	// ⚠️ A row written before this field existed is filled on its first re-push
+	// from that row's PRIOR CreatedAt, read before the re-push overwrites it — so
+	// a legacy card freezes where it already sits instead of jumping once to the
+	// bottom. Absent on a row never re-pushed since the field existed; a reader
+	// orders it by CreatedAt and renders the absence as absent, never as a zero
+	// timestamp. See [[Attention Item Schema]] § Fields.
+	FirstSeenAt *libtime.DateTime `json:"first_seen_at,omitempty"`
 	// AskedAt is when the gate was actually asked — the pane hook event's own
 	// timestamp, forwarded by the watcher. Supplied by the producer, never
 	// derived, and never written by the store.
@@ -336,6 +353,27 @@ type Item struct {
 	// headless delivery arm refuses an unbound permission card rather than
 	// guessing which gate to release.
 	RequestID string `json:"request_id,omitempty"`
+	// QuestionID is the stable id of the question this card stands for — the
+	// same value the session record carries as `question.id`.
+	//
+	// ⚠️ It is NOT `RequestID`. RequestID names the wrapper's pending request,
+	// which the child's permission tool mints from its own clock per call, so it
+	// changes on every resume and a card keyed on it cannot survive one. The
+	// question id is the harness's `tool_use_id` of the call that raised the
+	// prompt — `<session_id>:closer:<turn-key>` for a closer — so the same
+	// question keeps one id from open to close. See `docs/session-record.md`
+	// § The question id.
+	//
+	// ⚠️ Fixed when the card is CREATED, first-write-wins. A later re-push may
+	// supply it when creation could not resolve the record, but it never
+	// replaces a value already stored: re-pointing a card at a different
+	// question is the defect the reconciler closes, not a repair.
+	//
+	// Empty means the producer could not prove which question this card is
+	// about — a card created before this field existed, or a hook line that
+	// carried no `tool_use_id` and no matching park. The reconciler never
+	// closes an empty-id card on a mismatch; absence is not a contradiction.
+	QuestionID string `json:"question_id,omitempty"`
 	// WorkerMode is the kind of worker the asking session is, as the wrapper
 	// resolved it at spawn: `headless` or `interactive`.
 	//

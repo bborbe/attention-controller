@@ -18,11 +18,16 @@ import (
 
 // fixtureTaskIndex builds the vault-api-backed task index over a spec's own
 // vault fixture, so every case keeps its "write a vault, ask the board" shape.
+//
+// ⚠️ The name is non-empty on purpose: an empty vault name is the documented
+// "no vault-api read" state and short-circuits the index, so a fixture passing
+// "" would build an empty index and every board spec that resolves a task name
+// would fail. The fixture client ignores the name.
 func fixtureTaskIndex(dir string, clock libtime.CurrentDateTimeGetter) pkg.TaskIndex {
 	return pkg.NewVaultAPITaskIndex(
 		context.Background(),
 		&fixtureVault{dir: dir},
-		"",
+		"fixture",
 		clock,
 	)
 }
@@ -95,6 +100,19 @@ func (c *fixtureVault) ListTopics(_ context.Context) ([]vaultapi.TopicItem, erro
 		})
 	}
 	return items, nil
+}
+
+// GetPage implements vaultapi.Client from the fixture's own tree, so a spec can
+// exercise the declaration forms the list endpoints do not project.
+func (c *fixtureVault) GetPage(
+	_ context.Context,
+	_ string,
+	path string,
+) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{
+		Path:    path,
+		Content: fixtureRead(filepath.Join(c.dir, filepath.FromSlash(path))),
+	}, nil
 }
 
 // fixtureMarkdownNames lists the `.md` files in dir, sorted by name.

@@ -35,10 +35,17 @@ type ManagerTranscriptSource interface {
 	// read once per pass by the caller. A nil set means the store was NOT
 	// consulted and must reproduce the rows as they were before the set
 	// existed — an unread store is never evidence that nothing is open.
+	//
+	// answeredItems is the subset of openItems whose cards are ALL answered,
+	// read from the same store read. Row 1 splits on it: a dead session whose
+	// card was answered owes a CLEARED, not a HELD that can never clear. A nil
+	// set means "not all answered" — never the reverse — so an unpopulated
+	// field can only leave a gate HELD.
 	GateStates(
 		ctx context.Context,
 		sessionIDs []string,
 		openItems map[string]struct{},
+		answeredItems map[string]struct{},
 	) (ManagerGateStates, error)
 }
 
@@ -80,6 +87,7 @@ func (s *managerTranscriptSource) GateStates(
 	ctx context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	answeredItems map[string]struct{},
 ) (ManagerGateStates, error) {
 	statuses, registryErr := readSessionStatuses(ctx, s.registryDir)
 	registryReadable := registryErr == nil
@@ -103,6 +111,7 @@ func (s *managerTranscriptSource) GateStates(
 				registryReadable,
 				now,
 				openItems,
+				answeredItems,
 			),
 		)
 	}
@@ -118,6 +127,7 @@ func (s *managerTranscriptSource) gateState(
 	registryReadable bool,
 	now libtime.DateTime,
 	openItems map[string]struct{},
+	answeredItems map[string]struct{},
 ) ManagerGateState {
 	status := managerRegisteredStatus(statuses, sessionID, registryReadable)
 	headlessLive := managerHeartbeatLive(ctx, s.heartbeats, sessionID, now)
@@ -145,24 +155,45 @@ func (s *managerTranscriptSource) gateState(
 		)
 	}
 	decision, reason := managerGateVerdict(managerGateInput{
-		Status:       status,
-		HeadlessLive: headlessLive,
-		Stuck:        stuck,
-		CloserKnown:  evidence.AssistantTextKnown,
-		CloserBody:   closerBody,
-		PendingTool:  evidence.PendingToolCall,
-		Frozen:       frozen,
-		SessionID:    sessionID,
-		OpenItems:    openItems,
+		Status:        status,
+		HeadlessLive:  headlessLive,
+		Stuck:         stuck,
+		CloserKnown:   evidence.AssistantTextKnown,
+		CloserBody:    closerBody,
+		PendingTool:   evidence.PendingToolCall,
+		Frozen:        frozen,
+		SessionID:     sessionID,
+		OpenItems:     openItems,
+		AnsweredItems: answeredItems,
 	})
+	content := s.parkPrompt(path, sessionID, decision, reason, openItems)
 	return ManagerGateState{
-		SessionID: sessionID,
-		Label:     sessionID,
-		Decision:  decision,
-		Reason:    reason,
-		Detail:    managerGateDetail(reason, closerBody),
-		Prompt:    s.parkPrompt(path, sessionID, decision, reason, openItems),
+		SessionID:   sessionID,
+		Label:       sessionID,
+		Decision:    decision,
+		Reason:      reason,
+		Detail:      managerGateDetail(reason, closerBody),
+		Prompt:      content.Prompt,
+		AskTool:     content.AskTool,
+		Options:     content.Options,
+		Cardinality: content.Cardinality,
 	}
+}
+
+// managerParkContent is what a park card can say and offer about a park.
+type managerParkContent struct {
+	// Prompt is the operator-facing text (question + option labels, or the
+	// permission park's tool and command).
+	Prompt string
+	// AskTool is the pending tool's name when it is an AskUserQuestion, so the
+	// card can be answered from the board. Empty for every other park.
+	AskTool string
+	// Options are the pending question's option labels.
+	Options AnswerOptions
+	// Cardinality is the pending question's own pick count — multiple when the
+	// ask declared `multiSelect: true`. Carried so the card and the menu arm
+	// agree; dropping it makes a multi-select answer impossible.
+	Cardinality AnswerCardinality
 }
 
 // parkPrompt renders what an ack-class park is waiting on, for the park card.
@@ -178,18 +209,18 @@ func (s *managerTranscriptSource) parkPrompt(
 	decision ManagerGateDecision,
 	reason string,
 	openItems map[string]struct{},
-) string {
-	if decision != ManagerGateGated || managerRepostMechanism(reason) != AckAnswerMechanism {
-		return ""
+) managerParkContent {
+	if decision != ManagerGateGated || managerRepostMechanism(reason, "") != AckAnswerMechanism {
+		return managerParkContent{}
 	}
 	if _, open := openItems[sessionID]; open {
-		return ""
+		return managerParkContent{}
 	}
 	pending, ok := s.transcripts.PendingToolInput(path)
 	if !ok {
-		return ""
+		return managerParkContent{}
 	}
-	return managerPendingPrompt(pending)
+	return managerPendingContent(pending)
 }
 
 // managerRegisteredStatus returns the registry status for a session, or nil when

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"path/filepath"
 
+	"github.com/bborbe/errors"
+	libkv "github.com/bborbe/kv"
 	"github.com/bborbe/run"
 	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
@@ -36,6 +38,7 @@ func registerSessionRecordRoutes(
 	notifier pkg.AttentionChangeNotifier,
 	projector pkg.SessionRecordProjector,
 	tokens *handler.ChildTokenRegistry,
+	samplers *handler.SessionRefusalSamplers,
 ) {
 	router.Path("/api/1.0/session-record").
 		Methods(http.MethodGet).
@@ -48,7 +51,7 @@ func registerSessionRecordRoutes(
 		Handler(factory.CreateSessionRecordGetHandler(store, projector))
 	router.Path("/api/1.0/session-record/{sessionID}/observed").
 		Methods(http.MethodPost).
-		Handler(factory.CreateSessionRecordPostHandler(store, tokens))
+		Handler(factory.CreateSessionRecordPostHandler(store, tokens, samplers))
 }
 
 // addSessionSurfaces builds the two session stores, registers their endpoints and
@@ -78,11 +81,28 @@ func (a *application) addSessionSurfaces(
 	}
 	registerSessionHeartbeatRoutes(router, heartbeatStore, window)
 
-	recordStore, err := a.createSessionRecordStore(ctx, window, tokens, router)
+	// One sampler set for this process: the refusal line is capped per session,
+	// so a writer retrying forever cannot fill the service log.
+	recordStore, err := a.createSessionRecordStore(
+		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router,
+	)
 	if err != nil {
 		return nil, nil, libtime.Duration(0), err
 	}
 	return heartbeatStore, recordStore, window, nil
+}
+
+// newChildTokenRegistry loads the child-token bindings a previous process
+// persisted, so a restart does not orphan the children that survived it.
+func newChildTokenRegistry(
+	ctx context.Context,
+	db libkv.DB,
+) (*handler.ChildTokenRegistry, error) {
+	registry, err := handler.NewChildTokenRegistry(ctx, db)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "load child token registry failed")
+	}
+	return registry, nil
 }
 
 // createSessionRecordStore builds the session-record store and registers its
@@ -91,6 +111,7 @@ func (a *application) createSessionRecordStore(
 	ctx context.Context,
 	window libtime.Duration,
 	tokens *handler.ChildTokenRegistry,
+	samplers *handler.SessionRefusalSamplers,
 	router *mux.Router,
 ) (pkg.SessionRecordService, error) {
 	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
@@ -110,21 +131,30 @@ func (a *application) createSessionRecordStore(
 		notifier,
 		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
 		tokens,
+		samplers,
 	)
 	return store, nil
 }
 
-// addSessionRecordWatcher registers the record store's watcher.
+// addSessionRecordJobs registers the record store's own jobs: its watcher, and
+// the reconciler that closes a card whose question the record no longer holds
+// open.
 //
-// ⚠️ Probe mode skips it: it reads the supervisor's live store on this host, and
-// an isolated probe must read nothing outside its own datadir. The routes still
-// serve, from an empty snapshot.
-func (a *application) addSessionRecordWatcher(
+// ⚠️ Both read the same store, so they register together: a host that serves
+// records but never reconciles would leave every card to the hook event's own
+// close line, which is the gap the reconciler exists to cover.
+//
+// ⚠️ Probe mode skips both: they read the supervisor's live store on this host,
+// and an isolated probe must read nothing outside its own datadir. The routes
+// still serve, from an empty snapshot.
+func (a *application) addSessionRecordJobs(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
+	attention pkg.AttentionStore,
 	store pkg.SessionRecordService,
-) {
+) error {
 	if !a.ProbeMode {
 		runner.Add(ctx, store.Run)
 	}
+	return a.addQuestionReconcile(ctx, runner, attention, store)
 }

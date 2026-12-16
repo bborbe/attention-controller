@@ -63,6 +63,10 @@ type fakePaneWriter struct {
 	sent   []sentText
 	// sendErr, when set, makes every SendText fail.
 	sendErr error
+	// appendOnSend, when set, appends a non-Enter send to the composer's current
+	// text instead of replacing it — modelling a carrier that types the missing
+	// remainder of a draft the TUI drew short.
+	appendOnSend bool
 }
 
 type sentText struct {
@@ -104,6 +108,11 @@ func (f *fakePaneWriter) SendText(_ context.Context, pane int, text string) erro
 		if f.composer[pane] == ComposerBusy {
 			f.composerLine[pane] += text
 		}
+		return nil
+	}
+	if f.appendOnSend && f.composer[pane] == ComposerBusy {
+		f.composerLine[pane] += text
+		f.applyFlip()
 		return nil
 	}
 	f.composer[pane] = ComposerBusy
