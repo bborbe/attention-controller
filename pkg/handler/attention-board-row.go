@@ -134,6 +134,13 @@ func (r boardRow) Undeliverable() bool {
 	// arrive — AnswerDelivery carries that fact. Without this branch the reopened
 	// row would hide the failure marker exactly when the operator most needs to
 	// see why their answer did not land.
+	//
+	// ⚠️ FailedClosedAnswerDelivery is included defensively: the board read
+	// (classifyForRead / ReadBoard) excludes closed cards today, so a closed
+	// failed_closed row is not rendered on the live board — but any surface that
+	// does render a closed row (history, a future read widening) must still
+	// mark the lost answer. Pinned by the handler spec, not a visible badge
+	// state.
 	if r.Item.AnswerDelivery == pkg.FailedReturnedAnswerDelivery ||
 		r.Item.AnswerDelivery == pkg.FailedClosedAnswerDelivery {
 		return true

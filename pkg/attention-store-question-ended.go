@@ -124,6 +124,12 @@ func (a *attentionStore) questionEndedCandidate(
 }
 
 // applyQuestionEndedClose performs the close write for a candidate item.
+//
+// ⚠️ Order matters: State and ClosedAt are set and persisted BEFORE
+// countLostAnswer, because that helper returns early while ClosedAt is nil (it
+// keys the pending candidate on the close time) — calling it first silently
+// recorded no lost-answer candidate. countLostAnswer then runs BEFORE the
+// attempt record is written, because its condition is the ABSENCE of a record.
 func (a *attentionStore) applyQuestionEndedClose(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -131,18 +137,15 @@ func (a *attentionStore) applyQuestionEndedClose(
 	reason CloseReason,
 ) error {
 	now := a.currentDateTimeGetter.Now()
-	// ⚠️ BEFORE the attempt record is written: a held card no arm ever looked at
-	// is a lost-answer candidate, and the candidate's condition is the ABSENCE
-	// of a record.
-	if err := a.countLostAnswer(ctx, tx, item); err != nil {
-		return err
-	}
 	item.AnswerDelivery = FailedClosedAnswerDelivery
 	item.CloseReason = reason
 	item.State = ClosedState
 	item.ClosedAt = &now
 	if err := a.putItem(ctx, tx, *item); err != nil {
 		return errors.Wrap(ctx, err, "update item failed")
+	}
+	if err := a.countLostAnswer(ctx, tx, item); err != nil {
+		return err
 	}
 	return a.recordQuestionEndedAttempt(ctx, tx, item, reason, now)
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -26,22 +27,26 @@ import (
 
 var _ = Describe("CloseUndeliveredQuestionEnded", func() {
 	var ctx context.Context
+	var db libkv.DB
+	var clock libtime.CurrentDateTime
 	var store pkg.AttentionStore
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		db, err := libboltkv.OpenTemp(ctx)
+		var err error
+		db, err = libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
 		DeferCleanup(func() {
 			Expect(db.Close()).To(BeNil())
 		})
+		clock = libtime.NewCurrentDateTime()
 		liveness := &mocks.SessionLivenessChecker{}
 		liveness.IsLiveReturns(true)
 		store = pkg.NewAttentionStore(
 			db,
 			pkg.NewItemIDGenerator(),
 			liveness,
-			libtime.NewCurrentDateTime(),
+			clock,
 			libtime.Duration(15*60*1e9),
 		)
 	})
@@ -176,5 +181,26 @@ var _ = Describe("CloseUndeliveredQuestionEnded", func() {
 		)
 		Expect(err).To(BeNil())
 		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
+	It("records the lost-answer candidate for a held card no arm ever looked at", func() {
+		// ⚠️ countLostAnswer returns early while ClosedAt is nil, so calling it
+		// before the close fields are set silently records no candidate. A held
+		// card with no prior attempt record is exactly the lost-answer shape:
+		// after the grace, the maintenance pass must count it.
+		held := pushHeld("question-ended-lost-candidate")
+		_, err := store.CloseUndeliveredQuestionEnded(
+			ctx, held.ItemID, pkg.QuestionClosedCloseReason, held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		clock.SetNow(clock.Now().Add(libtime.Duration(2 * time.Hour)))
+		_, err = store.SweepAnswered(ctx, libtime.Duration(2*time.Hour))
+		Expect(err).To(BeNil())
+
+		total, err := pkg.LoadLostAnswersTotal(ctx, db)
+		Expect(err).To(BeNil())
+		Expect(total).To(Equal(uint64(1)),
+			"the question-ended close itself is not evidence an arm looked")
 	})
 })
