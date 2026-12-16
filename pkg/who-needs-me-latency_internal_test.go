@@ -50,7 +50,11 @@ func latencyTranscript(text string) string {
 func latencyEvent(sessionID, itemID, pane, detail string, ts int64) string {
 	return fmt.Sprintf(
 		`{"type":"open","item_id":%q,"session_id":%q,"kind":"question","detail":%q,"pane":%q,"ts":%d}`,
-		itemID, sessionID, detail, pane, ts,
+		itemID,
+		sessionID,
+		detail,
+		pane,
+		ts,
 	)
 }
 
@@ -65,39 +69,64 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		now = time.Unix(1765000000, 0)
 	})
 
-	It("excludes an old record whose session is not live and keeps live-session, recent and store records", func() {
-		stateDir := GinkgoT().TempDir()
-		writeLatencyFile(filepath.Join(stateDir, "sess-old-gone.events.jsonl"),
-			latencyEvent("sess-old-gone", "a1", "99", "old gate", now.Add(-48*time.Hour).Unix())+"\n")
-		writeLatencyFile(filepath.Join(stateDir, "sess-old-live.events.jsonl"),
-			latencyEvent("sess-old-live", "b1", "10", "old live gate", now.Add(-48*time.Hour).Unix())+"\n")
-		writeLatencyFile(filepath.Join(stateDir, "sess-new.events.jsonl"),
-			latencyEvent("sess-new", "c1", "", "recent gate", now.Add(-time.Hour).Unix())+"\n")
+	It(
+		"excludes an old record whose session is not live and keeps live-session, recent and store records",
+		func() {
+			stateDir := GinkgoT().TempDir()
+			projectsRoot := GinkgoT().TempDir()
+			writeLatencyFile(
+				filepath.Join(stateDir, "sess-old-gone.events.jsonl"),
+				latencyEvent(
+					"sess-old-gone",
+					"a1",
+					"99",
+					"old gate",
+					now.Add(-48*time.Hour).Unix(),
+				)+"\n",
+			)
+			writeLatencyFile(
+				filepath.Join(stateDir, "sess-old-live.events.jsonl"),
+				latencyEvent(
+					"sess-old-live",
+					"b1",
+					"10",
+					"old live gate",
+					now.Add(-48*time.Hour).Unix(),
+				)+"\n",
+			)
+			writeLatencyFile(filepath.Join(stateDir, "sess-new.events.jsonl"),
+				latencyEvent("sess-new", "c1", "", "recent gate", now.Add(-time.Hour).Unix())+"\n")
+			// sess-new is not in the registry; a fresh transcript keeps it out of the
+			// quiet set (the liveness filter would drop it otherwise).
+			writeLatencyFile(filepath.Join(projectsRoot, "proj", "sess-new.jsonl"),
+				latencyTranscript("working\n👤 You: nothing — continuing"))
 
-		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
-		// A store-backed open card older than the window is a live gate, not
-		// history: the window narrows the event-log population only.
-		storeNeeds := []whoNeedsMeEvent{{
-			SessionID: "sess-store",
-			ItemID:    "s1",
-			Kind:      "question",
-			Detail:    "store gate",
-			TS:        floatPtr(float64(now.Add(-72 * time.Hour).Unix())),
-		}}
-		sections := reader.buildSections(
-			ctx, now, storeNeeds, nil, false,
-			map[string]struct{}{"sess-old-live": {}}, true,
-		)
-		seen := map[string]bool{}
-		for _, row := range sections.LastClosers {
-			seen[row.SessionID] = true
-		}
-		Expect(seen).To(HaveKey("sess-old-live"))
-		Expect(seen).To(HaveKey("sess-new"))
-		Expect(seen).To(HaveKey("sess-store"))
-		Expect(seen).NotTo(HaveKey("sess-old-gone"))
-		Expect(sections.LastClosers).To(HaveLen(3))
-	})
+			reader := whoNeedsMeLatencyReader(stateDir, projectsRoot, now)
+			// A store-backed open card older than the window is a live gate, not
+			// history: the window narrows the event-log population only.
+			storeNeeds := []whoNeedsMeEvent{{
+				SessionID: "sess-store",
+				ItemID:    "s1",
+				Kind:      "question",
+				Detail:    "store gate",
+				TS:        floatPtr(float64(now.Add(-72 * time.Hour).Unix())),
+			}}
+			sections := reader.buildSections(
+				ctx, now, storeNeeds, nil, false,
+				map[string]struct{}{"sess-old-live": {}}, true,
+				nil, nil,
+			)
+			seen := map[string]bool{}
+			for _, row := range sections.LastClosers {
+				seen[row.SessionID] = true
+			}
+			Expect(seen).To(HaveKey("sess-old-live"))
+			Expect(seen).To(HaveKey("sess-new"))
+			Expect(seen).To(HaveKey("sess-store"))
+			Expect(seen).NotTo(HaveKey("sess-old-gone"))
+			Expect(sections.LastClosers).To(HaveLen(3))
+		},
+	)
 
 	It("keeps a record exactly at the 24 h boundary and drops one a second past", func() {
 		reader := whoNeedsMeLatencyReader(GinkgoT().TempDir(), GinkgoT().TempDir(), now)
@@ -119,7 +148,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		writeLatencyFile(filepath.Join(stateDir, "sess-old.events.jsonl"),
 			latencyEvent("sess-old", "a1", "99", "old gate", now.Add(-48*time.Hour).Unix())+"\n")
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
-		failed := reader.buildSections(ctx, now, nil, nil, false, nil, false)
+		failed := reader.buildSections(ctx, now, nil, nil, false, nil, false, nil, nil)
 		Expect(failed.LastClosers).To(HaveLen(1),
 			"a failed registry read must keep every record")
 	})
@@ -237,42 +266,72 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		}
 	})
 
-	It("skips an old event-log file whose session is not live, and folds a live session's old file", func() {
-		stateDir := GinkgoT().TempDir()
-		oldGone := filepath.Join(stateDir, "sess-old-gone.events.jsonl")
-		writeLatencyFile(oldGone,
-			latencyEvent("sess-old-gone", "a1", "99", "old gate", now.Add(-48*time.Hour).Unix())+"\n")
-		oldLive := filepath.Join(stateDir, "sess-old-live.events.jsonl")
-		writeLatencyFile(oldLive,
-			latencyEvent("sess-old-live", "b1", "10", "old live gate", now.Add(-48*time.Hour).Unix())+"\n")
-		oldTime := now.Add(-48 * time.Hour)
-		Expect(os.Chtimes(oldGone, oldTime, oldTime)).To(Succeed())
-		Expect(os.Chtimes(oldLive, oldTime, oldTime)).To(Succeed())
-		recentFile := filepath.Join(stateDir, "sess-recent.events.jsonl")
-		writeLatencyFile(recentFile,
-			latencyEvent("sess-recent", "c1", "", "recent gate", now.Add(-time.Hour).Unix())+"\n")
-		Expect(os.Chtimes(recentFile, now, now)).To(Succeed())
+	It(
+		"skips an old event-log file whose session is not live, and folds a live session's old file",
+		func() {
+			stateDir := GinkgoT().TempDir()
+			oldGone := filepath.Join(stateDir, "sess-old-gone.events.jsonl")
+			writeLatencyFile(
+				oldGone,
+				latencyEvent(
+					"sess-old-gone",
+					"a1",
+					"99",
+					"old gate",
+					now.Add(-48*time.Hour).Unix(),
+				)+"\n",
+			)
+			oldLive := filepath.Join(stateDir, "sess-old-live.events.jsonl")
+			writeLatencyFile(
+				oldLive,
+				latencyEvent(
+					"sess-old-live",
+					"b1",
+					"10",
+					"old live gate",
+					now.Add(-48*time.Hour).Unix(),
+				)+"\n",
+			)
+			oldTime := now.Add(-48 * time.Hour)
+			Expect(os.Chtimes(oldGone, oldTime, oldTime)).To(Succeed())
+			Expect(os.Chtimes(oldLive, oldTime, oldTime)).To(Succeed())
+			recentFile := filepath.Join(stateDir, "sess-recent.events.jsonl")
+			writeLatencyFile(
+				recentFile,
+				latencyEvent(
+					"sess-recent",
+					"c1",
+					"",
+					"recent gate",
+					now.Add(-time.Hour).Unix(),
+				)+"\n",
+			)
+			Expect(os.Chtimes(recentFile, now, now)).To(Succeed())
 
-		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
-		needs := reader.loadNeeds(now, map[string]struct{}{"sess-old-live": {}}, true)
-		ids := map[string]bool{}
-		for _, ev := range needs {
-			ids[ev.SessionID] = true
-		}
-		Expect(ids).To(HaveKey("sess-old-live"))
-		Expect(ids).To(HaveKey("sess-recent"))
-		Expect(ids).NotTo(HaveKey("sess-old-gone"),
-			"an old file whose session is not live is skipped without folding")
+			reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+			needs := reader.loadNeeds(now, map[string]struct{}{"sess-old-live": {}}, true)
+			ids := map[string]bool{}
+			for _, ev := range needs {
+				ids[ev.SessionID] = true
+			}
+			Expect(ids).To(HaveKey("sess-old-live"))
+			Expect(ids).To(HaveKey("sess-recent"))
+			Expect(ids).NotTo(HaveKey("sess-old-gone"),
+				"an old file whose session is not live is skipped without folding")
 
-		// Unknown liveness folds every file — the window is not applied.
-		all := reader.loadNeeds(now, nil, false)
-		Expect(all).To(HaveLen(3))
-	})
+			// Unknown liveness folds every file — the window is not applied.
+			all := reader.loadNeeds(now, nil, false)
+			Expect(all).To(HaveLen(3))
+		},
+	)
 
 	It("caches a per-file fold until the file's size or mtime changes", func() {
 		stateDir := GinkgoT().TempDir()
 		path := filepath.Join(stateDir, "s1.events.jsonl")
-		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
+		writeLatencyFile(
+			path,
+			latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n",
+		)
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
 		folds := 0
 		fold := func(p string) []whoNeedsMeEvent {
@@ -302,7 +361,10 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 	It("does not cache a failed file read", func() {
 		stateDir := GinkgoT().TempDir()
 		path := filepath.Join(stateDir, "s1.events.jsonl")
-		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
+		writeLatencyFile(
+			path,
+			latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n",
+		)
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
 		folds := 0
 		fold := func(p string) []whoNeedsMeEvent {
