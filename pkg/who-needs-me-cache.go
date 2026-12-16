@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -81,16 +82,37 @@ type fileEventsCacheEntry struct {
 	at      time.Time
 }
 
+// eventLogFoldEntry is the incremental fold state of one event-log file: the
+// bytes consumed so far and the last record per item id those bytes decoded to.
+// eventLogOverlapBytes is how many bytes before the fold offset are kept and
+// re-read to prove an in-place rewrite did not change the prefix. A truncate-
+// then-regrow of the same inode can reach a size >= the cached offset with
+// different content; the overlap check turns that case into a full fold.
+const eventLogOverlapBytes = 64
+
+type eventLogFoldEntry struct {
+	info   os.FileInfo
+	offset int64
+	tail   []byte
+	opened map[string]whoNeedsMeEventLine
+	closed map[string]struct{}
+	order  []string
+	events []whoNeedsMeEvent
+	at     time.Time
+}
+
 type whoNeedsMeCaches struct {
 	mu         sync.Mutex
 	taskListMu sync.Mutex
 	turns      map[string]turnCacheEntry
 	posted     map[string]postedCacheEntry
 	fileEvents map[string]fileEventsCacheEntry
+	eventLogs  map[string]eventLogFoldEntry
 	vaultTasks vaultTasksEntry
 	client     vaultapi.Client
 	vaultName  string
 	readTurn   func(path string) ([]string, bool)
+	readFrom   func(path string, offset int64) ([]byte, error)
 	stat       func(path string) (os.FileInfo, error)
 }
 
@@ -101,9 +123,11 @@ func newWhoNeedsMeCaches(client vaultapi.Client, vaultName string) *whoNeedsMeCa
 		turns:      map[string]turnCacheEntry{},
 		posted:     map[string]postedCacheEntry{},
 		fileEvents: map[string]fileEventsCacheEntry{},
+		eventLogs:  map[string]eventLogFoldEntry{},
 		client:     client,
 		vaultName:  vaultName,
 		readTurn:   readCloserTurnTail,
+		readFrom:   readFileFrom,
 		stat:       os.Stat,
 	}
 }
@@ -323,6 +347,208 @@ func (c *whoNeedsMeCaches) cachedFileEvents(
 	pruneFileEventsLocked(c.fileEvents, now)
 	c.mu.Unlock()
 	return events
+}
+
+// cachedEventLogFold returns the folded open items of one event log. An
+// append-only file is folded incrementally: only the bytes written since the
+// last request are read, because a hot session's log reaches several megabytes
+// and re-folding it whole on every request was the remaining per-request cost
+// (measured 2026-12-16: 10 hot files, 13.6 MB, re-read on each request).
+//
+// A file that shrank or was replaced falls back to a full fold; a failed read
+// returns nil without caching, so a transient error cannot stick.
+func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoNeedsMeEvent {
+	info, err := c.stat(path)
+	if err != nil {
+		return foldEventLogFile(path)
+	}
+	// The fold state (opened/closed maps, order slice) is shared with the cached
+	// entry, so the whole read-fold-store runs under the lock: a concurrent
+	// request must not mutate the same maps or append to the same order slice.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.eventLogs[path]
+	if ok && entry.info != nil && entry.info.Size() == info.Size() &&
+		entry.info.ModTime().Equal(info.ModTime()) && os.SameFile(entry.info, info) {
+		return entry.events
+	}
+	// Incremental append only when it is the SAME file (SameFile) that only grew
+	// AND the overlap bytes before the cached offset are unchanged: a replaced
+	// file (different inode) or an in-place truncate-then-regrow that reaches a
+	// size >= the offset falls through to a full fold.
+	if ok && entry.opened != nil && os.SameFile(entry.info, info) &&
+		info.Size() >= entry.offset {
+		overlap := len(entry.tail)
+		start := entry.offset - int64(overlap)
+		if start < 0 {
+			start = 0
+			overlap = int(entry.offset)
+		}
+		if content, readErr := c.readFrom(path, start); readErr == nil &&
+			len(content) >= overlap && bytesEqual(content[:overlap], entry.tail) {
+			data := content[overlap:]
+			consumed := lastCompleteLineEnd(data)
+			applyEventLogBytes(entry.opened, entry.closed, &entry.order, data[:consumed])
+			entry.offset += int64(consumed)
+			entry.tail = tailBytes(append(append([]byte{}, entry.tail...), data[:consumed]...))
+			entry.info = info
+			entry.events = eventsFromEventLogFold(entry.opened, entry.closed, entry.order)
+			entry.at = now
+			c.eventLogs[path] = entry
+			return entry.events
+		}
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	consumed := lastCompleteLineEnd(content)
+	opened := map[string]whoNeedsMeEventLine{}
+	closed := map[string]struct{}{}
+	order := make([]string, 0)
+	applyEventLogBytes(opened, closed, &order, content[:consumed])
+	events := eventsFromEventLogFold(opened, closed, order)
+	c.eventLogs[path] = eventLogFoldEntry{
+		info:   info,
+		offset: int64(consumed),
+		tail:   tailBytes(content[:consumed]),
+		opened: opened,
+		closed: closed,
+		order:  order,
+		events: events,
+		at:     now,
+	}
+	pruneEventLogsLocked(c.eventLogs, now)
+	return events
+}
+
+// tailBytes keeps at most eventLogOverlapBytes bytes from the end of data.
+func tailBytes(data []byte) []byte {
+	if len(data) <= eventLogOverlapBytes {
+		return append([]byte(nil), data...)
+	}
+	return append([]byte(nil), data[len(data)-eventLogOverlapBytes:]...)
+}
+
+// bytesEqual reports whether two byte slices hold the same bytes.
+func bytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// readFileFrom reads a file's bytes from offset to the end.
+func readFileFrom(path string, offset int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(file)
+}
+
+// lastCompleteLineEnd is the index just past the last newline in data, or 0
+// when the data carries no complete line yet (a partial tail is left for the
+// next read rather than decoded mid-line).
+func lastCompleteLineEnd(data []byte) int {
+	for i := len(data) - 1; i >= 0; i-- {
+		if data[i] == '\n' {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// applyEventLogBytes folds complete event-log lines into the (last, order)
+// state: the last record per item id wins, and an item id enters order once.
+func applyEventLogBytes(
+	opened map[string]whoNeedsMeEventLine,
+	closed map[string]struct{},
+	order *[]string,
+	data []byte,
+) {
+	for _, raw := range strings.Split(string(data), "\n") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var line whoNeedsMeEventLine
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			continue
+		}
+		if line.ItemID == "" {
+			continue
+		}
+		if line.Type == "open" {
+			if _, seen := opened[line.ItemID]; !seen {
+				*order = append(*order, line.ItemID)
+			}
+			opened[line.ItemID] = line
+			// A later open re-opens an item a close had ended: the LAST record
+			// decides the state, so a re-asked gate (same deterministic item_id)
+			// stays open rather than being permanently answered by an earlier
+			// close line.
+			delete(closed, line.ItemID)
+			continue
+		}
+		closed[line.ItemID] = struct{}{}
+	}
+}
+
+// eventsFromEventLogFold projects the folded state into its items; an item
+// whose last record is a close is emitted with State "answered".
+func eventsFromEventLogFold(
+	opened map[string]whoNeedsMeEventLine,
+	closed map[string]struct{},
+	order []string,
+) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(order))
+	for _, id := range order {
+		line := opened[id]
+		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
+			continue
+		}
+		ev := eventFromLine(line)
+		if _, wasClosed := closed[id]; wasClosed {
+			ev.State = "answered"
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// pruneEventLogsLocked keeps the event-log fold cache bounded the same way.
+func pruneEventLogsLocked(entries map[string]eventLogFoldEntry, now time.Time) {
+	if len(entries) <= whoNeedsMeCacheMaxEntries {
+		return
+	}
+	for path, entry := range entries {
+		if now.Sub(entry.at) >= whoNeedsMeTurnCacheTTL {
+			delete(entries, path)
+		}
+	}
+	for len(entries) > whoNeedsMeCacheMaxEntries {
+		oldestPath := ""
+		var oldest time.Time
+		for path, entry := range entries {
+			if oldestPath == "" || entry.at.Before(oldest) {
+				oldestPath, oldest = path, entry.at
+			}
+		}
+		if oldestPath == "" {
+			return
+		}
+		delete(entries, oldestPath)
+	}
 }
 
 // pruneFileEventsLocked keeps the per-file fold cache bounded: expired entries

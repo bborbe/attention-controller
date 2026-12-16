@@ -893,7 +893,7 @@ func (r *whoNeedsMeReader) loadNeeds(
 		if !eventLogInWindow(path, now, liveSessions, livenessKnown) {
 			continue
 		}
-		for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+		for _, ev := range r.caches.cachedEventLogFold(path, now) {
 			covered[ev.SessionID] = struct{}{}
 			out = append(out, ev)
 		}
@@ -955,45 +955,8 @@ func foldEventLogFile(path string) []whoNeedsMeEvent {
 	opened := map[string]whoNeedsMeEventLine{}
 	closed := map[string]struct{}{}
 	order := make([]string, 0)
-	for _, raw := range strings.Split(string(content), "\n") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		var line whoNeedsMeEventLine
-		if err := json.Unmarshal([]byte(raw), &line); err != nil {
-			continue
-		}
-		if line.ItemID == "" {
-			continue
-		}
-		if line.Type == "open" {
-			if _, seen := opened[line.ItemID]; !seen {
-				order = append(order, line.ItemID)
-			}
-			opened[line.ItemID] = line
-			// A later open re-opens an item a close had ended: the LAST record
-			// decides the state, so a re-asked gate (same deterministic item_id)
-			// stays open rather than being permanently answered by an earlier
-			// close line.
-			delete(closed, line.ItemID)
-			continue
-		}
-		closed[line.ItemID] = struct{}{}
-	}
-	out := make([]whoNeedsMeEvent, 0, len(order))
-	for _, id := range order {
-		line := opened[id]
-		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
-			continue
-		}
-		ev := eventFromLine(line)
-		if _, wasClosed := closed[id]; wasClosed {
-			ev.State = "answered"
-		}
-		out = append(out, ev)
-	}
-	return out
+	applyEventLogBytes(opened, closed, &order, content)
+	return eventsFromEventLogFold(opened, closed, order)
 }
 
 // eventFromLine maps one on-disk line onto the section record.
