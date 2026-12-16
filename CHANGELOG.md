@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **`attention-ask post` completes the remaining post contract — the manager-settleable refusal, `producer_kind` resolution and the posted-closer record.** `managerSettleableOnly` queries `claude-wrapper manager-menu-guard` (`--registry-entry`, `--vault-page-names`, `--manager-arm`, `--check-labels`) and refuses a card whose every option is manager-owned when the asker is a manager, failing open on every error with a stderr warning; `producerKindFor` resolves the session-ledger role (`GET /api/1.0/session-ledger/{id}`) and a goal/topic page `claude_session_id:` stamp when `--producer-kind` is the `session` default; `recordPostedCloser` writes `<sid>.posted.json` under both the producer id and `CLAUDE_CODE_SESSION_ID` for the Stop hook's echo suppression. Tests in `cmd/attention-ask/post_manager_settleable_test.go`. Change set: `cmd/attention-ask/post_manager_settleable.go`, `cmd/attention-ask/post_producer_kind.go`, `cmd/attention-ask/post_posted_closer.go`, `cmd/attention-ask/post_manager_settleable_test.go`, `cmd/attention-ask/main.go`, `cmd/attention-ask/main_suite_test.go`, `CHANGELOG.md`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
+
 ## v0.164.1
 
 - perf: **the `who-needs-me` section fold skips event-log files outside the open/recent window instead of reading every `*.events.jsonl` on each request.** `loadNeeds` now skips a `*.events.jsonl` file whose session is not in the session registry and whose mtime is older than 24 h (records are appended when they happen, so such a file cannot hold a newer record; live datadir 2026-12-16: 331 of 3,764 files within 24 h plus the live sessions' files, ~10× fewer folds). When the session-registry read failed the window is not applied and every file is folded, and an unreadable stat fails open. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
