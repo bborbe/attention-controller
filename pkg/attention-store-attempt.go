@@ -1101,7 +1101,7 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 			target = sessionIDFromRef(string(item.LivenessRef))
 		}
 	}
-	if notDeliverableByDesign(item, target) {
+	if itemHasNoDeliverableSession(*item) || notDeliverableByDesign(item, target) {
 		report.Status = NotDeliverableStatus
 	}
 	return report
@@ -1140,7 +1140,7 @@ func deriveAbsentReport(item *Item) *DeliveryReport {
 		since = item.AnsweredAt.Time()
 	}
 	switch {
-	case notDeliverableByDesign(item, sessionIDFromRef(string(item.LivenessRef))):
+	case itemHasNoDeliverableSession(*item):
 		// ⚠️ "No arm ever picked its answer up" is not the truth for a card the
 		// producer itself drains through the history route, and the undeliverable
 		// marker counts `never_attempted`.
