@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a pane-less question card published as a permission card carries the `AskUserQuestion: ` payload prefix, so the gate-answerer's answer is not refused as operator tier.** The permission-tier classifier parses a permission payload as `Tool: text` and classified a bare question text `operator tier: payload names no tool`, so `attention-answer` refused the gate-answerer's question-kind answer (`PermissionTierRefusal`) before the store was written. The sink now prefixes the question text with `AskUserQuestion: ` (which classifies manager tier), and the delivery arm's rebind strips the prefix before the question-text join. Change set: `pkg/event-ingest-store-sink.go`, `pkg/headless-answer.go`, `pkg/event-ingest-store-sink_test.go`, `pkg/headless-permission_test.go`, `CHANGELOG.md`. Task: 45610f1e-3fe0-4e8b-986e-6967ae2e8ddf
+
 ## v0.163.2
 
 - fix: **the who-needs-me `last_closers` section no longer lists an uncarded event-only gate, and the section has parity fixtures against the raw script.** `collectLastClosers` now skips a row that is an uncarded open gate when the store read succeeded — the script builds its `_by_session` from `needs`, which with a healthy store holds only the store-backed rows, so such a row belongs under `board_missing` and not in `last-closers`. Added two frozen parity fixtures under `pkg/testdata/who-needs-me-parity/{populated,empty}/` (events, sessions, transcripts, a completed task, `store.json`) with the raw `who-needs-me.py --section <name>` output + `SHA256SUMS` + `COMMAND.md` and a `mapping.json` beside each, and `pkg/who-needs-me-parity_test.go` asserting the endpoint's per-section rows against the raw capture (populated 6/6 non-empty and matching, empty all zero). Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `pkg/who-needs-me-parity_test.go`, `pkg/testdata/who-needs-me-parity/`, `CHANGELOG.md`. Task: 83d6b538-55c9-453c-bb34-f4e6ad3dddb1

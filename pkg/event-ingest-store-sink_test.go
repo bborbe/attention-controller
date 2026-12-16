@@ -552,6 +552,10 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 			Expect(request.RequestID).To(Equal("req-q"))
 			Expect(request.AskTool).To(Equal(pkg.AskUserQuestionTool),
 				"the question card must always name the tool the routing and delivery arms key on")
+			Expect(request.Payload).To(Equal(pkg.Payload(
+				"AskUserQuestion: pick — 1. Postgres · 2. SQLite")),
+				"the payload carries the AskUserQuestion tool prefix so the permission-tier "+
+					"classifier reads manager tier instead of refusing the answer as operator tier")
 			Expect(request.Options).To(BeEmpty(),
 				"a permission item cannot carry options — the store refuses the whole card")
 			Expect(request.Questions).To(BeEmpty())
