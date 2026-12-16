@@ -492,6 +492,8 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a producer-label target has no session to deliver into and must settle")
 		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
 			"a non-deliverable answer must not be reopened to ask again")
+		Expect(carrier.calls).To(BeEmpty(),
+			"the delivery arm must not attempt a target that is not a session id")
 	})
 
 	It("keeps the pane path for a tab session", func() {

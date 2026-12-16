@@ -507,6 +507,13 @@ func (j *attentionWatcherJob) deliverable(
 		// OpenState item with no answer is still not ours.
 		return false
 	}
+	// ⚠️ A card with no deliverable session has nothing for an arm to type into:
+	// its target is a producer label (`stalled-tab:<slug>`, `keeper-census`), not
+	// a session id. Leaving it in the delivery path only records `failed` attempts
+	// against a target no arm can resolve; the producer drains the answer by poll.
+	if itemHasNoDeliverableSession(item) {
+		return false
+	}
 	// An approved compact card is the TRIO's answer, not prose. This arm would
 	// type the picked label as a message ("Operator answer, … Compact now [id]"),
 	// which starts with "Operator" rather than "/", so the session would read it
