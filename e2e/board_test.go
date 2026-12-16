@@ -696,10 +696,28 @@ func answer(itemID string) {
 	// An item that already carries an answer (store-held: open + answered_at)
 	// rejects a second answer with 409; the cleanup loops that walk the open set
 	// must skip it rather than fail on the guard.
-	if getItem(itemID).AnsweredAt != nil {
+	item := getItem(itemID)
+	if item.AnsweredAt != nil {
 		return
 	}
-	questions := getItem(itemID).Questions
+	// ⚠️ A permission card must be answered with a decision, never text. The
+	// store accepts a text answer on a permission card — validateAnswerRequest
+	// checks only the answer shape — but the delivery arm refuses an answer
+	// carrying no permission verdict ("the card carries no permission verdict
+	// (decision )"), so the card stays HELD (open + answered_at) forever and
+	// never leaves the open list. The cleanup loops that call this over every
+	// open item reach permission cards an earlier spec left open (the held-answer
+	// specs deliberately leave theirs open), so a text answer there leaks a card
+	// the empty-state specs' Eventually(openItemIDs).Should(BeEmpty()) then waits
+	// on until its 1 s timeout.
+	if item.AnswerMechanism == pkg.PermissionAnswerMechanism {
+		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
+			"answered_by": "e2e",
+			"decision":    "deny",
+		})
+		return
+	}
+	questions := item.Questions
 	if len(questions) == 0 {
 		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
 			"answered_by": "e2e",
@@ -745,7 +763,8 @@ func postIdempotentAnswer(path string, body any) {
 	Expect(err).NotTo(HaveOccurred())
 	defer resp.Body.Close()
 	content, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode == http.StatusConflict && strings.Contains(string(content), "ALREADY_ANSWERED") {
+	if resp.StatusCode == http.StatusConflict &&
+		strings.Contains(string(content), "ALREADY_ANSWERED") {
 		return
 	}
 	Expect(resp.StatusCode).To(BeNumerically(">=", 200), "POST %s: %s", path, string(content))
@@ -1404,6 +1423,28 @@ var _ = Describe("the attention board", func() {
 			Eventually(func() int { return emptyStateCount(page) }).Should(Equal(0))
 		},
 	)
+
+	// ⚠️ The cleanup-helper contract for a permission card. The empty-state
+	// cases above answer every open item through answer(), and the store is
+	// shared, so a permission card an earlier spec left open reaches it. A text
+	// answer on a permission card is accepted by the store but never delivered
+	// ("the card carries no permission verdict (decision )"), leaving the card
+	// HELD and open forever — the 1 s Eventually(openItemIDs).Should(BeEmpty())
+	// timeout that failed v0.160.0–v0.161.0. The helper must send a decision so
+	// the card settles and leaves the open list.
+	It("answers a permission card with a decision so the delivery arm settles it", func() {
+		itemID := pushPermission(
+			"e2e: the cleanup helper answers a permission card",
+			"e2e-answer-permission-card",
+		)
+
+		answer(itemID)
+
+		Eventually(func() pkg.State { return getItem(itemID).State }, "5s").
+			Should(Equal(pkg.AnsweredState))
+		Expect(getItem(itemID).Decision).To(Equal(pkg.DenyDecision))
+		Eventually(openItemIDs).ShouldNot(ContainElement(itemID))
+	})
 
 	It("renders the answered card too when the view is hide=none", func() {
 		openID := push("e2e: the open card", "e2e-none-open")
@@ -2443,8 +2484,12 @@ var _ = Describe("the attention board", func() {
 		Eventually(func() string { return getItem(itemID).FlagReason }).Should(BeEmpty())
 
 		// Back to the default view's filters: an unflagged card is no longer
-		// parked, which is the half a cleared field alone cannot show.
+		// parked, which is the half a cleared field alone cannot show. The click
+		// re-reads the board asynchronously, so wait for the row to render before
+		// asserting it stays — a bare Consistently here reads the pre-re-read DOM
+		// (0 rows at 0.004 s, the v0.161.0 failure).
 		Expect(page.Locator("[data-flag-filter]").Click()).To(Succeed())
+		Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 		Consistently(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 	})
 })
