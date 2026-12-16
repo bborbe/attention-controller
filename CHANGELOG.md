@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the `who-needs-me` section population matches the script's `needs_source` and `board_missing_gates` split.** With a healthy store the needs population holds only the operator-targeted store items plus idle event-log records (event-only question/permission records are no longer `last_closers`/`needs` rows); `board_missing` is computed from the event-log records that the store did not card (and now honours the superseded check); an idle event-log record is answered by any close line (the script's `load_events`) while a question/permission gate keeps the last record's state so a re-opened gate stays live. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
+
 ## v0.165.5
 
 - fix: **a store-backed `who-needs-me` Stop panel renders even when its event-log file fell outside the 24 h recent window.** `resolveStoreLogFields` fills a store item's `event`/`pane` fields from the session's own event log when the log record is not in the windowed population, so the script's `normalize_store_item` join holds regardless of file age (live 2026-12-16: endpoint `rendered_panels` 12 vs script 14 — two panels came from 30 h-old closed event logs). Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2

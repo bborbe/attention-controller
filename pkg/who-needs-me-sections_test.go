@@ -337,10 +337,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	})
 
 	It("suppresses two mutually restating gates regardless of arrival order", func() {
-		// Each gate names the other's pane. Pass one must evaluate both against an
-		// EMPTY peer set, so both panes land in the set and pass two suppresses
-		// both. A single order-dependent pass would add only the first pane and
-		// then let the second gate through as a real one.
+		// Gate A is a live idle-promoted open gate on pane 10; panel B on pane 20
+		// names pane 10. open_panes is built without peer-dedup, so pane 10 lands
+		// in the set and panel B is suppressed as restating it.
 		nowUnix := stdtime.Now().Unix()
 		paneMap = map[int]pkg.Pane{10: {PaneID: 10}, 20: {PaneID: 20}}
 		for _, id := range []string{"sess-p10", "sess-p20"} {
@@ -349,12 +348,20 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 				registryEntry(id, "name-"+id, "idle"),
 			)
 		}
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-p10.jsonl"),
+			transcriptWith("working\n👤 You: the approval in pane 20 is yours"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-p20.jsonl"),
+			transcriptWith("working\n👤 You: the approval in pane 10 is yours"),
+		)
 		writeEvent("sess-p10", fmt.Sprintf(
-			`{"type":"open","item_id":"p10","session_id":"sess-p10","kind":"question","detail":"the approval in pane 20 is yours","pane":"10","ts":%d}`,
+			`{"type":"open","item_id":"p10","session_id":"sess-p10","kind":"idle","detail":"idle","pane":"10","ts":%d}`,
 			nowUnix-100,
 		))
 		writeEvent("sess-p20", fmt.Sprintf(
-			`{"type":"open","item_id":"p20","session_id":"sess-p20","kind":"question","detail":"the approval in pane 10 is yours","pane":"20","ts":%d}`,
+			`{"type":"open","item_id":"p20","session_id":"sess-p20","kind":"idle","event":"Stop","detail":"idle","pane":"20","ts":%d}`,
 			nowUnix-200,
 		))
 
@@ -362,8 +369,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		store.ReadReturns(pkg.Items{}, nil)
 		feed, err := newReader(store).Read(ctx)
 		Expect(err).To(BeNil())
-		Expect(feed.BoardMissing).To(BeEmpty(),
-			"each gate restates a pane that is itself a gate, so neither is a missing card")
+		Expect(feed.LastClosers).To(HaveLen(2), "control: both records are live")
+		Expect(feed.RenderedPanels).To(BeEmpty(),
+			"the panel restates pane 10, which is itself an open gate, so it is suppressed")
 	})
 
 	It("reads the posted-card exemption from the reader's own state dir", func() {
@@ -451,9 +459,10 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			nowUnix-400,
 		))
 		// Quiet row: its pane 10 IS live, but the session is not in the registry
-		// and has no transcript — the quiet clause alone drops it.
+		// and has no transcript — the quiet clause alone drops it. It is an idle
+		// record so it sits in the needs population the quiet set is computed over.
 		writeEvent("sess-quiet", fmt.Sprintf(
-			`{"type":"open","item_id":"q1","session_id":"sess-quiet","kind":"question","detail":"Quiet gate","pane":"10","ts":%d}`,
+			`{"type":"open","item_id":"q1","session_id":"sess-quiet","kind":"idle","detail":"idle","pane":"10","ts":%d}`,
 			nowUnix-500,
 		))
 		// Dead-pane tool marker: would reach stuck without the filter.
