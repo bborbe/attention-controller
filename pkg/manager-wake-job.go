@@ -939,6 +939,18 @@ func (p *wakePass) enqueue(manager string, item Item) {
 	batch.items = append(batch.items, item)
 	batch.lastSeen = p.now
 	p.stats.enqueued++
+	// Queue the wake at creation, not only at the first failed typed-line attempt:
+	// the drain can then deliver the card at the manager's next POST even while the
+	// typed arm is still deferring it. The drain skips a card that has a delivery
+	// since its creation, so a card the typed arm types is never re-delivered.
+	if p.job.store != nil {
+		if err := p.job.store.PutPendingWake(p.ctx, manager, item.ItemID, batch.firstSeen); err != nil {
+			glog.V(2).Infof(
+				"job=manager-wake action=pending_wake_write_failed manager=%s item=%s err=%v",
+				manager, item.ItemID, err,
+			)
+		}
+	}
 	// lag_s is the attribution wait: how long the card existed before it reached
 	// this manager's batch. Nothing else records it, and it is the half of the
 	// enqueue leg that is invisible from the emission log alone.
