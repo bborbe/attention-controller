@@ -29,6 +29,8 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	var ctx context.Context
 	var stateDir, sessionsDir, transcriptsRoot, obsidianDir string
 	var now libtime.CurrentDateTimeGetter
+	var paneMap map[int]pkg.Pane
+	var provenanceMap pkg.Provenances
 
 	writeFile := func(path, content string) {
 		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
@@ -79,9 +81,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 
 	newReader := func(store pkg.AttentionStore) pkg.WhoNeedsMeReader {
 		provenance := &mocks.ProvenanceResolver{}
-		provenance.ResolveReturns(pkg.Provenances{})
+		provenance.ResolveReturns(provenanceMap)
 		panes := &mocks.PaneLister{}
-		panes.ListReturns(map[int]pkg.Pane{}, nil)
+		panes.ListReturns(paneMap, nil)
 		return pkg.NewWhoNeedsMeReader(
 			store, provenance, panes, pkg.NewTranscriptReader(transcriptsRoot),
 			sessionsDir, stateDir, now,
@@ -91,6 +93,10 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		now = libtime.NewCurrentDateTime()
+		// A readable pane listing with no panes: the liveness filter drops every
+		// non-store-vouched row unless the spec populates the live panes it needs.
+		paneMap = map[int]pkg.Pane{}
+		provenanceMap = pkg.Provenances{}
 		root := GinkgoT().TempDir()
 		stateDir = filepath.Join(root, "state")
 		sessionsDir = filepath.Join(root, "sessions")
@@ -109,8 +115,14 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		nowUnix := stdtime.Now().Unix()
 
 		// Sessions A (carded, Stop panel), B (uncarded, board-missing), C (idle),
-		// D (reapable), E (stuck tool). One events file per session.
-		for _, id := range []string{"sess-aaaa", "sess-cccc", "sess-dddd"} {
+		// D (reapable), E (stuck tool). One events file per session. B is in the
+		// registry so the liveness filter keeps it (an unregistered session with
+		// no fresh transcript is quiet); A, B and D record panes that are in the
+		// live pane map; C is store-vouched with an empty pane (the exemption).
+		paneMap = map[int]pkg.Pane{
+			10: {PaneID: 10}, 20: {PaneID: 20}, 40: {PaneID: 40}, 50: {PaneID: 50},
+		}
+		for _, id := range []string{"sess-aaaa", "sess-bbbb", "sess-cccc", "sess-dddd"} {
 			writeFile(
 				filepath.Join(sessionsDir, id+".json"),
 				registryEntry(id, "name-"+id, "idle"),
@@ -150,8 +162,10 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		))
 		writeFile(
 			filepath.Join(stateDir, "sess-eeee.tool.json"),
-			fmt.Sprintf(`{"session_id":"sess-eeee","kind":"tool","detail":"Bash","ts":%d}`,
-				nowUnix-3600),
+			fmt.Sprintf(
+				`{"session_id":"sess-eeee","kind":"tool","detail":"Bash","pane":"50","ts":%d}`,
+				nowUnix-3600,
+			),
 		)
 
 		store := &mocks.AttentionStore{}
@@ -324,6 +338,13 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		// both. A single order-dependent pass would add only the first pane and
 		// then let the second gate through as a real one.
 		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{10: {PaneID: 10}, 20: {PaneID: 20}}
+		for _, id := range []string{"sess-p10", "sess-p20"} {
+			writeFile(
+				filepath.Join(sessionsDir, id+".json"),
+				registryEntry(id, "name-"+id, "idle"),
+			)
+		}
 		writeEvent("sess-p10", fmt.Sprintf(
 			`{"type":"open","item_id":"p10","session_id":"sess-p10","kind":"question","detail":"the approval in pane 20 is yours","pane":"10","ts":%d}`,
 			nowUnix-100,
@@ -348,12 +369,13 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		// the reader's configured state dir.
 		nowUnix := stdtime.Now().Unix()
 		closer := "approve: /vault-cli:session-close"
+		paneMap = map[int]pkg.Pane{60: {PaneID: 60}}
 		writeFile(
 			filepath.Join(transcriptsRoot, "proj", "sess-posted.jsonl"),
 			transcriptWith("working\n👤 You: "+closer),
 		)
 		writeEvent("sess-posted", fmt.Sprintf(
-			`{"type":"open","item_id":"id1","session_id":"sess-posted","kind":"idle","detail":"idle","ts":%d}`,
+			`{"type":"open","item_id":"id1","session_id":"sess-posted","kind":"idle","detail":"idle","pane":"60","ts":%d}`,
 			nowUnix-100,
 		))
 
@@ -364,7 +386,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		store.ReadReturns(pkg.Items{}, nil)
 		before, err := newReader(store).Read(ctx)
 		Expect(err).To(BeNil())
-		Expect(before.BoardMissing).To(HaveLen(1), "control: the echo is a gate while no card is posted")
+		Expect(
+			before.BoardMissing,
+		).To(HaveLen(1), "control: the echo is a gate while no card is posted")
 
 		writeFile(
 			filepath.Join(stateDir, "sess-posted.posted.json"),
@@ -374,6 +398,113 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(err).To(BeNil())
 		Expect(after.BoardMissing).To(BeEmpty(),
 			"the closer echoes the posted card, so it is not a new gate")
+	})
+
+	It("applies the script's liveness filter to every section (SC1, SC3)", func() {
+		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{10: {PaneID: 10, Title: "name-sess-live"}}
+
+		// A live registered session whose name matches the live pane 10.
+		writeFile(
+			filepath.Join(sessionsDir, "sess-live.json"),
+			registryEntry("sess-live", "name-sess-live", "idle"),
+		)
+		// Dead-pane rows: registered (so NOT quiet) but their recorded pane is
+		// absent from the live pane map. Each would otherwise land in one section.
+		for _, id := range []string{"sess-deadpane", "sess-deadreap", "sess-deadidle"} {
+			writeFile(
+				filepath.Join(sessionsDir, id+".json"),
+				registryEntry(id, "name-"+id, "idle"),
+			)
+		}
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-deadreap.jsonl"),
+			transcriptWith("done\n👤 You: approve: /vault-cli:session-close\n"+
+				"📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"),
+		)
+		writeFile(
+			filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+			"---\nstatus: completed\n---\n\n# Task\n",
+		)
+
+		// Live row: pane 10 is in the live pane map and the session is registered.
+		writeEvent("sess-live", fmt.Sprintf(
+			`{"type":"open","item_id":"live1","session_id":"sess-live","kind":"question","detail":"Answer me","pane":"10","ts":%d}`,
+			nowUnix-100,
+		))
+		// Dead pane, non-vouched: a Stop panel that would reach rendered_panels
+		// and last_closers, a reapable close gate, and an idle record.
+		writeEvent("sess-deadpane", fmt.Sprintf(
+			`{"type":"open","item_id":"dp1","session_id":"sess-deadpane","kind":"question","event":"Stop","detail":"approve: /vault-cli:session-close","pane":"99","ts":%d}`,
+			nowUnix-200,
+		))
+		writeEvent("sess-deadreap", fmt.Sprintf(
+			`{"type":"open","item_id":"dr1","session_id":"sess-deadreap","kind":"question","detail":"approve: /vault-cli:session-close","pane":"98","ts":%d}`,
+			nowUnix-300,
+		))
+		writeEvent("sess-deadidle", fmt.Sprintf(
+			`{"type":"open","item_id":"di1","session_id":"sess-deadidle","kind":"idle","detail":"idle","pane":"97","ts":%d}`,
+			nowUnix-400,
+		))
+		// Quiet row: its pane 10 IS live, but the session is not in the registry
+		// and has no transcript — the quiet clause alone drops it.
+		writeEvent("sess-quiet", fmt.Sprintf(
+			`{"type":"open","item_id":"q1","session_id":"sess-quiet","kind":"question","detail":"Quiet gate","pane":"10","ts":%d}`,
+			nowUnix-500,
+		))
+		// Dead-pane tool marker: would reach stuck without the filter.
+		writeFile(
+			filepath.Join(stateDir, "sess-deadtool.tool.json"),
+			fmt.Sprintf(
+				`{"session_id":"sess-deadtool","kind":"tool","detail":"Bash","pane":"96","ts":%d}`,
+				nowUnix-3600,
+			),
+		)
+
+		// Positive control: a store-vouched row with an empty pane stays included
+		// (the script's is_live exemption needs an empty pane AND the voucher).
+		// A store-vouched row with a non-empty dead pane is dropped.
+		provenanceMap = pkg.Provenances{"store-v2": {Pane: "95"}}
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{
+			storeItem("sess-vouched", "v1"),
+			storeItem("sess-voucheddead", "v2"),
+		}, nil)
+
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+
+		sessionIDs := func(rows []pkg.WhoNeedsMeSectionRow) map[string]bool {
+			out := map[string]bool{}
+			for _, row := range rows {
+				out[row.SessionID] = true
+			}
+			return out
+		}
+		Expect(sessionIDs(feed.LastClosers)).To(HaveKey("sess-vouched"),
+			"a store-vouched empty-pane row must stay included")
+		Expect(sessionIDs(feed.BoardMissing)).To(HaveKey("sess-live"),
+			"a row whose pane is live and whose session is not quiet must stay included")
+
+		// Non-live rows are excluded from every section.
+		for name, rows := range map[string][]pkg.WhoNeedsMeSectionRow{
+			"rendered_panels": feed.RenderedPanels,
+			"stuck":           feed.Stuck,
+			"reapable":        feed.Reapable,
+			"idle_turn_ended": feed.IdleTurnEnded,
+			"last_closers":    feed.LastClosers,
+			"board_missing":   feed.BoardMissing,
+		} {
+			ids := sessionIDs(rows)
+			Expect(ids).NotTo(HaveKey("sess-deadpane"), name)
+			Expect(ids).NotTo(HaveKey("sess-deadreap"), name)
+			Expect(ids).NotTo(HaveKey("sess-deadidle"), name)
+			Expect(ids).NotTo(HaveKey("sess-quiet"), name)
+			Expect(ids).NotTo(HaveKey("sess-deadtool"), name)
+			Expect(ids).NotTo(HaveKey("sess-voucheddead"), name)
+		}
+		Expect(feed.Reapable).To(BeEmpty(), "the dead-pane reapable row is dropped")
+		Expect(feed.Stuck).To(BeEmpty(), "the dead-pane tool marker is dropped")
 	})
 
 })
