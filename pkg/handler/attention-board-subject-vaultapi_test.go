@@ -29,19 +29,17 @@ var _ = Describe("the board's subject link resolved through vault-api", func() {
 		vaultDir = filepath.Join(GinkgoT().TempDir(), "does-not-exist", "private-personal")
 	})
 
-	read := func(present bool) pkg.BoardView {
+	read := func(status int) pkg.BoardView {
 		_, statErr := os.Stat(vaultDir)
 		Expect(statErr).To(HaveOccurred())
 
 		vaultAPIServer := httptest.NewServer(http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
-				if !present {
-					w.WriteHeader(http.StatusNotFound)
-					_, _ = w.Write([]byte(`{"error":"not_found"}`))
-					return
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"path":"25 Tasks/Demo Task.md","content":"body"}`))
 				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"path":"25 Tasks/Demo Task.md","content":"body"}`))
 			},
 		))
 		defer vaultAPIServer.Close()
@@ -83,7 +81,7 @@ var _ = Describe("the board's subject link resolved through vault-api", func() {
 	}
 
 	It("renders the obsidian link when vault-api reports the page present", func() {
-		view := read(true)
+		view := read(http.StatusOK)
 		Expect(view.Provenance.SubjectName).To(Equal("Demo Task"))
 		Expect(view.Provenance.SubjectHref).To(Equal(
 			"obsidian://open?vault=private-personal&file=25%20Tasks%2FDemo%20Task",
@@ -91,7 +89,13 @@ var _ = Describe("the board's subject link resolved through vault-api", func() {
 	})
 
 	It("renders no link when vault-api reports the page absent", func() {
-		view := read(false)
+		view := read(http.StatusNotFound)
+		Expect(view.Provenance.SubjectName).To(BeEmpty())
+		Expect(view.Provenance.SubjectHref).To(BeEmpty())
+	})
+
+	It("renders no link when vault-api fails the lookup", func() {
+		view := read(http.StatusInternalServerError)
 		Expect(view.Provenance.SubjectName).To(BeEmpty())
 		Expect(view.Provenance.SubjectHref).To(BeEmpty())
 	})

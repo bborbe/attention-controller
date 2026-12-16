@@ -74,14 +74,17 @@ func NewAttentionStreamHandler(
 	opts ...Option,
 ) http.Handler {
 	options := applyOptions(opts)
+	vaultName := vaultNameFromDir(vaultDir)
+	if options.vaultName != "" {
+		vaultName = options.vaultName
+	}
 	handler := &attentionStreamHandler{
 		store:         store,
 		claims:        claims,
 		notifier:      notifier,
 		provenance:    provenance,
 		speakEnabled:  speakEnabled,
-		vaultName:     vaultNameFromDir(vaultDir),
-		vaultDir:      vaultDir,
+		vaultName:     vaultName,
 		vaultPages:    options.pages,
 		subjectLookup: options.subjectLookup,
 	}
@@ -101,11 +104,6 @@ type attentionStreamHandler struct {
 	provenance   pkg.ProvenanceResolver
 	speakEnabled bool
 	vaultName    string
-	// vaultDir is the configured vault directory, kept so the session→page index
-	// can be rebuilt. The index is not built per row: this render runs several
-	// times a second over every item the board holds, and a directory scan per
-	// row would re-read both page directories hundreds of times a second.
-	vaultDir string
 	// subjectLookup answers the board's subject-existence check through
 	// vault-api; nil renders no subject link.
 	subjectLookup SubjectPageLookup

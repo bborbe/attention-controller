@@ -22,6 +22,7 @@ type Option func(*handlerOptions)
 type handlerOptions struct {
 	pages         *vaultapi.Pages
 	subjectLookup SubjectPageLookup
+	vaultName     string
 }
 
 // WithVaultPages gives the handler the goal/topic snapshot its session→page
@@ -38,6 +39,15 @@ func WithVaultPages(pages *vaultapi.Pages) Option {
 func WithSubjectPageLookup(lookup SubjectPageLookup) Option {
 	return func(o *handlerOptions) {
 		o.subjectLookup = lookup
+	}
+}
+
+// WithVaultName overrides the vault name derived from -vault-dir with the
+// configured -vault-name. A vault reachable through a differently named path
+// would otherwise resolve subject links against a vault vault-api never named.
+func WithVaultName(name string) Option {
+	return func(o *handlerOptions) {
+		o.vaultName = name
 	}
 }
 

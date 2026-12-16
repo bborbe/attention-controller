@@ -87,6 +87,9 @@ func NewAttentionBoardReadHandler(
 ) http.Handler {
 	options := applyOptions(opts)
 	vaultName := vaultNameFromDir(vaultDir)
+	if options.vaultName != "" {
+		vaultName = options.vaultName
+	}
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {

@@ -244,6 +244,8 @@ type PageLookup interface {
 // DecisionRecordCreator writes a Decision Record page through vault-api. It is
 // a narrow interface on the same terms as PageLookup: only the writer needs it,
 // so the big Client interface stays unchanged for the other callers' fakes.
+//
+//counterfeiter:generate -o ../../mocks/decision-record-creator.go --fake-name DecisionRecordCreator . DecisionRecordCreator
 type DecisionRecordCreator interface {
 	CreateDecisionRecord(
 		ctx context.Context,
@@ -270,6 +272,11 @@ type DecisionRecordResponse struct {
 // decisionRecordTimeout bounds one Decision Record write. The write reaches
 // git-rest and its commit window, so it gets more room than a read.
 const decisionRecordTimeout = 30 * time.Second
+
+// subjectLookupTimeout bounds one PageExists call. It sits on the board render
+// path, so it must stay short: a slow vault-api degrades a row to "no link",
+// never stalls the whole board.
+const subjectLookupTimeout = 3 * time.Second
 
 // listResponse is vault-api's envelope around every list endpoint.
 type listResponse[T any] struct {
@@ -480,7 +487,9 @@ func (c *client) PageExists(ctx context.Context, vault, path string) (bool, erro
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	requestCtx, cancel := context.WithTimeout(ctx, subjectLookupTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return false, errors.Wrapf(ctx, err, "build request %s failed", path)
 	}
@@ -500,8 +509,10 @@ func (c *client) PageExists(ctx context.Context, vault, path string) (bool, erro
 	}
 	switch response.StatusCode {
 	case http.StatusOK:
+		glog.V(3).Infof("vault-api /api/v1/pages/%s exists=true", path)
 		return true, nil
 	case http.StatusNotFound:
+		glog.V(3).Infof("vault-api /api/v1/pages/%s exists=false", path)
 		return false, nil
 	default:
 		if isUnreadyIndexAnswer(response.StatusCode, body) {

@@ -20,36 +20,43 @@ import (
 	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
-// fakeDecisionVault stands in for vault-api's POST /api/v1/decision-records:
-// it records each page by its exact dedup key and reuses the page a re-push
-// names. Dedup semantics are pinned server-side in vault-api's own specs.
+// fakeDecisionVault stands in for vault-api's POST /api/v1/decision-records
+// through the generated DecisionRecordCreator mock: it records each page by
+// its exact dedup key and reuses the page a re-push names. Dedup semantics are
+// pinned server-side in vault-api's own specs.
 type fakeDecisionVault struct {
-	mu    sync.Mutex
-	byKey map[string]string
-	pages []string
+	mu      sync.Mutex
+	byKey   map[string]string
+	pages   []string
+	creator *mocks.DecisionRecordCreator
 }
 
 func newFakeDecisionVault() *fakeDecisionVault {
-	return &fakeDecisionVault{byKey: map[string]string{}}
-}
-
-func (f *fakeDecisionVault) CreateDecisionRecord(
-	_ context.Context,
-	request vaultapi.DecisionRecordRequest,
-) (vaultapi.DecisionRecordResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if request.DedupKey != "" {
-		if path, ok := f.byKey[request.DedupKey]; ok {
-			return vaultapi.DecisionRecordResponse{Path: path, Created: false}, nil
-		}
+	f := &fakeDecisionVault{
+		byKey:   map[string]string{},
+		creator: &mocks.DecisionRecordCreator{},
 	}
-	path := fmt.Sprintf("50 Knowledge Base/2026-11-24 - page-%d.md", len(f.pages)+1)
-	if request.DedupKey != "" {
-		f.byKey[request.DedupKey] = path
-	}
-	f.pages = append(f.pages, request.Content)
-	return vaultapi.DecisionRecordResponse{Path: path, Created: true}, nil
+	f.creator.CreateDecisionRecordCalls(
+		func(
+			_ context.Context,
+			request vaultapi.DecisionRecordRequest,
+		) (vaultapi.DecisionRecordResponse, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if request.DedupKey != "" {
+				if path, ok := f.byKey[request.DedupKey]; ok {
+					return vaultapi.DecisionRecordResponse{Path: path, Created: false}, nil
+				}
+			}
+			path := fmt.Sprintf("50 Knowledge Base/2026-11-24 - page-%d.md", len(f.pages)+1)
+			if request.DedupKey != "" {
+				f.byKey[request.DedupKey] = path
+			}
+			f.pages = append(f.pages, request.Content)
+			return vaultapi.DecisionRecordResponse{Path: path, Created: true}, nil
+		},
+	)
+	return f
 }
 
 func (f *fakeDecisionVault) contents() []string {
@@ -91,7 +98,7 @@ var _ = Describe("Decision Record mint path", func() {
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
 			pkg.WithDecisionRecordWriter(
-				pkg.NewVaultAPIDecisionRecordWriter(decisionVault),
+				pkg.NewVaultAPIDecisionRecordWriter(decisionVault.creator),
 			),
 		)
 	})
