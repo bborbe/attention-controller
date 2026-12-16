@@ -1,0 +1,11 @@
+
+Last closers (3, headless=0)  — last-turn closer and class (ask | routine | parked-wait | none)
+  [  10] 8999h35m  name-sess-aaaa                                      ask: approve: /vault-cli:session-close
+         —:— · — · item=store-a1
+         wezterm cli activate-pane --pane-id 10
+  [  40] 8999h35m  name-sess-dddd                                      ask: approve: /vault-cli:session-close
+         —:— · — · item=store-d1
+         wezterm cli activate-pane --pane-id 40
+  [  20] 8993h48m  name-sess-cccc                                      none: no closer line
+         —:— · —
+         wezterm cli activate-pane --pane-id 20
