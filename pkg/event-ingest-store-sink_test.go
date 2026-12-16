@@ -28,10 +28,12 @@ import (
 // recordingIngestStore is a scripted store that records what the sink asked it
 // to do.
 type recordingIngestStore struct {
-	requests []pkg.PushRequest
-	board    pkg.Items
-	closed   []pkg.ItemID
-	pushErr  error
+	requests          []pkg.PushRequest
+	board             pkg.Items
+	closed            []pkg.ItemID
+	questionEnded     []pkg.ItemID
+	questionEndedReas []pkg.CloseReason
+	pushErr           error
 }
 
 func (s *recordingIngestStore) Push(
@@ -56,6 +58,17 @@ func (s *recordingIngestStore) Close(
 	_ *pkg.AnsweredClient,
 ) (*pkg.Item, error) {
 	s.closed = append(s.closed, itemID)
+	return &pkg.Item{ItemID: itemID}, nil
+}
+
+func (s *recordingIngestStore) CloseUndeliveredQuestionEnded(
+	_ context.Context,
+	itemID pkg.ItemID,
+	reason pkg.CloseReason,
+	_ *libtime.DateTime,
+) (*pkg.Item, error) {
+	s.questionEnded = append(s.questionEnded, itemID)
+	s.questionEndedReas = append(s.questionEndedReas, reason)
 	return &pkg.Item{ItemID: itemID}, nil
 }
 
@@ -421,11 +434,11 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(store.closed).To(Equal([]pkg.ItemID{"store-9"}))
 	})
 
-	// ⚠️ Added 2026-11-22: a held card — open with answered_at set — is an
-	// answer the delivery arm has not carried yet, so this no-arm event close
-	// must leave it alone. The store refuses the same write; skipping here keeps
-	// that refusal out of the job's error log.
-	It("skips a held card, which the delivery arm still owns", func() {
+	// ⚠️ A held card — open with answered_at set — whose gate CLEARS is a
+	// question that ended with an answer still undelivered: the hold has no
+	// menu left to type into, so the close event retires it as undelivered with
+	// the answer preserved (measured 2026-12-16 on item 7fb12c2e…), not skipped.
+	It("closes a held card as undelivered when its gate clears", func() {
 		answeredAt := libtime.DateTime(time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC))
 		store.board = pkg.Items{
 			{
@@ -440,6 +453,8 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(sink.Close(ctx, record("permission", "d", `{}`))).To(Succeed())
 
 		Expect(store.closed).To(BeEmpty())
+		Expect(store.questionEnded).To(Equal([]pkg.ItemID{"store-9"}))
+		Expect(store.questionEndedReas).To(Equal([]pkg.CloseReason{pkg.QuestionClosedCloseReason}))
 	})
 
 	It("is a no-op when no open item matches", func() {
@@ -552,6 +567,10 @@ var _ = Describe("StoreEventSink pane-less question suppression", func() {
 			Expect(request.RequestID).To(Equal("req-q"))
 			Expect(request.AskTool).To(Equal(pkg.AskUserQuestionTool),
 				"the question card must always name the tool the routing and delivery arms key on")
+			Expect(request.Payload).To(Equal(pkg.Payload(
+				"AskUserQuestion: pick — 1. Postgres · 2. SQLite")),
+				"the payload carries the AskUserQuestion tool prefix so the permission-tier "+
+					"classifier reads manager tier instead of refusing the answer as operator tier")
 			Expect(request.Options).To(BeEmpty(),
 				"a permission item cannot carry options — the store refuses the whole card")
 			Expect(request.Questions).To(BeEmpty())

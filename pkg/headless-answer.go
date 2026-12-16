@@ -558,15 +558,15 @@ func (d *headlessAnswerDelivery) rebindGate(
 	if isQuestionPark(question) != isQuestionCardItem(item) {
 		return ""
 	}
-	// ⚠️ A question park's card payload is the question text (cut at
-	// eventIngestPayloadLimit), not a `<tool>: <detail>` pair, so the join must
-	// be the question-aware one the creation-time bind uses — the permission
-	// tool-name guard would reject every question text containing ": " and bind
-	// the rest on ask-time alone.
+	// ⚠️ A question park's card payload carries the `AskUserQuestion: ` prefix the
+	// permission-tier classifier reads, then the question text (cut at
+	// eventIngestPayloadLimit), so the join must strip the prefix and be the
+	// question-aware one the creation-time bind uses — the permission tool-name
+	// guard would reject every question text containing ": " and bind the rest on
+	// ask-time alone.
 	if isQuestionPark(question) {
-		if !gateQuestionDetailMatches(
-			string(item.Payload), question, eventIngestPayloadLimit,
-		) {
+		detail, cut := questionCardDetail(string(item.Payload))
+		if !gateQuestionDetailMatches(detail, question, cut) {
 			return ""
 		}
 	} else if !gateToolNameMatches(string(item.Payload), question.ToolName) {

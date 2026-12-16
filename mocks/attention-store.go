@@ -153,6 +153,22 @@ type AttentionStore struct {
 		result1 bool
 		result2 error
 	}
+	CloseUndeliveredQuestionEndedStub        func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)
+	closeUndeliveredQuestionEndedMutex       sync.RWMutex
+	closeUndeliveredQuestionEndedArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}
+	closeUndeliveredQuestionEndedReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	closeUndeliveredQuestionEndedReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	CloseWithReasonStub        func(context.Context, pkg.ItemID, pkg.CloseReason) (*pkg.Item, error)
 	closeWithReasonMutex       sync.RWMutex
 	closeWithReasonArgsForCall []struct {
@@ -1519,6 +1535,73 @@ func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result
 	}
 	fake.closeIfOpenReturnsOnCall[i] = struct {
 		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEnded(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.CloseReason, arg4 *time.DateTime) (*pkg.Item, error) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	ret, specificReturn := fake.closeUndeliveredQuestionEndedReturnsOnCall[len(fake.closeUndeliveredQuestionEndedArgsForCall)]
+	fake.closeUndeliveredQuestionEndedArgsForCall = append(fake.closeUndeliveredQuestionEndedArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}{arg1, arg2, arg3, arg4})
+	stub := fake.CloseUndeliveredQuestionEndedStub
+	fakeReturns := fake.closeUndeliveredQuestionEndedReturns
+	fake.recordInvocation("CloseUndeliveredQuestionEnded", []interface{}{arg1, arg2, arg3, arg4})
+	fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedCallCount() int {
+	fake.closeUndeliveredQuestionEndedMutex.RLock()
+	defer fake.closeUndeliveredQuestionEndedMutex.RUnlock()
+	return len(fake.closeUndeliveredQuestionEndedArgsForCall)
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedCalls(stub func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	defer fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	fake.CloseUndeliveredQuestionEndedStub = stub
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedArgsForCall(i int) (context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) {
+	fake.closeUndeliveredQuestionEndedMutex.RLock()
+	defer fake.closeUndeliveredQuestionEndedMutex.RUnlock()
+	argsForCall := fake.closeUndeliveredQuestionEndedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedReturns(result1 *pkg.Item, result2 error) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	defer fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	fake.CloseUndeliveredQuestionEndedStub = nil
+	fake.closeUndeliveredQuestionEndedReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	defer fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	fake.CloseUndeliveredQuestionEndedStub = nil
+	if fake.closeUndeliveredQuestionEndedReturnsOnCall == nil {
+		fake.closeUndeliveredQuestionEndedReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.closeUndeliveredQuestionEndedReturnsOnCall[i] = struct {
+		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
 }

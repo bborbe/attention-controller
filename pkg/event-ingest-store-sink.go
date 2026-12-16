@@ -26,6 +26,15 @@ import (
 // multi-kilobyte detail is a display defect rather than more information.
 const eventIngestPayloadLimit = 2000
 
+// questionCardPayloadPrefix is the `<tool>: ` form a question card published as
+// a permission card carries in its payload. The permission-tier classifier parses
+// a permission payload as `Tool: text` (claude-supervisor `permission-tier.py`
+// `tier_for_payload`); a bare question text names no tool and classifies
+// `operator tier: payload names no tool`, which makes `attention-answer` refuse
+// the gate-answerer's answer (`PermissionTierRefusal`) before the store is
+// written. `AskUserQuestion` classifies manager tier.
+const questionCardPayloadPrefix = AskUserQuestionTool + ": "
+
 // eventIngestInterruptClass is the interrupt class each event kind declares.
 // The values match what the Python watcher sent, so a card's history stays
 // continuous across the port rather than showing a class change at the cutover.
@@ -65,6 +74,12 @@ type eventIngestStore interface {
 		itemID ItemID,
 		answeredBy string,
 		answeredClient *AnsweredClient,
+	) (*Item, error)
+	CloseUndeliveredQuestionEnded(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 }
 
@@ -402,15 +417,21 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 			continue
 		}
 		// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
-		// arm has not carried yet. This event close names no arm, so it is the
-		// producer-side clear and must not retire the card: the hold owns that
-		// transition, and a close here abandons the answer while the asking
-		// session is still parked. The store refuses the same write; skipping
-		// here keeps the refusal out of the job's error log, where it would read
-		// as a store fault rather than a deliberate no-op.
+		// arm has not carried yet. This close event says the question's gate
+		// CLEARED: the question is over, so there is no menu left to type the
+		// answer into and the hold can only retry to the bound and reopen a card
+		// nobody can answer. Close it as undelivered with the answer preserved
+		// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
 		if heldCard(item) {
-			glog.V(3).Infof(
-				"job=attention-watcher action=close_skip_held item=%s (answer undelivered)",
+			if _, err := s.store.CloseUndeliveredQuestionEnded(
+				ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+			); err != nil {
+				return errors.Wrapf(
+					ctx, err, "close undelivered question-ended %s failed", item.ItemID,
+				)
+			}
+			glog.V(2).Infof(
+				"job=attention-watcher action=close_question_ended item=%s",
 				item.ItemID,
 			)
 			return nil
@@ -457,6 +478,14 @@ func (s *StoreEventSink) pushRequest(
 	if record.Kind == "question" {
 		producerKind = s.resolveKind(ctx, record.SessionID)
 	}
+	payloadDetail := record.Detail
+	if record.Kind == "question" && answerMechanism == PermissionAnswerMechanism {
+		// The permission-tier classifier reads a permission payload as `Tool: text`
+		// and fails closed to operator tier on a bare question text, so the card
+		// carries the AskUserQuestion tool prefix the answer path classifies as
+		// manager tier.
+		payloadDetail = questionCardPayloadPrefix + payloadDetail
+	}
 	request := PushRequest{
 		ProducerID:      ProducerID(record.SessionID),
 		ProducerKind:    producerKind,
@@ -467,7 +496,7 @@ func (s *StoreEventSink) pushRequest(
 		LivenessRef:     LivenessRef("session:" + record.SessionID),
 		DedupKey:        DedupKey(record.ItemID),
 		InterruptClass:  eventIngestInterruptClass[record.Kind],
-		Payload:         Payload(truncateRunes(record.Detail, eventIngestPayloadLimit)),
+		Payload:         Payload(truncateRunes(payloadDetail, eventIngestPayloadLimit)),
 		AnswerMechanism: answerMechanism,
 	}
 	if record.TS != nil {
@@ -718,6 +747,17 @@ func gateQuestionDetailMatches(detail string, question *WrapperQuestion, detailC
 		}
 	}
 	return false
+}
+
+// questionCardDetail strips the `AskUserQuestion: ` prefix a question card
+// published as a permission card carries for the permission-tier classifier and
+// returns the detail cut that matches the payload it came from.
+func questionCardDetail(payload string) (string, int) {
+	if strings.HasPrefix(payload, questionCardPayloadPrefix) {
+		return strings.TrimPrefix(payload, questionCardPayloadPrefix),
+			eventIngestPayloadLimit - len([]rune(questionCardPayloadPrefix))
+	}
+	return payload, eventIngestPayloadLimit
 }
 
 // questionParkTexts returns every question text an AskUserQuestion park

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -30,6 +31,15 @@ func (s *toolUseIDStore) Close(
 	itemID ItemID,
 	_ string,
 	_ *AnsweredClient,
+) (*Item, error) {
+	return &Item{ItemID: itemID}, nil
+}
+
+func (s *toolUseIDStore) CloseUndeliveredQuestionEnded(
+	_ context.Context,
+	itemID ItemID,
+	_ CloseReason,
+	_ *libtime.DateTime,
 ) (*Item, error) {
 	return &Item{ItemID: itemID}, nil
 }

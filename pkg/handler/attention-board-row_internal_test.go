@@ -89,6 +89,33 @@ var _ = Describe("board row blast radius", func() {
 	})
 })
 
+// Undeliverable is the predicate behind the board's failure marker. A card
+// closed because its question provably ended carries answer_delivery
+// failed_closed with no live answered_at (the card is closed), so the marker
+// must key on the stored fate rather than the derived delivery status.
+var _ = Describe("boardRow.Undeliverable", func() {
+	rowOf := func(item pkg.Item) boardRow {
+		return newBoardRow(item, pkg.Provenance{}, nil, nil, false, "", "", nil)
+	}
+
+	It("marks a failed_closed card as undeliverable even with no live answered_at", func() {
+		row := rowOf(pkg.Item{
+			ItemID:         "closed-question-ended",
+			State:          pkg.ClosedState,
+			AnswerDelivery: pkg.FailedClosedAnswerDelivery,
+		})
+		Expect(row.Undeliverable()).To(BeTrue())
+	})
+
+	It("does not mark a plain closed card", func() {
+		row := rowOf(pkg.Item{
+			ItemID: "closed-plain",
+			State:  pkg.ClosedState,
+		})
+		Expect(row.Undeliverable()).To(BeFalse())
+	})
+})
+
 // navigationSessionName is a pure function whose whole job is one comparison,
 // so every branch is reachable here.
 var _ = Describe("navigationSessionName", func() {

@@ -38,6 +38,7 @@ function statusOf(item: BoardItem): "retrying" | "failed" | null {
   if (derived === "failed") return "failed";
   if (derived === "retrying") return "retrying";
   if (item.answer_delivery === "failed_returned") return "failed";
+  if (item.answer_delivery === "failed_closed") return "failed";
   return null;
 }
 

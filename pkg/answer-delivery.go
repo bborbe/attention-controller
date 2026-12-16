@@ -43,6 +43,14 @@ const (
 	// ⚠️ It is AMBIGUOUS, not failed: nothing may resend it before
 	// reconciliation, and a surface must not flag it as a failure.
 	SentUnrecordedAnswerDelivery AnswerDelivery = "sent_unrecorded"
+	// FailedClosedAnswerDelivery means the question provably ENDED before the
+	// answer could be delivered (the session record no longer holds it open, or
+	// the hook's close event cleared its gate), so the card was closed with the
+	// operator's answer preserved on it instead of being reopened. The answer
+	// never reached the session and there is no menu left to carry it into.
+	// ⚠️ Terminal, like the close that carries it: a closed card is never
+	// reopened, and the board must not offer answer controls for it.
+	FailedClosedAnswerDelivery AnswerDelivery = "failed_closed"
 )
 
 // AnswerDeliveries is a collection of AnswerDelivery.
@@ -53,6 +61,7 @@ var AvailableAnswerDeliveries = AnswerDeliveries{
 	DeliveredAnswerDelivery,
 	FailedReturnedAnswerDelivery,
 	SentUnrecordedAnswerDelivery,
+	FailedClosedAnswerDelivery,
 }
 
 // String returns the answer delivery as a string.
