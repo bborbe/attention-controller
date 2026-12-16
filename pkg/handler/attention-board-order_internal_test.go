@@ -67,7 +67,7 @@ var _ = Describe("board ordering", func() {
 	// idsOf renders the population through the real board path and returns the
 	// sequence the page will show.
 	idsOf := func(items pkg.Items) []string {
-		board := boardItemsOf(ctx, store, claims, staticProvenance{}, items, false, "", "", nil)
+		board := boardItemsOf(ctx, store, claims, staticProvenance{}, items, false, "", nil, nil)
 		ids := make([]string, 0, len(board))
 		for _, entry := range board {
 			ids = append(ids, string(entry.ItemID))
