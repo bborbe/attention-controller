@@ -250,6 +250,19 @@ depend on the gate decisions and therefore on the open-item population. It is th
 output-preservation criteria on this arm; a criterion phrased on the raw `kept` / `flushed` means
 should be re-based on `states_per_manager_pass`.
 
+### The answered-history read
+
+The wake job reads the answered park-answer view with ONE `HistoryJSON` walk per pass over the
+**union** of every unparked manager's parked producer set (`prepareAnsweredUnion`), then filters
+that decoded view per manager to its own producer set (`managerAnswerViewFor`) before the tracker
+observes it. Previously the read was taken once per distinct producer set per pass, so a pass with
+N managers parking different workers walked the whole history index N times. The per-manager
+filtering is what keeps the `#555` invariant: a manager only ever sees the answers for its own
+producers (and their 8-char `park:` session aliases), never another manager's. A failed read
+leaves the union view nil, which suppresses the re-post rather than firing it. The read is per
+pass — no cache is carried across passes, so a fresh answer is seen on the next pass. Its duration
+is added to `storeviews_s` in `pass_elapsed`.
+
 
 ## The wake budget
 
