@@ -236,4 +236,36 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 			Expect(e.taskStatus).To(Equal("in_progress"))
 		}
 	})
+
+	It("skips an old event-log file whose session is not live, and folds a live session's old file", func() {
+		stateDir := GinkgoT().TempDir()
+		oldGone := filepath.Join(stateDir, "sess-old-gone.events.jsonl")
+		writeLatencyFile(oldGone,
+			latencyEvent("sess-old-gone", "a1", "99", "old gate", now.Add(-48*time.Hour).Unix())+"\n")
+		oldLive := filepath.Join(stateDir, "sess-old-live.events.jsonl")
+		writeLatencyFile(oldLive,
+			latencyEvent("sess-old-live", "b1", "10", "old live gate", now.Add(-48*time.Hour).Unix())+"\n")
+		oldTime := now.Add(-48 * time.Hour)
+		Expect(os.Chtimes(oldGone, oldTime, oldTime)).To(Succeed())
+		Expect(os.Chtimes(oldLive, oldTime, oldTime)).To(Succeed())
+		recentFile := filepath.Join(stateDir, "sess-recent.events.jsonl")
+		writeLatencyFile(recentFile,
+			latencyEvent("sess-recent", "c1", "", "recent gate", now.Add(-time.Hour).Unix())+"\n")
+		Expect(os.Chtimes(recentFile, now, now)).To(Succeed())
+
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		needs := reader.loadNeeds(now, map[string]struct{}{"sess-old-live": {}}, true)
+		ids := map[string]bool{}
+		for _, ev := range needs {
+			ids[ev.SessionID] = true
+		}
+		Expect(ids).To(HaveKey("sess-old-live"))
+		Expect(ids).To(HaveKey("sess-recent"))
+		Expect(ids).NotTo(HaveKey("sess-old-gone"),
+			"an old file whose session is not live is skipped without folding")
+
+		// Unknown liveness folds every file — the window is not applied.
+		all := reader.loadNeeds(now, nil, false)
+		Expect(all).To(HaveLen(3))
+	})
 })

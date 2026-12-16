@@ -127,7 +127,7 @@ func (r *whoNeedsMeReader) buildSections(
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
 	needs := mergeNeeds(
-		r.recentNeeds(r.loadNeeds(), now, liveSessions, livenessKnown),
+		r.recentNeeds(r.loadNeeds(now, liveSessions, livenessKnown), now, liveSessions, livenessKnown),
 		storeNeeds,
 	)
 	enriched := r.enrichAll(ctx, needs, now)
@@ -205,6 +205,34 @@ func (r *whoNeedsMeReader) recentNeeds(
 		}
 	}
 	return out
+}
+
+// eventLogInWindow reports whether an event-log file can hold a record inside
+// the open/recent window: its session is live (when liveness is known) or the
+// file was modified within whoNeedsMeRecentWindow of now. Records are appended
+// when they happen, so a file untouched since the window cannot hold a newer
+// record. An unreadable stat fails open, and when liveness is unknown (registry
+// read failed) every file is folded — the window is not applied on that path.
+func eventLogInWindow(
+	path string,
+	now time.Time,
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+) bool {
+	if !livenessKnown {
+		return true
+	}
+	base := strings.TrimSuffix(filepath.Base(path), ".events.jsonl")
+	if base != "" {
+		if _, live := liveSessions[base]; live {
+			return true
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return true
+	}
+	return now.Sub(info.ModTime()) <= whoNeedsMeRecentWindow
 }
 
 // openPaneSet is the pane set that carries a real gate, computed WITHOUT the
@@ -560,13 +588,20 @@ func (ev whoNeedsMeEvent) toRow(now time.Time, closer string, class string) WhoN
 
 // loadNeeds folds every session's event log and merges the legacy `.needs.json`
 // snapshots the log does not already cover.
-func (r *whoNeedsMeReader) loadNeeds() []whoNeedsMeEvent {
+func (r *whoNeedsMeReader) loadNeeds(
+	now time.Time,
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+) []whoNeedsMeEvent {
 	out := make([]whoNeedsMeEvent, 0)
 	covered := map[string]struct{}{}
 	if r.stateDir == "" {
 		return out
 	}
 	for _, path := range globFiles(r.stateDir, "*.events.jsonl") {
+		if !eventLogInWindow(path, now, liveSessions, livenessKnown) {
+			continue
+		}
 		for _, ev := range foldEventLogFile(path) {
 			covered[ev.SessionID] = struct{}{}
 			out = append(out, ev)
