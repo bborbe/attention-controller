@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.163.2
 
 - perf: **the wake job reads the answered park-answer view once per pass over the union of every parked producer set, instead of once per distinct producer set.** `prepareAnsweredUnion` takes one `HistoryJSON` walk per pass over the union of every unparked manager's parked producers and `managerAnswerViewFor` filters the decoded view per manager to its own producer set (and its 8-char `park:` session aliases) before `tracker.Observe`, keeping the `#555` per-producer-set invariant while one walk covers every manager. A pass with no parked manager still reads nothing; a failed read still leaves a nil view that suppresses the re-post; no cache is carried across passes. The read's duration is added to `storeviews_s` in `pass_elapsed`. Change set: `pkg/manager-wake-transcript-arm.go`, `pkg/manager-answer-view.go`, `pkg/manager-wake-job.go`, `docs/manager-wake.md`, `pkg/manager-wake-answered-union_test.go`, `pkg/manager-answer-view-for_internal_test.go`, `CHANGELOG.md`.
 
