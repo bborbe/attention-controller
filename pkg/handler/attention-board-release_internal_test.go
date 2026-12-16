@@ -83,7 +83,7 @@ var _ = Describe("board can_release", func() {
 			pkg.Items{*item},
 			false,
 			"",
-			"",
+			nil,
 			nil,
 		)
 		Expect(board).To(HaveLen(1))

@@ -11,11 +11,11 @@ package handler
 import (
 	"context"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
 	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
 )
@@ -161,13 +161,14 @@ func (r boardRow) Undeliverable() bool {
 // failed, which renders no delivery stage and no outcome line. claim is the
 // item's live hook invocation, or nil when none is waiting.
 func newBoardRow(
+	ctx context.Context,
 	item pkg.Item,
 	provenance pkg.Provenance,
 	delivery *pkg.DeliveryReport,
 	claim *pkg.Claim,
 	speak bool,
 	vaultName string,
-	vaultDir string,
+	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) boardRow {
 	// A session that anchors no task may still manage a goal or topic page, and
@@ -175,7 +176,7 @@ func newBoardRow(
 	// missed, so the join is made here instead — once per row, against an index
 	// the caller built once per request.
 	provenance = withManagerPage(provenance, item, pages)
-	subjectName, subjectPath := resolveSubject(vaultName, vaultDir, item)
+	subjectName, subjectPath := resolveSubject(ctx, vaultName, lookup, item)
 	// Each distinct navigation value renders once: a subject already on the
 	// About line is dropped from the provenance line rather than repeated.
 	if subjectPath != "" {
@@ -252,6 +253,13 @@ var subjectDirs = map[pkg.SubjectKind]string{
 	pkg.SubjectTopic: "23 Topics",
 }
 
+// SubjectPageLookup reports whether a page exists in the vault, through
+// vault-api. It is the one read the board's subject link needs; the handler
+// never opens the vault directory itself.
+type SubjectPageLookup interface {
+	PageExists(ctx context.Context, vault, path string) (bool, error)
+}
+
 // resolveSubject turns a card's declared subject into the page it names, or
 // into nothing at all.
 //
@@ -260,9 +268,15 @@ var subjectDirs = map[pkg.SubjectKind]string{
 // absent-not-stand-in rule — so the stored value can never produce a wrong or
 // dangling `obsidian://` href. ⚠️ A subject naming a vault other than the
 // configured one also resolves nothing: the board can only open what it can
-// reach.
-func resolveSubject(vaultName, vaultDir string, item pkg.Item) (name string, path string) {
-	if item.Subject == nil || vaultDir == "" || vaultName == "" {
+// reach. A failed lookup fails closed (no link) rather than rendering a link
+// that may not exist.
+func resolveSubject(
+	ctx context.Context,
+	vaultName string,
+	lookup SubjectPageLookup,
+	item pkg.Item,
+) (name string, path string) {
+	if item.Subject == nil || lookup == nil || vaultName == "" {
 		return "", ""
 	}
 	if item.Subject.Vault != vaultName {
@@ -273,7 +287,12 @@ func resolveSubject(vaultName, vaultDir string, item pkg.Item) (name string, pat
 		return "", ""
 	}
 	pagePath := dir + "/" + item.Subject.Name + ".md"
-	if _, err := os.Stat(filepath.Join(vaultDir, pagePath)); err != nil {
+	exists, err := lookup.PageExists(ctx, vaultName, pagePath)
+	if err != nil {
+		glog.V(2).Infof("subject page lookup %s failed: %v", pagePath, err)
+		return "", ""
+	}
+	if !exists {
 		return "", ""
 	}
 	return item.Subject.Name, pagePath

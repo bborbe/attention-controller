@@ -626,7 +626,13 @@ func (a *application) createAttentionStore(
 	)
 	// ⚠️ The Decision Record writer is attached only when a vault is configured.
 	// See decisionRecordStoreOptions.
-	options = append(options, decisionRecordStoreOptions(a.VaultDir)...)
+	options = append(
+		options,
+		decisionRecordStoreOptions(
+			vaultapi.NewDecisionRecordCreator(a.VaultAPIURL, a.VaultAPISecret),
+			vaultName(a.VaultDir, a.VaultName),
+		)...,
+	)
 	// ⚠️ The target resolver is what makes `target` a controller field rather
 	// than a producer one. It reads the SAME task index the watcher rebuilds and
 	// the wake job scopes with, so a card's target and the manager the wake job
