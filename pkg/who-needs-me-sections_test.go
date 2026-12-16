@@ -653,6 +653,28 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(feed.Stuck[0].SessionID).To(Equal("sess-vouchedtool"))
 	})
 
+	It("keeps a store-backed Stop panel whose event log fell outside the recent window", func() {
+		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{}
+		// The open Stop record + close line are 30 h old and the file's mtime is
+		// aged past the 24 h window, so the file is skipped by loadNeeds — the
+		// store item must still pick up event: Stop from its own session log.
+		eventsFile := filepath.Join(stateDir, "sess-oldpanel.events.jsonl")
+		writeFile(eventsFile, fmt.Sprintf(
+			`{"type":"open","item_id":"op1","session_id":"sess-oldpanel","kind":"question","event":"Stop","detail":"closer","pane":"","ts":%d}`,
+			nowUnix-30*3600,
+		)+"\n"+`{"type":"close","item_id":"op1"}`+"\n")
+		old := stdtime.Now().Add(-30 * stdtime.Hour)
+		Expect(os.Chtimes(eventsFile, old, old)).To(Succeed())
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{storeItem("sess-oldpanel", "op1")}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.RenderedPanels).To(HaveLen(1),
+			"the store-backed Stop panel renders even from an out-of-window log file")
+		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-oldpanel"))
+	})
+
 })
 
 // expectSectionShape asserts every section is a non-nil typed list and no row

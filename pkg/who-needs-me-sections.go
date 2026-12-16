@@ -142,15 +142,10 @@ func (r *whoNeedsMeReader) buildSections(
 ) whoNeedsMeSections {
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
-	needs := mergeNeeds(
-		r.recentNeeds(
-			r.loadNeeds(now, liveSessions, livenessKnown),
-			now,
-			liveSessions,
-			livenessKnown,
-		),
-		storeNeeds,
-	)
+	raw := r.loadNeeds(now, liveSessions, livenessKnown)
+	windowed := r.recentNeeds(raw, now, liveSessions, livenessKnown)
+	storeNeeds = r.resolveStoreLogFields(storeNeeds, windowed, now)
+	needs := mergeNeeds(windowed, storeNeeds)
 	// The script's liveness filter: resolve a missing pane first, then drop a
 	// row whose pane is not in the live pane map (unless empty and store-vouched)
 	// or whose session is quiet. The quiet set is computed from the full merged
@@ -177,6 +172,44 @@ func (r *whoNeedsMeReader) buildSections(
 	sortSections(&sections)
 	logSectionCounts(sections)
 	return sections
+}
+
+// resolveStoreLogFields fills a store item's event-time fields from its session's
+// event log when the log record fell outside the recent window: the window
+// narrows the section population, not the fields a store-backed row inherits
+// from the open record (the script's normalize_store_item joins the event
+// regardless of file age). A record already in the windowed population is left
+// to mergeNeeds, which merges the same fields.
+func (r *whoNeedsMeReader) resolveStoreLogFields(
+	storeNeeds []whoNeedsMeEvent,
+	windowed []whoNeedsMeEvent,
+	now time.Time,
+) []whoNeedsMeEvent {
+	if len(storeNeeds) == 0 {
+		return storeNeeds
+	}
+	covered := make(map[string]struct{}, len(windowed))
+	for _, ev := range windowed {
+		covered[ev.ItemID] = struct{}{}
+	}
+	for i := range storeNeeds {
+		if _, ok := covered[storeNeeds[i].ItemID]; ok {
+			continue
+		}
+		sid := storeNeeds[i].SessionID
+		if sid == "" || r.stateDir == "" {
+			continue
+		}
+		path := filepath.Join(r.stateDir, sid+".events.jsonl")
+		for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+			if ev.ItemID == storeNeeds[i].ItemID {
+				storeNeeds[i].Event = ev.Event
+				storeNeeds[i].Pane = ev.Pane
+				break
+			}
+		}
+	}
+	return storeNeeds
 }
 
 // resolveMissingPanes fills an empty recorded pane from the session registry's
