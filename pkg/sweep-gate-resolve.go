@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,24 @@ import (
 
 	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
+
+// sweepGateVaultName returns the vault-api vault name for a vault given as
+// either the enumerator's vault path or the name itself.
+//
+// ⚠️ vault-api keys vaults by NAME (`private-personal`) while the subject
+// enumerator reports the vault PATH
+// (`/Users/bborbe/Documents/Obsidian/private-personal`, stamped on
+// SweepGateSubject.Vault by the daemon subject lister). The classifier passes
+// the subject's vault straight through, so comparing `goal.Vault != vault`
+// against the path matched no goal and no topic and every change-wake failed
+// open with `no subject page` (measured 2026-12-15).
+func sweepGateVaultName(vault string) string {
+	trimmed := strings.TrimRight(vault, "/")
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Base(trimmed)
+}
 
 // SweepGateSubjectBranch is which kind of page a subject resolved to.
 type SweepGateSubjectBranch string
@@ -73,6 +92,7 @@ func SweepGateResolveSubject(
 	vault string,
 	subject string,
 ) (SweepGateSubjectBranch, []string, error) {
+	vault = sweepGateVaultName(vault)
 	goals, err := client.ListGoals(ctx)
 	if err != nil {
 		return "", nil, sweepGateResolveListError(ctx, err, subject, "goals")
@@ -172,7 +192,7 @@ func SweepGateResolveTracked(
 	vault string,
 	members []string,
 ) ([]*SweepGateTask, error) {
-	items, err := client.ListTasks(ctx, vaultapi.TaskFilter{Vault: vault})
+	items, err := client.ListTasks(ctx, vaultapi.TaskFilter{Vault: sweepGateVaultName(vault)})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve tracked: list tasks failed")
 	}
