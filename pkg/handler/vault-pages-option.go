@@ -20,7 +20,8 @@ type Option func(*handlerOptions)
 
 // handlerOptions is what the options accumulate.
 type handlerOptions struct {
-	pages *vaultapi.Pages
+	pages         *vaultapi.Pages
+	subjectLookup SubjectPageLookup
 }
 
 // WithVaultPages gives the handler the goal/topic snapshot its session→page
@@ -28,6 +29,15 @@ type handlerOptions struct {
 func WithVaultPages(pages *vaultapi.Pages) Option {
 	return func(o *handlerOptions) {
 		o.pages = pages
+	}
+}
+
+// WithSubjectPageLookup gives the board its subject-existence check. Without
+// it no subject link renders — the same fail-closed answer a failed lookup
+// gives — so a spec with no vault-api fixture sees no link.
+func WithSubjectPageLookup(lookup SubjectPageLookup) Option {
+	return func(o *handlerOptions) {
+		o.subjectLookup = lookup
 	}
 }
 

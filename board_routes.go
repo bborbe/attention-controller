@@ -16,6 +16,7 @@ import (
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // registerBoardRoutes mounts the operator board's own surface on the board
@@ -79,6 +80,9 @@ func (a *application) registerBoardRoutes(
 	// and carrying the vault-denial handler: `a.vaultPages()` builds it lazily so
 	// the handler exists by the time the first read runs.
 	vaultPages := a.vaultPages()
+	// The board's subject-existence check goes through vault-api, the one vault
+	// reader; the handler never opens the vault directory itself.
+	vaultClient := vaultapi.NewPageLookup(a.VaultAPIURL, a.VaultAPISecret)
 
 	router.Path("/api/1.0/attention/stream").
 		Methods(http.MethodGet).
@@ -90,6 +94,7 @@ func (a *application) registerBoardRoutes(
 			a.TTSURL != "",
 			a.VaultDir,
 			vaultPages,
+			vaultClient,
 			boardMetrics,
 		)))
 
@@ -116,6 +121,7 @@ func (a *application) registerBoardRoutes(
 			a.TTSURL != "",
 			a.VaultDir,
 			vaultPages,
+			vaultClient,
 		))
 	return nil
 }

@@ -106,7 +106,7 @@ func NewAttentionBoardReadHandler(
 					items,
 					speakEnabled,
 					vaultName,
-					vaultDir,
+					options.subjectLookup,
 					pkg.NewSessionPageIndex(ctx, options.pages),
 				)
 				// ⚠️ The degraded marker is set after the rows are built rather

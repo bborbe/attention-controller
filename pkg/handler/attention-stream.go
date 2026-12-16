@@ -75,14 +75,15 @@ func NewAttentionStreamHandler(
 ) http.Handler {
 	options := applyOptions(opts)
 	handler := &attentionStreamHandler{
-		store:        store,
-		claims:       claims,
-		notifier:     notifier,
-		provenance:   provenance,
-		speakEnabled: speakEnabled,
-		vaultName:    vaultNameFromDir(vaultDir),
-		vaultDir:     vaultDir,
-		vaultPages:   options.pages,
+		store:         store,
+		claims:        claims,
+		notifier:      notifier,
+		provenance:    provenance,
+		speakEnabled:  speakEnabled,
+		vaultName:     vaultNameFromDir(vaultDir),
+		vaultDir:      vaultDir,
+		vaultPages:    options.pages,
+		subjectLookup: options.subjectLookup,
 	}
 	// ⚠️ One renderer per handler, and the handler is built once per process
 	// (`factory.CreateAttentionStreamHandler` is called from
@@ -105,6 +106,9 @@ type attentionStreamHandler struct {
 	// times a second over every item the board holds, and a directory scan per
 	// row would re-read both page directories hundreds of times a second.
 	vaultDir string
+	// subjectLookup answers the board's subject-existence check through
+	// vault-api; nil renders no subject link.
+	subjectLookup SubjectPageLookup
 	// vaultPages is the shared goal/topic snapshot the session→page index is
 	// built from. It carries its own TTL, so the window below only bounds how
 	// often the map is rebuilt, not how often the vault is asked.
@@ -524,13 +528,14 @@ func (a *attentionStreamHandler) render(
 			}
 		}
 		row := newBoardRow(
+			ctx,
 			item,
 			input.provenance,
 			input.report,
 			input.claim,
 			a.speakEnabled,
 			a.vaultName,
-			a.vaultDir,
+			a.subjectLookup,
 			pages,
 		)
 		view, err := json.Marshal(pkg.BoardItem{Item: item, Board: newBoardView(row)})

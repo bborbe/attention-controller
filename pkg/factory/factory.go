@@ -43,6 +43,7 @@ func CreateAttentionBoardReadHandler(
 	speakEnabled bool,
 	vaultDir string,
 	pages *vaultapi.Pages,
+	client handler.SubjectPageLookup,
 ) http.Handler {
 	return handler.NewAttentionBoardReadHandler(
 		store,
@@ -51,6 +52,7 @@ func CreateAttentionBoardReadHandler(
 		speakEnabled,
 		vaultDir,
 		handler.WithVaultPages(pages),
+		handler.WithSubjectPageLookup(client),
 	)
 }
 
@@ -399,6 +401,7 @@ func CreateAttentionStreamHandler(
 	speakEnabled bool,
 	vaultDir string,
 	pages *vaultapi.Pages,
+	client handler.SubjectPageLookup,
 	metrics pkg.Metrics,
 ) http.Handler {
 	return handler.NewAttentionStreamHandler(
@@ -410,6 +413,7 @@ func CreateAttentionStreamHandler(
 		vaultDir,
 		metrics,
 		handler.WithVaultPages(pages),
+		handler.WithSubjectPageLookup(client),
 	)
 }
 

@@ -6,9 +6,8 @@ package pkg_test
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"strings"
+	"fmt"
+	"sync"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libkv "github.com/bborbe/kv"
@@ -18,7 +17,46 @@ import (
 
 	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
+
+// fakeDecisionVault stands in for vault-api's POST /api/v1/decision-records:
+// it records each page by its exact dedup key and reuses the page a re-push
+// names. Dedup semantics are pinned server-side in vault-api's own specs.
+type fakeDecisionVault struct {
+	mu    sync.Mutex
+	byKey map[string]string
+	pages []string
+}
+
+func newFakeDecisionVault() *fakeDecisionVault {
+	return &fakeDecisionVault{byKey: map[string]string{}}
+}
+
+func (f *fakeDecisionVault) CreateDecisionRecord(
+	_ context.Context,
+	request vaultapi.DecisionRecordRequest,
+) (vaultapi.DecisionRecordResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if request.DedupKey != "" {
+		if path, ok := f.byKey[request.DedupKey]; ok {
+			return vaultapi.DecisionRecordResponse{Path: path, Created: false}, nil
+		}
+	}
+	path := fmt.Sprintf("50 Knowledge Base/2026-11-24 - page-%d.md", len(f.pages)+1)
+	if request.DedupKey != "" {
+		f.byKey[request.DedupKey] = path
+	}
+	f.pages = append(f.pages, request.Content)
+	return vaultapi.DecisionRecordResponse{Path: path, Created: true}, nil
+}
+
+func (f *fakeDecisionVault) contents() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.pages...)
+}
 
 // storedSpecimenPayload is the card 491aab84 carried, verbatim. It is the
 // measured miss this rule was written from: a `pick` whose answer shut two VMs
@@ -35,7 +73,7 @@ var _ = Describe("Decision Record mint path", func() {
 	var ctx context.Context
 	var db libkv.DB
 	var store pkg.AttentionStore
-	var vaultDir string
+	var decisionVault *fakeDecisionVault
 	var livenessChecker *mocks.SessionLivenessChecker
 
 	BeforeEach(func() {
@@ -45,7 +83,7 @@ var _ = Describe("Decision Record mint path", func() {
 		Expect(err).To(BeNil())
 		livenessChecker = &mocks.SessionLivenessChecker{}
 		livenessChecker.IsLiveReturns(true)
-		vaultDir = GinkgoT().TempDir()
+		decisionVault = newFakeDecisionVault()
 		store = pkg.NewAttentionStore(
 			db,
 			pkg.NewItemIDGenerator(),
@@ -53,7 +91,7 @@ var _ = Describe("Decision Record mint path", func() {
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
 			pkg.WithDecisionRecordWriter(
-				pkg.NewVaultDecisionRecordWriter(vaultDir, libtime.NewCurrentDateTime()),
+				pkg.NewVaultAPIDecisionRecordWriter(decisionVault),
 			),
 		)
 	})
@@ -180,9 +218,9 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(item.Payload.String()).To(HavePrefix("decision waiting for ack: "))
 			Expect(item.Risk).To(Equal(pkg.ElevatedRisk))
 
-			pages := decisionRecordPages(vaultDir)
+			pages := decisionVault.contents()
 			Expect(pages).To(HaveLen(1))
-			body := readFile(pages[0])
+			body := pages[0]
 			Expect(body).To(ContainSubstring("type: Decision Record"))
 			Expect(body).To(ContainSubstring("needs_review: true"))
 			Expect(body).To(ContainSubstring("status: proposed"))
@@ -203,9 +241,9 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(item.Options).To(BeEmpty())
 			Expect(item.Payload.String()).To(HavePrefix("decision waiting for ack: "))
 
-			pages := decisionRecordPages(vaultDir)
+			pages := decisionVault.contents()
 			Expect(pages).To(HaveLen(1))
-			body := readFile(pages[0])
+			body := pages[0]
 			Expect(body).To(ContainSubstring("type: Decision Record"))
 			Expect(body).To(ContainSubstring("needs_review: true"))
 			Expect(body).To(ContainSubstring("vg0/data"))
@@ -220,7 +258,7 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(
 				item.Payload.String(),
 			).To(Equal("Approve starting task: clean the stale build cache?"))
-			Expect(decisionRecordPages(vaultDir)).To(BeEmpty())
+			Expect(decisionVault.contents()).To(BeEmpty())
 		})
 
 		It(
@@ -230,7 +268,7 @@ var _ = Describe("Decision Record mint path", func() {
 				Expect(err).To(BeNil())
 				Expect(item.InterruptClass).To(Equal(pkg.PickInterruptClass))
 				Expect(item.Options).To(HaveLen(2))
-				Expect(decisionRecordPages(vaultDir)).To(BeEmpty())
+				Expect(decisionVault.contents()).To(BeEmpty())
 			},
 		)
 
@@ -250,7 +288,7 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(err).To(BeNil())
 			Expect(item.InterruptClass).To(Equal(pkg.AckInterruptClass))
 			Expect(item.Payload.String()).To(Equal(payload))
-			Expect(decisionRecordPages(vaultDir)).To(BeEmpty())
+			Expect(decisionVault.contents()).To(BeEmpty())
 		})
 
 		It("does not rewrite an approve gate, which carries its own answer routing", func() {
@@ -266,7 +304,7 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(err).To(BeNil())
 			Expect(item.InterruptClass).To(Equal(pkg.ApproveInterruptClass))
 			Expect(item.AnswerMechanism).To(Equal(pkg.PermissionAnswerMechanism))
-			Expect(decisionRecordPages(vaultDir)).To(BeEmpty())
+			Expect(decisionVault.contents()).To(BeEmpty())
 		})
 
 		It("reuses the page when the same decision is pushed again", func() {
@@ -274,7 +312,7 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(err).To(BeNil())
 			_, err = store.Push(ctx, storedSpecimen())
 			Expect(err).To(BeNil())
-			Expect(decisionRecordPages(vaultDir)).To(HaveLen(1))
+			Expect(decisionVault.contents()).To(HaveLen(1))
 		})
 
 		It("still suppresses the pick when no writer (no vault) is configured", func() {
@@ -293,7 +331,7 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(item.Risk).To(Equal(pkg.ElevatedRisk))
 			// It does not claim a page it cannot write.
 			Expect(item.Payload.String()).To(ContainSubstring("no Decision Record vault"))
-			Expect(decisionRecordPages(vaultDir)).To(BeEmpty())
+			Expect(decisionVault.contents()).To(BeEmpty())
 		})
 
 		It(
@@ -330,14 +368,14 @@ var _ = Describe("Decision Record mint path", func() {
 		It("never releases the Decision Record — only vault-cli decision ack does", func() {
 			item, err := store.Push(ctx, storedSpecimen())
 			Expect(err).To(BeNil())
-			pages := decisionRecordPages(vaultDir)
+			pages := decisionVault.contents()
 			Expect(pages).To(HaveLen(1))
-			before := readFile(pages[0])
+			before := pages[0]
 
 			_, err = store.Answer(ctx, item.ItemID, "attention-board", "", "", nil, nil, nil)
 			Expect(err).To(BeNil())
 
-			after := readFile(pages[0])
+			after := pages[0]
 			Expect(after).To(Equal(before))
 			Expect(after).ToNot(ContainSubstring("reviewed: true"))
 		})
@@ -355,7 +393,7 @@ var _ = Describe("Decision Record mint path", func() {
 				"approve — move the volume", "decline — leave it where it is",
 			))
 			Expect(err).To(BeNil())
-			Expect(decisionRecordPages(vaultDir)).To(HaveLen(2))
+			Expect(decisionVault.contents()).To(HaveLen(2))
 
 			// Re-pushing "sun" must reuse its own page, not the "sun-extra" page a
 			// substring lookup would have matched.
@@ -364,7 +402,7 @@ var _ = Describe("Decision Record mint path", func() {
 				"approve — move the volume", "decline — leave it where it is",
 			))
 			Expect(err).To(BeNil())
-			Expect(decisionRecordPages(vaultDir)).To(HaveLen(2))
+			Expect(decisionVault.contents()).To(HaveLen(2))
 		})
 
 		It("quotes and escapes an unsafe dedup key and still reuses its page", func() {
@@ -374,9 +412,9 @@ var _ = Describe("Decision Record mint path", func() {
 				"approve — move the volume", "decline — leave it where it is",
 			))
 			Expect(err).To(BeNil())
-			pages := decisionRecordPages(vaultDir)
+			pages := decisionVault.contents()
 			Expect(pages).To(HaveLen(1))
-			Expect(readFile(pages[0])).To(ContainSubstring(
+			Expect(pages[0]).To(ContainSubstring(
 				`dedup_key: "weird \"key\\with\\backslash"`,
 			))
 			_, err = store.Push(ctx, request(
@@ -384,33 +422,7 @@ var _ = Describe("Decision Record mint path", func() {
 				"approve — move the volume", "decline — leave it where it is",
 			))
 			Expect(err).To(BeNil())
-			Expect(decisionRecordPages(vaultDir)).To(HaveLen(1))
+			Expect(decisionVault.contents()).To(HaveLen(1))
 		})
 	})
 })
-
-// decisionRecordPages returns every Decision Record page written under the
-// vault, sorted so assertions are stable.
-func decisionRecordPages(vaultDir string) []string {
-	directory := filepath.Join(vaultDir, "50 Knowledge Base")
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return nil
-	}
-	paths := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		paths = append(paths, filepath.Join(directory, entry.Name()))
-	}
-	return paths
-}
-
-// readFile reads a page, failing the spec rather than returning an empty string
-// so a missing page cannot read as an empty assertion.
-func readFile(path string) string {
-	body, err := os.ReadFile(path)
-	Expect(err).To(BeNil(), "read %s", path)
-	return string(body)
-}
