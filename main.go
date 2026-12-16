@@ -489,9 +489,7 @@ func (a *application) createStoreDeps(
 	// once per process for the same reason: a second registration of the same
 	// collector panics, and a second instance would serve two counters that
 	// disagree about the same fleet.
-	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(
-		prometheus.DefaultRegisterer,
-	)
+	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(prometheus.DefaultRegisterer)
 
 	// ⚠️ The ONE session-ledger store for this process, built here so the
 	// attention store and the HTTP server share it. A second instance would
@@ -1303,8 +1301,7 @@ func (a *application) createHTTPServer(
 
 		if err := a.addMaintenanceJobs(ctx, runner, store, panes, livenessChecker, provenance,
 			sessionLedger, notifier, heartbeat, records, window,
-			deps.sessionRecordComparison, tasks,
-			deps.claims); err != nil {
+			deps.sessionRecordComparison, tasks, deps.claims); err != nil {
 			return err
 		}
 
