@@ -379,15 +379,6 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 	}
 }
 
-// settleNonDeliverableHeld settles a held card that no delivery arm can ever
-// settle: a producer label (`stalled-tab:<slug>`, `keeper-census`) is not a
-// session id, so no pane or headless worker can receive the answer. Settling it
-// at once lets the producer's poll read ANSWERED — these are the legacy held
-// cards from before `holdsAnswer` exempted them (measured 2026-12-16: 135
-// cards, 85 of them stalled-tab restart cards).
-//
-// ⚠️ Extracted from closeOverdueHeld to keep that function inside the
-// gocognit ceiling; the decision is one predicate, `itemHasNoDeliverableSession`.
 // settleDeliveredHeld settles a held card whose delivery report says delivered
 // but which is still OPEN: the arm recorded delivery and died before settling.
 func (j *attentionWatcherJob) settleDeliveredHeld(
@@ -400,6 +391,15 @@ func (j *attentionWatcherJob) settleDeliveredHeld(
 	return true
 }
 
+// settleNonDeliverableHeld settles a held card that no delivery arm can ever
+// settle: a producer label (`stalled-tab:<slug>`, `keeper-census`) is not a
+// session id, so no pane or headless worker can receive the answer. Settling it
+// at once lets the producer's poll read ANSWERED — these are the legacy held
+// cards from before `holdsAnswer` exempted them (measured 2026-12-16: 135
+// cards, 85 of them stalled-tab restart cards).
+//
+// ⚠️ Extracted from closeOverdueHeld to keep that function inside the
+// gocognit ceiling; the decision is one predicate, `itemHasNoDeliverableSession`.
 func (j *attentionWatcherJob) settleNonDeliverableHeld(ctx context.Context, item Item) bool {
 	if !itemHasNoDeliverableSession(item) {
 		return false
