@@ -92,6 +92,40 @@ func managerAnswerView(ctx context.Context, body []byte) (*ManagerAnswerView, er
 	return view, nil
 }
 
+// managerAnswerViewFor returns the slice of this view that belongs to ONE
+// manager's parked producer set: entries keyed by a producer id in fullIDs, plus
+// the 8-char session aliases that are prefixes of those ids (the alias a
+// `park:<sid8>` row writes).
+//
+// ⚠️ A nil receiver stays nil: a failed store read is never an empty view,
+// because an empty view is a positive claim the re-post acts on.
+func (v *ManagerAnswerView) managerAnswerViewFor(fullIDs []ProducerID) *ManagerAnswerView {
+	if v == nil || len(fullIDs) == 0 {
+		return nil
+	}
+	ids := make(map[string]struct{}, len(fullIDs))
+	for _, id := range fullIDs {
+		ids[string(id)] = struct{}{}
+	}
+	filtered := &ManagerAnswerView{ByProducer: make(map[string]ManagerParkAnswer)}
+	for key, answer := range v.ByProducer {
+		if _, ok := ids[key]; ok {
+			filtered.ByProducer[key] = answer
+			continue
+		}
+		if key == "" {
+			continue
+		}
+		for id := range ids {
+			if strings.HasPrefix(id, key) {
+				filtered.ByProducer[key] = answer
+				break
+			}
+		}
+	}
+	return filtered
+}
+
 // keepNewest stores answer under key unless a newer ANSWER already holds it.
 func keepNewest(view map[string]ManagerParkAnswer, key string, answer ManagerParkAnswer) {
 	if prev, ok := view[key]; ok && !answer.AnsweredAt.Time().After(prev.AnsweredAt.Time()) {
