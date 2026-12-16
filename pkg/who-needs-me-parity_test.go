@@ -93,7 +93,7 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 	}
 
 	feedRows := func(rows []pkg.WhoNeedsMeSectionRow) []string {
-		out := []string{}
+		out := make([]string, 0, len(rows))
 		for _, r := range rows {
 			out = append(out, r.Pane+"|"+r.SessionID)
 		}
