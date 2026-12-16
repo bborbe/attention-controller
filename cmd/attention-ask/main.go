@@ -7,11 +7,11 @@
 //
 // It ports the `poll` verb — the read half of the board-answers pair:
 // `poll <item-id>` fetches one card and prints a single terminal token the
-// caller gates on — and the `post` verb's core store POST, its pane-ask
-// refusal, its store-verified manager-decline path, and the reload-route and
-// wide-reach refusals. The manager-first gate and the manager-settleable rule
-// are the next slice; until then this binary and the Python script coexist,
-// each covering what it owns.
+// caller gates on — and the `post` verb: the core store POST, pane-ask,
+// store-verified manager-decline, reload-route, wide-reach and manager-settleable
+// refusals, producer_kind resolution and the posted-closer record. The
+// manager-first gate is the remaining slice; until then this binary and the
+// Python script coexist, each covering what it owns.
 //
 // OUTPUT TOKENS — the vocabulary is the store's, not this command's, and a
 // caller must read every non-ANSWERED token the same way: the gate is NOT

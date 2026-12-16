@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -37,12 +37,25 @@ func recordPostedCloser(producerID, closer, dedupKey, itemID string) {
 	}
 	seen := map[string]bool{}
 	for _, key := range keys {
-		if key == "" || seen[key] {
+		if !validPostedCloserKey(key) || seen[key] {
 			continue
 		}
 		seen[key] = true
 		writePostedCloser(key, closer, dedupKey, itemID)
 	}
+}
+
+// validPostedCloserKey rejects a key that would escape the state directory —
+// the same safeguard attnlog's validSessionID applies: the key is
+// producer-supplied and becomes part of a file name.
+func validPostedCloserKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	if strings.ContainsAny(key, `/\`) {
+		return false
+	}
+	return !strings.Contains(key, "..")
 }
 
 // writePostedCloser atomically writes one <key>.posted.json record.
@@ -62,7 +75,7 @@ func writePostedCloser(key, closer, dedupKey, itemID string) {
 	record := postedCloserRecord{
 		Closer:   closer,
 		DedupKey: dedupKey,
-		TS:       float64(time.Now().UnixNano()) / 1e9,
+		TS:       float64(libtime.NewCurrentDateTime().Now().Time().UnixNano()) / 1e9,
 		ItemID:   itemID,
 	}
 	data, err := json.Marshal(record)

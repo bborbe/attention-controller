@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -188,6 +189,37 @@ else:
 			entries, err := os.ReadDir(stateDir)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(entries).To(BeEmpty())
+		})
+
+		It("skips path-unsafe producer or session keys", func() {
+			stateDir := GinkgoT().TempDir()
+			setEnv("ATTENTION_STATE_DIR", stateDir)
+			setEnv("CLAUDE_CODE_SESSION_ID", "../caller")
+			recordPostedCloser("../producer", "pick — do it", "dk1", itemID)
+			entries, err := os.ReadDir(stateDir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entries).To(BeEmpty())
+		})
+	})
+
+	Describe("sessionRoleLedgerTimeout", func() {
+		It("parses the env value and falls back on invalid or non-positive values", func() {
+			setEnv("ATTENTION_SESSION_ROLE_TIMEOUT", "2")
+			Expect(sessionRoleLedgerTimeout()).To(Equal(2 * time.Second))
+			setEnv("ATTENTION_SESSION_ROLE_TIMEOUT", "0")
+			Expect(sessionRoleLedgerTimeout()).To(Equal(3 * time.Second))
+			setEnv("ATTENTION_SESSION_ROLE_TIMEOUT", "bad")
+			Expect(sessionRoleLedgerTimeout()).To(Equal(3 * time.Second))
+		})
+	})
+
+	Describe("expandHome", func() {
+		It("expands a leading tilde and leaves other paths alone", func() {
+			home, err := os.UserHomeDir()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(expandHome("~/Documents/Obsidian")).To(Equal(filepath.Join(home, "Documents", "Obsidian")))
+			Expect(expandHome("/tmp/x")).To(Equal("/tmp/x"))
+			Expect(expandHome("~user/x")).To(Equal("~user/x"))
 		})
 	})
 

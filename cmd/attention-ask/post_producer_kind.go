@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +21,19 @@ import (
 )
 
 // sessionRoleLedgerTimeout mirrors session-role.py's ATTENTION_SESSION_ROLE_TIMEOUT
-// default (3 s): a wedged store must not stall a producer mid-turn.
-const sessionRoleLedgerTimeout = 3 * time.Second
+// default (3 s): a wedged store must not stall a producer mid-turn. A
+// malformed or non-positive value falls back to the default.
+func sessionRoleLedgerTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("ATTENTION_SESSION_ROLE_TIMEOUT"))
+	if raw == "" {
+		return 3 * time.Second
+	}
+	seconds, err := strconv.ParseFloat(raw, 64)
+	if err != nil || seconds <= 0 {
+		return 3 * time.Second
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
 
 // pageStampDirs are the directories whose goal/topic pages may declare their
 // manager's session id — ported from session-role.py's PAGE_STAMP_DIRS.
@@ -62,7 +74,8 @@ func producerKindFor(cfg config, producerID, declared string) string {
 // ledgerRole reads the session-ledger row's `role` for sessionID. Any failure
 // returns "" — the same "no declared role" answer as a 404 or dead store.
 func ledgerRole(cfg config, sessionID string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), sessionRoleLedgerTimeout)
+	timeout := sessionRoleLedgerTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext( // #nosec G704 -- host is trusted env config; sessionID is path-escaped
 		ctx,
@@ -77,7 +90,7 @@ func ledgerRole(cfg config, sessionID string) string {
 	if cfg.token != "" {
 		request.Header.Set("Authorization", "Bearer "+cfg.token)
 	}
-	client := &http.Client{Timeout: sessionRoleLedgerTimeout}
+	client := &http.Client{Timeout: timeout}
 	response, err := client.Do(request) // #nosec G704 -- request host is trusted env config
 	if err != nil {
 		glog.V(2).Infof(
@@ -111,7 +124,7 @@ func ledgerRole(cfg config, sessionID string) string {
 // as its manager. An unreadable root is an empty answer (safe direction).
 func pageDeclaresManager(sessionID string) bool {
 	key := strings.ToLower(sessionID)
-	root := obsidianRoot()
+	root := expandHome(obsidianRoot())
 	if root == "" {
 		return false
 	}
@@ -155,6 +168,21 @@ func dirDeclaresManager(directory, key string) bool {
 		}
 	}
 	return false
+}
+
+// expandHome expands a leading `~` or `~/`, matching Python's os.path.expanduser.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
 }
 
 // pageStampsSession reads a page's first 600 bytes and reports whether its

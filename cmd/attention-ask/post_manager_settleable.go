@@ -63,17 +63,12 @@ func managerSettleableOnly(options []postOption, producerID string) bool {
 	if !isManagerSession(binary, producerID) {
 		return false
 	}
-	for _, label := range labels {
-		owned, err := namesManagerOwnedAction(binary, label)
-		if err != nil {
-			warnManagerGuard(fmt.Sprintf("manager-owned check raised (%v) — card allowed", err))
-			return false
-		}
-		if !owned {
-			return false
-		}
+	owned, err := allNamesManagerOwned(binary, labels)
+	if err != nil {
+		warnManagerGuard(fmt.Sprintf("manager-owned check raised (%v) — card allowed", err))
+		return false
 	}
-	return true
+	return owned
 }
 
 // optionLabels returns each option's label, preserving order.
@@ -126,10 +121,6 @@ func isManagerSession(binary, producerID string) bool {
 	if entry == "" || entry == "null" {
 		return false
 	}
-	if _, err := queryManagerGuard(binary, []string{"--vault-page-names"}, nil); err != nil {
-		warnManagerGuard(fmt.Sprintf("manager scoping failed (%v) — card allowed", err))
-		return false
-	}
 	armOut, err := queryManagerGuard(binary, []string{"--manager-arm"}, []byte(entry))
 	if err != nil {
 		warnManagerGuard(fmt.Sprintf("manager scoping failed (%v) — card allowed", err))
@@ -139,10 +130,11 @@ func isManagerSession(binary, producerID string) bool {
 	return arm != "" && arm != "null"
 }
 
-// namesManagerOwnedAction asks the guard's --check-labels predicate for one
-// label. The guard answers an array of manager verb strings (or nulls).
-func namesManagerOwnedAction(binary, label string) (bool, error) {
-	payload, err := json.Marshal([]string{label})
+// allNamesManagerOwned asks the guard's --check-labels predicate for every
+// label in one call. The guard answers an array of manager verb strings (or
+// nulls), one per label; a short answer is treated as not-all-owned (fail open).
+func allNamesManagerOwned(binary string, labels []string) (bool, error) {
+	payload, err := json.Marshal(labels)
 	if err != nil {
 		return false, err
 	}
@@ -154,10 +146,15 @@ func namesManagerOwnedAction(binary, label string) (bool, error) {
 	if err := json.Unmarshal(out, &verbs); err != nil {
 		return false, err
 	}
-	if len(verbs) == 0 {
+	if len(verbs) != len(labels) {
 		return false, nil
 	}
-	return verbs[0] != nil && *verbs[0] != "", nil
+	for _, verb := range verbs {
+		if verb == nil || *verb == "" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // queryManagerGuard runs `claude-wrapper manager-menu-guard <args>` with an
