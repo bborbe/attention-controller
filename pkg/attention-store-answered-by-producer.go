@@ -18,6 +18,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
+	"github.com/golang/glog"
 )
 
 // attentionAnsweredByProducerIndexBucketName is the bucket that holds every
@@ -175,6 +176,15 @@ func (a *attentionStore) AnsweredByProducersJSON(
 		return nil, errors.Wrap(ctx, err, "answered-by-producer read failed")
 	}
 	body.WriteString("]")
+	// One line per read: the producer ids it covered, so a measurement window
+	// can show which parked producer sets were active (the old filtered
+	// HistoryJSON logged the same set as `history page built: ... producers=`).
+	glog.V(2).Infof(
+		"answered-by-producer read: producers=%q rows=%d bytes=%d",
+		strings.Join(ids, ","),
+		wrote,
+		body.Len(),
+	)
 	return body.Bytes(), nil
 }
 
