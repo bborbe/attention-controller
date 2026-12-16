@@ -115,12 +115,13 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		nowUnix := stdtime.Now().Unix()
 
 		// Sessions A (carded, Stop panel), B (uncarded, board-missing), C (idle),
-		// D (reapable), E (stuck tool). One events file per session. B is in the
-		// registry so the liveness filter keeps it (an unregistered session with
-		// no fresh transcript is quiet); A, B and D record panes that are in the
-		// live pane map; C is store-vouched with an empty pane (the exemption).
+		// D (reapable), E (stuck tool). One events file per session. B, C and D
+		// are in the registry so the liveness filter keeps them (an unregistered
+		// session with no fresh transcript is quiet); A, B, C, D and E record
+		// panes that are in the live pane map.
 		paneMap = map[int]pkg.Pane{
-			10: {PaneID: 10}, 20: {PaneID: 20}, 40: {PaneID: 40}, 50: {PaneID: 50},
+			10: {PaneID: 10}, 20: {PaneID: 20}, 40: {PaneID: 40},
+			50: {PaneID: 50}, 60: {PaneID: 60},
 		}
 		for _, id := range []string{"sess-aaaa", "sess-bbbb", "sess-cccc", "sess-dddd"} {
 			writeFile(
@@ -153,7 +154,7 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			nowUnix-200,
 		))
 		writeEvent("sess-cccc", fmt.Sprintf(
-			`{"type":"open","item_id":"c1","session_id":"sess-cccc","kind":"idle","detail":"idle","ts":%d}`,
+			`{"type":"open","item_id":"c1","session_id":"sess-cccc","kind":"idle","detail":"idle","pane":"60","ts":%d}`,
 			nowUnix-300,
 		))
 		writeEvent("sess-dddd", fmt.Sprintf(
@@ -168,10 +169,12 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			),
 		)
 
+		// The store carries only permission/question items (`idle` is never
+		// stored — the script's needs_source takes idle from the event log), so C
+		// is event-log-only.
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{
 			storeItem("sess-aaaa", "a1"),
-			storeItem("sess-cccc", "c1"),
 			storeItem("sess-dddd", "d1"),
 		}, nil)
 
@@ -506,6 +509,39 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(feed.Reapable).To(BeEmpty(), "the dead-pane reapable row is dropped")
 		Expect(feed.Stuck).To(BeEmpty(), "the dead-pane tool marker is dropped")
 	})
+
+	It(
+		"keeps a store-backed Stop panel whose event-log record was closed (parity: rendered_panels)",
+		func() {
+			nowUnix := stdtime.Now().Unix()
+			paneMap = map[int]pkg.Pane{}
+			// Store item open; its event log has an open Stop record (empty pane)
+			// followed by a close line. The script's normalize_store_item still merges
+			// the open record's `event: Stop`, so the row renders as a panel.
+			writeFile(filepath.Join(stateDir, "sess-panel.events.jsonl"),
+				fmt.Sprintf(
+					`{"type":"open","item_id":"p1","session_id":"sess-panel","kind":"question","event":"Stop","detail":"closer","pane":"","ts":%d}`,
+					nowUnix-100,
+				)+"\n"+`{"type":"close","item_id":"p1"}`+"\n")
+			// A closed event-log record NOT backed by the store is excluded (answered).
+			writeFile(filepath.Join(stateDir, "sess-closed.events.jsonl"),
+				fmt.Sprintf(
+					`{"type":"open","item_id":"c1","session_id":"sess-closed","kind":"question","event":"Stop","detail":"closer","pane":"","ts":%d}`,
+					nowUnix-100,
+				)+"\n"+`{"type":"close","item_id":"c1"}`+"\n")
+
+			store := &mocks.AttentionStore{}
+			store.ReadReturns(pkg.Items{storeItem("sess-panel", "p1")}, nil)
+			feed, err := newReader(store).Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.RenderedPanels).To(HaveLen(1), "the store-backed Stop panel renders")
+			Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-panel"))
+			for _, row := range feed.RenderedPanels {
+				Expect(row.SessionID).NotTo(Equal("sess-closed"),
+					"a closed non-store record stays out of the sections")
+			}
+		},
+	)
 
 })
 

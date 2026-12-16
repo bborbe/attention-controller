@@ -539,25 +539,30 @@ func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNe
 	if len(storeNeeds) == 0 {
 		return fromLog
 	}
-	storeIDs := make(map[string]struct{}, len(storeNeeds))
-	for _, ev := range storeNeeds {
-		storeIDs[ev.ItemID] = struct{}{}
-	}
+	byID := make(map[string]int, len(fromLog))
 	for i := range fromLog {
-		if _, ok := storeIDs[fromLog[i].ItemID]; ok {
-			fromLog[i].StoreVouched = true
-		}
+		byID[fromLog[i].ItemID] = i
 	}
-	covered := make(map[string]struct{}, len(fromLog))
-	for _, ev := range fromLog {
-		covered[ev.ItemID] = struct{}{}
-	}
-	for _, ev := range storeNeeds {
-		if _, ok := covered[ev.ItemID]; ok {
+	appended := make(map[string]struct{}, len(storeNeeds))
+	for _, store := range storeNeeds {
+		store.StoreVouched = true
+		if i, ok := byID[store.ItemID]; ok {
+			// The store's own state/kind/detail win; the event log's open record
+			// supplies the event-time fields the store item lacks (event, pane),
+			// exactly as the script's normalize_store_item merges them — including
+			// when a close line followed the open line (the store item stays open
+			// while the log record reads answered).
+			merged := store
+			merged.Event = fromLog[i].Event
+			merged.Pane = fromLog[i].Pane
+			fromLog[i] = merged
 			continue
 		}
-		ev.StoreVouched = true
-		fromLog = append(fromLog, ev)
+		if _, ok := appended[store.ItemID]; ok {
+			continue
+		}
+		appended[store.ItemID] = struct{}{}
+		fromLog = append(fromLog, store)
 	}
 	return fromLog
 }
@@ -821,14 +826,19 @@ func foldToolFile(path string) []whoNeedsMeEvent {
 	return []whoNeedsMeEvent{ev}
 }
 
-// foldEventLogFile folds one append-only event log into its open items. The LAST
-// record per item id decides, so a key opened, closed, then re-opened stays open.
+// foldEventLogFile folds one append-only event log the way the script's
+// load_events does: every `open` line is kept, its `state` is `answered` when a
+// close line followed it, and the last `open` line wins for the fields. Keeping
+// the answered records is load-bearing — a store item whose log line was closed
+// still takes its event-time `event`/`pane` fields from the open record, which
+// is what makes a store-backed Stop panel render.
 func foldEventLogFile(path string) []whoNeedsMeEvent {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	last := map[string]whoNeedsMeEventLine{}
+	opened := map[string]whoNeedsMeEventLine{}
+	closed := map[string]struct{}{}
 	order := make([]string, 0)
 	for _, raw := range strings.Split(string(content), "\n") {
 		raw = strings.TrimSpace(raw)
@@ -842,21 +852,26 @@ func foldEventLogFile(path string) []whoNeedsMeEvent {
 		if line.ItemID == "" {
 			continue
 		}
-		if _, seen := last[line.ItemID]; !seen {
-			order = append(order, line.ItemID)
+		if line.Type == "open" {
+			if _, seen := opened[line.ItemID]; !seen {
+				order = append(order, line.ItemID)
+			}
+			opened[line.ItemID] = line
+			continue
 		}
-		last[line.ItemID] = line
+		closed[line.ItemID] = struct{}{}
 	}
 	out := make([]whoNeedsMeEvent, 0, len(order))
 	for _, id := range order {
-		line := last[id]
-		if line.Type != "open" {
-			continue
-		}
+		line := opened[id]
 		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
 			continue
 		}
-		out = append(out, eventFromLine(line))
+		ev := eventFromLine(line)
+		if _, wasClosed := closed[id]; wasClosed {
+			ev.State = "answered"
+		}
+		out = append(out, ev)
 	}
 	return out
 }
