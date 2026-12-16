@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.3
 
 - perf: **the `who-needs-me` task-status read goes through vault-api instead of opening task files.** `taskStatusCached` now projects the vault-api task list (`ListTasks` for the configured vault) to `path -> status`, cached for 30 s; the Obsidian-root directory listing, the per-file `stat` and the frontmatter `readTaskStatus` parser are removed, so the live daemon no longer opens `25 Tasks` files on the who-needs-me path (44 636 `open` hits in the first ~6 min of the 2026-12-16 trace). A missing or unready index returns no status and never falls back to a file read. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `main.go`, tests, `CHANGELOG.md`. Task: eb8311bf-6b8e-40d0-aed0-5d4e0046f7ec
 
