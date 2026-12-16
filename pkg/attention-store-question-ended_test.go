@@ -119,6 +119,21 @@ var _ = Describe("CloseUndeliveredQuestionEnded", func() {
 		Expect(got.AnswerDelivery).NotTo(Equal(pkg.FailedClosedAnswerDelivery))
 	})
 
+	It("never closes a card whose answer the wrapper accepted", func() {
+		held := pushHeld("question-ended-accepted")
+		_, err := store.RecordAcceptance(
+			ctx, held.ItemID, "headless", "req-1", "accepted", "",
+		)
+		Expect(err).To(BeNil())
+
+		got, err := store.CloseUndeliveredQuestionEnded(
+			ctx, held.ItemID, pkg.QuestionClosedCloseReason, held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState), "an accepted answer is inside the wrapper")
+		Expect(got.AnswerDelivery).NotTo(Equal(pkg.FailedClosedAnswerDelivery))
+	})
+
 	It("never marks an ambiguous sent_unrecorded answer as failed", func() {
 		held := pushHeld("question-ended-4")
 		_, err := store.MarkSentUnrecorded(ctx, held.ItemID, held.AnsweredAt)
