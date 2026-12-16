@@ -117,6 +117,25 @@ var _ = Describe("attention store answered-by-producer index", func() {
 		Expect(bothRows[1].ItemID).To(Equal(answeredB.ItemID.String()))
 	})
 
+	It("keeps a prefix-sharing producer's rows out of the other producer's read", func() {
+		answeredShort := pushAndAnswer("session-aa", "park:session-aa")
+		answeredLong := pushAndAnswer("session-aab", "park:session-aab")
+
+		body, err := store.AnsweredByProducersJSON(ctx, []ProducerID{"session-aa"})
+		Expect(err).NotTo(HaveOccurred())
+		rows := decodeABPRows(body)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].ItemID).To(Equal(answeredShort.ItemID.String()))
+
+		both, err := store.AnsweredByProducersJSON(
+			ctx, []ProducerID{"session-aa", "session-aab"},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decodeABPRows(both)).To(HaveLen(2))
+		Expect(decodeABPRows(both)[0].ItemID).To(Equal(answeredShort.ItemID.String()))
+		Expect(decodeABPRows(both)[1].ItemID).To(Equal(answeredLong.ItemID.String()))
+	})
+
 	It("drops the entry when the answer is cleared by a reopen", func() {
 		answered := pushAndAnswer("session-cccc", "park:cccccccc")
 		before, err := store.AnsweredByProducersJSON(ctx, []ProducerID{"session-cccc"})

@@ -251,7 +251,7 @@ func (a *attentionStore) markIndexesBuilt(ctx context.Context, tx libkv.Tx) erro
 // index holds every answered item keyed by producer and time, and the history
 // index holds everything, keyed by creation time.
 //
-// ⚠️ One function for all five rather than five call sites that must agree. An
+// ⚠️ One function for all six rather than six call sites that must agree. An
 // item moving between states has to leave one index as it enters the other, and
 // splitting that across callers is how an index silently drifts — the failure
 // `rebuildIndex` exists to repair.
