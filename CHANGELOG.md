@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.164.1
 
 - perf: **the `who-needs-me` section fold skips event-log files outside the open/recent window instead of reading every `*.events.jsonl` on each request.** `loadNeeds` now skips a `*.events.jsonl` file whose session is not in the session registry and whose mtime is older than 24 h (records are appended when they happen, so such a file cannot hold a newer record; live datadir 2026-12-16: 331 of 3,764 files within 24 h plus the live sessions' files, ~10× fewer folds). When the session-registry read failed the window is not applied and every file is folded, and an unreadable stat fails open. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
 
