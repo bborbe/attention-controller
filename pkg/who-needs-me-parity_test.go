@@ -117,8 +117,15 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 
 		provenance := &mocks.ProvenanceResolver{}
 		provenance.ResolveReturns(pkg.Provenances{})
+		// The raw capture ran against a stub `wezterm cli list` whose panes are
+		// 10, 20, 30 and 40 (COMMAND.md names 10/20/40; the board-missing row
+		// renders pane 30, so 30 is in the captured listing too). The liveness
+		// filter drops every row whose pane is absent from the live listing, so
+		// the Go side must present the same listing to keep parity.
 		panes := &mocks.PaneLister{}
-		panes.ListReturns(map[int]pkg.Pane{}, nil)
+		panes.ListReturns(map[int]pkg.Pane{
+			10: {PaneID: 10}, 20: {PaneID: 20}, 30: {PaneID: 30}, 40: {PaneID: 40},
+		}, nil)
 
 		// Pin the clock one hour after the fixture's frozen timestamp (1765000000)
 		// so every fixture record lies inside the open/recent window and the

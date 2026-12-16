@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,10 @@ const (
 	// closerTurnWindowBytes is the tail the supersession read scans, matching
 	// the script's 200 KB seek.
 	closerTurnWindowBytes = 200 * 1024
+	// liveWindow is the script's LIVE_WINDOW: a session whose transcript was
+	// last written more than this long ago is `quiet` (when also absent from the
+	// session registry and not store-vouched).
+	liveWindow = 5 * time.Minute
 )
 
 // parkedVerb is the prefix that marks a clock-bound park, not an open gate.
@@ -80,6 +85,11 @@ type whoNeedsMeEvent struct {
 	Event     string
 	Pane      string
 	State     string
+	// StoreVouched reports whether this record came from a healthy store read
+	// (the script's `store_vouched`). The store resolves producer liveness
+	// server-side, so a vouched record is exempt from the quiet-session drop
+	// and, when its pane is empty, from the pane drop.
+	StoreVouched bool
 }
 
 // whoNeedsMeEventLine is the on-disk line shape of every record type above.
@@ -114,7 +124,11 @@ type whoNeedsMeSections struct {
 // exactly the gates the store exists to hold. carded is the set of session ids
 // the store returned this read. storeOK is false on the event-log fallback, where
 // `board_missing` is not claimed (the script returns [] unless a store read
-// succeeded).
+// succeeded). panesByID is the live pane listing; nil means the listing could not
+// be read (the script's `pmap is None`) and drops nothing on the pane clause.
+// sessionPanes maps a registered session id to its resolved pane, filling an
+// empty recorded pane before the liveness filter (the script's
+// `resolve_missing_panes`).
 func (r *whoNeedsMeReader) buildSections(
 	ctx context.Context,
 	now time.Time,
@@ -123,6 +137,8 @@ func (r *whoNeedsMeReader) buildSections(
 	storeOK bool,
 	liveSessions map[string]struct{},
 	livenessKnown bool,
+	panesByID map[int]Pane,
+	sessionPanes map[string]string,
 ) whoNeedsMeSections {
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
@@ -135,19 +151,155 @@ func (r *whoNeedsMeReader) buildSections(
 		),
 		storeNeeds,
 	)
+	// The script's liveness filter: resolve a missing pane first, then drop a
+	// row whose pane is not in the live pane map (unless empty and store-vouched)
+	// or whose session is quiet. The quiet set is computed from the full merged
+	// population before any row is dropped.
+	needs = resolveMissingPanes(needs, sessionPanes)
+	quiet := r.quietSessionIDs(needs, liveSessions, livenessKnown, now)
+	needs = filterLiveEvents(needs, panesByID, quiet)
 	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
+	tools := filterLiveEvents(r.loadTools(now), panesByID, quiet)
 	sections := whoNeedsMeSections{
 		IdleTurnEnded:  collectIdle(enriched, now),
 		Reapable:       collectReapable(enriched, now),
 		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
 		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
 		LastClosers:    collectLastClosers(enriched, openPanes, carded, storeOK, now),
-		Stuck:          collectStuck(r.loadTools(now), now),
+		Stuck:          collectStuck(tools, now),
 	}
 	sortSections(&sections)
 	logSectionCounts(sections)
 	return sections
+}
+
+// resolveMissingPanes fills an empty recorded pane from the session registry's
+// resolved pane, mirroring the script's `resolve_missing_panes`: a recorded pane
+// always wins, and only a session registered with a live pane title gets one.
+func resolveMissingPanes(
+	records []whoNeedsMeEvent,
+	sessionPanes map[string]string,
+) []whoNeedsMeEvent {
+	if len(sessionPanes) == 0 {
+		return records
+	}
+	for i := range records {
+		if records[i].Pane != "" {
+			continue
+		}
+		if pane := sessionPanes[records[i].SessionID]; pane != "" {
+			records[i].Pane = pane
+		}
+	}
+	return records
+}
+
+// quietSessionIDs mirrors the script's `quiet_session_ids(records, live_ids)`: a
+// session is quiet when it is not in the registry, not store-vouched, and its
+// transcript was last written more than `liveWindow` ago (or is absent). An
+// unreadable registry (`livenessKnown` false, the script's `live_ids is None`)
+// proves nothing dead, so no session is quiet.
+func (r *whoNeedsMeReader) quietSessionIDs(
+	needs []whoNeedsMeEvent,
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+	now time.Time,
+) map[string]struct{} {
+	quiet := map[string]struct{}{}
+	if !livenessKnown {
+		return quiet
+	}
+	vouched := map[string]struct{}{}
+	for _, ev := range needs {
+		if ev.StoreVouched && ev.SessionID != "" {
+			vouched[ev.SessionID] = struct{}{}
+		}
+	}
+	paths := r.transcripts.Paths()
+	stale := map[string]bool{}
+	for _, ev := range needs {
+		sid := ev.SessionID
+		if sid == "" {
+			continue
+		}
+		if _, live := liveSessions[sid]; live {
+			continue
+		}
+		if _, ok := vouched[sid]; ok {
+			continue
+		}
+		verdict, seen := stale[sid]
+		if !seen {
+			verdict = transcriptStale(paths[sid], now)
+			stale[sid] = verdict
+		}
+		if verdict {
+			quiet[sid] = struct{}{}
+		}
+	}
+	return quiet
+}
+
+// transcriptStale reports whether a session's transcript is older than the
+// script's LIVE_WINDOW. An absent path or a failed stat reads stale — the
+// script's `inf`: nothing has been written for a session with no transcript.
+func transcriptStale(path string, now time.Time) bool {
+	if path == "" {
+		return true
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return true
+	}
+	return now.Sub(info.ModTime()) > liveWindow
+}
+
+// isLive mirrors the script's `is_live(rec, pmap, quiet)`. It returns true when
+// the row is KEPT: its pane is in the live pane map, or its pane is empty and
+// the row is store-vouched; and its session is not quiet. A nil pane map is an
+// unreadable listing (the script's `pmap is None`) and drops nothing.
+func isLive(ev whoNeedsMeEvent, panesByID map[int]Pane, quiet map[string]struct{}) bool {
+	if panesByID != nil && !paneIsLive(ev.Pane, panesByID) {
+		if ev.Pane != "" || !ev.StoreVouched {
+			return false
+		}
+	}
+	if ev.SessionID != "" {
+		if _, ok := quiet[ev.SessionID]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// paneIsLive reports whether a recorded pane id is present in the live listing.
+func paneIsLive(pane string, panesByID map[int]Pane) bool {
+	if pane == "" {
+		return false
+	}
+	paneID, err := strconv.Atoi(pane)
+	if err != nil {
+		return false
+	}
+	_, ok := panesByID[paneID]
+	return ok
+}
+
+// filterLiveEvents keeps only the rows `isLive` accepts. Polarity: the predicate
+// returns true for a row that is KEPT, so the returned slice is the live subset.
+func filterLiveEvents(
+	events []whoNeedsMeEvent,
+	panesByID map[int]Pane,
+	quiet map[string]struct{},
+) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(events))
+	for _, ev := range events {
+		if isLive(ev, panesByID, quiet) {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 // enrichAll joins every record to its transcript tail and registry status. One
@@ -382,10 +534,22 @@ func sortSections(sections *whoNeedsMeSections) {
 // the script's `needs_source` does. The event log wins for a record it carries
 // (it has the `event` and `pane` fields the store item lacks); a store item whose
 // dedup key no event-log record covers is appended, so a store-only gate still
-// reaches `rendered_panels` / `reapable` / `last_closers`.
+// reaches `rendered_panels` / `reapable` / `last_closers`. Every record the store
+// read backs is marked store-vouched — both the appended store items and the log
+// records their dedup key covers — because the script marks the store-backed
+// record `store_vouched` and the liveness filter reads that flag.
 func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNeedsMeEvent {
 	if len(storeNeeds) == 0 {
 		return fromLog
+	}
+	storeIDs := make(map[string]struct{}, len(storeNeeds))
+	for _, ev := range storeNeeds {
+		storeIDs[ev.ItemID] = struct{}{}
+	}
+	for i := range fromLog {
+		if _, ok := storeIDs[fromLog[i].ItemID]; ok {
+			fromLog[i].StoreVouched = true
+		}
 	}
 	covered := make(map[string]struct{}, len(fromLog))
 	for _, ev := range fromLog {
@@ -395,6 +559,7 @@ func mergeNeeds(fromLog []whoNeedsMeEvent, storeNeeds []whoNeedsMeEvent) []whoNe
 		if _, ok := covered[ev.ItemID]; ok {
 			continue
 		}
+		ev.StoreVouched = true
 		fromLog = append(fromLog, ev)
 	}
 	return fromLog
@@ -419,13 +584,14 @@ func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
 			pane = provenance.Pane
 		}
 		out = append(out, whoNeedsMeEvent{
-			ItemID:    joinID,
-			SessionID: sessionIDFromItem(item),
-			Kind:      kind,
-			Detail:    string(item.Payload),
-			TS:        &ts,
-			Pane:      pane,
-			State:     "open",
+			ItemID:       joinID,
+			SessionID:    sessionIDFromItem(item),
+			Kind:         kind,
+			Detail:       string(item.Payload),
+			TS:           &ts,
+			Pane:         pane,
+			State:        "open",
+			StoreVouched: true,
 		})
 	}
 	return out

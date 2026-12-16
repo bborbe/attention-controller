@@ -105,6 +105,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		"excludes an old record whose session is not live and keeps live-session, recent and store records",
 		func() {
 			stateDir := GinkgoT().TempDir()
+			projectsRoot := GinkgoT().TempDir()
 			writeLatencyFile(
 				filepath.Join(stateDir, "sess-old-gone.events.jsonl"),
 				latencyEvent(
@@ -127,8 +128,12 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 			)
 			writeLatencyFile(filepath.Join(stateDir, "sess-new.events.jsonl"),
 				latencyEvent("sess-new", "c1", "", "recent gate", now.Add(-time.Hour).Unix())+"\n")
+			// sess-new is not in the registry; a fresh transcript keeps it out of the
+			// quiet set (the liveness filter would drop it otherwise).
+			writeLatencyFile(filepath.Join(projectsRoot, "proj", "sess-new.jsonl"),
+				latencyTranscript("working\n👤 You: nothing — continuing"))
 
-			reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+			reader := whoNeedsMeLatencyReader(stateDir, projectsRoot, now)
 			// A store-backed open card older than the window is a live gate, not
 			// history: the window narrows the event-log population only.
 			storeNeeds := []whoNeedsMeEvent{{
@@ -141,6 +146,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 			sections := reader.buildSections(
 				ctx, now, storeNeeds, nil, false,
 				map[string]struct{}{"sess-old-live": {}}, true,
+				nil, nil,
 			)
 			seen := map[string]bool{}
 			for _, row := range sections.LastClosers {
@@ -174,7 +180,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		writeLatencyFile(filepath.Join(stateDir, "sess-old.events.jsonl"),
 			latencyEvent("sess-old", "a1", "99", "old gate", now.Add(-48*time.Hour).Unix())+"\n")
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
-		failed := reader.buildSections(ctx, now, nil, nil, false, nil, false)
+		failed := reader.buildSections(ctx, now, nil, nil, false, nil, false, nil, nil)
 		Expect(failed.LastClosers).To(HaveLen(1),
 			"a failed registry read must keep every record")
 	})

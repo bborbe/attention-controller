@@ -273,7 +273,7 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 		rows = append(rows, row)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt < rows[j].CreatedAt })
-	sessions, panes, sources := r.hostSnapshot(ctx, now)
+	sessions, panes, panesByID, sources := r.hostSnapshot(ctx, now)
 	// The store's carded set is the session ids it returned; the event log's
 	// uncarded gates are `board_missing`.
 	carded := make(map[string]struct{}, len(items))
@@ -285,6 +285,7 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 	sections := r.buildSections(
 		ctx, now, storeNeeds(items, provenances), carded, true,
 		liveSessionSet(sessions), sources.Registry == sourceOK,
+		panesByID, sessionPanesOf(sessions),
 	)
 	return WhoNeedsMeFeed{
 		Source: "store",
@@ -371,11 +372,13 @@ func optionsOf(item Item) []string {
 	return labels
 }
 
-// hostSnapshot reads the registry and the pane listing.
+// hostSnapshot reads the registry and the pane listing. It returns the pane
+// listing both as rows and as the id-keyed map the liveness filter reads; the
+// map is nil when the listing failed (the script's `pmap is None`).
 func (r *whoNeedsMeReader) hostSnapshot(
 	ctx context.Context,
 	now time.Time,
-) ([]WhoNeedsMeSession, []WhoNeedsMePane, WhoNeedsMeSources) {
+) ([]WhoNeedsMeSession, []WhoNeedsMePane, map[int]Pane, WhoNeedsMeSources) {
 	panesByID, panesErr := r.panes.List(ctx)
 	sources := WhoNeedsMeSources{Registry: sourceOK, Panes: sourceOK}
 	if panesErr != nil {
@@ -401,7 +404,19 @@ func (r *whoNeedsMeReader) hostSnapshot(
 		sessions,
 		func(i, j int) bool { return sessions[i].SessionID < sessions[j].SessionID },
 	)
-	return sessions, paneRows(panesByID), sources
+	return sessions, paneRows(panesByID), panesByID, sources
+}
+
+// sessionPanesOf maps a registered session id to its resolved pane, the input
+// `resolveMissingPanes` uses to fill an empty recorded pane.
+func sessionPanesOf(sessions []WhoNeedsMeSession) map[string]string {
+	out := make(map[string]string, len(sessions))
+	for _, session := range sessions {
+		if session.Pane != "" {
+			out[session.SessionID] = session.Pane
+		}
+	}
+	return out
 }
 
 // sessionRow builds one session row, including its transcript age and pane.
@@ -505,10 +520,11 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// ⚠️ The host snapshot is still readable when only the store is down, so the
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
-	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
+	sessions, panes, panesByID, hostSources := r.hostSnapshot(ctx, now)
 	sections := r.buildSections(
 		ctx, now, nil, nil, false,
 		liveSessionSet(sessions), hostSources.Registry == sourceOK,
+		panesByID, sessionPanesOf(sessions),
 	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
