@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.164.0
 
 - fix: **the board subject lookup is cached, bounded and uses the configured `-vault-name`.** `PageExists` gets a 3 s timeout (down from the shared 60 s client timeout) and a V(3) success log; `NewCachedPageLookup` reuses an answer for 30 s with an injected clock, coalesces concurrent lookups for one key, prunes expired entries and never caches an error; board handlers take `WithVaultName`, wired from `vaultName(a.VaultDir, a.VaultName)`; the dead `vaultDir` field is removed from the stream handler. `DecisionRecordCreator` carries a Counterfeiter directive (`mocks/decision-record-creator.go`, used by the decision-record spec). Tests: `pkg/vaultapi/decision-record_test.go` (PageExists 200/404/500 and request shape, CreateDecisionRecord request/response/error, cache TTL and error non-caching), lookup error path in `pkg/handler/attention-board-subject-vaultapi_test.go`.
 
