@@ -12,10 +12,14 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - perf: **the `who-needs-me` section fold skips event-log files outside the open/recent window instead of reading every `*.events.jsonl` on each request.** `loadNeeds` now skips a `*.events.jsonl` file whose session is not in the session registry and whose mtime is older than 24 h (records are appended when they happen, so such a file cannot hold a newer record; live datadir 2026-12-16: 331 of 3,764 files within 24 h plus the live sessions' files, ~10× fewer folds). When the session-registry read failed the window is not applied and every file is folded, and an unreadable stat fails open. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
 
+
+## v0.163.7
+
+- fix: **a card with no deliverable session settles to `answered` instead of holding the answer open forever.** `holdsAnswer` now returns false when the card has no session an arm could deliver into — a cron producer's card with a non-session target (the schema's `not_deliverable` class), or a card whose liveness ref is the producer's own label (`owner:<producer-id>`, a non-UUID id) — and `closeOverdueHeld` settles the held cards of that shape that predate the rule. Without this a cron producer's answer stayed `state: open`, `attention-ask.py poll` printed `OPEN` for every `state: open` item, and the producer never read the answer: measured 2026-12-16, 85 stalled-tab cards and 47 other cron cards sat open with answers set while the stalled-tabs tick logged `reason=carded` 2,441 times and `reason=restart` zero times. Change set: `pkg/attention-store-hold.go`, `pkg/attention-watcher-job.go`, `pkg/cron-producer-answer-settle_test.go`, `pkg/attention-watcher-job_test.go`, `CHANGELOG.md`. Task: 87562712-d876-480e-b668-dbaa828e28f0
+
 ## v0.163.6
 
 - perf: **the `who-needs-me` section fold answers inside 250 ms at p95 by narrowing the record population to the open/recent window and caching the per-record transcript and task reads.** `buildSections` now keeps only records whose pane is live in the host pane list or whose timestamp is within 24 h of `now` (live datadir 2026-12-16: 207 of 1,328 folded open items), so `enrichAll` runs over the open/recent subset rather than every historical record. The transcript-tail supersession verdict (`turnAfterCloser` / `readCloserTurnTail`, up to 200 KB per record) is cached per session, and the vault task-status lookup caches the Obsidian-root vault listing and the resolved status — both bounded by TTL and keyed on the file's size+mtime so a changed transcript or task file is re-read. Parity against the raw `who-needs-me.py` section output is kept on the frozen fixtures with `now` pinned via `CurrentDateTimeGetter`. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `pkg/who-needs-me-parity_test.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
-
 
 ## v0.163.5
 
