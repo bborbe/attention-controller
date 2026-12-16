@@ -8,6 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the `who-needs-me` section fold skips event-log files outside the open/recent window instead of reading every `*.events.jsonl` on each request.** `loadNeeds` now skips a `*.events.jsonl` file whose session is not in the session registry and whose mtime is older than 24 h (records are appended when they happen, so such a file cannot hold a newer record; live datadir 2026-12-16: 331 of 3,764 files within 24 h plus the live sessions' files, ~10× fewer folds). When the session-registry read failed the window is not applied and every file is folded, and an unreadable stat fails open. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
+
+
 ## v0.164.0
 
 - perf: **the wake job's answered read walks a producer-keyed answered index instead of scanning the whole history index.** `prepareAnsweredUnion` now calls the new `AnsweredByProducersJSON`, which walks the derived `attention-answered-by-producer` bucket (keyed `producer_id` + the time-ordered item key, newest-first per producer) and never touches the ~10k-row history index. The index is maintained by `reconcileIndexes`, rebuilt from the items bucket on first use, marked built in `markIndexesBuilt`, and removed at all three answered-record removal sites (`removeIndexEntry`, `applyEvidenceVerdict`, `clearOwnAnsweredRecord`). The per-manager `managerAnswerViewFor` filtering, the fail-open nil view and the per-pass freshness are unchanged. Change set: `pkg/attention-store-answered-by-producer.go`, `pkg/attention-store-impl.go`, `pkg/attention-store-index.go`, `pkg/attention-store-evidence.go`, `pkg/attention-store-reopen.go`, `pkg/attention-store.go`, `pkg/attention-store-notifying.go`, `pkg/manager-wake-transcript-arm.go`, `pkg/manager-wake-job.go`, `docs/manager-wake.md`, tests, `CHANGELOG.md`.
