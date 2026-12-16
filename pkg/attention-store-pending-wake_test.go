@@ -201,6 +201,33 @@ var _ = Describe("AttentionStore pending wakes", func() {
 			Expect(second).To(BeEmpty())
 		})
 
+		It("skips a card the typed arm already delivered since its creation", func() {
+			// The pending record is written at card creation, so it can outlive a
+			// typed-line delivery for the same card. The drain must skip it, or the
+			// card is delivered twice.
+			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
+			Expect(err).To(BeNil())
+			Expect(
+				store.PutPendingWake(
+					ctx,
+					"manager-1",
+					item.ItemID,
+					libtime.NewCurrentDateTime().Now(),
+				),
+			).To(BeNil())
+			Expect(store.AppendWakeEvent(ctx, pkg.WakeEvent{
+				ItemID:         item.ItemID,
+				ManagerSession: "manager-1",
+				Carrier:        pkg.WakeCarrierTypedLine,
+				Kind:           pkg.WakeDelivered,
+				At:             libtime.NewCurrentDateTime().Now(),
+			})).To(BeNil())
+
+			drained, err := store.DrainPendingWakes(ctx, "manager-1")
+			Expect(err).To(BeNil())
+			Expect(drained).To(BeEmpty())
+		})
+
 		It("drops a wake whose item is no longer open, and still deletes its record", func() {
 			item, err := store.Push(ctx, pushRequest("session-a", "gate-1"))
 			Expect(err).To(BeNil())
