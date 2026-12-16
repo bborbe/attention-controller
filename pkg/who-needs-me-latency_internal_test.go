@@ -268,4 +268,55 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		all := reader.loadNeeds(now, nil, false)
 		Expect(all).To(HaveLen(3))
 	})
+
+	It("caches a per-file fold until the file's size or mtime changes", func() {
+		stateDir := GinkgoT().TempDir()
+		path := filepath.Join(stateDir, "s1.events.jsonl")
+		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		folds := 0
+		fold := func(p string) []whoNeedsMeEvent {
+			folds++
+			return foldEventLogFile(p)
+		}
+		first := reader.caches.cachedFileEvents(path, now, fold)
+		Expect(first).To(HaveLen(1))
+		Expect(folds).To(Equal(1))
+
+		// Unchanged file: served from the cache, no fold.
+		again := reader.caches.cachedFileEvents(path, now, fold)
+		Expect(again).To(HaveLen(1))
+		Expect(folds).To(Equal(1))
+
+		// Changed file: re-folded.
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		Expect(err).To(BeNil())
+		_, err = f.WriteString(latencyEvent("s1", "a2", "", "gate2", now.Unix()) + "\n")
+		Expect(err).To(BeNil())
+		Expect(f.Close()).To(Succeed())
+		changed := reader.caches.cachedFileEvents(path, now, fold)
+		Expect(changed).To(HaveLen(2))
+		Expect(folds).To(Equal(2))
+	})
+
+	It("does not cache a failed file read", func() {
+		stateDir := GinkgoT().TempDir()
+		path := filepath.Join(stateDir, "s1.events.jsonl")
+		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		folds := 0
+		fold := func(p string) []whoNeedsMeEvent {
+			folds++
+			return foldEventLogFile(p)
+		}
+		Expect(os.Chmod(path, 0o000)).To(Succeed())
+		Expect(reader.caches.cachedFileEvents(path, now, fold)).To(BeNil())
+		Expect(folds).To(Equal(1))
+
+		// Once readable again the file folds normally — the failed read did not stick.
+		Expect(os.Chmod(path, 0o600)).To(Succeed())
+		got := reader.caches.cachedFileEvents(path, now, fold)
+		Expect(got).To(HaveLen(1))
+		Expect(folds).To(Equal(2))
+	})
 })
