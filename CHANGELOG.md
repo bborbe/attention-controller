@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.163.4
 
 - fix: **a pane-less question card published as a permission card carries the `AskUserQuestion: ` payload prefix, so the gate-answerer's answer is not refused as operator tier.** The permission-tier classifier parses a permission payload as `Tool: text` and classified a bare question text `operator tier: payload names no tool`, so `attention-answer` refused the gate-answerer's question-kind answer (`PermissionTierRefusal`) before the store was written. The sink now prefixes the question text with `AskUserQuestion: ` (which classifies manager tier), and the delivery arm's rebind strips the prefix before the question-text join. Change set: `pkg/event-ingest-store-sink.go`, `pkg/headless-answer.go`, `pkg/event-ingest-store-sink_test.go`, `pkg/headless-permission_test.go`, `CHANGELOG.md`. Task: 45610f1e-3fe0-4e8b-986e-6967ae2e8ddf
 
