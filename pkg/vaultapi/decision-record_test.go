@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
@@ -159,14 +160,15 @@ var _ = Describe("CachedPageLookup", func() {
 		calls := 0
 		exists := true
 		failing := false
-		underlying := pageLookupFunc(func(_ context.Context, _, _ string) (bool, error) {
+		lookup := &mocks.PageLookup{}
+		lookup.PageExistsCalls(func(_ context.Context, _, _ string) (bool, error) {
 			calls++
 			if failing {
 				return false, errors.New("boom")
 			}
 			return exists, nil
 		})
-		cached := vaultapi.NewCachedPageLookup(underlying, time.Minute, clock)
+		cached := vaultapi.NewCachedPageLookup(lookup, time.Minute, clock)
 
 		first, err := cached.PageExists(ctx, "v", "25 Tasks/A.md")
 		Expect(err).To(BeNil())
@@ -209,22 +211,25 @@ var _ = Describe("CachedPageLookup", func() {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		calls := 0
-		underlying := pageLookupFunc(func(_ context.Context, _, _ string) (bool, error) {
+		lookup := &mocks.PageLookup{}
+		lookup.PageExistsCalls(func(_ context.Context, _, _ string) (bool, error) {
 			calls++
 			close(started)
 			<-release
 			return true, nil
 		})
-		cached := vaultapi.NewCachedPageLookup(underlying, time.Minute, clock)
+		cached := vaultapi.NewCachedPageLookup(lookup, time.Minute, clock)
 
 		results := make(chan bool, 2)
 		go func() {
+			defer GinkgoRecover()
 			exists, err := cached.PageExists(ctx, "v", "25 Tasks/A.md")
 			Expect(err).To(BeNil())
 			results <- exists
 		}()
 		<-started
 		go func() {
+			defer GinkgoRecover()
 			exists, err := cached.PageExists(ctx, "v", "25 Tasks/A.md")
 			Expect(err).To(BeNil())
 			results <- exists
@@ -238,9 +243,3 @@ var _ = Describe("CachedPageLookup", func() {
 		Expect(calls).To(Equal(1))
 	})
 })
-
-type pageLookupFunc func(ctx context.Context, vault, path string) (bool, error)
-
-func (f pageLookupFunc) PageExists(ctx context.Context, vault, path string) (bool, error) {
-	return f(ctx, vault, path)
-}

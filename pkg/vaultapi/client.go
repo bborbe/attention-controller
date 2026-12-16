@@ -237,6 +237,8 @@ type Client interface {
 // PageLookup reports whether a page exists in the vault. It is the narrow
 // interface the board's subject check consumes; the concrete client satisfies
 // it, and keeping it off Client avoids forcing every test fake to grow a stub.
+//
+//counterfeiter:generate -o ../../mocks/page-lookup.go --fake-name PageLookup . PageLookup
 type PageLookup interface {
 	PageExists(ctx context.Context, vault, path string) (bool, error)
 }
