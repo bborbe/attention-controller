@@ -326,7 +326,10 @@ func (r *whoNeedsMeReader) enrichAll(
 	}
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
-		enriched = append(enriched, r.enrichNeed(ev, evFor(ev.SessionID), statuses, paths, now))
+		enriched = append(
+			enriched,
+			r.enrichNeed(ctx, ev, evFor(ev.SessionID), statuses, paths, now),
+		)
 	}
 	return enriched
 }
@@ -615,6 +618,7 @@ type enrichedNeed struct {
 
 // enrichNeed joins one event record to its transcript tail and registry status.
 func (r *whoNeedsMeReader) enrichNeed(
+	ctx context.Context,
 	ev whoNeedsMeEvent,
 	evidence TranscriptGateEvidence,
 	statuses map[string]string,
@@ -627,7 +631,7 @@ func (r *whoNeedsMeReader) enrichNeed(
 	if e.liveCloser == "" {
 		e.liveCloser = ev.Detail
 	}
-	e.taskStatus = r.caches.taskStatusCached(evidence.LastAssistantText, now)
+	e.taskStatus = r.caches.taskStatusCached(ctx, evidence.LastAssistantText, now)
 	e.superseded = statuses[ev.SessionID] == "busy" ||
 		r.caches.turnAfterCloserCached(ev.SessionID, paths[ev.SessionID], now)
 	// `reclassify_idle`: an idle record whose transcript holds a real ask is a
@@ -939,44 +943,6 @@ func closerFromAssistantText(text string) string {
 		}
 	}
 	return normalizeCloserText(last)
-}
-
-// readTaskStatus reads the `status:` value from a task file's frontmatter.
-func readTaskStatus(path string) (string, bool) {
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
-	head := string(content)
-	if len(head) > 4000 {
-		head = head[:4000]
-	}
-	if !strings.HasPrefix(head, "---") {
-		return "", false
-	}
-	parts := strings.SplitN(head, "---", 3)
-	if len(parts) < 3 {
-		return "", false
-	}
-	for _, line := range strings.Split(parts[1], "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "status:") {
-			return strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "status:")), `"'`), true
-		}
-	}
-	return "", false
-}
-
-// obsidianRoot resolves the Obsidian root: $OBSIDIAN, else ~/Documents/Obsidian.
-func obsidianRoot() string {
-	if root := os.Getenv("OBSIDIAN"); root != "" {
-		return root
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, "Documents", "Obsidian")
 }
 
 // isFinite reports whether f is neither NaN nor an infinity.

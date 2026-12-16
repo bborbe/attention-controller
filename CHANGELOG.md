@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the `who-needs-me` task-status read goes through vault-api instead of opening task files.** `taskStatusCached` now projects the vault-api task list (`ListTasks` for the configured vault) to `path -> status`, cached for 30 s; the Obsidian-root directory listing, the per-file `stat` and the frontmatter `readTaskStatus` parser are removed, so the live daemon no longer opens `25 Tasks` files on the who-needs-me path (44 636 `open` hits in the first ~6 min of the 2026-12-16 trace). A missing or unready index returns no status and never falls back to a file read. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `main.go`, tests, `CHANGELOG.md`. Task: eb8311bf-6b8e-40d0-aed0-5d4e0046f7ec
+
 ## v0.165.2
 
 - fix: **the `who-needs-me` section collectors apply the script's liveness filter (`is_live`) so the endpoint's section counts match `who-needs-me.py` on the live board.** A record whose pane is absent from the live pane listing (unless its pane is empty and the record is store-vouched) or whose session is quiet (absent from the session registry, not store-vouched, transcript older than `LIVE_WINDOW` = 5 min) is dropped from `stuck`, `rendered_panels`, `last_closers`, `idle_turn_ended`, `board_missing` and `reapable`; an empty recorded pane is first filled from the session registry's resolved pane (`resolve_missing_panes`); the parity fixtures present the captured stub pane listing 10/20/30/40. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `pkg/who-needs-me-sections_test.go`, `pkg/who-needs-me-parity_test.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
