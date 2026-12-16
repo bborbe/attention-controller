@@ -14,6 +14,8 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## v0.165.5
 
+- perf: **the `who-needs-me` event-log fold reads only the bytes appended since the last request for a growing log.** A hot session's `*.events.jsonl` reaches several megabytes (measured 2026-12-16: 10 files modified in 30 s totalling 13.6 MB, largest 6.9 MB), so re-folding a changed file whole on every request was the remaining per-request cost. `whoNeedsMeCaches.cachedEventLogFold` keeps each file's fold state (byte offset, last record per item id, order) and folds only the newly appended complete lines; a shrunk or replaced file falls back to a full fold, a failed read is not cached, and an unchanged file is served from the cache. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
+
 - fix: **a store-backed `who-needs-me` Stop panel renders even when its event-log file fell outside the 24 h recent window.** `resolveStoreLogFields` fills a store item's `event`/`pane` fields from the session's own event log when the log record is not in the windowed population, so the script's `normalize_store_item` join holds regardless of file age (live 2026-12-16: endpoint `rendered_panels` 12 vs script 14 — two panels came from 30 h-old closed event logs). Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
 
 ## v0.165.4

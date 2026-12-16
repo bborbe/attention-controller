@@ -917,7 +917,7 @@ func (r *whoNeedsMeReader) loadNeeds(
 		if !eventLogInWindow(path, now, liveSessions, livenessKnown) {
 			continue
 		}
-		for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
+		for _, ev := range r.caches.cachedEventLogFold(path, now) {
 			covered[ev.SessionID] = struct{}{}
 			out = append(out, ev)
 		}
@@ -977,77 +977,11 @@ func foldEventLogFile(path string) []whoNeedsMeEvent {
 	if err != nil {
 		return nil
 	}
-	opened, everClosed, lastClosed, order := foldEventLogLines(string(content))
-	out := make([]whoNeedsMeEvent, 0, len(order))
-	for _, id := range order {
-		line := opened[id]
-		if line.Kind != "permission" && line.Kind != "question" && line.Kind != "idle" {
-			continue
-		}
-		ev := eventFromLine(line)
-		// An idle record is answered by any close (the script's load_events);
-		// a question/permission gate keeps the last record's state, so a re-asked
-		// gate reusing the deterministic item id stays open.
-		if recordAnswered(ev.Kind, id, everClosed, lastClosed) {
-			ev.State = "answered"
-		}
-		out = append(out, ev)
-	}
-	return out
-}
-
-// foldEventLogLines parses one event log into its opened lines and close state:
-// the last open line per item wins, everClosed records any close line, and
-// lastClosed records whether the last line was a close.
-func foldEventLogLines(
-	content string,
-) (map[string]whoNeedsMeEventLine, map[string]struct{}, map[string]bool, []string) {
 	opened := map[string]whoNeedsMeEventLine{}
-	everClosed := map[string]struct{}{}
-	lastClosed := map[string]bool{}
+	closed := map[string]struct{}{}
 	order := make([]string, 0)
-	for _, raw := range strings.Split(content, "\n") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		var line whoNeedsMeEventLine
-		if err := json.Unmarshal([]byte(raw), &line); err != nil {
-			continue
-		}
-		if line.ItemID == "" {
-			continue
-		}
-		if line.Type == "open" {
-			if _, seen := opened[line.ItemID]; !seen {
-				order = append(order, line.ItemID)
-			}
-			opened[line.ItemID] = line
-			lastClosed[line.ItemID] = false
-			continue
-		}
-		everClosed[line.ItemID] = struct{}{}
-		lastClosed[line.ItemID] = true
-	}
-	return opened, everClosed, lastClosed, order
-}
-
-// recordAnswered reports whether an item is answered: an idle record by any
-// close line, a question/permission gate by its last record being a close.
-func recordAnswered(
-	kind string,
-	id string,
-	everClosed map[string]struct{},
-	lastClosed map[string]bool,
-) bool {
-	if lastClosed[id] {
-		return true
-	}
-	if kind == "idle" {
-		_, closed := everClosed[id]
-		return closed
-	}
-	return false
+	applyEventLogBytes(opened, closed, &order, content)
+	return eventsFromEventLogFold(opened, closed, order)
 }
 
 // eventFromLine maps one on-disk line onto the section record.
