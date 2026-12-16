@@ -147,8 +147,44 @@ func heldCard(item Item) bool {
 // Measured 2026-12-12 on item 6365e5cd658b4590df14a880e07cd476: a `message` pick
 // card settled `answered` at 12:00:26 while the carrier was still refusing at
 // 12:01:17, so the board showed an answer the asking session did not have.
+//
+// ⚠️ A card with NO deliverable session target is NOT held. A producer label
+// such as `stalled-tab:<slug>` or `keeper-census` is not a session id, so no arm
+// can ever type the answer into a pane or a headless worker and no `delivered`
+// attempt can ever exist. The producer drains its own answer by polling
+// ([[Attention Item Schema]] § Delivery attempts → `not_deliverable`), and
+// `attention-ask.py poll` reads any `state: open` item as OPEN — so a hold left
+// the card open forever and the producer could never read the operator's answer.
+// Measured 2026-12-16: 85 stalled-tab cards and 47 cron cards sat open with
+// answers set; the stalled-tabs tick logged `reason=carded` 2,441 times and
+// `reason=restart` zero times.
 func holdsAnswer(item Item) bool {
+	if itemHasNoDeliverableSession(item) {
+		return false
+	}
 	return item.AnswerMechanism == PermissionAnswerMechanism || answerCarriesDelivery(item)
+}
+
+// itemHasNoDeliverableSession reports whether an arm could deliver this card's
+// answer into a session — false means no arm can, so holding the answer open
+// waits on a delivery that cannot happen.
+//
+// ⚠️ Two shapes have no deliverable session, and both are keyed on the card's
+// own declaration, never on a hand-built guess:
+//   - a cron producer's card with a non-session target — the schema's
+//     `not_deliverable` class ([[Attention Item Schema]] § Delivery attempts);
+//   - a card whose liveness ref is the producer's own label (`owner:<producer
+//     id>`, a non-UUID producer id) — the legacy stalled-tab and keeper-census
+//     cards posted before their producer declared `cron`. The producer drains
+//     the answer by polling; no session exists to deliver into.
+func itemHasNoDeliverableSession(item Item) bool {
+	if notDeliverableByDesign(&item, sessionIDFromRef(string(item.LivenessRef))) {
+		return true
+	}
+	ref := string(item.LivenessRef)
+	return strings.HasPrefix(ref, ownerLivenessPrefix) &&
+		sessionIDFromRef(ref) == string(item.ProducerID) &&
+		!isUUID(string(item.ProducerID))
 }
 
 // cardAnswered reports whether the card carries an answer an ANSWER ARM may act
@@ -479,7 +515,15 @@ func (a *attentionStore) SettleAnswer(
 		// a `delivered` attempt), so this is the one production writer of
 		// `delivered`. Without it `answer_delivery` would only ever read
 		// `failed_returned` and a reader could not tell the good case apart.
-		item.AnswerDelivery = DeliveredAnswerDelivery
+		//
+		// ⚠️ A card with NO deliverable session is the exception: its answer is
+		// drained by the producer's poll, never delivered by an arm, so stamping
+		// `delivered` would claim a delivery that never happened. It settles with
+		// `answer_delivery` left empty (the schema's "unknown"), and the board's
+		// derived status reads `not_deliverable` from the producer kind and target.
+		if !itemHasNoDeliverableSession(*item) {
+			item.AnswerDelivery = DeliveredAnswerDelivery
+		}
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
