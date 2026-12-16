@@ -6,6 +6,7 @@ package pkg_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -431,5 +432,56 @@ var _ = Describe("Decision Record mint path", func() {
 			Expect(err).To(BeNil())
 			Expect(decisionVault.contents()).To(HaveLen(1))
 		})
+	})
+})
+
+var _ = Describe("Vault API Decision Record writer", func() {
+	It("returns the error vault-api answered", func() {
+		creator := &mocks.DecisionRecordCreator{}
+		creator.CreateDecisionRecordReturns(
+			vaultapi.DecisionRecordResponse{},
+			errors.New("vault-api down"),
+		)
+		writer := pkg.NewVaultAPIDecisionRecordWriter(creator)
+
+		_, err := writer.Write(context.Background(), pkg.DecisionRecord{Title: "T"})
+
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("refuses an empty path from vault-api", func() {
+		creator := &mocks.DecisionRecordCreator{}
+		creator.CreateDecisionRecordReturns(
+			vaultapi.DecisionRecordResponse{Path: "  ", Created: false},
+			nil,
+		)
+		writer := pkg.NewVaultAPIDecisionRecordWriter(creator)
+
+		_, err := writer.Write(context.Background(), pkg.DecisionRecord{Title: "T"})
+
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("sends the rendered markdown and dedup key to vault-api", func() {
+		creator := &mocks.DecisionRecordCreator{}
+		creator.CreateDecisionRecordReturns(
+			vaultapi.DecisionRecordResponse{Path: "50 Knowledge Base/p.md", Created: true},
+			nil,
+		)
+		writer := pkg.NewVaultAPIDecisionRecordWriter(creator)
+
+		path, err := writer.Write(context.Background(), pkg.DecisionRecord{
+			Title:    "T",
+			DedupKey: "key-1",
+			Question: "Q?",
+		})
+
+		Expect(err).To(BeNil())
+		Expect(path).To(Equal("50 Knowledge Base/p.md"))
+		Expect(creator.CreateDecisionRecordCallCount()).To(Equal(1))
+		_, request := creator.CreateDecisionRecordArgsForCall(0)
+		Expect(request.Title).To(Equal("T"))
+		Expect(request.DedupKey).To(Equal("key-1"))
+		Expect(request.Content).To(ContainSubstring("dedup_key: key-1"))
 	})
 })

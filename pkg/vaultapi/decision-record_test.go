@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -150,8 +151,11 @@ var _ = Describe("CreateDecisionRecord", func() {
 })
 
 var _ = Describe("CachedPageLookup", func() {
-	It("reuses an answer within the TTL and does not cache an error", func() {
+	It("reuses an answer within the TTL, expires it, and does not cache an error", func() {
 		ctx := context.Background()
+		clock := libtime.NewCurrentDateTime()
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		clock.SetNow(libtime.DateTime(now))
 		calls := 0
 		exists := true
 		failing := false
@@ -162,7 +166,7 @@ var _ = Describe("CachedPageLookup", func() {
 			}
 			return exists, nil
 		})
-		cached := vaultapi.NewCachedPageLookup(underlying, time.Minute)
+		cached := vaultapi.NewCachedPageLookup(underlying, time.Minute, clock)
 
 		first, err := cached.PageExists(ctx, "v", "25 Tasks/A.md")
 		Expect(err).To(BeNil())
@@ -172,15 +176,66 @@ var _ = Describe("CachedPageLookup", func() {
 		Expect(second).To(BeTrue())
 		Expect(calls).To(Equal(1))
 
-		failing = true
-		_, err = cached.PageExists(ctx, "v", "25 Tasks/B.md")
-		Expect(err).To(HaveOccurred())
-		failing = false
+		// A different key is a separate cache entry.
 		exists = false
 		third, err := cached.PageExists(ctx, "v", "25 Tasks/B.md")
 		Expect(err).To(BeNil())
 		Expect(third).To(BeFalse())
+		Expect(calls).To(Equal(2))
+
+		// Past the TTL the entry is re-fetched.
+		clock.SetNow(libtime.DateTime(now.Add(2 * time.Minute)))
+		exists = true
+		fourth, err := cached.PageExists(ctx, "v", "25 Tasks/B.md")
+		Expect(err).To(BeNil())
+		Expect(fourth).To(BeTrue())
 		Expect(calls).To(Equal(3))
+
+		// An error is never cached: the next call retries the lookup.
+		failing = true
+		_, err = cached.PageExists(ctx, "v", "25 Tasks/C.md")
+		Expect(err).To(HaveOccurred())
+		failing = false
+		exists = false
+		fifth, err := cached.PageExists(ctx, "v", "25 Tasks/C.md")
+		Expect(err).To(BeNil())
+		Expect(fifth).To(BeFalse())
+		Expect(calls).To(Equal(5))
+	})
+
+	It("coalesces concurrent lookups for one key onto one call", func() {
+		ctx := context.Background()
+		clock := libtime.NewCurrentDateTime()
+		started := make(chan struct{})
+		release := make(chan struct{})
+		calls := 0
+		underlying := pageLookupFunc(func(_ context.Context, _, _ string) (bool, error) {
+			calls++
+			close(started)
+			<-release
+			return true, nil
+		})
+		cached := vaultapi.NewCachedPageLookup(underlying, time.Minute, clock)
+
+		results := make(chan bool, 2)
+		go func() {
+			exists, err := cached.PageExists(ctx, "v", "25 Tasks/A.md")
+			Expect(err).To(BeNil())
+			results <- exists
+		}()
+		<-started
+		go func() {
+			exists, err := cached.PageExists(ctx, "v", "25 Tasks/A.md")
+			Expect(err).To(BeNil())
+			results <- exists
+		}()
+		// Give the second caller time to join the in-flight lookup.
+		time.Sleep(20 * time.Millisecond)
+		close(release)
+
+		Expect(<-results).To(BeTrue())
+		Expect(<-results).To(BeTrue())
+		Expect(calls).To(Equal(1))
 	})
 })
 

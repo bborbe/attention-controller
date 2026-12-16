@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -93,6 +94,7 @@ func (a *application) registerBoardRoutes(
 	vaultClient := vaultapi.NewCachedPageLookup(
 		vaultapi.NewPageLookup(a.VaultAPIURL, a.VaultAPISecret),
 		subjectLookupCacheTTL,
+		libtime.NewCurrentDateTime(),
 	)
 	vaultName := vaultName(a.VaultDir, a.VaultName)
 

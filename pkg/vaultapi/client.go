@@ -470,7 +470,7 @@ func (c *client) GetPage(ctx context.Context, vault, path string) (PageDocument,
 	return document, nil
 }
 
-// PageExists implements Client.
+// PageExists reports whether vault-api holds a page at the vault-relative path.
 //
 // ⚠️ A 404 is the answer "absent" and every other non-2xx is an error: reading
 // an unreachable or unready vault-api as "absent" would silently drop every
@@ -529,7 +529,7 @@ func (c *client) PageExists(ctx context.Context, vault, path string) (bool, erro
 	}
 }
 
-// CreateDecisionRecord implements Client.
+// CreateDecisionRecord writes a Decision Record page through vault-api.
 func (c *client) CreateDecisionRecord(
 	ctx context.Context,
 	request DecisionRecordRequest,
@@ -539,8 +539,10 @@ func (c *client) CreateDecisionRecord(
 	if err != nil {
 		return zero, errors.Wrap(ctx, err, "encode decision record request failed")
 	}
+	requestCtx, cancel := context.WithTimeout(ctx, decisionRecordTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(
-		ctx,
+		requestCtx,
 		http.MethodPost,
 		c.baseURL+"/api/v1/decision-records",
 		bytes.NewReader(payload),
@@ -553,8 +555,7 @@ func (c *client) CreateDecisionRecord(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	httpClient := &http.Client{Timeout: decisionRecordTimeout}
-	response, err := httpClient.Do(req)
+	response, err := c.httpClient.Do(req)
 	if err != nil {
 		glog.V(2).Infof("vault-api /api/v1/decision-records failed: %v", err)
 		return zero, errors.Wrap(ctx, err, "create decision record failed")
@@ -565,6 +566,10 @@ func (c *client) CreateDecisionRecord(
 		return zero, errors.Wrap(ctx, err, "read decision record response failed")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		glog.V(2).Infof(
+			"vault-api /api/v1/decision-records answered %d: %s",
+			response.StatusCode, truncate(string(body)),
+		)
 		return zero, errors.Errorf(
 			ctx, "decision record answered %d: %s",
 			response.StatusCode, truncate(string(body)),
