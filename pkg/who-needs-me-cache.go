@@ -74,11 +74,21 @@ type vaultCacheEntry struct {
 // ⚠️ Every cache is bounded by age (TTL) AND keyed on the underlying file's
 // size+mtime, so a changed transcript or task file is re-read immediately
 // rather than waiting for the TTL to expire.
+// fileEventsCacheEntry is one cached per-file fold result (event-log or tool
+// marker), keyed on the file's size and mtime.
+type fileEventsCacheEntry struct {
+	size    int64
+	modTime time.Time
+	events  []whoNeedsMeEvent
+	at      time.Time
+}
+
 type whoNeedsMeCaches struct {
 	mu         sync.Mutex
 	turns      map[string]turnCacheEntry
 	tasks      map[string]taskCacheEntry
 	posted     map[string]postedCacheEntry
+	fileEvents map[string]fileEventsCacheEntry
 	vaults     vaultCacheEntry
 	readTurn   func(path string) ([]string, bool)
 	listVaults func(root string) []string
@@ -88,10 +98,11 @@ type whoNeedsMeCaches struct {
 // newWhoNeedsMeCaches creates the reader's caches over the real file system.
 func newWhoNeedsMeCaches() *whoNeedsMeCaches {
 	return &whoNeedsMeCaches{
-		turns:    map[string]turnCacheEntry{},
-		tasks:    map[string]taskCacheEntry{},
-		posted:   map[string]postedCacheEntry{},
-		readTurn: readCloserTurnTail,
+		turns:      map[string]turnCacheEntry{},
+		tasks:      map[string]taskCacheEntry{},
+		posted:     map[string]postedCacheEntry{},
+		fileEvents: map[string]fileEventsCacheEntry{},
+		readTurn:   readCloserTurnTail,
 		listVaults: func(root string) []string {
 			return globFiles(root, "*")
 		},
@@ -308,6 +319,63 @@ func (c *whoNeedsMeCaches) postedCloserCached(
 	prunePostedLocked(c.posted, now)
 	c.mu.Unlock()
 	return closer
+}
+
+// cachedFileEvents returns the fold of one event-log or tool file, re-folding
+// only when the file's size or mtime changed since the cached entry. A file
+// whose stat fails is folded directly (fail open, cache nothing).
+func (c *whoNeedsMeCaches) cachedFileEvents(
+	path string,
+	now time.Time,
+	fold func(string) []whoNeedsMeEvent,
+) []whoNeedsMeEvent {
+	info, err := c.stat(path)
+	if err != nil {
+		return fold(path)
+	}
+	c.mu.Lock()
+	entry, ok := c.fileEvents[path]
+	c.mu.Unlock()
+	if ok && entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
+		return entry.events
+	}
+	events := fold(path)
+	c.mu.Lock()
+	c.fileEvents[path] = fileEventsCacheEntry{
+		size:    info.Size(),
+		modTime: info.ModTime(),
+		events:  events,
+		at:      now,
+	}
+	pruneFileEventsLocked(c.fileEvents, now)
+	c.mu.Unlock()
+	return events
+}
+
+// pruneFileEventsLocked keeps the per-file fold cache bounded: expired entries
+// first, then the oldest entries while the map is over the cap.
+func pruneFileEventsLocked(entries map[string]fileEventsCacheEntry, now time.Time) {
+	if len(entries) <= whoNeedsMeCacheMaxEntries {
+		return
+	}
+	for path, entry := range entries {
+		if now.Sub(entry.at) >= whoNeedsMeTurnCacheTTL {
+			delete(entries, path)
+		}
+	}
+	for len(entries) > whoNeedsMeCacheMaxEntries {
+		oldestPath := ""
+		var oldest time.Time
+		for path, entry := range entries {
+			if oldestPath == "" || entry.at.Before(oldest) {
+				oldestPath, oldest = path, entry.at
+			}
+		}
+		if oldestPath == "" {
+			return
+		}
+		delete(entries, oldestPath)
+	}
 }
 
 // prunePostedLocked keeps the posted-closer cache bounded the same way.
