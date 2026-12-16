@@ -46,10 +46,12 @@ type turnCacheEntry struct {
 }
 
 // vaultTasksEntry is the cached vault-api task-list projection: vault-relative
-// path -> status.
+// path -> status. failed records a failed list so a vault-api outage is retried
+// at most once per TTL rather than once per task-link record.
 type vaultTasksEntry struct {
 	statuses map[string]string
 	valid    bool
+	failed   bool
 	at       time.Time
 }
 
@@ -81,6 +83,7 @@ type fileEventsCacheEntry struct {
 
 type whoNeedsMeCaches struct {
 	mu         sync.Mutex
+	taskListMu sync.Mutex
 	turns      map[string]turnCacheEntry
 	posted     map[string]postedCacheEntry
 	fileEvents map[string]fileEventsCacheEntry
@@ -168,8 +171,9 @@ func (c *whoNeedsMeCaches) taskStatusCached(
 }
 
 // taskStatuses returns the vault-api task list projected to path -> status,
-// listing at most once per TTL. A failed or unready list returns ok=false and
-// caches nothing, so the next call retries.
+// listing at most once per TTL. A failed or unready list returns ok=false and is
+// cached for the TTL too, so a vault-api outage costs one HTTP attempt per
+// window rather than one per task-link record.
 func (c *whoNeedsMeCaches) taskStatuses(
 	ctx context.Context,
 	now time.Time,
@@ -177,15 +181,23 @@ func (c *whoNeedsMeCaches) taskStatuses(
 	if c.client == nil || c.vaultName == "" {
 		return nil, false
 	}
+	c.taskListMu.Lock()
+	defer c.taskListMu.Unlock()
 	c.mu.Lock()
 	entry := c.vaultTasks
 	c.mu.Unlock()
 	if entry.valid && now.Sub(entry.at) < whoNeedsMeTaskCacheTTL {
+		if entry.failed {
+			return nil, false
+		}
 		return entry.statuses, true
 	}
 	items, err := c.client.ListTasks(ctx, vaultapi.TaskFilter{Vault: c.vaultName})
 	if err != nil {
 		glog.V(2).Infof("who-needs-me: list tasks failed: %v", err)
+		c.mu.Lock()
+		c.vaultTasks = vaultTasksEntry{failed: true, valid: true, at: now}
+		c.mu.Unlock()
 		return nil, false
 	}
 	statuses := make(map[string]string, len(items))

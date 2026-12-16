@@ -34,16 +34,18 @@ func (c *countingVaultClient) ListTasks(
 	return c.Client.ListTasks(ctx, filter)
 }
 
-// failingListClient answers every ListTasks call with err.
+// failingListClient answers every ListTasks call with err and counts the calls.
 type failingListClient struct {
 	vaultapi.Client
-	err error
+	err   error
+	lists int
 }
 
-func (c failingListClient) ListTasks(
+func (c *failingListClient) ListTasks(
 	_ context.Context,
 	_ vaultapi.TaskFilter,
 ) ([]vaultapi.TaskItem, error) {
+	c.lists++
 	return nil, c.err
 }
 
@@ -314,9 +316,10 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		link := "📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"
 		reader := whoNeedsMeLatencyReader(GinkgoT().TempDir(), GinkgoT().TempDir(), now)
 		reader.caches.vaultName = "Vault"
-		reader.caches.client = failingListClient{err: &vaultapi.UnreadyIndexError{
+		unready := &failingListClient{err: &vaultapi.UnreadyIndexError{
 			Path: "/api/v1/tasks", Status: 503, Body: `{"status":"starting"}`,
 		}}
+		reader.caches.client = unready
 		statCalled := false
 		reader.caches.stat = func(path string) (os.FileInfo, error) {
 			statCalled = true
@@ -324,14 +327,22 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		}
 		Expect(reader.caches.taskStatusCached(ctx, link, now)).To(Equal(""))
 		Expect(statCalled).To(BeFalse(), "no file-call seam is invoked on an unready index")
+		// A failed list is cached for the TTL: the second record does not retry.
+		Expect(reader.caches.taskStatusCached(ctx, link, now)).To(Equal(""))
+		Expect(unready.lists).To(Equal(1), "a failed list is cached for the TTL")
+		Expect(
+			reader.caches.taskStatusCached(ctx, link, now.Add(whoNeedsMeTaskCacheTTL+time.Second)),
+		).To(Equal(""))
+		Expect(unready.lists).To(Equal(2), "a failed list is retried after TTL expiry")
 
 		// A list that answers without the linked task also yields no status.
+		later := now.Add(2*whoNeedsMeTaskCacheTTL + 2*time.Second)
 		reader.caches.client = fixtureVaultClient(GinkgoT().TempDir())
-		Expect(reader.caches.taskStatusCached(ctx, link, now)).To(Equal(""))
+		Expect(reader.caches.taskStatusCached(ctx, link, later)).To(Equal(""))
 
 		// An empty vault name disables the vault-api read entirely.
 		reader.caches.vaultName = ""
-		Expect(reader.caches.taskStatusCached(ctx, link, now)).To(Equal(""))
+		Expect(reader.caches.taskStatusCached(ctx, link, later)).To(Equal(""))
 		Expect(statCalled).To(BeFalse())
 	})
 
