@@ -8,9 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.163.3
+## Unreleased
 
 - fix: **a pane-less question card published as a permission card carries the `AskUserQuestion: ` payload prefix, so the gate-answerer's answer is not refused as operator tier.** The permission-tier classifier parses a permission payload as `Tool: text` and classified a bare question text `operator tier: payload names no tool`, so `attention-answer` refused the gate-answerer's question-kind answer (`PermissionTierRefusal`) before the store was written. The sink now prefixes the question text with `AskUserQuestion: ` (which classifies manager tier), and the delivery arm's rebind strips the prefix before the question-text join. Change set: `pkg/event-ingest-store-sink.go`, `pkg/headless-answer.go`, `pkg/event-ingest-store-sink_test.go`, `pkg/headless-permission_test.go`, `CHANGELOG.md`. Task: 45610f1e-3fe0-4e8b-986e-6967ae2e8ddf
+
+## v0.163.3
 
 - fix: **the e2e cleanup helper aligns the wrapper stub's pending gate to a stale permission card's `RequestID` before answering it, so a second permission card answered in the same cleanup loop settles instead of retrying "gate changed under the decision".** The stub's pending counter advances on every `/answer` (so `AwaitRelease` can confirm a release); a permission card left open by an earlier spec still names `req-<session>-1`, so after the first cleanup delivery advanced the stub to `-2` the second card's delivery retried until the next spec reset the stub — past the empty-state specs' 1 s `Eventually` timeout (`v0.163.2` run 49748711246, `says nothing needs the operator…`). `answer()` now calls `wrapper.alignPending(item.RequestID)` and waits for the card to settle before returning. New spec: `settles a second permission card the cleanup loop answers after an earlier one advanced the stub gate` (fails 5/5 pre-fix, passes 10/10 post-fix). Change set: `e2e/board_test.go`, `CHANGELOG.md`. Task: 8fe2a6dd-b46a-471c-81bf-e28d607f6981
 
