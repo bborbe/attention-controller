@@ -138,7 +138,7 @@ func (r *whoNeedsMeReader) buildSections(
 		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
 		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
 		LastClosers:    collectLastClosers(enriched, openPanes, carded, storeOK, now),
-		Stuck:          collectStuck(r.loadTools(), now),
+		Stuck:          collectStuck(r.loadTools(now), now),
 	}
 	sortSections(&sections)
 	logSectionCounts(sections)
@@ -602,7 +602,7 @@ func (r *whoNeedsMeReader) loadNeeds(
 		if !eventLogInWindow(path, now, liveSessions, livenessKnown) {
 			continue
 		}
-		for _, ev := range foldEventLogFile(path) {
+		for _, ev := range r.caches.cachedFileEvents(path, now, foldEventLogFile) {
 			covered[ev.SessionID] = struct{}{}
 			out = append(out, ev)
 		}
@@ -621,28 +621,33 @@ func (r *whoNeedsMeReader) loadNeeds(
 }
 
 // loadTools reads the `<sid>.tool.json` in-flight markers the stuck section
-// derives from.
-func (r *whoNeedsMeReader) loadTools() []whoNeedsMeEvent {
+// derives from. Each file is re-read only when its size or mtime changed.
+func (r *whoNeedsMeReader) loadTools(now time.Time) []whoNeedsMeEvent {
 	if r.stateDir == "" {
 		return nil
 	}
 	out := make([]whoNeedsMeEvent, 0)
 	for _, path := range globFiles(r.stateDir, "*.tool.json") {
-		line, ok := readEventLine(path)
-		if !ok || line.SessionID == "" {
-			continue
-		}
-		ev := eventFromLine(line)
-		ev.Kind = "tool"
-		if ev.Detail == "" {
-			ev.Detail = line.ToolName
-		}
-		if ev.Detail == "" {
-			ev.Detail = line.Tool
-		}
-		out = append(out, ev)
+		out = append(out, r.caches.cachedFileEvents(path, now, foldToolFile)...)
 	}
 	return out
+}
+
+// foldToolFile reads one `<sid>.tool.json` in-flight marker into its event.
+func foldToolFile(path string) []whoNeedsMeEvent {
+	line, ok := readEventLine(path)
+	if !ok || line.SessionID == "" {
+		return nil
+	}
+	ev := eventFromLine(line)
+	ev.Kind = "tool"
+	if ev.Detail == "" {
+		ev.Detail = line.ToolName
+	}
+	if ev.Detail == "" {
+		ev.Detail = line.Tool
+	}
+	return []whoNeedsMeEvent{ev}
 }
 
 // foldEventLogFile folds one append-only event log into its open items. The LAST
