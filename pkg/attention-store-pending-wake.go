@@ -165,6 +165,31 @@ func (a *attentionStore) DrainPendingWakes(
 	return items, nil
 }
 
+// reservePendingWake takes the drain's allowance for one pending card, unless the
+// card already has a delivery since its creation.
+//
+// ⚠️ A pending record written at card creation can outlive a typed-line delivery
+// for the same card: the drain must skip it, or the card is delivered twice. The
+// card's own creation is the earliest the record can exist, so a delivery at or
+// after it is the predicate.
+func (a *attentionStore) reservePendingWake(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	managerSession string,
+	item Item,
+	now libtime.DateTime,
+) (bool, error) {
+	delivered, err := a.wakeDeliveredSinceTx(ctx, tx, itemID, managerSession, item.CreatedAt)
+	if err != nil {
+		return false, err
+	}
+	if delivered {
+		return false, nil
+	}
+	return a.reserveDrainedWake(ctx, tx, itemID, managerSession, item, now)
+}
+
 // drainPendingWake returns the item one pending record should deliver, or nil
 // when the wake is moot, and always deletes the record.
 //
@@ -186,7 +211,7 @@ func (a *attentionStore) drainPendingWake(
 	}
 	returned := false
 	if item != nil && item.State == OpenState && !heldCard(*item) {
-		returned, err = a.reserveDrainedWake(ctx, tx, itemID, managerSession, *item, now)
+		returned, err = a.reservePendingWake(ctx, tx, itemID, managerSession, *item, now)
 		if err != nil {
 			return nil, err
 		}
