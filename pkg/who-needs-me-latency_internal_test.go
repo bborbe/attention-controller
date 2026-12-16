@@ -325,26 +325,59 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		path := filepath.Join(stateDir, "s1.events.jsonl")
 		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		bytesRead := 0
+		origRead := reader.caches.readFrom
+		reader.caches.readFrom = func(p string, offset int64) ([]byte, error) {
+			content, err := origRead(p, offset)
+			bytesRead += len(content)
+			return content, err
+		}
 		first := reader.caches.cachedEventLogFold(path, now)
 		Expect(first).To(HaveLen(1))
+		Expect(bytesRead).To(Equal(0), "the first fold reads the whole file, not from an offset")
 
-		// Append a new open item: the incremental fold sees it.
+		// Append a new open item: the incremental fold reads ONLY the appended bytes.
+		appended := latencyEvent("s1", "a2", "", "gate2", now.Unix()) + "\n"
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 		Expect(err).To(BeNil())
-		_, err = f.WriteString(latencyEvent("s1", "a2", "", "gate2", now.Unix()) + "\n")
+		_, err = f.WriteString(appended)
 		Expect(err).To(BeNil())
 		Expect(f.Close()).To(Succeed())
 		second := reader.caches.cachedEventLogFold(path, now)
 		Expect(second).To(HaveLen(2))
+		Expect(bytesRead).To(Equal(len(appended)), "only the appended bytes are read")
+
+		// Unchanged file: served from the cache, no read.
+		third := reader.caches.cachedEventLogFold(path, now)
+		Expect(third).To(HaveLen(2))
+		Expect(bytesRead).To(Equal(len(appended)))
 
 		// Close the first item: the next fold drops it.
+		closed := `{"type":"close","item_id":"a1"}` + "\n"
 		f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 		Expect(err).To(BeNil())
-		_, err = f.WriteString(`{"type":"close","item_id":"a1"}` + "\n")
+		_, err = f.WriteString(closed)
 		Expect(err).To(BeNil())
 		Expect(f.Close()).To(Succeed())
-		third := reader.caches.cachedEventLogFold(path, now)
-		Expect(third).To(HaveLen(1))
-		Expect(third[0].ItemID).To(Equal("a2"))
+		fourth := reader.caches.cachedEventLogFold(path, now)
+		Expect(fourth).To(HaveLen(1))
+		Expect(fourth[0].ItemID).To(Equal("a2"))
+
+		// A replaced file (new inode) larger than the old offset is folded whole.
+		replacement := filepath.Join(stateDir, "s1.events.jsonl.tmp")
+		writeLatencyFile(replacement,
+			latencyEvent("s1", "b1", "", "gate-b1", now.Unix())+"\n"+
+				latencyEvent("s1", "b2", "", "gate-b2", now.Unix())+"\n"+
+				latencyEvent("s1", "b3", "", "gate-b3", now.Unix())+"\n")
+		Expect(os.Rename(replacement, path)).To(Succeed())
+		fifth := reader.caches.cachedEventLogFold(path, now)
+		Expect(fifth).To(HaveLen(3))
+		Expect(fifth[0].ItemID).To(Equal("b1"))
+
+		// A shrunk file falls back to a full fold.
+		writeLatencyFile(path, latencyEvent("s1", "c1", "", "gate-c1", now.Unix())+"\n")
+		sixth := reader.caches.cachedEventLogFold(path, now)
+		Expect(sixth).To(HaveLen(1))
+		Expect(sixth[0].ItemID).To(Equal("c1"))
 	})
 })

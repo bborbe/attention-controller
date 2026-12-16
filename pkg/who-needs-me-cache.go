@@ -87,13 +87,12 @@ type fileEventsCacheEntry struct {
 // eventLogFoldEntry is the incremental fold state of one event-log file: the
 // bytes consumed so far and the last record per item id those bytes decoded to.
 type eventLogFoldEntry struct {
-	size    int64
-	modTime time.Time
-	offset  int64
-	last    map[string]whoNeedsMeEventLine
-	order   []string
-	events  []whoNeedsMeEvent
-	at      time.Time
+	info   os.FileInfo
+	offset int64
+	last   map[string]whoNeedsMeEventLine
+	order  []string
+	events []whoNeedsMeEvent
+	at     time.Time
 }
 
 type whoNeedsMeCaches struct {
@@ -106,6 +105,7 @@ type whoNeedsMeCaches struct {
 	vaults     vaultCacheEntry
 	readTurn   func(path string) ([]string, bool)
 	listVaults func(root string) []string
+	readFrom   func(path string, offset int64) ([]byte, error)
 	stat       func(path string) (os.FileInfo, error)
 }
 
@@ -118,6 +118,7 @@ func newWhoNeedsMeCaches() *whoNeedsMeCaches {
 		fileEvents: map[string]fileEventsCacheEntry{},
 		eventLogs:  map[string]eventLogFoldEntry{},
 		readTurn:   readCloserTurnTail,
+		readFrom:   readFileFrom,
 		listVaults: func(root string) []string {
 			return globFiles(root, "*")
 		},
@@ -386,24 +387,28 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 	if err != nil {
 		return foldEventLogFile(path)
 	}
+	// The fold state (last map, order slice) is shared with the cached entry, so
+	// the whole read-fold-store runs under the lock: a concurrent request must
+	// not mutate the same map or append to the same order slice.
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	entry, ok := c.eventLogs[path]
-	c.mu.Unlock()
-	if ok && entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
+	if ok && entry.info != nil && entry.info.Size() == info.Size() &&
+		entry.info.ModTime().Equal(info.ModTime()) && os.SameFile(entry.info, info) {
 		return entry.events
 	}
-	if ok && entry.last != nil && info.Size() >= entry.offset {
-		if content, readErr := readFileFrom(path, entry.offset); readErr == nil {
+	// Incremental append only when it is the SAME file (SameFile) that only grew;
+	// a replaced file (different inode, even when larger) falls through to a
+	// full fold.
+	if ok && entry.last != nil && os.SameFile(entry.info, info) && info.Size() >= entry.offset {
+		if content, readErr := c.readFrom(path, entry.offset); readErr == nil {
 			consumed := lastCompleteLineEnd(content)
 			applyEventLogBytes(entry.last, &entry.order, content[:consumed])
 			entry.offset += int64(consumed)
-			entry.size = info.Size()
-			entry.modTime = info.ModTime()
+			entry.info = info
 			entry.events = eventsFromEventLogFold(entry.last, entry.order)
 			entry.at = now
-			c.mu.Lock()
 			c.eventLogs[path] = entry
-			c.mu.Unlock()
 			return entry.events
 		}
 	}
@@ -416,18 +421,15 @@ func (c *whoNeedsMeCaches) cachedEventLogFold(path string, now time.Time) []whoN
 	order := make([]string, 0)
 	applyEventLogBytes(last, &order, content[:consumed])
 	events := eventsFromEventLogFold(last, order)
-	c.mu.Lock()
 	c.eventLogs[path] = eventLogFoldEntry{
-		size:    info.Size(),
-		modTime: info.ModTime(),
-		offset:  int64(consumed),
-		last:    last,
-		order:   order,
-		events:  events,
-		at:      now,
+		info:   info,
+		offset: int64(consumed),
+		last:   last,
+		order:  order,
+		events: events,
+		at:     now,
 	}
 	pruneEventLogsLocked(c.eventLogs, now)
-	c.mu.Unlock()
 	return events
 }
 
