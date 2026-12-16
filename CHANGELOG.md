@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.2
 
 - fix: **the `who-needs-me` section collectors apply the script's liveness filter (`is_live`) so the endpoint's section counts match `who-needs-me.py` on the live board.** A record whose pane is absent from the live pane listing (unless its pane is empty and the record is store-vouched) or whose session is quiet (absent from the session registry, not store-vouched, transcript older than `LIVE_WINDOW` = 5 min) is dropped from `stuck`, `rendered_panels`, `last_closers`, `idle_turn_ended`, `board_missing` and `reapable`; an empty recorded pane is first filled from the session registry's resolved pane (`resolve_missing_panes`); the parity fixtures present the captured stub pane listing 10/20/30/40. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me.go`, `pkg/who-needs-me-sections_test.go`, `pkg/who-needs-me-parity_test.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
 
