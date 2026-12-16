@@ -1,0 +1,53 @@
+{
+  "rendered-panels": {
+    "rows": [
+      {
+        "pane": "10",
+        "session_id": "sess-aaaa"
+      }
+    ]
+  },
+  "stuck": {
+    "rows": [
+      {
+        "pane": "10",
+        "session_id": "sess-eeee"
+      }
+    ]
+  },
+  "reapable": {
+    "rows": [
+      {
+        "pane": "40",
+        "session_id": "sess-dddd"
+      }
+    ]
+  },
+  "idle": {
+    "count": 1
+  },
+  "last-closers": {
+    "rows": [
+      {
+        "pane": "10",
+        "session_id": "sess-aaaa"
+      },
+      {
+        "pane": "40",
+        "session_id": "sess-dddd"
+      },
+      {
+        "pane": "20",
+        "session_id": "sess-cccc"
+      }
+    ]
+  },
+  "board-missing": {
+    "rows": [
+      {
+        "pane": "30",
+        "session_id": "sess-bbbb"
+      }
+    ]
+  }
+}

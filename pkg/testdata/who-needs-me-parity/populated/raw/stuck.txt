@@ -1,0 +1,5 @@
+
+Probably stuck > 20m (1)
+  [  10] 8993h48m  name-sess-eeee                                      Bash
+         —:— · —
+         unroutable — pane 10 does not resolve to this session
