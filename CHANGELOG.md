@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.7
 
 - fix: **the `who-needs-me` section population matches the script's `needs_source` and `board_missing_gates` split.** With a healthy store the needs population holds only the operator-targeted store items plus idle event-log records (event-only question/permission records are no longer `last_closers`/`needs` rows); `board_missing` is computed from the event-log records that the store did not card (and now honours the superseded check); an idle event-log record is answered by any close line (the script's `load_events`) while a question/permission gate keeps the last record's state so a re-opened gate stays live. Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
 
