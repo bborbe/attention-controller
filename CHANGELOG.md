@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.15
 
 - fix: **the evidence probe resolves a vault-path claim through vault-api instead of `os.Stat` on the vault file.** `EvidenceObserved` stat'd a parked item's absolute-path claim directly (`pkg/attention-evidence.go:251`), and a live `fs_usage` trace showed 8 `lstat64` hits on `25 Tasks/...` paths from the sweep (2026-12-16). A claim under the configured vault root now maps to its vault-relative page path and is checked with `vaultapi.PageLookup.PageExists`; a nil lookup or failed read is unobserved (fail closed), never a fallback to `os.Stat`. A path outside the vault root is still stat'd. Change set: `pkg/attention-evidence.go`, `pkg/attention-store-impl.go`, `pkg/attention-store-evidence.go`, `main.go`, tests, `CHANGELOG.md`. Task: 5704d802-6014-42c9-87d9-acffe1df58f7
 
