@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -15,6 +16,13 @@ import (
 // worker re-stamps every 30 s and reads live until 60 s; the TTL is a constant,
 // never a config knob.
 const managerHeartbeatTTL = 60 * time.Second
+
+// managerSessionStatusesTTL bounds how stale the cached session-registry
+// statuses may be. The wake pass runs many times per 10 s tick on change
+// signals; reading the registry directory every pass measured 0.06 s (1.04 % of
+// samples) in the after5 profile (45 passes). A status change is still seen
+// within 2 s — far inside the wake tick.
+const managerSessionStatusesTTL = 2 * time.Second
 
 // managerGateDetailMax bounds the detail a gate carries, in runes, so one long
 // closer body cannot paste a page into a manager's composer.
@@ -70,6 +78,37 @@ type managerTranscriptSource struct {
 	heartbeats            SessionHeartbeatStore
 	transcripts           TranscriptReader
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
+	// statuses caches readSessionStatuses for managerSessionStatusesTTL. The
+	// clock is the injected one, so the boundary is testable.
+	statusesMu     sync.Mutex
+	statuses       map[string]string
+	statusesAt     libtime.DateTime
+	statusesLoaded bool
+}
+
+// sessionStatuses returns the session-registry statuses, reusing a read younger
+// than managerSessionStatusesTTL. A read error is returned uncached so the next
+// pass retries rather than serving a stale failure.
+func (s *managerTranscriptSource) sessionStatuses(ctx context.Context) (map[string]string, error) {
+	now := s.currentDateTimeGetter.Now()
+	s.statusesMu.Lock()
+	age := now.Sub(s.statusesAt)
+	if s.statusesLoaded && age >= 0 && age < libtime.Duration(managerSessionStatusesTTL) {
+		cached := s.statuses
+		s.statusesMu.Unlock()
+		return cached, nil
+	}
+	s.statusesMu.Unlock()
+	statuses, err := readSessionStatuses(ctx, s.registryDir)
+	if err != nil {
+		return statuses, err
+	}
+	s.statusesMu.Lock()
+	s.statuses = statuses
+	s.statusesAt = now
+	s.statusesLoaded = true
+	s.statusesMu.Unlock()
+	return statuses, nil
 }
 
 // GateStates runs one pass over the given session ids.
@@ -89,7 +128,7 @@ func (s *managerTranscriptSource) GateStates(
 	openItems map[string]struct{},
 	answeredItems map[string]struct{},
 ) (ManagerGateStates, error) {
-	statuses, registryErr := readSessionStatuses(ctx, s.registryDir)
+	statuses, registryErr := s.sessionStatuses(ctx)
 	registryReadable := registryErr == nil
 	now := s.currentDateTimeGetter.Now()
 	// ⚠️ ONE heartbeat snapshot read for every session, from the store's in-memory

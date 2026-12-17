@@ -101,4 +101,42 @@ var _ = Describe("retractPark over a stale snapshot", func() {
 		Expect(err).To(BeNil())
 		Expect(closed).To(BeFalse())
 	})
+
+	It("retires a held park card with the wake job's arm once a delivery arm attempted it", func() {
+		held, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(managerID),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + managerID),
+			DedupKey:        DedupKey("park:held0001"),
+			InterruptClass:  "approve",
+			Payload:         "worker parked",
+			AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		_, err = store.Answer(
+			ctx, held.ItemID, "attention-board", "", "",
+			&Answer{Kind: TextAnswerKind, Value: "y"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+
+		By("refusing the arm-less close the held card needs an arm for")
+		_, err = store.CloseIfOpen(ctx, held.ItemID)
+		Expect(errors.Is(err, ErrHeldCardCloseNeedsArm)).To(BeTrue())
+
+		By("refusing the arm-named close until a delivery arm has attempted the answer")
+		closed, err := pass.closeParkCard(held.ItemID)
+		Expect(err).NotTo(BeNil())
+		Expect(errors.Is(err, ErrHeldCardNeverAttempted)).To(BeTrue())
+		Expect(closed).To(BeFalse())
+
+		By("retiring it once a delivery arm recorded its attempt")
+		_, err = store.RecordAttempt(ctx, held.ItemID, "pane-carrier", ExpiredOutcome, managerID)
+		Expect(err).To(BeNil())
+		closed, err = pass.closeParkCard(held.ItemID)
+		Expect(err).To(BeNil())
+		Expect(closed).To(BeTrue())
+		got, err := store.Get(ctx, held.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(ClosedState))
+	})
 })
