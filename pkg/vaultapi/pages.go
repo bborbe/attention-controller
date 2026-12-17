@@ -69,10 +69,10 @@ type Pages struct {
 	// under `### Lever A` exposes none of them.
 	bodyGoals   map[string]string
 	bodyGoalsAt time.Time
-	// goalTopics and goalTopicsAt cache the topic each goal page names in its own
-	// `topics:` frontmatter, keyed by goal title. A goal with no `topics:` caches
-	// the empty string, so a page is read once per declarationTTL rather than on
-	// every escalation.
+	// goalTopics and goalTopicsAt cache the topic each goal names in its own
+	// `topics:` frontmatter (the list projection's typed Topics field), keyed by
+	// goal title. A goal with no `topics:` caches the empty string, so the goal
+	// list is consulted once per declarationTTL rather than on every escalation.
 	goalTopics   map[string]string
 	goalTopicsAt map[string]time.Time
 }
@@ -319,9 +319,10 @@ func (p *Pages) TopicBySession(ctx context.Context, session string) (TopicItem, 
 //     sub-heading. vault-api never projects the body, so this needs a page read;
 //     the resulting index is cached for declarationTTL and built once for every
 //     topic rather than once per goal.
-//  3. The goal page's own `topics:` frontmatter. This is the one form that lives
-//     on the goal rather than the topic, so it is read per unresolved goal (one
-//     page read, cached — including the negative answer).
+//  3. The goal page's own `topics:` frontmatter — the goal list's typed Topics
+//     field. This is the one form that lives on the goal rather than the topic,
+//     so it is looked up per unresolved goal (from the cached goal list, no page
+//     read — the negative answer is cached too).
 //
 // ⚠️ The order is load-bearing, not cosmetic. Form 1 is free, form 2 costs one
 // bounded sweep, and form 3 costs one read per goal; putting them the other way
@@ -434,12 +435,12 @@ func (p *Pages) topicFromGoalSection(
 }
 
 // topicFromGoalPage answers form 3: the topic named by the goal page's own
-// `topics:` frontmatter.
+// `topics:` frontmatter — the goal list's typed Topics field.
 //
 // ⚠️ The negative answer is cached too. 342 of this vault's 470 goals carry no
 // `topics:`, so without caching the miss every escalation for one of them would
-// re-read its page — the same per-card cost, just hidden behind a different
-// branch.
+// re-scan the goal list — the same per-card cost, just hidden behind a
+// different branch.
 func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, bool) {
 	if p == nil || p.client == nil {
 		return "", false
@@ -456,15 +457,7 @@ func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, boo
 	if !ok {
 		return "", false
 	}
-	page, err := p.client.GetPage(ctx, item.Vault, item.Path)
-	if err != nil {
-		glog.V(2).Infof("vault pages: read goal page %s failed: %v", item.Path, err)
-		return "", false
-	}
-	title := ""
-	if topics := frontmatterTopics(page.Content); len(topics) > 0 {
-		title = topics[0]
-	}
+	title := goalTopicTitle(item.Topics)
 	p.mu.Lock()
 	if p.goalTopics == nil {
 		p.goalTopics = map[string]string{}
@@ -483,8 +476,8 @@ func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, boo
 // ⚠️ Taken from the goal list, never assembled from the title: the goals
 // directory is a vault-api setting (`GOALS_DIR`, default "24 Goals") and a title
 // may contain a slash, which would turn a constructed path into a different
-// page. The whole item, not just the path, because the page read needs the
-// item's vault too — a goal outside the primary vault 404s without it.
+// page. The whole item, not just the title, so callers needing the goal's
+// vault or path get them from the same list read.
 func (p *Pages) goalItem(ctx context.Context, goal string) (GoalItem, bool) {
 	goals, _ := p.Goals(ctx)
 	for _, item := range goals {
@@ -529,52 +522,16 @@ func goalSectionTitles(content string) []string {
 	return titles
 }
 
-// frontmatterTopics returns the `[[topic]]` titles in a page's frontmatter
-// `topics:` key, accepting both the block-list and the inline-list form.
-func frontmatterTopics(content string) []string {
-	var titles []string
-	inTopics := false
-	for _, line := range frontmatterLines(content) {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case !isIndented(line) && !strings.HasPrefix(trimmed, "-"):
-			inTopics = strings.HasPrefix(trimmed, "topics:")
-			if !inTopics {
-				continue
-			}
-			// An inline list ends the key on its own line: `topics: ['[[X]]']`.
-			if rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "topics:")); rest != "" {
-				titles = append(titles, wikilinkTitles(rest)...)
-				inTopics = false
-			}
-		case inTopics && strings.HasPrefix(trimmed, "-"):
-			if title := wikilinkTitle(trimmed); title != "" {
-				titles = append(titles, title)
-			}
+// goalTopicTitle returns the first `[[topic]]` title named by a goal page's
+// frontmatter `topics:` entries — the list projection's typed `Topics` field —
+// or "" when none names one.
+func goalTopicTitle(topics []string) string {
+	for _, topic := range topics {
+		if title := wikilinkTitle(topic); title != "" {
+			return title
 		}
 	}
-	return titles
-}
-
-// frontmatterLines returns the lines between a page's first two `---` fences, or
-// nil when the page carries no frontmatter block.
-func frontmatterLines(content string) []string {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return nil
-	}
-	for i, line := range lines[1:] {
-		if strings.TrimSpace(line) == "---" {
-			return lines[1 : i+1]
-		}
-	}
-	return nil
-}
-
-// isIndented reports whether a line starts with whitespace, which is how a
-// frontmatter list item is told from a top-level key.
-func isIndented(line string) bool {
-	return strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+	return ""
 }
 
 // headingLevel counts the leading `#` of an ATX heading.
