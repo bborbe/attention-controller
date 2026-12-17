@@ -28,6 +28,7 @@ var _ = Describe("census-manager-mode", func() {
 		topics   []map[string]any
 		fail     bool
 		failPath string
+		indexAge int64
 	}
 
 	BeforeEach(func() {
@@ -47,6 +48,10 @@ var _ = Describe("census-manager-mode", func() {
 	startVaultAPI := func(f *vaultFixture) *httptest.Server {
 		if f.vaults == nil {
 			f.vaults = []map[string]any{{"name": "vault", "path": vault}}
+		}
+		indexAge := f.indexAge
+		if indexAge == 0 {
+			indexAge = 1
 		}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -70,7 +75,7 @@ var _ = Describe("census-manager-mode", func() {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": items, "total": 0, "index_age_seconds": 1,
+				"items": items, "total": 0, "index_age_seconds": indexAge,
 			})
 		}))
 		DeferCleanup(server.Close)
@@ -202,6 +207,45 @@ var _ = Describe("census-manager-mode", func() {
 		code, _, errOut := runCensus(server)
 		Expect(code).To(Equal(2))
 		Expect(errOut).To(ContainSubstring("not served by vault-api"))
+	})
+
+	It("ignores a topic page that belongs to another vault", func() {
+		server := startVaultAPI(&vaultFixture{topics: []map[string]any{
+			{
+				"title":             "Other Vault Topic",
+				"vault":             "other-vault",
+				"status":            "in_progress",
+				"claude_session_id": "s1",
+			},
+		}})
+		writeRegistry("s1", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s1"}]`)
+		code, _, _ := runCensus(server)
+		Expect(code).To(Equal(0))
+	})
+
+	It("ignores a null-spelled session id on a page", func() {
+		server := startVaultAPI(&vaultFixture{goals: []map[string]any{
+			{
+				"title":             "Null Session Goal",
+				"vault":             "vault",
+				"status":            "in_progress",
+				"claude_session_id": "null",
+				"metrics_sessions":  []string{"", "~"},
+			},
+		}})
+		writeRegistry("s1", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s1"}]`)
+		code, _, _ := runCensus(server)
+		Expect(code).To(Equal(0))
+	})
+
+	It("refuses (exit 2) when the vault-api index is stale", func() {
+		server := startVaultAPI(&vaultFixture{indexAge: 600})
+		write(liveJSON, `[]`)
+		code, _, errOut := runCensus(server)
+		Expect(code).To(Equal(2))
+		Expect(errOut).To(ContainSubstring("vault-api index is stale"))
 	})
 
 	It("refuses (exit 2) when the vault-api list read fails", func() {

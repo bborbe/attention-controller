@@ -435,12 +435,12 @@ func (p *Pages) topicFromGoalSection(
 }
 
 // topicFromGoalPage answers form 3: the topic named by the goal page's own
-// `topics:` frontmatter.
+// `topics:` frontmatter — the goal list's typed Topics field.
 //
 // ⚠️ The negative answer is cached too. 342 of this vault's 470 goals carry no
 // `topics:`, so without caching the miss every escalation for one of them would
-// re-read its page — the same per-card cost, just hidden behind a different
-// branch.
+// re-scan the goal list — the same per-card cost, just hidden behind a
+// different branch.
 func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, bool) {
 	if p == nil || p.client == nil {
 		return "", false
@@ -476,8 +476,8 @@ func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, boo
 // ⚠️ Taken from the goal list, never assembled from the title: the goals
 // directory is a vault-api setting (`GOALS_DIR`, default "24 Goals") and a title
 // may contain a slash, which would turn a constructed path into a different
-// page. The whole item, not just the path, because the page read needs the
-// item's vault too — a goal outside the primary vault 404s without it.
+// page. The whole item, not just the title, so callers needing the goal's
+// vault or path get them from the same list read.
 func (p *Pages) goalItem(ctx context.Context, goal string) (GoalItem, bool) {
 	goals, _ := p.Goals(ctx)
 	for _, item := range goals {

@@ -45,7 +45,18 @@ const (
 	// vaultAPITimeout bounds the whole vault-api read: the vault list plus the
 	// three typed lists.
 	vaultAPITimeout = 60 * time.Second
+	// staleIndexThreshold is the vault-api index age above which the census
+	// refuses instead of trusting a list that may not yet contain a live
+	// manager's page — a stale or rebuilding index must not read as a clean
+	// fleet.
+	staleIndexThreshold = 5 * time.Minute
 )
+
+// indexAgeReporter is the optional capability a vault-api client exposes when
+// it can report how old the index behind its last list response was.
+type indexAgeReporter interface {
+	LastIndexAgeSeconds() (int64, bool)
+}
 
 var (
 	terminal = map[string]bool{"completed": true, "aborted": true}
@@ -118,9 +129,14 @@ func run(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 
-	bySession, err := scan(ctx, vaultapi.NewClient(*vaultAPIURL, *vaultAPISecret), vaultName)
+	client := vaultapi.NewClient(*vaultAPIURL, *vaultAPISecret)
+	bySession, err := scan(ctx, client, vaultName)
 	if err != nil {
 		fmt.Fprintf(errOut, "manager-mode census REFUSED: %v\n", err)
+		return 2
+	}
+	if reason := staleIndexReason(client); reason != "" {
+		fmt.Fprintf(errOut, "manager-mode census REFUSED: %s\n", reason)
 		return 2
 	}
 	defects := findDefects(live, entrypoints, bySession)
@@ -138,6 +154,25 @@ func run(args []string, out, errOut io.Writer) int {
 		len(live),
 	)
 	return 0
+}
+
+// staleIndexReason reports the stale-index refusal when the client's last list
+// response carried an age above staleIndexThreshold, and the empty string
+// otherwise (including when the client cannot report an age at all).
+func staleIndexReason(client vaultapi.Client) string {
+	reporter, ok := client.(indexAgeReporter)
+	if !ok {
+		return ""
+	}
+	age, seen := reporter.LastIndexAgeSeconds()
+	if !seen || age <= int64(staleIndexThreshold/time.Second) {
+		return ""
+	}
+	return fmt.Sprintf(
+		"vault-api index is stale: index_age_seconds=%d exceeds %d, "+
+			"so a clean census may only mean the index is not ready",
+		age, int64(staleIndexThreshold/time.Second),
+	)
 }
 
 // defaultVaultAPIURL reads VAULT_API_URL, falling back to the local service.
