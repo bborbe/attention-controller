@@ -11,8 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
+	stdtime "time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -28,7 +29,7 @@ const fleetManagerBranch = "fleet"
 // per registration) measured 0.12 s (1.5 % of samples). Registrations change
 // rarely, and a 10 s TTL is no staler than the tick that resolves the manager in
 // the first place.
-const fleetManagerRegistryTTL = 10 * time.Second
+const fleetManagerRegistryTTL = 10 * stdtime.Second
 
 // FleetManagerRegistration is one `branch: fleet` record from the worker-manager
 // state directory.
@@ -56,8 +57,14 @@ type FleetManagerRegistry interface {
 }
 
 // NewFleetManagerRegistry reads `<workerManagerDir>/*.json`.
-func NewFleetManagerRegistry(workerManagerDir string) FleetManagerRegistry {
-	return &fleetManagerRegistry{dir: workerManagerDir}
+func NewFleetManagerRegistry(
+	workerManagerDir string,
+	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+) FleetManagerRegistry {
+	return &fleetManagerRegistry{
+		dir:                   workerManagerDir,
+		currentDateTimeGetter: currentDateTimeGetter,
+	}
 }
 
 // DefaultWorkerManagerDir is where the manager registrations live.
@@ -72,33 +79,34 @@ func DefaultWorkerManagerDir(home string) string {
 }
 
 type fleetManagerRegistry struct {
-	dir string
-	mu  sync.Mutex
+	dir                   string
+	currentDateTimeGetter libtime.CurrentDateTimeGetter
+	mu                    sync.Mutex
 	// cached is the last read of the directory, reused while cachedAt is within
 	// fleetManagerRegistryTTL. loaded distinguishes an empty read from no read.
 	cached   []FleetManagerRegistration
-	cachedAt time.Time
+	cachedAt libtime.DateTime
 	loaded   bool
 }
 
-// Registrations implements FleetManagerRegistry.
+// Registrations implements FleetManagerRegistry. The lock is held across the
+// directory read so concurrent callers share one refresh rather than each
+// re-reading the directory. The returned slice is shared and read-only.
 func (r *fleetManagerRegistry) Registrations(ctx context.Context) []FleetManagerRegistration {
 	if r.dir == "" {
 		return nil
 	}
 	r.mu.Lock()
-	if r.loaded && time.Since(r.cachedAt) < fleetManagerRegistryTTL {
-		cached := r.cached
-		r.mu.Unlock()
-		return cached
+	defer r.mu.Unlock()
+	now := r.currentDateTimeGetter.Now()
+	age := now.Sub(r.cachedAt)
+	if r.loaded && age >= 0 && age < libtime.Duration(fleetManagerRegistryTTL) {
+		return r.cached
 	}
-	r.mu.Unlock()
 	registrations := r.readRegistrations(ctx)
-	r.mu.Lock()
 	r.cached = registrations
-	r.cachedAt = time.Now()
+	r.cachedAt = now
 	r.loaded = true
-	r.mu.Unlock()
 	return registrations
 }
 

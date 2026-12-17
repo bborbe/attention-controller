@@ -269,7 +269,7 @@ is added to `storeviews_s` in `pass_elapsed`.
 
 ### The pass's other per-pass costs
 
-Four reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+Five reads the pass pays once per pass (or once per pass per manager) are bounded to what the
 pass actually needs:
 
 - **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
