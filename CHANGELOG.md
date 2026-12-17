@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- docs: **`docs/session-record.md` re-read against the released code at `bborbe/attention-controller@1d371244` (v0.165.12) and `bborbe/claude-supervisor@21bb33c5` (v0.523.0).** The field table now names what each writer actually posts (the tab arm posts `question.channel: pane`; `role` is headless-only; `owner`, `task`, `vault`, `location`, `composer` and `transcript_offset` are posted by no writer), the freshness section states the 30 s re-post is the tab arm's only, the question-id section records that a tab closer's turn key is the open item's `ts`, the reconcile section records the held-card undelivered close, and a new `## Known differences` list names every remaining gap between the contract and the shipped writers. Change set: `docs/session-record.md`, `CHANGELOG.md`. Task: d23f98d0-3282-466f-9c86-fc34e9da9b7e
+
 ## v0.165.12
 
 - refactor: **the last four production frontmatter readers in `attention-controller` read typed vault-api fields instead of parsing page frontmatter.** `pkg/sweep-gate-resolve.go` takes `SessionIDs` from the list projection's `TaskItem.MetricsSessions`; `pkg/vaultapi/pages.go` resolves a goal's topic from the typed `GoalItem.Topics` instead of scanning `---` fences; `cmd/attention-ask`'s `findTaskBySession` reads `ListTasks` (status, claude_session_id, path, vault) through vault-api instead of parsing task files; and `cmd/census-manager-mode` scans the typed task/goal/topic lists instead of reading vault directories. `parseSimpleFrontmatter`, `frontmatterTopics`, `frontmatterLines` and the census `fmRe` parser are deleted. Change set: `pkg/sweep-gate-resolve.go`, `pkg/vaultapi/client.go`, `pkg/vaultapi/pages.go`, `cmd/attention-ask/post_routing_guards.go`, `cmd/census-manager-mode/main.go`, tests, `CHANGELOG.md`. Task: 86572b4f-f942-44b6-867f-ec127086d693
