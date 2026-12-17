@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.6
 
 - perf: **the `who-needs-me` event-log fold reads only the bytes appended since the last request for a growing log.** A hot session's `*.events.jsonl` reaches several megabytes (measured 2026-12-16: 10 files modified in 30 s totalling 13.6 MB, largest 6.9 MB), so re-folding a changed file whole on every request was the remaining per-request cost. `whoNeedsMeCaches.cachedEventLogFold` keeps each file's fold state (byte offset, last record per item id, order) and folds only the newly appended complete lines; a shrunk or replaced file falls back to a full fold, a failed read is not cached, and an unchanged file is served from the cache. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9
 
