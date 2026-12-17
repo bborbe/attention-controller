@@ -274,11 +274,12 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt < rows[j].CreatedAt })
 	sessions, panes, panesByID, sources := r.hostSnapshot(ctx, now)
-	// The store's carded set is the session ids it returned; the event log's
-	// uncarded gates are `board_missing`.
+	// The store's carded set is the session ids it returned, keyed the way the
+	// script's store_session_ids keys them (the item's ProducerID); the event
+	// log's uncarded gates are `board_missing`.
 	carded := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		if sessionID := sessionIDFromItem(item); sessionID != "" {
+		if sessionID := storeItemSessionID(item); sessionID != "" {
 			carded[sessionID] = struct{}{}
 		}
 	}
