@@ -6,6 +6,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 
@@ -15,6 +18,16 @@ import (
 
 var _ = Describe("census-manager-mode", func() {
 	var vault, sessionsDir, liveJSON string
+
+	// vaultFixture is what the fake vault-api serves: the configured vaults and
+	// the three typed lists.
+	type vaultFixture struct {
+		vaults []map[string]any
+		tasks  []map[string]any
+		goals  []map[string]any
+		topics []map[string]any
+		fail   bool
+	}
 
 	BeforeEach(func() {
 		vault = GinkgoT().TempDir()
@@ -26,169 +39,221 @@ var _ = Describe("census-manager-mode", func() {
 		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
 		Expect(os.WriteFile(path, []byte(content), 0o644)).To(Succeed())
 	}
-	writePage := func(dir, name, content string) {
-		write(filepath.Join(vault, dir, name), content)
-	}
 	writeRegistry := func(sid, entrypoint string) {
 		write(filepath.Join(sessionsDir, sid+".json"),
 			`{"sessionId":"`+sid+`","entrypoint":"`+entrypoint+`"}`)
 	}
+	startVaultAPI := func(f *vaultFixture) *httptest.Server {
+		if f.vaults == nil {
+			f.vaults = []map[string]any{{"name": "vault", "path": vault}}
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if f.fail {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+				return
+			}
+			var items any
+			switch r.URL.Path {
+			case "/api/v1/vaults":
+				items = f.vaults
+			case "/api/v1/tasks":
+				items = f.tasks
+			case "/api/v1/goals":
+				items = f.goals
+			case "/api/v1/topics":
+				items = f.topics
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": items, "total": 0, "index_age_seconds": 1,
+			})
+		}))
+		DeferCleanup(server.Close)
+		return server
+	}
+	runCensus := func(server *httptest.Server, extra ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		args := make([]string, 0, 8+len(extra))
+		args = append(args,
+			"--vault", vault,
+			"--sessions-dir", sessionsDir,
+			"--live-json", liveJSON,
+			"--vault-api-url", server.URL,
+		)
+		args = append(args, extra...)
+		code := run(args, &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
 
 	It("reports a defect when a live sdk-cli session owns a topic page", func() {
-		writePage(
-			"23 Topics",
-			"My Topic.md",
-			"---\nstatus: in_progress\nclaude_session_id: s1\n---\nbody\n",
-		)
+		server := startVaultAPI(&vaultFixture{topics: []map[string]any{
+			{
+				"title":             "My Topic",
+				"vault":             "vault",
+				"status":            "in_progress",
+				"claude_session_id": "s1",
+			},
+		}})
 		writeRegistry("s1", "sdk-cli")
 		write(liveJSON, `[{"sessionId":"s1"}]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
+		code, out, _ := runCensus(server)
 		Expect(code).To(Equal(1))
-		Expect(out.String()).To(Equal("s1 My Topic DEFECT manager-running-headless\n"))
+		Expect(out).To(Equal("s1 My Topic DEFECT manager-running-headless\n"))
 	})
 
 	It("is clean when the sdk-cli session owns only a task page", func() {
-		writePage("25 Tasks", "A Task.md", "---\nstatus: in_progress\nclaude_session_id: s1\n---\n")
+		server := startVaultAPI(&vaultFixture{tasks: []map[string]any{
+			{
+				"title":             "A Task",
+				"vault":             "vault",
+				"status":            "in_progress",
+				"claude_session_id": "s1",
+			},
+		}})
 		writeRegistry("s1", "sdk-cli")
 		write(liveJSON, `[{"sessionId":"s1"}]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
+		code, out, _ := runCensus(server)
 		Expect(code).To(Equal(0))
 		Expect(
-			out.String(),
+			out,
 		).To(Equal("manager-mode census ok: 1 live session(s), none a headless manager\n"))
 	})
 
 	It("is clean when a tab (cli) session owns a topic page", func() {
-		writePage(
-			"23 Topics",
-			"My Topic.md",
-			"---\nstatus: in_progress\nclaude_session_id: s1\n---\n",
-		)
+		server := startVaultAPI(&vaultFixture{topics: []map[string]any{
+			{
+				"title":             "My Topic",
+				"vault":             "vault",
+				"status":            "in_progress",
+				"claude_session_id": "s1",
+			},
+		}})
 		writeRegistry("s1", "cli")
 		write(liveJSON, `[{"sessionId":"s1"}]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
+		code, _, _ := runCensus(server)
 		Expect(code).To(Equal(0))
 	})
 
 	It("joins a session id recorded only in metrics_sessions", func() {
-		writePage(
-			"24 Goals",
-			"A Goal.md",
-			"---\nstatus: in_progress\nmetrics_sessions:\n    - session_id: s9\n      started_at: x\n---\n",
-		)
+		server := startVaultAPI(&vaultFixture{goals: []map[string]any{
+			{
+				"title":            "A Goal",
+				"vault":            "vault",
+				"status":           "in_progress",
+				"metrics_sessions": []string{"s9"},
+			},
+		}})
 		writeRegistry("s9", "sdk-cli")
 		write(liveJSON, `[{"sessionId":"s9"}]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
+		code, out, _ := runCensus(server)
 		Expect(code).To(Equal(1))
-		Expect(out.String()).To(Equal("s9 A Goal DEFECT manager-running-headless\n"))
+		Expect(out).To(Equal("s9 A Goal DEFECT manager-running-headless\n"))
+	})
+
+	It("stays clean for a task page whose session is joined via metrics_sessions", func() {
+		// A task page's session is a worker — headless by design — so joining it
+		// through the typed metrics_sessions list must not report a defect.
+		server := startVaultAPI(&vaultFixture{tasks: []map[string]any{
+			{
+				"title":            "U",
+				"vault":            "vault",
+				"status":           "in_progress",
+				"metrics_sessions": []string{"s5"},
+			},
+		}})
+		writeRegistry("s5", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s5"}]`)
+		code, out, _ := runCensus(server)
+		Expect(code).To(Equal(0))
+		Expect(
+			out,
+		).To(Equal("manager-mode census ok: 1 live session(s), none a headless manager\n"))
+	})
+
+	It("is clean when the sdk-cli session owns only a completed topic page", func() {
+		server := startVaultAPI(&vaultFixture{topics: []map[string]any{
+			{"title": "Done", "vault": "vault", "status": "completed", "claude_session_id": "s1"},
+		}})
+		writeRegistry("s1", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s1"}]`)
+		code, _, _ := runCensus(server)
+		Expect(code).To(Equal(0))
 	})
 
 	It("refuses (exit 2) when the vault is missing", func() {
+		server := startVaultAPI(&vaultFixture{})
+		write(liveJSON, `[]`)
 		var out, errOut bytes.Buffer
-		Expect(run([]string{"--vault", "/nonexistent/vault"}, &out, &errOut)).To(Equal(2))
+		Expect(run([]string{
+			"--vault", "/nonexistent/vault", "--vault-api-url", server.URL,
+		}, &out, &errOut)).To(Equal(2))
+	})
+
+	It("refuses (exit 2) when the vault is not served by vault-api", func() {
+		server := startVaultAPI(&vaultFixture{vaults: []map[string]any{
+			{"name": "other", "path": "/elsewhere/other"},
+		}})
+		write(liveJSON, `[]`)
+		code, _, errOut := runCensus(server)
+		Expect(code).To(Equal(2))
+		Expect(errOut).To(ContainSubstring("not served by vault-api"))
+	})
+
+	It("refuses (exit 2) when the vault-api list read fails", func() {
+		server := startVaultAPI(&vaultFixture{fail: true})
+		write(liveJSON, `[]`)
+		code, _, errOut := runCensus(server)
+		Expect(code).To(Equal(2))
+		Expect(errOut).To(ContainSubstring("vault-api vault list unreadable"))
 	})
 
 	It("refuses (exit 2) when the registry is unreadable", func() {
-		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		server := startVaultAPI(&vaultFixture{})
 		write(liveJSON, `[]`)
 		var out, errOut bytes.Buffer
 		code := run([]string{
-			"--vault", vault, "--sessions-dir", "/nonexistent/sessions", "--live-json", liveJSON,
+			"--vault", vault, "--sessions-dir", "/nonexistent/sessions",
+			"--live-json", liveJSON, "--vault-api-url", server.URL,
 		}, &out, &errOut)
 		Expect(code).To(Equal(2))
 		Expect(errOut.String()).To(ContainSubstring("identity registry is unreadable"))
 	})
 
-	It("refuses (exit 2) when a vault page cannot be read", func() {
-		writePage("23 Topics", "secret.md", "---\nstatus: in_progress\n---\n")
-		pagePath := filepath.Join(vault, "23 Topics", "secret.md")
-		Expect(os.Chmod(pagePath, 0o000)).To(Succeed())
-		DeferCleanup(func() { _ = os.Chmod(pagePath, 0o644) })
-		writeRegistry("s1", "cli")
-		write(liveJSON, `[]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
-		Expect(code).To(Equal(2))
-		Expect(errOut.String()).To(ContainSubstring("reading page"))
-	})
-
 	It("refuses (exit 2) when a registry file cannot be read", func() {
-		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		server := startVaultAPI(&vaultFixture{})
 		regPath := filepath.Join(sessionsDir, "bad.json")
 		Expect(os.WriteFile(regPath, []byte(`{"sessionId":"s1"}`), 0o644)).To(Succeed())
 		Expect(os.Chmod(regPath, 0o000)).To(Succeed())
 		DeferCleanup(func() { _ = os.Chmod(regPath, 0o644) })
 		write(liveJSON, `[]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
+		code, _, errOut := runCensus(server)
 		Expect(code).To(Equal(2))
-		Expect(errOut.String()).To(ContainSubstring("identity registry is unreadable"))
+		Expect(errOut).To(ContainSubstring("identity registry is unreadable"))
 	})
 
 	It("refuses (exit 2) when the registry directory is unreadable", func() {
-		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		server := startVaultAPI(&vaultFixture{})
 		Expect(os.Chmod(sessionsDir, 0o000)).To(Succeed())
 		DeferCleanup(func() { _ = os.Chmod(sessionsDir, 0o755) })
 		write(liveJSON, `[]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
+		code, _, errOut := runCensus(server)
 		Expect(code).To(Equal(2))
-		Expect(errOut.String()).To(ContainSubstring("identity registry is unreadable"))
+		Expect(errOut).To(ContainSubstring("identity registry is unreadable"))
 	})
 
 	It("refuses (exit 2) when the liveness probe is missing", func() {
-		writePage("23 Topics", "T.md", "---\nstatus: in_progress\n---\n")
+		server := startVaultAPI(&vaultFixture{})
 		writeRegistry("s1", "cli")
 		var out, errOut bytes.Buffer
 		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--liveness", "/nonexistent/probe.py",
+			"--vault", vault, "--sessions-dir", sessionsDir,
+			"--liveness", "/nonexistent/probe.py", "--vault-api-url", server.URL,
 		}, &out, &errOut)
 		Expect(code).To(Equal(2))
 		Expect(errOut.String()).To(ContainSubstring("liveness probe not found"))
-	})
-
-	It("joins an unindented metrics_sessions list item", func() {
-		writePage(
-			"24 Goals",
-			"U.md",
-			"---\nstatus: in_progress\nmetrics_sessions:\n- session_id: s5\n  started_at: x\n---\n",
-		)
-		writeRegistry("s5", "sdk-cli")
-		write(liveJSON, `[{"sessionId":"s5"}]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
-		Expect(code).To(Equal(1))
-		Expect(out.String()).To(Equal("s5 U DEFECT manager-running-headless\n"))
-	})
-
-	It("is clean when the sdk-cli session owns only a completed topic page", func() {
-		writePage("23 Topics", "Done.md", "---\nstatus: completed\nclaude_session_id: s1\n---\n")
-		writeRegistry("s1", "sdk-cli")
-		write(liveJSON, `[{"sessionId":"s1"}]`)
-		var out, errOut bytes.Buffer
-		code := run([]string{
-			"--vault", vault, "--sessions-dir", sessionsDir, "--live-json", liveJSON,
-		}, &out, &errOut)
-		Expect(code).To(Equal(0))
 	})
 })

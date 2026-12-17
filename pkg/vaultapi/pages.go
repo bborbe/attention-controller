@@ -456,15 +456,7 @@ func (p *Pages) topicFromGoalPage(ctx context.Context, goal string) (string, boo
 	if !ok {
 		return "", false
 	}
-	page, err := p.client.GetPage(ctx, item.Vault, item.Path)
-	if err != nil {
-		glog.V(2).Infof("vault pages: read goal page %s failed: %v", item.Path, err)
-		return "", false
-	}
-	title := ""
-	if topics := frontmatterTopics(page.Content); len(topics) > 0 {
-		title = topics[0]
-	}
+	title := goalTopicTitle(item.Topics)
 	p.mu.Lock()
 	if p.goalTopics == nil {
 		p.goalTopics = map[string]string{}
@@ -529,52 +521,16 @@ func goalSectionTitles(content string) []string {
 	return titles
 }
 
-// frontmatterTopics returns the `[[topic]]` titles in a page's frontmatter
-// `topics:` key, accepting both the block-list and the inline-list form.
-func frontmatterTopics(content string) []string {
-	var titles []string
-	inTopics := false
-	for _, line := range frontmatterLines(content) {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case !isIndented(line) && !strings.HasPrefix(trimmed, "-"):
-			inTopics = strings.HasPrefix(trimmed, "topics:")
-			if !inTopics {
-				continue
-			}
-			// An inline list ends the key on its own line: `topics: ['[[X]]']`.
-			if rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "topics:")); rest != "" {
-				titles = append(titles, wikilinkTitles(rest)...)
-				inTopics = false
-			}
-		case inTopics && strings.HasPrefix(trimmed, "-"):
-			if title := wikilinkTitle(trimmed); title != "" {
-				titles = append(titles, title)
-			}
+// goalTopicTitle returns the first `[[topic]]` title named by a goal page's
+// frontmatter `topics:` entries — the list projection's typed `Topics` field —
+// or "" when none names one.
+func goalTopicTitle(topics []string) string {
+	for _, topic := range topics {
+		if title := wikilinkTitle(topic); title != "" {
+			return title
 		}
 	}
-	return titles
-}
-
-// frontmatterLines returns the lines between a page's first two `---` fences, or
-// nil when the page carries no frontmatter block.
-func frontmatterLines(content string) []string {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return nil
-	}
-	for i, line := range lines[1:] {
-		if strings.TrimSpace(line) == "---" {
-			return lines[1 : i+1]
-		}
-	}
-	return nil
-}
-
-// isIndented reports whether a line starts with whitespace, which is how a
-// frontmatter list item is told from a top-level key.
-func isIndented(line string) bool {
-	return strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+	return ""
 }
 
 // headingLevel counts the leading `#` of an ATX heading.

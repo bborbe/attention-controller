@@ -166,12 +166,19 @@ type PageDocument struct {
 
 // GoalItem is one goal page as vault-api's list endpoint reports it.
 type GoalItem struct {
-	ID              string   `json:"id"`
-	Title           string   `json:"title"`
-	Path            string   `json:"path"`
-	Status          string   `json:"status"`
-	Phase           string   `json:"phase"`
-	Themes          []string `json:"themes"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Path   string   `json:"path"`
+	Status string   `json:"status"`
+	Phase  string   `json:"phase"`
+	Themes []string `json:"themes"`
+	// Topics is the goal page's frontmatter `topics:` list, raw as written (a
+	// `[[wikilink]]` entry keeps its brackets). It is the typed field the
+	// goal-to-topic resolver reads instead of parsing the page's frontmatter.
+	Topics []string `json:"topics"`
+	// MetricsSessions is every session id the page records in its
+	// `metrics_sessions` list, in declaration order.
+	MetricsSessions []string `json:"metrics_sessions"`
 	Priority        int      `json:"priority"`
 	Vault           string   `json:"vault"`
 	Flag            bool     `json:"flag"`
@@ -192,13 +199,16 @@ type GoalItem struct {
 // because it is free, then falls back to the body and to the goal's own
 // `topics:`.
 type TopicItem struct {
-	ID              string   `json:"id"`
-	Title           string   `json:"title"`
-	Path            string   `json:"path"`
-	Status          string   `json:"status"`
-	Phase           string   `json:"phase"`
-	Goals           []string `json:"goals"`
-	Themes          []string `json:"themes"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Path   string   `json:"path"`
+	Status string   `json:"status"`
+	Phase  string   `json:"phase"`
+	Goals  []string `json:"goals"`
+	Themes []string `json:"themes"`
+	// MetricsSessions is every session id the page records in its
+	// `metrics_sessions` list, in declaration order.
+	MetricsSessions []string `json:"metrics_sessions"`
 	Priority        int      `json:"priority"`
 	Vault           string   `json:"vault"`
 	Flag            bool     `json:"flag"`
@@ -207,6 +217,31 @@ type TopicItem struct {
 	Role            string   `json:"role"`
 	Mode            string   `json:"mode"`
 	FlagSetBy       string   `json:"flag_set_by"`
+}
+
+// VaultInfo is one vault vault-cli's config declares, as GET /api/v1/vaults
+// reports it: the name the list endpoints filter on and the vault's path on
+// disk.
+type VaultInfo struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// ListVaults returns the vaults the vault-api service serves.
+//
+// ⚠️ It is a package-level function, not a Client method: the vault list is
+// configuration, not vault content, and adding it to Client would force every
+// test fake in the repo to grow a stub for a call only the two CLI commands make.
+func ListVaults(
+	ctx context.Context,
+	baseURL, gatewaySecret string,
+) ([]VaultInfo, error) {
+	c := newClient(baseURL, gatewaySecret)
+	response, err := getJSON[listResponse[VaultInfo]](ctx, c, "/api/v1/vaults", nil)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list vaults failed")
+	}
+	return response.Items, nil
 }
 
 // Client reads the vault through vault-api.

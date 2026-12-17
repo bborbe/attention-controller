@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- refactor: **the last four production frontmatter readers in `attention-controller` read typed vault-api fields instead of parsing page frontmatter.** `pkg/sweep-gate-resolve.go` takes `SessionIDs` from the list projection's `TaskItem.MetricsSessions`; `pkg/vaultapi/pages.go` resolves a goal's topic from the typed `GoalItem.Topics` instead of scanning `---` fences; `cmd/attention-ask`'s `findTaskBySession` reads `ListTasks` (status, claude_session_id, path, vault) through vault-api instead of parsing task files; and `cmd/census-manager-mode` scans the typed task/goal/topic lists instead of reading vault directories. `parseSimpleFrontmatter`, `frontmatterTopics`, `frontmatterLines` and the census `fmRe` parser are deleted. Change set: `pkg/sweep-gate-resolve.go`, `pkg/vaultapi/client.go`, `pkg/vaultapi/pages.go`, `cmd/attention-ask/post_routing_guards.go`, `cmd/census-manager-mode/main.go`, tests, `CHANGELOG.md`. Task: 86572b4f-f942-44b6-867f-ec127086d693
+
 ## v0.165.5
 
 - perf: **the `who-needs-me` event-log fold reads only the bytes appended since the last request for a growing log.** A hot session's `*.events.jsonl` reaches several megabytes (measured 2026-12-16: 10 files modified in 30 s totalling 13.6 MB, largest 6.9 MB), so re-folding a changed file whole on every request was the remaining per-request cost. `whoNeedsMeCaches.cachedEventLogFold` keeps each file's fold state (byte offset, last record per item id, order) and folds only the newly appended complete lines; a shrunk or replaced file falls back to a full fold, a failed read is not cached, and an unchanged file is served from the cache. Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: 619a905f-243b-49f3-b83d-1c30fd987dc9

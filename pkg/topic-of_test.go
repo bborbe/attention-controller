@@ -71,24 +71,27 @@ func TestTopicOf(t *testing.T) {
 
 	client := &topicOfClient{
 		goals: []vaultapi.GoalItem{
-			{Title: frontmatterOnlyA, Path: "24 Goals/" + frontmatterOnlyA + ".md"},
-			{Title: frontmatterOnlyB, Path: "24 Goals/" + frontmatterOnlyB + ".md"},
+			{
+				Title:  frontmatterOnlyA,
+				Path:   "24 Goals/" + frontmatterOnlyA + ".md",
+				Topics: []string{"[[Development Pipeline Throughput]]"},
+			},
+			{
+				Title:  frontmatterOnlyB,
+				Path:   "24 Goals/" + frontmatterOnlyB + ".md",
+				Topics: []string{"[[Development Pipeline Throughput]]"},
+			},
 			{Title: underSubHeading, Path: "24 Goals/" + underSubHeading + ".md"},
 		},
 		// The real projection: vault-api reports a topic's frontmatter `goals:`
-		// only, and this topic declares none.
+		// only, and this topic declares none. The goals' `topics:` lists arrive
+		// on the typed GoalItem, so no goal page is read.
 		topics: []vaultapi.TopicItem{{
 			Title: topicTitle,
 			Path:  "23 Topics/" + topicTitle + ".md",
 			Goals: nil,
 		}},
 		pages: map[string]string{
-			"24 Goals/" + frontmatterOnlyA + ".md": "---\nstatus: in_progress\ntopics:\n" +
-				"    - '[[Development Pipeline Throughput]]'\n---\n\nGoal body.\n",
-			"24 Goals/" + frontmatterOnlyB + ".md": "---\nstatus: in_progress\ntopics:\n" +
-				"    - '[[Development Pipeline Throughput]]'\n---\n\nGoal body.\n",
-			"24 Goals/" + underSubHeading + ".md": "---\nstatus: in_progress\n---\n\n" +
-				"Goal body with no `topics:` — the topic body is the only declaration.\n",
 			"23 Topics/" + topicTitle + ".md": "# Scope\n\n## Goals\n\n" +
 				"- [[Flow Baseline Names the Binding Stage]] — closes G2\n\n" +
 				"### Lever A — Operator attention and decision quality\n\n" +

@@ -238,6 +238,28 @@ var _ = Describe("sweep gate classifier port", func() {
 			Expect(tracked[0].Liveness).To(Equal(SweepGateLivenessNone))
 		})
 
+		It("carries the row's claude_session_id and metrics_sessions session ids", func() {
+			// SC6: the resolved SessionIDs come from the typed list projection, not
+			// from the record endpoint's untyped frontmatter map.
+			client := &sweepGateFakeClient{
+				tasks: []vaultapi.TaskItem{{
+					ID: "1", Title: "By Goal", Goals: []string{"Some Goal"},
+					ClaudeSessionID: "own-session",
+					MetricsSessions: []string{"s1", "s2"},
+				}},
+				documents: map[string]vaultapi.TaskDocument{
+					"1": {ID: "1", Body: sweepGateFixture},
+				},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(1))
+			Expect(tracked[0].SessionIDs).To(Equal([]string{"own-session", "s1", "s2"}))
+		})
+
 		It("reads no row it did not select", func() {
 			client := &sweepGateFakeClient{
 				tasks: []vaultapi.TaskItem{
@@ -253,6 +275,25 @@ var _ = Describe("sweep gate classifier port", func() {
 			// One GetTask per selected row means zero here — the list projection
 			// answers membership on its own.
 			Expect(client.getTaskCalls).To(Equal(0))
+		})
+	})
+
+	Describe("sweepGateSessionIDs", func() {
+		It("puts the own session first, deduplicates, and skips empty or null ids", func() {
+			ids := sweepGateSessionIDs(
+				"own",
+				[]string{"own", "s1", " s2 ", "'s3'", "", "null", "~"},
+			)
+			Expect(ids).To(Equal([]string{"own", "s1", "s2", "s3"}))
+		})
+
+		It("returns the own session alone when there are no metrics sessions", func() {
+			Expect(sweepGateSessionIDs("own", nil)).To(Equal([]string{"own"}))
+			Expect(sweepGateSessionIDs("own", []string{})).To(Equal([]string{"own"}))
+		})
+
+		It("returns an empty set when the page records no session at all", func() {
+			Expect(sweepGateSessionIDs("", nil)).To(BeEmpty())
 		})
 	})
 })
