@@ -135,10 +135,6 @@ func run(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "manager-mode census REFUSED: %v\n", err)
 		return 2
 	}
-	if reason := staleIndexReason(client); reason != "" {
-		fmt.Fprintf(errOut, "manager-mode census REFUSED: %s\n", reason)
-		return 2
-	}
 	defects := findDefects(live, entrypoints, bySession)
 	for _, d := range defects {
 		fmt.Fprintf(out, "%s %s DEFECT manager-running-headless\n", d.sid, d.subject)
@@ -156,19 +152,21 @@ func run(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
-// staleIndexReason reports the stale-index refusal when the client's last list
-// response carried an age above staleIndexThreshold, and the empty string
-// otherwise (including when the client cannot report an age at all).
-func staleIndexReason(client vaultapi.Client) string {
+// staleIndexError returns an error when the client's most recent list response
+// carried an index age above staleIndexThreshold, and nil otherwise (including
+// when the client cannot report an age at all). It is checked after EACH list
+// call in scan, because each response carries its own age: a stale topics or
+// goals response must not be masked by a fresh tasks response.
+func staleIndexError(client vaultapi.Client) error {
 	reporter, ok := client.(indexAgeReporter)
 	if !ok {
-		return ""
+		return nil
 	}
 	age, seen := reporter.LastIndexAgeSeconds()
 	if !seen || age <= int64(staleIndexThreshold/time.Second) {
-		return ""
+		return nil
 	}
-	return fmt.Sprintf(
+	return fmt.Errorf(
 		"vault-api index is stale: index_age_seconds=%d exceeds %d, "+
 			"so a clean census may only mean the index is not ready",
 		age, int64(staleIndexThreshold/time.Second),
@@ -355,47 +353,68 @@ func scan(
 	if err != nil {
 		return nil, fmt.Errorf("reading vault-api topics failed: %w", err)
 	}
+	if staleErr := staleIndexError(client); staleErr != nil {
+		return nil, staleErr
+	}
 	for _, item := range topics {
-		if item.Vault != vault || terminal[item.Status] {
-			continue
-		}
-		addPage(bySession, page{
-			kind: "topic",
-			name: item.Title,
-			sids: sessionIDs(item.ClaudeSessionID, item.MetricsSessions),
-		})
+		addTypedPage(
+			bySession, vault, "topic", item.Vault, item.Status,
+			item.Title, item.ClaudeSessionID, item.MetricsSessions,
+		)
 	}
 
 	goals, err := client.ListGoals(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading vault-api goals failed: %w", err)
 	}
+	if staleErr := staleIndexError(client); staleErr != nil {
+		return nil, staleErr
+	}
 	for _, item := range goals {
-		if item.Vault != vault || terminal[item.Status] {
-			continue
-		}
-		addPage(bySession, page{
-			kind: "goal",
-			name: item.Title,
-			sids: sessionIDs(item.ClaudeSessionID, item.MetricsSessions),
-		})
+		addTypedPage(
+			bySession, vault, "goal", item.Vault, item.Status,
+			item.Title, item.ClaudeSessionID, item.MetricsSessions,
+		)
 	}
 
 	tasks, err := client.ListTasks(ctx, vaultapi.TaskFilter{Vault: vault})
 	if err != nil {
 		return nil, fmt.Errorf("reading vault-api tasks failed: %w", err)
 	}
+	if staleErr := staleIndexError(client); staleErr != nil {
+		return nil, staleErr
+	}
 	for _, item := range tasks {
-		if terminal[item.Status] {
-			continue
-		}
-		addPage(bySession, page{
-			kind: "task",
-			name: item.Title,
-			sids: sessionIDs(item.ClaudeSessionID, item.MetricsSessions),
-		})
+		addTypedPage(
+			bySession, vault, "task", item.Vault, item.Status,
+			item.Title, item.ClaudeSessionID, item.MetricsSessions,
+		)
 	}
 
+	sortPagesBySession(bySession)
+	return bySession, nil
+}
+
+// addTypedPage indexes one typed topic, goal or task row when it belongs to
+// vault and is not terminal.
+func addTypedPage(
+	bySession map[string][]page,
+	vault, kind, itemVault, status, title, sessionID string,
+	metrics []string,
+) {
+	if itemVault != vault || terminal[status] {
+		return
+	}
+	addPage(bySession, page{
+		kind: kind,
+		name: title,
+		sids: sessionIDs(sessionID, metrics),
+	})
+}
+
+// sortPagesBySession orders each session's pages by kind then name, so the
+// defect output is deterministic.
+func sortPagesBySession(bySession map[string][]page) {
 	for sid := range bySession {
 		sort.Slice(bySession[sid], func(i, j int) bool {
 			if bySession[sid][i].kind != bySession[sid][j].kind {
@@ -404,7 +423,6 @@ func scan(
 			return bySession[sid][i].name < bySession[sid][j].name
 		})
 	}
-	return bySession, nil
 }
 
 // addPage indexes one page under every session id it records.

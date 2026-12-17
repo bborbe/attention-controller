@@ -16,6 +16,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 var _ = Describe("attention-ask post routing guards", func() {
@@ -44,6 +46,27 @@ var _ = Describe("attention-ask post routing guards", func() {
 			}
 		})
 	}
+
+	Describe("vaultsUnderRoot", func() {
+		It("keeps a vault under root and drops a sibling sharing the root prefix", func() {
+			root := GinkgoT().TempDir()
+			vaults := []vaultapi.VaultInfo{
+				{Name: "inside", Path: filepath.Join(root, "inside")},
+				{Name: "sibling", Path: root + "-sibling"},
+				{Name: "outside", Path: "/elsewhere/outside"},
+			}
+			got := vaultsUnderRoot(vaults, root)
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].Name).To(Equal("inside"))
+		})
+
+		It("matches the root itself", func() {
+			root := GinkgoT().TempDir()
+			got := vaultsUnderRoot([]vaultapi.VaultInfo{{Name: "self", Path: root}}, root)
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].Name).To(Equal("self"))
+		})
+	})
 
 	Describe("namesReloadRoute", func() {
 		It("matches an option label or the payload case-insensitively", func() {

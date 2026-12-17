@@ -29,6 +29,7 @@ var _ = Describe("census-manager-mode", func() {
 		fail     bool
 		failPath string
 		indexAge int64
+		ages     map[string]int64
 	}
 
 	BeforeEach(func() {
@@ -74,8 +75,12 @@ var _ = Describe("census-manager-mode", func() {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			age := indexAge
+			if pathAge, ok := f.ages[r.URL.Path]; ok {
+				age = pathAge
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": items, "total": 0, "index_age_seconds": indexAge,
+				"items": items, "total": 0, "index_age_seconds": age,
 			})
 		}))
 		DeferCleanup(server.Close)
@@ -242,6 +247,18 @@ var _ = Describe("census-manager-mode", func() {
 
 	It("refuses (exit 2) when the vault-api index is stale", func() {
 		server := startVaultAPI(&vaultFixture{indexAge: 600})
+		write(liveJSON, `[]`)
+		code, _, errOut := runCensus(server)
+		Expect(code).To(Equal(2))
+		Expect(errOut).To(ContainSubstring("vault-api index is stale"))
+	})
+
+	It("refuses (exit 2) when a topics list is stale even if tasks are fresh", func() {
+		server := startVaultAPI(&vaultFixture{ages: map[string]int64{
+			"/api/v1/topics": 600,
+			"/api/v1/goals":  1,
+			"/api/v1/tasks":  1,
+		}})
 		write(liveJSON, `[]`)
 		code, _, errOut := runCensus(server)
 		Expect(code).To(Equal(2))
