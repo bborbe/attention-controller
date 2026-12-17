@@ -725,7 +725,7 @@ func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
 		}
 		out = append(out, whoNeedsMeEvent{
 			ItemID:       joinID,
-			SessionID:    sessionIDFromItem(item),
+			SessionID:    storeItemSessionID(item),
 			Kind:         kind,
 			Detail:       string(item.Payload),
 			TS:           &ts,
@@ -735,6 +735,16 @@ func storeNeeds(items Items, provenances Provenances) []whoNeedsMeEvent {
 		})
 	}
 	return out
+}
+
+// producerSessionID is the session a store item is keyed on in the section
+// population, mirroring the script's normalize_store_item: the item's
+// ProducerID (the `session:` marker stripped when a producer put it in the
+// wrong field), NOT the LivenessRef's target session. The two differ for a
+// forwarder item whose producer is a session-less label — the script keys the
+// row on the producer, so the section counts group the same way.
+func storeItemSessionID(item Item) string {
+	return strings.TrimPrefix(string(item.ProducerID), sessionProducerPrefix)
 }
 
 // sortSectionRows orders a section oldest-first, the script's ordering.
