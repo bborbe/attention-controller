@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the `fleet-digest-notify` tick runs the staleness engine in-process instead of exec'ing the deleted `claude-supervisor` script `fleet-digest.py`, which had left every tick failing with `rc=2`.** `pkg/fleet-digest-staleness.go` ports `fleet-digest.py --check` (snapshot parsing for full/minute/day/baseline-kept/join-degraded forms, newest-round ordering by parsed baseline with mtime fallback, carried-forward baseline, resume guard, flat-age SUPPRESSED vs rising-age re-fire, heartbeat/ticks/notified state) and `NewDefaultFleetDigestNotifyJob` wires `NewFleetDigestStalenessCheckerFromEnv` over `FLEET_DIGEST_DIR`/`FLEET_DIGEST_STATE_DIR`/`FLEET_DIGEST_LIMIT`/`FLEET_DIGEST_TICK`. The external command checker is removed. Tests in `pkg/fleet-digest-staleness_internal_test.go`. Change set: `pkg/fleet-digest-staleness.go`, `pkg/fleet-digest-staleness_internal_test.go`, `pkg/fleet-digest-notify-job.go`, `CHANGELOG.md`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
+
 ## v0.165.13
 
 - docs: **`docs/session-record.md` re-read against the released code at `bborbe/attention-controller@1d371244` (v0.165.12) and `bborbe/claude-supervisor@21bb33c5` (v0.523.0).** The field table now names what each writer actually posts (the tab arm posts `question.channel: pane`; `role` is headless-only; `owner`, `task`, `vault`, `location`, `composer` and `transcript_offset` are posted by no writer), the freshness section states the 30 s re-post is the tab arm's only, the question-id section records that a tab closer's turn key is the open item's `ts`, the reconcile section records the held-card undelivered close, and a new `## Known differences` list names every remaining gap between the contract and the shipped writers. Change set: `docs/session-record.md`, `CHANGELOG.md`. Task: d23f98d0-3282-466f-9c86-fc34e9da9b7e
