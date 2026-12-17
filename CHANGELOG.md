@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.13
 
 - perf: **the manager wake pass indexes the session ledger by spawner once per pass and caches the session-registry statuses for 2 s, and its park retract retires a held park card with the wake job's arm once a delivery arm has attempted the answer.** Measured 2026-12-17 in the after5 profile (45 passes / 30 s, wake 0.82 s = 14.16 % of samples): `trackedFor` 0.18 s (scanned every ledger row per manager from `trackedSessions`), `readSessionStatuses` 0.06 s (re-read the registry directory every pass). `retractPark`'s arm-less `CloseIfOpen` was refused `ErrHeldCardCloseNeedsArm` for a held park card (open with an operator answer recorded) — 3,547 `park_retract_error` lines on `park:4adb7867` — so a held card whose delivery attempt expired could never be retired; `closeParkCard` now closes it with arm `manager-wake` once an attempt exists, while the store still refuses an untried answer. Change set: `pkg/manager-wake-job.go`, `pkg/manager-wake-transcript-arm.go`, `pkg/manager-wake-orphan-park.go`, `pkg/manager-transcript-source.go`, tests, `CHANGELOG.md`. Task: c1d2e3f4-5a6b-47c8-9d0e-1f2a3b4c5d6e
 
