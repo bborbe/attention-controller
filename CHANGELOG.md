@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.166.1
 
 - fix: **`attention-ask` resolves a goal/topic page manager stamp through vault-api instead of reading the vault files directly.** `cmd/attention-ask/post_producer_kind.go` walked `24 Goals`/`23 Goals`/`23 Topics` with `os.ReadDir`/`os.Open` and a `claude_session_id:` regex; the stamp now comes from `ListGoals`/`ListTopics` (`ClaudeSessionID`, `Vault`, filtered to vaults under the obsidian root). Change set: `cmd/attention-ask/post_producer_kind.go`, `cmd/attention-ask/post_manager_settleable_test.go`, `specs/in-progress/029-producer-kind-vault-api.md`, `CHANGELOG.md`. Task: 208e70c0-c3a7-43e5-b94d-49b43a4f282f
 
