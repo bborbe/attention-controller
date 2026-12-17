@@ -8,12 +8,16 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // EvidenceDeadline is how long a `done`-class claim may wait unobserved before
@@ -202,12 +206,165 @@ func DefaultEvidenceRunner(ctx context.Context, name string, args ...string) (st
 	return strings.TrimSpace(string(out)), err
 }
 
+// EvidenceVault is the vault an evidence probe resolves vault-path claims
+// against. A claim naming a path under one of its roots is checked through
+// Lookup (vault-api) — the probe never calls os.Stat on a vault path.
+type EvidenceVault struct {
+	dir    string
+	name   string
+	lookup vaultapi.PageLookup
+	roots  []string
+	cache  *vaultRootCache
+}
+
+// vaultRootCache shares the canonical vault root between copies of an
+// EvidenceVault, so a construction-time symlink resolution that failed (the
+// vault target was absent at boot) is retried lazily and resolved once.
+type vaultRootCache struct {
+	mu       sync.Mutex
+	resolved string
+}
+
+// canonicalRoot returns the symlink-resolved vault directory, retrying the
+// resolution until it succeeds. An empty string means it could not be resolved.
+func (c *vaultRootCache) canonicalRoot(dir string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.resolved != "" {
+		return c.resolved
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ""
+	}
+	c.resolved = filepath.Clean(resolved)
+	return c.resolved
+}
+
+// WithEvidenceVault attaches the vault the evidence probe resolves vault-path
+// claims against, so those claims are checked through vault-api rather than
+// stat'd on disk. Without it a vault-path claim is never observed (fail closed).
+func WithEvidenceVault(vault EvidenceVault) AttentionStoreOption {
+	return evidenceVaultOption{vault: vault}
+}
+
+type evidenceVaultOption struct {
+	vault EvidenceVault
+}
+
+func (o evidenceVaultOption) applyAttentionStoreOption(store *attentionStore) {
+	if store.evidenceVault.lookup == nil && len(store.evidenceVault.roots) == 0 {
+		store.evidenceVault = o.vault
+	}
+}
+
+// NewEvidenceVault builds the vault-path resolver for the evidence probe.
+//
+// ⚠️ The vault root is resolved to its canonical form here, at construction, so
+// the per-probe path never calls EvalSymlinks (which lstats the path). When the
+// target is absent at boot the resolution is retried lazily on the first probe
+// that misses every root, and cached once it succeeds.
+func NewEvidenceVault(vaultDir, vaultName string, lookup vaultapi.PageLookup) EvidenceVault {
+	trimmed := strings.TrimSpace(vaultDir)
+	if trimmed == "" {
+		return EvidenceVault{name: strings.TrimSpace(vaultName), lookup: lookup}
+	}
+	clean := filepath.Clean(trimmed)
+	vault := EvidenceVault{
+		dir:    clean,
+		name:   strings.TrimSpace(vaultName),
+		lookup: lookup,
+		roots:  []string{clean},
+		cache:  &vaultRootCache{},
+	}
+	if vault.name == "" {
+		vault.name = filepath.Base(clean)
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		resolved = filepath.Clean(resolved)
+		vault.cache.resolved = resolved
+		if resolved != clean {
+			vault.roots = append(vault.roots, resolved)
+		}
+	}
+	return vault
+}
+
+// relativePagePath reports whether claim names a path under the vault root, and
+// if so returns it as a vault-relative page path (`25 Tasks/Foo.md`). An empty
+// page path with true means the vault root itself — a directory, never a page.
+func (v EvidenceVault) relativePagePath(claim string) (string, bool) {
+	if v.dir == "" {
+		return "", false
+	}
+	cleaned := filepath.Clean(claim)
+	if pagePath, ok := matchVaultRoot(cleaned, v.roots); ok {
+		return pagePath, true
+	}
+	// ⚠️ Lazy retry: when the vault target was absent at boot EvalSymlinks failed
+	// at construction, so a claim naming the canonical path would miss every root
+	// and fall through to os.Stat. Retry until the root resolves, then cache it.
+	if v.cache != nil {
+		if resolved := v.cache.canonicalRoot(v.dir); resolved != "" {
+			if pagePath, ok := matchVaultRoot(cleaned, []string{resolved}); ok {
+				return pagePath, true
+			}
+		}
+	}
+	return "", false
+}
+
+// matchVaultRoot reports whether cleaned sits under one of roots, returning the
+// vault-relative page path (empty with true for the root directory itself).
+func matchVaultRoot(cleaned string, roots []string) (string, bool) {
+	for _, root := range roots {
+		if cleaned == root {
+			return "", true
+		}
+		prefix := root + string(filepath.Separator)
+		if strings.HasPrefix(cleaned, prefix) {
+			return filepath.ToSlash(strings.TrimPrefix(cleaned, prefix)), true
+		}
+	}
+	return "", false
+}
+
+// observed reports whether the vault page exists, through vault-api.
+//
+// ⚠️ A nil lookup or a failed read is UNOBSERVED, never a reason to fall back
+// to os.Stat: the vault path must never be touched directly, and a claim whose
+// probe could not run is not evidence the work landed.
+func (v EvidenceVault) observed(ctx context.Context, pagePath string) bool {
+	if v.lookup == nil || v.name == "" {
+		glog.V(2).Infof("evidence probe for vault page %s has no vault-api lookup", pagePath)
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, EvidenceProbeTimeout)
+	defer cancel()
+	exists, err := v.lookup.PageExists(probeCtx, v.name, pagePath)
+	if err != nil {
+		glog.V(2).Infof("evidence probe for vault page %s failed: %v", pagePath, err)
+		return false
+	}
+	glog.V(2).Infof("evidence probe for vault page %s answered exists=%v", pagePath, exists)
+	return exists
+}
+
 // EvidenceObserved reports whether the claimed artifact is visible.
 //
 // A claim that is neither a pull-request URL nor an absolute path is never
 // observed: the store does not guess what the operator meant, because a guess
 // that happens to succeed would close the card on evidence the store invented.
-func EvidenceObserved(ctx context.Context, claim string, run EvidenceRunner) bool {
+//
+// ⚠️ A path claim under the configured vault root is resolved through vault-api
+// (see EvidenceVault) and never stat'd on disk — the vault is read only through
+// vault-api. Only a path OUTSIDE the vault is stat'd directly.
+func EvidenceObserved(
+	ctx context.Context,
+	claim string,
+	run EvidenceRunner,
+	vault EvidenceVault,
+) bool {
 	claim = strings.TrimSpace(claim)
 	if claim == "" {
 		return false
@@ -248,6 +405,14 @@ func EvidenceObserved(ctx context.Context, claim string, run EvidenceRunner) boo
 		return state == "MERGED"
 	}
 	if strings.HasPrefix(claim, "/") {
+		if pagePath, inVault := vault.relativePagePath(claim); inVault {
+			if pagePath == "" {
+				// The vault root itself is a directory, not a page — and never
+				// stat'd.
+				return false
+			}
+			return vault.observed(ctx, pagePath)
+		}
 		info, err := os.Stat(claim)
 		return err == nil && !info.IsDir()
 	}
@@ -342,12 +507,17 @@ func (i *Item) parkForEvidence(
 // ⚠️ Since an empty claim set no longer parks (see parkForEvidence), this branch
 // is a guard for an item that is already parked with none — one written before
 // that rule — rather than the live path it once was.
-func EvidenceAllObserved(ctx context.Context, claims []string, run EvidenceRunner) bool {
+func EvidenceAllObserved(
+	ctx context.Context,
+	claims []string,
+	run EvidenceRunner,
+	vault EvidenceVault,
+) bool {
 	if len(claims) == 0 {
 		return false
 	}
 	for _, claim := range claims {
-		if !EvidenceObserved(ctx, claim, run) {
+		if !EvidenceObserved(ctx, claim, run, vault) {
 			return false
 		}
 	}
