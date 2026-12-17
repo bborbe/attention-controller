@@ -514,15 +514,17 @@ func (j *managerWakeJob) newPass(ctx context.Context) (*wakePass, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "read session ledger failed")
 	}
+	owners := ledgerBySession(entries)
 	pass := &wakePass{
-		job:          j,
-		ctx:          ctx,
-		items:        items,
-		owners:       ledgerBySession(entries),
-		live:         map[string]bool{},
-		trackedCache: map[string][]string{},
-		statesCache:  map[string]ManagerGateStates{},
-		now:          j.currentDateTimeGetter.Now(),
+		job:             j,
+		ctx:             ctx,
+		items:           items,
+		owners:          owners,
+		live:            map[string]bool{},
+		trackedCache:    map[string][]string{},
+		statesCache:     map[string]ManagerGateStates{},
+		spawnerChildren: childrenBySpawner(owners),
+		now:             j.currentDateTimeGetter.Now(),
 	}
 	pass.fleetManager = pass.resolveFleetManager()
 	pass.managers = pass.liveManagers()
@@ -562,6 +564,10 @@ type wakePass struct {
 	// statesFor, and the Observe/retract paths) — measured 2026-12-16 in the
 	// after4 profile: 0.18 s (2.25 % of samples) across 66 passes.
 	trackedCache map[string][]string
+	// spawnerChildren indexes the ledger by spawner once per pass, so trackedFor
+	// is a lookup rather than a scan of every ledger row per manager (0.18 s in
+	// the after5 profile, all of it trackedSessions).
+	spawnerChildren map[string][]string
 	// statesCache memoises statesFor(manager) for the pass. transcriptStates is
 	// fixed before any caller runs, so the projection is identical on every call.
 	statesCache map[string]ManagerGateStates
@@ -1301,15 +1307,13 @@ func (p *wakePass) trackedFor(manager string) []string {
 	if cached, ok := p.trackedCache[manager]; ok {
 		return cached
 	}
-	sessions := []string{manager}
-	for sessionID, entry := range p.owners {
+	if p.spawnerChildren == nil {
+		p.spawnerChildren = childrenBySpawner(p.owners)
+	}
+	sessions := make([]string, 0, 1+len(p.spawnerChildren[manager]))
+	sessions = append(sessions, manager)
+	for _, sessionID := range p.spawnerChildren[manager] {
 		if sessionID == manager {
-			continue
-		}
-		if entry.SpawnerSessionID != manager {
-			continue
-		}
-		if entry.Role == managerLedgerRole {
 			continue
 		}
 		sessions = append(sessions, sessionID)
@@ -1425,7 +1429,7 @@ func (p *wakePass) postRepost(manager string, request ManagerRepostRequest) {
 // It reports whether this call performed the close, so a spec can drive the
 // stale-snapshot shape directly instead of reading a log line.
 func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) bool {
-	closed, err := p.job.store.CloseIfOpen(p.ctx, retract.ItemID)
+	closed, err := p.closeParkCard(retract.ItemID)
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=park_retract_error manager=%s key=%s error=%v",
@@ -1445,6 +1449,8 @@ func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) bo
 	)
 	return true
 }
+
+// stale reports whether an entry's last emission is old enough to re-type. The
 
 // stale reports whether an entry's last emission is old enough to re-type. The
 // clock is read once per pass, so two passes inside one reading cannot both see

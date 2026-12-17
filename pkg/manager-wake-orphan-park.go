@@ -7,6 +7,7 @@ package pkg
 import (
 	"strings"
 
+	"github.com/bborbe/errors"
 	"github.com/golang/glog"
 )
 
@@ -100,4 +101,33 @@ func (p *wakePass) closeOrphanedPark(session string, item Item) {
 	glog.V(2).Infof(
 		"job=manager-wake action=orphan_park_reaped session=%s key=%s", session, item.DedupKey,
 	)
+}
+
+// managerWakeCloseArm is the arm the wake job names when it must retire a HELD
+// park card (open with an answer recorded). The arm-less CloseIfOpen is refused
+// for a held card (ErrHeldCardCloseNeedsArm); the store still refuses an
+// arm-named close until a delivery arm has attempted the answer
+// (ErrHeldCardNeverAttempted), so this can only retire an answer an arm already
+// looked at.
+const managerWakeCloseArm = "manager-wake"
+
+// closeParkCard retires one park card the tracker no longer needs. A held card
+// — open with an answer recorded — is refused by the arm-less CloseIfOpen
+// (ErrHeldCardCloseNeedsArm), so it is closed with the wake job's arm instead.
+// The store still refuses that close while no delivery arm has looked at the
+// answer (ErrHeldCardNeverAttempted), so an untried answer is never abandoned.
+// A card another closer retired first reads as already closed, not an error.
+func (p *wakePass) closeParkCard(itemID ItemID) (bool, error) {
+	closed, err := p.job.store.CloseIfOpen(p.ctx, itemID)
+	if err == nil || !errors.Is(err, ErrHeldCardCloseNeedsArm) {
+		return closed, err
+	}
+	_, closeErr := p.job.store.Close(p.ctx, itemID, managerWakeCloseArm, nil)
+	if closeErr != nil {
+		if errors.Is(closeErr, ErrIllegalTransition) {
+			return false, nil
+		}
+		return false, closeErr
+	}
+	return true, nil
 }
