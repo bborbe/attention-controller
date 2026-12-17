@@ -1451,8 +1451,6 @@ func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) bo
 }
 
 // stale reports whether an entry's last emission is old enough to re-type. The
-
-// stale reports whether an entry's last emission is old enough to re-type. The
 // clock is read once per pass, so two passes inside one reading cannot both see
 // a stale entry.
 //
