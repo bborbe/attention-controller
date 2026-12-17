@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.11
 
 - fix: **the `who-needs-me` closer reader accepts the script's other closer dialects — a post-compact resume block's `Open decision:` line and a panel closer (`⏰ Ends:` or a `📌` line carrying a state token) — so an idle record carrying one is promoted to a question/panel like the script's `reclassify_idle`.** `closerFromAssistantText` previously matched only `👤 You:` lines; live 2026-12-17 the endpoint kept one resume-block session in `idle_turn_ended` (8 vs 7) while the script rendered it as a `rendered_panels` row (15 vs 16). Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
 
