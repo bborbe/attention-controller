@@ -105,4 +105,40 @@ var _ = Describe("wake pass cost caches", func() {
 		Expect(children["mgr-1"]).To(Equal([]string{"child1", "child2"}),
 			"the ledger cache did not refresh after the TTL")
 	})
+
+	It("PrunesWakeEventsAtMostOncePerWakePruneInterval", func() {
+		now := libtime.DateTime(stdtime.Date(2026, 12, 17, 12, 0, 0, 0, stdtime.UTC))
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return now
+		})
+		store := &countingPruneStore{}
+		job := &managerWakeJob{store: store, currentDateTimeGetter: clock}
+
+		job.pruneWakeEvents(context.Background())
+		Expect(store.calls).To(Equal(1), "the first pass must prune")
+
+		now = now.Add(libtime.Duration(5 * stdtime.Second))
+		job.pruneWakeEvents(context.Background())
+		Expect(store.calls).To(Equal(1), "a pass inside the interval must not re-walk")
+
+		now = now.Add(libtime.Duration(30 * stdtime.Second))
+		job.pruneWakeEvents(context.Background())
+		Expect(store.calls).To(Equal(2), "the prune must run again after the interval")
+	})
 })
+
+// countingPruneStore counts PruneWakeEvents calls; the other AttentionStore
+// methods are unreachable from pruneWakeEvents and are satisfied by the embedded
+// interface.
+type countingPruneStore struct {
+	AttentionStore
+	calls int
+}
+
+func (c *countingPruneStore) PruneWakeEvents(
+	_ context.Context,
+	_ libtime.DateTime,
+) (int, error) {
+	c.calls++
+	return 0, nil
+}

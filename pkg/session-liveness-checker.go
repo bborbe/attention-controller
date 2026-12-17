@@ -33,7 +33,11 @@ import (
 // ⚠️ The window is NOT a correctness budget. `IsLive` re-lists fresh on a miss
 // before it answers "gone", so a stale window can only ever delay a "gone",
 // never cause one.
-const sessionRegistryCacheWindow = libtime.Duration(1 * time.Second)
+// ⚠️ 2 s since 2026-12-17: the wake pass asks IsLive for every ledger owner on
+// every pass, and a 1 s window re-listed the registry ~30 times per 30 s —
+// liveManagers + resolveFleetManager measured 0.11 s (2.03 % of samples) in the
+// after8 profile. A stale window can only delay a "gone" by up to 2 s.
+const sessionRegistryCacheWindow = libtime.Duration(2 * time.Second)
 
 // freshListingWindow bounds how old a "fresh" listing may be when the registry
 // directory itself has not changed.
@@ -51,7 +55,11 @@ const sessionRegistryCacheWindow = libtime.Duration(1 * time.Second)
 // by a new session whose registry file is rewritten in place. The worst case is
 // therefore a new session reading "gone" for at most this long, against a
 // re-list that otherwise ran continuously.
-const freshListingWindow = libtime.Duration(1 * time.Second)
+// ⚠️ 2 s since 2026-12-17 for the same wake-pass cost as
+// sessionRegistryCacheWindow: the fresh re-list on an IsLive miss is cached for
+// this long, and 1 s re-listed twice as often. The worst case — a new session
+// on a reused pid reading "gone" — is still bounded by 2 s.
+const freshListingWindow = libtime.Duration(2 * time.Second)
 
 //counterfeiter:generate -o ../mocks/session-liveness-checker.go --fake-name SessionLivenessChecker . SessionLivenessChecker
 

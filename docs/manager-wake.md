@@ -265,11 +265,13 @@ invariant: a manager only ever sees the answers for its own
 producers (and their 8-char `park:` session aliases), never another manager's. A failed read
 leaves the union view nil, which suppresses the re-post rather than firing it. The read is per
 pass — no cache is carried across passes, so a fresh answer is seen on the next pass. Its duration
-is added to `storeviews_s` in `pass_elapsed`.
+is added to `storeviews_s` in `pass_elapsed`. Each row is the stored index value appended
+verbatim: `kv.StoreTx.Add` wrote it with `json.Marshal(Item)` and `HistoryJSON` re-encodes the
+same struct, so the read decodes and re-encodes nothing.
 
 ### The pass's other per-pass costs
 
-Eight reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+Eleven reads the pass pays once per pass (or once per pass per manager) are bounded to what the
 pass actually needs:
 
 - **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
@@ -291,9 +293,16 @@ pass actually needs:
   Manager on every pass.
 - **Provenance** — resolved lazily in `provenanceFor`, only for the items a wake line is built
   for (`managerWakeBatchLine` reads `SessionName`); a pass that types nothing resolves none.
-- **Wake-event prune** — `PruneWakeEvents` runs a read-only check first and opens its write
-  transaction only when something is actually expired; the wake pass calls it every pass and a
-  bbolt `Update` commits (fsync) even when it deletes nothing.
+- **Wake-event prune** — `PruneWakeEvents` runs at most once per 30 s (`wakePruneInterval`, far
+  inside the 48 h `WakeEventRetention`) — the key walk alone measured 0.10 s per 30 s — and its
+  read-only check opens the write transaction only when something is actually expired (a bbolt
+  `Update` commits, fsync included, even when it deletes nothing).
+- **Transcript paths** — `Paths` reuses its cached path set for 2 s (`transcriptPathsTTL`) when
+  the reader has the injected stat clock; the project-directory stamp key (one `os.ReadDir` plus
+  an `Info` per project directory) otherwise ran on every pass.
+- **Session liveness** — the liveness checker's listing and fresh-listing windows are 2 s
+  (`sessionRegistryCacheWindow`, `freshListingWindow`), so `liveManagers` and
+  `resolveFleetManager` do not re-list the registry every second.
 
 A held park card (open with an answer recorded) cannot be retired by the arm-less `CloseIfOpen`
 (`ErrHeldCardCloseNeedsArm`); `closeParkCard` closes it with arm `manager-wake` once a delivery
