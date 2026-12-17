@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.17
 
 - perf: **the manager wake pass caches the ledger-derived maps (owners by session id and children by spawner) for 2 s (`managerWakeLedgerTTL`), built in one pass over the ledger entries.** Measured 2026-12-17 in the after7 profile on v0.165.16 (68 passes / 30 s, wake 0.87 s = 14.03 % of samples): `newPass` 0.38 s, of which `ledgerBySession` 0.12 s + `childrenBySpawner` 0.09 s — both maps were rebuilt on every pass. `ledgerMaps` returns the cached pair within the TTL and re-reads after; a ledger read error is not cached. Change set: `pkg/manager-wake-ledger.go`, `pkg/manager-wake-job.go`, `pkg/manager-wake-transcript-arm.go`, `pkg/manager-wake-cost_internal_test.go`, `docs/manager-wake.md`, `CHANGELOG.md`. Task: c1d2e3f4-5a6b-47c8-9d0e-1f2a3b4c5d6e
 
