@@ -269,15 +269,18 @@ is added to `storeviews_s` in `pass_elapsed`.
 
 ### The pass's other per-pass costs
 
-Five reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+Six reads the pass pays once per pass (or once per pass per manager) are bounded to what the
 pass actually needs:
 
 - **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
   (`List`) and looks up each tracked session from it, instead of `Get` per session (one
   `os.ReadFile` per tracked session per pass).
+- **Session-registry statuses** — cached for 2 s (`managerSessionStatusesTTL`) instead of
+  re-reading the registry directory on every pass.
 - **Tracked set and gate-state projection** — `trackedFor(manager)` and `statesFor(manager)` are
-  memoised on the pass (`trackedCache` / `statesCache`); `trackedFor` scanned the whole ledger
-  row map up to four times per manager per pass.
+  memoised on the pass (`trackedCache` / `statesCache`), and the ledger is indexed by spawner
+  once per pass (`spawnerChildren`, `childrenBySpawner`) so `trackedFor` is a lookup instead of
+  a scan of every ledger row per manager.
 - **Fleet-manager registrations** — `fleetManagerRegistry` caches its directory read for 10 s
   (`fleetManagerRegistryTTL`), the same order as the wake tick; the pass resolves the Fleet
   Manager on every pass.
@@ -286,6 +289,11 @@ pass actually needs:
 - **Wake-event prune** — `PruneWakeEvents` runs a read-only check first and opens its write
   transaction only when something is actually expired; the wake pass calls it every pass and a
   bbolt `Update` commits (fsync) even when it deletes nothing.
+
+A held park card (open with an answer recorded) cannot be retired by the arm-less `CloseIfOpen`
+(`ErrHeldCardCloseNeedsArm`); `closeParkCard` closes it with arm `manager-wake` once a delivery
+arm has attempted the answer, and the store still refuses while no attempt exists
+(`ErrHeldCardNeverAttempted`).
 
 
 ## The wake budget
