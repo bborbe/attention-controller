@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.10
 
 - fix: **`who-needs-me` last-closers adds a pane-free row for a live registry session with a transcript and no needs record, matching the script's `pane_free_closer_rows(liveness_rows(), …)`.** A live session that never raised a gate has no store record and no event-log row; its closer is read from the transcript tail and the row needs no pane. `paneFreeCloserRows` appends one row per live registry session with a transcript that is not already covered by the last-closers population (prefix-aware both ways); live 2026-12-17 the endpoint's `last_closers` missed those rows (66 vs 81). Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
 
