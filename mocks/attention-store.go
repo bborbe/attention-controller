@@ -48,6 +48,20 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	AnsweredByProducersJSONStub        func(context.Context, []pkg.ProducerID) ([]byte, error)
+	answeredByProducersJSONMutex       sync.RWMutex
+	answeredByProducersJSONArgsForCall []struct {
+		arg1 context.Context
+		arg2 []pkg.ProducerID
+	}
+	answeredByProducersJSONReturns struct {
+		result1 []byte
+		result2 error
+	}
+	answeredByProducersJSONReturnsOnCall map[int]struct {
+		result1 []byte
+		result2 error
+	}
 	AppendWakeEventStub        func(context.Context, pkg.WakeEvent) error
 	appendWakeEventMutex       sync.RWMutex
 	appendWakeEventArgsForCall []struct {
@@ -1022,6 +1036,76 @@ func (fake *AttentionStore) AnswerReturnsOnCall(i int, result1 *pkg.Item, result
 	}
 	fake.answerReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSON(arg1 context.Context, arg2 []pkg.ProducerID) ([]byte, error) {
+	var arg2Copy []pkg.ProducerID
+	if arg2 != nil {
+		arg2Copy = make([]pkg.ProducerID, len(arg2))
+		copy(arg2Copy, arg2)
+	}
+	fake.answeredByProducersJSONMutex.Lock()
+	ret, specificReturn := fake.answeredByProducersJSONReturnsOnCall[len(fake.answeredByProducersJSONArgsForCall)]
+	fake.answeredByProducersJSONArgsForCall = append(fake.answeredByProducersJSONArgsForCall, struct {
+		arg1 context.Context
+		arg2 []pkg.ProducerID
+	}{arg1, arg2Copy})
+	stub := fake.AnsweredByProducersJSONStub
+	fakeReturns := fake.answeredByProducersJSONReturns
+	fake.recordInvocation("AnsweredByProducersJSON", []interface{}{arg1, arg2Copy})
+	fake.answeredByProducersJSONMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONCallCount() int {
+	fake.answeredByProducersJSONMutex.RLock()
+	defer fake.answeredByProducersJSONMutex.RUnlock()
+	return len(fake.answeredByProducersJSONArgsForCall)
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONCalls(stub func(context.Context, []pkg.ProducerID) ([]byte, error)) {
+	fake.answeredByProducersJSONMutex.Lock()
+	defer fake.answeredByProducersJSONMutex.Unlock()
+	fake.AnsweredByProducersJSONStub = stub
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONArgsForCall(i int) (context.Context, []pkg.ProducerID) {
+	fake.answeredByProducersJSONMutex.RLock()
+	defer fake.answeredByProducersJSONMutex.RUnlock()
+	argsForCall := fake.answeredByProducersJSONArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONReturns(result1 []byte, result2 error) {
+	fake.answeredByProducersJSONMutex.Lock()
+	defer fake.answeredByProducersJSONMutex.Unlock()
+	fake.AnsweredByProducersJSONStub = nil
+	fake.answeredByProducersJSONReturns = struct {
+		result1 []byte
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONReturnsOnCall(i int, result1 []byte, result2 error) {
+	fake.answeredByProducersJSONMutex.Lock()
+	defer fake.answeredByProducersJSONMutex.Unlock()
+	fake.AnsweredByProducersJSONStub = nil
+	if fake.answeredByProducersJSONReturnsOnCall == nil {
+		fake.answeredByProducersJSONReturnsOnCall = make(map[int]struct {
+			result1 []byte
+			result2 error
+		})
+	}
+	fake.answeredByProducersJSONReturnsOnCall[i] = struct {
+		result1 []byte
 		result2 error
 	}{result1, result2}
 }

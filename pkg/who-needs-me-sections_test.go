@@ -29,6 +29,8 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	var ctx context.Context
 	var stateDir, sessionsDir, transcriptsRoot, obsidianDir string
 	var now libtime.CurrentDateTimeGetter
+	var paneMap map[int]pkg.Pane
+	var provenanceMap pkg.Provenances
 
 	writeFile := func(path, content string) {
 		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
@@ -79,18 +81,23 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 
 	newReader := func(store pkg.AttentionStore) pkg.WhoNeedsMeReader {
 		provenance := &mocks.ProvenanceResolver{}
-		provenance.ResolveReturns(pkg.Provenances{})
+		provenance.ResolveReturns(provenanceMap)
 		panes := &mocks.PaneLister{}
-		panes.ListReturns(map[int]pkg.Pane{}, nil)
+		panes.ListReturns(paneMap, nil)
 		return pkg.NewWhoNeedsMeReader(
 			store, provenance, panes, pkg.NewTranscriptReader(transcriptsRoot),
-			sessionsDir, stateDir, now,
+			sessionsDir, stateDir,
+			pkg.FixtureVaultClient(filepath.Join(obsidianDir, "Vault")), "Vault", now,
 		)
 	}
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		now = libtime.NewCurrentDateTime()
+		// A readable pane listing with no panes: the liveness filter drops every
+		// non-store-vouched row unless the spec populates the live panes it needs.
+		paneMap = map[int]pkg.Pane{}
+		provenanceMap = pkg.Provenances{}
 		root := GinkgoT().TempDir()
 		stateDir = filepath.Join(root, "state")
 		sessionsDir = filepath.Join(root, "sessions")
@@ -109,8 +116,15 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		nowUnix := stdtime.Now().Unix()
 
 		// Sessions A (carded, Stop panel), B (uncarded, board-missing), C (idle),
-		// D (reapable), E (stuck tool). One events file per session.
-		for _, id := range []string{"sess-aaaa", "sess-cccc", "sess-dddd"} {
+		// D (reapable), E (stuck tool). One events file per session. B, C and D
+		// are in the registry so the liveness filter keeps them (an unregistered
+		// session with no fresh transcript is quiet); A, B, C, D and E record
+		// panes that are in the live pane map.
+		paneMap = map[int]pkg.Pane{
+			10: {PaneID: 10}, 20: {PaneID: 20}, 40: {PaneID: 40},
+			50: {PaneID: 50}, 60: {PaneID: 60},
+		}
+		for _, id := range []string{"sess-aaaa", "sess-bbbb", "sess-cccc", "sess-dddd"} {
 			writeFile(
 				filepath.Join(sessionsDir, id+".json"),
 				registryEntry(id, "name-"+id, "idle"),
@@ -141,7 +155,7 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			nowUnix-200,
 		))
 		writeEvent("sess-cccc", fmt.Sprintf(
-			`{"type":"open","item_id":"c1","session_id":"sess-cccc","kind":"idle","detail":"idle","ts":%d}`,
+			`{"type":"open","item_id":"c1","session_id":"sess-cccc","kind":"idle","detail":"idle","pane":"60","ts":%d}`,
 			nowUnix-300,
 		))
 		writeEvent("sess-dddd", fmt.Sprintf(
@@ -150,14 +164,18 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		))
 		writeFile(
 			filepath.Join(stateDir, "sess-eeee.tool.json"),
-			fmt.Sprintf(`{"session_id":"sess-eeee","kind":"tool","detail":"Bash","ts":%d}`,
-				nowUnix-3600),
+			fmt.Sprintf(
+				`{"session_id":"sess-eeee","kind":"tool","detail":"Bash","pane":"50","ts":%d}`,
+				nowUnix-3600,
+			),
 		)
 
+		// The store carries only permission/question items (`idle` is never
+		// stored — the script's needs_source takes idle from the event log), so C
+		// is event-log-only.
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{
 			storeItem("sess-aaaa", "a1"),
-			storeItem("sess-cccc", "c1"),
 			storeItem("sess-dddd", "d1"),
 		}, nil)
 
@@ -319,17 +337,31 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 	})
 
 	It("suppresses two mutually restating gates regardless of arrival order", func() {
-		// Each gate names the other's pane. Pass one must evaluate both against an
-		// EMPTY peer set, so both panes land in the set and pass two suppresses
-		// both. A single order-dependent pass would add only the first pane and
-		// then let the second gate through as a real one.
+		// Gate A is a live idle-promoted open gate on pane 10; panel B on pane 20
+		// names pane 10. open_panes is built without peer-dedup, so pane 10 lands
+		// in the set and panel B is suppressed as restating it.
 		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{10: {PaneID: 10}, 20: {PaneID: 20}}
+		for _, id := range []string{"sess-p10", "sess-p20"} {
+			writeFile(
+				filepath.Join(sessionsDir, id+".json"),
+				registryEntry(id, "name-"+id, "idle"),
+			)
+		}
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-p10.jsonl"),
+			transcriptWith("working\n👤 You: the approval in pane 20 is yours"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-p20.jsonl"),
+			transcriptWith("working\n👤 You: the approval in pane 10 is yours"),
+		)
 		writeEvent("sess-p10", fmt.Sprintf(
-			`{"type":"open","item_id":"p10","session_id":"sess-p10","kind":"question","detail":"the approval in pane 20 is yours","pane":"10","ts":%d}`,
+			`{"type":"open","item_id":"p10","session_id":"sess-p10","kind":"idle","detail":"idle","pane":"10","ts":%d}`,
 			nowUnix-100,
 		))
 		writeEvent("sess-p20", fmt.Sprintf(
-			`{"type":"open","item_id":"p20","session_id":"sess-p20","kind":"question","detail":"the approval in pane 10 is yours","pane":"20","ts":%d}`,
+			`{"type":"open","item_id":"p20","session_id":"sess-p20","kind":"idle","event":"Stop","detail":"idle","pane":"20","ts":%d}`,
 			nowUnix-200,
 		))
 
@@ -337,8 +369,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		store.ReadReturns(pkg.Items{}, nil)
 		feed, err := newReader(store).Read(ctx)
 		Expect(err).To(BeNil())
-		Expect(feed.BoardMissing).To(BeEmpty(),
-			"each gate restates a pane that is itself a gate, so neither is a missing card")
+		Expect(feed.LastClosers).To(HaveLen(2), "control: both records are live")
+		Expect(feed.RenderedPanels).To(BeEmpty(),
+			"the panel restates pane 10, which is itself an open gate, so it is suppressed")
 	})
 
 	It("reads the posted-card exemption from the reader's own state dir", func() {
@@ -348,12 +381,13 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		// the reader's configured state dir.
 		nowUnix := stdtime.Now().Unix()
 		closer := "approve: /vault-cli:session-close"
+		paneMap = map[int]pkg.Pane{60: {PaneID: 60}}
 		writeFile(
 			filepath.Join(transcriptsRoot, "proj", "sess-posted.jsonl"),
 			transcriptWith("working\n👤 You: "+closer),
 		)
 		writeEvent("sess-posted", fmt.Sprintf(
-			`{"type":"open","item_id":"id1","session_id":"sess-posted","kind":"idle","detail":"idle","ts":%d}`,
+			`{"type":"open","item_id":"id1","session_id":"sess-posted","kind":"idle","detail":"idle","pane":"60","ts":%d}`,
 			nowUnix-100,
 		))
 
@@ -364,7 +398,9 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		store.ReadReturns(pkg.Items{}, nil)
 		before, err := newReader(store).Read(ctx)
 		Expect(err).To(BeNil())
-		Expect(before.BoardMissing).To(HaveLen(1), "control: the echo is a gate while no card is posted")
+		Expect(
+			before.BoardMissing,
+		).To(HaveLen(1), "control: the echo is a gate while no card is posted")
 
 		writeFile(
 			filepath.Join(stateDir, "sess-posted.posted.json"),
@@ -374,6 +410,380 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(err).To(BeNil())
 		Expect(after.BoardMissing).To(BeEmpty(),
 			"the closer echoes the posted card, so it is not a new gate")
+	})
+
+	It("applies the script's liveness filter to every section (SC1, SC3)", func() {
+		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{10: {PaneID: 10, Title: "name-sess-live"}}
+
+		// A live registered session whose name matches the live pane 10.
+		writeFile(
+			filepath.Join(sessionsDir, "sess-live.json"),
+			registryEntry("sess-live", "name-sess-live", "idle"),
+		)
+		// Dead-pane rows: registered (so NOT quiet) but their recorded pane is
+		// absent from the live pane map. Each would otherwise land in one section.
+		// sess-deadreap is NOT registered: it has a fresh transcript (so not
+		// quiet) and its dead pane drops it; keeping it out of the registry also
+		// keeps the pane-free last-closers population from adding a row for it.
+		for _, id := range []string{"sess-deadpane", "sess-deadidle"} {
+			writeFile(
+				filepath.Join(sessionsDir, id+".json"),
+				registryEntry(id, "name-"+id, "idle"),
+			)
+		}
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-deadreap.jsonl"),
+			transcriptWith("done\n👤 You: approve: /vault-cli:session-close\n"+
+				"📌 Task: [T](obsidian://open?vault=Vault&file=25%20Tasks%2FT)"),
+		)
+		writeFile(
+			filepath.Join(obsidianDir, "Vault", "25 Tasks", "T.md"),
+			"---\nstatus: completed\n---\n\n# Task\n",
+		)
+
+		// Live row: pane 10 is in the live pane map and the session is registered.
+		writeEvent("sess-live", fmt.Sprintf(
+			`{"type":"open","item_id":"live1","session_id":"sess-live","kind":"question","detail":"Answer me","pane":"10","ts":%d}`,
+			nowUnix-100,
+		))
+		// Dead pane, non-vouched: a Stop panel that would reach rendered_panels
+		// and last_closers, a reapable close gate, and an idle record.
+		writeEvent("sess-deadpane", fmt.Sprintf(
+			`{"type":"open","item_id":"dp1","session_id":"sess-deadpane","kind":"question","event":"Stop","detail":"approve: /vault-cli:session-close","pane":"99","ts":%d}`,
+			nowUnix-200,
+		))
+		writeEvent("sess-deadreap", fmt.Sprintf(
+			`{"type":"open","item_id":"dr1","session_id":"sess-deadreap","kind":"question","detail":"approve: /vault-cli:session-close","pane":"98","ts":%d}`,
+			nowUnix-300,
+		))
+		writeEvent("sess-deadidle", fmt.Sprintf(
+			`{"type":"open","item_id":"di1","session_id":"sess-deadidle","kind":"idle","detail":"idle","pane":"97","ts":%d}`,
+			nowUnix-400,
+		))
+		// Quiet row: its pane 10 IS live, but the session is not in the registry
+		// and has no transcript — the quiet clause alone drops it. It is an idle
+		// record so it sits in the needs population the quiet set is computed over.
+		writeEvent("sess-quiet", fmt.Sprintf(
+			`{"type":"open","item_id":"q1","session_id":"sess-quiet","kind":"idle","detail":"idle","pane":"10","ts":%d}`,
+			nowUnix-500,
+		))
+		// Dead-pane tool marker: would reach stuck without the filter.
+		writeFile(
+			filepath.Join(stateDir, "sess-deadtool.tool.json"),
+			fmt.Sprintf(
+				`{"session_id":"sess-deadtool","kind":"tool","detail":"Bash","pane":"96","ts":%d}`,
+				nowUnix-3600,
+			),
+		)
+
+		// Positive control: a store-vouched row with an empty pane stays included
+		// (the script's is_live exemption needs an empty pane AND the voucher).
+		// A store-vouched row with a non-empty dead pane is dropped.
+		provenanceMap = pkg.Provenances{"store-v2": {Pane: "95"}}
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{
+			storeItem("sess-vouched", "v1"),
+			storeItem("sess-voucheddead", "v2"),
+		}, nil)
+
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+
+		sessionIDs := func(rows []pkg.WhoNeedsMeSectionRow) map[string]bool {
+			out := map[string]bool{}
+			for _, row := range rows {
+				out[row.SessionID] = true
+			}
+			return out
+		}
+		Expect(sessionIDs(feed.LastClosers)).To(HaveKey("sess-vouched"),
+			"a store-vouched empty-pane row must stay included")
+		Expect(sessionIDs(feed.BoardMissing)).To(HaveKey("sess-live"),
+			"a row whose pane is live and whose session is not quiet must stay included")
+
+		// Non-live rows are excluded from every section.
+		for name, rows := range map[string][]pkg.WhoNeedsMeSectionRow{
+			"rendered_panels": feed.RenderedPanels,
+			"stuck":           feed.Stuck,
+			"reapable":        feed.Reapable,
+			"idle_turn_ended": feed.IdleTurnEnded,
+			"last_closers":    feed.LastClosers,
+			"board_missing":   feed.BoardMissing,
+		} {
+			ids := sessionIDs(rows)
+			Expect(ids).NotTo(HaveKey("sess-deadpane"), name)
+			Expect(ids).NotTo(HaveKey("sess-deadreap"), name)
+			Expect(ids).NotTo(HaveKey("sess-deadidle"), name)
+			Expect(ids).NotTo(HaveKey("sess-quiet"), name)
+			Expect(ids).NotTo(HaveKey("sess-deadtool"), name)
+			Expect(ids).NotTo(HaveKey("sess-voucheddead"), name)
+		}
+		Expect(feed.Reapable).To(BeEmpty(), "the dead-pane reapable row is dropped")
+		Expect(feed.Stuck).To(BeEmpty(), "the dead-pane tool marker is dropped")
+	})
+
+	It(
+		"keeps a store-backed Stop panel whose event-log record was closed (parity: rendered_panels)",
+		func() {
+			nowUnix := stdtime.Now().Unix()
+			paneMap = map[int]pkg.Pane{}
+			// Store item open; its event log has an open Stop record (empty pane)
+			// followed by a close line. The script's normalize_store_item still merges
+			// the open record's `event: Stop`, so the row renders as a panel.
+			writeFile(filepath.Join(stateDir, "sess-panel.events.jsonl"),
+				fmt.Sprintf(
+					`{"type":"open","item_id":"p1","session_id":"sess-panel","kind":"question","event":"Stop","detail":"closer","pane":"","ts":%d}`,
+					nowUnix-100,
+				)+"\n"+`{"type":"close","item_id":"p1"}`+"\n")
+			// A closed event-log record NOT backed by the store is excluded (answered).
+			writeFile(filepath.Join(stateDir, "sess-closed.events.jsonl"),
+				fmt.Sprintf(
+					`{"type":"open","item_id":"c1","session_id":"sess-closed","kind":"question","event":"Stop","detail":"closer","pane":"","ts":%d}`,
+					nowUnix-100,
+				)+"\n"+`{"type":"close","item_id":"c1"}`+"\n")
+
+			store := &mocks.AttentionStore{}
+			store.ReadReturns(pkg.Items{storeItem("sess-panel", "p1")}, nil)
+			feed, err := newReader(store).Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.RenderedPanels).To(HaveLen(1), "the store-backed Stop panel renders")
+			Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-panel"))
+			for _, row := range feed.RenderedPanels {
+				Expect(row.SessionID).NotTo(Equal("sess-closed"),
+					"a closed non-store record stays out of the sections")
+			}
+		},
+	)
+
+	It(
+		"keeps an item re-opened after a close (last record decides the state)",
+		func() {
+			nowUnix := stdtime.Now().Unix()
+			paneMap = map[int]pkg.Pane{70: {PaneID: 70}}
+			writeFile(
+				filepath.Join(sessionsDir, "sess-reopen.json"),
+				registryEntry("sess-reopen", "name-sess-reopen", "idle"),
+			)
+			// open -> close -> open on the SAME item id (a re-asked gate reuses the
+			// deterministic session:kind:detail hash). The last record is open, so
+			// the gate is live and must stay in the sections.
+			writeFile(filepath.Join(stateDir, "sess-reopen.events.jsonl"),
+				fmt.Sprintf(
+					`{"type":"open","item_id":"r1","session_id":"sess-reopen","kind":"question","detail":"Re-asked?","pane":"70","ts":%d}`,
+					nowUnix-300,
+				)+"\n"+`{"type":"close","item_id":"r1"}`+"\n"+
+					fmt.Sprintf(
+						`{"type":"open","item_id":"r1","session_id":"sess-reopen","kind":"question","detail":"Re-asked?","pane":"70","ts":%d}`,
+						nowUnix-100,
+					)+"\n")
+			store := &mocks.AttentionStore{}
+			store.ReadReturns(pkg.Items{}, nil)
+			feed, err := newReader(store).Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.BoardMissing).To(HaveLen(1), "the re-opened gate is live")
+			Expect(feed.BoardMissing[0].SessionID).To(Equal("sess-reopen"))
+		},
+	)
+
+	It("excludes a store item targeted at a manager tier from the sections", func() {
+		paneMap = map[int]pkg.Pane{}
+		item := storeItem("sess-fleet", "f1")
+		item.Target = pkg.Target("fleet")
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{item}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(BeEmpty(),
+			"a fleet-targeted item is not the operator's row")
+
+		// Control: the same item targeted at the operator is included.
+		operatorItem := storeItem("sess-fleet", "f1")
+		operatorItem.Target = pkg.OperatorTarget
+		operatorStore := &mocks.AttentionStore{}
+		operatorStore.ReadReturns(pkg.Items{operatorItem}, nil)
+		operatorFeed, err := newReader(operatorStore).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(operatorFeed.LastClosers).To(HaveLen(1))
+	})
+
+	It("keys a store row on the item's ProducerID, not the LivenessRef session", func() {
+		paneMap = map[int]pkg.Pane{}
+		item := storeItem("sess-owner", "p1")
+		item.ProducerID = pkg.ProducerID("attention-unforwarded-closers")
+		item.LivenessRef = pkg.LivenessRef("session:sess-other")
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{item}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(HaveLen(1))
+		Expect(feed.LastClosers[0].SessionID).To(Equal("attention-unforwarded-closers"),
+			"the script keys a store row on ProducerID")
+	})
+
+	It("keeps a legacy .needs.json snapshot in the needs population", func() {
+		paneMap = map[int]pkg.Pane{70: {PaneID: 70}}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-legacy.json"),
+			registryEntry("sess-legacy", "name-sess-legacy", "idle"),
+		)
+		writeFile(filepath.Join(stateDir, "sess-legacy.needs.json"), fmt.Sprintf(
+			`{"session_id":"sess-legacy","kind":"question","pane":"70","detail":"Legacy gate","ts":%d}`,
+			stdtime.Now().Unix()-100,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(HaveLen(1))
+		Expect(feed.LastClosers[0].SessionID).To(Equal("sess-legacy"))
+	})
+
+	It("reads a post-compact resume block's Open decision as the closer", func() {
+		paneMap = map[int]pkg.Pane{70: {PaneID: 70}}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-resume.json"),
+			registryEntry("sess-resume", "name-sess-resume", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-resume.jsonl"),
+			transcriptWith(
+				"working\nOpen decision: pick — 1. re-scope the SC3 bar now · 2. leave it held",
+			),
+		)
+		writeEvent("sess-resume", fmt.Sprintf(
+			`{"type":"open","item_id":"rs1","session_id":"sess-resume","kind":"idle","event":"Stop","detail":"idle","pane":"70","ts":%d}`,
+			stdtime.Now().Unix()-100,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.RenderedPanels).To(HaveLen(1),
+			"the resume block's Open decision promotes the idle record to a panel")
+		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-resume"))
+		Expect(feed.IdleTurnEnded).To(BeEmpty())
+	})
+
+	It("reads a standalone Ends line as the closer", func() {
+		paneMap = map[int]pkg.Pane{71: {PaneID: 71}}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-ends.json"),
+			registryEntry("sess-ends", "name-sess-ends", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-ends.jsonl"),
+			transcriptWith("working\n⏰ Ends: wait for the next tick"),
+		)
+		writeEvent("sess-ends", fmt.Sprintf(
+			`{"type":"open","item_id":"es1","session_id":"sess-ends","kind":"idle","event":"Stop","detail":"idle","pane":"71","ts":%d}`,
+			stdtime.Now().Unix()-100,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.RenderedPanels).To(HaveLen(1))
+		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-ends"))
+	})
+
+	It(
+		"drops a stale tool marker whose session has an idle event-log record (quiet)",
+		func() {
+			nowUnix := stdtime.Now().Unix()
+			paneMap = map[int]pkg.Pane{50: {PaneID: 50}, 51: {PaneID: 51}}
+			// The idle record is 48h old and its file is aged past the 24h
+			// open/recent window, so it never enters the needs population — yet
+			// the session's own idle record still makes it quiet for the tool
+			// marker (the script's quiet set is computed over the idle record).
+			idleFile := filepath.Join(stateDir, "sess-quiettool.events.jsonl")
+			writeFile(idleFile, fmt.Sprintf(
+				`{"type":"open","item_id":"q1","session_id":"sess-quiettool","kind":"idle","detail":"idle","pane":"50","ts":%d}`,
+				nowUnix-48*3600,
+			)+"\n")
+			old := stdtime.Now().Add(-48 * stdtime.Hour)
+			Expect(os.Chtimes(idleFile, old, old)).To(Succeed())
+			writeFile(filepath.Join(stateDir, "sess-quiettool.tool.json"), fmt.Sprintf(
+				`{"session_id":"sess-quiettool","kind":"tool","detail":"Bash","pane":"50","ts":%d}`,
+				nowUnix-3600,
+			))
+			// Control: a stale tool marker with no idle record and no registry
+			// entry is not quiet (the script's quiet set holds only sessions in
+			// the needs population), so it stays.
+			writeFile(filepath.Join(stateDir, "sess-livetool.tool.json"), fmt.Sprintf(
+				`{"session_id":"sess-livetool","kind":"tool","detail":"Bash","pane":"51","ts":%d}`,
+				nowUnix-3600,
+			))
+			store := &mocks.AttentionStore{}
+			store.ReadReturns(pkg.Items{}, nil)
+			feed, err := newReader(store).Read(ctx)
+			Expect(err).To(BeNil())
+			Expect(feed.Stuck).To(HaveLen(1), "only the session without an idle record stays")
+			Expect(feed.Stuck[0].SessionID).To(Equal("sess-livetool"))
+		},
+	)
+
+	It("keeps a store-vouched session's tool marker (vouched beats quiet)", func() {
+		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{52: {PaneID: 52}}
+		idleFile := filepath.Join(stateDir, "sess-vouchedtool.events.jsonl")
+		writeFile(idleFile, fmt.Sprintf(
+			`{"type":"open","item_id":"i1","session_id":"sess-vouchedtool","kind":"idle","detail":"idle","pane":"52","ts":%d}`,
+			nowUnix-48*3600,
+		)+"\n")
+		old := stdtime.Now().Add(-48 * stdtime.Hour)
+		Expect(os.Chtimes(idleFile, old, old)).To(Succeed())
+		writeFile(filepath.Join(stateDir, "sess-vouchedtool.tool.json"), fmt.Sprintf(
+			`{"session_id":"sess-vouchedtool","kind":"tool","detail":"Bash","pane":"52","ts":%d}`,
+			nowUnix-3600,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{storeItem("sess-vouchedtool", "sv1")}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.Stuck).To(HaveLen(1), "a store-vouched session is never quiet")
+		Expect(feed.Stuck[0].SessionID).To(Equal("sess-vouchedtool"))
+	})
+
+	It("keeps a store-backed Stop panel whose event log fell outside the recent window", func() {
+		nowUnix := stdtime.Now().Unix()
+		paneMap = map[int]pkg.Pane{}
+		// The open Stop record + close line are 30 h old and the file's mtime is
+		// aged past the 24 h window, so the file is skipped by loadNeeds — the
+		// store item must still pick up event: Stop from its own session log.
+		eventsFile := filepath.Join(stateDir, "sess-oldpanel.events.jsonl")
+		writeFile(eventsFile, fmt.Sprintf(
+			`{"type":"open","item_id":"op1","session_id":"sess-oldpanel","kind":"question","event":"Stop","detail":"closer","pane":"","ts":%d}`,
+			nowUnix-30*3600,
+		)+"\n"+`{"type":"close","item_id":"op1"}`+"\n")
+		old := stdtime.Now().Add(-30 * stdtime.Hour)
+		Expect(os.Chtimes(eventsFile, old, old)).To(Succeed())
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{storeItem("sess-oldpanel", "op1")}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.RenderedPanels).To(HaveLen(1),
+			"the store-backed Stop panel renders even from an out-of-window log file")
+		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-oldpanel"))
+	})
+
+	It("adds a pane-free last-closers row for a live session with no needs record", func() {
+		paneMap = map[int]pkg.Pane{}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-idleonly.json"),
+			registryEntry("sess-idleonly", "name-sess-idleonly", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-idleonly.jsonl"),
+			transcriptWith("working\n👤 You: nothing — continuing"),
+		)
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(HaveLen(1))
+		Expect(feed.LastClosers[0].SessionID).To(Equal("sess-idleonly"))
+		Expect(feed.LastClosers[0].Class).To(Equal("routine"))
 	})
 
 })

@@ -212,6 +212,12 @@ func (a *attentionStore) applyEvidenceVerdict(
 		); err != nil {
 			return false, errors.Wrap(ctx, err, "remove answered index entry failed")
 		}
+		if err := a.removeIndexKey(
+			ctx, tx, a.answeredByProducerIndex,
+			answeredByProducerIndexKey(item.ProducerID, *item), "answered-by-producer",
+		); err != nil {
+			return false, errors.Wrap(ctx, err, "remove answered-by-producer index entry failed")
+		}
 	}
 	// ⚠️ The expiry must be re-armed. A parked item keeps the producer's original
 	// ExpiresAt, and only OpenState items are renewed by the live sweep — so the
@@ -470,7 +476,7 @@ func (a *attentionStore) probeWithinBudget(
 		}
 		verdicts = append(verdicts, evidenceVerdict{
 			key:        item.key,
-			observed:   EvidenceAllObserved(ctx, item.claims, a.evidenceRunner),
+			observed:   EvidenceAllObserved(ctx, item.claims, a.evidenceRunner, a.evidenceVault),
 			targetGone: a.targetGone(ctx, item.livenessRef),
 			deadline:   item.deadline,
 		})

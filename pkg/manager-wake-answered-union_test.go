@@ -95,7 +95,7 @@ var _ = Describe("manager wake answered-history union read", func() {
 	It("ReadsHistoryOnceForTwoDistinctParkedProducerSets", func() {
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{}, nil)
-		store.HistoryJSONReturns([]byte(`[
+		store.AnsweredByProducersJSONReturns([]byte(`[
 			{"dedup_key":"park:worker-1","producer_id":"worker-1-aaaa","item_id":"item-1","created_at":"2026-12-16T10:00:00Z","answered_at":"2026-12-16T10:05:00Z","answer":{"kind":"option","value":"yes"}},
 			{"dedup_key":"park:worker-2","producer_id":"worker-2-bbbb","item_id":"item-2","created_at":"2026-12-16T10:00:00Z","answered_at":"2026-12-16T10:06:00Z","answer":{"kind":"option","value":"no"}}
 		]`), nil)
@@ -108,11 +108,10 @@ var _ = Describe("manager wake answered-history union read", func() {
 
 		Expect(job.WakeOnce(context.Background())).To(Succeed())
 
-		By("walking the history index exactly once for the pass")
-		Expect(store.HistoryJSONCallCount()).To(Equal(1))
-		_, _, _, filters := store.HistoryJSONArgsForCall(0)
-		Expect(filters).To(HaveLen(1))
-		Expect(filters[0].Producers).To(ConsistOf(
+		By("walking the producer-keyed answered index exactly once for the pass")
+		Expect(store.AnsweredByProducersJSONCallCount()).To(Equal(1))
+		_, producers := store.AnsweredByProducersJSONArgsForCall(0)
+		Expect(producers).To(ConsistOf(
 			pkg.ProducerID("worker-1-aaaa"),
 			pkg.ProducerID("worker-2-bbbb"),
 		))
@@ -135,7 +134,7 @@ var _ = Describe("manager wake answered-history union read", func() {
 	It("DoesNotAdmitAnotherManagersAliasWhenProducerIdsShareAPrefix", func() {
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{}, nil)
-		store.HistoryJSONReturns([]byte(`[
+		store.AnsweredByProducersJSONReturns([]byte(`[
 			{"dedup_key":"park:worker-1","producer_id":"worker-1-bbbb","item_id":"item-b","created_at":"2026-12-16T10:00:00Z","answered_at":"2026-12-16T10:06:00Z","answer":{"kind":"option","value":"no"}},
 			{"dedup_key":"hash-aaa","producer_id":"worker-1-aaaa","item_id":"item-a","created_at":"2026-12-16T10:00:00Z","answered_at":"2026-12-16T10:05:00Z","answer":{"kind":"option","value":"yes"}}
 		]`), nil)
@@ -166,7 +165,7 @@ var _ = Describe("manager wake answered-history union read", func() {
 		)
 
 		Expect(job.WakeOnce(context.Background())).To(Succeed())
-		Expect(store.HistoryJSONCallCount()).To(Equal(1))
+		Expect(store.AnsweredByProducersJSONCallCount()).To(Equal(1))
 
 		By("keeping the shared-prefix alias out of the other manager's view")
 		Expect(tracker.inputs["mgr-1"].Answered).NotTo(BeNil())
@@ -182,19 +181,19 @@ var _ = Describe("manager wake answered-history union read", func() {
 	It("ReadsNoHistoryWhenNoManagerHasAParkedSession", func() {
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{}, nil)
-		store.HistoryJSONReturns([]byte(`[]`), nil)
+		store.AnsweredByProducersJSONReturns([]byte(`[]`), nil)
 		tracker := &recordingGateTracker{}
 		source := &parkedSessionSource{parked: map[string]struct{}{}}
 		job := newAnsweredUnionJob(store, source, tracker)
 
 		Expect(job.WakeOnce(context.Background())).To(Succeed())
-		Expect(store.HistoryJSONCallCount()).To(Equal(0))
+		Expect(store.AnsweredByProducersJSONCallCount()).To(Equal(0))
 	})
 
-	It("FailsOpenWithNilAnsweredViewsWhenHistoryJSONErrors", func() {
+	It("FailsOpenWithNilAnsweredViewsWhenAnsweredReadErrors", func() {
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{}, nil)
-		store.HistoryJSONReturns(nil, errors.New("store down"))
+		store.AnsweredByProducersJSONReturns(nil, errors.New("store down"))
 		tracker := &recordingGateTracker{}
 		source := &parkedSessionSource{parked: map[string]struct{}{
 			"worker-1-aaaa": {},

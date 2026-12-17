@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	stdtime "time"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -79,7 +80,9 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 		} `json:"rows"`
 		Count *int `json:"count"`
 	} {
-		raw, err := os.ReadFile(filepath.Join("testdata", "who-needs-me-parity", fixture, "mapping.json"))
+		raw, err := os.ReadFile(
+			filepath.Join("testdata", "who-needs-me-parity", fixture, "mapping.json"),
+		)
 		Expect(err).To(BeNil())
 		var m map[string]struct {
 			Rows []struct {
@@ -114,15 +117,30 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 
 		provenance := &mocks.ProvenanceResolver{}
 		provenance.ResolveReturns(pkg.Provenances{})
+		// The raw capture ran against a stub `wezterm cli list` whose panes are
+		// 10, 20, 30 and 40 (COMMAND.md names 10/20/40; the board-missing row
+		// renders pane 30, so 30 is in the captured listing too). The liveness
+		// filter drops every row whose pane is absent from the live listing, so
+		// the Go side must present the same listing to keep parity.
 		panes := &mocks.PaneLister{}
-		panes.ListReturns(map[int]pkg.Pane{}, nil)
+		panes.ListReturns(map[int]pkg.Pane{
+			10: {PaneID: 10}, 20: {PaneID: 20}, 30: {PaneID: 30}, 40: {PaneID: 40},
+		}, nil)
 
+		// Pin the clock one hour after the fixture's frozen timestamp (1765000000)
+		// so every fixture record lies inside the open/recent window and the
+		// stuck tool marker is older than the 20-minute threshold; a live clock
+		// would age the 2025-12-06 records out of the population.
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(stdtime.Unix(1765000000+3600, 0))
+		})
 		reader := pkg.NewWhoNeedsMeReader(
 			store, provenance, panes,
 			pkg.NewTranscriptReader(filepath.Join(dir, "projects")),
 			filepath.Join(dir, "sessions"),
 			filepath.Join(dir, "state"),
-			libtime.NewCurrentDateTime(),
+			pkg.FixtureVaultClient(filepath.Join(dir, "Documents", "Obsidian", "Vault")), "Vault",
+			clock,
 		)
 		feed, err := reader.Read(ctx)
 		Expect(err).To(BeNil())
@@ -147,17 +165,33 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 		got := sections(feed)
 		mapping := mappingOf("populated")
 		for name, rows := range got {
-			path := filepath.Join("testdata", "who-needs-me-parity", "populated", "raw", name+".txt")
+			path := filepath.Join(
+				"testdata",
+				"who-needs-me-parity",
+				"populated",
+				"raw",
+				name+".txt",
+			)
 			if name == "idle" {
-				Expect(len(rows)).To(Equal(rawCount(path)), "idle count must match the raw script output")
-				Expect(len(rows)).To(BeNumerically(">", 0), "idle must be non-empty on the populated fixture")
+				Expect(
+					len(rows),
+				).To(Equal(rawCount(path)), "idle count must match the raw script output")
+				Expect(
+					len(rows),
+				).To(BeNumerically(">", 0), "idle must be non-empty on the populated fixture")
 				Expect(mapping[name].Count).NotTo(BeNil())
-				Expect(*mapping[name].Count).To(Equal(rawCount(path)), "mapping idle count must match raw")
+				Expect(
+					*mapping[name].Count,
+				).To(Equal(rawCount(path)), "mapping idle count must match raw")
 				continue
 			}
 			raw := rawRows(path)
-			Expect(feedRows(rows)).To(Equal(raw), "section %s must name the same rows as the raw script output", name)
-			Expect(raw).NotTo(BeEmpty(), "section %s must be non-empty on the populated fixture", name)
+			Expect(
+				feedRows(rows),
+			).To(Equal(raw), "section %s must name the same rows as the raw script output", name)
+			Expect(
+				raw,
+			).NotTo(BeEmpty(), "section %s must be non-empty on the populated fixture", name)
 			mapped := []string{}
 			for _, r := range mapping[name].Rows {
 				mapped = append(mapped, r.Pane+"|"+r.SessionID)
@@ -173,11 +207,15 @@ var _ = Describe("WhoNeedsMeReader parity fixtures", func() {
 		for name, rows := range got {
 			path := filepath.Join("testdata", "who-needs-me-parity", "empty", "raw", name+".txt")
 			if name == "idle" {
-				Expect(len(rows)).To(Equal(rawCount(path)), "idle count must match the raw script output")
+				Expect(
+					len(rows),
+				).To(Equal(rawCount(path)), "idle count must match the raw script output")
 				continue
 			}
 			raw := rawRows(path)
-			Expect(feedRows(rows)).To(Equal(raw), "section %s must name the same rows as the raw script output", name)
+			Expect(
+				feedRows(rows),
+			).To(Equal(raw), "section %s must name the same rows as the raw script output", name)
 			Expect(raw).To(BeEmpty(), "section %s must be empty on the empty fixture", name)
 		}
 	})

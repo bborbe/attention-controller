@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -214,6 +215,72 @@ func NewTranscriptReader(root string) TranscriptReader {
 	}
 }
 
+// transcriptStatTTL bounds how stale a cached os.Stat result may be when the
+// reader was built with a clock (NewTranscriptReaderWithStatCache). The wake
+// pass calls GateEvidence for every tracked session on every pass, and the
+// Stat alone measured 0.34 s (3.7 % of samples) in the after6 profile
+// (2026-12-17, 44 passes); a 2 s reuse is far inside the 10 s wake tick.
+const transcriptStatTTL = 2 * time.Second
+
+// transcriptStatCacheMax bounds the stat cache. A path is a session transcript,
+// so the working set is small, but the cache must not grow with every path the
+// process ever sees; reaching the bound clears it and the next call re-stats.
+const transcriptStatCacheMax = 1024
+
+// transcriptStatCacheEntry is one cached os.Stat result and the clock reading
+// it was taken at.
+type transcriptStatCacheEntry struct {
+	info os.FileInfo
+	err  error
+	at   libtime.DateTime
+}
+
+// NewTranscriptReaderWithStatCache is NewTranscriptReader with a short-lived
+// os.Stat cache keyed on the injected clock. Only the wake job's transcript
+// source uses it; every other caller keeps the stat-every-call reader.
+func NewTranscriptReaderWithStatCache(
+	root string,
+	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+) TranscriptReader {
+	return &transcriptReader{
+		root:       root,
+		readWindow: readTranscriptWindow,
+		readDelta:  readTailDelta,
+		statClock:  currentDateTimeGetter,
+	}
+}
+
+// statTranscript is os.Stat with the optional stat cache. With no clock
+// injected it is a plain os.Stat; with one, a result younger than
+// transcriptStatTTL is reused, and an error is cached the same way so a missing
+// file is not re-stat'ed per pass.
+func (r *transcriptReader) statTranscript(path string) (os.FileInfo, error) {
+	if r.statClock == nil {
+		return os.Stat(path)
+	}
+	now := r.statClock.Now()
+	r.statMu.Lock()
+	if entry, ok := r.statCache[path]; ok {
+		age := now.Sub(entry.at)
+		if age >= 0 && age < libtime.Duration(transcriptStatTTL) {
+			r.statMu.Unlock()
+			return entry.info, entry.err
+		}
+	}
+	r.statMu.Unlock()
+	info, err := os.Stat(path)
+	r.statMu.Lock()
+	if r.statCache == nil {
+		r.statCache = map[string]transcriptStatCacheEntry{}
+	}
+	if len(r.statCache) >= transcriptStatCacheMax {
+		r.statCache = map[string]transcriptStatCacheEntry{}
+	}
+	r.statCache[path] = transcriptStatCacheEntry{info: info, err: err, at: now}
+	r.statMu.Unlock()
+	return info, err
+}
+
 type transcriptReader struct {
 	root string
 
@@ -248,6 +315,12 @@ type transcriptReader struct {
 	channelAborts map[string]transcriptChannelAborts
 	// gateEvidence caches one session's gate facts, keyed on (size, mtime).
 	gateEvidence map[string]transcriptGateEvidenceCache
+
+	// statClock is the injected clock of the optional os.Stat cache; nil means
+	// no cache (every GateEvidence call stats the file).
+	statClock libtime.CurrentDateTimeGetter
+	statMu    sync.Mutex
+	statCache map[string]transcriptStatCacheEntry
 
 	// pathsMu guards the Paths cache below. It is deliberately SEPARATE from mu:
 	// a cache-miss glob holds it for the length of a whole-tree walk, and the
@@ -798,7 +871,7 @@ func (r *transcriptReader) GateEvidence(path string) TranscriptGateEvidence {
 	// calls this once per manager per pass — measured 2026-12-09 at 16 managers
 	// and a 2.467 s median pass, of which GateStates was 99.9 % — and the tail
 	// read is the whole cost. An unchanged transcript costs one Stat here.
-	info, statErr := os.Stat(path)
+	info, statErr := r.statTranscript(path)
 	if statErr == nil {
 		if cached, ok := r.cachedGateEvidence(path, info); ok {
 			return cached
