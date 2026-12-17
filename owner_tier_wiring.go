@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -50,5 +51,8 @@ func ownerTierFleetRegistry() pkg.FleetManagerRegistry {
 		glog.Warningf("resolve home dir for fleet registry failed: %v", err)
 		return nil
 	}
-	return pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home))
+	return pkg.NewFleetManagerRegistry(
+		pkg.DefaultWorkerManagerDir(home),
+		libtime.NewCurrentDateTime(),
+	)
 }
