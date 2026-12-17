@@ -56,9 +56,12 @@ absent from the wire, never a zero value standing in for one.
 `activity: unknown` is a **read verdict, never a written value**. No writer may set `activity` to
 `unknown`; a reader that finds `observed_at` older than the freshness window derives `unknown`
 itself (see *Freshness*). A stored `unknown` would be indistinguishable from a session that
-genuinely is unknown, and would outlive the window that produced it. `composer: unknown` is the
-one writable `unknown`: a pane read can genuinely fail, and the field table lists `unknown` among
-the composer's allowed values (`AC/pkg/session-record.go` `UnknownSessionRecordComposer`).
+genuinely is unknown, and would outlive the window that produced it.
+
+The one other `unknown` in the vocabulary is a different value with a different rule:
+`composer: unknown` IS writable, because a pane read can genuinely fail — the field table lists
+`unknown` among the composer's allowed values (`AC/pkg/session-record.go`
+`UnknownSessionRecordComposer`).
 
 `activity: idle` is never written while a turn is open. The turn boundary is the `result` event,
 not `message_stop` — `CS/pkg/supervisor_apply.go` ends a message, not a turn — so a writer that
@@ -94,7 +97,7 @@ manager's roster all read the same records.
   all, so the timer is what keeps it inside the window. The headless arm has no timer: it posts
   on each event the child's stream emits (`CS/pkg/session_record_writer.go` `publishRecord`), so
   a silent headless child is refreshed only by its next event.
-- **The freshness window is 60 s** — two writer ticks. One missed post still reads live; two
+- **The freshness window is 60 s** — two 30 s tab re-posts. One missed post still reads live; two
   consecutive missed posts read `unknown`. The value matches today's shipped
   `SESSION_HEARTBEAT_WINDOW` (default `60s`, `AC/main.go`), so stage 1 changes no reader's timing.
 - **`observed_at` is stamped by the store, never by the caller.** A writer that could declare its
@@ -194,7 +197,9 @@ no menu left to type the answer into.
   on a timer, and the controller never closes one — a question is closed when the session side
   observes it closed.
 - **`permission` and `choice`:** the evidence is the released tool call's result, or the answer
-  present in the transcript beyond the `transcript_offset` recorded when the question opened.
+  present in the transcript beyond the `transcript_offset` recorded when the question opened
+  (the contract's evidence rule; no writer posts `transcript_offset` or `closed.evidence` today —
+  see *Known differences*).
 - **`closer`:** the evidence is the transcript entry that started the session's next turn. The
   answer, or any other prompt arriving, ends the closer question.
 - **`closed.by`** names what closed it: an action id (the answer that was delivered), `pane` (an
@@ -229,10 +234,10 @@ needs.
 | `question.kind` | none | none | `permission` / `question` / `idle` | none | `Question.Kind` | `question` → `choice` or `closer` by the tool name; `idle` → `none` |
 | `question.text`, `.options` | none | none | `detail`, `options`, `questions` | `detail` | `Question.Input`, `.Questions[]` | none |
 | `question.opened_at` | none | none | `ts` | `asked_at` | `Question.RequestedAt` | none |
-| `question.channel` | none | none | none | `answer_mechanism` (board-rendered) | `Session.Controls` | headless `answer` → `permission-tool`, else `none`; `answer_mechanism` is a board control, not a channel — tab `open` |
+| `question.channel` | none | none | none | `answer_mechanism` (board-rendered) | `Session.Controls` | headless `answer` → `permission-tool`, else `none`; `answer_mechanism` is a board control, not a channel — tab `pane` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
 | `closed.*` | none | none | close line in `.events.jsonl` | `closed_at`, `close_reason` | the last close the child recorded | headless `closed.by` is the close path that fired; `close_reason` → `closed.by`; evidence `open` |
-| `composer` | none | none | none | none | n/a | a pane read at delivery time only; `dialog` has no source today |
-| `transcript_offset` | none | none | none | none | event `seq` (in memory) | headless `seq` → bytes read; tab `open` |
+| `composer` | none | none | none | none | n/a | a pane read at delivery time only; `dialog` has no source today; no writer posts `composer` (see *Known differences*) |
+| `transcript_offset` | none | none | none | none | event `seq` (in memory) | headless `seq` → bytes read; tab `open`; no writer posts `transcript_offset` (see *Known differences*) |
 | `observed_at` | `at` (store-stamped) | `spawned_at` (caller-stamped) | writer `ts` | `asked_at` | `child.lastEventAt` | only the heartbeat's `at` is store-stamped; the record takes that rule for all writes |
 
 ### The vocabulary, in one place
