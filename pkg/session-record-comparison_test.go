@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
 )
 
@@ -168,6 +169,15 @@ var _ = Describe("Session record comparison", func() {
 		input.Ledger = pkg.SessionLedgerEntries{cluster}
 
 		Expect(compare(input).Disagreements).To(BeEmpty())
+	})
+
+	It("reports ledger.task when the anchors differ", func() {
+		input := agreeingInput()
+		other := ledgerEntry()
+		other.Task = otherTitle
+		input.Ledger = pkg.SessionLedgerEntries{other}
+
+		Expect(classesOf(compare(input))).To(Equal([]string{"ledger.task"}))
 	})
 
 	It("reports attention.question when the record holds a question no card matches", func() {
@@ -385,7 +395,170 @@ var _ = Describe("Session record comparison", func() {
 		Expect(comparedValue(registry, "tab")).To(BeNumerically("==", 1))
 		Expect(comparedValue(registry, "headless")).To(BeNumerically("==", 0))
 	})
+
+	// The known positive SC1 names: the JOB's own read path, not just the pure
+	// comparison function. Four records, one disagreement per store pair; the job
+	// reads each store, compares, and moves exactly that pair's class counter by
+	// one. A job wired to an empty ledger, attention or wrapper map would fail
+	// this spec.
+	It(
+		"moves each store pair's class counter by exactly one through the job's own read path",
+		func() {
+			registry := prometheus.NewRegistry()
+			metrics := pkg.NewSessionRecordComparisonMetrics(registry)
+
+			observedAt := libtime.NewCurrentDateTime().Now()
+			headless := func(sid string) pkg.SessionRecord {
+				return pkg.SessionRecord{
+					SessionID:   sid,
+					Role:        pkg.WorkerSessionRecordRole,
+					Task:        taskTitle,
+					Vault:       vaultName,
+					SessionType: pkg.HeadlessSessionRecordSessionType,
+					Location: &pkg.SessionRecordLocation{
+						Host: pkg.LocalSessionRecordLocationHost,
+					},
+					Activity:   pkg.IdleSessionRecordActivity,
+					ObservedAt: observedAt,
+				}
+			}
+			hb := func(sid string) pkg.SessionHeartbeat {
+				return pkg.SessionHeartbeat{
+					SessionID: sid,
+					Task:      taskTitle,
+					Vault:     vaultName,
+					Location:  pkg.LocalSessionHeartbeatLocation,
+					State:     pkg.IdleSessionHeartbeatState,
+					Source:    pkg.MCPTimerSessionHeartbeatSource,
+					At:        observedAt,
+				}
+			}
+			le := func(sid string) pkg.SessionLedgerEntry {
+				return pkg.SessionLedgerEntry{
+					SessionID: sid,
+					AgentID:   "agent_1",
+					Label:     "worker",
+					Mode:      "headless",
+					Role:      "agent",
+					Task:      taskTitle,
+					Vault:     vaultName,
+					Location:  pkg.LocalSessionHeartbeatLocation,
+					SpawnedAt: observedAt,
+				}
+			}
+
+			const (
+				heartbeatBusyID = "5f2a1c34-0000-4000-8000-0000000001a1"
+				ledgerTaskID    = "5f2a1c34-0000-4000-8000-0000000001b1"
+				questionID      = "5f2a1c34-0000-4000-8000-0000000001c1"
+				wrapperBusyID   = "5f2a1c34-0000-4000-8000-0000000001d1"
+			)
+
+			records := pkg.SessionRecords{
+				headless(heartbeatBusyID),
+				headless(ledgerTaskID),
+				headless(questionID),
+				headless(wrapperBusyID),
+			}
+			records[2].Question = &pkg.SessionRecordQuestion{
+				ID:      "toolu_01",
+				Kind:    pkg.PermissionSessionRecordQuestionKind,
+				Channel: pkg.PermissionToolSessionRecordQuestionChannel,
+			}
+
+			busyHeartbeat := hb(heartbeatBusyID)
+			busyHeartbeat.State = pkg.BusySessionHeartbeatState
+			heartbeats := pkg.SessionHeartbeats{
+				busyHeartbeat,
+				hb(ledgerTaskID),
+				hb(questionID),
+				hb(wrapperBusyID),
+			}
+			otherTaskLedger := le(ledgerTaskID)
+			otherTaskLedger.Task = otherTitle
+			ledger := pkg.SessionLedgerEntries{
+				le(heartbeatBusyID),
+				otherTaskLedger,
+				le(questionID),
+				le(wrapperBusyID),
+			}
+
+			recordStore := &mocks.SessionRecordStore{}
+			recordStore.ListReturns(records, nil)
+			heartbeatStore := &mocks.SessionHeartbeatStore{}
+			heartbeatStore.ListReturns(heartbeats, nil)
+			ledgerStore := &mocks.SessionLedgerStore{}
+			ledgerStore.ListReturns(ledger, nil)
+			attentionStore := &mocks.AttentionStore{}
+			attentionStore.ReadReturns(pkg.Items{}, nil)
+
+			wrapper := &perSessionWrapper{
+				fakeWrapper: &fakeWrapper{state: pkg.WrapperProbeOK},
+				sessions: map[string]pkg.WrapperSession{
+					heartbeatBusyID: {State: "idle", Mode: "headless"},
+					ledgerTaskID:    {State: "idle", Mode: "headless"},
+					questionID:      {State: "idle", Mode: "headless"},
+					wrapperBusyID:   {State: "generating", Mode: "headless"},
+				},
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			jobDone := make(chan error, 1)
+			go func() {
+				jobDone <- pkg.NewSessionRecordComparisonJob(
+					recordStore,
+					heartbeatStore,
+					ledgerStore,
+					attentionStore,
+					wrapper,
+					metrics,
+					libtime.NewCurrentDateTime(),
+					libtime.Duration(60*stdtime.Second),
+					stdtime.Hour,
+				)(ctx)
+			}()
+
+			Eventually(func() float64 {
+				return comparedValue(registry, "headless")
+			}, 2*stdtime.Second, 10*stdtime.Millisecond).Should(BeNumerically("==", 4))
+			cancel()
+			Eventually(jobDone, 2*stdtime.Second).Should(Receive(BeNil()))
+
+			Expect(counterValue(registry, "heartbeat.activity")).To(BeNumerically("==", 1))
+			Expect(counterValue(registry, "ledger.task")).To(BeNumerically("==", 1))
+			Expect(counterValue(registry, "attention.question")).To(BeNumerically("==", 1))
+			Expect(counterValue(registry, "wrapper.activity")).To(BeNumerically("==", 1))
+			for _, class := range pkg.AvailableSessionRecordComparisonClasses {
+				switch class {
+				case pkg.HeartbeatActivitySessionRecordComparisonClass,
+					pkg.LedgerTaskSessionRecordComparisonClass,
+					pkg.AttentionQuestionSessionRecordComparisonClass,
+					pkg.WrapperActivitySessionRecordComparisonClass:
+					continue
+				}
+				Expect(counterValue(registry, class.String())).To(BeNumerically("==", 0))
+			}
+		},
+	)
 })
+
+// perSessionWrapper overrides fakeWrapper's single-session Probe so the job
+// spec can script a different wrapper state per session id.
+type perSessionWrapper struct {
+	*fakeWrapper
+	sessions map[string]pkg.WrapperSession
+}
+
+func (p *perSessionWrapper) Probe(
+	_ context.Context,
+	sessionID string,
+) (pkg.WrapperProbeState, *pkg.WrapperSession) {
+	if session, found := p.sessions[sessionID]; found {
+		return pkg.WrapperProbeOK, &session
+	}
+	return pkg.WrapperProbeOK, nil
+}
 
 // labelledCounterValue reads one labelled counter series back out of a gathered
 // registry, so a spec asserts on what /metrics would serve rather than on the
