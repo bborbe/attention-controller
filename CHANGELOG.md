@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the evidence probe resolves a vault-path claim through vault-api instead of `os.Stat` on the vault file.** `EvidenceObserved` stat'd a parked item's absolute-path claim directly (`pkg/attention-evidence.go:251`), and a live `fs_usage` trace showed 8 `lstat64` hits on `25 Tasks/...` paths from the sweep (2026-12-16). A claim under the configured vault root now maps to its vault-relative page path and is checked with `vaultapi.PageLookup.PageExists`; a nil lookup or failed read is unobserved (fail closed), never a fallback to `os.Stat`. A path outside the vault root is still stat'd. Change set: `pkg/attention-evidence.go`, `pkg/attention-store-impl.go`, `pkg/attention-store-evidence.go`, `main.go`, tests, `CHANGELOG.md`. Task: 5704d802-6014-42c9-87d9-acffe1df58f7
+
 ## v0.165.12
 
 - refactor: **the last four production frontmatter readers in `attention-controller` read typed vault-api fields instead of parsing page frontmatter.** `pkg/sweep-gate-resolve.go` takes `SessionIDs` from the list projection's `TaskItem.MetricsSessions`; `pkg/vaultapi/pages.go` resolves a goal's topic from the typed `GoalItem.Topics` instead of scanning `---` fences; `cmd/attention-ask`'s `findTaskBySession` reads `ListTasks` (status, claude_session_id, path, vault) through vault-api instead of parsing task files; and `cmd/census-manager-mode` scans the typed task/goal/topic lists instead of reading vault directories. `parseSimpleFrontmatter`, `frontmatterTopics`, `frontmatterLines` and the census `fmRe` parser are deleted. Change set: `pkg/sweep-gate-resolve.go`, `pkg/vaultapi/client.go`, `pkg/vaultapi/pages.go`, `cmd/attention-ask/post_routing_guards.go`, `cmd/census-manager-mode/main.go`, tests, `CHANGELOG.md`. Task: 86572b4f-f942-44b6-867f-ec127086d693

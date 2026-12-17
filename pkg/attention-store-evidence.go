@@ -476,7 +476,7 @@ func (a *attentionStore) probeWithinBudget(
 		}
 		verdicts = append(verdicts, evidenceVerdict{
 			key:        item.key,
-			observed:   EvidenceAllObserved(ctx, item.claims, a.evidenceRunner),
+			observed:   EvidenceAllObserved(ctx, item.claims, a.evidenceRunner, a.evidenceVault),
 			targetGone: a.targetGone(ctx, item.livenessRef),
 			deadline:   item.deadline,
 		})
