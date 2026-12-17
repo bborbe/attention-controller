@@ -331,3 +331,21 @@ func (p *wakePass) provenanceFor(items Items) Provenances {
 	}
 	return p.provenance
 }
+
+// childrenBySpawner indexes the ledger's non-manager children by their spawner
+// session id once per pass. A manager-role child is excluded here for the same
+// reason trackedFor skips it: it tracks its own session, so listing it under
+// its spawner would make two managers observe the same park card.
+func childrenBySpawner(owners map[string]SessionLedgerEntry) map[string][]string {
+	children := make(map[string][]string, len(owners))
+	for sessionID, entry := range owners {
+		if entry.SpawnerSessionID == "" {
+			continue
+		}
+		if entry.Role == managerLedgerRole {
+			continue
+		}
+		children[entry.SpawnerSessionID] = append(children[entry.SpawnerSessionID], sessionID)
+	}
+	return children
+}
