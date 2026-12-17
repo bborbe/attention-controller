@@ -11,10 +11,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // EvidenceDeadline is how long a `done`-class claim may wait unobserved before
@@ -203,21 +206,39 @@ func DefaultEvidenceRunner(ctx context.Context, name string, args ...string) (st
 	return strings.TrimSpace(string(out)), err
 }
 
-// EvidenceVaultLookup reports whether a page exists in the vault, through
-// vault-api. It is the narrow read the evidence probe uses for claims that name
-// a path under the configured vault root — the probe never stats a vault file
-// itself.
-type EvidenceVaultLookup interface {
-	PageExists(ctx context.Context, vault, path string) (bool, error)
-}
-
 // EvidenceVault is the vault an evidence probe resolves vault-path claims
 // against. A claim naming a path under one of its roots is checked through
 // Lookup (vault-api) — the probe never calls os.Stat on a vault path.
 type EvidenceVault struct {
-	roots  []string
+	dir    string
 	name   string
-	lookup EvidenceVaultLookup
+	lookup vaultapi.PageLookup
+	roots  []string
+	cache  *vaultRootCache
+}
+
+// vaultRootCache shares the canonical vault root between copies of an
+// EvidenceVault, so a construction-time symlink resolution that failed (the
+// vault target was absent at boot) is retried lazily and resolved once.
+type vaultRootCache struct {
+	mu       sync.Mutex
+	resolved string
+}
+
+// canonicalRoot returns the symlink-resolved vault directory, retrying the
+// resolution until it succeeds. An empty string means it could not be resolved.
+func (c *vaultRootCache) canonicalRoot(dir string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.resolved != "" {
+		return c.resolved
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ""
+	}
+	c.resolved = filepath.Clean(resolved)
+	return c.resolved
 }
 
 // WithEvidenceVault attaches the vault the evidence probe resolves vault-path
@@ -239,38 +260,64 @@ func (o evidenceVaultOption) applyAttentionStoreOption(store *attentionStore) {
 
 // NewEvidenceVault builds the vault-path resolver for the evidence probe.
 //
-// ⚠️ The vault root is resolved to its canonical form ONCE here, at
-// construction, never per probe: resolving symlinks calls lstat on the path,
-// which is the very syscall this resolver exists to keep off the vault.
-func NewEvidenceVault(vaultDir, vaultName string, lookup EvidenceVaultLookup) EvidenceVault {
+// ⚠️ The vault root is resolved to its canonical form here, at construction, so
+// the per-probe path never calls EvalSymlinks (which lstats the path). When the
+// target is absent at boot the resolution is retried lazily on the first probe
+// that misses every root, and cached once it succeeds.
+func NewEvidenceVault(vaultDir, vaultName string, lookup vaultapi.PageLookup) EvidenceVault {
 	trimmed := strings.TrimSpace(vaultDir)
 	if trimmed == "" {
 		return EvidenceVault{name: strings.TrimSpace(vaultName), lookup: lookup}
 	}
 	clean := filepath.Clean(trimmed)
-	roots := []string{clean}
+	vault := EvidenceVault{
+		dir:    clean,
+		name:   strings.TrimSpace(vaultName),
+		lookup: lookup,
+		roots:  []string{clean},
+		cache:  &vaultRootCache{},
+	}
+	if vault.name == "" {
+		vault.name = filepath.Base(clean)
+	}
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		resolved = filepath.Clean(resolved)
+		vault.cache.resolved = resolved
 		if resolved != clean {
-			roots = append(roots, resolved)
+			vault.roots = append(vault.roots, resolved)
 		}
 	}
-	name := strings.TrimSpace(vaultName)
-	if name == "" {
-		name = filepath.Base(clean)
-	}
-	return EvidenceVault{roots: roots, name: name, lookup: lookup}
+	return vault
 }
 
 // relativePagePath reports whether claim names a path under the vault root, and
 // if so returns it as a vault-relative page path (`25 Tasks/Foo.md`). An empty
 // page path with true means the vault root itself — a directory, never a page.
 func (v EvidenceVault) relativePagePath(claim string) (string, bool) {
-	if len(v.roots) == 0 {
+	if v.dir == "" {
 		return "", false
 	}
 	cleaned := filepath.Clean(claim)
-	for _, root := range v.roots {
+	if pagePath, ok := matchVaultRoot(cleaned, v.roots); ok {
+		return pagePath, true
+	}
+	// ⚠️ Lazy retry: when the vault target was absent at boot EvalSymlinks failed
+	// at construction, so a claim naming the canonical path would miss every root
+	// and fall through to os.Stat. Retry until the root resolves, then cache it.
+	if v.cache != nil {
+		if resolved := v.cache.canonicalRoot(v.dir); resolved != "" {
+			if pagePath, ok := matchVaultRoot(cleaned, []string{resolved}); ok {
+				return pagePath, true
+			}
+		}
+	}
+	return "", false
+}
+
+// matchVaultRoot reports whether cleaned sits under one of roots, returning the
+// vault-relative page path (empty with true for the root directory itself).
+func matchVaultRoot(cleaned string, roots []string) (string, bool) {
+	for _, root := range roots {
 		if cleaned == root {
 			return "", true
 		}

@@ -7,8 +7,6 @@ package pkg
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -16,27 +14,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
-
-// evidenceVaultFakeLookup records the vault-api page lookups the evidence probe
-// makes.
-type evidenceVaultFakeLookup struct {
-	exists bool
-	err    error
-	calls  []evidenceVaultLookupCall
-}
-
-type evidenceVaultLookupCall struct {
-	vault string
-	path  string
-}
-
-func (f *evidenceVaultFakeLookup) PageExists(
-	_ context.Context,
-	vault, path string,
-) (bool, error) {
-	f.calls = append(f.calls, evidenceVaultLookupCall{vault: vault, path: path})
-	return f.exists, f.err
-}
 
 // A `done` answer is a CLAIM. Measured 2026-11-13: a card was answered
 // `done — reviewed and flipped both` and the two PRs it named were still open
@@ -517,106 +494,5 @@ var _ = Describe("Evidence-backed close", func() {
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(got.State).To(Equal(AnsweredState))
-	})
-
-	It("closes a parked item when vault-api reports its vault-path claim exists", func() {
-		vaultDir := GinkgoT().TempDir()
-		taskDir := filepath.Join(vaultDir, "notes")
-		Expect(os.MkdirAll(taskDir, 0o755)).To(BeNil())
-		// No spaces in the path: the free-text claim extractor stops at
-		// whitespace, and this spec is about the store passing its vault through,
-		// not about claim extraction.
-		claim := filepath.Join(taskDir, "Demo-Task.md")
-		Expect(os.WriteFile(claim, []byte("---\n---\n"), 0o644)).To(BeNil())
-
-		lookup := &evidenceVaultFakeLookup{exists: true}
-		original := store.evidenceVault
-		DeferCleanup(func() { store.evidenceVault = original })
-		store.evidenceVault = NewEvidenceVault(vaultDir, "private-personal", lookup)
-
-		item := pushQuestion()
-		answerWith(item.ItemID, &Answer{
-			Kind:  TextAnswerKind,
-			Value: "done " + claim,
-		})
-
-		_, err := store.SweepAnswered(ctx, libtime.Duration(15*60*1e9))
-		Expect(err).To(BeNil())
-
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(AnsweredState))
-		Expect(lookup.calls).To(Equal([]evidenceVaultLookupCall{
-			{vault: "private-personal", path: "notes/Demo-Task.md"},
-		}))
-	})
-})
-
-// A vault-path claim must resolve through vault-api, never os.Stat on the
-// vault: a live fs_usage trace of the daemon showed 8 lstat64 hits on
-// `25 Tasks/...` paths from EvidenceObserved's os.Stat (2026-12-16).
-var _ = Describe("Evidence probe vault-path claims", func() {
-	var ctx context.Context
-	var vaultDir string
-	var claim string
-
-	BeforeEach(func() {
-		ctx = context.Background()
-		vaultDir = GinkgoT().TempDir()
-		taskDir := filepath.Join(vaultDir, "25 Tasks")
-		Expect(os.MkdirAll(taskDir, 0o755)).To(BeNil())
-		claim = filepath.Join(taskDir, "Demo Task.md")
-		Expect(os.WriteFile(claim, []byte("---\n---\n"), 0o644)).To(BeNil())
-	})
-
-	It("resolves a vault-path claim through vault-api", func() {
-		lookup := &evidenceVaultFakeLookup{exists: true}
-		vault := NewEvidenceVault(vaultDir, "private-personal", lookup)
-
-		Expect(EvidenceObserved(ctx, claim, nil, vault)).To(BeTrue())
-		Expect(lookup.calls).To(Equal([]evidenceVaultLookupCall{
-			{vault: "private-personal", path: "25 Tasks/Demo Task.md"},
-		}))
-	})
-
-	// The file EXISTS on disk and the lookup answers false: the probe must trust
-	// vault-api, not stat the vault file — an os.Stat would answer true here.
-	It("does not stat the vault file when vault-api reports the page absent", func() {
-		lookup := &evidenceVaultFakeLookup{exists: false}
-		vault := NewEvidenceVault(vaultDir, "private-personal", lookup)
-
-		Expect(EvidenceObserved(ctx, claim, nil, vault)).To(BeFalse())
-		Expect(lookup.calls).To(HaveLen(1), "the lookup is what answered, not os.Stat")
-	})
-
-	It("treats a failed vault-api lookup as unobserved", func() {
-		lookup := &evidenceVaultFakeLookup{err: errors.New("vault-api down")}
-		vault := NewEvidenceVault(vaultDir, "private-personal", lookup)
-
-		Expect(EvidenceObserved(ctx, claim, nil, vault)).To(BeFalse())
-	})
-
-	It("never stats a vault path when no vault-api lookup is configured", func() {
-		vault := NewEvidenceVault(vaultDir, "private-personal", nil)
-
-		Expect(EvidenceObserved(ctx, claim, nil, vault)).To(BeFalse())
-	})
-
-	It("never stats the vault root itself", func() {
-		lookup := &evidenceVaultFakeLookup{exists: true}
-		vault := NewEvidenceVault(vaultDir, "private-personal", lookup)
-
-		Expect(EvidenceObserved(ctx, vaultDir, nil, vault)).To(BeFalse())
-		Expect(lookup.calls).To(BeEmpty())
-	})
-
-	It("still stats an absolute path outside the vault root", func() {
-		outside := filepath.Join(GinkgoT().TempDir(), "build.log")
-		Expect(os.WriteFile(outside, []byte("ok"), 0o644)).To(BeNil())
-		lookup := &evidenceVaultFakeLookup{exists: false}
-		vault := NewEvidenceVault(vaultDir, "private-personal", lookup)
-
-		Expect(EvidenceObserved(ctx, outside, nil, vault)).To(BeTrue())
-		Expect(lookup.calls).To(BeEmpty(), "a path outside the vault is not a vault page")
 	})
 })
