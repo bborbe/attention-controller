@@ -32,7 +32,7 @@ const (
 	// under `StartInterval 60` in com.bborbe.fleet-digest-notify.
 	FleetDigestNotifyDefaultInterval = 60 * time.Second
 
-	// The two exit codes fleet-digest.py --check uses to report a RESULT rather
+	// The two exit codes the staleness engine uses to report a RESULT rather
 	// than a failure: 0 is a healthy round, 10 is a lapsed one. Every other code
 	// means the check itself did not complete.
 	fleetDigestCheckHealthyCode = 0
@@ -56,7 +56,7 @@ const (
 
 	// The three names inside the state directory, unchanged from the shell job.
 	// ⚠️ The layout is kept rather than redesigned: `alert` is the dead-man's
-	// switch fleet-digest.py --stale reads, and a renamed file would silently
+	// switch the staleness watcher reads, and a renamed file would silently
 	// disable it.
 	fleetDigestLedgerFileName = "ledger.txt"
 	fleetDigestStreakFileName = "failed-streak"

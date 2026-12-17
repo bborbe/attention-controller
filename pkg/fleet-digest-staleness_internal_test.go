@@ -171,12 +171,37 @@ var _ = Describe("fleet digest staleness checker", func() {
 			Expect(result.Output).To(ContainSubstring("FAILED(rc=2)"))
 		})
 
+		It("keeps persistent failures observed instead of tripping the resume guard", func() {
+			seedTick(base.Add(-60 * time.Second))
+			checker = NewFleetDigestStalenessChecker(
+				filepath.Join(digestDir, "missing"),
+				stateDir,
+				1080,
+				60,
+				now,
+			)
+			for i := 0; i < 4; i++ {
+				current = base.Add(time.Duration(i) * time.Minute)
+				result := check()
+				Expect(result.ExitCode).To(Equal(fleetDigestExitFailed))
+				Expect(result.Output).To(ContainSubstring("FAILED(rc=2)"))
+			}
+		})
+
 		It("treats a gap over 2 x tick as a resume and resets the baseline", func() {
 			seedTick(base.Add(-5 * time.Minute))
 			writeDigest("a.digest", "snapshot written: 2026-12-17T08:00:00Z\n", current)
 			result := check()
 			Expect(result.ExitCode).To(Equal(0))
 			Expect(result.Output).To(ContainSubstring("UNOBSERVED gap=300s"))
+		})
+	})
+
+	Describe("default wiring", func() {
+		It("builds the job with the in-process checker", func() {
+			job, err := NewDefaultFleetDigestNotifyJob(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(job).NotTo(BeNil())
 		})
 	})
 

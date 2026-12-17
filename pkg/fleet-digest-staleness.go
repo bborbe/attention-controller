@@ -153,6 +153,10 @@ func (c *fleetDigestStalenessChecker) Check(
 	}
 	state, detail, epoch, err := c.evaluate(ctx)
 	if err != nil {
+		// ⚠️ Record the tick even on FAILED: without it, a persistent failure
+		// leaves the last tick older than 2 x TICK and the next poll trips the
+		// resume guard into a healthy UNOBSERVED, clearing the notify streak.
+		c.recordTick()
 		c.writeHeartbeat(fleetDigestExitFailed)
 		return FleetDigestCheckResult{
 			ExitCode: fleetDigestExitFailed,
@@ -397,7 +401,16 @@ func (c *fleetDigestStalenessChecker) recordTick() {
 		builder.WriteString(strconv.FormatFloat(tick, 'f', 3, 64))
 		builder.WriteString("\n")
 	}
-	_ = c.writeAtomic(c.statePath(fleetDigestTicksFile), builder.String())
+	if err := c.writeAtomic(
+		c.statePath(fleetDigestTicksFile),
+		builder.String(),
+	); err != nil {
+		fleetDigestNotifyErrorf(
+			"job=%s action=ticks_error error=%v",
+			fleetDigestNotifyJobName,
+			err,
+		)
+	}
 }
 
 // readTicks reads the recorded tick times; any error is an empty history.
@@ -465,7 +478,14 @@ func (c *fleetDigestStalenessChecker) writeNotified(
 
 // clearNotified removes the notified marker; absent is done.
 func (c *fleetDigestStalenessChecker) clearNotified() {
-	_ = os.Remove(c.statePath(fleetDigestNotifiedFile))
+	if err := os.Remove(c.statePath(fleetDigestNotifiedFile)); err != nil &&
+		!os.IsNotExist(err) {
+		fleetDigestNotifyErrorf(
+			"job=%s action=notified_error error=%v",
+			fleetDigestNotifyJobName,
+			err,
+		)
+	}
 }
 
 // writeHeartbeat records the watcher's own liveness.
@@ -493,13 +513,22 @@ func (c *fleetDigestStalenessChecker) statePath(name string) string {
 // writeAtomic writes text to path through a temporary sibling and rename.
 func (c *fleetDigestStalenessChecker) writeAtomic(path, text string) error {
 	if err := os.MkdirAll(c.stateDir, 0o750); err != nil {
-		return err
+		return berrors.Wrapf(
+			context.Background(), err, "create state dir '%s' failed", c.stateDir,
+		)
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
-		return err
+		return berrors.Wrapf(
+			context.Background(), err, "write '%s' failed", tmp,
+		)
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return berrors.Wrapf(
+			context.Background(), err, "rename '%s' to '%s' failed", tmp, path,
+		)
+	}
+	return nil
 }
 
 // nowUnix returns the current time as epoch seconds.
