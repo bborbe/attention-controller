@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.16
 
 - perf: **the wake job's transcript reader caches its `os.Stat` result for 2 s (`NewTranscriptReaderWithStatCache`), so `GateEvidence` does not stat every tracked transcript on every pass.** Measured 2026-12-17 in the after6 profile on v0.165.13 (44 passes / 30 s, wake 1.07 s = 11.75 % of samples): `GateEvidence` 0.38 s, of which `os.Stat` 0.34 s (3.7 % of samples). Only the wake job's transcript source uses the cached reader; every other caller keeps the stat-every-call reader. Also `reapExpiredHeldParkCards` retires a held park card whose delivery attempt is `ExpiredOutcome` (the arm found the park gone, the answer can never be delivered) with arm `manager-wake` — measured 2026-12-17: `park:4adb7867` stayed open 11 h after the operator's answer, failing the SC1 suppression probe. Change set: `pkg/transcript-reader.go`, `pkg/manager-wake-job.go`, `pkg/manager-wake-orphan-park.go`, `manager_wake_wiring.go`, `pkg/transcript-reader_internal_test.go`, `pkg/manager-wake-orphan-park_internal_test.go`, `docs/manager-wake.md`, `CHANGELOG.md`. Task: c1d2e3f4-5a6b-47c8-9d0e-1f2a3b4c5d6e
 
