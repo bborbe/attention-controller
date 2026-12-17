@@ -267,6 +267,26 @@ leaves the union view nil, which suppresses the re-post rather than firing it. T
 pass — no cache is carried across passes, so a fresh answer is seen on the next pass. Its duration
 is added to `storeviews_s` in `pass_elapsed`.
 
+### The pass's other per-pass costs
+
+Five reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+pass actually needs:
+
+- **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
+  (`List`) and looks up each tracked session from it, instead of `Get` per session (one
+  `os.ReadFile` per tracked session per pass).
+- **Tracked set and gate-state projection** — `trackedFor(manager)` and `statesFor(manager)` are
+  memoised on the pass (`trackedCache` / `statesCache`); `trackedFor` scanned the whole ledger
+  row map up to four times per manager per pass.
+- **Fleet-manager registrations** — `fleetManagerRegistry` caches its directory read for 10 s
+  (`fleetManagerRegistryTTL`), the same order as the wake tick; the pass resolves the Fleet
+  Manager on every pass.
+- **Provenance** — resolved lazily in `provenanceFor`, only for the items a wake line is built
+  for (`managerWakeBatchLine` reads `SessionName`); a pass that types nothing resolves none.
+- **Wake-event prune** — `PruneWakeEvents` runs a read-only check first and opens its write
+  transaction only when something is actually expired; the wake pass calls it every pass and a
+  bbolt `Update` commits (fsync) even when it deletes nothing.
+
 
 ## The wake budget
 

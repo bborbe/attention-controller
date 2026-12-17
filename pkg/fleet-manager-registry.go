@@ -10,13 +10,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	stdtime "time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
 // fleetManagerBranch is the `branch` value a Fleet Manager registration carries.
 // It is the same constant the Python filter's `FLEET_BRANCH` holds.
 const fleetManagerBranch = "fleet"
+
+// fleetManagerRegistryTTL bounds how stale a cached registration list may be.
+//
+// ⚠️ The wake pass asks for the registrations on EVERY pass, and the wake loop
+// runs far faster than its 10 s tick when change signals arrive — 66 passes in
+// 30 s at the after4 profile, where Registrations (a ReadDir plus one ReadFile
+// per registration) measured 0.12 s (1.5 % of samples). Registrations change
+// rarely, and a 10 s TTL is no staler than the tick that resolves the manager in
+// the first place.
+const fleetManagerRegistryTTL = 10 * stdtime.Second
 
 // FleetManagerRegistration is one `branch: fleet` record from the worker-manager
 // state directory.
@@ -44,8 +57,14 @@ type FleetManagerRegistry interface {
 }
 
 // NewFleetManagerRegistry reads `<workerManagerDir>/*.json`.
-func NewFleetManagerRegistry(workerManagerDir string) FleetManagerRegistry {
-	return &fleetManagerRegistry{dir: workerManagerDir}
+func NewFleetManagerRegistry(
+	workerManagerDir string,
+	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+) FleetManagerRegistry {
+	return &fleetManagerRegistry{
+		dir:                   workerManagerDir,
+		currentDateTimeGetter: currentDateTimeGetter,
+	}
 }
 
 // DefaultWorkerManagerDir is where the manager registrations live.
@@ -60,14 +79,41 @@ func DefaultWorkerManagerDir(home string) string {
 }
 
 type fleetManagerRegistry struct {
-	dir string
+	dir                   string
+	currentDateTimeGetter libtime.CurrentDateTimeGetter
+	mu                    sync.Mutex
+	// cached is the last read of the directory, reused while cachedAt is within
+	// fleetManagerRegistryTTL. loaded distinguishes an empty read from no read.
+	cached   []FleetManagerRegistration
+	cachedAt libtime.DateTime
+	loaded   bool
 }
 
-// Registrations implements FleetManagerRegistry.
-func (r *fleetManagerRegistry) Registrations(_ context.Context) []FleetManagerRegistration {
+// Registrations implements FleetManagerRegistry. The lock is held across the
+// directory read so concurrent callers share one refresh rather than each
+// re-reading the directory. The returned slice is shared and read-only.
+func (r *fleetManagerRegistry) Registrations(ctx context.Context) []FleetManagerRegistration {
 	if r.dir == "" {
 		return nil
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.currentDateTimeGetter.Now()
+	age := now.Sub(r.cachedAt)
+	if r.loaded && age >= 0 && age < libtime.Duration(fleetManagerRegistryTTL) {
+		return r.cached
+	}
+	registrations := r.readRegistrations(ctx)
+	r.cached = registrations
+	r.cachedAt = now
+	r.loaded = true
+	return registrations
+}
+
+// readRegistrations scans the directory once, reading every *.json record.
+func (r *fleetManagerRegistry) readRegistrations(
+	_ context.Context,
+) []FleetManagerRegistration {
 	entries, err := os.ReadDir(r.dir)
 	if err != nil {
 		glog.V(2).Infof("fleet registry: read %s failed: %v", r.dir, err)

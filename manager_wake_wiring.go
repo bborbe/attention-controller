@@ -41,7 +41,10 @@ func fleetManagerRegistryOrNil() pkg.FleetManagerRegistry {
 		glog.Warningf("resolve home dir for fleet registry failed: %v", err)
 		return nil
 	}
-	return pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home))
+	return pkg.NewFleetManagerRegistry(
+		pkg.DefaultWorkerManagerDir(home),
+		libtime.NewCurrentDateTime(),
+	)
 }
 
 // attentionWrapperClient builds the ONE wrapper client the settle arm, the
@@ -116,7 +119,10 @@ func managerWakeFleetOption() pkg.ManagerWakeOption {
 		return pkg.WithManagerWakeFleetRegistry(nil)
 	}
 	return pkg.WithManagerWakeFleetRegistry(
-		pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home)),
+		pkg.NewFleetManagerRegistry(
+			pkg.DefaultWorkerManagerDir(home),
+			libtime.NewCurrentDateTime(),
+		),
 	)
 }
 

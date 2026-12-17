@@ -145,6 +145,9 @@ func (p *wakePass) trackedSessions() []string {
 // statesFor projects the pass's shared reading onto one manager's tracked set,
 // in the order GateStates would have returned it.
 func (p *wakePass) statesFor(manager string) ManagerGateStates {
+	if cached, ok := p.statesCache[manager]; ok {
+		return cached
+	}
 	tracked := p.trackedFor(manager)
 	states := make(ManagerGateStates, 0, len(tracked))
 	for _, sessionID := range tracked {
@@ -152,6 +155,10 @@ func (p *wakePass) statesFor(manager string) ManagerGateStates {
 			states = append(states, state)
 		}
 	}
+	if p.statesCache == nil {
+		p.statesCache = map[string]ManagerGateStates{}
+	}
+	p.statesCache[manager] = states
 	return states
 }
 
@@ -289,3 +296,38 @@ func managerOpenView(items Items) *ManagerOpenView {
 // managerAnswerView lives in manager-answer-view.go: it takes the page BODY and
 // decodes it narrowly, which is why prepareAnsweredUnion hands it AnsweredByProducersJSON's
 // output rather than a decoded `Items`.
+
+// provenanceFor resolves the provenance of the given items, caching each item
+// for the rest of the pass.
+//
+// ⚠️ Resolved LAZILY, only for the items a wake line is built for. Provenance is
+// consumed nowhere except managerWakeBatchLine, so a pass that types nothing
+// needs none — while resolving all pass items every pass measured 0.12 s (1.5 %
+// of samples) in the after4 profile (2026-12-16), including the per-producer
+// event-log reads and the uncovered-session coverage check.
+func (p *wakePass) provenanceFor(items Items) Provenances {
+	if p.job.provenance == nil {
+		return nil
+	}
+	if p.provenance == nil {
+		p.provenance = make(Provenances)
+	}
+	if p.provenanceAsked == nil {
+		p.provenanceAsked = map[ItemID]struct{}{}
+	}
+	missing := make(Items, 0, len(items))
+	for _, item := range items {
+		if _, asked := p.provenanceAsked[item.ItemID]; asked {
+			continue
+		}
+		p.provenanceAsked[item.ItemID] = struct{}{}
+		missing = append(missing, item)
+	}
+	if len(missing) == 0 {
+		return p.provenance
+	}
+	for id, provenance := range p.job.provenance.Resolve(p.ctx, missing) {
+		p.provenance[id] = provenance
+	}
+	return p.provenance
+}
