@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.14
 
 - fix: **the `fleet-digest-notify` tick runs the staleness engine in-process instead of exec'ing the deleted `claude-supervisor` script `fleet-digest.py`, which had left every tick failing with `rc=2`.** `pkg/fleet-digest-staleness.go` ports `fleet-digest.py --check` (snapshot parsing for full/minute/day/baseline-kept/join-degraded forms, newest-round ordering by parsed baseline with mtime fallback, carried-forward baseline, resume guard, flat-age SUPPRESSED vs rising-age re-fire, heartbeat/ticks/notified state) and `NewDefaultFleetDigestNotifyJob` wires `NewFleetDigestStalenessCheckerFromEnv` over `FLEET_DIGEST_DIR`/`FLEET_DIGEST_STATE_DIR`/`FLEET_DIGEST_LIMIT`/`FLEET_DIGEST_TICK`. The external command checker is removed. Tests in `pkg/fleet-digest-staleness_internal_test.go`. Change set: `pkg/fleet-digest-staleness.go`, `pkg/fleet-digest-staleness_internal_test.go`, `pkg/fleet-digest-notify-job.go`, `CHANGELOG.md`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
 
