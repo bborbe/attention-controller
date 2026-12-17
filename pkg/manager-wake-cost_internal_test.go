@@ -6,7 +6,9 @@ package pkg
 
 import (
 	"context"
+	stdtime "time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -70,5 +72,37 @@ var _ = Describe("wake pass cost caches", func() {
 		Expect(
 			second,
 		).To(Equal([]string{"child1", "mgr-1"}), "the ledger was rescanned within the pass")
+	})
+
+	It("CachesTheLedgerMapsWithinTheTTLAndRefreshesAfter", func() {
+		now := libtime.DateTime(stdtime.Date(2026, 12, 17, 11, 0, 0, 0, stdtime.UTC))
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return now
+		})
+		ledger := &fakeLedger{entries: SessionLedgerEntries{
+			{SessionID: "mgr-1", Role: managerLedgerRole},
+			{SessionID: "child1", SpawnerSessionID: "mgr-1"},
+		}}
+		job := &managerWakeJob{ledger: ledger, currentDateTimeGetter: clock}
+
+		owners, children, err := job.ledgerMaps(context.Background())
+		Expect(err).To(BeNil())
+		Expect(owners).To(HaveKey("child1"))
+		Expect(children["mgr-1"]).To(Equal([]string{"child1"}))
+
+		ledger.entries = append(
+			ledger.entries,
+			SessionLedgerEntry{SessionID: "child2", SpawnerSessionID: "mgr-1"},
+		)
+		_, children, err = job.ledgerMaps(context.Background())
+		Expect(err).To(BeNil())
+		Expect(children["mgr-1"]).To(Equal([]string{"child1"}),
+			"the ledger was re-read inside the TTL")
+
+		now = now.Add(libtime.Duration(3 * stdtime.Second))
+		_, children, err = job.ledgerMaps(context.Background())
+		Expect(err).To(BeNil())
+		Expect(children["mgr-1"]).To(Equal([]string{"child1", "child2"}),
+			"the ledger cache did not refresh after the TTL")
 	})
 })

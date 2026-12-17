@@ -269,12 +269,14 @@ is added to `storeviews_s` in `pass_elapsed`.
 
 ### The pass's other per-pass costs
 
-Seven reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+Eight reads the pass pays once per pass (or once per pass per manager) are bounded to what the
 pass actually needs:
 
 - **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
   (`List`) and looks up each tracked session from it, instead of `Get` per session (one
   `os.ReadFile` per tracked session per pass).
+- **Ledger maps** — `ledgerMaps` builds the by-session owners map and the by-spawner children
+  map in one pass and caches the pair for 2 s (`managerWakeLedgerTTL`).
 - **Transcript stat** — the wake job's transcript source is built with
   `NewTranscriptReaderWithStatCache`, which reuses an `os.Stat` result for 2 s
   (`transcriptStatTTL`); `GateEvidence` no longer stats every tracked transcript on every pass.
@@ -282,8 +284,8 @@ pass actually needs:
   re-reading the registry directory on every pass.
 - **Tracked set and gate-state projection** — `trackedFor(manager)` and `statesFor(manager)` are
   memoised on the pass (`trackedCache` / `statesCache`), and the ledger is indexed by spawner
-  once per pass (`spawnerChildren`, `childrenBySpawner`) so `trackedFor` is a lookup instead of
-  a scan of every ledger row per manager.
+  once per pass (`spawnerChildren`, `ledgerMaps`) so `trackedFor` is a lookup instead of a scan
+  of every ledger row per manager.
 - **Fleet-manager registrations** — `fleetManagerRegistry` caches its directory read for 10 s
   (`fleetManagerRegistryTTL`), the same order as the wake tick; the pass resolves the Fleet
   Manager on every pass.

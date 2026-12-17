@@ -280,6 +280,7 @@ func NewManagerWakeJob(
 		emitted:               map[string]map[ItemID]libtime.DateTime{},
 		parks:                 map[string]string{},
 		pending:               map[string]map[string]*managerWakeBatch{},
+		ledgerCache:           &wakeLedgerCache{},
 	}
 	for _, option := range options {
 		option(job)
@@ -321,7 +322,8 @@ type managerWakeJob struct {
 	// reading that verdict could not tell "the session died" from "nobody wired a
 	// checker", and would close a live card in the second case.
 	liveness SessionLivenessChecker
-
+	// ledgerCache holds the ledger-derived maps for managerWakeLedgerTTL.
+	ledgerCache *wakeLedgerCache
 	// passMu serializes passes. It is TryLock'd rather than Lock'd so two
 	// overlapping passes cannot both diff against the same previous set and
 	// type the same entry twice: the second pass is skipped, and the next pass
@@ -511,11 +513,10 @@ func (j *managerWakeJob) newPass(ctx context.Context) (*wakePass, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "read attention items failed")
 	}
-	entries, err := j.ledger.List(ctx)
+	owners, spawnerChildren, err := j.ledgerMaps(ctx)
 	if err != nil {
-		return nil, errors.Wrap(ctx, err, "read session ledger failed")
+		return nil, err
 	}
-	owners := ledgerBySession(entries)
 	pass := &wakePass{
 		job:             j,
 		ctx:             ctx,
@@ -524,7 +525,7 @@ func (j *managerWakeJob) newPass(ctx context.Context) (*wakePass, error) {
 		live:            map[string]bool{},
 		trackedCache:    map[string][]string{},
 		statesCache:     map[string]ManagerGateStates{},
-		spawnerChildren: childrenBySpawner(owners),
+		spawnerChildren: spawnerChildren,
 		now:             j.currentDateTimeGetter.Now(),
 	}
 	pass.fleetManager = pass.resolveFleetManager()
@@ -1309,7 +1310,7 @@ func (p *wakePass) trackedFor(manager string) []string {
 		return cached
 	}
 	if p.spawnerChildren == nil {
-		p.spawnerChildren = childrenBySpawner(p.owners)
+		p.spawnerChildren = childrenByOwners(p.owners)
 	}
 	sessions := make([]string, 0, 1+len(p.spawnerChildren[manager]))
 	sessions = append(sessions, manager)
