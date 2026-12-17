@@ -184,6 +184,38 @@ var _ = Describe("attention-ask post routing guards", func() {
 			Expect(refusal).To(ContainSubstring("check failed"))
 		})
 
+		It("refuses when the vault-api index is stale", func() {
+			root := GinkgoT().TempDir()
+			server := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v1/vaults":
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"items": []map[string]any{
+								{"name": "vault", "path": filepath.Join(root, "vault")},
+							},
+							"total": 1,
+						})
+					case "/api/v1/tasks":
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"items":             []map[string]any{},
+							"total":             0,
+							"index_age_seconds": 600,
+						})
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				},
+			))
+			DeferCleanup(server.Close)
+			setEnv("VAULT_API_URL", server.URL)
+			refusal := wideReachRefusal(
+				[]postOption{{Label: "yes"}}, "sess1", GinkgoT().TempDir(), root,
+			)
+			Expect(refusal).To(ContainSubstring("index is stale"))
+		})
+
 		It("refuses when the resolver is unavailable and a task exists", func() {
 			root := GinkgoT().TempDir()
 			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})

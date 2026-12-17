@@ -29,6 +29,36 @@ const supervisorScriptsDirEnv = "ATTENTION_SUPERVISOR_SCRIPTS_DIR"
 // vaultLookupTimeout bounds the vault-api lookup the wide-reach guard runs.
 const vaultLookupTimeout = 30 * time.Second
 
+// staleIndexThreshold is the vault-api index age above which the wide-reach
+// lookup refuses rather than reading a stale list as "no task".
+const staleIndexThreshold = 5 * time.Minute
+
+// indexAgeReporter is the optional capability a vault-api client exposes when
+// it can report how old the index behind its last list response was.
+type indexAgeReporter interface {
+	LastIndexAgeSeconds() (int64, bool)
+}
+
+// staleIndexError returns an error when the client's last list response carried
+// an index age above staleIndexThreshold, so a stale or rebuilding index cannot
+// read as "this session has no task".
+func staleIndexError(client vaultapi.Client) error {
+	reporter, ok := client.(indexAgeReporter)
+	if !ok {
+		return nil
+	}
+	age, seen := reporter.LastIndexAgeSeconds()
+	if !seen || age <= int64(staleIndexThreshold/time.Second) {
+		return nil
+	}
+	return berrors.Errorf(
+		context.Background(),
+		"vault-api index is stale: index_age_seconds=%d exceeds %d, "+
+			"so a missing task may only mean the index is not ready",
+		age, int64(staleIndexThreshold/time.Second),
+	)
+}
+
 // reloadRoutePattern matches the operator-only /reload-plugins route.
 var reloadRoutePattern = regexp.MustCompile(`(?i)/reload-plugins`)
 
@@ -291,6 +321,9 @@ func findTaskBySession(sessionID, root string) (string, error) {
 			return "", berrors.Wrapf(
 				ctx, listErr, "cannot list tasks in vault %s", vault.Name,
 			)
+		}
+		if staleErr := staleIndexError(client); staleErr != nil {
+			return "", staleErr
 		}
 		for _, item := range tasks {
 			if taskMatchesSession(item, sessionID) {

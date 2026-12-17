@@ -449,6 +449,7 @@ func (c *client) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, 
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list tasks failed")
 	}
+	c.recordIndexAge(response.IndexAgeSeconds)
 	return response.Items, nil
 }
 
