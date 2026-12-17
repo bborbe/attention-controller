@@ -33,6 +33,9 @@ var _ = Describe("probe mode", func() {
 			nil, // sessionLedger
 			nil, // notifier
 			nil, // heartbeats
+			nil, // session records
+			0,   // session record window
+			nil, // session record comparison
 			nil, // tasks
 			nil, // claims
 		)
@@ -60,6 +63,9 @@ var _ = Describe("probe mode", func() {
 			nil, // sessionLedger
 			nil, // notifier
 			nil, // heartbeats
+			nil, // session records
+			0,   // session record window
+			nil, // session record comparison
 			nil, // tasks
 			nil, // claims
 		)
@@ -94,6 +100,8 @@ var _ = Describe("probe mode", func() {
 				nil, // notifier
 				nil, // heartbeat store
 				nil, // session-record store
+				0,   // session record window
+				nil, // session record comparison
 				nil, // tasks
 				nil, // claims
 			)
@@ -124,6 +132,7 @@ var _ = Describe("probe mode", func() {
 			"watcher-reaper",
 			"context-crossing",
 			"session-heartbeat-store",
+			"session-record-comparison",
 		}))
 	})
 
