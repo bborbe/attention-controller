@@ -189,8 +189,11 @@ func (r *whoNeedsMeReader) buildSections(
 		Reapable:       collectReapable(enriched, now),
 		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
 		BoardMissing:   boardMissingRows,
-		LastClosers:    collectLastClosers(enriched, now),
-		Stuck:          collectStuck(tools, now),
+		LastClosers: append(
+			collectLastClosers(enriched, now),
+			r.paneFreeCloserRows(liveSessions, enriched, sessionPanes, now)...,
+		),
+		Stuck: collectStuck(tools, now),
 	}
 	sortSections(&sections)
 	logSectionCounts(sections)
@@ -638,6 +641,72 @@ func collectLastClosers(
 		out = append(out, e.row(now, e.closerClass()))
 	}
 	return out
+}
+
+// paneFreeCloserRows adds a Last-closers row for every live registry session the
+// needs population does not cover — the script's
+// pane_free_closer_rows(liveness_rows(), _by_session, ...): a live session that
+// never raised a gate has no store record and no event-log row, so its closer is
+// read from the transcript tail and the row needs no pane.
+func (r *whoNeedsMeReader) paneFreeCloserRows(
+	liveSessions map[string]struct{},
+	enriched []enrichedNeed,
+	sessionPanes map[string]string,
+	now time.Time,
+) []WhoNeedsMeSectionRow {
+	covered := make([]string, 0, len(enriched))
+	for _, e := range enriched {
+		if e.answered() || e.ev.SessionID == "" {
+			continue
+		}
+		covered = append(covered, e.ev.SessionID)
+	}
+	paths := r.transcripts.Paths()
+	sessionIDs := make([]string, 0, len(liveSessions))
+	for sid := range liveSessions {
+		sessionIDs = append(sessionIDs, sid)
+	}
+	sort.Strings(sessionIDs)
+	out := make([]WhoNeedsMeSectionRow, 0)
+	for _, sid := range sessionIDs {
+		if sessionCovered(sid, covered) {
+			continue
+		}
+		path := paths[sid]
+		if path == "" {
+			continue
+		}
+		evidence := r.transcripts.GateEvidence(path)
+		created := now
+		if evidence.ModifiedAtKnown {
+			created = evidence.ModifiedAt
+		}
+		ts := float64(created.Unix())
+		ev := whoNeedsMeEvent{
+			SessionID: sid,
+			Kind:      "idle",
+			TS:        &ts,
+			Event:     "LastCloser",
+			Pane:      sessionPanes[sid],
+			State:     "open",
+		}
+		closer := closerFromAssistantText(evidence.LastAssistantText)
+		e := enrichedNeed{ev: ev, closer: closer, liveCloser: closer}
+		out = append(out, e.row(now, e.closerClass()))
+	}
+	return out
+}
+
+// sessionCovered reports whether the session is already in the last-closers
+// population, matching both directions so an 8-char prefix and the full id do
+// not render one session twice.
+func sessionCovered(sid string, covered []string) bool {
+	for _, c := range covered {
+		if sid == c || strings.HasPrefix(sid, c) || strings.HasPrefix(c, sid) {
+			return true
+		}
+	}
+	return false
 }
 
 // collectStuck is the `Probably stuck > Nm` section: tool calls open past the
