@@ -639,6 +639,54 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(feed.LastClosers[0].SessionID).To(Equal("sess-legacy"))
 	})
 
+	It("reads a post-compact resume block's Open decision as the closer", func() {
+		paneMap = map[int]pkg.Pane{70: {PaneID: 70}}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-resume.json"),
+			registryEntry("sess-resume", "name-sess-resume", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-resume.jsonl"),
+			transcriptWith(
+				"working\nOpen decision: pick — 1. re-scope the SC3 bar now · 2. leave it held",
+			),
+		)
+		writeEvent("sess-resume", fmt.Sprintf(
+			`{"type":"open","item_id":"rs1","session_id":"sess-resume","kind":"idle","event":"Stop","detail":"idle","pane":"70","ts":%d}`,
+			stdtime.Now().Unix()-100,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.RenderedPanels).To(HaveLen(1),
+			"the resume block's Open decision promotes the idle record to a panel")
+		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-resume"))
+		Expect(feed.IdleTurnEnded).To(BeEmpty())
+	})
+
+	It("reads a standalone Ends line as the closer", func() {
+		paneMap = map[int]pkg.Pane{71: {PaneID: 71}}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-ends.json"),
+			registryEntry("sess-ends", "name-sess-ends", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-ends.jsonl"),
+			transcriptWith("working\n⏰ Ends: wait for the next tick"),
+		)
+		writeEvent("sess-ends", fmt.Sprintf(
+			`{"type":"open","item_id":"es1","session_id":"sess-ends","kind":"idle","event":"Stop","detail":"idle","pane":"71","ts":%d}`,
+			stdtime.Now().Unix()-100,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.RenderedPanels).To(HaveLen(1))
+		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-ends"))
+	})
+
 	It(
 		"drops a stale tool marker whose session has an idle event-log record (quiet)",
 		func() {
