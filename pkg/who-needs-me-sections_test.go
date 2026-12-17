@@ -423,7 +423,10 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		)
 		// Dead-pane rows: registered (so NOT quiet) but their recorded pane is
 		// absent from the live pane map. Each would otherwise land in one section.
-		for _, id := range []string{"sess-deadpane", "sess-deadreap", "sess-deadidle"} {
+		// sess-deadreap is NOT registered: it has a fresh transcript (so not
+		// quiet) and its dead pane drops it; keeping it out of the registry also
+		// keeps the pane-free last-closers population from adding a row for it.
+		for _, id := range []string{"sess-deadpane", "sess-deadidle"} {
 			writeFile(
 				filepath.Join(sessionsDir, id+".json"),
 				registryEntry(id, "name-"+id, "idle"),
@@ -714,6 +717,25 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(feed.RenderedPanels).To(HaveLen(1),
 			"the store-backed Stop panel renders even from an out-of-window log file")
 		Expect(feed.RenderedPanels[0].SessionID).To(Equal("sess-oldpanel"))
+	})
+
+	It("adds a pane-free last-closers row for a live session with no needs record", func() {
+		paneMap = map[int]pkg.Pane{}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-idleonly.json"),
+			registryEntry("sess-idleonly", "name-sess-idleonly", "idle"),
+		)
+		writeFile(
+			filepath.Join(transcriptsRoot, "proj", "sess-idleonly.jsonl"),
+			transcriptWith("working\n👤 You: nothing — continuing"),
+		)
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(HaveLen(1))
+		Expect(feed.LastClosers[0].SessionID).To(Equal("sess-idleonly"))
+		Expect(feed.LastClosers[0].Class).To(Equal("routine"))
 	})
 
 })
