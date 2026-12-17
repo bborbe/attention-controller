@@ -60,4 +60,14 @@ var _ = Describe("fleet manager registry", func() {
 		write("worker.json", `{"branch":"goal"}`)
 		Expect(pkg.NewFleetManagerRegistry(dir).Registrations(context.Background())).To(BeEmpty())
 	})
+
+	It("TestFleetManagerRegistryCachesWithinTTL", func() {
+		write("fleet-1.json", `{"branch":"fleet","resolved_at":"2026-11-21T10:00:00+01:00"}`)
+		registry := pkg.NewFleetManagerRegistry(dir)
+		Expect(registry.Registrations(context.Background())).To(HaveLen(1))
+
+		write("fleet-2.json", `{"branch":"fleet","resolved_at":"2026-11-21T11:00:00+01:00"}`)
+		Expect(registry.Registrations(context.Background())).To(HaveLen(1),
+			"a second pass within the TTL re-read the directory")
+	})
 })

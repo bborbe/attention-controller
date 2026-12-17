@@ -610,3 +610,55 @@ var _ = Describe("wake event retention", func() {
 		},
 	)
 })
+
+// countingUpdateDB counts Update transactions so a spec can assert an empty
+// prune opens none.
+type countingUpdateDB struct {
+	libkv.DB
+	updates int
+}
+
+func (c *countingUpdateDB) Update(
+	ctx context.Context,
+	fn func(ctx context.Context, tx libkv.Tx) error,
+) error {
+	c.updates++
+	return c.DB.Update(ctx, fn)
+}
+
+var _ = Describe("wake event prune write cost", func() {
+	It("SkipsTheWriteTransactionWhenNothingIsExpired", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
+		counting := &countingUpdateDB{DB: db}
+		clock := &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		store := NewAttentionStore(
+			counting, NewItemIDGenerator(), fakeLiveness{},
+			clock, libtime.Duration(15*60*1e9),
+		)
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: "item-live", ManagerSession: "mgr-1",
+			Carrier: WakeCarrierTypedLine, Kind: WakeDelivered,
+			At: clock.Now().Add(libtime.Duration(-stdtime.Hour)),
+		})).To(BeNil())
+		before := counting.updates
+
+		pruned, err := store.PruneWakeEvents(ctx, clock.Now())
+		Expect(err).To(BeNil())
+		Expect(pruned).To(Equal(0))
+		Expect(counting.updates).To(Equal(before), "an empty prune opened a write transaction")
+
+		Expect(store.AppendWakeEvent(ctx, WakeEvent{
+			ItemID: "item-old", ManagerSession: "mgr-1",
+			Carrier: WakeCarrierTypedLine, Kind: WakeDelivered,
+			At: clock.Now().Add(libtime.Duration(-49 * stdtime.Hour)),
+		})).To(BeNil())
+		before = counting.updates
+		pruned, err = store.PruneWakeEvents(ctx, clock.Now())
+		Expect(err).To(BeNil())
+		Expect(pruned).To(Equal(1))
+		Expect(counting.updates).To(Equal(before + 1))
+	})
+})

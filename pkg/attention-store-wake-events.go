@@ -206,13 +206,27 @@ func (a *attentionStore) AppendWakeEvent(ctx context.Context, event WakeEvent) e
 // are ordered by item first, so there is no global chronological cursor to stop
 // at — the walk visits every key, which is why the wake pass calls it once and
 // no delivery check ever does.
+//
+// ⚠️ A read-only check runs FIRST and the write transaction is opened only when
+// something is actually expired. The wake pass calls this on every pass, and a
+// bbolt Update commits (an fsync of the whole DB file) even when it deletes
+// nothing — measured 2026-12-16 in the after4 profile: PruneWakeEvents 0.62 s
+// (7.75 % of samples) for 66 passes with nothing expired, against 0.07 s for the
+// key walk itself.
 func (a *attentionStore) PruneWakeEvents(
 	ctx context.Context,
 	now libtime.DateTime,
 ) (int, error) {
 	cutoff := now.Add(libtime.Duration(-WakeEventRetention))
+	hasExpired, err := a.hasExpiredWakeEvents(ctx, cutoff)
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "prune wake events failed")
+	}
+	if !hasExpired {
+		return 0, nil
+	}
 	pruned := 0
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		bucket, err := tx.Bucket(ctx, wakeEventBucketName)
 		if err != nil {
 			if errors.Is(err, libkv.BucketNotFoundError) {
@@ -241,6 +255,34 @@ func (a *attentionStore) PruneWakeEvents(
 		return 0, errors.Wrap(ctx, err, "prune wake events failed")
 	}
 	return pruned, nil
+}
+
+// hasExpiredWakeEvents reports whether any wake event is older than cutoff,
+// using a read-only transaction so an empty prune never pays for a bbolt commit.
+func (a *attentionStore) hasExpiredWakeEvents(
+	ctx context.Context,
+	cutoff libtime.DateTime,
+) (bool, error) {
+	hasExpired := false
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		bucket, err := tx.Bucket(ctx, wakeEventBucketName)
+		if err != nil {
+			if errors.Is(err, libkv.BucketNotFoundError) {
+				return nil
+			}
+			return errors.Wrapf(ctx, err, "get bucket failed")
+		}
+		expired, err := expiredWakeEventKeys(ctx, bucket, cutoff)
+		if err != nil {
+			return err
+		}
+		hasExpired = len(expired) > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return hasExpired, nil
 }
 
 // expiredWakeEventKeys collects the keys whose stamped event is older than
