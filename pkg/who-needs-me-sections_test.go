@@ -604,6 +604,20 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 		Expect(operatorFeed.LastClosers).To(HaveLen(1))
 	})
 
+	It("keys a store row on the item's ProducerID, not the LivenessRef session", func() {
+		paneMap = map[int]pkg.Pane{}
+		item := storeItem("sess-owner", "p1")
+		item.ProducerID = pkg.ProducerID("attention-unforwarded-closers")
+		item.LivenessRef = pkg.LivenessRef("session:sess-other")
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{item}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(HaveLen(1))
+		Expect(feed.LastClosers[0].SessionID).To(Equal("attention-unforwarded-closers"),
+			"the script keys a store row on ProducerID")
+	})
+
 	It(
 		"drops a stale tool marker whose session has an idle event-log record (quiet)",
 		func() {
