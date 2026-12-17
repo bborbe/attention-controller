@@ -168,6 +168,22 @@ var _ = Describe("attention-ask post routing guards", func() {
 			)).To(BeEmpty())
 		})
 
+		It("refuses when vault-api is unavailable", func() {
+			root := GinkgoT().TempDir()
+			server := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+				},
+			))
+			DeferCleanup(server.Close)
+			setEnv("VAULT_API_URL", server.URL)
+			refusal := wideReachRefusal(
+				[]postOption{{Label: "yes"}}, "sess1", GinkgoT().TempDir(), root,
+			)
+			Expect(refusal).To(ContainSubstring("check failed"))
+		})
+
 		It("refuses when the resolver is unavailable and a task exists", func() {
 			root := GinkgoT().TempDir()
 			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})

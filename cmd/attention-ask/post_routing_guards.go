@@ -26,6 +26,9 @@ import (
 // (the Python scripts' own dirname when run from the plugin).
 const supervisorScriptsDirEnv = "ATTENTION_SUPERVISOR_SCRIPTS_DIR"
 
+// vaultLookupTimeout bounds the vault-api lookup the wide-reach guard runs.
+const vaultLookupTimeout = 30 * time.Second
+
 // reloadRoutePattern matches the operator-only /reload-plugins route.
 var reloadRoutePattern = regexp.MustCompile(`(?i)/reload-plugins`)
 
@@ -267,7 +270,8 @@ func findTaskBySession(sessionID, root string) (string, error) {
 	if sessionID == "" || root == "" {
 		return "", nil
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), vaultLookupTimeout)
+	defer cancel()
 	baseURL := vaultAPIURL()
 	secret := strings.TrimSpace(os.Getenv("VAULT_API_SECRET"))
 	vaults, err := vaultapi.ListVaults(ctx, baseURL, secret)

@@ -42,6 +42,9 @@ import (
 const (
 	headlessEntrypoint = "sdk-cli"
 	probeTimeout       = 30 * time.Second
+	// vaultAPITimeout bounds the whole vault-api read: the vault list plus the
+	// three typed lists.
+	vaultAPITimeout = 60 * time.Second
 )
 
 var (
@@ -92,7 +95,8 @@ func run(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "manager-mode census REFUSED: vault not found: %s\n", *vault)
 		return 2
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), vaultAPITimeout)
+	defer cancel()
 	vaultName, err := vaultNameForPath(ctx, *vaultAPIURL, *vaultAPISecret, *vault)
 	if err != nil {
 		fmt.Fprintf(errOut, "manager-mode census REFUSED: %v\n", err)
@@ -377,11 +381,12 @@ func addPage(bySession map[string][]page, p page) {
 
 // sessionIDs returns every session id a page records — the typed
 // `claude_session_id` plus the typed `metrics_sessions` session ids — skipping
-// empty and YAML-null spellings.
+// empty and YAML-null spellings. Surrounding quotes are stripped so a value
+// vault-api carries quoted still matches the live-session id.
 func sessionIDs(primary string, metrics []string) map[string]bool {
 	ids := make(map[string]bool)
 	for _, raw := range append([]string{primary}, metrics...) {
-		id := strings.TrimSpace(raw)
+		id := strings.Trim(strings.TrimSpace(raw), `"'`)
 		if nulls[strings.ToLower(id)] {
 			continue
 		}

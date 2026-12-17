@@ -22,11 +22,12 @@ var _ = Describe("census-manager-mode", func() {
 	// vaultFixture is what the fake vault-api serves: the configured vaults and
 	// the three typed lists.
 	type vaultFixture struct {
-		vaults []map[string]any
-		tasks  []map[string]any
-		goals  []map[string]any
-		topics []map[string]any
-		fail   bool
+		vaults   []map[string]any
+		tasks    []map[string]any
+		goals    []map[string]any
+		topics   []map[string]any
+		fail     bool
+		failPath string
 	}
 
 	BeforeEach(func() {
@@ -49,7 +50,7 @@ var _ = Describe("census-manager-mode", func() {
 		}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if f.fail {
+			if f.fail || r.URL.Path == f.failPath {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"error":"unavailable"}`))
 				return
@@ -209,6 +210,33 @@ var _ = Describe("census-manager-mode", func() {
 		code, _, errOut := runCensus(server)
 		Expect(code).To(Equal(2))
 		Expect(errOut).To(ContainSubstring("vault-api vault list unreadable"))
+	})
+
+	It("refuses (exit 2) when a vault-api typed list fails", func() {
+		server := startVaultAPI(&vaultFixture{
+			topics:   []map[string]any{},
+			failPath: "/api/v1/topics",
+		})
+		write(liveJSON, `[]`)
+		code, _, errOut := runCensus(server)
+		Expect(code).To(Equal(2))
+		Expect(errOut).To(ContainSubstring("reading vault-api topics failed"))
+	})
+
+	It("joins a session id vault-api carries quoted", func() {
+		server := startVaultAPI(&vaultFixture{topics: []map[string]any{
+			{
+				"title":             "Quoted Topic",
+				"vault":             "vault",
+				"status":            "in_progress",
+				"claude_session_id": `"s1"`,
+			},
+		}})
+		writeRegistry("s1", "sdk-cli")
+		write(liveJSON, `[{"sessionId":"s1"}]`)
+		code, out, _ := runCensus(server)
+		Expect(code).To(Equal(1))
+		Expect(out).To(Equal("s1 Quoted Topic DEFECT manager-running-headless\n"))
 	})
 
 	It("refuses (exit 2) when the registry is unreadable", func() {
