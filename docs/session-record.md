@@ -173,10 +173,12 @@ re-ask can reuse an id.
 
 The board's card carries the same id in `Item.QuestionID`, stamped when the card is created —
 from the hook line's `tool_use_id`, or the park's own when the guards prove they name the same
-call. It is first-write-wins: a re-push may fill an empty id when creation could not resolve the
-record, but never replaces one, because re-pointing a card at a different question is the defect,
-not a repair. It is deliberately not `RequestID`, which is the wrapper's per-call, clock-minted
-value and cannot survive a resume.
+call. A closer card has no tool call: its id is `<session_id>:closer:<turn-key>`, where the turn
+key is the open line's own `ts` — the same value the session side's `tabCloserID` derives it from,
+so the card and the record name the same id. It is first-write-wins: a re-push may fill an empty id
+when creation could not resolve the record, but never replaces one, because re-pointing a card at a
+different question is the defect, not a repair. It is deliberately not `RequestID`, which is the
+wrapper's per-call, clock-minted value and cannot survive a resume.
 
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
