@@ -265,6 +265,11 @@ type attentionStore struct {
 	// evidenceRunner probes the artifact a `done`-class answer claimed. See
 	// attention-evidence.go.
 	evidenceRunner EvidenceRunner
+	// evidenceVault resolves vault-path claims through vault-api. The zero value
+	// has no vault dir, so it performs no vault-path detection and an absolute
+	// claim is stat'd directly; the fail-closed vault routing applies once
+	// WithEvidenceVault attaches a non-empty vault dir.
+	evidenceVault EvidenceVault
 	// lostAnswers is the in-process counter. It is moved by addLostAnswersTotal
 	// only, after a close transaction commits — closeItem never touches it.
 	// Nil when the store was built without one, which is the spec default.

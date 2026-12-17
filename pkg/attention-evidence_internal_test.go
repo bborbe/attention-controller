@@ -284,6 +284,7 @@ var _ = Describe("Evidence-backed close", func() {
 				ctx,
 				"https://github.com/bborbe/attention-controller/pull/77",
 				store.evidenceRunner,
+				EvidenceVault{},
 			),
 		).To(BeFalse())
 	})
@@ -309,6 +310,7 @@ var _ = Describe("Evidence-backed close", func() {
 				ctx,
 				"https://github.com/bborbe/attention-controller/pull/77",
 				store.evidenceRunner,
+				EvidenceVault{},
 			),
 		).To(BeFalse())
 	})
