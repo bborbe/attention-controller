@@ -1137,17 +1137,80 @@ func isCloseGateCloser(text string) bool {
 
 // closerFromAssistantText returns the last `👤 You:` closer line, normalized.
 func closerFromAssistantText(text string) string {
-	var last string
+	lines := make([]string, 0)
 	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "👤 You:") {
-			continue
-		}
-		if _, after, found := strings.Cut(line, ":"); found {
-			last = after
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
 		}
 	}
-	return normalizeCloserText(last)
+	var last string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "👤 You:") {
+			if _, after, found := strings.Cut(line, ":"); found {
+				last = after
+			}
+		}
+	}
+	if last != "" {
+		return normalizeCloserText(last)
+	}
+	if resume := resumeCloser(lines); resume != "" {
+		return resume
+	}
+	return panelCloser(lines)
+}
+
+// resumeCloser reads the post-compact resume block's `Open decision:` label —
+// the block carries no `👤 You:` line by contract. An empty/none/nothing
+// decision is returned in the `nothing …` form closerClass already understands.
+func resumeCloser(lines []string) string {
+	decision := ""
+	found := false
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "Open decision:") {
+			continue
+		}
+		if _, after, ok := strings.Cut(line, ":"); ok {
+			decision = normalizeCloserText(after)
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	switch strings.ToLower(decision) {
+	case "", "none", "nothing", "n/a", "-":
+		return "nothing — post-compact resume block"
+	}
+	return decision
+}
+
+// panelCloser reads a panel-shaped closer: a standalone `⏰ Ends:` line or a
+// condensed `📌` line carrying a state token or `⏰ Ends:`.
+func panelCloser(lines []string) string {
+	found := ""
+	for _, line := range lines {
+		if strings.HasPrefix(line, "⏰ Ends:") {
+			found = line
+			continue
+		}
+		if strings.HasPrefix(line, "📌") &&
+			(strings.Contains(line, "⏰ Ends:") || containsStateToken(line)) {
+			found = line
+		}
+	}
+	return normalizeCloserText(found)
+}
+
+// containsStateToken reports whether a panel line carries one of the five state
+// icons.
+func containsStateToken(line string) bool {
+	for _, token := range []string{"🟢", "🟡", "🔴", "🔵", "⚪"} {
+		if strings.Contains(line, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // isFinite reports whether f is neither NaN nor an infinity.
