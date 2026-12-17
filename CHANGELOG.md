@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.18
 
 - perf: **the wake pass stops paying four residual per-pass costs measured in the after8 profile on v0.165.17 (80 passes / 30 s, wake 0.87 s = 16.05 % of samples, total 5.42 s).** `AnsweredByProducersJSON` appends each stored answered-index value verbatim instead of decoding and re-marshalling the same row (`kv.StoreTx.Add` wrote `json.Marshal(Item)`, the encoding `HistoryJSON` re-encodes; 0.13 s: 60 ms decode + 50 ms marshal); `PruneWakeEvents` runs at most once per 30 s (`wakePruneInterval`, far inside the 48 h retention; 0.10 s key walk); `Paths` reuses its cached path set for 2 s (`transcriptPathsTTL`, wake reader only; 0.06 s project-dir stamp key); the session-liveness listing and fresh-listing windows are 2 s (0.11 s `liveManagers` + `resolveFleetManager`). Change set: `pkg/attention-store-answered-by-producer.go`, `pkg/manager-wake-prune.go`, `pkg/manager-wake-job.go`, `pkg/transcript-reader.go`, `pkg/session-liveness-checker.go`, tests, `docs/manager-wake.md`, `CHANGELOG.md`. Task: c1d2e3f4-5a6b-47c8-9d0e-1f2a3b4c5d6e
 
