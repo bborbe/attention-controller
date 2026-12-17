@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.166.0
 
 - feat: **the session-record comparison job runs every 60 s over the heartbeat, spawn-ledger, attention store and wrapper, exposing `attention_session_record_disagreements_total{class}`, `attention_session_record_sessions_compared_total{type}` and `attention_session_record_comparison_sessions{type}` on `/metrics`.** Nine disagreement classes (`heartbeat.activity`/`task`/`record_absent`, `ledger.role`/`session_type`/`task`/`record_absent`, `attention.question`, `wrapper.activity`); live rows only for observed fields; `ledger.record_absent` counts only rows the ledger still believes live; the job repairs nothing. Change set: `pkg/session-record-comparison.go`, `pkg/session-record-comparison-job.go`, `pkg/session-record-comparison_test.go`, `attention_watcher_wiring.go`, `main.go`, `session_record_wiring.go`, `probe_mode_wiring.go`, `probe_mode_wiring_test.go`. Task: eb608dc9-9bd8-483d-ad9d-798cfc7c0434
 
