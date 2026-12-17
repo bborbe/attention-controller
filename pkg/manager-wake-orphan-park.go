@@ -131,3 +131,55 @@ func (p *wakePass) closeParkCard(itemID ItemID) (bool, error) {
 	}
 	return true, nil
 }
+
+// reapExpiredHeldParkCards retires a held park card whose delivery attempt is
+// ExpiredOutcome — the arm found the park gone and the answer can never be
+// delivered (see ExpiredOutcome). Such a card otherwise stays open until its
+// 24 h expiry: the retract leg only reaches a session a live manager tracks as
+// no longer parked, and the orphan reaper only targets unanswered cards.
+// Measured 2026-12-17: park:4adb7867 stayed open for 11 h after the operator's
+// answer, failing the SC1 suppression probe.
+func (p *wakePass) reapExpiredHeldParkCards() {
+	var held []Item
+	for _, item := range p.items {
+		if heldParkCard(item) {
+			held = append(held, item)
+		}
+	}
+	if len(held) == 0 {
+		return
+	}
+	attempts, err := p.job.store.DeliveryAttempts(p.ctx)
+	if err != nil {
+		glog.Warningf("job=manager-wake action=held_park_attempts_error error=%v", err)
+		return
+	}
+	for _, item := range held {
+		attempt, ok := attempts[item.ItemID]
+		if !ok || attempt.Outcome != ExpiredOutcome {
+			continue
+		}
+		closed, closeErr := p.closeParkCard(item.ItemID)
+		if closeErr != nil {
+			glog.Warningf(
+				"job=manager-wake action=held_park_reap_error key=%s error=%v",
+				item.DedupKey, closeErr,
+			)
+			continue
+		}
+		if closed {
+			glog.V(2).Infof(
+				"job=manager-wake action=held_park_reaped key=%s", item.DedupKey,
+			)
+		}
+	}
+}
+
+// heldParkCard reports whether item is an open park card holding an undelivered
+// answer: open with answered_at set, a cron producer and a park: dedup key.
+func heldParkCard(item Item) bool {
+	return item.State == OpenState &&
+		item.AnsweredAt != nil &&
+		item.ProducerKind == CronProducerKind &&
+		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
+}

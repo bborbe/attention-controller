@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -1253,3 +1254,39 @@ func (s shortReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	}
 	return n, nil
 }
+
+var _ = Describe("transcript reader stat cache", func() {
+	It("serves a cached stat within the TTL and refreshes after", func() {
+		root := GinkgoT().TempDir()
+		const sid = "22222222-3333-4444-5555-666666666666"
+		path := writeTranscript(
+			root, sid,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}`+"\n",
+		)
+		now := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(now)
+		})
+		reader := NewTranscriptReaderWithStatCache(root, clock)
+
+		first := reader.GateEvidence(path)
+		Expect(first.LastAssistantText).NotTo(BeEmpty())
+
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = f.WriteString(
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(f.Close()).To(Succeed())
+
+		cached := reader.GateEvidence(path)
+		Expect(cached.LastAssistantText).To(Equal(first.LastAssistantText),
+			"the stat cache was bypassed within the TTL")
+
+		now = now.Add(3 * time.Second)
+		refreshed := reader.GateEvidence(path)
+		Expect(refreshed.LastAssistantText).NotTo(Equal(first.LastAssistantText),
+			"the stat cache did not refresh after the TTL")
+	})
+})

@@ -269,12 +269,15 @@ is added to `storeviews_s` in `pass_elapsed`.
 
 ### The pass's other per-pass costs
 
-Six reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+Seven reads the pass pays once per pass (or once per pass per manager) are bounded to what the
 pass actually needs:
 
 - **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
   (`List`) and looks up each tracked session from it, instead of `Get` per session (one
   `os.ReadFile` per tracked session per pass).
+- **Transcript stat** — the wake job's transcript source is built with
+  `NewTranscriptReaderWithStatCache`, which reuses an `os.Stat` result for 2 s
+  (`transcriptStatTTL`); `GateEvidence` no longer stats every tracked transcript on every pass.
 - **Session-registry statuses** — cached for 2 s (`managerSessionStatusesTTL`) instead of
   re-reading the registry directory on every pass.
 - **Tracked set and gate-state projection** — `trackedFor(manager)` and `statesFor(manager)` are
@@ -293,7 +296,8 @@ pass actually needs:
 A held park card (open with an answer recorded) cannot be retired by the arm-less `CloseIfOpen`
 (`ErrHeldCardCloseNeedsArm`); `closeParkCard` closes it with arm `manager-wake` once a delivery
 arm has attempted the answer, and the store still refuses while no attempt exists
-(`ErrHeldCardNeverAttempted`).
+(`ErrHeldCardNeverAttempted`). `reapExpiredHeldParkCards` retires a held park card whose delivery
+attempt is `ExpiredOutcome` — the arm found the park gone and the answer can never be delivered.
 
 
 ## The wake budget

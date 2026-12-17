@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the wake job's transcript reader caches its `os.Stat` result for 2 s (`NewTranscriptReaderWithStatCache`), so `GateEvidence` does not stat every tracked transcript on every pass.** Measured 2026-12-17 in the after6 profile on v0.165.13 (44 passes / 30 s, wake 1.07 s = 11.75 % of samples): `GateEvidence` 0.38 s, of which `os.Stat` 0.34 s (3.7 % of samples). Only the wake job's transcript source uses the cached reader; every other caller keeps the stat-every-call reader. Also `reapExpiredHeldParkCards` retires a held park card whose delivery attempt is `ExpiredOutcome` (the arm found the park gone, the answer can never be delivered) with arm `manager-wake` — measured 2026-12-17: `park:4adb7867` stayed open 11 h after the operator's answer, failing the SC1 suppression probe. Change set: `pkg/transcript-reader.go`, `pkg/manager-wake-job.go`, `pkg/manager-wake-orphan-park.go`, `manager_wake_wiring.go`, `pkg/transcript-reader_internal_test.go`, `pkg/manager-wake-orphan-park_internal_test.go`, `docs/manager-wake.md`, `CHANGELOG.md`. Task: c1d2e3f4-5a6b-47c8-9d0e-1f2a3b4c5d6e
+
 ## v0.165.13
 
 - docs: **`docs/session-record.md` re-read against the released code at `bborbe/attention-controller@1d371244` (v0.165.12) and `bborbe/claude-supervisor@21bb33c5` (v0.523.0).** The field table now names what each writer actually posts (the tab arm posts `question.channel: pane`; `role` is headless-only; `owner`, `task`, `vault`, `location`, `composer` and `transcript_offset` are posted by no writer), the freshness section states the 30 s re-post is the tab arm's only, the question-id section records that a tab closer's turn key is the open item's `ts`, the reconcile section records the held-card undelivered close, and a new `## Known differences` list names every remaining gap between the contract and the shipped writers. Change set: `docs/session-record.md`, `CHANGELOG.md`. Task: d23f98d0-3282-466f-9c86-fc34e9da9b7e
