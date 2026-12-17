@@ -12,12 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // sessionRoleLedgerTimeout mirrors session-role.py's ATTENTION_SESSION_ROLE_TIMEOUT
@@ -35,16 +36,9 @@ func sessionRoleLedgerTimeout() time.Duration {
 	return time.Duration(seconds * float64(time.Second))
 }
 
-// pageStampDirs are the directories whose goal/topic pages may declare their
-// manager's session id — ported from session-role.py's PAGE_STAMP_DIRS.
-var pageStampDirs = []string{"24 Goals", "23 Goals", "23 Topics"}
-
-// pageStampPattern matches the `claude_session_id:` FRONTMATTER FIELD, not a
-// bare substring: a page mentions a session id in Progress or metrics_sessions,
-// and matching those would label a worker's card `manager`.
-var pageStampPattern = regexp.MustCompile(
-	`(?m)^claude_session_id:\s*["']?([0-9a-fA-F-]{36})`,
-)
+// pageStampTimeout bounds the vault-api lookup the producer-kind resolution
+// runs, so a wedged vault-api does not stall a producer mid-turn.
+const pageStampTimeout = 3 * time.Second
 
 // producerKindFor resolves the kind to post: the declared value, or the
 // session's ledger role / page stamp — ported from attention-ask.py's
@@ -121,53 +115,59 @@ func ledgerRole(cfg config, sessionID string) string {
 }
 
 // pageDeclaresManager reports whether a goal or topic page stamps sessionID
-// as its manager. An unreadable root is an empty answer (safe direction).
+// as its manager. The pages come from vault-api's typed goal and topic lists
+// (`claude_session_id`, `vault`) — no page is opened and no frontmatter is
+// parsed here. An unreachable vault-api is an empty answer (safe direction).
 func pageDeclaresManager(sessionID string) bool {
-	key := strings.ToLower(sessionID)
+	key := strings.ToLower(strings.TrimSpace(sessionID))
+	if key == "" {
+		return false
+	}
 	root := expandHome(obsidianRoot())
 	if root == "" {
 		return false
 	}
-	vaults, err := os.ReadDir(root)
+	ctx, cancel := context.WithTimeout(context.Background(), pageStampTimeout)
+	defer cancel()
+	baseURL := vaultAPIURL()
+	secret := strings.TrimSpace(os.Getenv("VAULT_API_SECRET"))
+	vaults, err := vaultapi.ListVaults(ctx, baseURL, secret)
 	if err != nil {
 		return false
 	}
-	for _, vault := range vaults {
-		if !vault.IsDir() {
-			continue
+	allowed := map[string]bool{}
+	for _, vault := range vaultsUnderRoot(vaults, root) {
+		allowed[vault.Name] = true
+	}
+	if len(allowed) == 0 {
+		return false
+	}
+	client := vaultapi.NewClient(baseURL, secret)
+	goals, err := client.ListGoals(ctx)
+	if err != nil {
+		return false
+	}
+	for _, goal := range goals {
+		if allowed[goal.Vault] && pageStampsSessionID(goal.ClaudeSessionID, key) {
+			return true
 		}
-		if vaultDeclaresManager(filepath.Join(root, vault.Name()), key) {
+	}
+	topics, err := client.ListTopics(ctx)
+	if err != nil {
+		return false
+	}
+	for _, topic := range topics {
+		if allowed[topic.Vault] && pageStampsSessionID(topic.ClaudeSessionID, key) {
 			return true
 		}
 	}
 	return false
 }
 
-// vaultDeclaresManager scans one vault's goal and topic directories.
-func vaultDeclaresManager(vaultPath, key string) bool {
-	for _, sub := range pageStampDirs {
-		if dirDeclaresManager(filepath.Join(vaultPath, sub), key) {
-			return true
-		}
-	}
-	return false
-}
-
-// dirDeclaresManager scans one directory's markdown pages for the stamp.
-func dirDeclaresManager(directory, key string) bool {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		if pageStampsSession(filepath.Join(directory, entry.Name()), key) {
-			return true
-		}
-	}
-	return false
+// pageStampsSessionID reports whether a vault-api list item's
+// claude_session_id matches the lowercased session key.
+func pageStampsSessionID(stamp, key string) bool {
+	return strings.ToLower(strings.Trim(strings.TrimSpace(stamp), `"'`)) == key
 }
 
 // expandHome expands a leading `~` or `~/`, matching Python's os.path.expanduser.
@@ -183,23 +183,4 @@ func expandHome(path string) string {
 		return home
 	}
 	return filepath.Join(home, path[2:])
-}
-
-// pageStampsSession reads a page's first 600 bytes and reports whether its
-// frontmatter stamps sessionID.
-func pageStampsSession(path, key string) bool {
-	file, err := os.Open(path) // #nosec G304 -- path is a scanned vault page
-	if err != nil {
-		return false
-	}
-	defer func() { _ = file.Close() }()
-	head, err := io.ReadAll(io.LimitReader(file, 600))
-	if err != nil {
-		return false
-	}
-	match := pageStampPattern.FindSubmatch(head)
-	if len(match) < 2 {
-		return false
-	}
-	return strings.ToLower(string(match[1])) == key
 }

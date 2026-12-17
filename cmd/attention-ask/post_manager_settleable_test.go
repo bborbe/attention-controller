@@ -110,6 +110,37 @@ else:
 	})
 
 	Describe("producerKindFor", func() {
+		// startVaultAPI serves the vault-api list endpoints the page-stamp
+		// lookup reads: one vault under root, the goal rows and the topic rows.
+		// Every other path (the session ledger) answers 404.
+		startVaultAPI := func(root string, goals, topics []map[string]any) *httptest.Server {
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					var items any
+					switch r.URL.Path {
+					case "/api/v1/vaults":
+						items = []map[string]any{
+							{"name": "vault", "path": filepath.Join(root, "vault")},
+						}
+					case "/api/v1/goals":
+						items = goals
+					case "/api/v1/topics":
+						items = topics
+					default:
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"items": items, "total": 0, "index_age_seconds": 1,
+					})
+				}),
+			)
+			DeferCleanup(server.Close)
+			setEnv("VAULT_API_URL", server.URL)
+			return server
+		}
+
 		It("returns an explicitly declared non-session kind untouched", func() {
 			Expect(producerKindFor(config{}, "sess1", "cron")).To(Equal("cron"))
 		})
@@ -128,24 +159,64 @@ else:
 		})
 
 		It("resolves manager from a goal page stamp when the ledger has no row", func() {
-			srv := httptest.NewServer(
-				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusNotFound)
-				}),
-			)
-			DeferCleanup(srv.Close)
 			root := GinkgoT().TempDir()
-			dir := filepath.Join(root, "vault", "24 Goals")
-			Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
-			Expect(os.WriteFile(
-				filepath.Join(dir, "Goal.md"),
-				[]byte("---\nclaude_session_id: \"12345678-1234-1234-1234-123456789ABC\"\n---\n"),
-				0o644,
-			)).To(Succeed())
+			server := startVaultAPI(root, []map[string]any{{
+				"title":             "Goal",
+				"vault":             "vault",
+				"path":              "24 Goals/Goal.md",
+				"claude_session_id": "12345678-1234-1234-1234-123456789ABC",
+			}}, nil)
 			setEnv("OBSIDIAN_DIR", root)
 			Expect(producerKindFor(
-				config{baseURL: srv.URL}, "12345678-1234-1234-1234-123456789abc", "session",
+				config{baseURL: server.URL}, "12345678-1234-1234-1234-123456789abc", "session",
 			)).To(Equal("manager"))
+		})
+
+		It("resolves manager from a topic page stamp when the ledger has no row", func() {
+			root := GinkgoT().TempDir()
+			server := startVaultAPI(root, nil, []map[string]any{{
+				"title":             "Topic",
+				"vault":             "vault",
+				"path":              "23 Topics/Topic.md",
+				"claude_session_id": "12345678-1234-1234-1234-123456789abc",
+			}})
+			setEnv("OBSIDIAN_DIR", root)
+			Expect(producerKindFor(
+				config{baseURL: server.URL}, "12345678-1234-1234-1234-123456789abc", "session",
+			)).To(Equal("manager"))
+		})
+
+		It("resolves session when every page stamp differs from the session", func() {
+			root := GinkgoT().TempDir()
+			server := startVaultAPI(root, []map[string]any{{
+				"title":             "Goal",
+				"vault":             "vault",
+				"path":              "24 Goals/Goal.md",
+				"claude_session_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+			}}, []map[string]any{{
+				"title":             "Topic",
+				"vault":             "vault",
+				"path":              "23 Topics/Topic.md",
+				"claude_session_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+			}})
+			setEnv("OBSIDIAN_DIR", root)
+			Expect(producerKindFor(
+				config{baseURL: server.URL}, "12345678-1234-1234-1234-123456789abc", "session",
+			)).To(Equal("session"))
+		})
+
+		It("ignores a stamped page in a vault outside the obsidian root", func() {
+			root := GinkgoT().TempDir()
+			server := startVaultAPI(root, []map[string]any{{
+				"title":             "Goal",
+				"vault":             "vault",
+				"path":              "24 Goals/Goal.md",
+				"claude_session_id": "12345678-1234-1234-1234-123456789abc",
+			}}, nil)
+			setEnv("OBSIDIAN_DIR", GinkgoT().TempDir())
+			Expect(producerKindFor(
+				config{baseURL: server.URL}, "12345678-1234-1234-1234-123456789abc", "session",
+			)).To(Equal("session"))
 		})
 
 		It("falls back to session when the ledger is unreadable and no page stamps it", func() {
@@ -217,7 +288,9 @@ else:
 		It("expands a leading tilde and leaves other paths alone", func() {
 			home, err := os.UserHomeDir()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(expandHome("~/Documents/Obsidian")).To(Equal(filepath.Join(home, "Documents", "Obsidian")))
+			Expect(
+				expandHome("~/Documents/Obsidian"),
+			).To(Equal(filepath.Join(home, "Documents", "Obsidian")))
 			Expect(expandHome("/tmp/x")).To(Equal("/tmp/x"))
 			Expect(expandHome("~user/x")).To(Equal("~user/x"))
 		})
