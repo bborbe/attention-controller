@@ -146,9 +146,12 @@ func (r *whoNeedsMeReader) buildSections(
 	windowed := r.recentNeeds(raw, now, liveSessions, livenessKnown)
 	storeNeeds = r.resolveStoreLogFields(storeNeeds, windowed, now)
 	needs := mergeNeeds(windowed, storeNeeds)
+	if storeOK {
+		needs = selectStoreSourceNeeds(needs)
+	}
 	// The script's liveness filter: resolve a missing pane first, then drop a
 	// row whose pane is not in the live pane map (unless empty and store-vouched)
-	// or whose session is quiet. The quiet set is computed from the full merged
+	// or whose session is quiet. The quiet set is computed from the needs
 	// population before any row is dropped.
 	needs = resolveMissingPanes(needs, sessionPanes)
 	vouched := vouchedSessionIDs(needs)
@@ -156,6 +159,21 @@ func (r *whoNeedsMeReader) buildSections(
 	needs = filterLiveEvents(needs, panesByID, quiet)
 	enriched := r.enrichAll(ctx, needs, now)
 	openPanes := openPaneSet(enriched)
+	// Board-missing rows come from the event log, not the needs population: an
+	// event-only gate the store did not card is a missing board card, never a
+	// last-closers or needs row (the script's board_missing_gates reads
+	// STORE_EVENTS, not needs).
+	var boardMissingRows []WhoNeedsMeSectionRow
+	if storeOK {
+		bmPopulation := filterLiveEvents(
+			resolveMissingPanes(windowed, sessionPanes), panesByID, quiet,
+		)
+		boardMissingRows = collectBoardMissing(
+			r.enrichAll(ctx, bmPopulation, now), openPanes, carded, storeOK, now,
+		)
+	} else {
+		boardMissingRows = collectBoardMissing(nil, openPanes, carded, storeOK, now)
+	}
 	rawTools := r.loadTools(now)
 	toolQuiet := r.quietToolSessions(
 		rawTools, quiet, liveSessions, livenessKnown, vouched, now,
@@ -165,13 +183,27 @@ func (r *whoNeedsMeReader) buildSections(
 		IdleTurnEnded:  collectIdle(enriched, now),
 		Reapable:       collectReapable(enriched, now),
 		RenderedPanels: collectRenderedPanels(enriched, openPanes, now),
-		BoardMissing:   collectBoardMissing(enriched, openPanes, carded, storeOK, now),
-		LastClosers:    collectLastClosers(enriched, openPanes, carded, storeOK, now),
+		BoardMissing:   boardMissingRows,
+		LastClosers:    collectLastClosers(enriched, now),
 		Stuck:          collectStuck(tools, now),
 	}
 	sortSections(&sections)
 	logSectionCounts(sections)
 	return sections
+}
+
+// selectStoreSourceNeeds mirrors the script's needs_source with a healthy store:
+// the section population holds the operator-targeted store items plus the idle
+// event-log records the store never carries. Event-only permission/question
+// records are not needs rows — the script reports them only in board_missing.
+func selectStoreSourceNeeds(needs []whoNeedsMeEvent) []whoNeedsMeEvent {
+	out := make([]whoNeedsMeEvent, 0, len(needs))
+	for _, ev := range needs {
+		if ev.StoreVouched || ev.Kind == "idle" {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 // resolveStoreLogFields fills a store item's event-time fields from its session's
@@ -573,7 +605,8 @@ func collectBoardMissing(
 	}
 	out := make([]WhoNeedsMeSectionRow, 0)
 	for _, e := range enriched {
-		if !e.answered() && e.isOpenGate(openPanes, false) && !e.cardedIn(carded) {
+		if !e.answered() && !e.superseded && e.isOpenGate(openPanes, false) &&
+			!e.cardedIn(carded) {
 			out = append(out, e.row(now, ""))
 		}
 	}
@@ -584,20 +617,11 @@ func collectBoardMissing(
 // wins — the digest's CLOSERS source.
 func collectLastClosers(
 	enriched []enrichedNeed,
-	openPanes map[string]struct{},
-	carded map[string]struct{},
-	storeOK bool,
 	now time.Time,
 ) []WhoNeedsMeSectionRow {
 	bySession := map[string]enrichedNeed{}
 	for _, e := range enriched {
 		if e.answered() || e.ev.SessionID == "" {
-			continue
-		}
-		// The script builds last-closers from `needs`, which with a healthy store
-		// holds only the store-backed rows: an event-only open gate is reported
-		// under board_missing instead and never gets a last-closers row.
-		if storeOK && e.isOpenGate(openPanes, false) && !e.cardedIn(carded) {
 			continue
 		}
 		if prior, ok := bySession[e.ev.SessionID]; !ok || e.tsSeconds() > prior.tsSeconds() {
@@ -942,11 +966,12 @@ func foldToolFile(path string) []whoNeedsMeEvent {
 }
 
 // foldEventLogFile folds one append-only event log keeping every `open` line
-// (the script's load_events population) with the LAST record deciding the state:
-// an item whose last record is a close reads `answered`, and an open after a
-// close re-opens it. Keeping the answered records is load-bearing — a store item
-// whose log line was closed still takes its event-time `event`/`pane` fields from
-// the open record, which is what makes a store-backed Stop panel render.
+// (the script's load_events population). An idle record is answered by any
+// close line (the script's load_events); a question/permission gate keeps the
+// LAST record's state so an open after a close re-opens it. Keeping the answered
+// records is load-bearing — a store item whose log line was closed still takes
+// its event-time `event`/`pane` fields from the open record, which is what makes
+// a store-backed Stop panel render.
 func foldEventLogFile(path string) []whoNeedsMeEvent {
 	content, err := os.ReadFile(path)
 	if err != nil {
