@@ -188,6 +188,47 @@ var _ = Describe("fleet digest staleness checker", func() {
 			}
 		})
 
+		It("returns an error when the context is already cancelled", func() {
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			_, err := checker.Check(cancelled)
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("logs state-write failures without aborting the check", func() {
+			Expect(os.RemoveAll(stateDir)).To(Succeed())
+			Expect(os.WriteFile(stateDir, []byte("not a dir"), 0o600)).To(Succeed())
+			writeDigest("a.digest", "snapshot written: 2026-12-17T09:55:00Z\n", current)
+			result := check()
+			Expect(result.ExitCode).To(Equal(0))
+			Expect(result.Output).To(ContainSubstring("UNOBSERVED"))
+		})
+
+		It("reads paths and limits from the environment", func() {
+			setEnv := func(name, value string) {
+				prior, had := os.LookupEnv(name)
+				Expect(os.Setenv(name, value)).To(Succeed())
+				DeferCleanup(func() {
+					if had {
+						_ = os.Setenv(name, prior)
+					} else {
+						_ = os.Unsetenv(name)
+					}
+				})
+			}
+			setEnv("FLEET_DIGEST_DIR", digestDir)
+			setEnv("FLEET_DIGEST_STATE_DIR", stateDir)
+			setEnv("FLEET_DIGEST_LIMIT", "100")
+			setEnv("FLEET_DIGEST_TICK", "30")
+			seedTick(base.Add(-30 * time.Second))
+			writeDigest("a.digest", "snapshot written: 2026-12-17T09:55:00Z\n", current)
+			envChecker := NewFleetDigestStalenessCheckerFromEnv("", stateDir, now)
+			result, err := envChecker.Check(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.ExitCode).To(Equal(fleetDigestExitStale))
+			Expect(result.Output).To(ContainSubstring("limit=100s"))
+		})
+
 		It("treats a gap over 2 x tick as a resume and resets the baseline", func() {
 			seedTick(base.Add(-5 * time.Minute))
 			writeDigest("a.digest", "snapshot written: 2026-12-17T08:00:00Z\n", current)

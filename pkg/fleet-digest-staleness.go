@@ -139,8 +139,8 @@ func (c *fleetDigestStalenessChecker) Check(
 	}
 	gap, hasGap := c.resumeGap()
 	if !hasGap || gap > float64(2*c.tick) {
-		c.recordTick()
-		c.writeHeartbeat(0)
+		c.recordTick(ctx)
+		c.writeHeartbeat(ctx, 0)
 		shown := "none"
 		if hasGap {
 			shown = strconv.FormatInt(int64(gap), 10) + "s"
@@ -156,15 +156,15 @@ func (c *fleetDigestStalenessChecker) Check(
 		// ⚠️ Record the tick even on FAILED: without it, a persistent failure
 		// leaves the last tick older than 2 x TICK and the next poll trips the
 		// resume guard into a healthy UNOBSERVED, clearing the notify streak.
-		c.recordTick()
-		c.writeHeartbeat(fleetDigestExitFailed)
+		c.recordTick(ctx)
+		c.writeHeartbeat(ctx, fleetDigestExitFailed)
 		return FleetDigestCheckResult{
 			ExitCode: fleetDigestExitFailed,
 			Output: "FAILED(rc=" + strconv.Itoa(fleetDigestExitFailed) + "): " +
 				err.Error() + "\n",
 		}, nil
 	}
-	c.recordTick()
+	c.recordTick(ctx)
 	was := c.readNotified()
 
 	if state == "STALE" {
@@ -174,19 +174,19 @@ func (c *fleetDigestStalenessChecker) Check(
 			step = 1
 		}
 		if was != nil && was.Epoch == epoch && int64(was.Step) >= step {
-			c.writeHeartbeat(0)
+			c.writeHeartbeat(ctx, 0)
 			return FleetDigestCheckResult{
 				ExitCode: fleetDigestCheckHealthyCode,
 				Output:   "SUPPRESSED " + detail + " reason=already-reported\n",
 			}, nil
 		}
-		c.writeNotified(fleetDigestNotified{
+		c.writeNotified(ctx, fleetDigestNotified{
 			Epoch:      epoch,
 			Digest:     formatUTC(epoch),
 			ReportedAt: formatUTC(c.nowUnix()),
 			Step:       int(step),
 		})
-		c.writeHeartbeat(fleetDigestExitStale)
+		c.writeHeartbeat(ctx, fleetDigestExitStale)
 		return FleetDigestCheckResult{
 			ExitCode: fleetDigestExitStale,
 			Output:   "STALE " + detail + "\n",
@@ -195,13 +195,13 @@ func (c *fleetDigestStalenessChecker) Check(
 
 	if was != nil {
 		c.clearNotified()
-		c.writeHeartbeat(0)
+		c.writeHeartbeat(ctx, 0)
 		return FleetDigestCheckResult{
 			ExitCode: fleetDigestCheckHealthyCode,
 			Output:   "RECOVERED " + detail + "\n",
 		}, nil
 	}
-	c.writeHeartbeat(0)
+	c.writeHeartbeat(ctx, 0)
 	return FleetDigestCheckResult{
 		ExitCode: fleetDigestCheckHealthyCode,
 		Output:   "OK " + detail + "\n",
@@ -391,7 +391,7 @@ func (c *fleetDigestStalenessChecker) resumeGap() (float64, bool) {
 }
 
 // recordTick appends the current tick time, keeping the last 32.
-func (c *fleetDigestStalenessChecker) recordTick() {
+func (c *fleetDigestStalenessChecker) recordTick(ctx context.Context) {
 	ticks := append(c.readTicks(), c.nowFloat())
 	if len(ticks) > fleetDigestTicksRetention {
 		ticks = ticks[len(ticks)-fleetDigestTicksRetention:]
@@ -402,6 +402,7 @@ func (c *fleetDigestStalenessChecker) recordTick() {
 		builder.WriteString("\n")
 	}
 	if err := c.writeAtomic(
+		ctx,
 		c.statePath(fleetDigestTicksFile),
 		builder.String(),
 	); err != nil {
@@ -458,6 +459,7 @@ func (c *fleetDigestStalenessChecker) readNotified() *fleetDigestNotified {
 
 // writeNotified writes the notified marker atomically.
 func (c *fleetDigestStalenessChecker) writeNotified(
+	ctx context.Context,
 	payload fleetDigestNotified,
 ) {
 	data, err := json.Marshal(payload)
@@ -465,6 +467,7 @@ func (c *fleetDigestStalenessChecker) writeNotified(
 		return
 	}
 	if err := c.writeAtomic(
+		ctx,
 		c.statePath(fleetDigestNotifiedFile),
 		string(data),
 	); err != nil {
@@ -489,11 +492,12 @@ func (c *fleetDigestStalenessChecker) clearNotified() {
 }
 
 // writeHeartbeat records the watcher's own liveness.
-func (c *fleetDigestStalenessChecker) writeHeartbeat(rc int) {
+func (c *fleetDigestStalenessChecker) writeHeartbeat(ctx context.Context, rc int) {
 	now := c.nowUnix()
 	content := strconv.FormatInt(now, 10) + " " + formatUTC(now) +
 		" rc=" + strconv.Itoa(rc) + "\n"
 	if err := c.writeAtomic(
+		ctx,
 		c.statePath(fleetDigestHeartbeatFile),
 		content,
 	); err != nil {
@@ -511,22 +515,24 @@ func (c *fleetDigestStalenessChecker) statePath(name string) string {
 }
 
 // writeAtomic writes text to path through a temporary sibling and rename.
-func (c *fleetDigestStalenessChecker) writeAtomic(path, text string) error {
+func (c *fleetDigestStalenessChecker) writeAtomic(
+	ctx context.Context,
+	path, text string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(c.stateDir, 0o750); err != nil {
 		return berrors.Wrapf(
-			context.Background(), err, "create state dir '%s' failed", c.stateDir,
+			ctx, err, "create state dir '%s' failed", c.stateDir,
 		)
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
-		return berrors.Wrapf(
-			context.Background(), err, "write '%s' failed", tmp,
-		)
+		return berrors.Wrapf(ctx, err, "write '%s' failed", tmp)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		return berrors.Wrapf(
-			context.Background(), err, "rename '%s' to '%s' failed", tmp, path,
-		)
+		return berrors.Wrapf(ctx, err, "rename '%s' to '%s' failed", tmp, path)
 	}
 	return nil
 }
