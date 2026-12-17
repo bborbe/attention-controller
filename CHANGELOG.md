@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.165.9
 
 - fix: **a legacy `*.needs.json` snapshot stays in the `who-needs-me` needs population, matching the script's `load("needs")`.** The store-source population filter dropped legacy snapshot question records (neither store-vouched nor idle), while the script appends those snapshots to `needs` after `needs_source`; live 2026-12-17 the endpoint `last_closers` missed the snapshot rows (68 vs 83). Change set: `pkg/who-needs-me-sections.go`, `pkg/who-needs-me-sections_test.go`, `CHANGELOG.md`. Task: 28793f70-fe24-4833-8ecd-5533171138c2
 
