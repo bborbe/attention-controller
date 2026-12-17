@@ -222,6 +222,11 @@ func NewTranscriptReader(root string) TranscriptReader {
 // (2026-12-17, 44 passes); a 2 s reuse is far inside the 10 s wake tick.
 const transcriptStatTTL = 2 * time.Second
 
+// transcriptStatCacheMax bounds the stat cache. A path is a session transcript,
+// so the working set is small, but the cache must not grow with every path the
+// process ever sees; reaching the bound clears it and the next call re-stats.
+const transcriptStatCacheMax = 1024
+
 // transcriptStatCacheEntry is one cached os.Stat result and the clock reading
 // it was taken at.
 type transcriptStatCacheEntry struct {
@@ -266,6 +271,9 @@ func (r *transcriptReader) statTranscript(path string) (os.FileInfo, error) {
 	info, err := os.Stat(path)
 	r.statMu.Lock()
 	if r.statCache == nil {
+		r.statCache = map[string]transcriptStatCacheEntry{}
+	}
+	if len(r.statCache) >= transcriptStatCacheMax {
 		r.statCache = map[string]transcriptStatCacheEntry{}
 	}
 	r.statCache[path] = transcriptStatCacheEntry{info: info, err: err, at: now}

@@ -73,10 +73,18 @@ func (p *wakePass) reapOrphanedParkCards() {
 // card with neither is some other producer's card that merely shares the key
 // prefix, and it keeps closing.
 func orphanedParkCard(item Item) bool {
-	return item.State == OpenState &&
+	return parkCardShape(item) &&
 		item.AnsweredAt == nil &&
+		(item.AnswerMechanism == AckAnswerMechanism || item.AskTool == AskUserQuestionTool)
+}
+
+// parkCardShape is the shared shape of a manager park card: an open card with a
+// park: dedup key on a cron producer. orphanedParkCard adds the unanswered
+// requirement and heldParkCard adds the answered (held) one, so the two reapers
+// cannot drift apart on what a park card is.
+func parkCardShape(item Item) bool {
+	return item.State == OpenState &&
 		item.ProducerKind == CronProducerKind &&
-		(item.AnswerMechanism == AckAnswerMechanism || item.AskTool == AskUserQuestionTool) &&
 		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
 }
 
@@ -140,7 +148,7 @@ func (p *wakePass) closeParkCard(itemID ItemID) (bool, error) {
 // Measured 2026-12-17: park:4adb7867 stayed open for 11 h after the operator's
 // answer, failing the SC1 suppression probe.
 func (p *wakePass) reapExpiredHeldParkCards() {
-	var held []Item
+	var held Items
 	for _, item := range p.items {
 		if heldParkCard(item) {
 			held = append(held, item)
@@ -149,14 +157,14 @@ func (p *wakePass) reapExpiredHeldParkCards() {
 	if len(held) == 0 {
 		return
 	}
-	attempts, err := p.job.store.DeliveryAttempts(p.ctx)
+	reports, err := p.job.store.DeliveryReports(p.ctx, held)
 	if err != nil {
 		glog.Warningf("job=manager-wake action=held_park_attempts_error error=%v", err)
 		return
 	}
 	for _, item := range held {
-		attempt, ok := attempts[item.ItemID]
-		if !ok || attempt.Outcome != ExpiredOutcome {
+		report, ok := reports[item.ItemID]
+		if !ok || report.Status != ExpiredStatus {
 			continue
 		}
 		closed, closeErr := p.closeParkCard(item.ItemID)
@@ -176,10 +184,7 @@ func (p *wakePass) reapExpiredHeldParkCards() {
 }
 
 // heldParkCard reports whether item is an open park card holding an undelivered
-// answer: open with answered_at set, a cron producer and a park: dedup key.
+// answer: the shared park-card shape with answered_at set.
 func heldParkCard(item Item) bool {
-	return item.State == OpenState &&
-		item.AnsweredAt != nil &&
-		item.ProducerKind == CronProducerKind &&
-		strings.HasPrefix(string(item.DedupKey), managerParkDedupPrefix)
+	return parkCardShape(item) && item.AnsweredAt != nil
 }
