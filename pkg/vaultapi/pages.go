@@ -69,10 +69,10 @@ type Pages struct {
 	// under `### Lever A` exposes none of them.
 	bodyGoals   map[string]string
 	bodyGoalsAt time.Time
-	// goalTopics and goalTopicsAt cache the topic each goal page names in its own
-	// `topics:` frontmatter, keyed by goal title. A goal with no `topics:` caches
-	// the empty string, so a page is read once per declarationTTL rather than on
-	// every escalation.
+	// goalTopics and goalTopicsAt cache the topic each goal names in its own
+	// `topics:` frontmatter (the list projection's typed Topics field), keyed by
+	// goal title. A goal with no `topics:` caches the empty string, so the goal
+	// list is consulted once per declarationTTL rather than on every escalation.
 	goalTopics   map[string]string
 	goalTopicsAt map[string]time.Time
 }
@@ -319,9 +319,10 @@ func (p *Pages) TopicBySession(ctx context.Context, session string) (TopicItem, 
 //     sub-heading. vault-api never projects the body, so this needs a page read;
 //     the resulting index is cached for declarationTTL and built once for every
 //     topic rather than once per goal.
-//  3. The goal page's own `topics:` frontmatter. This is the one form that lives
-//     on the goal rather than the topic, so it is read per unresolved goal (one
-//     page read, cached — including the negative answer).
+//  3. The goal page's own `topics:` frontmatter — the goal list's typed Topics
+//     field. This is the one form that lives on the goal rather than the topic,
+//     so it is looked up per unresolved goal (from the cached goal list, no page
+//     read — the negative answer is cached too).
 //
 // ⚠️ The order is load-bearing, not cosmetic. Form 1 is free, form 2 costs one
 // bounded sweep, and form 3 costs one read per goal; putting them the other way

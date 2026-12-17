@@ -341,9 +341,11 @@ func canonicalPath(p string) string {
 }
 
 // taskMatchesSession reports whether a task row names sessionID and is still
-// in_progress or todo.
+// in_progress or todo. Surrounding quotes are stripped so a value vault-api
+// carries quoted still matches the session id.
 func taskMatchesSession(item vaultapi.TaskItem, sessionID string) bool {
-	if strings.TrimSpace(item.ClaudeSessionID) != sessionID {
+	id := strings.Trim(strings.TrimSpace(item.ClaudeSessionID), `"'`)
+	if id != sessionID {
 		return false
 	}
 	status := strings.ToLower(strings.TrimSpace(item.Status))

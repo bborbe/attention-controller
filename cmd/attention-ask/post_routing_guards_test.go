@@ -249,6 +249,18 @@ var _ = Describe("attention-ask post routing guards", func() {
 				[]postOption{{Label: "yes"}}, "sess1", scripts, root,
 			)).To(BeEmpty())
 		})
+
+		It("matches a quoted claude_session_id from vault-api", func() {
+			root := GinkgoT().TempDir()
+			startVaultAPI(root, []map[string]any{taskRow(`"sess1"`, "in_progress")})
+			scripts := GinkgoT().TempDir()
+			writeResolver(scripts, `{"status":"pending","record":"40 Decisions/TDR X.md"}`)
+			refusal := wideReachRefusal(
+				[]postOption{{Label: "yes"}}, "sess1", scripts, root,
+			)
+			Expect(refusal).To(ContainSubstring(
+				"wide-reach decision pending (40 Decisions/TDR X.md)"))
+		})
 	})
 
 	Describe("runPost integration", func() {

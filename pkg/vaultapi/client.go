@@ -157,8 +157,7 @@ type TaskDocument struct {
 // and `embeds` for a renderer, which nothing here reads, and pinning them would
 // make a renderer-shaped change break a parser that only wants the text. Content
 // carries the whole page — the frontmatter block included — so a caller can read
-// a key the list endpoints do not project (a goal's `topics:`) or a body section
-// they do not serve (a topic's `## Goals`).
+// a body section the list endpoints do not serve (a topic's `## Goals`).
 type PageDocument struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
