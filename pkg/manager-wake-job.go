@@ -324,6 +324,8 @@ type managerWakeJob struct {
 	liveness SessionLivenessChecker
 	// ledgerCache holds the ledger-derived maps for managerWakeLedgerTTL.
 	ledgerCache *wakeLedgerCache
+	// lastWakePrune is when PruneWakeEvents last ran. Guarded by passMu.
+	lastWakePrune libtime.DateTime
 	// passMu serializes passes. It is TryLock'd rather than Lock'd so two
 	// overlapping passes cannot both diff against the same previous set and
 	// type the same entry twice: the second pass is skipped, and the next pass
@@ -441,15 +443,10 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// the pass-level inputs, never on which manager is asking, so one reading
 	// serves every manager unchanged.
 	pass.prepareTranscriptArm()
-	// The wake record is pruned once per pass and never on a delivery check's
-	// path: the prune walks every key, so pruning per item would put the
-	// full-bucket cost straight back where the prefix scan just removed it.
-	// ⚠️ Fail-open: an unpruned bucket costs disk, a failed pass costs a wake.
-	if pruned, err := pass.job.store.PruneWakeEvents(ctx, j.currentDateTimeGetter.Now()); err != nil {
-		glog.Warningf("job=manager-wake action=wake_prune_failed error=%v", err)
-	} else if pruned > 0 {
-		glog.V(2).Infof("job=manager-wake action=wake_prune pruned=%d", pruned)
-	}
+	// The wake record is pruned at most once per wakePruneInterval and never on a
+	// delivery check's path: the prune walks every key, so pruning per item would
+	// put the full-bucket cost straight back where the prefix scan just removed it.
+	j.pruneWakeEvents(ctx)
 	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
 	// resolveFleetManager, liveManagers and addLiveGoalOwners (a ReadDir walk
 	// over goal pages). Provenance is resolved lazily in provenanceFor, only for

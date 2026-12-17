@@ -338,6 +338,9 @@ type transcriptReader struct {
 	// that already exists, which is the common case.
 	pathsStamp []projectDirStamp
 	pathsSet   map[string]string
+	// pathsAt is the clock reading at which pathsSet was last validated, used
+	// only when statClock is injected (see transcriptPathsTTL).
+	pathsAt libtime.DateTime
 }
 
 // projectDirStamp is one project directory's identity for the Paths cache key.
@@ -734,8 +737,13 @@ func (r *transcriptReader) Paths() map[string]string {
 	}
 	r.pathsMu.Lock()
 	defer r.pathsMu.Unlock()
+	if r.pathsSet != nil && r.pathsFreshWithinTTL() {
+		transcriptPathsCacheHits.Add(1)
+		return r.pathsSet
+	}
 	stamps, stampsOK := r.projectDirStamps()
 	if stampsOK && r.pathsSet != nil && sameProjectDirStamps(stamps, r.pathsStamp) {
+		r.stampPaths()
 		transcriptPathsCacheHits.Add(1)
 		return r.pathsSet
 	}
@@ -748,7 +756,34 @@ func (r *transcriptReader) Paths() map[string]string {
 		return paths
 	}
 	r.pathsStamp, r.pathsSet = stamps, paths
+	r.stampPaths()
 	return paths
+}
+
+// transcriptPathsTTL bounds how stale the Paths cache key may be when the reader
+// was built with a clock (NewTranscriptReaderWithStatCache). Rebuilding the key
+// (os.ReadDir of the root plus one Info per project directory) measured 0.06 s
+// (1.11 % of samples) in the after8 profile across 80 passes. A transcript
+// created inside the window is seen within 2 s, far inside the 10 s wake tick.
+const transcriptPathsTTL = 2 * time.Second
+
+// pathsFreshWithinTTL reports whether the cached path set was stamped less than
+// transcriptPathsTTL ago. With no clock injected it is false, so every call
+// re-validates the stamps as before.
+func (r *transcriptReader) pathsFreshWithinTTL() bool {
+	if r.statClock == nil {
+		return false
+	}
+	age := r.statClock.Now().Sub(r.pathsAt)
+	return age >= 0 && age < libtime.Duration(transcriptPathsTTL)
+}
+
+// stampPaths records the clock reading at which the cached path set was last
+// validated. No-op without an injected clock.
+func (r *transcriptReader) stampPaths() {
+	if r.statClock != nil {
+		r.pathsAt = r.statClock.Now()
+	}
 }
 
 // projectDirStamps reads the Paths cache key: one (name, mtime) pair per project

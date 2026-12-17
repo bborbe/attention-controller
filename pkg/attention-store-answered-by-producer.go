@@ -12,7 +12,6 @@ package pkg
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"sort"
 	"strings"
 
@@ -256,18 +255,19 @@ func appendProducerAnswered(
 		if !strings.HasPrefix(key, prefix) {
 			break
 		}
-		item, err := decodeHistoryIndexEntry(ctx, it.Item())
-		if err != nil {
-			return err
+		// ⚠️ Append the stored value verbatim: kv.StoreTx.Add wrote it with
+		// json.Marshal(Item) and HistoryJSON re-encodes the same struct, so a
+		// decode+re-encode here would produce the identical row bytes at 0.11 s
+		// per 30 s (decode 60 ms + marshal 50 ms in the after8 profile).
+		if err := it.Item().Value(func(value []byte) error {
+			if *wrote > 0 {
+				body.WriteByte(',')
+			}
+			body.Write(value)
+			return nil
+		}); err != nil {
+			return errors.Wrap(ctx, err, "read answered-by-producer entry failed")
 		}
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			return errors.Wrap(ctx, err, "marshal answered item failed")
-		}
-		if *wrote > 0 {
-			body.WriteByte(',')
-		}
-		body.Write(encoded)
 		*wrote++
 	}
 	return nil

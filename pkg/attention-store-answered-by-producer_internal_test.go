@@ -181,4 +181,15 @@ var _ = Describe("attention store answered-by-producer index", func() {
 		Expect(rows).To(HaveLen(1))
 		Expect(rows[0].ItemID).To(Equal(answered.ItemID.String()))
 	})
+
+	It("serves each row verbatim from the stored index value, matching HistoryJSON", func() {
+		pushAndAnswer("session-ffff", "park:ffffffff")
+		body, err := store.AnsweredByProducersJSON(ctx, []ProducerID{"session-ffff"})
+		Expect(err).NotTo(HaveOccurred())
+		history, err := store.HistoryJSON(
+			ctx, 0, 0, HistoryFilter{Producers: []ProducerID{"session-ffff"}},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(body)).To(Equal(string(history)))
+	})
 })

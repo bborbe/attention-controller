@@ -138,6 +138,33 @@ var _ = Describe("transcript reader", func() {
 
 			Expect(missingReader.Paths()).To(HaveKey(sessionID))
 		})
+
+		It(
+			"serves the cached path set within the stat-cache TTL and re-validates after it",
+			func() {
+				now := libtime.DateTime(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+				clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+					return now
+				})
+				cachedReader := NewTranscriptReaderWithStatCache(root, clock)
+				first := writeTranscript(root, sessionID, "{}\n")
+				Expect(cachedReader.Paths()[sessionID]).To(Equal(first))
+
+				otherID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+				other := filepath.Join(filepath.Dir(first), otherID+".jsonl")
+				Expect(os.WriteFile(other, []byte("{}\n"), 0o600)).To(Succeed())
+				Expect(cachedReader.Paths()).NotTo(
+					HaveKey(otherID),
+					"the TTL must serve the cached path set inside the window",
+				)
+
+				now = now.Add(libtime.Duration(3 * time.Second))
+				Expect(cachedReader.Paths()[otherID]).To(
+					Equal(other),
+					"the path set must re-validate after the TTL",
+				)
+			},
+		)
 	})
 
 	Describe("HoldsLine", func() {
