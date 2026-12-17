@@ -493,11 +493,14 @@ func applyEventLogBytes(
 				*order = append(*order, line.ItemID)
 			}
 			opened[line.ItemID] = line
-			// A later open re-opens an item a close had ended: the LAST record
-			// decides the state, so a re-asked gate (same deterministic item_id)
-			// stays open rather than being permanently answered by an earlier
-			// close line.
-			delete(closed, line.ItemID)
+			// An idle record is answered by any close line (the script's
+			// load_events), so a close is never cleared for one. A
+			// question/permission gate keeps the LAST record's state, so a
+			// re-asked gate (same deterministic item_id) stays open rather than
+			// being permanently answered by an earlier close line.
+			if line.Kind != "idle" {
+				delete(closed, line.ItemID)
+			}
 			continue
 		}
 		closed[line.ItemID] = struct{}{}
