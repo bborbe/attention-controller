@@ -427,6 +427,7 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// a session being GONE, and a gone session is never in `pass.managers` — so
 	// the loop below can never reach its card.
 	pass.reapOrphanedParkCards()
+	pass.reapExpiredHeldParkCards()
 	// ⚠️ The transcript arm's shared reads are taken ONCE per pass, before the
 	// manager loop. `GateStates` re-reads the registry and re-globs the whole
 	// transcript tree on every call, and the loop used to call it once per

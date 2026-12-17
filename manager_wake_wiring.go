@@ -154,7 +154,7 @@ func (a *application) managerWakeTranscriptOption(
 		pkg.NewManagerTranscriptSource(
 			sessionsDir,
 			heartbeats,
-			pkg.NewTranscriptReader(transcriptRoot),
+			pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
 			libtime.NewCurrentDateTime(),
 		),
 		pkg.NewManagerGateTracker(stateDir, libtime.NewCurrentDateTime()),
