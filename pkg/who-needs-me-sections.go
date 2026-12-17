@@ -90,6 +90,11 @@ type whoNeedsMeEvent struct {
 	// server-side, so a vouched record is exempt from the quiet-session drop
 	// and, when its pane is empty, from the pane drop.
 	StoreVouched bool
+	// LegacySnapshot reports whether this record came from a `*.needs.json`
+	// snapshot. The script's load("needs") appends those snapshots to the needs
+	// population after needs_source, so a legacy snapshot stays a needs row even
+	// when it is neither store-backed nor idle.
+	LegacySnapshot bool
 }
 
 // whoNeedsMeEventLine is the on-disk line shape of every record type above.
@@ -199,7 +204,7 @@ func (r *whoNeedsMeReader) buildSections(
 func selectStoreSourceNeeds(needs []whoNeedsMeEvent) []whoNeedsMeEvent {
 	out := make([]whoNeedsMeEvent, 0, len(needs))
 	for _, ev := range needs {
-		if ev.StoreVouched || ev.Kind == "idle" {
+		if ev.StoreVouched || ev.Kind == "idle" || ev.LegacySnapshot {
 			out = append(out, ev)
 		}
 	}
@@ -940,7 +945,9 @@ func (r *whoNeedsMeReader) loadNeeds(
 		if _, seen := covered[line.SessionID]; seen {
 			continue
 		}
-		out = append(out, eventFromLine(line))
+		ev := eventFromLine(line)
+		ev.LegacySnapshot = true
+		out = append(out, ev)
 	}
 	return out
 }

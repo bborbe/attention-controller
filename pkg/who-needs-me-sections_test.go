@@ -618,6 +618,24 @@ var _ = Describe("WhoNeedsMeReader sections", func() {
 			"the script keys a store row on ProducerID")
 	})
 
+	It("keeps a legacy .needs.json snapshot in the needs population", func() {
+		paneMap = map[int]pkg.Pane{70: {PaneID: 70}}
+		writeFile(
+			filepath.Join(sessionsDir, "sess-legacy.json"),
+			registryEntry("sess-legacy", "name-sess-legacy", "idle"),
+		)
+		writeFile(filepath.Join(stateDir, "sess-legacy.needs.json"), fmt.Sprintf(
+			`{"session_id":"sess-legacy","kind":"question","pane":"70","detail":"Legacy gate","ts":%d}`,
+			stdtime.Now().Unix()-100,
+		))
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{}, nil)
+		feed, err := newReader(store).Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.LastClosers).To(HaveLen(1))
+		Expect(feed.LastClosers[0].SessionID).To(Equal("sess-legacy"))
+	})
+
 	It(
 		"drops a stale tool marker whose session has an idle event-log record (quiet)",
 		func() {
