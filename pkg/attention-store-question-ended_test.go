@@ -124,6 +124,30 @@ var _ = Describe("CloseUndeliveredQuestionEnded", func() {
 		Expect(got.AnswerDelivery).NotTo(Equal(pkg.FailedClosedAnswerDelivery))
 	})
 
+	// The second direction of the gate-already-resolved fix: an answer that never
+	// reached the worker still records a loss. A `held` attempt is not a delivery
+	// (the probe's LOSS_STATUSES includes `held`), so the question-ended close
+	// still closes the card as failed_closed under watcher:question-ended.
+	It("still records a loss when a held answer never reached the worker", func() {
+		held := pushHeld("question-ended-held")
+		_, err := store.RecordAttempt(
+			ctx, held.ItemID, pkg.AttentionWatcherCarrier, pkg.HeldOutcome, "session-a",
+		)
+		Expect(err).To(BeNil())
+
+		closed, err := store.CloseUndeliveredQuestionEnded(
+			ctx, held.ItemID, pkg.QuestionClosedCloseReason, held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.AnswerDelivery).To(Equal(pkg.FailedClosedAnswerDelivery))
+		report, err := store.Delivery(ctx, held.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(pkg.FailedStatus))
+		Expect(report.Carrier).To(Equal(pkg.QuestionEndedCarrier))
+	})
+
 	It("never closes a card whose answer the wrapper accepted", func() {
 		held := pushHeld("question-ended-accepted")
 		_, err := store.RecordAcceptance(
