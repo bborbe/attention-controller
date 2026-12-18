@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.166.2
 
 - test: **the session-record comparison's job-path spec seeds its attention disagreement on the store side, so a job that never reads the attention store fails.** The spec set a record-side open question against an empty attention store (`attentionStore.ReadReturns(pkg.Items{}, nil)`), which a job with no `store.Read` call produced identically (0 cards against 1 question); it now seeds one open attention card for a record with no question and asserts `attentionStore.Read` was called, so a missing attention read reports 0 and fails the expected 1. Change set: `pkg/session-record-comparison_test.go`, `CHANGELOG.md`. Task: eb608dc9-9bd8-483d-ad9d-798cfc7c0434
 
