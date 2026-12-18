@@ -80,7 +80,7 @@ var _ = Describe("eventIngestJob bulk stat skip", func() {
 		writeCursors(map[string]int64{"blocked.events.jsonl": 0})
 
 		job := &eventIngestJob{stateDir: stateDir, sink: sink, interval: stdtime.Hour}
-		failed, err := job.ingestPass(
+		failed, _, err := job.ingestPass(
 			ctx,
 			[]string{"blocked.events.jsonl"},
 			map[string]int64{"blocked.events.jsonl": 0},
@@ -90,7 +90,7 @@ var _ = Describe("eventIngestJob bulk stat skip", func() {
 
 		// The control: a scanned size differing from the cursor reaches
 		// ingestFile, which fails to read the directory.
-		failed, err = job.ingestPass(
+		failed, _, err = job.ingestPass(
 			ctx,
 			[]string{"blocked.events.jsonl"},
 			map[string]int64{"blocked.events.jsonl": 1},
