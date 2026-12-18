@@ -883,3 +883,44 @@ func refuseAndRoute(
 	)
 	return 2
 }
+
+// applyManagerFirstGate runs the manager-first gate after the other refusals:
+// when the card is refused for a worker poster it routes the question to the
+// manager and returns refuseAndRoute's exit code, otherwise it appends the
+// keeper context tag to the body and returns 0.
+func applyManagerFirstGate(
+	pa postArgs, body *postBody, managerDeclined bool, out io.Writer,
+) int {
+	scriptsDir := supervisorScriptsDir()
+	accept, reason, managerSID, roundSeconds, tag := managerFirstInputs(
+		body.ProducerID,
+		pa.dedupKey,
+		pa.vault,
+		operatorOnlyByForm(pa, body.Payload, scriptsDir),
+		managerDeclined,
+		scriptsDir,
+	)
+	if !accept {
+		if code := refuseAndRoute(
+			body.ProducerID,
+			pa.dedupKey,
+			reason,
+			managerSID,
+			roundSeconds,
+			body.Payload,
+			tag,
+			out,
+			scriptsDir,
+		); code != 0 {
+			return code
+		}
+	}
+	if tag != "" {
+		if body.Context != "" {
+			body.Context = body.Context + " | " + tag
+		} else {
+			body.Context = tag
+		}
+	}
+	return 0
+}

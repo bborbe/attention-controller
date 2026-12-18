@@ -522,36 +522,8 @@ func runPost(args []string, out io.Writer) int {
 		managerDeclined = verified
 		body.OperatorOnly = verified
 	}
-	scriptsDir := supervisorScriptsDir()
-	accept, reason, managerSID, roundSeconds, tag := managerFirstInputs(
-		body.ProducerID,
-		pa.dedupKey,
-		pa.vault,
-		operatorOnlyByForm(pa, body.Payload, scriptsDir),
-		managerDeclined,
-		scriptsDir,
-	)
-	if !accept {
-		if code := refuseAndRoute(
-			body.ProducerID,
-			pa.dedupKey,
-			reason,
-			managerSID,
-			roundSeconds,
-			body.Payload,
-			tag,
-			out,
-			scriptsDir,
-		); code != 0 {
-			return code
-		}
-	}
-	if tag != "" {
-		if body.Context != "" {
-			body.Context = body.Context + " | " + tag
-		} else {
-			body.Context = tag
-		}
+	if code := applyManagerFirstGate(pa, &body, managerDeclined, out); code != 0 {
+		return code
 	}
 	body.ProducerKind = producerKindFor(cfg, body.ProducerID, body.ProducerKind)
 	itemID, code := postItem(cfg, body, out)
