@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- test: **the session-record comparison's job-path spec seeds its attention disagreement on the store side, so a job that never reads the attention store fails.** The spec set a record-side open question against an empty attention store (`attentionStore.ReadReturns(pkg.Items{}, nil)`), which a job with no `store.Read` call produced identically (0 cards against 1 question); it now seeds one open attention card for a record with no question and asserts `attentionStore.Read` was called, so a missing attention read reports 0 and fails the expected 1. Change set: `pkg/session-record-comparison_test.go`, `CHANGELOG.md`. Task: eb608dc9-9bd8-483d-ad9d-798cfc7c0434
+
 ## v0.166.1
 
 - fix: **`attention-ask` resolves a goal/topic page manager stamp through vault-api instead of reading the vault files directly.** `cmd/attention-ask/post_producer_kind.go` walked `24 Goals`/`23 Goals`/`23 Topics` with `os.ReadDir`/`os.Open` and a `claude_session_id:` regex; the stamp now comes from `ListGoals`/`ListTopics` (`ClaudeSessionID`, `Vault`, filtered to vaults under the obsidian root). Change set: `cmd/attention-ask/post_producer_kind.go`, `cmd/attention-ask/post_manager_settleable_test.go`, `specs/in-progress/029-producer-kind-vault-api.md`, `CHANGELOG.md`. Task: 208e70c0-c3a7-43e5-b94d-49b43a4f282f
