@@ -319,14 +319,27 @@ var _ = Describe("StoreEventSink", func() {
 			"the park's tool_use_id is the value the record's question.id derives from")
 	})
 
-	It("leaves the question id empty for a closer, which has no tool call", func() {
+	It("synthesises a closer's question id from the open line's ts", func() {
 		sink := pkg.NewStoreEventSink(store, nil)
 
-		Expect(sink.Open(ctx, record("question", "👤 You: pick — 1. go · 2. stop", `{}`))).
-			To(Succeed())
+		rec := record("question", "👤 You: pick — 1. go · 2. stop", `{}`)
+		rec.Event = "Stop"
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("sid-1:closer:1700000000.000000"),
+			"a closer's id is <session_id>:closer:<turn-key>, the same value the session record carries")
+	})
+
+	It("leaves the question id empty for a closer record with no ts", func() {
+		sink := pkg.NewStoreEventSink(store, nil)
+
+		rec := record("question", "👤 You: pick — 1. go · 2. stop", `{}`)
+		rec.Event = "Stop"
+		rec.TS = nil
+		Expect(sink.Open(ctx, rec)).To(Succeed())
 
 		Expect(store.requests[0].QuestionID).To(BeEmpty(),
-			"a closer's id is <session_id>:closer:<turn-key>, which this producer does not yet compute")
+			"without a ts there is no turn key to synthesise the closer id from")
 	})
 
 	It("stamps the wrapper's own statement of the session mode", func() {
