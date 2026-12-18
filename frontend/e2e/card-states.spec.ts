@@ -18,8 +18,8 @@ test("a held card renders dimmed with data-held and stays visible at hide=none",
   st,
 }) => {
   const itemID = await pushPermission(request, st, "e2e: held card");
-  // The held card is store-held, so the default (hide=all) and hide=pending
-  // levels park it; hide=none is the view where it stays visible.
+  // The held card is store-held: the default (hide=all) keeps it visible,
+  // hide=pending parks it; hide=none is the view where every card shows.
   await openBoard(page, st, "?producer_kind=all&hide=none");
 
   await row(page, itemID).locator('[data-decision="allow"]').click();

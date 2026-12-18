@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: **the board's default `hide=all` no longer hides a held answered card.** `hiddenByHideLevel` at `all` (the default when `hide` is absent) hides only the submitted answered records (`state: answered`); a HELD card (`state: open` + `answered_at`, the operator's live answer awaiting delivery) stays visible. `hide=pending` still hides store-held cards. Tests: `frontend/src/App.test.tsx`. Change set: `frontend/src/itemView.ts`, `frontend/src/App.test.tsx`, `docs/attention-item-flagging.md`, `CHANGELOG.md`. Task: 39b30525-850f-437a-8c90-c10c5e56866e
+- fix: **the board's default `hide=all` no longer hides a held answered card.** `hiddenByHideLevel` at `all` (the default when `hide` is absent) hides only the submitted answered records (`state: answered`); a HELD card (`state: open` + `answered_at`, the operator's live answer awaiting delivery) stays visible. `hide=pending` still hides store-held cards. Tests: `frontend/src/App.test.tsx`. Change set: `frontend/src/itemView.ts`, `frontend/src/App.tsx`, `frontend/src/App.test.tsx`, `frontend/e2e/filters.spec.ts`, `frontend/e2e/card-states.spec.ts`, `frontend/parity.md`, `docs/attention-item-flagging.md`, `CHANGELOG.md`. Task: 39b30525-850f-437a-8c90-c10c5e56866e
 
 ## v0.166.2
 

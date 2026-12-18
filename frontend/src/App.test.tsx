@@ -105,7 +105,7 @@ describe("App answered hide levels", () => {
 
     await waitFor(() => expect(container.querySelector("[data-hide-levels]")).not.toBeNull());
     const labels = [...container.querySelectorAll("[data-hide-level]")].map((el) => el.textContent);
-    expect(labels).toEqual(["Hide none", "Hide undelivered", "Hide all answered"]);
+    expect(labels).toEqual(["Hide none", "Hide undelivered", "Hide answered records"]);
     // The default level is `all` — the parameter is absent.
     expect(
       container.querySelector('[data-hide-level="all"]')?.getAttribute("aria-checked"),
