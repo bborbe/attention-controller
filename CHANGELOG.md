@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.4
 
 - perf: **the event-ingest 2 s tick stops running a full directory scan and stats only a hot set of recently active event logs.** `eventIngestRunState` now keeps a hot set refreshed by each full scan (every `*.events.jsonl` whose mtime is within 10 minutes or whose scanned size differs from its cursor); `tick` stats only the hot set plus pending watcher names and failed retries (one stat each, skipped when size equals cursor) and hands changes to the existing `ingestPass`/`ingestFile` path, so cursor, rewind mark, settled-ts, quarantine and save-only-when-advanced semantics are unchanged; the full bulk scan still runs at startup, every 60 s backstop, on watcher error, and when the watcher is unavailable with an empty hot set. Measured 2026-12-18 on v0.168.3: event ingest `bulkScanDirPlatform` 43.75% of profile samples (1.12 s of 2.56 s in a 30 s profile) because the fsnotify watcher cannot establish on the CGO_ENABLED=0 build. Change set: `pkg/event-ingest.go`, `pkg/event-ingest-watcher_internal_test.go`, `pkg/event-ingest-bulkstat_internal_test.go`, `pkg/event-ingest-hotset_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
