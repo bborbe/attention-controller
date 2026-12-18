@@ -9,9 +9,10 @@
 // `poll <item-id>` fetches one card and prints a single terminal token the
 // caller gates on — and the `post` verb: the core store POST, pane-ask,
 // store-verified manager-decline, reload-route, wide-reach and manager-settleable
-// refusals, producer_kind resolution and the posted-closer record. The
-// manager-first gate is the remaining slice; until then this binary and the
-// Python script coexist, each covering what it owns.
+// refusals, producer_kind resolution, the manager-first gate and the
+// posted-closer record. It also ports `post-batch` (one numbered-list card from
+// repeated --task flags) and `decline` (the manager's answer/decline carriers
+// the manager-first gate reads), so the whole Python script is covered.
 //
 // OUTPUT TOKENS — the vocabulary is the store's, not this command's, and a
 // caller must read every non-ANSWERED token the same way: the gate is NOT
@@ -67,8 +68,8 @@ const (
 
 const hexDigits = "0123456789abcdefABCDEF"
 
-// main dispatches the subcommands. Only `poll` is ported; an unknown verb is a
-// refused argument, never a guess.
+// main dispatches the subcommands. An unknown verb is a refused argument, never
+// a guess.
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout))
 }
@@ -79,7 +80,7 @@ func run(args []string, out io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(
 			os.Stderr,
-			"usage: attention-ask {poll <item-id> [--answered-at] | post --dedup-key … --payload …}",
+			"usage: attention-ask {poll <item-id> [--answered-at] | post --dedup-key … --payload … | post-batch --dedup-key … --task … | decline --worker … --dedup-key …}",
 		)
 		return 2
 	}
@@ -88,8 +89,16 @@ func run(args []string, out io.Writer) int {
 		return runPoll(args[1:], out)
 	case "post":
 		return runPost(args[1:], out)
+	case "post-batch":
+		return runPostBatch(args[1:], out)
+	case "decline":
+		return runDecline(args[1:], out)
 	default:
-		fmt.Fprintf(os.Stderr, "attention-ask: unknown subcommand %q (have: poll, post)\n", args[0])
+		fmt.Fprintf(
+			os.Stderr,
+			"attention-ask: unknown subcommand %q (have: poll, post, post-batch, decline)\n",
+			args[0],
+		)
 		return 2
 	}
 }
