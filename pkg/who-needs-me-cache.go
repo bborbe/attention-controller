@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +33,24 @@ const (
 	// whoNeedsMeTaskCacheTTL bounds a cached vault-api task list (path -> status),
 	// so a burst of records does not list the vault once per record.
 	whoNeedsMeTaskCacheTTL = 30 * time.Second
+	// whoNeedsMeDirCacheTTL bounds how stale a cached directory listing may be.
+	// A created, removed or renamed entry moves the directory's mtime and is seen
+	// on the next read; the TTL bounds how stale a per-file mtime from the bulk
+	// scan may be when a file is modified in place (which moves no directory
+	// mtime).
+	whoNeedsMeDirCacheTTL = 2 * time.Second
 	// whoNeedsMeCacheMaxEntries bounds each per-key cache so a long-lived
 	// process cannot accumulate an entry per session ever seen.
 	whoNeedsMeCacheMaxEntries = 4096
 )
+
+// dirListCacheEntry is one cached bulk directory scan and the directory mtime
+// and clock reading it was taken at.
+type dirListCacheEntry struct {
+	entries    []dirScanEntry
+	dirModTime time.Time
+	at         time.Time
+}
 
 // turnCacheEntry is one cached transcript-tail verdict.
 type turnCacheEntry struct {
@@ -108,12 +123,14 @@ type whoNeedsMeCaches struct {
 	posted     map[string]postedCacheEntry
 	fileEvents map[string]fileEventsCacheEntry
 	eventLogs  map[string]eventLogFoldEntry
+	dirLists   map[string]dirListCacheEntry
 	vaultTasks vaultTasksEntry
 	client     vaultapi.Client
 	vaultName  string
 	readTurn   func(path string) ([]string, bool)
 	readFrom   func(path string, offset int64) ([]byte, error)
 	stat       func(path string) (os.FileInfo, error)
+	scanDir    func(ctx context.Context, dir string) ([]dirScanEntry, error)
 }
 
 // newWhoNeedsMeCaches creates the reader's caches over the real file system and
@@ -124,12 +141,63 @@ func newWhoNeedsMeCaches(client vaultapi.Client, vaultName string) *whoNeedsMeCa
 		posted:     map[string]postedCacheEntry{},
 		fileEvents: map[string]fileEventsCacheEntry{},
 		eventLogs:  map[string]eventLogFoldEntry{},
+		dirLists:   map[string]dirListCacheEntry{},
 		client:     client,
 		vaultName:  vaultName,
 		readTurn:   readCloserTurnTail,
 		readFrom:   readFileFrom,
 		stat:       os.Stat,
+		scanDir:    scanDirEntries,
 	}
+}
+
+// cachedDirEntries returns dir's direct children from a bulk directory scan,
+// re-scanning only when the directory's mtime moved or the cached entry is
+// older than whoNeedsMeDirCacheTTL.
+//
+// It replaces a filepath.Glob per pattern on every who-needs-me read: the state
+// directory holds ~9k entries, and three globs per request plus a per-file stat
+// per event log were the top cost of the read (measured 2026-12-18). New,
+// removed and renamed entries are seen on the next read (they move the directory
+// mtime); a file modified in place moves no directory mtime, so its scanned
+// mtime is refreshed within the TTL. File CONTENT is still keyed on the file's
+// own size+mtime by the per-file fold cache, so an append to a file already in
+// the listing is picked up immediately.
+//
+// A failed scan is not cached and yields nil — the same empty answer a failed
+// glob gave. The returned slice is READ-ONLY and shared with the cache.
+func (c *whoNeedsMeCaches) cachedDirEntries(
+	ctx context.Context,
+	dir string,
+	now time.Time,
+) []dirScanEntry {
+	if dir == "" {
+		return nil
+	}
+	info, err := c.stat(dir)
+	if err != nil {
+		return nil
+	}
+	c.mu.Lock()
+	entry, ok := c.dirLists[dir]
+	c.mu.Unlock()
+	if ok && entry.dirModTime.Equal(info.ModTime()) &&
+		now.Sub(entry.at) < whoNeedsMeDirCacheTTL {
+		return entry.entries
+	}
+	entries, err := c.scanDir(ctx, dir)
+	if err != nil {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	c.mu.Lock()
+	c.dirLists[dir] = dirListCacheEntry{
+		entries:    entries,
+		dirModTime: info.ModTime(),
+		at:         now,
+	}
+	c.mu.Unlock()
+	return entries
 }
 
 // turnAfterCloserCached answers turnAfterCloser for a session, reading the

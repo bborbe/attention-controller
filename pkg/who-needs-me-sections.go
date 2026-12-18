@@ -147,7 +147,7 @@ func (r *whoNeedsMeReader) buildSections(
 ) whoNeedsMeSections {
 	// The window narrows the EVENT-LOG population only: the store's own open
 	// items are live cards, not history, so a store-only gate is never aged out.
-	raw := r.loadNeeds(now, liveSessions, livenessKnown)
+	raw := r.loadNeeds(ctx, now, liveSessions, livenessKnown)
 	windowed := r.recentNeeds(raw, now, liveSessions, livenessKnown)
 	storeNeeds = r.resolveStoreLogFields(storeNeeds, windowed, now)
 	needs := mergeNeeds(windowed, storeNeeds)
@@ -179,7 +179,7 @@ func (r *whoNeedsMeReader) buildSections(
 	} else {
 		boardMissingRows = collectBoardMissing(nil, openPanes, carded, storeOK, now)
 	}
-	rawTools := r.loadTools(now)
+	rawTools := r.loadTools(ctx, now)
 	toolQuiet := r.quietToolSessions(
 		rawTools, quiet, liveSessions, livenessKnown, vouched, now,
 	)
@@ -515,10 +515,13 @@ func (r *whoNeedsMeReader) recentNeeds(
 // the open/recent window: its session is live (when liveness is known) or the
 // file was modified within whoNeedsMeRecentWindow of now. Records are appended
 // when they happen, so a file untouched since the window cannot hold a newer
-// record. An unreadable stat fails open, and when liveness is unknown (registry
-// read failed) every file is folded — the window is not applied on that path.
+// record. modTime is the cached directory scan's mtime (at most
+// whoNeedsMeDirCacheTTL stale for an in-place modification), which avoids one
+// os.Stat per event log per request. When liveness is unknown (registry read
+// failed) every file is folded — the window is not applied on that path.
 func eventLogInWindow(
 	path string,
+	modTime time.Time,
 	now time.Time,
 	liveSessions map[string]struct{},
 	livenessKnown bool,
@@ -532,11 +535,7 @@ func eventLogInWindow(
 			return true
 		}
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return true
-	}
-	return now.Sub(info.ModTime()) <= whoNeedsMeRecentWindow
+	return now.Sub(modTime) <= whoNeedsMeRecentWindow
 }
 
 // openPaneSet is the pane set that carries a real gate, computed WITHOUT the
@@ -986,8 +985,10 @@ func (ev whoNeedsMeEvent) toRow(now time.Time, closer string, class string) WhoN
 }
 
 // loadNeeds folds every session's event log and merges the legacy `.needs.json`
-// snapshots the log does not already cover.
+// snapshots the log does not already cover. The state-dir listing comes from
+// the cached bulk directory scan rather than a per-request glob.
 func (r *whoNeedsMeReader) loadNeeds(
+	ctx context.Context,
 	now time.Time,
 	liveSessions map[string]struct{},
 	livenessKnown bool,
@@ -997,8 +998,13 @@ func (r *whoNeedsMeReader) loadNeeds(
 	if r.stateDir == "" {
 		return out
 	}
-	for _, path := range globFiles(r.stateDir, "*.events.jsonl") {
-		if !eventLogInWindow(path, now, liveSessions, livenessKnown) {
+	entries := r.caches.cachedDirEntries(ctx, r.stateDir, now)
+	for _, entry := range entries {
+		if entry.IsDir || !strings.HasSuffix(entry.Name, ".events.jsonl") {
+			continue
+		}
+		path := filepath.Join(r.stateDir, entry.Name)
+		if !eventLogInWindow(path, entry.ModTime, now, liveSessions, livenessKnown) {
 			continue
 		}
 		for _, ev := range r.caches.cachedEventLogFold(path, now) {
@@ -1006,7 +1012,11 @@ func (r *whoNeedsMeReader) loadNeeds(
 			out = append(out, ev)
 		}
 	}
-	for _, path := range globFiles(r.stateDir, "*.needs.json") {
+	for _, entry := range entries {
+		if entry.IsDir || !strings.HasSuffix(entry.Name, ".needs.json") {
+			continue
+		}
+		path := filepath.Join(r.stateDir, entry.Name)
 		line, ok := readEventLine(path)
 		if !ok || line.SessionID == "" {
 			continue
@@ -1023,12 +1033,16 @@ func (r *whoNeedsMeReader) loadNeeds(
 
 // loadTools reads the `<sid>.tool.json` in-flight markers the stuck section
 // derives from. Each file is re-read only when its size or mtime changed.
-func (r *whoNeedsMeReader) loadTools(now time.Time) []whoNeedsMeEvent {
+func (r *whoNeedsMeReader) loadTools(ctx context.Context, now time.Time) []whoNeedsMeEvent {
 	if r.stateDir == "" {
 		return nil
 	}
 	out := make([]whoNeedsMeEvent, 0)
-	for _, path := range globFiles(r.stateDir, "*.tool.json") {
+	for _, entry := range r.caches.cachedDirEntries(ctx, r.stateDir, now) {
+		if entry.IsDir || !strings.HasSuffix(entry.Name, ".tool.json") {
+			continue
+		}
+		path := filepath.Join(r.stateDir, entry.Name)
 		out = append(out, r.caches.cachedFileEvents(path, now, foldToolFile)...)
 	}
 	return out
@@ -1099,16 +1113,6 @@ func readEventLine(path string) (whoNeedsMeEventLine, bool) {
 		return whoNeedsMeEventLine{}, false
 	}
 	return line, true
-}
-
-// globFiles returns the files matching pattern under dir, sorted for stability.
-func globFiles(dir string, pattern string) []string {
-	found, err := filepath.Glob(filepath.Join(dir, pattern))
-	if err != nil {
-		return nil
-	}
-	sort.Strings(found)
-	return found
 }
 
 // normalizeCloser reduces a closer verb to a comparable form.

@@ -236,8 +236,9 @@ type transcriptStatCacheEntry struct {
 }
 
 // NewTranscriptReaderWithStatCache is NewTranscriptReader with a short-lived
-// os.Stat cache keyed on the injected clock. Only the wake job's transcript
-// source uses it; every other caller keeps the stat-every-call reader.
+// os.Stat cache keyed on the injected clock. The wake job's transcript source
+// and the who-needs-me reader use it; every other caller keeps the
+// stat-every-call reader.
 func NewTranscriptReaderWithStatCache(
 	root string,
 	currentDateTimeGetter libtime.CurrentDateTimeGetter,
