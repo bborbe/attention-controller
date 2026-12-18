@@ -198,7 +198,9 @@ func SweepGateResolveTracked(
 	}
 	memberSet := make(map[string]struct{}, len(members))
 	for _, member := range members {
-		memberSet[member] = struct{}{}
+		if title := sweepGateMemberTitle(member); title != "" {
+			memberSet[title] = struct{}{}
+		}
 	}
 
 	tracked := make([]*SweepGateTask, 0, len(items))
@@ -216,14 +218,45 @@ func SweepGateResolveTracked(
 	return tracked, nil
 }
 
+// sweepGateMemberTitle returns the bare title a member or a task's `goals:`
+// entry names, with the wikilink brackets, any alias and the YAML quotes
+// stripped.
+//
+// ⚠️ vault-api returns `goals:` entries as the raw wikilinks the page carries
+// (`[[Some Goal]]`), while a goal subject's member is the bare title
+// (`Some Goal`). Comparing the raw strings matched nothing for a goal subject,
+// so a resolved goal tracked zero tasks (snapshot `tasks: {}`, 2026-12-18).
+func sweepGateMemberTitle(raw string) string {
+	entry := strings.TrimSpace(raw)
+	if len(entry) >= 2 {
+		first, last := entry[0], entry[len(entry)-1]
+		if (first == '"' || first == '\'') && first == last {
+			entry = strings.TrimSpace(entry[1 : len(entry)-1])
+			if first == '\'' {
+				entry = strings.ReplaceAll(entry, "''", "'")
+			}
+		}
+	}
+	if open := strings.Index(entry, "[["); open >= 0 {
+		rest := entry[open+2:]
+		if end := strings.Index(rest, "]]"); end >= 0 {
+			entry = rest[:end]
+		}
+	}
+	if alias := strings.Index(entry, "|"); alias >= 0 {
+		entry = entry[:alias]
+	}
+	return strings.TrimSpace(entry)
+}
+
 // sweepGateIsMember reports whether one list row belongs to the member set: the
 // row is a declared task entry, or one of its goals is a member.
 func sweepGateIsMember(item vaultapi.TaskItem, memberSet map[string]struct{}) bool {
-	if _, ok := memberSet[item.Title]; ok {
+	if _, ok := memberSet[sweepGateMemberTitle(item.Title)]; ok {
 		return true
 	}
 	for _, goal := range item.Goals {
-		if _, ok := memberSet[goal]; ok {
+		if _, ok := memberSet[sweepGateMemberTitle(goal)]; ok {
 			return true
 		}
 	}
