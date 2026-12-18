@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -583,10 +584,13 @@ func (s *StoreEventSink) bindGateRequestID(
 	// (`docs/session-record.md` § The question id). It is stamped for EVERY kind
 	// that has one — a permission prompt and an AskUserQuestion alike — because
 	// the card must carry its question from creation, not learn it at answer
-	// time. A closer carries none: its id is `<session_id>:closer:<turn-key>`,
-	// which this producer does not yet compute.
+	// time. A closer has no tool call: its id is `<session_id>:closer:<turn-key>`,
+	// derived from the open line's own `ts` — the same turn key the session side
+	// uses (`claude-supervisor` `pkg/tab_record.go` `tabCloserID`).
 	if record.ToolUseID != "" {
 		request.QuestionID = record.ToolUseID
+	} else if isCloserRecord(record) {
+		request.QuestionID = closerQuestionID(record.SessionID, *record.TS)
 	}
 	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
 		return
@@ -630,6 +634,25 @@ func (s *StoreEventSink) bindGateRequestID(
 	if question.ToolUseID != "" {
 		request.QuestionID = question.ToolUseID
 	}
+}
+
+// isCloserRecord reports whether the record is a Stop closer: a question item
+// the Stop walker opened at the end of a turn. It carries no tool call — the
+// `event` names Stop and the `ts` is the turn key.
+func isCloserRecord(record EventIngestRecord) bool {
+	return record.Kind == "question" &&
+		record.Event == "Stop" &&
+		record.TS != nil &&
+		record.SessionID != ""
+}
+
+// closerQuestionID synthesises the stable id a closer's record carries:
+// `<session_id>:closer:<turn-key>`, where the turn key is the open line's own
+// `ts` (the hook carries no transcript entry id). It matches the session side's
+// `tabCloserID` (`claude-supervisor` `pkg/tab_record.go`) byte for byte, so the
+// card and the record name the same id.
+func closerQuestionID(sessionID string, turnKey float64) string {
+	return sessionID + ":closer:" + strconv.FormatFloat(turnKey, 'f', 6, 64)
 }
 
 // stampWorkerMode records the wrapper's own statement about the session.

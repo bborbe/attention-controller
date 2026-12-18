@@ -323,6 +323,58 @@ var _ = Describe("sweep gate classifier port", func() {
 			Expect(err).To(BeNil())
 			Expect(client.lastFilter.Vault).To(Equal("private-personal"))
 		})
+
+		It("selects a task whose goals are the wikilink form of a goal member", func() {
+			// Regression 2026-12-18: vault-api returns task `goals:` entries as
+			// raw wikilinks (`[[Some Goal]]`), while a goal subject's member is
+			// the bare title (`Some Goal`). Comparing the raw strings matched
+			// nothing, so a resolved goal tracked zero tasks (snapshot
+			// `tasks: {}`).
+			client := &sweepGateFakeClient{
+				tasks: []vaultapi.TaskItem{
+					{
+						ID: "1", Title: "By Goal", Goals: []string{"[[Some Goal]]"},
+						Status: "in_progress", Phase: "execution",
+					},
+				},
+				documents: map[string]vaultapi.TaskDocument{
+					"1": {ID: "1", Body: sweepGateFixture},
+				},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(1))
+			Expect(tracked[0].Name).To(Equal("By Goal"))
+		})
+
+		It("matches a quoted or aliased wikilink goal against its bare member title", func() {
+			client := &sweepGateFakeClient{
+				tasks: []vaultapi.TaskItem{
+					{
+						ID: "1", Title: "Aliased", Goals: []string{"[[Some Goal|alias]]"},
+						Status: "in_progress", Phase: "execution",
+					},
+					{
+						ID: "2", Title: "Quoted",
+						Goals:  []string{"'[[Some Goal]]'"},
+						Status: "in_progress", Phase: "execution",
+					},
+				},
+				documents: map[string]vaultapi.TaskDocument{
+					"1": {ID: "1", Body: sweepGateFixture},
+					"2": {ID: "2", Body: sweepGateFixture},
+				},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(2))
+		})
 	})
 
 	Describe("sweepGateSessionIDs", func() {
