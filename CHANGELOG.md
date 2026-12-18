@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.166.5
 
 - test: **a gate-already-resolved permission answer stays `held` and still records a loss — `delivered` is reserved for provable delivery.** `DeliveryResolved` only proves the wrapper holds no pending question; the gate can vanish via timeout auto-deny or another decision without this card's answer reaching the worker (measured 2026-12-17 on item `46a10ea7…`: the auto-mode classifier accepted the tool at 17:38:13.405Z, 29 s before the store answer landed at 17:38:42.263Z). Regression tests pin both directions: `pkg/headless-permission_test.go` "records a gate-already-resolved permission answer as held, not delivered"; `pkg/attention-store-question-ended_test.go` "still records a loss when a held answer never reached the worker". Change set: `pkg/headless-permission_test.go`, `pkg/attention-store-question-ended_test.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: 4c0b1b9e-6a5f-4d3a-9f7e-2c8b5d1a7e42
 ## v0.166.4
