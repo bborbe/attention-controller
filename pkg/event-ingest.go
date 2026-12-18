@@ -11,6 +11,9 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -176,10 +179,42 @@ type eventIngestCursors struct {
 	Marks   map[string]float64 `json:"marks"`
 }
 
+// eventIngestFullPassInterval is the backstop full scan of the attention state
+// directory. Between full passes the job tails only the event logs the
+// directory watcher reported, plus any file whose previous pass failed. On
+// 2026-12-18 the directory held 4,028 *.events.jsonl files among 9,264 entries
+// and stat-ing every one every two seconds was 36.4% of the daemon's CPU.
+const eventIngestFullPassInterval = 60 * time.Second
+
+// newEventIngestFSWatcher is a package variable so a spec can drive the
+// construction-failure and event-delivery paths. It is the same platform
+// backend the task index and heartbeat store use: FSEvents on darwin with cgo,
+// fsnotify elsewhere.
+var newEventIngestFSWatcher = newTaskDirWatcher
+
 // Run ingests until the context is cancelled.
+//
+// The watcher narrows each tick to the event logs that changed since the
+// previous pass. A full pass over the directory runs at startup, every
+// eventIngestFullPassInterval as a backstop, on a watcher error (a dropped
+// FSEvents batch), and every tick when the watcher cannot be established.
 func (j *eventIngestJob) Run(ctx context.Context) error {
 	if j.interval <= 0 {
 		return errors.Errorf(ctx, "event ingest interval must be positive")
+	}
+	watcher := j.openWatcher()
+	var events <-chan string
+	var watchErrors <-chan error
+	watcherDown := true
+	if watcher != nil {
+		defer func() { _ = watcher.Close() }()
+		events = watcher.Events()
+		watchErrors = watcher.Errors()
+		watcherDown = false
+	}
+	state := newEventIngestRunState()
+	if err := j.fullPass(ctx, state); err != nil {
+		glog.Warningf("job=attention-watcher action=ingest_error error=%v", err)
 	}
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
@@ -188,38 +223,128 @@ func (j *eventIngestJob) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			glog.V(2).Infof("event ingest stopped")
 			return nil
+		case eventPath, ok := <-events:
+			if !ok {
+				events = nil
+				watcherDown = true
+				continue
+			}
+			state.addEvent(j.stateDir, eventPath)
+		case watchErr, ok := <-watchErrors:
+			if !ok {
+				watchErrors = nil
+				continue
+			}
+			glog.Warningf(
+				"job=attention-watcher action=ingest_watch_error error=%v",
+				watchErr,
+			)
+			if err := j.fullPass(ctx, state); err != nil {
+				state.forceFull = true
+				glog.Warningf("job=attention-watcher action=ingest_error error=%v", err)
+			}
 		case <-ticker.C:
-			if err := j.IngestOnce(ctx); err != nil {
+			if err := j.tick(ctx, state, watcherDown); err != nil {
 				glog.Warningf("job=attention-watcher action=ingest_error error=%v", err)
 			}
 		}
 	}
 }
 
-// IngestOnce tails every event log once, forwarding what it has not yet read.
-func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
+// openWatcher establishes the directory watcher, returning nil on failure so
+// the caller falls back to a full pass every tick.
+func (j *eventIngestJob) openWatcher() taskDirWatcher {
 	if j.stateDir == "" {
 		return nil
 	}
-	names, err := eventLogNames(ctx, j.stateDir)
+	watcher, err := newEventIngestFSWatcher(j.stateDir)
 	if err != nil {
-		return errors.Wrap(ctx, err, "list event logs failed")
+		glog.Warningf(
+			"job=attention-watcher action=ingest_watch_unavailable dir=%s error=%v",
+			j.stateDir,
+			err,
+		)
+		return nil
 	}
+	return watcher
+}
+
+// tick runs one pass: a full scan when the backstop is due or the watcher is
+// unavailable, otherwise only the pending event logs and failed retries.
+func (j *eventIngestJob) tick(
+	ctx context.Context,
+	state *eventIngestRunState,
+	watcherDown bool,
+) error {
+	if watcherDown || state.forceFull ||
+		time.Since(state.lastFull) >= eventIngestFullPassInterval {
+		return j.fullPass(ctx, state)
+	}
+	names := state.names()
 	if len(names) == 0 {
 		return nil
 	}
+	failed, err := j.ingestPass(ctx, names)
+	if err != nil {
+		// Setup failure: keep pending and retry so the next tick tries again;
+		// a full pass next tick covers anything the partial list missed.
+		state.forceFull = true
+		return err
+	}
+	state.reset(failed)
+	return nil
+}
+
+// fullPass tails every event log in the state directory and records the files
+// that failed so the next tick retries them without waiting for the backstop.
+func (j *eventIngestJob) fullPass(ctx context.Context, state *eventIngestRunState) error {
+	failed, err := j.ingestAll(ctx)
+	if err != nil {
+		return err
+	}
+	state.reset(failed)
+	state.lastFull = time.Now()
+	state.forceFull = false
+	return nil
+}
+
+// ingestAll lists and tails every event log in the state directory.
+func (j *eventIngestJob) ingestAll(ctx context.Context) ([]string, error) {
+	if j.stateDir == "" {
+		return nil, nil
+	}
+	names, err := eventLogNames(ctx, j.stateDir)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list event logs failed")
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	return j.ingestPass(ctx, names)
+}
+
+// IngestOnce tails every event log once, forwarding what it has not yet read.
+func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
+	_, err := j.ingestAll(ctx)
+	return err
+}
+
+// ingestPass tails the named event logs in one pass and returns the names
+// whose ingest failed so the caller can retry them.
+func (j *eventIngestJob) ingestPass(ctx context.Context, names []string) ([]string, error) {
 	root, err := os.OpenRoot(j.stateDir)
 	if err != nil {
-		return errors.Wrap(ctx, err, "open attention state dir failed")
+		return nil, errors.Wrap(ctx, err, "open attention state dir failed")
 	}
 	defer root.Close()
 
 	cursors := j.loadCursors(ctx, root)
 	opened, closed, skipped := 0, 0, 0
 	advanced := false
+	var failed []string
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
-			return nil
+			return failed, nil
 		}
 		counts, err := j.ingestFile(ctx, root, name, cursors)
 		// ⚠️ Accumulated BEFORE the error check, not after it. A file whose pass
@@ -230,6 +355,11 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 		// write when nothing moved.
 		advanced = advanced || counts.advanced
 		if err != nil {
+			if os.IsNotExist(err) {
+				// The file vanished between the event/list and the read; there is
+				// nothing to ingest and nothing to retry.
+				continue
+			}
 			// The cursor for this file was not advanced past the failed
 			// record, so the next pass retries it rather than skipping it.
 			glog.Warningf(
@@ -237,6 +367,7 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 				name,
 				err,
 			)
+			failed = append(failed, name)
 			continue
 		}
 		opened += counts.opened
@@ -258,7 +389,79 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 		closed,
 		skipped,
 	)
-	return nil
+	return failed, nil
+}
+
+// eventIngestRunState is the per-Run incremental ingest state: event-log names
+// the watcher reported since the previous pass, files whose previous pass
+// failed, and when the last full pass ran.
+type eventIngestRunState struct {
+	pending   map[string]struct{}
+	retry     map[string]struct{}
+	lastFull  time.Time
+	forceFull bool
+}
+
+func newEventIngestRunState() *eventIngestRunState {
+	return &eventIngestRunState{
+		pending: map[string]struct{}{},
+		retry:   map[string]struct{}{},
+	}
+}
+
+func (s *eventIngestRunState) addEvent(stateDir, eventPath string) {
+	name, ok := eventLogNameFromPath(stateDir, eventPath)
+	if !ok {
+		return
+	}
+	s.pending[name] = struct{}{}
+}
+
+func (s *eventIngestRunState) names() []string {
+	set := make(map[string]struct{}, len(s.pending)+len(s.retry))
+	for name := range s.pending {
+		set[name] = struct{}{}
+	}
+	for name := range s.retry {
+		set[name] = struct{}{}
+	}
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (s *eventIngestRunState) reset(failed []string) {
+	s.pending = map[string]struct{}{}
+	s.retry = make(map[string]struct{}, len(failed))
+	for _, name := range failed {
+		s.retry[name] = struct{}{}
+	}
+}
+
+// eventLogNameFromPath maps a watcher event path to an event-log base name
+// directly under stateDir. FSEvents reports real paths; newTaskDirWatcher maps
+// them back under the configured dir, and this accepts the symlink-resolved
+// directory too. Non event-log files and subdirectory entries are ignored.
+func eventLogNameFromPath(stateDir, eventPath string) (string, bool) {
+	name := filepath.Base(eventPath)
+	if !strings.HasSuffix(name, ".events.jsonl") {
+		return "", false
+	}
+	eventDir := filepath.Clean(filepath.Dir(eventPath))
+	if eventDir == filepath.Clean(stateDir) {
+		return name, true
+	}
+	resolvedDir, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		return "", false
+	}
+	if eventDir == filepath.Clean(resolvedDir) {
+		return name, true
+	}
+	return "", false
 }
 
 // ingestCounts is what one file's pass did, for the cycle's log line.

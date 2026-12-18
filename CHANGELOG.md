@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - perf: **the session-record store stops re-reading every JSON file every two seconds.** `sessionRecordStore.readAll` now caches parsed records by file name and (size, modTime), re-reading and unmarshalling only new or changed files and dropping vanished entries; the prune logic and returned map are unchanged. Measured 2026-12-18 on v0.168.1: session-record store 15.76% of CPU (1,038 JSON files re-read every 2 s). Change set: `pkg/session-record-store.go`, `pkg/session-record-store-cache_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
+- perf: **the event ingest stops stat-ing every event log every two seconds.** `eventIngestJob.Run` now watches the attention state dir through `newTaskDirWatcher` and tails only event logs named by watcher events since the previous pass plus files whose previous pass failed, with a full pass at startup, every 60 s backstop, on watcher error, and every tick when the watcher cannot be established; cursor semantics, settled-ts rewind mark, permanent-error quarantine, and partial-pass retry behavior are unchanged. Measured 2026-12-18 on v0.168.1: event ingest 36.40% of CPU (4,028 event logs stat-ed every 2 s). Change set: `pkg/event-ingest.go`, `pkg/event-ingest-watcher_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
 ## v0.168.1
 
