@@ -290,12 +290,14 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 //
 // Parsed files are cached by name and (size, modTime): the directory held 1,038
 // records on 2026-12-18, and reading and unmarshalling every one every two
-// seconds was 15.8% of the daemon's CPU. Only new or changed files are read;
-// entries whose file vanished are dropped from the cache.
+// seconds was 15.8% of the daemon's CPU. The directory scan reads every entry's
+// name, size and modTime in bulk (getattrlistbulk on darwin) instead of one
+// lstat per file; only new or changed files are read, and entries whose file
+// vanished are dropped from the cache.
 func (s *sessionRecordStore) readAll(ctx context.Context) (map[string]SessionRecord, error) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	entries, err := os.ReadDir(s.dir)
+	entries, err := scanDirEntries(ctx, s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A store that has never been written to holds nothing. That is an
@@ -328,24 +330,17 @@ func (s *sessionRecordStore) readAll(ctx context.Context) (map[string]SessionRec
 
 // cachedRecordEntry returns the cached record for one directory entry,
 // re-reading it when its stamp changed. The bool is false for entries that are
-// not record files or could not be stat-ed.
+// not record files.
 func (s *sessionRecordStore) cachedRecordEntry(
-	entry os.DirEntry,
+	entry dirScanEntry,
 	seen map[string]struct{},
 ) (sessionRecordCacheEntry, bool) {
-	if entry.IsDir() || !strings.HasSuffix(entry.Name(), sessionRecordFileSuffix) {
+	if entry.IsDir || !strings.HasSuffix(entry.Name, sessionRecordFileSuffix) {
 		return sessionRecordCacheEntry{}, false
 	}
-	name := entry.Name()
+	name := entry.Name
 	seen[name] = struct{}{}
-	info, err := entry.Info()
-	if err != nil {
-		if !os.IsNotExist(err) {
-			glog.Warningf("stat session-record file %s failed: %v", name, err)
-		}
-		return sessionRecordCacheEntry{}, false
-	}
-	stamp := sessionRecordFileStamp{size: info.Size(), modTime: info.ModTime()}
+	stamp := sessionRecordFileStamp{size: entry.Size, modTime: entry.ModTime}
 	cached, ok := s.cache[name]
 	if ok && cached.stamp.equal(stamp) {
 		return cached, true
