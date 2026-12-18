@@ -209,7 +209,7 @@ var _ = Describe("sweep gate classifier port", func() {
 		It("resolves a goal when the vault is the enumerator's vault path", func() {
 			// Regression 2026-12-15: the notify job passes SweepGateSubject.Vault,
 			// which the daemon subject lister stamps with the vault PATH
-			// (`/Users/bborbe/Documents/Obsidian/private-personal`), while vault-api
+			// (`/vaults/private-personal`), while vault-api
 			// reports the vault NAME (`private-personal`). The exact comparison
 			// `goal.Vault != vault` matched nothing, so every change-wake for the
 			// subject failed open with `no subject page`.
@@ -225,7 +225,7 @@ var _ = Describe("sweep gate classifier port", func() {
 			branch, members, err := SweepGateResolveSubject(
 				ctx,
 				client,
-				"/Users/bborbe/Documents/Obsidian/private-personal",
+				"/vaults/private-personal",
 				"The Fleet's Deterministic Python Jobs Run Inside claude-wrapper",
 			)
 			Expect(err).To(BeNil())
@@ -317,7 +317,7 @@ var _ = Describe("sweep gate classifier port", func() {
 			_, err := SweepGateResolveTracked(
 				ctx,
 				client,
-				"/Users/bborbe/Documents/Obsidian/private-personal",
+				"/vaults/private-personal",
 				[]string{"Some Goal"},
 			)
 			Expect(err).To(BeNil())
