@@ -45,10 +45,9 @@ test("the three hide levels park the right populations and write only hide, with
   const hidePending = page.locator('[data-hide-level="pending"]');
   const hideNone = page.locator('[data-hide-level="none"]');
   await expect(hideAll).toHaveAttribute("aria-checked", "true");
-  // Default (`hide` absent, `all`): the submitted record parks; the held card
-  // stays visible — it is the operator's live answer awaiting delivery.
+  // Default (`hide` absent, `all`): both answered populations park.
   await expect(row(page, openID)).toBeVisible();
-  await expect(row(page, heldID)).toBeVisible();
+  await expect(row(page, heldID)).toHaveCount(0);
   await expect(row(page, submittedID)).toHaveCount(0);
 
   const seen = captureItemRequests(page);
@@ -69,7 +68,7 @@ test("the three hide levels park the right populations and write only hide, with
   expect(new URL(page.url()).searchParams.get("hide")).toBe("pending");
 
   await hideAll.click();
-  await expect(row(page, heldID)).toBeVisible();
+  await expect(row(page, heldID)).toHaveCount(0);
   await expect(row(page, submittedID)).toHaveCount(0);
   await expect(hideAll).toHaveAttribute("aria-checked", "true");
   expect(new URL(page.url()).searchParams.get("hide")).toBeNull();

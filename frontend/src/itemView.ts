@@ -22,19 +22,21 @@ export function isDimmed(item: Item): boolean {
 // HideLevel is the board's three-level answered filter. The `hide` URL
 // parameter names the set that is hidden: `none` shows every card, `pending`
 // hides the store-held (answered-but-undelivered) cards, and `all` (the
-// default when the parameter is absent) hides the submitted answered records.
-// A HELD card (store-held: state open + answered_at) is the operator's live
-// answer awaiting delivery and stays visible at the default level.
+// default when the parameter is absent) hides every answered card — both the
+// store-held and the submitted records.
 export type HideLevel = "none" | "pending" | "all";
 
 // hiddenByHideLevel reports whether the answered filter at `level` parks the
-// row. `pending` hides the store-held cards; `all` (the default) hides the
-// submitted answered records and keeps a held card visible — hiding it is the
-// defect (the operator's answer went unseen).
+// row. Each level hides strictly more than the one before: `pending` hides the
+// store-held cards; `all` (the default) hides both store-held and submitted
+// answered cards. 2026-12-18: the default hides held cards again on the
+// operator's report that stale failed/expired held cards filled the board; the
+// scoped "just-answered card stays visible" behaviour from PR #669 is a
+// separate follow-up.
 export function hiddenByHideLevel(item: Item, level: HideLevel): boolean {
   if (level === "none") return false;
   if (level === "pending") return isStoreHeld(item);
-  return isAnswered(item);
+  return isDimmed(item);
 }
 
 // signatureOf is what a card's picks are bound to: the question as worded.

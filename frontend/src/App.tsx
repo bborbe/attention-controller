@@ -14,14 +14,13 @@ const HIDE_PARAM = "hide";
 const HIDE_NONE = "none";
 const HIDE_PENDING = "pending";
 // The three levels of the answered filter, in the order the control offers
-// them. The label names the set the level hides; the `hide` parameter names
-// the same set, with `all` spelled by the parameter's absence (the default).
-// `all` hides the submitted answered records only — a HELD card (answered,
-// undelivered) stays visible at the default level.
+// them: each hides strictly more than the one before. The label names the set
+// the level hides; the `hide` parameter names the same set, with `all` spelled
+// by the parameter's absence (the default).
 const HIDE_LEVELS: { value: HideLevel; label: string }[] = [
   { value: "none", label: "Hide none" },
   { value: "pending", label: "Hide undelivered" },
-  { value: "all", label: "Hide answered records" },
+  { value: "all", label: "Hide all answered" },
 ];
 const FLAGS_PARAM = "flags";
 const FLAGS_FLAGGED = "flagged";
