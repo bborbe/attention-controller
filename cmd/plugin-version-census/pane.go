@@ -211,18 +211,18 @@ func paneIsReady(text string) bool {
 	return visibleIsDim(line[idx+len(composerGlyph):])
 }
 
-// paneInfo is one `wezterm cli list` entry, in list order.
+// paneInfo is one WezTerm pane-list entry, in list order.
 type paneInfo struct {
 	ID  string
 	TTY string
 }
 
-// weztermPanes returns the panes from `wezterm cli list --format json`, or
+// weztermPanes returns the panes from the WezTerm pane list in JSON form, or
 // ok=false when the query could not run.
 //
-// ok=false, never an empty slice: a failed `wezterm cli list` cannot prove a
-// pane is absent any more than it can prove one is live, so no caller may read
-// it as "nothing to reach".
+// ok=false, never an empty slice: a failed pane listing cannot prove a pane is
+// absent any more than it can prove one is live, so no caller may read it as
+// "nothing to reach".
 func weztermPanes() ([]paneInfo, bool) {
 	result := runProcess("wezterm", "cli", "list", "--format", "json")
 	if result.startErr != nil || result.timedOut || result.exitCode != 0 {

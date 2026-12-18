@@ -36,7 +36,7 @@ const (
 )
 
 // paneAskPattern matches a card asking the operator to type into a pane — a
-// thing the asking session owns (`wezterm cli send-text`).
+// thing the asking session owns (pane text goes through claude-wrapper).
 var paneAskPattern = regexp.MustCompile(
 	`(?i)\btype\s+(?:anything|something|this|that)\s+in(?:to)?\s+pane\s+(\d+)\b` +
 		`|\bin\s+pane\s+(\d+)\s+and\s+press\s+enter\b`,
@@ -66,8 +66,9 @@ func paneAskRefusal(payload, context string) string {
 	}
 	return fmt.Sprintf(
 		"this card asks the operator to type into pane %s, which is the asking "+
-			"session's own action: run `wezterm cli send-text --pane-id %s` and "+
-			"Enter yourself, or drop the ask if that pane is gone.",
+			"session's own action: send the text through claude-wrapper's pane "+
+			"route (POST /api/1.0/panes/%s/text) and press Enter yourself, or "+
+			"drop the ask if that pane is gone.",
 		pane, pane,
 	)
 }

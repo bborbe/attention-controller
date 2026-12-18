@@ -25,7 +25,7 @@ var _ = Describe("attention-ask post guards", func() {
 				return
 			}
 			Expect(refusal).To(ContainSubstring("type into pane " + wantPane))
-			Expect(refusal).To(ContainSubstring("wezterm cli send-text --pane-id " + wantPane))
+			Expect(refusal).To(ContainSubstring("POST /api/1.0/panes/" + wantPane + "/text"))
 		},
 		Entry("type anything in pane", "please type anything in pane 229 and press Enter",
 			"", "229"),

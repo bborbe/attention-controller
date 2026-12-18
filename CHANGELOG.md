@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the `wezterm cli` literal is gone from attention-controller's non-test Go sources — the pane refusal and comments name claude-wrapper's pane route instead.** `cmd/attention-ask/post_guards.go` now tells the asking session to send text through `POST /api/1.0/panes/<id>/text` on claude-wrapper (test updated), and `cmd/plugin-version-census/pane.go` comments say "WezTerm pane list" rather than the CLI literal. The runtime `runProcess("wezterm", "cli", …)` calls stay out of scope. Change set: `cmd/attention-ask/post_guards.go`, `cmd/attention-ask/post_guards_test.go`, `cmd/plugin-version-census/pane.go`, `CHANGELOG.md`. Task: BA4E4CC0-F1B4-4007-9944-C1B8E5197B1D
+
 ## v0.168.0
 
 - feat: **`attention-ask` now covers the last two `attention-ask.py` verbs — `post-batch` and `decline`.** `post-batch --dedup-key … --task …` posts ONE numbered-list card from repeated `--task` flags (`buildBatchPayload` mirrors `build_batch_payload`; no options; same producer gate, manager-first gate and store POST as `post`), and `decline --worker … --dedup-key … [--declined] [--reason …]` writes the `<worker>.answer.json` and (with `--declined`) `<worker>.decline.json` carriers the manager-first gate reads (`recordAnswer`). The manager-first delivery message now points managers at `attention-ask decline`. With these the Go binary replaces `scripts/attention-ask.py` in claude-supervisor. Falsifiable: `cmd/attention-ask/post_batch_test.go` covers `buildBatchPayload` (default lead-in, intro, empty task, empty intro), `post-batch` posting one card with no options, the producer refusal, and `decline`'s carriers, `answered` vs `declined`, and its refusals. Change set: `cmd/attention-ask/main.go`, `cmd/attention-ask/post_batch.go`, `cmd/attention-ask/decline.go`, `cmd/attention-ask/post_batch_test.go`, `cmd/attention-ask/post_manager_first.go`, `CHANGELOG.md`. Task: 2cfb52da-94b0-4f28-8520-c93058f12377
