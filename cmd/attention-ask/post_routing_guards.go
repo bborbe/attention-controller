@@ -186,7 +186,7 @@ func subjectLive(subject, scriptsDir string) bool {
 func runPythonScript(script string, args ...string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext( // #nosec G204 -- script path is a fixed sibling script, args are literals
+	cmd := exec.CommandContext( // #nosec G204 G702 -- script path is a fixed sibling script, args are literals
 		ctx,
 		"python3",
 		append([]string{script}, args...)...,

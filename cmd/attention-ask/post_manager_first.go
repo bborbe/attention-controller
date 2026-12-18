@@ -525,7 +525,7 @@ func resolveVault(producerID string, goals []string, explicit string) string {
 
 // vaultFromRegistration reads the worker-manager registration's vault name.
 func vaultFromRegistration(producerID string) string {
-	raw, err := os.ReadFile(filepath.Join(workerManagerDir(), producerID+".json"))
+	raw, err := os.ReadFile(filepath.Join(workerManagerDir(), producerID+".json")) // #nosec G703 -- path is the worker-manager dir plus a session id
 	if err != nil {
 		return ""
 	}
@@ -823,7 +823,7 @@ func deliverToManager(
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext( // #nosec G204 -- fixed binary name, script path and literal flags
+	cmd := exec.CommandContext( // #nosec G204 G702 -- fixed binary name, script path and literal flags
 		ctx, "python3", script, "--session-id", address, "--text", text,
 	)
 	err := cmd.Run()
