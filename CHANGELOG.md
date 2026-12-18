@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the session-record store stops re-reading every JSON file every two seconds.** `sessionRecordStore.readAll` now caches parsed records by file name and (size, modTime), re-reading and unmarshalling only new or changed files and dropping vanished entries; the prune logic and returned map are unchanged. Measured 2026-12-18 on v0.168.1: session-record store 15.76% of CPU (1,038 JSON files re-read every 2 s). Change set: `pkg/session-record-store.go`, `pkg/session-record-store-cache_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
+
 ## v0.168.1
 
 - fix: **the `wezterm cli` literal is gone from attention-controller's non-test Go sources — the pane refusal and comments name claude-wrapper's pane route instead.** `cmd/attention-ask/post_guards.go` now tells the asking session to send text through `POST /api/1.0/panes/<id>/text` on claude-wrapper (test updated), and `cmd/plugin-version-census/pane.go` comments say "WezTerm pane list" rather than the CLI literal. The runtime `runProcess("wezterm", "cli", …)` calls stay out of scope. Change set: `cmd/attention-ask/post_guards.go`, `cmd/attention-ask/post_guards_test.go`, `cmd/plugin-version-census/pane.go`, `CHANGELOG.md`. Task: BA4E4CC0-F1B4-4007-9944-C1B8E5197B1D

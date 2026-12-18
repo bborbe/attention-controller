@@ -106,6 +106,32 @@ type sessionRecordStore struct {
 	mu     sync.RWMutex
 	rows   map[string]SessionRecord
 	loaded bool
+
+	// cacheMu guards cache. It is separate from mu because readAll does disk
+	// I/O, which mu must never cover.
+	cacheMu sync.Mutex
+	cache   map[string]sessionRecordCacheEntry
+}
+
+// sessionRecordFileStamp identifies one version of a record file. Size and
+// modification time are what ReadDir exposes cheaply; a tick re-reads and
+// unmarshals only files whose stamp changed instead of every *.json file.
+type sessionRecordFileStamp struct {
+	size    int64
+	modTime time.Time
+}
+
+func (s sessionRecordFileStamp) equal(other sessionRecordFileStamp) bool {
+	return s.size == other.size && s.modTime.Equal(other.modTime)
+}
+
+// sessionRecordCacheEntry is one parsed record file. valid is false when the
+// file was unparseable or carried no session id, so the stamp is still cached
+// and an unchanged invalid file is not re-read every tick.
+type sessionRecordCacheEntry struct {
+	stamp  sessionRecordFileStamp
+	record SessionRecord
+	valid  bool
 }
 
 // WriteObserved stores one record, stamping `observed_at` from the store's own
@@ -261,40 +287,111 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 // ⚠️ A file that cannot be parsed is skipped with a log line rather than failing
 // the listing, so one corrupt record cannot take the read path down — but the
 // skip is logged, so it is visible rather than silent.
+//
+// Parsed files are cached by name and (size, modTime): the directory held 1,038
+// records on 2026-12-18, and reading and unmarshalling every one every two
+// seconds was 15.8% of the daemon's CPU. Only new or changed files are read;
+// entries whose file vanished are dropped from the cache.
 func (s *sessionRecordStore) readAll(ctx context.Context) (map[string]SessionRecord, error) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A store that has never been written to holds nothing. That is an
 			// empty answer, not a failure.
+			s.cache = map[string]sessionRecordCacheEntry{}
 			return map[string]SessionRecord{}, nil
 		}
 		return nil, errors.Wrapf(ctx, err, "list session-record dir '%s' failed", s.dir)
 	}
+	if s.cache == nil {
+		s.cache = map[string]sessionRecordCacheEntry{}
+	}
+	seen := make(map[string]struct{}, len(entries))
 	rows := make(map[string]SessionRecord, len(entries))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return nil, errors.Wrap(ctx, ctx.Err(), "read session-record dir cancelled")
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), sessionRecordFileSuffix) {
+		cached, ok := s.cachedRecordEntry(entry, seen)
+		if !ok {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if err != nil {
-			glog.Warningf("read session-record file %s failed: %v", entry.Name(), err)
-			continue
+		if cached.valid {
+			rows[cached.record.SessionID] = cached.record
 		}
-		var record SessionRecord
-		if err := json.Unmarshal(content, &record); err != nil {
-			glog.Warningf("parse session-record file %s failed: %v", entry.Name(), err)
-			continue
-		}
-		if record.SessionID == "" {
-			continue
-		}
-		rows[record.SessionID] = record
 	}
+	s.dropVanishedCacheEntries(seen)
 	return rows, nil
+}
+
+// cachedRecordEntry returns the cached record for one directory entry,
+// re-reading it when its stamp changed. The bool is false for entries that are
+// not record files or could not be stat-ed.
+func (s *sessionRecordStore) cachedRecordEntry(
+	entry os.DirEntry,
+	seen map[string]struct{},
+) (sessionRecordCacheEntry, bool) {
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), sessionRecordFileSuffix) {
+		return sessionRecordCacheEntry{}, false
+	}
+	name := entry.Name()
+	seen[name] = struct{}{}
+	info, err := entry.Info()
+	if err != nil {
+		if !os.IsNotExist(err) {
+			glog.Warningf("stat session-record file %s failed: %v", name, err)
+		}
+		return sessionRecordCacheEntry{}, false
+	}
+	stamp := sessionRecordFileStamp{size: info.Size(), modTime: info.ModTime()}
+	cached, ok := s.cache[name]
+	if ok && cached.stamp.equal(stamp) {
+		return cached, true
+	}
+	cached, cacheable := s.readRecordFile(name, stamp)
+	if cacheable {
+		s.cache[name] = cached
+	} else {
+		delete(s.cache, name)
+	}
+	return cached, true
+}
+
+// dropVanishedCacheEntries removes cache entries whose file is no longer in
+// the directory.
+func (s *sessionRecordStore) dropVanishedCacheEntries(seen map[string]struct{}) {
+	for name := range s.cache {
+		if _, ok := seen[name]; !ok {
+			delete(s.cache, name)
+		}
+	}
+}
+
+// readRecordFile reads and parses one record file, reporting whether the result
+// may be cached. A read error is not cached so the next tick retries it; a
+// parse failure is cached because the file is unchanged until its stamp moves.
+func (s *sessionRecordStore) readRecordFile(
+	name string,
+	stamp sessionRecordFileStamp,
+) (sessionRecordCacheEntry, bool) {
+	content, err := os.ReadFile(filepath.Join(s.dir, name))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			glog.Warningf("read session-record file %s failed: %v", name, err)
+		}
+		return sessionRecordCacheEntry{stamp: stamp}, false
+	}
+	var record SessionRecord
+	if err := json.Unmarshal(content, &record); err != nil {
+		glog.Warningf("parse session-record file %s failed: %v", name, err)
+		return sessionRecordCacheEntry{stamp: stamp}, true
+	}
+	if record.SessionID == "" {
+		return sessionRecordCacheEntry{stamp: stamp}, true
+	}
+	return sessionRecordCacheEntry{stamp: stamp, record: record, valid: true}, true
 }
 
 // Run re-reads the directory on every tick, publishes any difference into the
