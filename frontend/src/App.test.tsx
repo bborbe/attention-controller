@@ -105,7 +105,7 @@ describe("App answered hide levels", () => {
 
     await waitFor(() => expect(container.querySelector("[data-hide-levels]")).not.toBeNull());
     const labels = [...container.querySelectorAll("[data-hide-level]")].map((el) => el.textContent);
-    expect(labels).toEqual(["Hide none", "Hide undelivered", "Hide answered records"]);
+    expect(labels).toEqual(["Hide none", "Hide undelivered", "Hide all answered"]);
     // The default level is `all` — the parameter is absent.
     expect(
       container.querySelector('[data-hide-level="all"]')?.getAttribute("aria-checked"),
@@ -117,9 +117,8 @@ describe("App answered hide levels", () => {
     const { container } = render(<App />);
     await waitFor(() => expect(container.querySelector("li.item")).not.toBeNull());
 
-    // Default (`hide` absent): the submitted answered record parks; a HELD
-    // card (answered, undelivered) stays visible — the operator's live answer.
-    expect(visibleIDs(container)).toEqual(["held", "open"]);
+    // Default (`hide` absent): both answered populations park.
+    expect(visibleIDs(container)).toEqual(["open"]);
 
     // Show all: both populations return; URL spells the hidden set as none.
     fireEvent.click(container.querySelector('[data-hide-level="none"]')!);
@@ -131,10 +130,9 @@ describe("App answered hide levels", () => {
     expect(visibleIDs(container)).toEqual(["open", "submitted"]);
     expect(new URLSearchParams(window.location.search).get("hide")).toBe("pending");
 
-    // Hide answered records: the submitted card parks, the held card stays;
-    // default clears the param.
+    // Hide all answered: the submitted card parks too; default clears the param.
     fireEvent.click(container.querySelector('[data-hide-level="all"]')!);
-    expect(visibleIDs(container)).toEqual(["held", "open"]);
+    expect(visibleIDs(container)).toEqual(["open"]);
     expect(new URLSearchParams(window.location.search).get("hide")).toBeNull();
   });
 
