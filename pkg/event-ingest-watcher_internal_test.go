@@ -126,7 +126,7 @@ var _ = Describe("Event ingest watcher", func() {
 		}
 	})
 
-	It("ingests only event-named logs between full passes", func() {
+	It("tails hot logs every tick and ingests watcher-reported new logs", func() {
 		watcher := newFakeEventIngestWatcher()
 		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
 			return watcher, nil
@@ -137,14 +137,15 @@ var _ = Describe("Event ingest watcher", func() {
 		startRun(20 * time.Millisecond)
 		Eventually(sink.openedItems, time.Second).Should(ContainElement("a"))
 
-		// A new file with no watcher event is not tailed until the backstop.
+		// A new file not yet in the hot set is not tailed until a watcher event
+		// or the backstop full pass.
 		writeLog("s2.events.jsonl", "b")
 		Consistently(sink.openedItems, 150*time.Millisecond).ShouldNot(ContainElement("b"))
 
 		watcher.events <- filepath.Join(stateDir, "s2.events.jsonl")
 		Eventually(sink.openedItems, time.Second).Should(ContainElement("b"))
 
-		// The same applies to an appended record in an existing log.
+		// A hot log that grew is tailed on the next tick without a watcher event.
 		appendLine := `{"item_id":"c","session_id":"s1","type":"open","kind":"permission","ts":101}` + "\n"
 		fh, err := os.OpenFile(
 			filepath.Join(stateDir, "s1.events.jsonl"),
@@ -155,13 +156,10 @@ var _ = Describe("Event ingest watcher", func() {
 		_, err = fh.WriteString(appendLine)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fh.Close()).To(Succeed())
-		Consistently(sink.openedItems, 150*time.Millisecond).ShouldNot(ContainElement("c"))
-
-		watcher.events <- filepath.Join(stateDir, "s1.events.jsonl")
 		Eventually(sink.openedItems, time.Second).Should(ContainElement("c"))
 	})
 
-	It("falls back to a full pass every tick when the watcher cannot start", func() {
+	It("tails the hot set every tick when the watcher cannot start", func() {
 		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
 			return nil, stderrors.New("watch unavailable")
 		}
@@ -171,8 +169,17 @@ var _ = Describe("Event ingest watcher", func() {
 		startRun(20 * time.Millisecond)
 		Eventually(sink.openedItems, time.Second).Should(ContainElement("a"))
 
-		writeLog("s2.events.jsonl", "b")
-		Eventually(sink.openedItems, time.Second).Should(ContainElement("b"))
+		appendLine := `{"item_id":"c","session_id":"s1","type":"open","kind":"permission","ts":101}` + "\n"
+		fh, err := os.OpenFile(
+			filepath.Join(stateDir, "s1.events.jsonl"),
+			os.O_APPEND|os.O_WRONLY,
+			0o600,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = fh.WriteString(appendLine)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fh.Close()).To(Succeed())
+		Eventually(sink.openedItems, time.Second).Should(ContainElement("c"))
 	})
 
 	It("runs a full pass when the watcher reports an error", func() {
