@@ -1,0 +1,309 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("attention-ask post manager-first gate", func() {
+	setEnv := func(name, value string) {
+		prior, had := os.LookupEnv(name)
+		Expect(os.Setenv(name, value)).To(Succeed())
+		DeferCleanup(func() {
+			if had {
+				_ = os.Setenv(name, prior)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		})
+	}
+	writeFile := func(path, content string) {
+		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
+		Expect(os.WriteFile(path, []byte(content), 0o644)).To(Succeed())
+	}
+	writePy := func(dir, name, body string) {
+		Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dir, name),
+			[]byte("#!/usr/bin/env python3\n"+body), 0o755)).To(Succeed())
+	}
+	floatPtr := func(v float64) *float64 { return &v }
+
+	DescribeTable("managerFirstVerdict",
+		func(
+			isWorker, operatorOnly, declined, answered bool,
+			askedAt *float64,
+			tier, fleetState string,
+			wantAccept bool,
+			wantReason string,
+		) {
+			accept, reason := managerFirstVerdict(
+				isWorker, operatorOnly, declined, answered,
+				askedAt, 900, 1000, tier, fleetState,
+			)
+			Expect(accept).To(Equal(wantAccept))
+			Expect(reason).To(Equal(wantReason))
+		},
+		Entry("not a worker", false, false, false, false, nil, "", "", true, "not-a-worker"),
+		Entry("operator-only by form", true, true, false, false, nil, "goal", "", true,
+			"operator-only-by-form"),
+		Entry("manager declined", true, false, true, false, nil, "goal", "", true,
+			"manager-declined"),
+		Entry("fleet unowned licences", true, false, false, false, nil, "fleet", "UNARMED",
+			true, "no-manager-live"),
+		Entry("unknown tier refuses", true, false, false, false, nil, "unknown", "", false,
+			"manager-unknown"),
+		Entry("fleet liveness unknown refuses", true, false, false, false, nil, "fleet", "",
+			false, "manager-liveness-unknown"),
+		Entry("manager answered refuses", true, false, false, true,
+			floatPtr(100), "goal", "", false, "manager-answered"),
+		Entry("manager silent one round licences", true, false, false, false,
+			floatPtr(100), "goal", "", true, "manager-silent-one-round"),
+		Entry("manager asked not yet a round refuses", true, false, false, false,
+			floatPtr(900), "goal", "", false, "manager-asked-not-yet-a-round"),
+		Entry("manager live refuses", true, false, false, false, nil, "topic", "", false,
+			"manager-live:topic"),
+	)
+
+	Describe("keeperTag", func() {
+		It("renders the auditable stamp", func() {
+			Expect(keeperTag("goal", "mgr1", "")).To(Equal("keeper=goal/mgr1/- tier=manager"))
+			Expect(keeperTag("fleet", "", "OK")).To(Equal("keeper=fleet/-/OK tier=manager"))
+			Expect(keeperTag("", "", "")).To(Equal("keeper=unknown/-/- tier=operator"))
+			Expect(keeperTag("unknown", "", "")).To(Equal("keeper=unknown/-/- tier=operator"))
+		})
+	})
+
+	Describe("managerArm", func() {
+		It("identifies the root name, a page name, and the orange colour", func() {
+			topics := map[string]string{"sentry agent": "Sentry Agent"}
+			goals := map[string]string{}
+			Expect(managerArm(map[string]any{"name": "Fleet Manager"}, topics, goals)).
+				To(Equal("root"))
+			Expect(managerArm(map[string]any{"name": "Sentry Agent Manager"}, topics, goals)).
+				To(Equal("name"))
+			Expect(managerArm(map[string]any{"name": "⚙ Sentry Agent Topic Manager"}, topics, goals)).
+				To(Equal("name"))
+			Expect(managerArm(map[string]any{"name": "worker-1"}, topics, goals)).To(BeEmpty())
+		})
+
+		It("identifies the orange colour from the transcript tail", func() {
+			projects := GinkgoT().TempDir()
+			setEnv("CLAUDE_PROJECTS_DIR", projects)
+			writeFile(filepath.Join(projects, "-tmp-proj", "sess9.jsonl"),
+				`{"type":"user"}`+"\n"+`{"type":"agent-color","agentColor":"orange"}`+"\n")
+			entry := map[string]any{"sessionId": "sess9", "cwd": "/tmp/proj"}
+			Expect(managerArm(entry, map[string]string{}, map[string]string{})).To(Equal("colour"))
+		})
+	})
+
+	Describe("resolveVault", func() {
+		It("prefers an explicit directory, then the registration vault, then a goal vault", func() {
+			root := GinkgoT().TempDir()
+			setEnv("OBSIDIAN_DIR", root)
+			vaultA := filepath.Join(root, "vault-a")
+			writeFile(filepath.Join(vaultA, "24 Goals", "GoalA.md"), "---\n---\n")
+			explicit := GinkgoT().TempDir()
+			Expect(resolveVault("sess1", []string{"GoalA"}, explicit)).To(Equal(explicit))
+			Expect(resolveVault("sess1", []string{"GoalA"}, "")).To(Equal(vaultA))
+
+			regDir := GinkgoT().TempDir()
+			setEnv("SUPERVISOR_WORKER_MANAGER_DIR", regDir)
+			vaultB := filepath.Join(root, "vault-b")
+			writeFile(filepath.Join(vaultB, "25 Tasks", "x.md"), "---\n---\n")
+			writeFile(filepath.Join(regDir, "sess1.json"), `{"vault":"vault-b"}`)
+			Expect(resolveVault("sess1", []string{"GoalA"}, "")).To(Equal(vaultB))
+		})
+	})
+
+	Describe("carriers", func() {
+		It("records an asked stamp keyed by dedup key", func() {
+			state := GinkgoT().TempDir()
+			setEnv("ATTENTION_STATE_DIR", state)
+			Expect(recordAsked("sess1", "dk1", "mgr1", 900)).To(BeTrue())
+			record := readCarrier("sess1", askedCarrierSuffix)
+			Expect(record).NotTo(BeNil())
+			questions, ok := record["questions"].(map[string]any)
+			Expect(ok).To(BeTrue())
+			entry, ok := questions["dk1"].(map[string]any)
+			Expect(ok).To(BeTrue())
+			Expect(entry["manager_session_id"]).To(Equal("mgr1"))
+			Expect(entry["round_seconds"]).To(BeNumerically("==", 900))
+			Expect(entry["asked_at"]).To(BeNumerically(">", 0))
+		})
+	})
+
+	Describe("operatorOnlyByForm", func() {
+		It("matches an approve: closer without the classifier", func() {
+			Expect(operatorOnlyByForm(postArgs{closer: "approve: deploy prod"}, "hi", "")).
+				To(BeTrue())
+		})
+
+		It("uses permission-tier.py for a concrete operator form", func() {
+			scripts := GinkgoT().TempDir()
+			writePy(scripts, "permission-tier.py",
+				`print('{"tier":"operator","form":"prod"}')`)
+			Expect(operatorOnlyByForm(postArgs{}, "Tool: make apply", scripts)).To(BeTrue())
+
+			scripts2 := GinkgoT().TempDir()
+			writePy(scripts2, "permission-tier.py",
+				`print('{"tier":"operator","form":"unverifiable"}')`)
+			Expect(operatorOnlyByForm(postArgs{}, "hello", scripts2)).To(BeFalse())
+		})
+	})
+
+	Describe("managerFirstInputs", func() {
+		var (
+			scripts  string
+			sessions string
+			obsidian string
+			state    string
+		)
+		BeforeEach(func() {
+			scripts = GinkgoT().TempDir()
+			sessions = GinkgoT().TempDir()
+			obsidian = GinkgoT().TempDir()
+			state = GinkgoT().TempDir()
+			setEnv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", scripts)
+			setEnv("CLAUDE_SESSIONS_DIR", sessions)
+			setEnv("OBSIDIAN_DIR", obsidian)
+			setEnv("ATTENTION_STATE_DIR", state)
+			setEnv("SUPERVISOR_WORKER_MANAGER_DIR", GinkgoT().TempDir())
+			writeFile(filepath.Join(sessions, "s1.json"),
+				`{"sessionId":"sess1","name":"worker-1","cwd":"/tmp"}`)
+			writeFile(filepath.Join(obsidian, "vault-a", "24 Goals", "GoalA.md"), "---\n---\n")
+			writePy(scripts, "session-scope.py",
+				`print('{"self_goals":["GoalA"]}')`)
+			writePy(scripts, "owner.py",
+				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
+		})
+
+		It("refuses a worker post when a manager is live above it", func() {
+			accept, reason, sid, round, tag := managerFirstInputs(
+				"sess1", "dk1", "", false, false, scripts,
+			)
+			Expect(accept).To(BeFalse())
+			Expect(reason).To(Equal("manager-live:goal"))
+			Expect(sid).To(Equal("mgr1"))
+			Expect(round).To(Equal(defaultRoundSeconds))
+			Expect(tag).To(Equal("keeper=goal/mgr1/- tier=manager"))
+		})
+
+		It("accepts an operator-only card from the same worker", func() {
+			accept, _, _, _, tag := managerFirstInputs(
+				"sess1", "dk1", "", true, false, scripts,
+			)
+			Expect(accept).To(BeTrue())
+			Expect(tag).To(Equal("keeper=goal/mgr1/- tier=manager"))
+		})
+
+		It("does not gate a session absent from the registry", func() {
+			accept, reason, _, _, tag := managerFirstInputs(
+				"unknown-session", "dk1", "", false, false, scripts,
+			)
+			Expect(accept).To(BeTrue())
+			Expect(reason).To(Equal("not-a-worker"))
+			Expect(tag).To(BeEmpty())
+		})
+	})
+
+	Describe("runPost manager-first integration", func() {
+		startStore := func(status int, respBody string) *httptest.Server {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(respBody))
+			}))
+			DeferCleanup(srv.Close)
+			return srv
+		}
+
+		It("refuses and delivers a worker post, records asked-at, and posts on approve: closer", func() {
+			scripts := GinkgoT().TempDir()
+			sessions := GinkgoT().TempDir()
+			obsidian := GinkgoT().TempDir()
+			state := GinkgoT().TempDir()
+			delivered := filepath.Join(GinkgoT().TempDir(), "delivered.txt")
+			setEnv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", scripts)
+			setEnv("CLAUDE_SESSIONS_DIR", sessions)
+			setEnv("OBSIDIAN_DIR", obsidian)
+			setEnv("ATTENTION_STATE_DIR", state)
+			setEnv("SUPERVISOR_WORKER_MANAGER_DIR", GinkgoT().TempDir())
+			writeFile(filepath.Join(sessions, "s1.json"),
+				`{"sessionId":"sess1","name":"worker-1","cwd":"/tmp"}`)
+			writeFile(filepath.Join(obsidian, "vault-a", "24 Goals", "GoalA.md"), "---\n---\n")
+			writePy(scripts, "session-scope.py", `print('{"self_goals":["GoalA"]}')`)
+			writePy(scripts, "owner.py",
+				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
+			writePy(scripts, "deliver-message.py",
+				"import sys\nopen('"+delivered+"','a').write(' '.join(sys.argv[1:])+'\\n')\n")
+			store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
+			setEnv("ATTENTION_STORE_URL", store.URL)
+
+			var buf bytes.Buffer
+			code := run([]string{
+				"post", "--dedup-key", "dk1", "--payload", "hello",
+				"--producer-id", "sess1",
+			}, &buf)
+			Expect(code).To(Equal(2))
+			Expect(buf.String()).To(ContainSubstring(
+				"REFUSED: manager-live:goal — the question was delivered to the manager"))
+			Expect(buf.String()).To(ContainSubstring("one round (900s) has elapsed"))
+			body, err := os.ReadFile(delivered)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(body)).To(ContainSubstring("--session-id mgr1"))
+			Expect(string(body)).To(ContainSubstring("worker=sess1 dedup=dk1"))
+			record := readCarrier("sess1", askedCarrierSuffix)
+			Expect(record).NotTo(BeNil())
+
+			buf.Reset()
+			code = run([]string{
+				"post", "--dedup-key", "dk1", "--payload", "hello",
+				"--producer-id", "sess1", "--closer", "approve: deploy",
+			}, &buf)
+			Expect(code).To(Equal(0))
+			Expect(buf.String()).To(ContainSubstring("ITEM_ID: " + itemID))
+		})
+
+		It("posts with a warning when no manager accepts delivery", func() {
+			scripts := GinkgoT().TempDir()
+			sessions := GinkgoT().TempDir()
+			obsidian := GinkgoT().TempDir()
+			setEnv("ATTENTION_SUPERVISOR_SCRIPTS_DIR", scripts)
+			setEnv("CLAUDE_SESSIONS_DIR", sessions)
+			setEnv("OBSIDIAN_DIR", obsidian)
+			setEnv("ATTENTION_STATE_DIR", GinkgoT().TempDir())
+			setEnv("SUPERVISOR_WORKER_MANAGER_DIR", GinkgoT().TempDir())
+			writeFile(filepath.Join(sessions, "s1.json"),
+				`{"sessionId":"sess1","name":"worker-1","cwd":"/tmp"}`)
+			writeFile(filepath.Join(obsidian, "vault-a", "24 Goals", "GoalA.md"), "---\n---\n")
+			writePy(scripts, "session-scope.py", `print('{"self_goals":["GoalA"]}')`)
+			writePy(scripts, "owner.py",
+				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
+			writePy(scripts, "deliver-message.py", "import sys\nsys.exit(1)\n")
+			store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
+			setEnv("ATTENTION_STORE_URL", store.URL)
+
+			var buf bytes.Buffer
+			code := run([]string{
+				"post", "--dedup-key", "dk1", "--payload", "hello",
+				"--producer-id", "sess1",
+			}, &buf)
+			Expect(code).To(Equal(0))
+			Expect(buf.String()).To(ContainSubstring(
+				"WARNING: refused (manager-live:goal) but no manager accepted delivery"))
+			Expect(buf.String()).To(ContainSubstring("ITEM_ID: " + itemID))
+		})
+	})
+})

@@ -474,9 +474,8 @@ type postedItem struct {
 // runPost implements `post --dedup-key … --payload …`. It posts one card and
 // prints `ITEM_ID:` + `POLL:` on success. Ported from attention-ask.py: the
 // core store POST, the pane-ask refusal, the store-verified --manager-declined
-// path, the reload-route / wide-reach / manager-settleable refusals, and
-// producer_kind resolution. The manager-first gate is the remaining slice — the
-// store still resolves `target` from the producer and payload.
+// path, the reload-route / wide-reach / manager-settleable refusals,
+// producer_kind resolution, and the manager-first gate.
 func runPost(args []string, out io.Writer) int {
 	pa, err := parsePostArgs(args)
 	if err != nil {
@@ -514,12 +513,17 @@ func runPost(args []string, out io.Writer) int {
 		return 2
 	}
 	cfg := loadConfig()
+	managerDeclined := false
 	if pa.managerDeclined != "" {
 		verified, code := verifyManagerDeclined(cfg, pa, body.ProducerID, out)
 		if code != 0 {
 			return code
 		}
+		managerDeclined = verified
 		body.OperatorOnly = verified
+	}
+	if code := applyManagerFirstGate(pa, &body, managerDeclined, out); code != 0 {
+		return code
 	}
 	body.ProducerKind = producerKindFor(cfg, body.ProducerID, body.ProducerKind)
 	itemID, code := postItem(cfg, body, out)
@@ -549,6 +553,7 @@ type postArgs struct {
 	managerDeclined string
 	force           bool
 	subject         string
+	vault           string
 	closer          string
 }
 
@@ -572,6 +577,7 @@ func parsePostArgs(args []string) (postArgs, error) {
 	flags.StringVar(&pa.managerDeclined, "manager-declined", "", "")
 	flags.BoolVar(&pa.force, "force", false, "")
 	flags.StringVar(&pa.subject, "subject", "", "")
+	flags.StringVar(&pa.vault, "vault", "", "")
 	flags.StringVar(&pa.closer, "closer", "", "")
 	var opts multiFlag
 	flags.Var(&opts, "option", "")
