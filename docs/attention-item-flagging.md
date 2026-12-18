@@ -27,12 +27,13 @@ coupling between them**. Each has its own query parameter, and each parameter na
 | `hide` | answered cards, in three levels | on (`hide=all`, absent = `all`) | `hide=none` (show all), `hide=pending` (hide store-held only) |
 | `flags` | flagged cards | on (`flags=flagged`) | `flags=none` |
 
-**The answered filter has three levels, each hiding strictly more than the one before.** The
-parameter names the set that is hidden:
+**The answered filter has three levels.** The parameter names the set that is hidden. A HELD
+card (`state: open` + `answered_at`, the operator's live answer awaiting delivery) is visible
+at the default level: hiding it left the operator's answer unseen.
 
 | `hide` value | Hidden set |
 |---|---|
-| absent or `all` | every answered card: store-held (`state: open` + `answered_at`) and submitted (`state: answered`) |
+| absent or `all` | submitted answered records (`state: answered`); a held card stays visible |
 | `pending` | store-held cards only — answered but not yet delivered; submitted records stay visible |
 | `none` | nothing — show all cards |
 
