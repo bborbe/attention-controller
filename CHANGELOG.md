@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.166.6
 
 - fix: **a closer card's `question_id` is stamped from the open line's ts — `<session_id>:closer:<ts>`.** `bindGateRequestID` in `pkg/event-ingest-store-sink.go` left a Stop closer record's `QuestionID` empty (it was set only from `tool_use_id`); it now sets `QuestionID` from the record's `SessionID` and `TS` (`strconv.FormatFloat(ts, 'f', 6, 64)`), the same ts the open question writes to `.open.json`. `docs/session-record.md` names the closer id source. Change set: `pkg/event-ingest-store-sink.go`, `pkg/event-ingest-store-sink_test.go`, `docs/session-record.md`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
 - test: **one test per close cause — answer, policy release, timeout, forget, pane answer, next prompt — asserts a question card closes in the same pass that sees the close.** `DescribeTable` in `pkg/question-reconcile-job_internal_test.go`. Change set: `pkg/question-reconcile-job_internal_test.go`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
