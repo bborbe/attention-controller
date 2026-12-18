@@ -284,7 +284,7 @@ func (j *eventIngestJob) tick(
 	if len(names) == 0 {
 		return nil
 	}
-	failed, err := j.ingestPass(ctx, names)
+	failed, err := j.ingestPass(ctx, names, nil)
 	if err != nil {
 		// Setup failure: keep pending and retry so the next tick tries again;
 		// a full pass next tick covers anything the partial list missed.
@@ -309,18 +309,30 @@ func (j *eventIngestJob) fullPass(ctx context.Context, state *eventIngestRunStat
 }
 
 // ingestAll lists and tails every event log in the state directory.
+//
+// ⚠️ The directory scan reads every entry's name and size in bulk (one
+// getattrlistbulk syscall per buffer on darwin), and ingestPass skips any file
+// whose scanned size already equals its cursor. On 2026-12-18 the directory
+// held 4,028 event logs among 9,264 entries, and one lstat per file every two
+// seconds was 51.65% of the daemon's CPU.
 func (j *eventIngestJob) ingestAll(ctx context.Context) ([]string, error) {
 	if j.stateDir == "" {
 		return nil, nil
 	}
-	names, err := eventLogNames(ctx, j.stateDir)
+	entries, err := scanEventLogEntries(ctx, j.stateDir)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list event logs failed")
 	}
-	if len(names) == 0 {
+	if len(entries) == 0 {
 		return nil, nil
 	}
-	return j.ingestPass(ctx, names)
+	names := make([]string, 0, len(entries))
+	sizes := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+		sizes[entry.Name] = entry.Size
+	}
+	return j.ingestPass(ctx, names, sizes)
 }
 
 // IngestOnce tails every event log once, forwarding what it has not yet read.
@@ -331,7 +343,19 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 
 // ingestPass tails the named event logs in one pass and returns the names
 // whose ingest failed so the caller can retry them.
-func (j *eventIngestJob) ingestPass(ctx context.Context, names []string) ([]string, error) {
+//
+// sizes carries the file sizes from a bulk directory scan; a nil map means the
+// caller has no scanned size (the watcher-driven partial tick). When a scanned
+// size equals the file's cursor, nothing was appended and the file was not
+// truncated, so it is skipped without an open or stat — exactly the outcome
+// readRootFileFrom would have produced at a fraction of the syscall cost. A
+// file whose size differs from its cursor (grown, truncated, or new) is still
+// handed to ingestFile, preserving rewind detection and per-record cursors.
+func (j *eventIngestJob) ingestPass(
+	ctx context.Context,
+	names []string,
+	sizes map[string]int64,
+) ([]string, error) {
 	root, err := os.OpenRoot(j.stateDir)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "open attention state dir failed")
@@ -345,6 +369,9 @@ func (j *eventIngestJob) ingestPass(ctx context.Context, names []string) ([]stri
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return failed, nil
+		}
+		if size, ok := sizes[name]; ok && size == cursors.Offsets[name] {
+			continue
 		}
 		counts, err := j.ingestFile(ctx, root, name, cursors)
 		// ⚠️ Accumulated BEFORE the error check, not after it. A file whose pass
