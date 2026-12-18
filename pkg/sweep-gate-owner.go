@@ -63,11 +63,7 @@ func (j *sweepGateNotifyJob) sweepGateOwnerSession(
 // subjectVaultName returns the vault-api name of the vault the subject's page
 // lives in — the base name of the path the enumerator reported.
 func subjectVaultName(subject SweepGateSubject) string {
-	trimmed := strings.TrimRight(subject.Vault, "/")
-	if trimmed == "" {
-		return ""
-	}
-	return filepath.Base(trimmed)
+	return sweepGateVaultName(subject.Vault)
 }
 
 // sweepGateOwnerID accepts a frontmatter scalar only when it is plausibly a
