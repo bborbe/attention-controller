@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.3
 
 - perf: **the event-ingest full pass and session-record store read directory metadata in bulk instead of one lstat per file.** On darwin `scanDirEntries` uses `getattrlistbulk` to read every direct entry's name, type, size and modTime in a few syscalls (falling back to per-entry `os.ReadDir`/`Info` stat on non-darwin or any bulk error, never failing the pass); `eventIngestJob.ingestPass` skips any event log whose scanned size equals its cursor offset (only grown, truncated, or new files reach `ingestFile`/`readRootFileFrom`), preserving rewind marks, per-record cursors, quarantine, retry and logging; `sessionRecordStore.readAll` uses the same bulk scan for its name+size+modTime cache; the watcher path and 2 s tick interval are unchanged. Measured 2026-12-18 on v0.168.2: event ingest `os.(*Root).Stat` 51.65% of CPU (4,028 logs every 2 s), session-record store `entry.Info` 8.42%. Change set: `pkg/dir-scan.go`, `pkg/dir-scan-darwin.go`, `pkg/dir-scan-other.go`, `pkg/event-ingest.go`, `pkg/event-prune.go`, `pkg/session-record-store.go`, `pkg/dir-scan-darwin_internal_test.go`, `pkg/event-ingest-bulkstat_internal_test.go`, `go.mod`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
