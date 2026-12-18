@@ -29,7 +29,10 @@ export type HideLevel = "none" | "pending" | "all";
 // hiddenByHideLevel reports whether the answered filter at `level` parks the
 // row. Each level hides strictly more than the one before: `pending` hides the
 // store-held cards; `all` (the default) hides both store-held and submitted
-// answered cards.
+// answered cards. 2026-12-18: the default hides held cards again on the
+// operator's report that stale failed/expired held cards filled the board; the
+// scoped "just-answered card stays visible" behaviour from PR #669 is a
+// separate follow-up.
 export function hiddenByHideLevel(item: Item, level: HideLevel): boolean {
   if (level === "none") return false;
   if (level === "pending") return isStoreHeld(item);

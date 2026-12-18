@@ -28,7 +28,10 @@ coupling between them**. Each has its own query parameter, and each parameter na
 | `flags` | flagged cards | on (`flags=flagged`) | `flags=none` |
 
 **The answered filter has three levels, each hiding strictly more than the one before.** The
-parameter names the set that is hidden.
+parameter names the set that is hidden. ⚠️ 2026-12-18: the default `all` hides store-held
+cards again on the operator's report that stale failed/expired held cards filled the board;
+PR #669's held-card visibility change is intentionally reversed here, and a scoped
+"just-answered card stays visible" exception is a separate follow-up.
 
 | `hide` value | Hidden set |
 |---|---|
