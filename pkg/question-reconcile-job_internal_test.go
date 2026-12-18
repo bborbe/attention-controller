@@ -191,6 +191,37 @@ var _ = Describe("questionReconcileJob", func() {
 		))
 	})
 
+	// One case per close cause: each closes the card in the same pass that sees
+	// the close. Policy release and timeout both release the park through the
+	// answer path (`claude-supervisor` `pkg/supervisor.go` `applyPolicy` and
+	// `scheduleTimeout` call `Answer`), so the record's `closed.by` is `answer`
+	// for all three; a pane answer closes with `pane`; the next prompt moves the
+	// record's open question on.
+	closedRecord := func(by string) SessionRecord {
+		return SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: by},
+		}
+	}
+
+	DescribeTable("closes a card in the same pass for every close cause",
+		func(record SessionRecord, want CloseReason) {
+			writeRecord(record)
+			store.board = Items{openCard("tu-1")}
+
+			job(writeClock).cycle(ctx)
+
+			Expect(store.closed).To(HaveKeyWithValue(ItemID("card-1"), want))
+		},
+		Entry("answer", closedRecord("answer"), QuestionClosedCloseReason),
+		Entry("policy release", closedRecord("answer"), QuestionClosedCloseReason),
+		Entry("timeout", closedRecord("answer"), QuestionClosedCloseReason),
+		Entry("forget", closedRecord("forget"), QuestionClosedCloseReason),
+		Entry("pane answer", closedRecord("pane"), QuestionClosedCloseReason),
+		Entry("next prompt", permissionRecord("tu-2"), NotOpenQuestionCloseReason),
+	)
+
 	It("closes a card whose question is not the record's open one", func() {
 		writeRecord(permissionRecord("tu-2"))
 		store.board = Items{openCard("tu-1")}
