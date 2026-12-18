@@ -506,14 +506,19 @@ func (d *headlessAnswerDelivery) deliverPermission(
 		d.settle(ctx, item, FailedOutcome, reason, sessionID)
 		return d.result(item.ItemID)
 	case DeliveryResolved:
-		// The gate is already gone — the answer landed on a resolved gate. The
-		// worker's gate was settled before this arm looked, so the decision is in
-		// the session: record `delivered` against the asking session, the outcome
-		// the trail and the SC4 probe read as a delivery. Recording `held` here
-		// left the row in LOSS_STATUSES and the question-ended close then
-		// overwrote it with `failed` (measured 2026-12-17 on item 46a10ea7…: the
-		// worker's tool ran at 17:38:13Z, the store answer landed at 17:38:42Z).
-		d.settle(ctx, item, DeliveredOutcome, reason, sessionID)
+		// The gate is gone before the answer landed — nothing to release and
+		// nothing went wrong. Recorded as held, so the card is not reported as a
+		// delivered answer no worker ever consumed.
+		//
+		// ⚠️ `DeliveryResolved` only proves the wrapper holds no pending question;
+		// it does NOT prove this card's answer reached the worker — the gate can
+		// vanish via timeout auto-deny or another decision (measured 2026-12-17 on
+		// item 46a10ea7…: the auto-mode classifier accepted the tool at
+		// 17:38:13.405Z, 29 s before the store answer landed at 17:38:42.263Z).
+		// Recording `delivered` here would suppress the question-ended close's
+		// `failed` record for a lost answer (fleet-manager ruling 2026-12-18:
+		// restrict `delivered` to provable delivery).
+		d.settle(ctx, item, HeldOutcome, reason, sessionID)
 		return d.result(item.ItemID)
 	default:
 		if d.retry(ctx, item, reason, sessionID) {

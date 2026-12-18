@@ -454,14 +454,15 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(reason).To(ContainSubstring("board arm"))
 	})
 
-	// ⚠️ The gate was resolved before this arm looked: the answer landed on a gate
-	// that was already gone, so the decision is in the worker's session. Recorded
-	// as delivered against the asking session — `held` is in the probe's
-	// LOSS_STATUSES and the question-ended close then overwrote it with `failed`
-	// (measured 2026-12-17 on item 46a10ea7…: the worker's tool ran at 17:38:13Z,
-	// the store answer landed at 17:38:42Z).
+	// ⚠️ The gate was resolved before this arm looked, but that does NOT prove
+	// this card's answer reached the worker: the gate can vanish via timeout
+	// auto-deny or another decision (measured 2026-12-17 on item 46a10ea7…: the
+	// auto-mode classifier accepted the tool at 17:38:13Z, 29 s before the store
+	// answer landed at 17:38:42Z). Recorded as `held`, never `delivered` — the
+	// question-ended close then records the loss (see the store spec "still
+	// records a loss when a held answer never reached the worker").
 	It(
-		"records a gate-already-resolved permission answer as delivered to the asking session",
+		"records a gate-already-resolved permission answer as held, not delivered",
 		func() {
 			wrapper.verdict = pkg.DeliveryResolved
 			wrapper.reason = "wrapper holds no question (gate already resolved) for session " + gateSessionID
@@ -470,17 +471,12 @@ var _ = Describe("headless permission answer delivery", func() {
 			result := delivery.DeliverHeadless(context.Background(), item)
 
 			Expect(result.Terminal).To(BeTrue())
-			Expect(result.Delivered()).To(BeTrue(),
-				"a gate-already-resolved answer must read as delivered, not a loss")
-			Expect(result.Outcome).To(Equal(pkg.DeliveredOutcome))
-			_, _, carrier, outcome, reason, targetSession := store.RecordAttemptWithReasonArgsForCall(
-				0,
-			)
+			Expect(result.Delivered()).To(BeFalse(),
+				"a resolved gate does not prove this card's answer reached the worker")
+			Expect(result.Outcome).To(Equal(pkg.HeldOutcome))
+			_, _, carrier, outcome, reason, _ := store.RecordAttemptWithReasonArgsForCall(0)
 			Expect(carrier).To(Equal(pkg.AttentionWatcherCarrier))
-			Expect(outcome).To(Equal(pkg.DeliveredOutcome))
-			Expect(
-				targetSession,
-			).To(Equal(gateSessionID), "the attempt must name the asking session")
+			Expect(outcome).To(Equal(pkg.HeldOutcome))
 			Expect(reason).To(ContainSubstring("gate already resolved"))
 		},
 	)
