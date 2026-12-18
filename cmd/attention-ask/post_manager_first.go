@@ -525,7 +525,9 @@ func resolveVault(producerID string, goals []string, explicit string) string {
 
 // vaultFromRegistration reads the worker-manager registration's vault name.
 func vaultFromRegistration(producerID string) string {
-	raw, err := os.ReadFile(filepath.Join(workerManagerDir(), producerID+".json")) // #nosec G703 -- path is the worker-manager dir plus a session id
+	raw, err := os.ReadFile(
+		filepath.Join(workerManagerDir(), producerID+".json"),
+	) // #nosec G703 -- path is the worker-manager dir plus a session id
 	if err != nil {
 		return ""
 	}
@@ -647,7 +649,10 @@ func fleetState() string {
 
 // runCommand runs a binary under ctx and returns its stdout.
 func runCommand(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed binary names and literal argv
+	cmd := exec.CommandContext(
+		ctx,
+		name,
+		args...) // #nosec G204 -- fixed binary names and literal argv
 	var outBuf strings.Builder
 	cmd.Stdout = &outBuf
 	err := cmd.Run()
@@ -809,7 +814,7 @@ func deliverToManager(
 	}
 	if worker != "" {
 		text += fmt.Sprintf(
-			" worker=%s dedup=%s — answer with: attention-ask.py decline --worker %s "+
+			" worker=%s dedup=%s — answer with: attention-ask decline --worker %s "+
 				"--dedup-key %s [--declined] --reason '...'",
 			worker, dedupKey, worker, dedupKey,
 		)
@@ -824,7 +829,13 @@ func deliverToManager(
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext( // #nosec G204 G702 -- fixed binary name, script path and literal flags
-		ctx, "python3", script, "--session-id", address, "--text", text,
+		ctx,
+		"python3",
+		script,
+		"--session-id",
+		address,
+		"--text",
+		text,
 	)
 	err := cmd.Run()
 	glog.V(2).Infof(
