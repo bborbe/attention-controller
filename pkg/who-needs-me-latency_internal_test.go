@@ -395,7 +395,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 			Expect(os.Chtimes(recentFile, now, now)).To(Succeed())
 
 			reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
-			needs := reader.loadNeeds(now, map[string]struct{}{"sess-old-live": {}}, true)
+			needs := reader.loadNeeds(ctx, now, map[string]struct{}{"sess-old-live": {}}, true)
 			ids := map[string]bool{}
 			for _, ev := range needs {
 				ids[ev.SessionID] = true
@@ -406,7 +406,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 				"an old file whose session is not live is skipped without folding")
 
 			// Unknown liveness folds every file — the window is not applied.
-			all := reader.loadNeeds(now, nil, false)
+			all := reader.loadNeeds(ctx, now, nil, false)
 			Expect(all).To(HaveLen(3))
 		},
 	)
