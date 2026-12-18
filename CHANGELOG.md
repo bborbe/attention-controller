@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the sweep-gate classifier resolves every subject again — the vault argument it hands vault-api is now the vault name, not the vault path.** The daemon subject lister stamps `SweepGateSubject.Vault` with the vault's filesystem path (`…/Documents/Obsidian/private-personal`); the classifier passed that straight into `SweepGateResolveSubject` (`goal.Vault != vault`) and `SweepGateResolveTracked` (`TaskFilter{Vault: vault}`), both keyed by the vault-api vault NAME (`private-personal`), so no goal or topic ever matched and every change-wake failed open with `no subject page` (18 of 26 rows for the subject in the 24 h window; 20 of 35 ledgers on the latest pass). `sweepGateVaultName` derives the vault-api name from the path (or the name itself) and both resolver functions apply it; `subjectVaultName` reuses it. Regression tests: `pkg/sweep-gate-resolve_internal_test.go` resolves the live goal payload with the enumerator's vault path and asserts the task filter carries the vault name — both fail pre-fix with `no subject page`. Change set: `pkg/sweep-gate-resolve.go`, `pkg/sweep-gate-owner.go`, `pkg/sweep-gate-resolve_internal_test.go`, `CHANGELOG.md`. Task: f13b3584-35d4-487e-a666-7793a8a50803
+
 ## v0.166.3
 
 - fix: **the board's default `hide=all` no longer hides a held answered card.** `hiddenByHideLevel` at `all` (the default when `hide` is absent) hides only the submitted answered records (`state: answered`); a HELD card (`state: open` + `answered_at`, the operator's live answer awaiting delivery) stays visible. `hide=pending` still hides store-held cards. Tests: `frontend/src/App.test.tsx`. Change set: `frontend/src/itemView.ts`, `frontend/src/App.tsx`, `frontend/src/App.test.tsx`, `frontend/e2e/filters.spec.ts`, `frontend/e2e/card-states.spec.ts`, `frontend/parity.md`, `docs/attention-item-flagging.md`, `CHANGELOG.md`. Task: 39b30525-850f-437a-8c90-c10c5e56866e

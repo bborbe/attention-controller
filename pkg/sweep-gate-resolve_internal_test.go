@@ -58,12 +58,14 @@ type sweepGateFakeClient struct {
 	tasks        []vaultapi.TaskItem
 	documents    map[string]vaultapi.TaskDocument
 	getTaskCalls int
+	lastFilter   vaultapi.TaskFilter
 }
 
 func (f *sweepGateFakeClient) ListTasks(
 	_ context.Context,
-	_ vaultapi.TaskFilter,
+	filter vaultapi.TaskFilter,
 ) ([]vaultapi.TaskItem, error) {
+	f.lastFilter = filter
 	return f.tasks, nil
 }
 
@@ -203,6 +205,35 @@ var _ = Describe("sweep gate classifier port", func() {
 			_, _, err := SweepGateResolveSubject(ctx, client, "private-personal", "Some Goal")
 			Expect(err).NotTo(BeNil())
 		})
+
+		It("resolves a goal when the vault is the enumerator's vault path", func() {
+			// Regression 2026-12-15: the notify job passes SweepGateSubject.Vault,
+			// which the daemon subject lister stamps with the vault PATH
+			// (`/vaults/private-personal`), while vault-api
+			// reports the vault NAME (`private-personal`). The exact comparison
+			// `goal.Vault != vault` matched nothing, so every change-wake for the
+			// subject failed open with `no subject page`.
+			client := &sweepGateFakeClient{
+				goals: []vaultapi.GoalItem{{
+					ID:    "the-fleets-deterministic-python-jobs-run-inside-claude-wrapper",
+					Title: "The Fleet's Deterministic Python Jobs Run Inside claude-wrapper",
+					Path:  "24 Goals/The Fleet's Deterministic Python Jobs Run Inside claude-wrapper.md",
+					Vault: "private-personal",
+				}},
+			}
+
+			branch, members, err := SweepGateResolveSubject(
+				ctx,
+				client,
+				"/vaults/private-personal",
+				"The Fleet's Deterministic Python Jobs Run Inside claude-wrapper",
+			)
+			Expect(err).To(BeNil())
+			Expect(branch).To(Equal(SweepGateSubjectGoal))
+			Expect(members).To(Equal([]string{
+				"The Fleet's Deterministic Python Jobs Run Inside claude-wrapper",
+			}))
+		})
 	})
 
 	Describe("SweepGateResolveTracked", func() {
@@ -275,6 +306,22 @@ var _ = Describe("sweep gate classifier port", func() {
 			// One GetTask per selected row means zero here — the list projection
 			// answers membership on its own.
 			Expect(client.getTaskCalls).To(Equal(0))
+		})
+
+		It("filters tasks by the vault-api vault name when given the vault path", func() {
+			// Regression 2026-12-15: the classifier passes SweepGateSubject.Vault,
+			// which is the vault PATH; vault-api's task filter takes the vault NAME,
+			// and a path filter returns zero tasks.
+			client := &sweepGateFakeClient{}
+
+			_, err := SweepGateResolveTracked(
+				ctx,
+				client,
+				"/vaults/private-personal",
+				[]string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(client.lastFilter.Vault).To(Equal("private-personal"))
 		})
 	})
 
