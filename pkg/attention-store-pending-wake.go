@@ -94,7 +94,7 @@ func (a *attentionStore) PutPendingWake(
 			ctx,
 			tx,
 			pendingWakeKey(managerSession, itemID),
-			*item,
+			pendingWakeRecord{Item: *item, Since: since},
 		)
 	})
 }
@@ -132,12 +132,14 @@ func (a *attentionStore) DrainPendingWakes(
 	)
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		prefix := pendingWakeKeyPrefix(managerSession)
+		since := map[string]libtime.DateTime{}
 		if err := a.pendingWakes.Map(
 			ctx,
 			tx,
-			func(ctx context.Context, key string, item Item) error {
+			func(ctx context.Context, key string, rec pendingWakeRecord) error {
 				if strings.HasPrefix(key, prefix) {
 					keys = append(keys, key)
+					since[key] = rec.Since
 				}
 				return nil
 			},
@@ -149,7 +151,7 @@ func (a *attentionStore) DrainPendingWakes(
 		// snapshot is stale by construction — it cannot tell a still-open gate
 		// from one answered since.
 		for _, key := range keys {
-			item, err := a.drainPendingWake(ctx, tx, key, prefix, managerSession, now)
+			item, err := a.drainPendingWake(ctx, tx, key, prefix, managerSession, since[key], now)
 			if err != nil {
 				return err
 			}
@@ -165,6 +167,42 @@ func (a *attentionStore) DrainPendingWakes(
 	return items, nil
 }
 
+// pendingWakeRecord is what a pending-wake row stores: the card snapshot as it
+// was when the record was written, plus the instant it was written.
+//
+// ⚠️ The instant is the `since` the drain checks deliveries against. A delivery
+// that predates this record must not suppress it — a card delivered once and
+// then re-opened is owed a fresh wake, and the card's own CreatedAt would
+// suppress that forever.
+type pendingWakeRecord struct {
+	Item  Item             `json:"item"`
+	Since libtime.DateTime `json:"since"`
+}
+
+// reservePendingWake takes the drain's allowance for one pending card, unless the
+// card already has a delivery since this record was written.
+//
+// ⚠️ A pending record written at card creation can outlive a typed-line delivery
+// for the same card: the drain must skip it, or the card is delivered twice.
+func (a *attentionStore) reservePendingWake(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	managerSession string,
+	item Item,
+	since libtime.DateTime,
+	now libtime.DateTime,
+) (bool, error) {
+	delivered, err := a.wakeDeliveredSinceTx(ctx, tx, itemID, managerSession, since)
+	if err != nil {
+		return false, err
+	}
+	if delivered {
+		return false, nil
+	}
+	return a.reserveDrainedWake(ctx, tx, itemID, managerSession, item, now)
+}
+
 // drainPendingWake returns the item one pending record should deliver, or nil
 // when the wake is moot, and always deletes the record.
 //
@@ -177,6 +215,7 @@ func (a *attentionStore) drainPendingWake(
 	key string,
 	prefix string,
 	managerSession string,
+	since libtime.DateTime,
 	now libtime.DateTime,
 ) (*Item, error) {
 	itemID := ItemID(strings.TrimPrefix(key, prefix))
@@ -186,7 +225,7 @@ func (a *attentionStore) drainPendingWake(
 	}
 	returned := false
 	if item != nil && item.State == OpenState && !heldCard(*item) {
-		returned, err = a.reserveDrainedWake(ctx, tx, itemID, managerSession, *item, now)
+		returned, err = a.reservePendingWake(ctx, tx, itemID, managerSession, *item, since, now)
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +317,7 @@ func (a *attentionStore) clearItemPendingWakes(
 	if err := a.pendingWakes.Map(
 		ctx,
 		tx,
-		func(ctx context.Context, key string, item Item) error {
+		func(ctx context.Context, key string, _ pendingWakeRecord) error {
 			if strings.HasSuffix(key, suffix) {
 				keys = append(keys, key)
 			}
@@ -317,9 +356,9 @@ func (a *attentionStore) PendingWakes(
 		return a.pendingWakes.Map(
 			ctx,
 			tx,
-			func(ctx context.Context, key string, item Item) error {
+			func(ctx context.Context, key string, rec pendingWakeRecord) error {
 				if strings.HasPrefix(key, prefix) {
-					items = append(items, item)
+					items = append(items, rec.Item)
 				}
 				return nil
 			},

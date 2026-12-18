@@ -70,7 +70,7 @@ func boardItemsOf(
 	items pkg.Items,
 	speakEnabled bool,
 	vaultName string,
-	vaultDir string,
+	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) []pkg.BoardItem {
 	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
@@ -86,13 +86,14 @@ func boardItemsOf(
 	result := make([]pkg.BoardItem, 0, len(items))
 	for _, item := range items {
 		row := newBoardRow(
+			ctx,
 			item,
 			provenances[item.ItemID],
 			reports[item.ItemID],
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
-			vaultDir,
+			lookup,
 			pages,
 		)
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})

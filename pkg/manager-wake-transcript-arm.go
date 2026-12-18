@@ -18,8 +18,8 @@ import (
 // unit — everything here is reached only through `wake()` → `wakeTranscript`.
 
 // prepareTranscriptArm takes the transcript arm's shared reads once for the pass:
-// the one GateStates call, the open view and (lazily, in managerStoreViews) the
-// park-answer read.
+// the one GateStates call, the open view and the park-answer read
+// (prepareAnsweredUnion, one AnsweredByProducersJSON walk over the union).
 //
 // ⚠️ It runs BEFORE the manager loop, and that placement is the fix. Every input
 // here except the session list is pass-level, and the session list is the union
@@ -61,6 +61,64 @@ func (p *wakePass) prepareTranscriptArm() {
 	}
 	p.transcriptStates = bySession
 	p.transcriptArmReady = true
+	p.prepareAnsweredUnion()
+}
+
+// prepareAnsweredUnion takes the pass's ONE answered-history read: the union of
+// every unparked manager's parked producer set. managerStoreViews then filters
+// this view per manager, so one AnsweredByProducersJSON walk covers every manager where the
+// per-set read walked the whole history index once per distinct producer set.
+//
+// ⚠️ It is taken only when some manager has a parked session: an idle arm must
+// not depend on the store being up.
+func (p *wakePass) prepareAnsweredUnion() {
+	union := make(map[ProducerID]struct{})
+	for _, manager := range p.managers {
+		if _, parked := p.job.parks[manager]; parked {
+			continue
+		}
+		states := p.statesFor(manager)
+		parked := managerParkedSessions(states)
+		if len(parked) == 0 {
+			continue
+		}
+		for _, id := range managerParkedProducers(states, parked) {
+			union[id] = struct{}{}
+		}
+	}
+	if len(union) == 0 {
+		return
+	}
+	unionIDs := make([]ProducerID, 0, len(union))
+	for id := range union {
+		unionIDs = append(unionIDs, id)
+	}
+	sort.Slice(unionIDs, func(i, j int) bool { return unionIDs[i] < unionIDs[j] })
+	// ⚠️ AnsweredByProducersJSON, not HistoryJSON with a producer filter: the
+	// filter path walked the whole history index (~10k rows, `bytes.Contains`
+	// over every value) to find one or two producers — 0.94 s of the 1.13 s
+	// HistoryJSON in the after3 profile (2026-12-16 13:23 UTC). The producer-keyed
+	// answered index visits only the requested producers' answered rows.
+	startedAt := p.job.currentDateTimeGetter.Now()
+	body, err := p.job.store.AnsweredByProducersJSON(p.ctx, unionIDs)
+	if err != nil {
+		p.stats.storeViewsS += p.job.currentDateTimeGetter.Now().
+			Sub(startedAt).
+			Duration().
+			Seconds()
+		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
+		return
+	}
+	answered, err := managerAnswerView(p.ctx, body)
+	p.stats.storeViewsS += p.job.currentDateTimeGetter.Now().
+		Sub(startedAt).
+		Duration().
+		Seconds()
+	if err != nil {
+		glog.Warningf("job=manager-wake action=answered_decode_error error=%v", err)
+		return
+	}
+	p.transcriptAnsweredUnion = answered
 }
 
 // trackedSessions is the union of every unparked manager's tracked set — the one
@@ -87,6 +145,9 @@ func (p *wakePass) trackedSessions() []string {
 // statesFor projects the pass's shared reading onto one manager's tracked set,
 // in the order GateStates would have returned it.
 func (p *wakePass) statesFor(manager string) ManagerGateStates {
+	if cached, ok := p.statesCache[manager]; ok {
+		return cached
+	}
 	tracked := p.trackedFor(manager)
 	states := make(ManagerGateStates, 0, len(tracked))
 	for _, sessionID := range tracked {
@@ -94,6 +155,10 @@ func (p *wakePass) statesFor(manager string) ManagerGateStates {
 			states = append(states, state)
 		}
 	}
+	if p.statesCache == nil {
+		p.statesCache = map[string]ManagerGateStates{}
+	}
+	p.statesCache[manager] = states
 	return states
 }
 
@@ -174,29 +239,17 @@ func (p *wakePass) managerStoreViews(
 	// from the first parked manager and served to the rest, so a manager with a
 	// different parked worker re-posted an already-answered park — the exact defect
 	// this read removes (bot review on #555, chunk 2). Managers parking the same
-	// sessions still share one store read.
+	// sessions still share one filtered view. The union read in
+	// prepareAnsweredUnion is safe ONLY because every manager receives its own
+	// filtered slice (managerAnswerViewFor) — never the union itself.
 	key := managerProducerSetKey(fullIDs)
 	if p.transcriptAnsweredByKey != nil {
 		if cached, ok := p.transcriptAnsweredByKey[key]; ok {
 			return open, cached
 		}
 	}
-	// ⚠️ HistoryJSON, not History. Both answer the same page, but History
-	// additionally decodes the whole body into `Items` — and this page is ~7 MB of
-	// ~10,000 rows against an Item of ~30 fields, while the view below keeps four
-	// of them for a few hundred sessions. That whole-page unmarshal measured
-	// 20.73 % of the wake path (v0.147.3, pid 54249); HistoryJSON serves the cached
-	// body with no decode at all, so the only decode left is the narrow row below.
-	body, err := p.job.store.HistoryJSON(
-		p.ctx, 0, 0, HistoryFilter{Producers: fullIDs},
-	)
-	if err != nil {
-		glog.Warningf("job=manager-wake action=answered_read_error error=%v", err)
-		return open, nil
-	}
-	answered, err := managerAnswerView(p.ctx, body)
-	if err != nil {
-		glog.Warningf("job=manager-wake action=answered_decode_error error=%v", err)
+	answered := p.transcriptAnsweredUnion.managerAnswerViewFor(fullIDs)
+	if answered == nil {
 		return open, nil
 	}
 	if p.transcriptAnsweredByKey == nil {
@@ -241,5 +294,40 @@ func managerOpenView(items Items) *ManagerOpenView {
 }
 
 // managerAnswerView lives in manager-answer-view.go: it takes the page BODY and
-// decodes it narrowly, which is why managerStoreViews hands it HistoryJSON's
+// decodes it narrowly, which is why prepareAnsweredUnion hands it AnsweredByProducersJSON's
 // output rather than a decoded `Items`.
+
+// provenanceFor resolves the provenance of the given items, caching each item
+// for the rest of the pass.
+//
+// ⚠️ Resolved LAZILY, only for the items a wake line is built for. Provenance is
+// consumed nowhere except managerWakeBatchLine, so a pass that types nothing
+// needs none — while resolving all pass items every pass measured 0.12 s (1.5 %
+// of samples) in the after4 profile (2026-12-16), including the per-producer
+// event-log reads and the uncovered-session coverage check.
+func (p *wakePass) provenanceFor(items Items) Provenances {
+	if p.job.provenance == nil {
+		return nil
+	}
+	if p.provenance == nil {
+		p.provenance = make(Provenances)
+	}
+	if p.provenanceAsked == nil {
+		p.provenanceAsked = map[ItemID]struct{}{}
+	}
+	missing := make(Items, 0, len(items))
+	for _, item := range items {
+		if _, asked := p.provenanceAsked[item.ItemID]; asked {
+			continue
+		}
+		p.provenanceAsked[item.ItemID] = struct{}{}
+		missing = append(missing, item)
+	}
+	if len(missing) == 0 {
+		return p.provenance
+	}
+	for id, provenance := range p.job.provenance.Resolve(p.ctx, missing) {
+		p.provenance[id] = provenance
+	}
+	return p.provenance
+}

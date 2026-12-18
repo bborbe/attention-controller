@@ -246,7 +246,7 @@ func sweepGateReadTask(
 		Status:       item.Status,
 		Phase:        item.Phase,
 		Session:      item.ClaudeSessionID,
-		SessionIDs:   sweepGateSessionIDs(item.ClaudeSessionID, document.Frontmatter),
+		SessionIDs:   sweepGateSessionIDs(item.ClaudeSessionID, item.MetricsSessions),
 		Goals:        append([]string(nil), item.Goals...),
 		ProgressHash: SweepGateProgressHash(document.Body),
 		Met:          SweepGateCheckboxCount(document.Body),
@@ -270,11 +270,12 @@ func sweepGateUpdatedAt(raw string) time.Time {
 }
 
 // sweepGateSessionIDs is the row's whole id set: `claude_session_id` first, then
-// each `session_id` under `metrics_sessions`, deduplicated in file order.
+// each session id the list projection carries in `metrics_sessions`, deduplicated
+// in declaration order.
 //
 // ⚠️ The reader that defines `—` reads exactly these two places, and the gate
 // must not read a narrower set than the cell's own definition names.
-func sweepGateSessionIDs(own string, frontmatter map[string]any) []string {
+func sweepGateSessionIDs(own string, metricsSessions []string) []string {
 	ids := make([]string, 0, 2)
 	seen := make(map[string]struct{}, 2)
 	appendID := func(id string) {
@@ -289,18 +290,8 @@ func sweepGateSessionIDs(own string, frontmatter map[string]any) []string {
 		ids = append(ids, id)
 	}
 	appendID(own)
-	entries, ok := frontmatter["metrics_sessions"].([]any)
-	if !ok {
-		return ids
-	}
-	for _, entry := range entries {
-		record, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		if id, ok := record["session_id"].(string); ok {
-			appendID(id)
-		}
+	for _, id := range metricsSessions {
+		appendID(id)
 	}
 	return ids
 }

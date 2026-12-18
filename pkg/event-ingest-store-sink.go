@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +25,15 @@ import (
 // The hook's detail carries prose, and the board renders it as one block; a
 // multi-kilobyte detail is a display defect rather than more information.
 const eventIngestPayloadLimit = 2000
+
+// questionCardPayloadPrefix is the `<tool>: ` form a question card published as
+// a permission card carries in its payload. The permission-tier classifier parses
+// a permission payload as `Tool: text` (claude-supervisor `permission-tier.py`
+// `tier_for_payload`); a bare question text names no tool and classifies
+// `operator tier: payload names no tool`, which makes `attention-answer` refuse
+// the gate-answerer's answer (`PermissionTierRefusal`) before the store is
+// written. `AskUserQuestion` classifies manager tier.
+const questionCardPayloadPrefix = AskUserQuestionTool + ": "
 
 // eventIngestInterruptClass is the interrupt class each event kind declares.
 // The values match what the Python watcher sent, so a card's history stays
@@ -64,6 +74,12 @@ type eventIngestStore interface {
 		itemID ItemID,
 		answeredBy string,
 		answeredClient *AnsweredClient,
+	) (*Item, error)
+	CloseUndeliveredQuestionEnded(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 }
 
@@ -206,17 +222,29 @@ func NewEventIngestSink(
 
 // Open forwards one open record as a push.
 //
-// ⚠️ A `question` card whose producer has no pane is not published. That card
-// is answered by a keystroke in the asking session's pane (`MenuQuestionsOf`),
-// so a session with no pane has no channel the card offers — while the store's
-// answer path refuses the same card as a hook menu. Publishing it leaves the
-// operator a live decision that was already settled by another channel.
+// ⚠️ A `question` card whose producer has no pane is not published — unless the
+// wrapper holds a question park that MATCHES this record. Such a card is
+// answered by a keystroke in the asking session's pane (`MenuQuestionsOf`), so a
+// session with no pane has no channel the card offers — while the store's answer
+// path refuses the same card as a hook menu. Publishing it leaves the operator a
+// live decision that was already settled by another channel. A matching
+// wrapper-held park is the exception: the wrapper owns the child's stdin and
+// releases the park on a `deny` carrying the chosen label, so the card is
+// published as a permission card the wrapper's answer route delivers. A record
+// that does NOT match the held park is suppressed rather than published as an
+// unbound card, which would invite an answer the delivery-time rebind could
+// attach to the wrong park.
 func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) error {
+	answerMechanism := eventIngestAnswerMechanism[record.Kind]
 	if s.paneLessQuestion(ctx, record) {
-		s.recordPaneLessSuppression(record)
-		return nil
+		park := s.wrapperQuestionPark(ctx, record)
+		if park == nil || !questionParkMatches(record, park) {
+			s.recordPaneLessSuppression(record)
+			return nil
+		}
+		answerMechanism = PermissionAnswerMechanism
 	}
-	request := s.pushRequest(ctx, record)
+	request := s.pushRequest(ctx, record, answerMechanism)
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
 	}
@@ -231,6 +259,62 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 // paneLessReason is the suppression record's reason for a question card whose
 // producer has no pane to answer it in.
 const paneLessReason = "producer has no pane"
+
+// questionParkMatches reports whether the record is the park the wrapper holds
+// — the same tool-use-id, question-text and ask-time join the creation-time
+// bind applies. A record that fails it is suppressed rather than published as
+// an unbound permission card.
+func questionParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
+	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
+		return false
+	}
+	if !gateParkMatches(record, question) {
+		return false
+	}
+	return record.TS != nil && gateAskTimeMatches(*record.TS, question.RequestedAt)
+}
+
+// wrapperQuestionPark returns the wrapper's pending question park for the
+// record's session, or nil when there is none.
+//
+// ⚠️ It is the one exception to the pane-less suppression: a headless worker
+// has no pane to type an answer into, but the wrapper holds its AskUserQuestion
+// park and releases it with a `deny` carrying the chosen label — the same
+// delivery arm a permission gate takes. A producer the wrapper does not hold
+// (no record, no pending question, or a permission park) has no such channel
+// and keeps the suppression.
+func (s *StoreEventSink) wrapperQuestionPark(
+	ctx context.Context,
+	record EventIngestRecord,
+) *WrapperQuestion {
+	if s.prober == nil || record.Kind != "question" || record.SessionID == "" {
+		return nil
+	}
+	state, session := s.prober.Probe(ctx, record.SessionID)
+	if state != WrapperProbeOK || session == nil || session.Question == nil {
+		return nil
+	}
+	if !isQuestionPark(session.Question) {
+		return nil
+	}
+	return session.Question
+}
+
+// isQuestionPark reports whether the wrapper's park is an AskUserQuestion
+// park.
+//
+// ⚠️ The tool name is checked beside the kind because a park that carries no
+// kind still names the tool it is about, and a question park's detail is the
+// question text — which the permission-shaped tool-name guard rejects for any
+// colon-bearing text (`AskUserQuestion: ` is never its prefix). A park whose
+// kind is `permission` keeps its permission handling even if its tool name is
+// AskUserQuestion, so the kind is read first.
+func isQuestionPark(question *WrapperQuestion) bool {
+	if question.Kind != "" {
+		return question.Kind == "question"
+	}
+	return question.ToolName == AskUserQuestionTool
+}
 
 // paneLessQuestion reports whether the record is a question card whose producer
 // has no pane.
@@ -333,15 +417,21 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 			continue
 		}
 		// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
-		// arm has not carried yet. This event close names no arm, so it is the
-		// producer-side clear and must not retire the card: the hold owns that
-		// transition, and a close here abandons the answer while the asking
-		// session is still parked. The store refuses the same write; skipping
-		// here keeps the refusal out of the job's error log, where it would read
-		// as a store fault rather than a deliberate no-op.
+		// arm has not carried yet. This close event says the question's gate
+		// CLEARED: the question is over, so there is no menu left to type the
+		// answer into and the hold can only retry to the bound and reopen a card
+		// nobody can answer. Close it as undelivered with the answer preserved
+		// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
 		if heldCard(item) {
-			glog.V(3).Infof(
-				"job=attention-watcher action=close_skip_held item=%s (answer undelivered)",
+			if _, err := s.store.CloseUndeliveredQuestionEnded(
+				ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+			); err != nil {
+				return errors.Wrapf(
+					ctx, err, "close undelivered question-ended %s failed", item.ItemID,
+				)
+			}
+			glog.V(2).Infof(
+				"job=attention-watcher action=close_question_ended item=%s",
 				item.ItemID,
 			)
 			return nil
@@ -377,6 +467,7 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 func (s *StoreEventSink) pushRequest(
 	ctx context.Context,
 	record EventIngestRecord,
+	answerMechanism AnswerMechanism,
 ) PushRequest {
 	// ⚠️ The manager kind applies to CLOSER questions only. A permission gate is
 	// tiered by the permission-tier classifier, and relabelling a manager's
@@ -386,6 +477,14 @@ func (s *StoreEventSink) pushRequest(
 	producerKind := SessionProducerKind
 	if record.Kind == "question" {
 		producerKind = s.resolveKind(ctx, record.SessionID)
+	}
+	payloadDetail := record.Detail
+	if record.Kind == "question" && answerMechanism == PermissionAnswerMechanism {
+		// The permission-tier classifier reads a permission payload as `Tool: text`
+		// and fails closed to operator tier on a bare question text, so the card
+		// carries the AskUserQuestion tool prefix the answer path classifies as
+		// manager tier.
+		payloadDetail = questionCardPayloadPrefix + payloadDetail
 	}
 	request := PushRequest{
 		ProducerID:      ProducerID(record.SessionID),
@@ -397,8 +496,8 @@ func (s *StoreEventSink) pushRequest(
 		LivenessRef:     LivenessRef("session:" + record.SessionID),
 		DedupKey:        DedupKey(record.ItemID),
 		InterruptClass:  eventIngestInterruptClass[record.Kind],
-		Payload:         Payload(truncateRunes(record.Detail, eventIngestPayloadLimit)),
-		AnswerMechanism: eventIngestAnswerMechanism[record.Kind],
+		Payload:         Payload(truncateRunes(payloadDetail, eventIngestPayloadLimit)),
+		AnswerMechanism: answerMechanism,
 	}
 	if record.TS != nil {
 		// The gate's own ask time, forwarded from the hook. Omitted when the
@@ -424,6 +523,13 @@ func (s *StoreEventSink) pushRequest(
 		request.ExpiresAt = &deadline
 	}
 	s.applyCarriedFields(record, &request)
+	// ⚠️ A question card published as `permission` is always an AskUserQuestion
+	// park the wrapper holds, so its tool name is stamped here even when the
+	// hook line carried no `tool_name` (a Notification-derived question record
+	// carries none). The delivery arm and the routing exemption both key on it.
+	if record.Kind == "question" && answerMechanism == PermissionAnswerMechanism {
+		request.AskTool = AskUserQuestionTool
+	}
 	s.bindGateRequestID(ctx, record, &request)
 	return request
 }
@@ -509,10 +615,7 @@ func (s *StoreEventSink) bindGateRequestID(
 	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
 		return
 	}
-	if !gateToolNameMatches(record.Detail, question.ToolName) {
-		return
-	}
-	if !gateCommandMatches(record.Detail, question.Input) {
+	if !gateParkMatches(record, question) {
 		return
 	}
 	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
@@ -572,6 +675,148 @@ func gateToolNameMatches(detail string, toolName string) bool {
 		return !strings.Contains(detail, ": ")
 	}
 	return true
+}
+
+// gateParkMatches reports whether the record describes the SAME park as the
+// wrapper's pending question.
+//
+// ⚠️ The record kind and the park kind must AGREE: a question record's detail
+// is the question text itself (the hook writes `question_text()`), not a
+// `<tool>: <detail>` pair, so the permission-shaped tool-name and command
+// guards do not apply to it — and a permission record must never bind to a
+// question park. A question park carrying no question text fails closed unless
+// a present tool-use-id proves identity.
+func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
+	if (record.Kind == "question") != isQuestionPark(question) {
+		return false
+	}
+	if isQuestionPark(question) {
+		if len(questionParkTexts(question)) == 0 {
+			return record.ToolUseID != "" && question.ToolUseID != "" &&
+				record.ToolUseID == question.ToolUseID
+		}
+		return gateQuestionTextMatches(record.Detail, question)
+	}
+	return gateToolNameMatches(record.Detail, question.ToolName) &&
+		gateCommandMatches(record.Detail, question.Input)
+}
+
+// gateQuestionTextMatches reports whether the event's detail is a question the
+// park asks.
+//
+// ⚠️ The detail is the hook writer's redacted question text cut at
+// attnlog.DetailLimit runes, while the park carries the raw question — so both
+// sides are compared after the same credential masking. Two detail shapes are
+// produced by the two writers and both must match: the Go writer joins ALL
+// question texts with "\n" (`pkg/attnlog/gate.go` `questionDetail`), while the
+// Python hook writes only the first question's text. The text is read from the
+// park's `input.questions` AND its top-level `questions` array. A park carrying
+// no question text fails closed.
+func gateQuestionTextMatches(detail string, question *WrapperQuestion) bool {
+	return gateQuestionDetailMatches(detail, question, attnlog.DetailLimit)
+}
+
+// gateQuestionDetailMatches is gateQuestionTextMatches for a detail that may
+// have been cut at detailCut runes: the event detail is cut at
+// attnlog.DetailLimit, while a stored card's payload is cut at
+// eventIngestPayloadLimit. A detail at or beyond the cut matches on its prefix.
+//
+// The candidate is scrubbed then cut at DetailLimit before normalizing, so the
+// cut lands where the writer's cut landed — normalizing first would let the
+// cut fall inside a credential assignment and change both sides differently.
+func gateQuestionDetailMatches(detail string, question *WrapperQuestion, detailCut int) bool {
+	texts := questionParkTexts(question)
+	if len(texts) == 0 {
+		return false
+	}
+	candidates := make([]string, 0, len(texts)+1)
+	candidates = append(candidates, texts...)
+	if len(texts) > 1 {
+		candidates = append(candidates, strings.Join(texts, "\n"))
+	}
+	normDetail := normalizeQuestionForJoin(detail)
+	detailRunes := len([]rune(detail))
+	for _, candidate := range candidates {
+		cut := truncateRunes(attnlog.ScrubDetail(candidate), attnlog.DetailLimit)
+		normText := normalizeQuestionForJoin(cut)
+		if normDetail == normText {
+			return true
+		}
+		if detailRunes >= detailCut && strings.HasPrefix(normText, normDetail) {
+			return true
+		}
+	}
+	return false
+}
+
+// questionCardDetail strips the `AskUserQuestion: ` prefix a question card
+// published as a permission card carries for the permission-tier classifier and
+// returns the detail cut that matches the payload it came from.
+func questionCardDetail(payload string) (string, int) {
+	if strings.HasPrefix(payload, questionCardPayloadPrefix) {
+		return strings.TrimPrefix(payload, questionCardPayloadPrefix),
+			eventIngestPayloadLimit - len([]rune(questionCardPayloadPrefix))
+	}
+	return payload, eventIngestPayloadLimit
+}
+
+// questionParkTexts returns every question text an AskUserQuestion park
+// carries — from the tool input's `questions` array and from the park's own
+// top-level `questions` array — deduplicated in order.
+//
+// ⚠️ The wrapper mirrors the prompts in BOTH places, so without the dedupe a
+// multi-question park would yield [q1, q2, q1, q2] and the joined candidate
+// would never match the writer's "q1\nq2" detail.
+func questionParkTexts(question *WrapperQuestion) []string {
+	texts := make([]string, 0, len(question.Questions))
+	seen := make(map[string]bool, len(question.Questions))
+	add := func(text string) {
+		if text == "" || seen[text] {
+			return
+		}
+		seen[text] = true
+		texts = append(texts, text)
+	}
+	if len(question.Input) > 0 {
+		var parsed struct {
+			Questions []WrapperQuestionPrompt `json:"questions"`
+		}
+		if err := json.Unmarshal(question.Input, &parsed); err == nil {
+			for _, prompt := range parsed.Questions {
+				add(prompt.Question)
+			}
+		}
+	}
+	for _, prompt := range question.Questions {
+		add(prompt.Question)
+	}
+	return texts
+}
+
+// questionSecretPattern and questionBareBearerPattern cover BOTH writers'
+// credential redaction — the Go writer's `pkg/attnlog.ScrubDetail` (assignment
+// form `NAME=value` for names containing TOKEN/SECRET/PASSWORD/PASSWD/APIKEY/
+// API_KEY/ACCESS_KEY/PRIVATE_KEY) and the Python hook's broader `_SECRET`
+// (`name: value` / `name=value` / bare bearer). Each side is masked through the
+// same normalizer, so a producer-redacted value and its raw counterpart land on
+// the same `<redacted>` token and compare equal. The alternation is bounded to
+// credential words — a bare `auth` substring would collapse ordinary words like
+// `author: Alice` and let two distinct questions normalize alike.
+var (
+	questionSecretPattern = regexp.MustCompile(
+		`(?i)\b([A-Za-z0-9_-]*(?:authorization|cookie|api[-_]?key|apikey|token|bearer` +
+			`|password|passwd|secret|private[-_]?key|access[-_]?key)` +
+			`[A-Za-z0-9_-]*)\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+`)
+	questionBareBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
+)
+
+// normalizeQuestionForJoin masks the credential-shaped forms both writers redact
+// so the writer's redacted detail and the raw question text compare equal.
+func normalizeQuestionForJoin(text string) string {
+	text = attnlog.ScrubDetail(text)
+	text = questionSecretPattern.ReplaceAllString(text, "<redacted>")
+	text = questionBareBearerPattern.ReplaceAllString(text, "<redacted>")
+	return text
 }
 
 // gateCommandMatches reports whether the park is asking about the SAME command
@@ -678,16 +923,26 @@ func (s *StoreEventSink) applyCarriedFields(
 	if carried.Context != nil && *carried.Context != "" {
 		request.Context = ItemContext(*carried.Context)
 	}
-	if carried.AnswerCardinality != nil && *carried.AnswerCardinality != "" {
+	// ⚠️ A question card published as `permission` (a wrapper-held park) cannot
+	// carry `options`, `answer_cardinality` or `questions`: the store refuses
+	// them on any item whose mechanism is not `message` (validateOptions,
+	// validateAnswerCardinality, validateQuestions), and a refused push drops the
+	// whole card. The gate-answerer reads the options from the wrapper's park,
+	// not from the item, so nothing is lost. Every other record keeps the fields
+	// it always carried.
+	questionAsPermission := record.Kind == "question" &&
+		request.AnswerMechanism == PermissionAnswerMechanism
+	if !questionAsPermission && carried.AnswerCardinality != nil &&
+		*carried.AnswerCardinality != "" {
 		request.AnswerCardinality = AnswerCardinality(*carried.AnswerCardinality)
 	}
-	if len(carried.Options) > 0 {
+	if !questionAsPermission && len(carried.Options) > 0 {
 		var options AnswerOptions
 		if err := json.Unmarshal(carried.Options, &options); err == nil {
 			request.Options = options
 		}
 	}
-	if len(carried.Questions) > 0 {
+	if !questionAsPermission && len(carried.Questions) > 0 {
 		var questions Questions
 		if err := json.Unmarshal(carried.Questions, &questions); err == nil {
 			request.Questions = questions

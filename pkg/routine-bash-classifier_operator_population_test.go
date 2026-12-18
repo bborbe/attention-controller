@@ -192,6 +192,7 @@ func (f *questionWrapper) AnswerViaWrapper(
 	sessionID string,
 	decision string,
 	_ *string,
+	_ string,
 ) (pkg.DeliveryVerdict, string) {
 	f.answered = append(f.answered, sessionID+":"+decision)
 	return pkg.DeliveryOK, "scripted"

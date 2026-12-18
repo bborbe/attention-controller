@@ -14,6 +14,7 @@
 package vaultapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -156,8 +157,7 @@ type TaskDocument struct {
 // and `embeds` for a renderer, which nothing here reads, and pinning them would
 // make a renderer-shaped change break a parser that only wants the text. Content
 // carries the whole page — the frontmatter block included — so a caller can read
-// a key the list endpoints do not project (a goal's `topics:`) or a body section
-// they do not serve (a topic's `## Goals`).
+// a body section the list endpoints do not serve (a topic's `## Goals`).
 type PageDocument struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
@@ -165,12 +165,19 @@ type PageDocument struct {
 
 // GoalItem is one goal page as vault-api's list endpoint reports it.
 type GoalItem struct {
-	ID              string   `json:"id"`
-	Title           string   `json:"title"`
-	Path            string   `json:"path"`
-	Status          string   `json:"status"`
-	Phase           string   `json:"phase"`
-	Themes          []string `json:"themes"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Path   string   `json:"path"`
+	Status string   `json:"status"`
+	Phase  string   `json:"phase"`
+	Themes []string `json:"themes"`
+	// Topics is the goal page's frontmatter `topics:` list, raw as written (a
+	// `[[wikilink]]` entry keeps its brackets). It is the typed field the
+	// goal-to-topic resolver reads instead of parsing the page's frontmatter.
+	Topics []string `json:"topics"`
+	// MetricsSessions is every session id the page records in its
+	// `metrics_sessions` list, in declaration order.
+	MetricsSessions []string `json:"metrics_sessions"`
 	Priority        int      `json:"priority"`
 	Vault           string   `json:"vault"`
 	Flag            bool     `json:"flag"`
@@ -191,13 +198,16 @@ type GoalItem struct {
 // because it is free, then falls back to the body and to the goal's own
 // `topics:`.
 type TopicItem struct {
-	ID              string   `json:"id"`
-	Title           string   `json:"title"`
-	Path            string   `json:"path"`
-	Status          string   `json:"status"`
-	Phase           string   `json:"phase"`
-	Goals           []string `json:"goals"`
-	Themes          []string `json:"themes"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Path   string   `json:"path"`
+	Status string   `json:"status"`
+	Phase  string   `json:"phase"`
+	Goals  []string `json:"goals"`
+	Themes []string `json:"themes"`
+	// MetricsSessions is every session id the page records in its
+	// `metrics_sessions` list, in declaration order.
+	MetricsSessions []string `json:"metrics_sessions"`
 	Priority        int      `json:"priority"`
 	Vault           string   `json:"vault"`
 	Flag            bool     `json:"flag"`
@@ -206,6 +216,31 @@ type TopicItem struct {
 	Role            string   `json:"role"`
 	Mode            string   `json:"mode"`
 	FlagSetBy       string   `json:"flag_set_by"`
+}
+
+// VaultInfo is one vault vault-cli's config declares, as GET /api/v1/vaults
+// reports it: the name the list endpoints filter on and the vault's path on
+// disk.
+type VaultInfo struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// ListVaults returns the vaults the vault-api service serves.
+//
+// ⚠️ It is a package-level function, not a Client method: the vault list is
+// configuration, not vault content, and adding it to Client would force every
+// test fake in the repo to grow a stub for a call only the two CLI commands make.
+func ListVaults(
+	ctx context.Context,
+	baseURL, gatewaySecret string,
+) ([]VaultInfo, error) {
+	c := newClient(baseURL, gatewaySecret)
+	response, err := getJSON[listResponse[VaultInfo]](ctx, c, "/api/v1/vaults", nil)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list vaults failed")
+	}
+	return response.Items, nil
 }
 
 // Client reads the vault through vault-api.
@@ -232,6 +267,52 @@ type Client interface {
 	// single-vault behaviour.
 	GetPage(ctx context.Context, vault, path string) (PageDocument, error)
 }
+
+// PageLookup reports whether a page exists in the vault. It is the narrow
+// interface the board's subject check consumes; the concrete client satisfies
+// it, and keeping it off Client avoids forcing every test fake to grow a stub.
+//
+//counterfeiter:generate -o ../../mocks/page-lookup.go --fake-name PageLookup . PageLookup
+type PageLookup interface {
+	PageExists(ctx context.Context, vault, path string) (bool, error)
+}
+
+// DecisionRecordCreator writes a Decision Record page through vault-api. It is
+// a narrow interface on the same terms as PageLookup: only the writer needs it,
+// so the big Client interface stays unchanged for the other callers' fakes.
+//
+//counterfeiter:generate -o ../../mocks/decision-record-creator.go --fake-name DecisionRecordCreator . DecisionRecordCreator
+type DecisionRecordCreator interface {
+	CreateDecisionRecord(
+		ctx context.Context,
+		request DecisionRecordRequest,
+	) (DecisionRecordResponse, error)
+}
+
+// DecisionRecordRequest is the body of vault-api's POST /api/v1/decision-records.
+// Title names the page (the server owns the filename), DedupKey makes a re-push
+// reuse the existing page, and Content is the full markdown page.
+type DecisionRecordRequest struct {
+	Title    string `json:"title"`
+	DedupKey string `json:"dedup_key"`
+	Content  string `json:"content"`
+}
+
+// DecisionRecordResponse is vault-api's answer to a Decision Record create:
+// the vault-relative path of the page and whether this call created it.
+type DecisionRecordResponse struct {
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+}
+
+// decisionRecordTimeout bounds one Decision Record write. The write reaches
+// git-rest and its commit window, so it gets more room than a read.
+const decisionRecordTimeout = 30 * time.Second
+
+// subjectLookupTimeout bounds one PageExists call. It sits on the board render
+// path, so it must stay short: a slow vault-api degrades a row to "no link",
+// never stalls the whole board.
+const subjectLookupTimeout = 3 * time.Second
 
 // listResponse is vault-api's envelope around every list endpoint.
 type listResponse[T any] struct {
@@ -284,6 +365,22 @@ func (w *Warnings) UnmarshalJSON(data []byte) error {
 // DefaultBaseURL; an empty gatewaySecret sends no X-Gateway-Secret header,
 // which is what the unauthenticated local service expects.
 func NewClient(baseURL, gatewaySecret string) Client {
+	return newClient(baseURL, gatewaySecret)
+}
+
+// NewPageLookup returns the narrow subject-existence lookup against vault-api,
+// backed by the same concrete client NewClient builds.
+func NewPageLookup(baseURL, gatewaySecret string) PageLookup {
+	return newClient(baseURL, gatewaySecret)
+}
+
+// NewDecisionRecordCreator returns the narrow Decision Record writer against
+// vault-api, backed by the same concrete client NewClient builds.
+func NewDecisionRecordCreator(baseURL, gatewaySecret string) DecisionRecordCreator {
+	return newClient(baseURL, gatewaySecret)
+}
+
+func newClient(baseURL, gatewaySecret string) *client {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = DefaultBaseURL
 	}
@@ -352,6 +449,7 @@ func (c *client) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, 
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list tasks failed")
 	}
+	c.recordIndexAge(response.IndexAgeSeconds)
 	return response.Items, nil
 }
 
@@ -409,6 +507,122 @@ func (c *client) GetPage(ctx context.Context, vault, path string) (PageDocument,
 	return document, nil
 }
 
+// PageExists reports whether vault-api holds a page at the vault-relative path.
+//
+// ⚠️ A 404 is the answer "absent" and every other non-2xx is an error: reading
+// an unreachable or unready vault-api as "absent" would silently drop every
+// subject link from the board.
+func (c *client) PageExists(ctx context.Context, vault, path string) (bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return false, nil
+	}
+	query := url.Values{}
+	if strings.TrimSpace(vault) != "" {
+		query.Set("vault", vault)
+	}
+	target := c.baseURL + "/api/v1/pages/" + escapePagePath(path)
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, subjectLookupTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return false, errors.Wrapf(ctx, err, "build request %s failed", path)
+	}
+	if c.gatewaySecret != "" {
+		request.Header.Set("X-Gateway-Secret", c.gatewaySecret)
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		glog.V(2).Infof("vault-api /api/v1/pages/%s failed: %v", path, err)
+		return false, errors.Wrapf(ctx, err, "request %s failed", path)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
+	if err != nil {
+		return false, errors.Wrapf(ctx, err, "read %s body failed", path)
+	}
+	switch response.StatusCode {
+	case http.StatusOK:
+		glog.V(3).Infof("vault-api /api/v1/pages/%s exists=true", path)
+		return true, nil
+	case http.StatusNotFound:
+		glog.V(3).Infof("vault-api /api/v1/pages/%s exists=false", path)
+		return false, nil
+	default:
+		if isUnreadyIndexAnswer(response.StatusCode, body) {
+			return false, &UnreadyIndexError{
+				Path:   "/api/v1/pages/" + path,
+				Status: response.StatusCode,
+				Body:   string(body),
+			}
+		}
+		return false, errors.Errorf(
+			ctx, "request %s answered %d: %s",
+			path, response.StatusCode, truncate(string(body)),
+		)
+	}
+}
+
+// CreateDecisionRecord writes a Decision Record page through vault-api.
+func (c *client) CreateDecisionRecord(
+	ctx context.Context,
+	request DecisionRecordRequest,
+) (DecisionRecordResponse, error) {
+	var zero DecisionRecordResponse
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return zero, errors.Wrap(ctx, err, "encode decision record request failed")
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, decisionRecordTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(
+		requestCtx,
+		http.MethodPost,
+		c.baseURL+"/api/v1/decision-records",
+		bytes.NewReader(payload),
+	)
+	if err != nil {
+		return zero, errors.Wrap(ctx, err, "build decision record request failed")
+	}
+	if c.gatewaySecret != "" {
+		req.Header.Set("X-Gateway-Secret", c.gatewaySecret)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	response, err := c.httpClient.Do(req)
+	if err != nil {
+		glog.V(2).Infof("vault-api /api/v1/decision-records failed: %v", err)
+		return zero, errors.Wrap(ctx, err, "create decision record failed")
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
+	if err != nil {
+		return zero, errors.Wrap(ctx, err, "read decision record response failed")
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		glog.V(2).Infof(
+			"vault-api /api/v1/decision-records answered %d: %s",
+			response.StatusCode, truncate(string(body)),
+		)
+		return zero, errors.Errorf(
+			ctx, "decision record answered %d: %s",
+			response.StatusCode, truncate(string(body)),
+		)
+	}
+	var decoded DecisionRecordResponse
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return zero, errors.Wrap(ctx, err, "decode decision record response failed")
+	}
+	glog.V(3).Infof(
+		"vault-api /api/v1/decision-records answered %s created=%t",
+		decoded.Path, decoded.Created,
+	)
+	return decoded, nil
+}
+
 // escapePagePath escapes each segment of a vault-relative path and leaves the
 // separators alone.
 //
@@ -444,7 +658,7 @@ type UnreadyIndexError struct {
 // Error implements error.
 func (e *UnreadyIndexError) Error() string {
 	return "vault-api index not ready: " + e.Path +
-		" answered " + strconv.Itoa(e.Status) + ": " + truncate(e.Body, 200)
+		" answered " + strconv.Itoa(e.Status) + ": " + truncate(e.Body)
 }
 
 // UnreadyIndexErrorOf returns the UnreadyIndexError err is or wraps, or nil.
@@ -514,7 +728,7 @@ func getJSON[T any](
 		}
 		return zero, errors.Errorf(
 			ctx, "request %s answered %d: %s",
-			path, response.StatusCode, truncate(string(body), 200),
+			path, response.StatusCode, truncate(string(body)),
 		)
 	}
 	var decoded T
@@ -525,10 +739,13 @@ func getJSON[T any](
 	return decoded, nil
 }
 
-// truncate shortens s to at most n bytes for an error message.
-func truncate(s string, n int) string {
-	if len(s) <= n {
+// errorBodyLimit is how many bytes of an error body an error message carries.
+const errorBodyLimit = 200
+
+// truncate shortens s to at most errorBodyLimit bytes for an error message.
+func truncate(s string) string {
+	if len(s) <= errorBodyLimit {
 		return s
 	}
-	return s[:n] + "…"
+	return s[:errorBodyLimit] + "…"
 }

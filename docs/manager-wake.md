@@ -250,6 +250,66 @@ depend on the gate decisions and therefore on the open-item population. It is th
 output-preservation criteria on this arm; a criterion phrased on the raw `kept` / `flushed` means
 should be re-based on `states_per_manager_pass`.
 
+### The answered-history read
+
+The wake job reads the answered park-answer view with ONE `AnsweredByProducersJSON` walk per pass
+over the **union** of every unparked manager's parked producer set (`prepareAnsweredUnion`), then
+filters that decoded view per manager to its own producer set (`managerAnswerViewFor`) before the
+tracker observes it. The read walks the producer-keyed answered index
+(`attention-answered-by-producer`, keyed by `producer_id` + the time-ordered item key) — one
+reverse cursor per producer over its own prefix — not the whole history index, which used to cost a
+`bytes.Contains` scan over every row's value for one or two producers. Previously the read was
+taken once per distinct producer set per pass, so a pass with N managers parking different workers
+walked the whole history index N times. The per-manager filtering is what keeps the `#555`
+invariant: a manager only ever sees the answers for its own
+producers (and their 8-char `park:` session aliases), never another manager's. A failed read
+leaves the union view nil, which suppresses the re-post rather than firing it. The read is per
+pass — no cache is carried across passes, so a fresh answer is seen on the next pass. Its duration
+is added to `storeviews_s` in `pass_elapsed`. Each row is the stored index value appended
+verbatim: `kv.StoreTx.Add` wrote it with `json.Marshal(Item)` and `HistoryJSON` re-encodes the
+same struct, so the read decodes and re-encodes nothing.
+
+### The pass's other per-pass costs
+
+Eleven reads the pass pays once per pass (or once per pass per manager) are bounded to what the
+pass actually needs:
+
+- **Heartbeat snapshot** — `GateStates` reads the heartbeat store's in-memory snapshot once
+  (`List`) and looks up each tracked session from it, instead of `Get` per session (one
+  `os.ReadFile` per tracked session per pass).
+- **Ledger maps** — `ledgerMaps` builds the by-session owners map and the by-spawner children
+  map in one pass and caches the pair for 2 s (`managerWakeLedgerTTL`).
+- **Transcript stat** — the wake job's transcript source is built with
+  `NewTranscriptReaderWithStatCache`, which reuses an `os.Stat` result for 2 s
+  (`transcriptStatTTL`); `GateEvidence` no longer stats every tracked transcript on every pass.
+- **Session-registry statuses** — cached for 2 s (`managerSessionStatusesTTL`) instead of
+  re-reading the registry directory on every pass.
+- **Tracked set and gate-state projection** — `trackedFor(manager)` and `statesFor(manager)` are
+  memoised on the pass (`trackedCache` / `statesCache`), and the ledger is indexed by spawner
+  once per pass (`spawnerChildren`, `ledgerMaps`) so `trackedFor` is a lookup instead of a scan
+  of every ledger row per manager.
+- **Fleet-manager registrations** — `fleetManagerRegistry` caches its directory read for 10 s
+  (`fleetManagerRegistryTTL`), the same order as the wake tick; the pass resolves the Fleet
+  Manager on every pass.
+- **Provenance** — resolved lazily in `provenanceFor`, only for the items a wake line is built
+  for (`managerWakeBatchLine` reads `SessionName`); a pass that types nothing resolves none.
+- **Wake-event prune** — `PruneWakeEvents` runs at most once per 30 s (`wakePruneInterval`, far
+  inside the 48 h `WakeEventRetention`) — the key walk alone measured 0.10 s per 30 s — and its
+  read-only check opens the write transaction only when something is actually expired (a bbolt
+  `Update` commits, fsync included, even when it deletes nothing).
+- **Transcript paths** — `Paths` reuses its cached path set for 2 s (`transcriptPathsTTL`) when
+  the reader has the injected stat clock; the project-directory stamp key (one `os.ReadDir` plus
+  an `Info` per project directory) otherwise ran on every pass.
+- **Session liveness** — the liveness checker's listing and fresh-listing windows are 2 s
+  (`sessionRegistryCacheWindow`, `freshListingWindow`), so `liveManagers` and
+  `resolveFleetManager` do not re-list the registry every second.
+
+A held park card (open with an answer recorded) cannot be retired by the arm-less `CloseIfOpen`
+(`ErrHeldCardCloseNeedsArm`); `closeParkCard` closes it with arm `manager-wake` once a delivery
+arm has attempted the answer, and the store still refuses while no attempt exists
+(`ErrHeldCardNeverAttempted`). `reapExpiredHeldParkCards` retires a held park card whose delivery
+attempt is `ExpiredOutcome` — the arm found the park gone and the answer can never be delivered.
+
 
 ## The wake budget
 

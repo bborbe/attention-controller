@@ -48,6 +48,20 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	AnsweredByProducersJSONStub        func(context.Context, []pkg.ProducerID) ([]byte, error)
+	answeredByProducersJSONMutex       sync.RWMutex
+	answeredByProducersJSONArgsForCall []struct {
+		arg1 context.Context
+		arg2 []pkg.ProducerID
+	}
+	answeredByProducersJSONReturns struct {
+		result1 []byte
+		result2 error
+	}
+	answeredByProducersJSONReturnsOnCall map[int]struct {
+		result1 []byte
+		result2 error
+	}
 	AppendWakeEventStub        func(context.Context, pkg.WakeEvent) error
 	appendWakeEventMutex       sync.RWMutex
 	appendWakeEventArgsForCall []struct {
@@ -151,6 +165,22 @@ type AttentionStore struct {
 	}
 	closeIfOpenReturnsOnCall map[int]struct {
 		result1 bool
+		result2 error
+	}
+	CloseUndeliveredQuestionEndedStub        func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)
+	closeUndeliveredQuestionEndedMutex       sync.RWMutex
+	closeUndeliveredQuestionEndedArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}
+	closeUndeliveredQuestionEndedReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	closeUndeliveredQuestionEndedReturnsOnCall map[int]struct {
+		result1 *pkg.Item
 		result2 error
 	}
 	CloseWithReasonStub        func(context.Context, pkg.ItemID, pkg.CloseReason) (*pkg.Item, error)
@@ -1010,6 +1040,76 @@ func (fake *AttentionStore) AnswerReturnsOnCall(i int, result1 *pkg.Item, result
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) AnsweredByProducersJSON(arg1 context.Context, arg2 []pkg.ProducerID) ([]byte, error) {
+	var arg2Copy []pkg.ProducerID
+	if arg2 != nil {
+		arg2Copy = make([]pkg.ProducerID, len(arg2))
+		copy(arg2Copy, arg2)
+	}
+	fake.answeredByProducersJSONMutex.Lock()
+	ret, specificReturn := fake.answeredByProducersJSONReturnsOnCall[len(fake.answeredByProducersJSONArgsForCall)]
+	fake.answeredByProducersJSONArgsForCall = append(fake.answeredByProducersJSONArgsForCall, struct {
+		arg1 context.Context
+		arg2 []pkg.ProducerID
+	}{arg1, arg2Copy})
+	stub := fake.AnsweredByProducersJSONStub
+	fakeReturns := fake.answeredByProducersJSONReturns
+	fake.recordInvocation("AnsweredByProducersJSON", []interface{}{arg1, arg2Copy})
+	fake.answeredByProducersJSONMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONCallCount() int {
+	fake.answeredByProducersJSONMutex.RLock()
+	defer fake.answeredByProducersJSONMutex.RUnlock()
+	return len(fake.answeredByProducersJSONArgsForCall)
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONCalls(stub func(context.Context, []pkg.ProducerID) ([]byte, error)) {
+	fake.answeredByProducersJSONMutex.Lock()
+	defer fake.answeredByProducersJSONMutex.Unlock()
+	fake.AnsweredByProducersJSONStub = stub
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONArgsForCall(i int) (context.Context, []pkg.ProducerID) {
+	fake.answeredByProducersJSONMutex.RLock()
+	defer fake.answeredByProducersJSONMutex.RUnlock()
+	argsForCall := fake.answeredByProducersJSONArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONReturns(result1 []byte, result2 error) {
+	fake.answeredByProducersJSONMutex.Lock()
+	defer fake.answeredByProducersJSONMutex.Unlock()
+	fake.AnsweredByProducersJSONStub = nil
+	fake.answeredByProducersJSONReturns = struct {
+		result1 []byte
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) AnsweredByProducersJSONReturnsOnCall(i int, result1 []byte, result2 error) {
+	fake.answeredByProducersJSONMutex.Lock()
+	defer fake.answeredByProducersJSONMutex.Unlock()
+	fake.AnsweredByProducersJSONStub = nil
+	if fake.answeredByProducersJSONReturnsOnCall == nil {
+		fake.answeredByProducersJSONReturnsOnCall = make(map[int]struct {
+			result1 []byte
+			result2 error
+		})
+	}
+	fake.answeredByProducersJSONReturnsOnCall[i] = struct {
+		result1 []byte
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) AppendWakeEvent(arg1 context.Context, arg2 pkg.WakeEvent) error {
 	fake.appendWakeEventMutex.Lock()
 	ret, specificReturn := fake.appendWakeEventReturnsOnCall[len(fake.appendWakeEventArgsForCall)]
@@ -1519,6 +1619,73 @@ func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result
 	}
 	fake.closeIfOpenReturnsOnCall[i] = struct {
 		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEnded(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.CloseReason, arg4 *time.DateTime) (*pkg.Item, error) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	ret, specificReturn := fake.closeUndeliveredQuestionEndedReturnsOnCall[len(fake.closeUndeliveredQuestionEndedArgsForCall)]
+	fake.closeUndeliveredQuestionEndedArgsForCall = append(fake.closeUndeliveredQuestionEndedArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}{arg1, arg2, arg3, arg4})
+	stub := fake.CloseUndeliveredQuestionEndedStub
+	fakeReturns := fake.closeUndeliveredQuestionEndedReturns
+	fake.recordInvocation("CloseUndeliveredQuestionEnded", []interface{}{arg1, arg2, arg3, arg4})
+	fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedCallCount() int {
+	fake.closeUndeliveredQuestionEndedMutex.RLock()
+	defer fake.closeUndeliveredQuestionEndedMutex.RUnlock()
+	return len(fake.closeUndeliveredQuestionEndedArgsForCall)
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedCalls(stub func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	defer fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	fake.CloseUndeliveredQuestionEndedStub = stub
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedArgsForCall(i int) (context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) {
+	fake.closeUndeliveredQuestionEndedMutex.RLock()
+	defer fake.closeUndeliveredQuestionEndedMutex.RUnlock()
+	argsForCall := fake.closeUndeliveredQuestionEndedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedReturns(result1 *pkg.Item, result2 error) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	defer fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	fake.CloseUndeliveredQuestionEndedStub = nil
+	fake.closeUndeliveredQuestionEndedReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseUndeliveredQuestionEndedReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.closeUndeliveredQuestionEndedMutex.Lock()
+	defer fake.closeUndeliveredQuestionEndedMutex.Unlock()
+	fake.CloseUndeliveredQuestionEndedStub = nil
+	if fake.closeUndeliveredQuestionEndedReturnsOnCall == nil {
+		fake.closeUndeliveredQuestionEndedReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.closeUndeliveredQuestionEndedReturnsOnCall[i] = struct {
+		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
 }

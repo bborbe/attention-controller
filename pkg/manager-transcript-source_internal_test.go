@@ -18,10 +18,11 @@ import (
 // managerTranscriptTestNow is the fixed instant the source's clock reads.
 var managerTranscriptTestNow = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 
-// managerTranscriptTestHeartbeats is a hand-written SessionHeartbeatStore: only
-// Get is consulted by the source, and only a listed session reads fresh.
+// managerTranscriptTestHeartbeats is a hand-written SessionHeartbeatStore: the
+// source reads the List snapshot, and only a listed session reads fresh.
 type managerTranscriptTestHeartbeats struct {
-	fresh map[string]bool
+	fresh     map[string]bool
+	listCalls int
 }
 
 func (h *managerTranscriptTestHeartbeats) Post(
@@ -45,7 +46,18 @@ func (h *managerTranscriptTestHeartbeats) Get(
 }
 
 func (h *managerTranscriptTestHeartbeats) List(context.Context) (SessionHeartbeats, error) {
-	return nil, nil
+	h.listCalls++
+	rows := make(SessionHeartbeats, 0, len(h.fresh))
+	for sessionID, fresh := range h.fresh {
+		if !fresh {
+			continue
+		}
+		rows = append(rows, SessionHeartbeat{
+			SessionID: sessionID,
+			At:        libtime.DateTime(managerTranscriptTestNow),
+		})
+	}
+	return rows, nil
 }
 
 var _ = Describe("manager transcript source", func() {
@@ -354,5 +366,70 @@ var _ = Describe("manager transcript source", func() {
 			Expect(states[0].Decision).To(Equal(c.decision), c.name)
 			Expect(states[0].Reason).To(Equal(c.reason), c.name)
 		}
+	})
+
+	It("ReadsTheHeartbeatSnapshotOncePerGateStates", func() {
+		registryDir := GinkgoT().TempDir()
+		for _, id := range []string{"s1", "s2", "s3"} {
+			Expect(os.WriteFile(
+				filepath.Join(registryDir, id+".json"),
+				[]byte(`{"sessionId":"`+id+`","status":"idle"}`),
+				0o600,
+			)).To(Succeed())
+			transcripts.pathBySess[id] = id + ".jsonl"
+		}
+		heartbeats.fresh["s1"] = true
+		source := NewManagerTranscriptSource(registryDir, heartbeats, transcripts, clock)
+
+		_, err := source.GateStates(
+			context.Background(),
+			[]string{"s1", "s2", "s3"},
+			nil,
+			nil,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(heartbeats.listCalls).To(Equal(1),
+			"GateStates read the heartbeat store more than once per pass")
+	})
+
+	It("CachesRegistryStatusesWithinTheTTLAndRefreshesAfter", func() {
+		registryDir := GinkgoT().TempDir()
+		Expect(os.WriteFile(
+			filepath.Join(registryDir, "s.json"),
+			[]byte(`{"sessionId":"s","status":"waiting"}`),
+			0o600,
+		)).To(Succeed())
+		transcripts.pathBySess = map[string]string{"s": "s.jsonl"}
+		transcripts.lastAssistantText["s"] = "👤 You: nothing"
+		now := managerTranscriptTestNow
+		source := NewManagerTranscriptSource(
+			registryDir,
+			heartbeats,
+			transcripts,
+			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+				return libtime.DateTime(now)
+			}),
+		)
+
+		states, err := source.GateStates(context.Background(), []string{"s"}, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(states[0].Decision).To(Equal(ManagerGateGated))
+		Expect(states[0].Reason).To(Equal("registry:waiting"))
+
+		Expect(os.WriteFile(
+			filepath.Join(registryDir, "s.json"),
+			[]byte(`{"sessionId":"s","status":"idle"}`),
+			0o600,
+		)).To(Succeed())
+		states, err = source.GateStates(context.Background(), []string{"s"}, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(states[0].Reason).To(Equal("registry:waiting"),
+			"the cached statuses were re-read inside the TTL")
+
+		now = now.Add(3 * time.Second)
+		states, err = source.GateStates(context.Background(), []string{"s"}, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(states[0].Decision).To(Equal(ManagerGateCleared))
+		Expect(states[0].Reason).To(Equal("idle:no-ask"))
 	})
 })

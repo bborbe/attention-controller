@@ -16,6 +16,8 @@ import (
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // whoNeedsMeTimeFormat is the wire timestamp format for this feed.
@@ -209,9 +211,9 @@ type WhoNeedsMeReader interface {
 // NewWhoNeedsMeReader creates the reader over the store, the provenance
 // resolver, the pane lister, the transcript reader and the registry.
 //
-// ⚠️ Every input is already held by this process, so this adds no HTTP client
-// and no second liveness model — which is the whole point of moving the read
-// here from the per-tick Python script.
+// ⚠️ The vault task status is read through vault-api (`client` + `vaultName`),
+// never from a vault file: an empty vaultName disables that read, matching the
+// rest of the process's vault-api wiring.
 func NewWhoNeedsMeReader(
 	store AttentionStore,
 	provenance ProvenanceResolver,
@@ -219,6 +221,8 @@ func NewWhoNeedsMeReader(
 	transcripts TranscriptReader,
 	sessionsDir string,
 	stateDir string,
+	client vaultapi.Client,
+	vaultName string,
 	now libtime.CurrentDateTimeGetter,
 ) WhoNeedsMeReader {
 	return &whoNeedsMeReader{
@@ -229,6 +233,7 @@ func NewWhoNeedsMeReader(
 		sessionsDir: sessionsDir,
 		stateDir:    stateDir,
 		now:         now,
+		caches:      newWhoNeedsMeCaches(client, vaultName),
 	}
 }
 
@@ -240,6 +245,7 @@ type whoNeedsMeReader struct {
 	sessionsDir string
 	stateDir    string
 	now         libtime.CurrentDateTimeGetter
+	caches      *whoNeedsMeCaches
 }
 
 // Read builds the feed, falling back to the event log when the store is down.
@@ -267,16 +273,21 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 		rows = append(rows, row)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt < rows[j].CreatedAt })
-	sessions, panes, sources := r.hostSnapshot(ctx, now)
-	// The store's carded set is the session ids it returned; the event log's
-	// uncarded gates are `board_missing`.
+	sessions, panes, panesByID, sources := r.hostSnapshot(ctx, now)
+	// The store's carded set is the session ids it returned, keyed the way the
+	// script's store_session_ids keys them (the item's ProducerID); the event
+	// log's uncarded gates are `board_missing`.
 	carded := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		if sessionID := sessionIDFromItem(item); sessionID != "" {
+		if sessionID := storeItemSessionID(item); sessionID != "" {
 			carded[sessionID] = struct{}{}
 		}
 	}
-	sections := r.buildSections(ctx, now, storeNeeds(items, provenances), carded, true)
+	sections := r.buildSections(
+		ctx, now, storeNeeds(items, provenances), carded, true,
+		liveSessionSet(sessions), sources.Registry == sourceOK,
+		panesByID, sessionPanesOf(sessions),
+	)
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -362,11 +373,13 @@ func optionsOf(item Item) []string {
 	return labels
 }
 
-// hostSnapshot reads the registry and the pane listing.
+// hostSnapshot reads the registry and the pane listing. It returns the pane
+// listing both as rows and as the id-keyed map the liveness filter reads; the
+// map is nil when the listing failed (the script's `pmap is None`).
 func (r *whoNeedsMeReader) hostSnapshot(
 	ctx context.Context,
 	now time.Time,
-) ([]WhoNeedsMeSession, []WhoNeedsMePane, WhoNeedsMeSources) {
+) ([]WhoNeedsMeSession, []WhoNeedsMePane, map[int]Pane, WhoNeedsMeSources) {
 	panesByID, panesErr := r.panes.List(ctx)
 	sources := WhoNeedsMeSources{Registry: sourceOK, Panes: sourceOK}
 	if panesErr != nil {
@@ -392,7 +405,19 @@ func (r *whoNeedsMeReader) hostSnapshot(
 		sessions,
 		func(i, j int) bool { return sessions[i].SessionID < sessions[j].SessionID },
 	)
-	return sessions, paneRows(panesByID), sources
+	return sessions, paneRows(panesByID), panesByID, sources
+}
+
+// sessionPanesOf maps a registered session id to its resolved pane, the input
+// `resolveMissingPanes` uses to fill an empty recorded pane.
+func sessionPanesOf(sessions []WhoNeedsMeSession) map[string]string {
+	out := make(map[string]string, len(sessions))
+	for _, session := range sessions {
+		if session.Pane != "" {
+			out[session.SessionID] = session.Pane
+		}
+	}
+	return out
 }
 
 // sessionRow builds one session row, including its transcript age and pane.
@@ -451,6 +476,18 @@ func resolveSessionPane(panesByID map[int]Pane, name string) string {
 	return ""
 }
 
+// liveSessionSet is the session-id set the session registry reports, which is
+// the liveness membership the open/recent record window keeps regardless of
+// age. A session without a resolved pane (headless, unnamed, title-mismatched)
+// is still live.
+func liveSessionSet(sessions []WhoNeedsMeSession) map[string]struct{} {
+	out := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		out[session.SessionID] = struct{}{}
+	}
+	return out
+}
+
 // paneRows flattens the pane listing into a stable, sorted slice.
 func paneRows(panesByID map[int]Pane) []WhoNeedsMePane {
 	rows := make([]WhoNeedsMePane, 0, len(panesByID))
@@ -484,8 +521,12 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// ⚠️ The host snapshot is still readable when only the store is down, so the
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
-	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
-	sections := r.buildSections(ctx, now, nil, nil, false)
+	sessions, panes, panesByID, hostSources := r.hostSnapshot(ctx, now)
+	sections := r.buildSections(
+		ctx, now, nil, nil, false,
+		liveSessionSet(sessions), hostSources.Registry == sourceOK,
+		panesByID, sessionPanesOf(sessions),
+	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{

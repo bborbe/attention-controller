@@ -235,6 +235,12 @@ func (a *attentionStore) clearOwnAnsweredRecord(
 	if err := a.answeredIndex.Remove(ctx, tx, key); err != nil {
 		return errors.Wrap(ctx, err, "remove answered record failed")
 	}
+	if err := a.removeIndexKey(
+		ctx, tx, a.answeredByProducerIndex,
+		answeredByProducerIndexKey(item.ProducerID, item), "answered-by-producer",
+	); err != nil {
+		return errors.Wrap(ctx, err, "remove answered-by-producer record failed")
+	}
 	return nil
 }
 

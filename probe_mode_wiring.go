@@ -64,6 +64,7 @@ var probeModeSkippedArms = []string{
 	"watcher-reaper",
 	"context-crossing",
 	"session-heartbeat-store",
+	"session-record-comparison",
 }
 
 // probeModeDeliveryArm is the skipped arm `-probe-delivery-url` unskips.

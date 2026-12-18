@@ -797,11 +797,12 @@ var _ = Describe("manager wake job", func() {
 	)
 
 	It(
-		"TestSuccessfulDeliveryWritesNoPendingWake — a pass-boundary delivery leaves the store empty, so the drain cannot re-deliver",
+		"TestSuccessfulDeliveryClearsThePendingWakeQueuedAtCreation — the record is written at creation and cleared on delivery, so the drain cannot re-deliver",
 		func() {
-			// SC2's discriminating half: a wake that lands on the ordinary pass never
-			// reaches the store, so the turn-boundary drain finds nothing for it and
-			// the item is delivered exactly once.
+			// The wake is queued at card creation so the drain can deliver it at the
+			// manager's next POST; a pass delivery clears the record again, so the
+			// turn-boundary drain finds nothing for it and the item is delivered
+			// exactly once.
 			oneManager()
 			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
 			job := newJob()
@@ -812,7 +813,11 @@ var _ = Describe("manager wake job", func() {
 			Expect(job.WakeOnce(context.Background())).To(Succeed())
 
 			Expect(sink.records).To(HaveLen(1))
-			Expect(store.PutPendingWakeCallCount()).To(Equal(0))
+			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
+			Expect(store.ClearPendingWakesCallCount()).To(Equal(1))
+			_, managerSession, itemIDs := store.ClearPendingWakesArgsForCall(0)
+			Expect(managerSession).To(Equal("mgr-1"))
+			Expect(itemIDs).To(ConsistOf(pkg.ItemID("item-1")))
 		},
 	)
 

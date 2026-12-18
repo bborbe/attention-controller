@@ -164,4 +164,70 @@ var _ = Describe("manager wake job orphaned park reaper", func() {
 		Expect(err).To(BeNil())
 		Expect(got.State).To(Equal(OpenState))
 	})
+
+	It("retires a held park card whose delivery attempt expired", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID: "aaaaaaaa-1111-4000-8000-000000000001", ProducerKind: CronProducerKind,
+			ProvenanceClass: ExplicitProvenanceClass,
+			LivenessRef:     "session:aaaaaaaa-1111-4000-8000-000000000001", DedupKey: "park:held-1",
+			InterruptClass: "pick", Risk: DecisionRisk,
+			Payload: "parked", AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		_, err = store.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&Answer{Kind: TextAnswerKind, Value: "y"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttempt(
+			ctx,
+			item.ItemID,
+			"pane-carrier",
+			ExpiredOutcome,
+			"aaaaaaaa-1111-4000-8000-000000000001",
+		)
+		Expect(err).To(BeNil())
+
+		job := newOrphanParkJob(store, ledger)
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(ClosedState))
+	})
+
+	It("leaves a held park card open while its delivery attempt is retried", func() {
+		ctx := context.Background()
+		store, ledger := newWakeSpecStore(ctx)
+		item, err := store.Push(ctx, PushRequest{
+			ProducerID: "bbbbbbbb-2222-4000-8000-000000000002", ProducerKind: CronProducerKind,
+			ProvenanceClass: ExplicitProvenanceClass,
+			LivenessRef:     "session:bbbbbbbb-2222-4000-8000-000000000002", DedupKey: "park:held-2",
+			InterruptClass: "pick", Risk: DecisionRisk,
+			Payload: "parked", AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		_, err = store.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&Answer{Kind: TextAnswerKind, Value: "y"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttempt(
+			ctx,
+			item.ItemID,
+			"pane-carrier",
+			RetriedOutcome,
+			"bbbbbbbb-2222-4000-8000-000000000002",
+		)
+		Expect(err).To(BeNil())
+
+		job := newOrphanParkJob(store, ledger)
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(OpenState))
+	})
 })

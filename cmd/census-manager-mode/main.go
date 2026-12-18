@@ -10,6 +10,10 @@
 // sdk-cli session that owns a topic or goal page — it never decides what should
 // happen, it only names what is true now.
 //
+// The pages are read from vault-api's typed list endpoints, never parsed from
+// the vault's files: vault-api is the one definition of a page, and a reader
+// that parses frontmatter itself is a second definition that drifts.
+//
 //	exit 0   clean — no live sdk-cli session owns a topic or goal page
 //	exit 1   at least one DEFECT line printed
 //	exit 2   the registry, the liveness probe or the vault could not be read — a
@@ -26,27 +30,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 const (
 	headlessEntrypoint = "sdk-cli"
 	probeTimeout       = 30 * time.Second
+	// vaultAPITimeout bounds the whole vault-api read: the vault list plus the
+	// three typed lists.
+	vaultAPITimeout = 60 * time.Second
+	// staleIndexThreshold is the vault-api index age above which the census
+	// refuses instead of trusting a list that may not yet contain a live
+	// manager's page — a stale or rebuilding index must not read as a clean
+	// fleet.
+	staleIndexThreshold = 5 * time.Minute
 )
 
-var (
-	topicDirs = []string{"23 Topics", "22 Topics"}
-	goalDirs  = []string{"24 Goals", "23 Goals"}
-	taskDirs  = []string{"25 Tasks", "24 Tasks"}
-	terminal  = map[string]bool{"completed": true, "aborted": true}
-	nulls     = map[string]bool{"": true, "~": true, "null": true, "none": true, "nil": true}
+// indexAgeReporter is the optional capability a vault-api client exposes when
+// it can report how old the index behind its last list response was.
+type indexAgeReporter interface {
+	LastIndexAgeSeconds() (int64, bool)
+}
 
-	fmRe = regexp.MustCompile(`(?s)^---\r?\n(.*?)\r?\n---`)
+var (
+	terminal = map[string]bool{"completed": true, "aborted": true}
+	nulls    = map[string]bool{"": true, "~": true, "null": true, "none": true, "nil": true}
 )
 
 // page is one scanned vault page: its kind, name and session ids.
@@ -72,6 +86,14 @@ func run(args []string, out, errOut io.Writer) int {
 	sessionsDir := flags.String("sessions-dir", defaultSessionsDir(), "the identity registry")
 	liveJSON := flags.String("live-json", "", "read the live-session list from this file")
 	liveness := flags.String("liveness", "", "path to the liveness probe (runs --list --json)")
+	vaultAPIURL := flags.String(
+		"vault-api-url", defaultVaultAPIURL(), "base URL of the vault-api service",
+	)
+	vaultAPISecret := flags.String(
+		"vault-api-secret",
+		strings.TrimSpace(os.Getenv("VAULT_API_SECRET")),
+		"shared secret sent as X-Gateway-Secret to vault-api",
+	)
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintf(errOut, "census-manager-mode: %v\n", err)
 		return 2
@@ -84,10 +106,11 @@ func run(args []string, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "manager-mode census REFUSED: vault not found: %s\n", *vault)
 		return 2
 	}
-	if len(pageDirs(*vault)) == 0 {
-		fmt.Fprintf(errOut, "manager-mode census REFUSED: no topic, goal or task page directory "+
-			"under %s; a vault this script cannot read must not read as a fleet with no "+
-			"headless managers\n", *vault)
+	ctx, cancel := context.WithTimeout(context.Background(), vaultAPITimeout)
+	defer cancel()
+	vaultName, err := vaultNameForPath(ctx, *vaultAPIURL, *vaultAPISecret, *vault)
+	if err != nil {
+		fmt.Fprintf(errOut, "manager-mode census REFUSED: %v\n", err)
 		return 2
 	}
 
@@ -106,7 +129,8 @@ func run(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 
-	bySession, err := scan(*vault)
+	client := vaultapi.NewClient(*vaultAPIURL, *vaultAPISecret)
+	bySession, err := scan(ctx, client, vaultName)
 	if err != nil {
 		fmt.Fprintf(errOut, "manager-mode census REFUSED: %v\n", err)
 		return 2
@@ -128,6 +152,82 @@ func run(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+// staleIndexError returns an error when the client's most recent list response
+// carried an index age above staleIndexThreshold, and nil otherwise (including
+// when the client cannot report an age at all). It is checked after EACH list
+// call in scan, because each response carries its own age: a stale topics or
+// goals response must not be masked by a fresh tasks response.
+func staleIndexError(client vaultapi.Client) error {
+	reporter, ok := client.(indexAgeReporter)
+	if !ok {
+		return nil
+	}
+	age, seen := reporter.LastIndexAgeSeconds()
+	if !seen || age <= int64(staleIndexThreshold/time.Second) {
+		return nil
+	}
+	return fmt.Errorf(
+		"vault-api index is stale: index_age_seconds=%d exceeds %d, "+
+			"so a clean census may only mean the index is not ready",
+		age, int64(staleIndexThreshold/time.Second),
+	)
+}
+
+// defaultVaultAPIURL reads VAULT_API_URL, falling back to the local service.
+func defaultVaultAPIURL() string {
+	if value := strings.TrimSpace(os.Getenv("VAULT_API_URL")); value != "" {
+		return value
+	}
+	return vaultapi.DefaultBaseURL
+}
+
+// vaultNameForPath resolves the vault-api vault name of the vault at vaultPath.
+//
+// ⚠️ The comparison is canonical on both sides: vault-api's configured path may
+// carry a symlink (e.g. an Obsidian alias) that the caller's path does not.
+func vaultNameForPath(
+	ctx context.Context,
+	baseURL, gatewaySecret, vaultPath string,
+) (string, error) {
+	vaults, err := vaultapi.ListVaults(ctx, baseURL, gatewaySecret)
+	if err != nil {
+		return "", fmt.Errorf("vault-api vault list unreadable: %w", err)
+	}
+	wanted := canonicalPath(vaultPath)
+	for _, v := range vaults {
+		if canonicalPath(v.Path) == wanted {
+			return v.Name, nil
+		}
+	}
+	return "", fmt.Errorf("vault %s is not served by vault-api", vaultPath)
+}
+
+// canonicalPath resolves symlinks and makes p absolute, for path comparison.
+// A path whose leaf does not exist is resolved through its longest existing
+// ancestor, so a configured vault path that is absent on disk still matches the
+// symlink-resolved form of an existing parent.
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = p
+	}
+	abs = filepath.Clean(abs)
+	existing := abs
+	var tail []string
+	for {
+		if resolved, resolveErr := filepath.EvalSymlinks(existing); resolveErr == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return abs
+		}
+		tail = append([]string{filepath.Base(existing)}, tail...)
+		existing = parent
+	}
+}
+
 func defaultSessionsDir() string {
 	if value := strings.TrimSpace(os.Getenv("SUPERVISOR_SESSIONS_DIR")); value != "" {
 		return value
@@ -137,19 +237,6 @@ func defaultSessionsDir() string {
 		return ".claude/sessions"
 	}
 	return filepath.Join(home, ".claude", "sessions")
-}
-
-// pageDirs returns the page directories that exist under vault.
-func pageDirs(vault string) []string {
-	var dirs []string
-	for _, group := range [][]string{topicDirs, goalDirs, taskDirs} {
-		for _, name := range group {
-			if info, err := os.Stat(filepath.Join(vault, name)); err == nil && info.IsDir() {
-				dirs = append(dirs, filepath.Join(vault, name))
-			}
-		}
-	}
-	return dirs
 }
 
 // readEntrypoints reads the identity registry: {sessionId: entrypoint}. An
@@ -252,66 +339,113 @@ func readLiveProbe(liveness string) ([]liveRecord, error) {
 	return records, nil
 }
 
-// scan reads every non-terminal page and indexes it by session id.
-func scan(vault string) (map[string][]page, error) {
+// scan reads every non-terminal page of the vault from vault-api and indexes
+// it by session id. A failed list read is an error — a silently skipped page
+// could hide a headless manager (false clean).
+func scan(
+	ctx context.Context,
+	client vaultapi.Client,
+	vault string,
+) (map[string][]page, error) {
 	bySession := make(map[string][]page)
-	groups := []struct {
-		kind string
-		dirs []string
-	}{
-		{"topic", topicDirs},
-		{"goal", goalDirs},
-		{"task", taskDirs},
+
+	topics, err := client.ListTopics(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading vault-api topics failed: %w", err)
 	}
-	for _, group := range groups {
-		for _, dirname := range group.dirs {
-			if err := scanDir(vault, group.kind, dirname, bySession); err != nil {
-				return nil, err
-			}
-		}
+	if staleErr := staleIndexError(client); staleErr != nil {
+		return nil, staleErr
 	}
+	for _, item := range topics {
+		addTypedPage(
+			bySession, vault, "topic", item.Vault, item.Status,
+			item.Title, item.ClaudeSessionID, item.MetricsSessions,
+		)
+	}
+
+	goals, err := client.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading vault-api goals failed: %w", err)
+	}
+	if staleErr := staleIndexError(client); staleErr != nil {
+		return nil, staleErr
+	}
+	for _, item := range goals {
+		addTypedPage(
+			bySession, vault, "goal", item.Vault, item.Status,
+			item.Title, item.ClaudeSessionID, item.MetricsSessions,
+		)
+	}
+
+	tasks, err := client.ListTasks(ctx, vaultapi.TaskFilter{Vault: vault})
+	if err != nil {
+		return nil, fmt.Errorf("reading vault-api tasks failed: %w", err)
+	}
+	if staleErr := staleIndexError(client); staleErr != nil {
+		return nil, staleErr
+	}
+	for _, item := range tasks {
+		addTypedPage(
+			bySession, vault, "task", item.Vault, item.Status,
+			item.Title, item.ClaudeSessionID, item.MetricsSessions,
+		)
+	}
+
+	sortPagesBySession(bySession)
 	return bySession, nil
 }
 
-// scanDir reads one page directory and indexes its non-terminal pages. A
-// directory that does not exist is skipped; any other read error is returned —
-// a silently skipped page could hide a headless manager (false clean).
-func scanDir(vault, kind, dirname string, bySession map[string][]page) error {
-	directory := filepath.Join(vault, dirname)
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("reading page directory %s: %w", directory, err)
+// addTypedPage indexes one typed topic, goal or task row when it belongs to
+// vault and is not terminal.
+func addTypedPage(
+	bySession map[string][]page,
+	vault, kind, itemVault, status, title, sessionID string,
+	metrics []string,
+) {
+	if itemVault != vault || terminal[status] {
+		return
 	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
-			names = append(names, entry.Name())
-		}
+	addPage(bySession, page{
+		kind: kind,
+		name: title,
+		sids: sessionIDs(sessionID, metrics),
+	})
+}
+
+// sortPagesBySession orders each session's pages by kind then name, so the
+// defect output is deterministic.
+func sortPagesBySession(bySession map[string][]page) {
+	for sid := range bySession {
+		sort.Slice(bySession[sid], func(i, j int) bool {
+			if bySession[sid][i].kind != bySession[sid][j].kind {
+				return bySession[sid][i].kind < bySession[sid][j].kind
+			}
+			return bySession[sid][i].name < bySession[sid][j].name
+		})
 	}
-	sort.Strings(names)
-	for _, filename := range names {
-		path := filepath.Join(directory, filename)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("reading page %s: %w", path, err)
-		}
-		fm := frontmatter(string(raw))
-		if terminal[scalar(fm, "status")] {
+}
+
+// addPage indexes one page under every session id it records.
+func addPage(bySession map[string][]page, p page) {
+	for sid := range p.sids {
+		bySession[sid] = append(bySession[sid], p)
+	}
+}
+
+// sessionIDs returns every session id a page records — the typed
+// `claude_session_id` plus the typed `metrics_sessions` session ids — skipping
+// empty and YAML-null spellings. Surrounding quotes are stripped so a value
+// vault-api carries quoted still matches the live-session id.
+func sessionIDs(primary string, metrics []string) map[string]bool {
+	ids := make(map[string]bool)
+	for _, raw := range append([]string{primary}, metrics...) {
+		id := strings.Trim(strings.TrimSpace(raw), `"'`)
+		if nulls[strings.ToLower(id)] {
 			continue
 		}
-		p := page{
-			kind: kind,
-			name: strings.TrimSuffix(filename, ".md"),
-			sids: sessionIDs(fm),
-		}
-		for sid := range p.sids {
-			bySession[sid] = append(bySession[sid], p)
-		}
+		ids[id] = true
 	}
-	return nil
+	return ids
 }
 
 // defect is one headless manager finding.
@@ -344,95 +478,4 @@ func findDefects(
 		}
 	}
 	return out
-}
-
-// frontmatter returns the frontmatter block, or "" when there is none.
-func frontmatter(text string) string {
-	if m := fmRe.FindStringSubmatch(text); m != nil {
-		return m[1]
-	}
-	return ""
-}
-
-// scalar reads a top-level `key: value` from frontmatter; YAML null spellings
-// read as "".
-func scalar(fm, key string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:[ \t]*(.*)$`)
-	m := re.FindStringSubmatch(fm)
-	if m == nil {
-		return ""
-	}
-	return cleanScalar(m[1])
-}
-
-// cleanScalar trims a YAML scalar value of surrounding whitespace and quotes,
-// returning "" for the YAML null spellings.
-func cleanScalar(raw string) string {
-	value := strings.TrimSpace(raw)
-	value = strings.Trim(value, `"`)
-	value = strings.Trim(value, `'`)
-	if nulls[strings.ToLower(value)] {
-		return ""
-	}
-	return value
-}
-
-// sessionIDs returns every session id the page records — `claude_session_id`
-// plus `metrics_sessions[].session_id`. It mirrors the repo's
-// frontmatterMetricsSessionIDs: once `metrics_sessions:` is seen, any line that
-// continues the list (a `-` item at any indent, or an indented continuation)
-// is read — so an unindented `- session_id:` is not dropped.
-func sessionIDs(fm string) map[string]bool {
-	ids := make(map[string]bool)
-	if primary := scalar(fm, "claude_session_id"); primary != "" {
-		ids[primary] = true
-	}
-	inList := false
-	for _, rawLine := range strings.Split(fm, "\n") {
-		line := strings.TrimRight(rawLine, "\r")
-		if !inList {
-			name, value, ok := strings.Cut(line, ":")
-			if !ok || strings.TrimSpace(name) != "metrics_sessions" {
-				continue
-			}
-			if strings.TrimSpace(value) == "[]" {
-				break
-			}
-			inList = true
-			continue
-		}
-		if !lineContinuesList(line) {
-			break
-		}
-		if id, ok := metricsSessionIDFromLine(line); ok {
-			ids[id] = true
-		}
-	}
-	return ids
-}
-
-// lineContinuesList reports whether a frontmatter line still belongs to the
-// metrics_sessions list: a blank line, a `-` item, or an indented continuation.
-func lineContinuesList(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
-		return true
-	}
-	return strings.HasPrefix(trimmed, "-") ||
-		strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
-}
-
-// metricsSessionIDFromLine returns the session id on one metrics_sessions list
-// line, or ok false for a line carrying another field (started_at) or none.
-func metricsSessionIDFromLine(line string) (string, bool) {
-	name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
-	if !ok {
-		return "", false
-	}
-	name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "-"))
-	if name != "session_id" {
-		return "", false
-	}
-	id := cleanScalar(value)
-	return id, id != ""
 }

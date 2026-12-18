@@ -40,31 +40,21 @@ func TestGoalSectionTitles_NoSection(t *testing.T) {
 	}
 }
 
-func TestFrontmatterTopics(t *testing.T) {
-	const block = "---\nstatus: in_progress\ntopics:\n" +
-		"    - '[[Development Pipeline Throughput]]'\n" +
-		"    - '[[Another Topic]]'\n" +
-		"themes:\n    - '[[Reduce Manual Work]]'\n---\n\nBody.\n"
-
-	got := frontmatterTopics(block)
-	want := []string{"Development Pipeline Throughput", "Another Topic"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("frontmatterTopics = %v; want %v", got, want)
+func TestGoalTopicTitle(t *testing.T) {
+	got := goalTopicTitle([]string{"[[Development Pipeline Throughput]]", "[[Another Topic]]"})
+	if got != "Development Pipeline Throughput" {
+		t.Fatalf("goalTopicTitle = %q; want Development Pipeline Throughput", got)
 	}
 }
 
-func TestFrontmatterTopics_InlineList(t *testing.T) {
-	const block = "---\ntopics: ['[[Inline Topic]]']\n---\n\nBody.\n"
-
-	got := frontmatterTopics(block)
-	want := []string{"Inline Topic"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("frontmatterTopics = %v; want %v", got, want)
+func TestGoalTopicTitle_PlainAndAliased(t *testing.T) {
+	if got := goalTopicTitle([]string{"plain", "[[Inline Topic|alias]]"}); got != "Inline Topic" {
+		t.Fatalf("goalTopicTitle = %q; want Inline Topic", got)
 	}
 }
 
-func TestFrontmatterTopics_Absent(t *testing.T) {
-	if got := frontmatterTopics("---\nstatus: in_progress\n---\n\nBody.\n"); len(got) != 0 {
-		t.Fatalf("frontmatterTopics = %v; want empty", got)
+func TestGoalTopicTitle_Absent(t *testing.T) {
+	if got := goalTopicTitle(nil); got != "" {
+		t.Fatalf("goalTopicTitle = %q; want empty", got)
 	}
 }

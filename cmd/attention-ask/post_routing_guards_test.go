@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,11 +16,15 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 var _ = Describe("attention-ask post routing guards", func() {
 	writeScript := func(dir, name, body string) {
-		Expect(os.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env python3\n"+body), 0o755)).
+		Expect(
+			os.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env python3\n"+body), 0o755),
+		).
 			To(Succeed())
 	}
 	writeLiveness := func(dir, rows string) {
@@ -41,6 +46,27 @@ var _ = Describe("attention-ask post routing guards", func() {
 			}
 		})
 	}
+
+	Describe("vaultsUnderRoot", func() {
+		It("keeps a vault under root and drops a sibling sharing the root prefix", func() {
+			root := GinkgoT().TempDir()
+			vaults := []vaultapi.VaultInfo{
+				{Name: "inside", Path: filepath.Join(root, "inside")},
+				{Name: "sibling", Path: root + "-sibling"},
+				{Name: "outside", Path: "/elsewhere/outside"},
+			}
+			got := vaultsUnderRoot(vaults, root)
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].Name).To(Equal("inside"))
+		})
+
+		It("matches the root itself", func() {
+			root := GinkgoT().TempDir()
+			got := vaultsUnderRoot([]vaultapi.VaultInfo{{Name: "self", Path: root}}, root)
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].Name).To(Equal("self"))
+		})
+	})
 
 	Describe("namesReloadRoute", func() {
 		It("matches an option label or the payload case-insensitively", func() {
@@ -101,10 +127,45 @@ var _ = Describe("attention-ask post routing guards", func() {
 	})
 
 	Describe("wideReachRefusal", func() {
-		writeTask := func(root, name, body string) {
-			dir := filepath.Join(root, "vault", "25 Tasks")
-			Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)).To(Succeed())
+		// startVaultAPI serves the vault-api list endpoints the lookup reads:
+		// one configured vault under root and the task rows given.
+		startVaultAPI := func(root string, tasks []map[string]any) *httptest.Server {
+			vaults := []map[string]any{}
+			if root != "" {
+				vaults = []map[string]any{
+					{"name": "vault", "path": filepath.Join(root, "vault")},
+				}
+			}
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					var items any
+					switch r.URL.Path {
+					case "/api/v1/vaults":
+						items = vaults
+					case "/api/v1/tasks":
+						items = tasks
+					default:
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"items": items, "total": 0, "index_age_seconds": 1,
+					})
+				}),
+			)
+			DeferCleanup(server.Close)
+			setEnv("VAULT_API_URL", server.URL)
+			return server
+		}
+		taskRow := func(sessionID, status string) map[string]any {
+			return map[string]any{
+				"title":             "Mine",
+				"vault":             "vault",
+				"path":              "25 Tasks/Mine.md",
+				"status":            status,
+				"claude_session_id": sessionID,
+			}
 		}
 
 		It("allows an option-less card before every failure path", func() {
@@ -113,7 +174,7 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("allows when the producer has no task", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Other.md", "---\nclaude_session_id: other\nstatus: in_progress\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("other", "in_progress")})
 			scripts := GinkgoT().TempDir()
 			writeScript(scripts, "task-decision-resolver.py", "import sys\nsys.exit(1)\n")
 			Expect(wideReachRefusal(
@@ -122,6 +183,7 @@ var _ = Describe("attention-ask post routing guards", func() {
 		})
 
 		It("allows when the machine has no vault root at all", func() {
+			startVaultAPI("", nil)
 			scripts := GinkgoT().TempDir()
 			Expect(wideReachRefusal(
 				[]postOption{{Label: "yes"}}, "sess1", scripts,
@@ -129,9 +191,57 @@ var _ = Describe("attention-ask post routing guards", func() {
 			)).To(BeEmpty())
 		})
 
+		It("refuses when vault-api is unavailable", func() {
+			root := GinkgoT().TempDir()
+			server := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+				},
+			))
+			DeferCleanup(server.Close)
+			setEnv("VAULT_API_URL", server.URL)
+			refusal := wideReachRefusal(
+				[]postOption{{Label: "yes"}}, "sess1", GinkgoT().TempDir(), root,
+			)
+			Expect(refusal).To(ContainSubstring("check failed"))
+		})
+
+		It("refuses when the vault-api index is stale", func() {
+			root := GinkgoT().TempDir()
+			server := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v1/vaults":
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"items": []map[string]any{
+								{"name": "vault", "path": filepath.Join(root, "vault")},
+							},
+							"total": 1,
+						})
+					case "/api/v1/tasks":
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"items":             []map[string]any{},
+							"total":             0,
+							"index_age_seconds": 600,
+						})
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				},
+			))
+			DeferCleanup(server.Close)
+			setEnv("VAULT_API_URL", server.URL)
+			refusal := wideReachRefusal(
+				[]postOption{{Label: "yes"}}, "sess1", GinkgoT().TempDir(), root,
+			)
+			Expect(refusal).To(ContainSubstring("index is stale"))
+		})
+
 		It("refuses when the resolver is unavailable and a task exists", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Mine.md", "---\nclaude_session_id: sess1\nstatus: in_progress\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})
 			refusal := wideReachRefusal(
 				[]postOption{{Label: "yes"}}, "sess1", GinkgoT().TempDir(), root,
 			)
@@ -140,9 +250,12 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("refuses on a pending wide-reach decision", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Mine.md", "---\nclaude_session_id: sess1\nstatus: in_progress\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})
 			scripts := GinkgoT().TempDir()
-			writeResolver(scripts, `{"status":"pending","record":"40 Decisions/TDR X.md","reason":""}`)
+			writeResolver(
+				scripts,
+				`{"status":"pending","record":"40 Decisions/TDR X.md","reason":""}`,
+			)
 			refusal := wideReachRefusal(
 				[]postOption{{Label: "yes"}}, "sess1", scripts, root,
 			)
@@ -152,7 +265,7 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("allows on an accepted decision", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Mine.md", "---\nclaude_session_id: sess1\nstatus: in_progress\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})
 			scripts := GinkgoT().TempDir()
 			writeResolver(scripts, `{"status":"accepted","record":"40 Decisions/TDR X.md"}`)
 			Expect(wideReachRefusal(
@@ -162,7 +275,7 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("refuses when the resolver reports scan-failed", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Mine.md", "---\nclaude_session_id: sess1\nstatus: in_progress\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})
 			scripts := GinkgoT().TempDir()
 			writeResolver(scripts, `{"status":"scan-failed","reason":"vault unreadable"}`)
 			refusal := wideReachRefusal(
@@ -173,7 +286,7 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("refuses when the resolver emits unparseable output", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Mine.md", "---\nclaude_session_id: sess1\nstatus: in_progress\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("sess1", "in_progress")})
 			scripts := GinkgoT().TempDir()
 			writeScript(scripts, "task-decision-resolver.py", "print('not-json')\n")
 			refusal := wideReachRefusal(
@@ -184,23 +297,36 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("ignores a completed task page for the session", func() {
 			root := GinkgoT().TempDir()
-			writeTask(root, "Mine.md",
-				"---\nclaude_session_id: sess1\nstatus: completed\n---\n")
+			startVaultAPI(root, []map[string]any{taskRow("sess1", "completed")})
 			scripts := GinkgoT().TempDir()
 			writeResolver(scripts, `{"status":"pending","record":"x"}`)
 			Expect(wideReachRefusal(
 				[]postOption{{Label: "yes"}}, "sess1", scripts, root,
 			)).To(BeEmpty())
 		})
+
+		It("matches a quoted claude_session_id from vault-api", func() {
+			root := GinkgoT().TempDir()
+			startVaultAPI(root, []map[string]any{taskRow(`"sess1"`, "in_progress")})
+			scripts := GinkgoT().TempDir()
+			writeResolver(scripts, `{"status":"pending","record":"40 Decisions/TDR X.md"}`)
+			refusal := wideReachRefusal(
+				[]postOption{{Label: "yes"}}, "sess1", scripts, root,
+			)
+			Expect(refusal).To(ContainSubstring(
+				"wide-reach decision pending (40 Decisions/TDR X.md)"))
+		})
 	})
 
 	Describe("runPost integration", func() {
 		startPostStore := func(status int, respBody string) *httptest.Server {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.ReadAll(r.Body)
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(respBody))
-			}))
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(respBody))
+				}),
+			)
 			DeferCleanup(srv.Close)
 			return srv
 		}
@@ -235,11 +361,36 @@ var _ = Describe("attention-ask post routing guards", func() {
 
 		It("refuses a deciding card with a pending wide-reach decision unless --force", func() {
 			root := GinkgoT().TempDir()
-			taskDir := filepath.Join(root, "vault", "25 Tasks")
-			Expect(os.MkdirAll(taskDir, 0o755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(taskDir, "Mine.md"),
-				[]byte("---\nclaude_session_id: sess1\nstatus: in_progress\n---\n"),
-				0o644)).To(Succeed())
+			vaultAPI := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v1/vaults":
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"items": []map[string]any{
+								{"name": "vault", "path": filepath.Join(root, "vault")},
+							},
+							"total": 1,
+						})
+					case "/api/v1/tasks":
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"items": []map[string]any{{
+								"title":             "Mine",
+								"vault":             "vault",
+								"path":              "25 Tasks/Mine.md",
+								"status":            "in_progress",
+								"claude_session_id": "sess1",
+							}},
+							"total":             1,
+							"index_age_seconds": 1,
+						})
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				},
+			))
+			DeferCleanup(vaultAPI.Close)
+			setEnv("VAULT_API_URL", vaultAPI.URL)
 			scripts := GinkgoT().TempDir()
 			writeResolver(scripts, `{"status":"pending","record":"40 Decisions/TDR X.md"}`)
 			setEnv("OBSIDIAN_DIR", root)

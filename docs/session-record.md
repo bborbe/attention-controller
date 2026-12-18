@@ -16,13 +16,12 @@ event ingest; `activity` is `generating` headless and `busy` on a tab; `role` is
 question has three ids. A reader that picks the wrong home answers the wrong question
 confidently — that is the defect this store removes.
 
-Code references were re-read on 2026-12-11 at `bborbe/attention-controller@b90854e` and
-`bborbe/claude-wrapper@e668a12`. ⚠️ **`bborbe/claude-wrapper` was archived on 2026-12-08 and its
-Go source moved to `bborbe/claude-supervisor`**, which is what the `CS/` prefix below names; the
-references were re-read there on 2026-12-12 at `bborbe/claude-supervisor@531e902` — release
-`v0.462.0`, the first release that carries the record writer, so the revision a reader checks the
-`closed.*` rows against is one where those rows are true. Where this page and the code disagree,
-the code wins and the disagreement is a finding to report.
+Code references were re-read on 2026-12-17 at `bborbe/attention-controller@1d371244` (release
+`v0.165.12`) and `bborbe/claude-supervisor@21bb33c5` (release `v0.523.0`). ⚠️
+**`bborbe/claude-wrapper` was archived on 2026-12-08 and its Go source moved to
+`bborbe/claude-supervisor`**, which is what the `CS/` prefix below names. Where this page and the
+code disagree, the code wins and the disagreement is a finding to report — see *Known
+differences*.
 
 ## The record
 
@@ -31,33 +30,38 @@ absent from the wire, never a zero value standing in for one.
 
 | Field | Allowed values | Headless source | Tab source |
 |---|---|---|---|
-| `session_id` | The session's own `CLAUDE_CODE_SESSION_ID` (UUID). Shape-validated — it is the record key and becomes a store key, so `..` and separators are refused. | `Session.ID` (`CS/pkg/session.go`) | The hook event's `session_id`; today the heartbeat and ledger rows carry it (`AC/pkg/session-heartbeat.go`, `AC/pkg/session-ledger.go`) |
-| `role` | `worker`, `manager` | `Session.Role`, resolved at spawn (`CS/pkg/session.go`) | The ledger's `role`, translated (`AC/pkg/session-ledger.go`); a hand-opened tab is `worker` |
-| `owner` | `goal:<title>`, `topic:<title>`, `fleet`, `operator` | The spawner's own `role` and `owner`, inherited at spawn (`CS/pkg/ledger.go`, `spawner_session_id`) | **`open`** — nothing writes an owner for a tab today. See *Open Questions → attention-controller* |
-| `task` | A vault task title, or empty. Paired with `vault`: both empty or both set. | The task bound by `claude_session_id` (`CS/pkg/spawn_bind.go`) | The heartbeat's `task`, or the ledger's `task` (`AC/pkg/session-heartbeat.go`, `AC/pkg/session-ledger.go`) |
-| `vault` | A registered vault name, or empty. Paired with `task`. | `SessionRecord.Vault` (`CS/pkg/sessionstore.go`) | The heartbeat's `vault`, or the ledger's `vault` |
-| `session_type` | `headless`, `tab` | `Session.Mode == "headless"` (`CS/pkg/session.go`) | The ledger's `mode`, or an empty `pane_id` (`AC/pkg/session-ledger.go`, `AC/pkg/event-ingest-store-sink.go` `PaneID == ""`) |
-| `location` | `{host, pane}`: `host` is `local` or `pod`; `pane` is a WezTerm pane id for a tab and empty for a headless session | `host: local` (`CS/pkg/heartbeat.go`); `pane` empty | The heartbeat's `location` and the ledger's `pane_id` (`AC/pkg/session-heartbeat.go`, `AC/pkg/session-ledger.go`) |
-| `activity` | `starting`, `busy`, `idle`, `exited` | `Session.State` (`CS/pkg/session.go`) | The heartbeat's `state`, translated (`AC/pkg/session-heartbeat.go`) |
-| `question.id` | A stable id, never minted per call — see *The question id*. Empty when no question is open. | The harness's `tool_use_id` of the prompt's tool call (`CS/pkg/session.go` `Question.ToolUseID`) | The harness's `tool_use_id` from the hook payload (`AC/pkg/attnlog`) |
-| `question.kind` | `permission`, `choice`, `closer`, `none` | `Question.Kind` (`CS/pkg/session.go`) | The hook event's kind (`AC/pkg/attnlog/gate.go`) |
-| `question.text` | The prompt's own text, or empty | `Question.Input` (`CS/pkg/session.go`) | The `.open.json` `detail` (`AC/pkg/attnlog/gate.go`) |
-| `question.options` | The choices offered, as a list, or empty | `Question.Questions[]` (`CS/pkg/session.go`) | The `.open.json` `options` / `questions` (`AC/pkg/attnlog/gate.go`) |
-| `question.opened_at` | RFC3339, when the question opened | `Question.RequestedAt` (`CS/pkg/supervisor.go`) | The `.open.json` `ts` (`AC/pkg/attnlog/gate.go`) |
-| `question.channel` | The channel that can release this question right now: `permission-tool`, `hook-permission`, `ask-hook`, `stdin`, `pane`, or `none` | `Session.Controls`, translated: `permission-tool` when the `answer` control is present, `none` otherwise (`CS/pkg/session_record_writer.go`) | **`open`** — no channel concept exists on a tab today. See *Open Questions → attention-controller* |
-| `closed.question_id` | The id of the last question that closed, or empty | The `tool_use_id` of the question that closed (`CS/pkg/supervisor.go` `closeQuestionLocked`) | The `.events.jsonl` close line (`AC/pkg/attnlog/close.go`) |
-| `closed.by` | An action id, `pane`, `moved-on`, `replaced`, `exit`, or — headless — the close path that fired: `answer`, `forget`, `rejected` | The close path: `answer`, `forget`, `rejected`, `replaced`, `exit` (`CS/pkg/session_record_writer.go`) | The close line's reason (`AC/pkg/attnlog/close.go`) |
-| `closed.evidence` | A transcript offset or a tool result; for a `closer`, the transcript entry that started the next turn | **`open`** — no code reads the tool result after an answer (`CS/pkg/supervisor.go`), so the field is left empty | **`open`** — the prose arm reads a transcript tail, not an offset (`AC/pkg/pane-carrier.go`). See *Open Questions → claude-supervisor* |
-| `composer` | `empty`, `has-text`, `dialog`, `unknown`. Tabs only; absent for a headless session. | n/a — no pane | A pane read at delivery time, taken as the tab writer's input only (`AC/pkg/pane-text-writer.go`). See *Open Questions → attention-controller* |
-| `transcript_offset` | How far the writer has read the transcript, in bytes | The event stream's `seq` (`CS/pkg/eventtail.go`) | **`open`** — no offset is stored today (`AC/pkg/transcript-reader.go`). See *Open Questions → claude-supervisor* |
-| `observed_at` | RFC3339, **stamped by the store** from its own clock on every accepted observed write | The store stamps it | The store stamps it |
+| `session_id` | The session's own `CLAUDE_CODE_SESSION_ID` (UUID). Shape-validated — it is the record key and becomes a store key, so `..` and separators are refused. | `Session.ID` (`CS/pkg/session.go`) | The registry entry's session id the tab writer adopted (`CS/pkg/tab_record_writer.go` `adopt`) |
+| `role` | `worker`, `manager` | `Session.Role` → `ObservedRoleFor` (`CS/pkg/session_record_writer.go`) | **`open`** — the tab writer posts no `role` (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
+| `owner` | `goal:<title>`, `topic:<title>`, `fleet`, `operator` | **`open`** — the wrapper's `ObservedRecord` has no `owner` field (`CS/pkg/session_record_writer.go`) | **`open`** — nothing writes an owner for a tab today. See *Open Questions → attention-controller* |
+| `task` | A vault task title, or empty. Paired with `vault`: both empty or both set. | **`open`** — `buildObservedRecord` is called with an empty task (`CS/pkg/session_record_writer.go` `publishRecord`) | **`open`** — the tab writer posts no `task` |
+| `vault` | A registered vault name, or empty. Paired with `task`. | **`open`** — posted empty with `task` (`CS/pkg/session_record_writer.go` `publishRecord`) | **`open`** — the tab writer posts no `vault` |
+| `session_type` | `headless`, `tab` | `ObservedSessionTypeFor(Session.Mode)` (`CS/pkg/session_record_writer.go`) | `ObservedSessionTypeFor("tab")` (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
+| `location` | `{host, pane}`: `host` is `local` or `pod`; `pane` is a WezTerm pane id for a tab and empty for a headless session | **`open`** — no writer posts `location` (`CS/pkg/session_record_writer.go` `ObservedRecord`) | **`open`** — no writer posts `location` |
+| `activity` | `starting`, `busy`, `idle`, `exited` | `Session.State` → `ObservedActivityFor` (`CS/pkg/session_record_writer.go`) | The `<sid>.json` heartbeat hook's `state` → `tabActivityForState` (`CS/pkg/tab_record.go`) |
+| `question.id` | A stable id, never minted per call — see *The question id*. Empty when no question is open. | `Question.ToolUseID` (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | The open item's `tool_use_id`, else the closer id `<sid>:closer:<ts>`, else the item id (`CS/pkg/tab_record.go` `tabQuestionFor`) |
+| `question.kind` | `permission`, `choice`, `closer`, `none` | `Question.Kind` → `observedKindFor` (`CS/pkg/session_record_writer.go`) | The open item's `kind`; `event: Stop` → `closer` (`CS/pkg/tab_record.go` `tabQuestionKind`) |
+| `question.text` | The prompt's own text, or empty | `Question.Questions[0].Question` for an `AskUserQuestion`; empty for a permission prompt (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | The `.open.json` `detail` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
+| `question.options` | The choices offered, as a list, or empty | `Question.Questions[0]` option labels (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | `.open.json` `options` / `questions[0].options` (`CS/pkg/tab_record.go` `tabOptionLabels`) |
+| `question.opened_at` | RFC3339, when the question opened | `Question.RequestedAt` (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | The `.open.json` `ts` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
+| `question.channel` | The channel that can release this question right now: `permission-tool`, `hook-permission`, `ask-hook`, `stdin`, `pane`, or `none` | `Session.Controls` → `permission-tool` when the `answer` control is present, `none` otherwise (`CS/pkg/session_record_writer.go` `observedChannelFor`) | **`pane`** for every tab question (`CS/pkg/tab_record.go` `tabQuestionFor`) |
+| `closed.question_id` | The id of the last question that closed, or empty | `Question.ToolUseID` of the question that closed (`CS/pkg/supervisor.go` `closeQuestionLocked`) | The open line's `tool_use_id` / closer id / item id (`CS/pkg/tab_record.go` `tabQuestionIDForOpen`) |
+| `closed.by` | An action id, `pane`, `moved-on`, `replaced`, `exit`, or — headless — the close path that fired: `answer`, `forget`, `rejected` | The close path: `answer`, `forget`, `rejected`, `replaced`, `exit` (`CS/pkg/session_record_writer.go`) | The close line's event mapped to `pane`, `moved-on`, `replaced`, `exit` (`CS/pkg/tab_record.go` `tabClosedByFor`) |
+| `closed.evidence` | A transcript offset or a tool result; for a `closer`, the transcript entry that started the next turn | **`open`** — no code reads the tool result after an answer (`CS/pkg/supervisor.go`), so the field is left empty | **`open`** — the tab writer posts no evidence (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
+| `composer` | `empty`, `has-text`, `dialog`, `unknown`. Tabs only; absent for a headless session. | n/a — no pane | **`open`** — no writer posts `composer` today (`CS/pkg/tab_record.go` `BuildTabObservedRecord`); the pane read at delivery time is the tab writer's input only (`AC/pkg/pane-text-writer.go`). See *Open Questions → attention-controller* |
+| `transcript_offset` | How far the writer has read the transcript, in bytes | **`open`** — no writer posts `transcript_offset` (`CS/pkg/session_record_writer.go` `ObservedRecord`) | **`open`** — no offset is stored today (`AC/pkg/transcript-reader.go`). See *Open Questions → claude-supervisor* |
+| `observed_at` | RFC3339, **stamped by the store** from its own clock on every accepted observed write | The store stamps it (`AC/pkg/session-record-store.go` `WriteObserved`) | The store stamps it |
 
 ### Two values the record never carries
 
-`unknown` is a **read verdict, never a written value**. No writer may set `activity`, `composer`
-or any other field to `unknown`; a reader that finds `observed_at` older than the freshness
-window derives `unknown` itself (see *Freshness*). A stored `unknown` would be indistinguishable
-from a session that genuinely is unknown, and would outlive the window that produced it.
+`activity: unknown` is a **read verdict, never a written value**. No writer may set `activity` to
+`unknown`; a reader that finds `observed_at` older than the freshness window derives `unknown`
+itself (see *Freshness*). A stored `unknown` would be indistinguishable from a session that
+genuinely is unknown, and would outlive the window that produced it.
+
+The one other `unknown` in the vocabulary is a different value with a different rule:
+`composer: unknown` IS writable, because a pane read can genuinely fail — the field table lists
+`unknown` among the composer's allowed values (`AC/pkg/session-record.go`
+`UnknownSessionRecordComposer`).
 
 `activity: idle` is never written while a turn is open. The turn boundary is the `result` event,
 not `message_stop` — `CS/pkg/supervisor_apply.go` ends a message, not a turn — so a writer that
@@ -78,7 +82,8 @@ The contract is identical for both session types. Only the writer and the channe
 
 ⚠️ **The store accepts an observed write from the session's own writer and from nobody else.**
 A write that does not carry the token for the session id in its path is refused with **`403`**,
-the record is left exactly as it was, and one log line names the refused writer and the session.
+the record is left exactly as it was, and one log line (sampled per session) names the session and
+whether a token was supplied (`AC/pkg/handler/session-record-post.go` `refuseSessionRecordWrite`).
 It is not a `400`: the body may be perfectly well formed and still be the wrong writer's. It is
 not a `409`: nothing conflicted — the caller is simply not the owner.
 
@@ -87,10 +92,12 @@ manager's roster all read the same records.
 
 ### Freshness
 
-- **The writer posts on every event and on a 30 s timer when the session is silent.** An
-  event-only writer would leave a live session inside a long tool call with no write for minutes,
-  and a live idle tab fires no hook at all — the timer is what keeps it inside the window.
-- **The freshness window is 60 s** — two writer ticks. One missed post still reads live; two
+- **The writer posts on every event.** The tab arm also re-posts an unchanged record every 30 s
+  (`CS/pkg/tab_record_writer.go` `DefaultTabRepostInterval`) — a live idle tab fires no hook at
+  all, so the timer is what keeps it inside the window. The headless arm has no timer: it posts
+  on each event the child's stream emits (`CS/pkg/session_record_writer.go` `publishRecord`), so
+  a silent headless child is refreshed only by its next event.
+- **The freshness window is 60 s** — two 30 s tab re-posts. One missed post still reads live; two
   consecutive missed posts read `unknown`. The value matches today's shipped
   `SESSION_HEARTBEAT_WINDOW` (default `60s`, `AC/main.go`), so stage 1 changes no reader's timing.
 - **`observed_at` is stamped by the store, never by the caller.** A writer that could declare its
@@ -107,8 +114,8 @@ Registered on the board's router (`main.go`), so they are reachable wherever the
 
 | Route | Answers |
 |---|---|
-| `POST /api/1.0/session-record/{sessionID}/observed` | Writes the observed half. `200` with the stored record read back, never the request echoed. `400` for invalid JSON, a malformed `session_id`, or a field outside its allowed values. **`403`** for a writer that is not the session's own — the record is unchanged. `500` for a store failure. |
-| `GET /api/1.0/session-record/{sessionID}` | One record, or **`404`** when the id has never been written. `500` for a store failure — never `404`. |
+| `POST /api/1.0/session-record/{sessionID}/observed` | Writes the observed half. `200` with the stored record read back, never the request echoed. `400` for invalid JSON, a malformed `session_id`, a body whose `session_id` differs from the path, or a field outside its allowed values. **`403`** for a writer that is not the session's own — the record is unchanged. `500` for a store failure. |
+| `GET /api/1.0/session-record/{sessionID}` | One record, or **`404`** when the id has never been written. `400` for a malformed session id. `500` for a store failure — never `404`. |
 | `GET /api/1.0/session-record` | Every record as a JSON array, each with `age_seconds` and `live`, live and stale alike. Served from an in-memory snapshot kept current by a watcher, never a per-request disk scan. |
 | `GET /api/1.0/session-record/stream` | The change feed — see *The change stream*. |
 
@@ -143,7 +150,7 @@ It is derived from something that survives a resume and a daemon restart:
 |---|---|---|
 | `permission` | The harness's `tool_use_id` of the tool call that raised the prompt | The tool call and its id are in the transcript, so the same prompt found after a resume or a daemon restart carries the same id. |
 | `choice` (`AskUserQuestion`) | The harness's `tool_use_id` of the `AskUserQuestion` call | Same. |
-| `closer` | `<session_id>:closer:<turn-key>`, where `turn-key` is the transcript entry id of the assistant message that ended the turn | The entry is in the transcript, so the id is stable across a resume and a restart. |
+| `closer` | `<session_id>:closer:<turn-key>`, where `turn-key` is the open item's `ts` — the hook carries no transcript entry id (`CS/pkg/tab_record.go` `tabCloserID`) | The `ts` is written once when the closer opens and never rewritten, so the id is stable across a resume and a restart. |
 
 ⚠️ **A per-call id is not acceptable.** Today a headless question's `RequestID` is minted from the
 tool process's clock at call time (`CS/pkg/mcp.go` `MCPServer.decide`), so a resume produces a new
@@ -156,6 +163,11 @@ content. Today a tab's `.open.json` id is `sha256(session:kind:redacted detail)`
 can match the later ask. The store's own item id is minted separately again
 (`AC/pkg/attention-store-new-item.go` `newItem`); under this contract there is one id, and the
 card carries it from creation.
+
+For a tab question whose open item carries no `tool_use_id`, the record's id falls back to the
+closer id (for a `closer`) or to the item id — the content hash — which is the only id there is
+(`CS/pkg/tab_record.go` `tabQuestionFor`). That fallback is the one place where an identical
+re-ask can reuse an id.
 
 ### The card carries the id
 
@@ -171,11 +183,13 @@ value and cannot survive a resume.
 card whose `QuestionID` is not its session record's open question: `question_closed` when the
 record names it as the last one closed, `not_open_question` when the record has moved on. This is
 a producer-side withdrawal of the card, not a statement about the question — the session side
-remains the only closer of a question. An empty id, a missing record, a stale record, a card
-younger than the record's own freshness window, and a held card are each left alone: absence is
-not a contradiction, a stale record is a snapshot rather than a statement about now, the card and
+remains the only closer of a question. An empty id, a missing record, a stale record, and a card
+younger than the record's own freshness window are each left alone: absence is not a
+contradiction, a stale record is a snapshot rather than a statement about now, and the card and
 the record are written by two producers whose order is not guaranteed so a fresh card's mismatch
-is lag rather than evidence, and the delivery hold owns its own transition.
+is lag rather than evidence. A held card (open with `answered_at` set) is closed as undelivered
+when the record proves the question ended (`CloseUndeliveredQuestionEnded`), because the hold has
+no menu left to type the answer into.
 
 ### Close evidence and who may close
 
@@ -183,12 +197,18 @@ is lag rather than evidence, and the delivery hold owns its own transition.
   on a timer, and the controller never closes one — a question is closed when the session side
   observes it closed.
 - **`permission` and `choice`:** the evidence is the released tool call's result, or the answer
-  present in the transcript beyond the `transcript_offset` recorded when the question opened.
+  present in the transcript beyond the `transcript_offset` recorded when the question opened
+  (the contract's evidence rule; no writer posts `transcript_offset` or `closed.evidence` today —
+  see *Known differences*).
 - **`closer`:** the evidence is the transcript entry that started the session's next turn. The
   answer, or any other prompt arriving, ends the closer question.
 - **`closed.by`** names what closed it: an action id (the answer that was delivered), `pane` (an
   answer typed into the pane), `moved-on` (the session started its next turn), `replaced` (a new
   question opened over it), or `exit`.
+
+⚠️ **The shipped writers leave `closed.evidence` empty.** Neither arm posts evidence
+(`CS/pkg/session_record_writer.go`, `CS/pkg/tab_record.go` `BuildTabObservedRecord`); see *Known
+differences*.
 
 ⚠️ **A closer question cannot be observed closed before the next prompt arrives.** There is no
 session-side close event for a closer today; the next turn is the only evidence. A reader that
@@ -214,10 +234,10 @@ needs.
 | `question.kind` | none | none | `permission` / `question` / `idle` | none | `Question.Kind` | `question` → `choice` or `closer` by the tool name; `idle` → `none` |
 | `question.text`, `.options` | none | none | `detail`, `options`, `questions` | `detail` | `Question.Input`, `.Questions[]` | none |
 | `question.opened_at` | none | none | `ts` | `asked_at` | `Question.RequestedAt` | none |
-| `question.channel` | none | none | none | `answer_mechanism` (board-rendered) | `Session.Controls` | headless `answer` → `permission-tool`, else `none`; `answer_mechanism` is a board control, not a channel — tab `open` |
+| `question.channel` | none | none | none | `answer_mechanism` (board-rendered) | `Session.Controls` | headless `answer` → `permission-tool`, else `none`; `answer_mechanism` is a board control, not a channel — tab `pane` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
 | `closed.*` | none | none | close line in `.events.jsonl` | `closed_at`, `close_reason` | the last close the child recorded | headless `closed.by` is the close path that fired; `close_reason` → `closed.by`; evidence `open` |
-| `composer` | none | none | none | none | n/a | a pane read at delivery time only; `dialog` has no source today |
-| `transcript_offset` | none | none | none | none | event `seq` (in memory) | headless `seq` → bytes read; tab `open` |
+| `composer` | none | none | none | none | n/a | a pane read at delivery time only; `dialog` has no source today; no writer posts `composer` (see *Known differences*) |
+| `transcript_offset` | none | none | none | none | event `seq` (in memory) | headless `seq` → bytes read; tab `open`; no writer posts `transcript_offset` (see *Known differences*) |
 | `observed_at` | `at` (store-stamped) | `spawned_at` (caller-stamped) | writer `ts` | `asked_at` | `child.lastEventAt` | only the heartbeat's `at` is store-stamped; the record takes that rule for all writes |
 
 ### The vocabulary, in one place
@@ -231,6 +251,25 @@ needs.
 | `question.kind: choice` | `question` (hook, headless) | an `AskUserQuestion` call |
 | `question.kind: closer` | `question` (hook) | a free-text prompt at turn end |
 
+## Known differences
+
+The contract's intended source and the shipped writers, at `bborbe/attention-controller@1d371244`
+(release `v0.165.12`) and `bborbe/claude-supervisor@21bb33c5` (release `v0.523.0`):
+
+- `owner`, `task`, `vault`, `location`, `composer` and `transcript_offset` are accepted by the
+  store and defined by the contract, but no writer posts them: the wrapper's `ObservedRecord`
+  (`CS/pkg/session_record_writer.go`) has no field for them, and the tab arm
+  (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) posts none of them either.
+- `role` is posted for a headless session and not for a tab (`CS/pkg/tab_record.go`
+  `BuildTabObservedRecord`).
+- The headless writer posts on events only; the 30 s re-post is the tab arm's
+  (`CS/pkg/tab_record_writer.go` `DefaultTabRepostInterval`).
+- A tab closer's id uses the open item's `ts` as its turn key, not a transcript entry id
+  (`CS/pkg/tab_record.go` `tabCloserID`), and a tab question with no `tool_use_id` falls back to
+  the item id (a content hash), so an identical re-ask can reuse an id in that case.
+- `closed.evidence` is posted by neither writer (`CS/pkg/session_record_writer.go`,
+  `CS/pkg/tab_record.go`).
+
 ## Open Questions
 
 Each question names the repo that decides it. None of them blocks the fields above from being
@@ -238,11 +277,11 @@ written; each blocks a reader relying on that field without a fallback.
 
 ### bborbe/attention-controller
 
-1. **What writes `owner` and `question.channel` for a tab?** Nothing does today: the owner is
-   resolved at answer time (`AC/pkg/owner-tier.go`) and the channel is a board control
-   (`AC/frontend/src/itemView.ts`). *Decides:* the attention-controller owner. Until it is
-   answered, a tab record carries neither and a reader falls back to routing its card to the
-   operator.
+1. **What writes `owner` for a tab?** Nothing does today: the owner is resolved at answer time
+   (`AC/pkg/owner-tier.go`). The channel is answered — the tab writer posts `question.channel:
+   pane` for every tab question (`CS/pkg/tab_record.go` `tabQuestionFor`). *Decides:* the
+   attention-controller owner. Until it is answered, a tab record carries no owner and a reader
+   falls back to routing its card to the operator.
 2. **What is the source of `composer` for a tab?** No hook reports composer state, and the target
    design forbids a pane scrape as a stored truth. Today only `wezterm cli get-text` yields it
    (`AC/pkg/pane-text-writer.go`). This contract allows a pane read at delivery time as the tab
