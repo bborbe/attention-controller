@@ -1,0 +1,5 @@
+
+Rendered panels (1)  — a closer line, not a parked gate
+  [  10] 8999h34m  name-sess-aaaa                                      Which option?
+         —:— · —
+         wezterm cli activate-pane --pane-id 10

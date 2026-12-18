@@ -118,6 +118,14 @@ func (n *notifyingAttentionStore) HistoryJSON(
 	return n.store.HistoryJSON(ctx, limit, offset, filters...)
 }
 
+// AnsweredByProducersJSON delegates and never signals: it is a counting read.
+func (n *notifyingAttentionStore) AnsweredByProducersJSON(
+	ctx context.Context,
+	producers []ProducerID,
+) ([]byte, error) {
+	return n.store.AnsweredByProducersJSON(ctx, producers)
+}
+
 // HistoryCreatedSince delegates and never signals: it is a counting read.
 func (n *notifyingAttentionStore) HistoryCreatedSince(
 	ctx context.Context,
@@ -282,6 +290,29 @@ func (n *notifyingAttentionStore) CloseWithReason(
 		return nil, err
 	}
 	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
+// CloseUndeliveredQuestionEnded delegates and signals only when the item
+// actually changed state — an idempotent no-op on an already-closed card is not
+// a write.
+func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.CloseUndeliveredQuestionEnded(ctx, itemID, reason, expectedAnsweredAt)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && item.State != before.State {
 		n.notifier.Notify()
 	}
 	return item, nil

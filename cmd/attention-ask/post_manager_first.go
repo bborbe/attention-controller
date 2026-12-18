@@ -143,18 +143,6 @@ func carrierPath(producerID, suffix string) string {
 	return filepath.Join(attentionStateDir(), producerID+suffix)
 }
 
-// attentionStateDir is ATTENTION_STATE_DIR or ~/.claude/state/attention.
-func attentionStateDir() string {
-	if dir := strings.TrimSpace(os.Getenv("ATTENTION_STATE_DIR")); dir != "" {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".claude", "state", "attention")
-}
-
 // readCarrier returns the carrier record as a map, or nil when absent or
 // unreadable (None is UNKNOWN, never a verdict).
 func readCarrier(producerID, suffix string) map[string]any {

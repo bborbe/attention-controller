@@ -108,6 +108,33 @@ var _ = Describe("Notifying attention store", func() {
 		Expect(changes).Should(HaveLen(1))
 	})
 
+	It("signals when a held card closes question-ended", func() {
+		inner.GetReturns(&pkg.Item{State: pkg.OpenState}, nil)
+		inner.CloseUndeliveredQuestionEndedReturns(&pkg.Item{State: pkg.ClosedState}, nil)
+
+		_, err := store.CloseUndeliveredQuestionEnded(
+			ctx, "item-1", pkg.QuestionClosedCloseReason, nil,
+		)
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(HaveLen(1))
+	})
+
+	It("does not signal when the question-ended close is a no-op", func() {
+		// The card was already closed (or not a held card): the concrete store
+		// returns it unchanged, so nothing changed and nothing may wake a
+		// subscriber.
+		inner.GetReturns(&pkg.Item{State: pkg.ClosedState}, nil)
+		inner.CloseUndeliveredQuestionEndedReturns(&pkg.Item{State: pkg.ClosedState}, nil)
+
+		_, err := store.CloseUndeliveredQuestionEnded(
+			ctx, "item-1", pkg.QuestionClosedCloseReason, nil,
+		)
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(BeEmpty())
+	})
+
 	It("does not signal after a rejected write", func() {
 		// The rejection is the answer path's own: a second answer to an
 		// already-answered item. Nothing changed, so nothing may wake a

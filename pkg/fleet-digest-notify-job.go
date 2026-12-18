@@ -32,7 +32,7 @@ const (
 	// under `StartInterval 60` in com.bborbe.fleet-digest-notify.
 	FleetDigestNotifyDefaultInterval = 60 * time.Second
 
-	// The two exit codes fleet-digest.py --check uses to report a RESULT rather
+	// The two exit codes the staleness engine uses to report a RESULT rather
 	// than a failure: 0 is a healthy round, 10 is a lapsed one. Every other code
 	// means the check itself did not complete.
 	fleetDigestCheckHealthyCode = 0
@@ -56,7 +56,7 @@ const (
 
 	// The three names inside the state directory, unchanged from the shell job.
 	// ⚠️ The layout is kept rather than redesigned: `alert` is the dead-man's
-	// switch fleet-digest.py --stale reads, and a renamed file would silently
+	// switch the staleness watcher reads, and a renamed file would silently
 	// disable it.
 	fleetDigestLedgerFileName = "ledger.txt"
 	fleetDigestStreakFileName = "failed-streak"
@@ -75,15 +75,9 @@ const (
 	fleetDigestPublishEnvironment = "prod"
 	fleetDigestPublishPath        = "/api/1.0/command/core-notification-v1/notification-publish?sync=true"
 
-	// fleetDigestPython is the interpreter the shell job used, named explicitly
-	// rather than resolved from PATH so a login shell's pyenv cannot change which
-	// python runs the engine.
-	fleetDigestPython = "/usr/bin/python3"
-
-	// fleetDigestCheckTimeout bounds one engine run and fleetDigestPublishTimeout
-	// one publish. Both sit under the 60 s interval so a stalled far end costs one
-	// cycle instead of pushing the next tick into the first.
-	fleetDigestCheckTimeout   = 45 * time.Second
+	// fleetDigestPublishTimeout bounds one publish; it sits under the 60 s
+	// interval so a stalled far end costs one cycle instead of pushing the next
+	// tick into the first.
 	fleetDigestPublishTimeout = 60 * time.Second
 )
 
@@ -141,13 +135,11 @@ type FleetDigestNotifier interface {
 // ⚠️ Two architectural choices are deliberate and must not be reversed without
 // re-deriving them:
 //
-//  1. The STALENESS ENGINE STAYS AN EXTERNAL COMMAND. `fleet-digest.py --check`
-//     carries baseline carry-forward and lapse-interval semantics — the rules
-//     that decide when a fleet round counts as lapsed — and reimplementing them
-//     here would be a second copy of a decision that already has one owner. Two
-//     copies drift, and the drift is silent: the job would keep reporting a
-//     verdict computed by rules nobody updated. The tick moves in-process; the
-//     rule does not.
+//  1. The STALENESS ENGINE RUNS IN-PROCESS. `NewFleetDigestStalenessChecker`
+//     ports `fleet-digest.py --check` (baseline carry-forward, join-degraded,
+//     resume guard and lapse-interval dedup) into this binary, so no Python
+//     interpreter starts for the tick and the deleted plugin script is no
+//     longer a runtime dependency.
 //
 //  2. The PUBLISH SHELLS OUT, so NO CREDENTIAL ENTERS THIS SERVICE. The
 //     notification is posted through `trading-api-write.sh`, which resolves its
@@ -374,9 +366,9 @@ func (j *fleetDigestNotifyJob) appendLedger(
 
 // writeAlert records a publish that did not land.
 //
-// ⚠️ This file IS the dead-man's switch: fleet-digest.py --stale reads it and
-// reports it, which is how a notification that never left this host becomes
-// visible instead of silent.
+// ⚠️ This file IS the dead-man's switch: the staleness watcher's `--stale`
+// verb reads it and reports it, which is how a notification that never left
+// this host becomes visible instead of silent.
 func (j *fleetDigestNotifyJob) writeAlert(
 	ctx context.Context,
 	timestamp string,
@@ -525,56 +517,6 @@ func fleetDigestPublishFailure(err error) (int, string) {
 	return fleetDigestExecFailureCode, err.Error()
 }
 
-// NewFleetDigestCommandChecker builds the checker over the engine script.
-func NewFleetDigestCommandChecker(python, script string) FleetDigestChecker {
-	return &fleetDigestCommandChecker{python: python, script: script}
-}
-
-type fleetDigestCommandChecker struct {
-	python string
-	script string
-}
-
-// Check runs `--check` once and returns its verdict.
-//
-// ⚠️ A non-zero exit is a RESULT, not an error: `--check` answers 10 for a
-// lapsed round, and that is the whole point of calling it. Only a launch failure
-// — no interpreter, no script — is an error, and the job folds it back into a
-// 127 result.
-func (c *fleetDigestCommandChecker) Check(
-	ctx context.Context,
-) (FleetDigestCheckResult, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, fleetDigestCheckTimeout)
-	defer cancel()
-	// #nosec G204 -- the interpreter and the script are compile-time constants
-	// resolved by the default constructor; no caller or check output reaches the
-	// command line.
-	cmd := exec.CommandContext(commandCtx, c.python, c.script, "--check")
-	// ⚠️ An allowlisted environment, not the inherited one: this service holds
-	// ATTENTION_STORE_TOKEN, and the staleness engine does not need it.
-	cmd.Env = childEnv()
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
-	if err == nil {
-		return FleetDigestCheckResult{
-			ExitCode: fleetDigestCheckHealthyCode,
-			Output:   output.String(),
-		}, nil
-	}
-	var exitErr *exec.ExitError
-	if stderrors.As(err, &exitErr) {
-		return FleetDigestCheckResult{ExitCode: exitErr.ExitCode(), Output: output.String()}, nil
-	}
-	return FleetDigestCheckResult{}, errors.Wrapf(
-		ctx,
-		err,
-		"run fleet digest check '%s' failed",
-		c.script,
-	)
-}
-
 // NewFleetDigestCommandNotifier builds the notifier over the prod write script.
 func NewFleetDigestCommandNotifier(script string) FleetDigestNotifier {
 	return &fleetDigestCommandNotifier{script: script}
@@ -635,8 +577,8 @@ func (n *fleetDigestCommandNotifier) Publish(ctx context.Context, message string
 }
 
 // NewDefaultFleetDigestNotifyJob builds the job against the paths the launchd
-// job used: the engine script in the supervisor marketplace clone, the write
-// script in the vault, and the state directory.
+// job used: the in-process staleness engine over the digest and state
+// directories, the write script in the vault, and the state directory.
 //
 // ⚠️ Resolving them here rather than in main keeps the job's paths beside the
 // job's semantics, and returns an error instead of a job with an unresolvable
@@ -647,19 +589,13 @@ func NewDefaultFleetDigestNotifyJob(ctx context.Context) (run.Func, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
 	}
+	now := libtime.NewCurrentDateTime()
+	stateDir := envOrDefault(
+		"FLEET_DIGEST_STATE_DIR",
+		filepath.Join(DefaultStateRoot(home), "fleet-digest"),
+	)
 	return NewFleetDigestNotifyJob(
-		NewFleetDigestCommandChecker(
-			fleetDigestPython,
-			filepath.Join(
-				home,
-				".claude",
-				"plugins",
-				"marketplaces",
-				"claude-supervisor",
-				"scripts",
-				"fleet-digest.py",
-			),
-		),
+		NewFleetDigestStalenessCheckerFromEnv(home, stateDir, now),
 		NewFleetDigestCommandNotifier(
 			filepath.Join(
 				home,
@@ -671,8 +607,8 @@ func NewDefaultFleetDigestNotifyJob(ctx context.Context) (run.Func, error) {
 				"trading-api-write.sh",
 			),
 		),
-		filepath.Join(DefaultStateRoot(home), "fleet-digest"),
+		stateDir,
 		FleetDigestNotifyDefaultInterval,
-		libtime.NewCurrentDateTime(),
+		now,
 	), nil
 }

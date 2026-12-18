@@ -7,11 +7,11 @@
 //
 // It ports the `poll` verb — the read half of the board-answers pair:
 // `poll <item-id>` fetches one card and prints a single terminal token the
-// caller gates on — and the `post` verb's core store POST, its pane-ask
-// refusal, its store-verified manager-decline path, and the reload-route and
-// wide-reach refusals. The manager-first gate and the manager-settleable rule
-// are the next slice; until then this binary and the Python script coexist,
-// each covering what it owns.
+// caller gates on — and the `post` verb: the core store POST, pane-ask,
+// store-verified manager-decline, reload-route, wide-reach and manager-settleable
+// refusals, producer_kind resolution and the posted-closer record. The
+// manager-first gate is the remaining slice; until then this binary and the
+// Python script coexist, each covering what it owns.
 //
 // OUTPUT TOKENS — the vocabulary is the store's, not this command's, and a
 // caller must read every non-ANSWERED token the same way: the gate is NOT
@@ -474,9 +474,8 @@ type postedItem struct {
 // runPost implements `post --dedup-key … --payload …`. It posts one card and
 // prints `ITEM_ID:` + `POLL:` on success. Ported from attention-ask.py: the
 // core store POST, the pane-ask refusal, the store-verified --manager-declined
-// path, the reload-route and wide-reach refusals, and the manager-first gate.
-// The manager-settleable rule and producer_kind resolution are the remaining
-// slice — the store still resolves `target` from the producer and payload.
+// path, the reload-route / wide-reach / manager-settleable refusals,
+// producer_kind resolution, and the manager-first gate.
 func runPost(args []string, out io.Writer) int {
 	pa, err := parsePostArgs(args)
 	if err != nil {
@@ -498,6 +497,10 @@ func runPost(args []string, out io.Writer) int {
 	if routeNote != "" {
 		fmt.Fprintln(out, routeNote)
 	}
+	if !pa.force && managerSettleableOnly(body.Options, body.ProducerID) {
+		fmt.Fprintf(out, "REFUSED: %s\n", managerSettleableRefusal)
+		return 2
+	}
 	if refusal := paneAskRefusal(pa.payload, pa.context); refusal != "" {
 		fmt.Fprintf(out, "REFUSED: %s\n", refusal)
 		return 2
@@ -509,9 +512,10 @@ func runPost(args []string, out io.Writer) int {
 		fmt.Fprintf(out, "REFUSED: %s\n", wideReach)
 		return 2
 	}
+	cfg := loadConfig()
 	managerDeclined := false
 	if pa.managerDeclined != "" {
-		verified, code := verifyManagerDeclined(loadConfig(), pa, body.ProducerID, out)
+		verified, code := verifyManagerDeclined(cfg, pa, body.ProducerID, out)
 		if code != 0 {
 			return code
 		}
@@ -549,10 +553,12 @@ func runPost(args []string, out io.Writer) int {
 			body.Context = tag
 		}
 	}
-	itemID, code := postItem(loadConfig(), body, out)
+	body.ProducerKind = producerKindFor(cfg, body.ProducerID, body.ProducerKind)
+	itemID, code := postItem(cfg, body, out)
 	if code != 0 {
 		return code
 	}
+	recordPostedCloser(body.ProducerID, pa.closer, pa.dedupKey, itemID)
 	fmt.Fprintf(out, "ITEM_ID: %s\n", itemID)
 	fmt.Fprintf(out, "POLL: attention-ask poll %s\n", itemID)
 	return 0

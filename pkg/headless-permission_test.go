@@ -525,6 +525,35 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.messages).To(Equal([]string{"Manager answer, via supervisor: A"}))
 	})
 
+	It("binds an unbound question card whose payload carries the AskUserQuestion prefix", func() {
+		asked := time.Now().Add(-10 * time.Second)
+		askedAt := libtime.DateTime(asked)
+		item := parkedPermissionItem("item-question-prefixed", "")
+		item.AskTool = pkg.AskUserQuestionTool
+		item.InterruptClass = pkg.PickInterruptClass
+		item.Decision = pkg.DenyDecision
+		item.Payload = "AskUserQuestion: Which approach: A or B?"
+		item.AskedAt = &askedAt
+		item.Answer = &pkg.Answer{
+			Kind:  pkg.TextAnswerKind,
+			Value: "Manager answer, via supervisor: A",
+		}
+		wrapper.probe = &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-q-prefixed",
+			Kind:        "question",
+			ToolName:    "AskUserQuestion",
+			Input:       json.RawMessage(`{"questions":[{"question":"Which approach: A or B?"}]}`),
+			RequestedAt: asked.Add(2 * time.Second),
+		}}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeTrue(),
+			"the prefix must be stripped before the question text join")
+		Expect(wrapper.answers).To(Equal([]string{gateSessionID + "|deny|req-q-prefixed"}))
+		Expect(wrapper.messages).To(Equal([]string{"Manager answer, via supervisor: A"}))
+	})
+
 	It("refuses to rebind an unbound question card whose question text differs", func() {
 		asked := time.Now().Add(-10 * time.Second)
 		askedAt := libtime.DateTime(asked)

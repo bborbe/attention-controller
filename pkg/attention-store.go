@@ -110,6 +110,19 @@ type AttentionStore interface {
 		filters ...HistoryFilter,
 	) ([]byte, error)
 
+	// AnsweredByProducersJSON returns every answered item of the requested
+	// producers as one JSON array, newest-first within each producer (producers
+	// in sorted order), in the same row shape HistoryJSON serves.
+	//
+	// ⚠️ It walks the producer-keyed answered index — one reverse cursor per
+	// producer over its own prefix — never the whole history index, so a
+	// producer-filtered answered read costs that producer's rows rather than
+	// every row in the store. The wake job's answered view is its caller.
+	AnsweredByProducersJSON(
+		ctx context.Context,
+		producers []ProducerID,
+	) ([]byte, error)
+
 	// HistoryCreatedSince returns every item whose CreatedAt is at or after
 	// since, in ANY state, newest-first.
 	//
@@ -489,6 +502,31 @@ type AttentionStore interface {
 	// reason must be a legal CloseReason; an empty one is rejected rather than
 	// stored, because this method exists only to record one.
 	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
+
+	// CloseUndeliveredQuestionEnded closes a HELD card (open with answered_at
+	// set) whose question provably ended before its answer could be delivered.
+	//
+	// ⚠️ It is NOT a reopen and NOT a plain close. The old contract skipped a
+	// held card on question-ended evidence because "the hold owns that
+	// transition" — but a question that has provably ended has no menu left to
+	// type the answer into, so the hold can only retry to the delivery bound and
+	// reopen a card nobody can ever answer. Measured 2026-12-16 on item
+	// 7fb12c2e…: answered on the board at 08:19:05Z after the question's
+	// approve-by deadline had passed, the menu was already gone, and the card
+	// reopened as `failed_returned` with the operator's selections lost.
+	//
+	// It records answer_delivery=failed_closed, preserves the answer fields on
+	// the closed card, writes a `failed` attempt under the question-ended
+	// carrier, and is idempotent: an already-closed, already-delivered,
+	// un-answered, or ambiguous (`sent_unrecorded`) card is returned unchanged.
+	// expectedAnsweredAt is a compare-and-set so a fresher answer is never
+	// closed by a stale snapshot.
+	CloseUndeliveredQuestionEnded(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
 
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.

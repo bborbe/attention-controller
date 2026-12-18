@@ -11,6 +11,8 @@
 package handler
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -19,7 +21,19 @@ import (
 
 var _ = Describe("board row blast radius", func() {
 	viewOf := func(item pkg.Item) pkg.BoardView {
-		return newBoardView(newBoardRow(item, pkg.Provenance{}, nil, nil, false, "", "", nil))
+		return newBoardView(
+			newBoardRow(
+				context.Background(),
+				item,
+				pkg.Provenance{},
+				nil,
+				nil,
+				false,
+				"",
+				nil,
+				nil,
+			),
+		)
 	}
 
 	It("carries a novel irreversible-infra payload at risk with a blast radius", func() {
@@ -70,22 +84,72 @@ var _ = Describe("board row blast radius", func() {
 			InterruptClass:  pkg.PickInterruptClass,
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 		}
-		plain := newBoardView(newBoardRow(item, pkg.Provenance{}, nil, nil, false, "", "", nil))
+		plain := newBoardView(
+			newBoardRow(
+				context.Background(),
+				item,
+				pkg.Provenance{},
+				nil,
+				nil,
+				false,
+				"",
+				nil,
+				nil,
+			),
+		)
 		marked := newBoardView(
 			newBoardRow(
+				context.Background(),
 				item,
 				pkg.Provenance{ProductionTouching: true},
 				nil,
 				nil,
 				false,
 				"",
-				"",
+				nil,
 				nil,
 			),
 		)
 		Expect(marked.Risk).To(Equal(pkg.RiskOf(item, true)))
 		Expect(plain.Risk).To(Equal(pkg.RiskOf(item, false)))
 		Expect(marked.Risk).NotTo(Equal(plain.Risk))
+	})
+})
+
+// Undeliverable is the predicate behind the board's failure marker. A card
+// closed because its question provably ended carries answer_delivery
+// failed_closed with no live answered_at (the card is closed), so the marker
+// must key on the stored fate rather than the derived delivery status.
+var _ = Describe("boardRow.Undeliverable", func() {
+	rowOf := func(item pkg.Item) boardRow {
+		return newBoardRow(
+			context.Background(),
+			item,
+			pkg.Provenance{},
+			nil,
+			nil,
+			false,
+			"",
+			nil,
+			nil,
+		)
+	}
+
+	It("marks a failed_closed card as undeliverable even with no live answered_at", func() {
+		row := rowOf(pkg.Item{
+			ItemID:         "closed-question-ended",
+			State:          pkg.ClosedState,
+			AnswerDelivery: pkg.FailedClosedAnswerDelivery,
+		})
+		Expect(row.Undeliverable()).To(BeTrue())
+	})
+
+	It("does not mark a plain closed card", func() {
+		row := rowOf(pkg.Item{
+			ItemID: "closed-plain",
+			State:  pkg.ClosedState,
+		})
+		Expect(row.Undeliverable()).To(BeFalse())
 	})
 })
 

@@ -13,17 +13,51 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
 	berrors "github.com/bborbe/errors"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // supervisorScriptsDirEnv overrides the claude-supervisor scripts directory
 // (the Python scripts' own dirname when run from the plugin).
 const supervisorScriptsDirEnv = "ATTENTION_SUPERVISOR_SCRIPTS_DIR"
+
+// vaultLookupTimeout bounds the vault-api lookup the wide-reach guard runs.
+const vaultLookupTimeout = 30 * time.Second
+
+// staleIndexThreshold is the vault-api index age above which the wide-reach
+// lookup refuses rather than reading a stale list as "no task".
+const staleIndexThreshold = 5 * time.Minute
+
+// indexAgeReporter is the optional capability a vault-api client exposes when
+// it can report how old the index behind its last list response was.
+type indexAgeReporter interface {
+	LastIndexAgeSeconds() (int64, bool)
+}
+
+// staleIndexError returns an error when the client's last list response carried
+// an index age above staleIndexThreshold, so a stale or rebuilding index cannot
+// read as "this session has no task".
+func staleIndexError(client vaultapi.Client) error {
+	reporter, ok := client.(indexAgeReporter)
+	if !ok {
+		return nil
+	}
+	age, seen := reporter.LastIndexAgeSeconds()
+	if !seen || age <= int64(staleIndexThreshold/time.Second) {
+		return nil
+	}
+	return berrors.Errorf(
+		context.Background(),
+		"vault-api index is stale: index_age_seconds=%d exceeds %d, "+
+			"so a missing task may only mean the index is not ready",
+		age, int64(staleIndexThreshold/time.Second),
+	)
+}
 
 // reloadRoutePattern matches the operator-only /reload-plugins route.
 var reloadRoutePattern = regexp.MustCompile(`(?i)/reload-plugins`)
@@ -153,7 +187,9 @@ func runPythonScript(script string, args ...string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext( // #nosec G204 -- script path is a fixed sibling script, args are literals
-		ctx, "python3", append([]string{script}, args...)...,
+		ctx,
+		"python3",
+		append([]string{script}, args...)...,
 	)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -251,135 +287,108 @@ func wideReachRefusal(
 	}
 }
 
-// taskDirNames are the per-vault task directory layouts (task-decision-resolver.py's
-// TASK_DIR_PAIRS).
-var taskDirNames = []string{"25 Tasks", "24 Tasks", "23 Tasks", "tasks", "Tasks"}
-
-// findTaskBySession returns the in-progress/todo task file whose
-// claude_session_id names sessionID — task-decision-resolver.py's
-// find_task_by_session. A scan failure is an error; no match returns "".
+// findTaskBySession returns the in-progress/todo task page whose
+// claude_session_id names sessionID, as a path on disk — or "" when none.
+//
+// ⚠️ The rows come from vault-api's typed task list (`status`,
+// `claude_session_id`, `path`, `vault`) — the page is never read and its
+// frontmatter never parsed here. The returned path is the vault's configured
+// path joined with the row's vault-relative `path`, which is what
+// task-decision-resolver.py takes as `--task`. A vault-api failure is an error,
+// never "no task".
 func findTaskBySession(sessionID, root string) (string, error) {
 	if sessionID == "" || root == "" {
 		return "", nil
 	}
-	dirs, err := taskDirectories(root)
+	ctx, cancel := context.WithTimeout(context.Background(), vaultLookupTimeout)
+	defer cancel()
+	baseURL := vaultAPIURL()
+	secret := strings.TrimSpace(os.Getenv("VAULT_API_SECRET"))
+	vaults, err := vaultapi.ListVaults(ctx, baseURL, secret)
 	if err != nil {
-		return "", err
+		return "", berrors.Wrap(ctx, err, "cannot list vaults")
 	}
-	unreadable := 0
-	for _, dir := range dirs {
-		taskEntries, readErr := os.ReadDir(dir)
-		if readErr != nil {
+	underRoot := vaultsUnderRoot(vaults, root)
+	if len(underRoot) == 0 {
+		return "", berrors.Errorf(
+			context.Background(), "incomplete scan: no configured vault under %s", root,
+		)
+	}
+	client := vaultapi.NewClient(baseURL, secret)
+	for _, vault := range underRoot {
+		tasks, listErr := client.ListTasks(ctx, vaultapi.TaskFilter{Vault: vault.Name})
+		if listErr != nil {
 			return "", berrors.Wrapf(
-				context.Background(), readErr, "cannot list %s", dir,
+				ctx, listErr, "cannot list tasks in vault %s", vault.Name,
 			)
 		}
-		for _, taskEntry := range taskEntries {
-			if taskEntry.IsDir() || !strings.HasSuffix(taskEntry.Name(), ".md") {
-				continue
-			}
-			path := filepath.Join(dir, taskEntry.Name())
-			content, readFileErr := os.ReadFile(path)
-			if readFileErr != nil {
-				unreadable++
-				continue
-			}
-			if taskMatchesSession(string(content), sessionID) {
-				return path, nil
+		if staleErr := staleIndexError(client); staleErr != nil {
+			return "", staleErr
+		}
+		for _, item := range tasks {
+			if taskMatchesSession(item, sessionID) {
+				return filepath.Join(vault.Path, item.Path), nil
 			}
 		}
-	}
-	if unreadable > 0 {
-		return "", berrors.Errorf(
-			context.Background(), "%d task file(s) unreadable", unreadable,
-		)
 	}
 	return "", nil
 }
 
-// taskDirectories returns every vault's existing task directory under root,
-// deduplicated by file identity (macOS treats tasks/Tasks as one directory).
-// No task directory at all is an incomplete scan, not an empty result.
-func taskDirectories(root string) ([]string, error) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, berrors.Wrapf(
-			context.Background(), err, "cannot list %s", root,
-		)
-	}
-	vaults := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			vaults = append(vaults, filepath.Join(root, entry.Name()))
-		}
-	}
-	sort.Strings(vaults)
-	seenDirs := make([]os.FileInfo, 0)
-	dirs := make([]string, 0, len(vaults))
+// vaultsUnderRoot returns the configured vaults that live under root.
+func vaultsUnderRoot(vaults []vaultapi.VaultInfo, root string) []vaultapi.VaultInfo {
+	cleanRoot := canonicalPath(root)
+	var out []vaultapi.VaultInfo
 	for _, vault := range vaults {
-		for _, dirName := range taskDirNames {
-			dir := filepath.Join(vault, dirName)
-			info, statErr := os.Stat(dir)
-			if statErr != nil || !info.IsDir() || sameAsAny(info, seenDirs) {
-				continue
-			}
-			seenDirs = append(seenDirs, info)
-			dirs = append(dirs, dir)
+		path := canonicalPath(vault.Path)
+		if path == cleanRoot || strings.HasPrefix(path, cleanRoot+string(filepath.Separator)) {
+			out = append(out, vault)
 		}
 	}
-	if len(dirs) == 0 {
-		return nil, berrors.Errorf(
-			context.Background(), "incomplete scan: no task directory under %s", root,
-		)
-	}
-	return dirs, nil
+	return out
 }
 
-// taskMatchesSession reports whether a task page's frontmatter names sessionID
-// and is still in_progress or todo.
-func taskMatchesSession(content, sessionID string) bool {
-	front := parseSimpleFrontmatter(content)
-	if strings.TrimSpace(front["claude_session_id"]) != sessionID {
+// canonicalPath resolves symlinks and makes p absolute, for path comparison.
+// A path whose leaf does not exist is resolved through its longest existing
+// ancestor, so a configured vault path that is absent on disk still matches the
+// symlink-resolved form of an existing parent.
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = p
+	}
+	abs = filepath.Clean(abs)
+	existing := abs
+	var tail []string
+	for {
+		if resolved, resolveErr := filepath.EvalSymlinks(existing); resolveErr == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return abs
+		}
+		tail = append([]string{filepath.Base(existing)}, tail...)
+		existing = parent
+	}
+}
+
+// taskMatchesSession reports whether a task row names sessionID and is still
+// in_progress or todo. Surrounding quotes are stripped so a value vault-api
+// carries quoted still matches the session id.
+func taskMatchesSession(item vaultapi.TaskItem, sessionID string) bool {
+	id := strings.Trim(strings.TrimSpace(item.ClaudeSessionID), `"'`)
+	if id != sessionID {
 		return false
 	}
-	status := strings.ToLower(strings.TrimSpace(front["status"]))
+	status := strings.ToLower(strings.TrimSpace(item.Status))
 	return status == "in_progress" || status == "todo"
 }
 
-// sameAsAny reports whether info names the same file as one of seen.
-func sameAsAny(info os.FileInfo, seen []os.FileInfo) bool {
-	for _, other := range seen {
-		if os.SameFile(info, other) {
-			return true
-		}
+// vaultAPIURL reads VAULT_API_URL, falling back to the local vault-api service.
+func vaultAPIURL() string {
+	if value := strings.TrimSpace(os.Getenv("VAULT_API_URL")); value != "" {
+		return value
 	}
-	return false
-}
-
-// parseSimpleFrontmatter reads top-level `key: value` pairs from a YAML
-// frontmatter block. It mirrors task-decision-resolver.py's split_frontmatter:
-// a missing or malformed block yields an empty map.
-func parseSimpleFrontmatter(text string) map[string]string {
-	front := map[string]string{}
-	if !strings.HasPrefix(text, "---") {
-		return front
-	}
-	parts := strings.SplitN(text, "---", 3)
-	if len(parts) < 3 {
-		return front
-	}
-	for _, line := range strings.Split(parts[1], "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		key, value, found := strings.Cut(line, ":")
-		if !found {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		value = strings.Trim(value, `"'`)
-		front[strings.TrimSpace(key)] = value
-	}
-	return front
+	return vaultapi.DefaultBaseURL
 }

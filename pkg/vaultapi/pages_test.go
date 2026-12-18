@@ -98,7 +98,11 @@ var _ = Describe("Pages", func() {
 	It("resolves an arbitrary goal that names its topic in its own frontmatter", func() {
 		client := &mocks.VaultAPIClient{}
 		client.ListGoalsReturns([]vaultapi.GoalItem{
-			{Title: "Arbitrary Frontmatter Goal", Path: "24 Goals/Arbitrary Frontmatter Goal.md"},
+			{
+				Title:  "Arbitrary Frontmatter Goal",
+				Path:   "24 Goals/Arbitrary Frontmatter Goal.md",
+				Topics: []string{"[[Arbitrary Frontmatter Topic]]"},
+			},
 		}, nil)
 		client.ListTopicsReturns([]vaultapi.TopicItem{
 			{
@@ -106,15 +110,11 @@ var _ = Describe("Pages", func() {
 				Path:  "23 Topics/Arbitrary Frontmatter Topic.md",
 			},
 		}, nil)
-		// Call 0 is the topic body sweep (nothing listed); call 1 is the goal page.
+		// Call 0 is the topic body sweep (nothing listed). The goal page is never
+		// read: the goal's `topics:` list arrives on the typed list projection.
 		client.GetPageReturnsOnCall(0, vaultapi.PageDocument{
 			Path:    "23 Topics/Arbitrary Frontmatter Topic.md",
 			Content: "# Scope\n\n## Goals\n\n- [[Somebody Else]]\n",
-		}, nil)
-		client.GetPageReturnsOnCall(1, vaultapi.PageDocument{
-			Path: "24 Goals/Arbitrary Frontmatter Goal.md",
-			Content: "---\nstatus: in_progress\ntopics:\n" +
-				"    - '[[Arbitrary Frontmatter Topic]]'\n---\n\nBody.\n",
 		}, nil)
 		client.GetPageReturns(vaultapi.PageDocument{}, stderrors.New("no page"))
 
@@ -123,6 +123,7 @@ var _ = Describe("Pages", func() {
 		topic, ok := pages.TopicOfGoal(ctx, "Arbitrary Frontmatter Goal")
 		Expect(ok).To(BeTrue())
 		Expect(topic.Title).To(Equal("Arbitrary Frontmatter Topic"))
+		Expect(client.GetPageCallCount()).To(Equal(1))
 	})
 
 	// ⚠️ The defect this pins: one shared error for two lists made a goals

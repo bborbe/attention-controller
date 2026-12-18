@@ -280,6 +280,7 @@ func NewManagerWakeJob(
 		emitted:               map[string]map[ItemID]libtime.DateTime{},
 		parks:                 map[string]string{},
 		pending:               map[string]map[string]*managerWakeBatch{},
+		ledgerCache:           &wakeLedgerCache{},
 	}
 	for _, option := range options {
 		option(job)
@@ -321,7 +322,10 @@ type managerWakeJob struct {
 	// reading that verdict could not tell "the session died" from "nobody wired a
 	// checker", and would close a live card in the second case.
 	liveness SessionLivenessChecker
-
+	// ledgerCache holds the ledger-derived maps for managerWakeLedgerTTL.
+	ledgerCache *wakeLedgerCache
+	// lastWakePrune is when PruneWakeEvents last ran. Guarded by passMu.
+	lastWakePrune libtime.DateTime
 	// passMu serializes passes. It is TryLock'd rather than Lock'd so two
 	// overlapping passes cannot both diff against the same previous set and
 	// type the same entry twice: the second pass is skipped, and the next pass
@@ -427,6 +431,7 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// a session being GONE, and a gone session is never in `pass.managers` — so
 	// the loop below can never reach its card.
 	pass.reapOrphanedParkCards()
+	pass.reapExpiredHeldParkCards()
 	// ⚠️ The transcript arm's shared reads are taken ONCE per pass, before the
 	// manager loop. `GateStates` re-reads the registry and re-globs the whole
 	// transcript tree on every call, and the loop used to call it once per
@@ -438,18 +443,14 @@ func (j *managerWakeJob) WakeOnce(ctx context.Context) error {
 	// the pass-level inputs, never on which manager is asking, so one reading
 	// serves every manager unchanged.
 	pass.prepareTranscriptArm()
-	// The wake record is pruned once per pass and never on a delivery check's
-	// path: the prune walks every key, so pruning per item would put the
-	// full-bucket cost straight back where the prefix scan just removed it.
-	// ⚠️ Fail-open: an unpruned bucket costs disk, a failed pass costs a wake.
-	if pruned, err := pass.job.store.PruneWakeEvents(ctx, j.currentDateTimeGetter.Now()); err != nil {
-		glog.Warningf("job=manager-wake action=wake_prune_failed error=%v", err)
-	} else if pruned > 0 {
-		glog.V(2).Infof("job=manager-wake action=wake_prune pruned=%d", pruned)
-	}
+	// The wake record is pruned at most once per wakePruneInterval and never on a
+	// delivery check's path: the prune walks every key, so pruning per item would
+	// put the full-bucket cost straight back where the prefix scan just removed it.
+	j.pruneWakeEvents(ctx)
 	// ⚠️ setup_s is the WHOLE of newPass — the store+ledger read, but also
-	// resolveFleetManager, liveManagers, addLiveGoalOwners (a ReadDir walk over
-	// goal pages) and resolveProvenance. It is deliberately NOT called read_s:
+	// resolveFleetManager, liveManagers and addLiveGoalOwners (a ReadDir walk
+	// over goal pages). Provenance is resolved lazily in provenanceFor, only for
+	// the items a wake line is built for. It is deliberately NOT called read_s:
 	// naming it after the store read is the misattribution that made two earlier
 	// readings wrong. store_s and transcript_s below are the arms that do the
 	// typing, and they are the ones that answer "where did the pass go".
@@ -509,23 +510,25 @@ func (j *managerWakeJob) newPass(ctx context.Context) (*wakePass, error) {
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "read attention items failed")
 	}
-	entries, err := j.ledger.List(ctx)
+	owners, spawnerChildren, err := j.ledgerMaps(ctx)
 	if err != nil {
-		return nil, errors.Wrap(ctx, err, "read session ledger failed")
+		return nil, err
 	}
 	pass := &wakePass{
-		job:    j,
-		ctx:    ctx,
-		items:  items,
-		owners: ledgerBySession(entries),
-		live:   map[string]bool{},
-		now:    j.currentDateTimeGetter.Now(),
+		job:             j,
+		ctx:             ctx,
+		items:           items,
+		owners:          owners,
+		live:            map[string]bool{},
+		trackedCache:    map[string][]string{},
+		statesCache:     map[string]ManagerGateStates{},
+		spawnerChildren: spawnerChildren,
+		now:             j.currentDateTimeGetter.Now(),
 	}
 	pass.fleetManager = pass.resolveFleetManager()
 	pass.managers = pass.liveManagers()
 	pass.managers = pass.addLiveGoalOwners(pass.managers)
 	pass.clearParksNotLive()
-	pass.provenance = pass.resolveProvenance()
 	return pass, nil
 }
 
@@ -533,14 +536,17 @@ func (j *managerWakeJob) newPass(ctx context.Context) (*wakePass, error) {
 // liveness cache, so a pass asks the registry once per session rather than once
 // per (manager, item) pair.
 type wakePass struct {
-	job          *managerWakeJob
-	ctx          context.Context
-	items        Items
-	owners       map[string]SessionLedgerEntry
-	provenance   Provenances
-	managers     []string
-	fleetManager string
-	live         map[string]bool
+	job        *managerWakeJob
+	ctx        context.Context
+	items      Items
+	owners     map[string]SessionLedgerEntry
+	provenance Provenances
+	// provenanceAsked records the items provenanceFor has already resolved in
+	// this pass, so an item with no provenance is not re-resolved per batch.
+	provenanceAsked map[ItemID]struct{}
+	managers        []string
+	fleetManager    string
+	live            map[string]bool
 	// tierCache memoises OwnerTier for the pass. ⚠️ `keeps()` asks it once per
 	// (manager, item) pair, and for a manager whose subject is only on a goal
 	// page the answer walks `ReadDir` plus the goal pages until the stamp
@@ -551,6 +557,19 @@ type wakePass struct {
 	// Every manager's slice is a projection of it: a gate state depends on its
 	// session and the pass-level inputs only, never on which manager is asking.
 	transcriptStates map[string]ManagerGateState
+	// trackedCache memoises trackedFor(manager) for the pass. trackedFor scans
+	// every ledger row, and the pass asks it up to four times per manager
+	// (trackedSessions, prepareAnsweredUnion's statesFor, wakeTranscript's
+	// statesFor, and the Observe/retract paths) — measured 2026-12-16 in the
+	// after4 profile: 0.18 s (2.25 % of samples) across 66 passes.
+	trackedCache map[string][]string
+	// spawnerChildren indexes the ledger by spawner once per pass, so trackedFor
+	// is a lookup rather than a scan of every ledger row per manager (0.18 s in
+	// the after5 profile, all of it trackedSessions).
+	spawnerChildren map[string][]string
+	// statesCache memoises statesFor(manager) for the pass. transcriptStates is
+	// fixed before any caller runs, so the projection is identical on every call.
+	statesCache map[string]ManagerGateStates
 	// transcriptArmReady is true once the arm's shared reads succeeded. False
 	// means the arm is disabled (no source or no tracker) or its single read
 	// failed, and every manager skips it — the same outcome as the old per-manager
@@ -573,7 +592,7 @@ type wakePass struct {
 	// over the UNION of every unparked manager's parked producer set. It is never
 	// served unfiltered: managerStoreViews filters it per manager through
 	// managerAnswerViewFor, so each manager still sees only its own producer
-	// set's answers — the #555 invariant holds while one HistoryJSON walk covers
+	// set's answers — the #555 invariant holds while one AnsweredByProducersJSON walk covers
 	// every manager. Nil means the read failed or nothing was parked.
 	transcriptAnsweredUnion *ManagerAnswerView
 	// stats is this pass's work tally and per-stage time, logged once at the end
@@ -853,15 +872,6 @@ func (p *wakePass) clearParksNotLive() {
 	}
 }
 
-// resolveProvenance resolves the whole pass's provenance in one call, matching
-// the resolver's page-shaped interface. A nil resolver resolves nothing.
-func (p *wakePass) resolveProvenance() Provenances {
-	if p.job.provenance == nil {
-		return nil
-	}
-	return p.job.provenance.Resolve(p.ctx, p.items)
-}
-
 // wake runs both sources for one manager: the store arm spec 021 defined, then
 // the transcript-and-registry arm when it is wired.
 func (p *wakePass) wake(manager string) {
@@ -939,6 +949,18 @@ func (p *wakePass) enqueue(manager string, item Item) {
 	batch.items = append(batch.items, item)
 	batch.lastSeen = p.now
 	p.stats.enqueued++
+	// Queue the wake at creation, not only at the first failed typed-line attempt:
+	// the drain can then deliver the card at the manager's next POST even while the
+	// typed arm is still deferring it. The drain skips a card that has a delivery
+	// since its creation, so a card the typed arm types is never re-delivered.
+	if p.job.store != nil {
+		if err := p.job.store.PutPendingWake(p.ctx, manager, item.ItemID, batch.firstSeen); err != nil {
+			glog.V(2).Infof(
+				"job=manager-wake action=pending_wake_write_failed manager=%s item=%s err=%v",
+				manager, item.ItemID, err,
+			)
+		}
+	}
 	// lag_s is the attribution wait: how long the card existed before it reached
 	// this manager's batch. Nothing else records it, and it is the half of the
 	// enqueue leg that is invisible from the emission log alone.
@@ -1281,20 +1303,25 @@ func (p *wakePass) commit(manager string, next map[ItemID]libtime.DateTime) {
 // non-manager child stays here: it tracks nothing of its own, so its spawner is
 // the only manager that can withdraw its park.
 func (p *wakePass) trackedFor(manager string) []string {
-	sessions := []string{manager}
-	for sessionID, entry := range p.owners {
+	if cached, ok := p.trackedCache[manager]; ok {
+		return cached
+	}
+	if p.spawnerChildren == nil {
+		p.spawnerChildren = childrenByOwners(p.owners)
+	}
+	sessions := make([]string, 0, 1+len(p.spawnerChildren[manager]))
+	sessions = append(sessions, manager)
+	for _, sessionID := range p.spawnerChildren[manager] {
 		if sessionID == manager {
-			continue
-		}
-		if entry.SpawnerSessionID != manager {
-			continue
-		}
-		if entry.Role == managerLedgerRole {
 			continue
 		}
 		sessions = append(sessions, sessionID)
 	}
 	sort.Strings(sessions)
+	if p.trackedCache == nil {
+		p.trackedCache = map[string][]string{}
+	}
+	p.trackedCache[manager] = sessions
 	return sessions
 }
 
@@ -1401,7 +1428,7 @@ func (p *wakePass) postRepost(manager string, request ManagerRepostRequest) {
 // It reports whether this call performed the close, so a spec can drive the
 // stale-snapshot shape directly instead of reading a log line.
 func (p *wakePass) retractPark(manager string, retract ManagerRetractRequest) bool {
-	closed, err := p.job.store.CloseIfOpen(p.ctx, retract.ItemID)
+	closed, err := p.closeParkCard(retract.ItemID)
 	if err != nil {
 		glog.Warningf(
 			"job=manager-wake action=park_retract_error manager=%s key=%s error=%v",
@@ -1643,7 +1670,7 @@ func (p *wakePass) typeBatch(
 		)
 		return nil, false, ""
 	}
-	line := managerWakeBatchLine(granted, p.provenance)
+	line := managerWakeBatchLine(granted, p.provenanceFor(granted))
 	// ⚠️ The delivery is built from the record as it stood BEFORE this attempt,
 	// then the attempt is recorded, then the text goes in. Building it after the
 	// write would make every attempt read its own line back as a pending marker.

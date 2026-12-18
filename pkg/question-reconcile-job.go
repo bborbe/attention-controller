@@ -54,6 +54,14 @@ type QuestionReconcileStore interface {
 	ReadBoard(ctx context.Context) (Items, error)
 	// CloseWithReason closes an item, recording why.
 	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
+	// CloseUndeliveredQuestionEnded closes a held card whose question provably
+	// ended before its answer could be delivered.
+	CloseUndeliveredQuestionEnded(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
 }
 
 // NewQuestionReconcileJob builds the reconciler.
@@ -152,11 +160,12 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 // reconcile applies the rule to one item, reporting whether it was a candidate
 // and whether it closed it.
 func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, bool) {
-	// Only an OPEN card can be closed. An answered card is history, and a held
-	// card is an answer the delivery arm has not carried yet — the hold owns that
-	// transition, and closing it here would abandon an answer the asking session
-	// is still parked on.
-	if item.State != OpenState || heldCard(item) {
+	// Only an OPEN card can be closed. An answered card is history. A HELD card
+	// (open with answered_at set) is still reconciled: when the record proves
+	// the question ended, the hold has no menu left to type the answer into, so
+	// the card is closed as undeliverable rather than retried to the bound and
+	// reopened (see CloseUndeliveredQuestionEnded).
+	if item.State != OpenState {
 		return false, false
 	}
 	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and
@@ -208,6 +217,22 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		// The record names this question as the last one that closed, so the card
 		// is retired with the more precise reason.
 		reason = QuestionClosedCloseReason
+	}
+	if heldCard(item) {
+		if _, err := j.store.CloseUndeliveredQuestionEnded(
+			ctx, item.ItemID, reason, item.AnsweredAt,
+		); err != nil {
+			glog.Errorf(
+				"job=%s action=close_undelivered_error item=%s reason=%s error=%v",
+				questionReconcileJobName, item.ItemID, reason, err,
+			)
+			return true, false
+		}
+		glog.V(2).Infof(
+			"job=%s action=close_undelivered item=%s question=%s reason=%s",
+			questionReconcileJobName, item.ItemID, item.QuestionID, reason,
+		)
+		return true, true
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
 		glog.Errorf(
