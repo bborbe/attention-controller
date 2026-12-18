@@ -454,6 +454,37 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(reason).To(ContainSubstring("board arm"))
 	})
 
+	// ⚠️ The gate was resolved before this arm looked: the answer landed on a gate
+	// that was already gone, so the decision is in the worker's session. Recorded
+	// as delivered against the asking session — `held` is in the probe's
+	// LOSS_STATUSES and the question-ended close then overwrote it with `failed`
+	// (measured 2026-12-17 on item 46a10ea7…: the worker's tool ran at 17:38:13Z,
+	// the store answer landed at 17:38:42Z).
+	It(
+		"records a gate-already-resolved permission answer as delivered to the asking session",
+		func() {
+			wrapper.verdict = pkg.DeliveryResolved
+			wrapper.reason = "wrapper holds no question (gate already resolved) for session " + gateSessionID
+			item := parkedPermissionItem("item-resolved", gateRequestID)
+
+			result := delivery.DeliverHeadless(context.Background(), item)
+
+			Expect(result.Terminal).To(BeTrue())
+			Expect(result.Delivered()).To(BeTrue(),
+				"a gate-already-resolved answer must read as delivered, not a loss")
+			Expect(result.Outcome).To(Equal(pkg.DeliveredOutcome))
+			_, _, carrier, outcome, reason, targetSession := store.RecordAttemptWithReasonArgsForCall(
+				0,
+			)
+			Expect(carrier).To(Equal(pkg.AttentionWatcherCarrier))
+			Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+			Expect(
+				targetSession,
+			).To(Equal(gateSessionID), "the attempt must name the asking session")
+			Expect(reason).To(ContainSubstring("gate already resolved"))
+		},
+	)
+
 	// ⚠️ An unbound card — created before its park was registered, or by an
 	// ingest that ran late — used to be undeliverable forever. Measured
 	// 2026-12-09: 11 of 263 permission cards carried no request_id, median

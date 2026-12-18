@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a permission answer that lands after its gate already resolved records `delivered` against the asking session instead of `held`.** `deliverPermission`'s `DeliveryResolved` branch (`pkg/headless-answer.go`) settled `held`, which the SC4 probe counts as a live-asker loss (`LOSS_STATUSES` includes `held`) and which the question-ended close then overwrote with `failed` under `watcher:question-ended`; it now settles `delivered` with `target_session` = the asking session, so the probe reads the row as delivered and the question-ended close leaves it alone. A held card whose answer never reached the worker still closes `failed_closed` with a `failed` attempt. Change set: `pkg/headless-answer.go`, `pkg/headless-permission_test.go`, `pkg/attention-store-question-ended_test.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: 4c0b1b9e-6a5f-4d3a-9f7e-2c8b5d1a7e42
+
 ## v0.166.3
 
 - fix: **the board's default `hide=all` no longer hides a held answered card.** `hiddenByHideLevel` at `all` (the default when `hide` is absent) hides only the submitted answered records (`state: answered`); a HELD card (`state: open` + `answered_at`, the operator's live answer awaiting delivery) stays visible. `hide=pending` still hides store-held cards. Tests: `frontend/src/App.test.tsx`. Change set: `frontend/src/itemView.ts`, `frontend/src/App.tsx`, `frontend/src/App.test.tsx`, `frontend/e2e/filters.spec.ts`, `frontend/e2e/card-states.spec.ts`, `frontend/parity.md`, `docs/attention-item-flagging.md`, `CHANGELOG.md`. Task: 39b30525-850f-437a-8c90-c10c5e56866e
