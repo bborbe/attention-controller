@@ -399,8 +399,10 @@ var _ = Describe("Session record comparison", func() {
 	// The known positive SC1 names: the JOB's own read path, not just the pure
 	// comparison function. Four records, one disagreement per store pair; the job
 	// reads each store, compares, and moves exactly that pair's class counter by
-	// one. A job wired to an empty ledger, attention or wrapper map would fail
-	// this spec.
+	// one. Every seed lives on the STORE side — busy heartbeat, differing ledger
+	// task, an open attention card for a record with no question, wrapper
+	// generating — so a job that never reads one of the stores compares against
+	// nothing and reports 0, failing the expected 1.
 	It(
 		"moves each store pair's class counter by exactly one through the job's own read path",
 		func() {
@@ -460,11 +462,12 @@ var _ = Describe("Session record comparison", func() {
 				headless(questionID),
 				headless(wrapperBusyID),
 			}
-			records[2].Question = &pkg.SessionRecordQuestion{
-				ID:      "toolu_01",
-				Kind:    pkg.PermissionSessionRecordQuestionKind,
-				Channel: pkg.PermissionToolSessionRecordQuestionChannel,
-			}
+			// The attention seed lives on the STORE side: the record for
+			// questionID has no open question and the attention store holds one
+			// open card for it. A job that never calls store.Read sees zero cards
+			// and compares 0 against 0 (no disagreement, counter 0), so the
+			// expected 1 fails — the seed discriminates the attention read path,
+			// which a record-side question with an empty store did not.
 
 			busyHeartbeat := hb(heartbeatBusyID)
 			busyHeartbeat.State = pkg.BusySessionHeartbeatState
@@ -490,7 +493,14 @@ var _ = Describe("Session record comparison", func() {
 			ledgerStore := &mocks.SessionLedgerStore{}
 			ledgerStore.ListReturns(ledger, nil)
 			attentionStore := &mocks.AttentionStore{}
-			attentionStore.ReadReturns(pkg.Items{}, nil)
+			attentionStore.ReadReturns(pkg.Items{
+				pkg.Item{
+					ItemID:      pkg.ItemID("card-question"),
+					ProducerID:  pkg.ProducerID(questionID),
+					LivenessRef: pkg.LivenessRef("session:" + questionID),
+					State:       pkg.OpenState,
+				},
+			}, nil)
 
 			wrapper := &perSessionWrapper{
 				fakeWrapper: &fakeWrapper{state: pkg.WrapperProbeOK},
@@ -525,6 +535,7 @@ var _ = Describe("Session record comparison", func() {
 			cancel()
 			Eventually(jobDone, 2*stdtime.Second).Should(Receive(BeNil()))
 
+			Expect(attentionStore.ReadCallCount()).To(BeNumerically(">=", 1))
 			Expect(counterValue(registry, "heartbeat.activity")).To(BeNumerically("==", 1))
 			Expect(counterValue(registry, "ledger.task")).To(BeNumerically("==", 1))
 			Expect(counterValue(registry, "attention.question")).To(BeNumerically("==", 1))
