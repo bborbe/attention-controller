@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.1
 
 - fix: **the `wezterm cli` literal is gone from attention-controller's non-test Go sources — the pane refusal and comments name claude-wrapper's pane route instead.** `cmd/attention-ask/post_guards.go` now tells the asking session to send text through `POST /api/1.0/panes/<id>/text` on claude-wrapper (test updated), and `cmd/plugin-version-census/pane.go` comments say "WezTerm pane list" rather than the CLI literal. The runtime `runProcess("wezterm", "cli", …)` calls stay out of scope. Change set: `cmd/attention-ask/post_guards.go`, `cmd/attention-ask/post_guards_test.go`, `cmd/plugin-version-census/pane.go`, `CHANGELOG.md`. Task: BA4E4CC0-F1B4-4007-9944-C1B8E5197B1D
 
