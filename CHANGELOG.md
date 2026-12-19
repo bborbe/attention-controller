@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.7
 
 - fix: **the event-ingest hot set learns about a cold session's write within one 2 s tick.** The hook writer (`pkg/attnlog/store.go` `appendEvent`) now also appends a `{"session_id","ts"}` line to `hot.jsonl` in the attention state dir; `eventIngestJob.tick` reads the new lines from its own offset (`refreshHotIndex`) and adds each named session's event log to the pending set, so a log that has been cold for longer than the 10-minute hot window is ingested on the next tick instead of waiting for the 60 s full directory scan. On the CGO_ENABLED=0 darwin build (no directory watcher) the 60 s wait let a permission gate clear before its card was created — the probe then found no pending park and the card was stamped with an empty `question_id` (22 of the 49 mismatches in the 2026-12-19 SC5 reading). A missing index file leaves the previous behaviour unchanged; the index is truncated past 1 MB. Change set: `pkg/attnlog/store.go`, `pkg/event-ingest.go`, `pkg/event-ingest-hotset_internal_test.go`, `pkg/attnlog/hot_index_internal_test.go`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
 
