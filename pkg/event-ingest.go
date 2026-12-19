@@ -300,11 +300,10 @@ func (j *eventIngestJob) openWatcher() taskDirWatcher {
 func (j *eventIngestJob) tick(
 	ctx context.Context,
 	state *eventIngestRunState,
-	watcherDown bool,
+	_ bool,
 ) error {
 	if state.forceFull ||
-		time.Since(state.lastFull) >= eventIngestFullPassInterval ||
-		(watcherDown && len(state.hot) == 0) {
+		time.Since(state.lastFull) >= eventIngestFullPassInterval {
 		return j.fullPass(ctx, state)
 	}
 	names := state.names()
