@@ -179,6 +179,21 @@ type eventIngestCursors struct {
 	Marks   map[string]float64 `json:"marks"`
 }
 
+// eventIngestHotIndexFile is the small append-only index the hook writer
+// appends a session id to whenever it appends an event line (attnlog
+// HotIndexFile). The tick reads it from its own offset and adds the named
+// logs to the hot set, so a cold session's next event is ingested within one
+// tick instead of waiting for the full directory scan — on a build without a
+// usable directory watcher, that wait let a permission gate clear before its
+// card was created, leaving the card with no question id.
+const eventIngestHotIndexFile = "hot.jsonl"
+
+// eventIngestHotIndexLimit bounds the hot index. Past it the file is truncated
+// and the reader restarts at 0; an index line lost in that race costs at most
+// one tick of freshness for that session (its next event re-adds it, and the
+// full scan is the backstop).
+const eventIngestHotIndexLimit = 1 << 20
+
 // eventIngestFullPassInterval is the backstop full scan of the attention state
 // directory. Between full passes the job tails only the hot set — event logs
 // recently modified or whose size differs from their cursor — plus any file the
@@ -306,6 +321,10 @@ func (j *eventIngestJob) tick(
 		time.Since(state.lastFull) >= eventIngestFullPassInterval {
 		return j.fullPass(ctx, state)
 	}
+	if err := j.refreshHotIndex(ctx, state); err != nil {
+		state.forceFull = true
+		return err
+	}
 	names := state.names()
 	if len(names) == 0 {
 		return nil
@@ -324,6 +343,90 @@ func (j *eventIngestJob) tick(
 	}
 	state.reset(failed)
 	return nil
+}
+
+// refreshHotIndex reads the lines the hook writer appended to the hot index
+// since the previous tick and adds each named session's event log to the
+// pending set, so the tick's stat-and-ingest pass covers a log that has been
+// cold for longer than the hot window.
+//
+// A missing index file is not an error: an old hook that never writes it
+// leaves the hot-set contract exactly as it was. A torn final line is left for
+// the next tick, matching the event-log tailing contract.
+func (j *eventIngestJob) refreshHotIndex(
+	ctx context.Context,
+	state *eventIngestRunState,
+) error {
+	if j.stateDir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(j.stateDir)
+	if err != nil {
+		return errors.Wrap(ctx, err, "open attention state dir failed")
+	}
+	defer root.Close()
+	content, start, err := readRootFileFrom(root, eventIngestHotIndexFile, state.hotIndexOffset)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	offset := start
+	for len(content) > 0 {
+		index := bytes.IndexByte(content, '\n')
+		if index < 0 {
+			break
+		}
+		line := content[:index]
+		content = content[index+1:]
+		offset += int64(index) + 1
+		var entry struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+		if !validHotIndexSession(entry.SessionID) {
+			continue
+		}
+		state.pending[entry.SessionID+".events.jsonl"] = struct{}{}
+	}
+	state.hotIndexOffset = offset
+	if offset > eventIngestHotIndexLimit {
+		j.truncateHotIndex(root)
+		state.hotIndexOffset = 0
+	}
+	return nil
+}
+
+// truncateHotIndex empties the hot index after it passed its size bound. Best
+// effort: a failure only lets the index grow, and the next tick retries.
+func (j *eventIngestJob) truncateHotIndex(root *os.Root) {
+	file, err := root.OpenFile(
+		eventIngestHotIndexFile,
+		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
+		0o600,
+	)
+	if err != nil {
+		glog.V(3).Infof("job=attention-watcher action=hot_index_truncate_error error=%v", err)
+		return
+	}
+	if err := file.Close(); err != nil {
+		glog.V(3).Infof("job=attention-watcher action=hot_index_close_error error=%v", err)
+	}
+}
+
+// validHotIndexSession rejects a session id that could not name an event log
+// directly under the state directory.
+func validHotIndexSession(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	if strings.ContainsAny(sessionID, `/\`) {
+		return false
+	}
+	return !strings.Contains(sessionID, "..")
 }
 
 // statNames returns the current size of each named event log, one stat per
@@ -497,6 +600,10 @@ type eventIngestRunState struct {
 	hot       map[string]struct{}
 	lastFull  time.Time
 	forceFull bool
+	// hotIndexOffset is how far the hot index has been read. It starts at 0
+	// on every Run, so a restart re-reads the whole index — the names are
+	// idempotent pending additions.
+	hotIndexOffset int64
 }
 
 func newEventIngestRunState() *eventIngestRunState {

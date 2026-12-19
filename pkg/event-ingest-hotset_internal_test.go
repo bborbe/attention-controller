@@ -119,6 +119,42 @@ var _ = Describe("eventIngestJob hot set", func() {
 		Expect(sink.openedItems()).To(Equal([]string{"cold2"}))
 	})
 
+	It("ingests a cold file named by the hot index on the next tick", func() {
+		coldLine := record("cold", 100)
+		writeFile("cold.events.jsonl", coldLine)
+		writeCursors(map[string]int64{"cold.events.jsonl": int64(len(coldLine))})
+		setModTime("cold.events.jsonl", time.Now().Add(-2*time.Hour))
+
+		state := newEventIngestRunState()
+		Expect(job.fullPass(ctx, state)).To(Succeed())
+		Expect(sink.openedItems()).To(BeEmpty())
+		Expect(state.hot).NotTo(HaveKey("cold.events.jsonl"))
+
+		// The hook writer appends the event line and then the hot-index line
+		// naming the session. The tick reads the index and ingests the cold log
+		// without waiting for the 60 s full scan.
+		writeFile("cold.events.jsonl", coldLine+record("cold2", 101))
+		writeFile(eventIngestHotIndexFile, `{"session_id":"cold","ts":101}`+"\n")
+		Expect(job.tick(ctx, state, false)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"cold2"}))
+
+		// The index line is consumed once: the next tick sees no new line.
+		writeFile("cold.events.jsonl", coldLine+record("cold2", 101)+record("cold3", 102))
+		Expect(job.tick(ctx, state, false)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"cold2"}))
+	})
+
+	It("ignores a hot-index line that names no valid session", func() {
+		writeFile("s1.events.jsonl", record("a", 100))
+		state := newEventIngestRunState()
+		Expect(job.fullPass(ctx, state)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"a"}))
+
+		writeFile(eventIngestHotIndexFile, `{"session_id":"../escape","ts":101}`+"\n")
+		Expect(job.tick(ctx, state, false)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"a"}))
+	})
+
 	It("runs a full pass on the backstop to pick up a newly created log", func() {
 		writeFile("s1.events.jsonl", record("a", 100))
 		state := newEventIngestRunState()

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bborbe/errors"
 	"github.com/golang/glog"
@@ -179,9 +180,28 @@ func marshalJSON(v any) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// appendEvent appends one JSON object as a line to the session's event log.
+// HotIndexFile is the small append-only index of session ids whose event log
+// was just written. The ingest job reads it on every 2 s tick and adds the
+// named logs to its hot set, so a session that has been quiet for longer than
+// the hot window still has its next event picked up within one tick instead of
+// waiting for the 60 s full directory scan — the lag that left a permission
+// card created after its gate had already cleared, with no question id.
+const HotIndexFile = "hot.jsonl"
+
+// hotIndexEntry is one line of HotIndexFile.
+type hotIndexEntry struct {
+	SessionID string  `json:"session_id"`
+	TS        float64 `json:"ts"`
+}
+
+// appendEvent appends one JSON object as a line to the session's event log and
+// signals the ingest job through HotIndexFile that this session is active now.
 func appendEvent(stateDir, sessionID string, record any) {
 	appendStateLine(stateDir, eventsPath(sessionID), record)
+	appendStateLine(stateDir, HotIndexFile, hotIndexEntry{
+		SessionID: sessionID,
+		TS:        float64(time.Now().Unix()),
+	})
 }
 
 // appendStateLine appends one JSON object as a line to a file in the state dir.
