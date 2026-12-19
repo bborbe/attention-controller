@@ -92,8 +92,13 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	mode := flags.String("mode", string(deploy.InstallMode), "entry point: install or reload")
 	bin := flags.String(
-		"bin", "",
-		"installed binary path (default: ProgramArguments[0] from the launchd plist)",
+		"bin",
+		"",
+		"installed binary path (default: the Go binary the plist's ProgramArguments[0] resolves to, following a shell shim)",
+	)
+	guardInstall := flags.String(
+		"guard-install", "",
+		"refuse when the launchd job runs a different binary than this install destination",
 	)
 	expect := flags.String(
 		"expect", "",
@@ -127,6 +132,9 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 		}
 		*bin = resolved
 	}
+	if *guardInstall != "" {
+		return runGuardInstall(ctx, *bin, *guardInstall)
+	}
 	if *prev == "" {
 		*prev = *bin + ".prev"
 	}
@@ -157,6 +165,21 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	return driver.Run(ctx)
 }
 
+// runGuardInstall checks that the install destination is the binary the launchd
+// job executes: Healthy when they match, Aborted naming both paths when they do
+// not. It runs before the driver so a mismatch never restarts anything.
+func runGuardInstall(ctx context.Context, jobBinary, dest string) (deploy.Outcome, error) {
+	if err := deploy.GuardInstallPath(ctx, jobBinary, dest); err != nil {
+		return deploy.Aborted, err
+	}
+	_, _ = fmt.Fprintf(
+		os.Stdout,
+		"install destination matches the launchd job binary: %s\n",
+		filepath.Clean(dest),
+	)
+	return deploy.Healthy, nil
+}
+
 // newProber builds the board prober for a base URL.
 func newProber(board string) *deploy.HTTPProber {
 	base := strings.TrimSuffix(board, "/")
@@ -168,14 +191,19 @@ func newProber(board string) *deploy.HTTPProber {
 }
 
 // resolveBin returns the installed binary path: an explicit -bin wins, otherwise
-// the path is read from the launchd plist's ProgramArguments[0] so a brew-cask
-// install (which runs the cask symlink, not ~/.local/bin) resolves the binary
-// the job actually executes.
+// the path is read from the launchd plist's ProgramArguments[0] and followed
+// through a shell shim to the Go binary the job actually executes, so a
+// brew-cask install behind a sign-at-launch shim resolves the cask binary
+// rather than the shim script (which carries no Go build identity).
 func resolveBin(ctx context.Context, flagValue, plist string) (string, error) {
 	if flagValue != "" {
 		return flagValue, nil
 	}
-	resolved, err := deploy.ProgramPath(ctx, plist)
+	program, err := deploy.ProgramPath(ctx, plist)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "resolve installed binary from %s failed", plist)
+	}
+	resolved, err := deploy.ResolveProgram(ctx, program)
 	if err != nil {
 		return "", errors.Wrapf(ctx, err, "resolve installed binary from %s failed", plist)
 	}

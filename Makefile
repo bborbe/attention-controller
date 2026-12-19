@@ -483,8 +483,25 @@ install-gate-guard:
 	done
 	launchctl bootstrap "gui/$(shell id -u)" "$(GATE_GUARD_PLIST)"
 
+# Refuses `make install` when the launchd job runs a different binary than the
+# path `install-bin` writes. On this Mac the job runs the sign-at-launch shim
+# (~/.local/bin/attention-controller.sh), whose source binary is the Homebrew
+# cask symlink /opt/homebrew/bin/attention-controller — not $(INSTALL_BIN).
+# Installing to a path the job never runs would leave the job on the old build
+# and the readiness gate would fail forever, so the guard runs BEFORE anything
+# is built, signed or written and names both paths.
+.PHONY: install-guard
+install-guard: launchd-migrate-legacy
+	@test -f "$(LAUNCHD_PLIST)" || { echo "plist not installed: $(LAUNCHD_PLIST)" >&2; exit 1; }
+	go run -mod=mod ./cmd/deploy \
+		-label="$(LAUNCHD_LABEL)" \
+		-plist="$(LAUNCHD_PLIST)" \
+		-guard-install="$(INSTALL_BIN)"
+
 .PHONY: install
-install: install-bin
+install:
+	$(MAKE) install-guard
+	$(MAKE) install-bin
 	$(MAKE) launchd-baseline
 	$(MAKE) launchd-reload DEPLOY_MODE=install EXPECT="$(shell git rev-parse HEAD)"
 
