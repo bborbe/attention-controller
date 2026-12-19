@@ -200,6 +200,14 @@ const eventIngestHotWindow = 10 * time.Minute
 // fsnotify elsewhere.
 var newEventIngestFSWatcher = newTaskDirWatcher
 
+// eventIngestWatcherAllowed is a test seam over the build-tagged
+// eventIngestWatcherUsable constant. Production reads the constant: on a
+// darwin build without cgo the only taskDirWatcher backend is fsnotify's kqueue
+// one, which re-lists and lstats every entry in the state directory on each
+// change — so the event-ingest job runs without a watcher and relies on the
+// hot-set tick plus the 60 s backstop.
+var eventIngestWatcherAllowed = eventIngestWatcherUsable
+
 // Run ingests until the context is cancelled.
 //
 // The watcher narrows each tick to the event logs that changed since the
@@ -265,6 +273,13 @@ func (j *eventIngestJob) Run(ctx context.Context) error {
 // the caller falls back to a full pass every tick.
 func (j *eventIngestJob) openWatcher() taskDirWatcher {
 	if j.stateDir == "" {
+		return nil
+	}
+	if !eventIngestWatcherAllowed {
+		glog.V(1).Infof(
+			"job=attention-watcher action=ingest_watch_disabled dir=%s reason=watcher-not-usable-on-this-build",
+			j.stateDir,
+		)
 		return nil
 	}
 	watcher, err := newEventIngestFSWatcher(j.stateDir)
