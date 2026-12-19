@@ -626,11 +626,17 @@ func (s *StoreEventSink) bindGateRequestID(
 // a tab (`docs/session-record.md` § The question id — the CS record writer
 // reads it from the transcript), and this sink reads it at creation.
 //
-// ⚠️ The join is time-guarded, never "the record's current question": a record
-// that has moved on to a LATER question must not lend that question's id to an
-// earlier card. The open question's `opened_at` must sit within the same ask
-// window the wrapper probe uses; the closed question's id is used only when no
-// question is open on the record at all.
+// ⚠️ The join is an EXACT IDENTITY, never "the record's current question" and
+// never a time window. The record's question id for a tab question whose hook
+// line carries no `tool_use_id` is the open line's own item id
+// (`claude-supervisor` `pkg/tab_record.go` `tabQuestionIDForOpen`), which is
+// this event's `ItemID`; the closed question's id is the same open line's item
+// id (`tabQuestionIDForOpen`). A lagging record that still shows an earlier
+// question — or has already moved on to a later one — carries a different id
+// and lends nothing. A window cannot tell those apart: a question opened
+// seconds either side of the ask sits inside any practical window, and
+// stamping another question's id onto a card makes the reconciler retire a
+// live card.
 func (s *StoreEventSink) bindQuestionIDFromRecord(
 	ctx context.Context,
 	record EventIngestRecord,
@@ -640,25 +646,28 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 		return
 	}
 	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
-	if err != nil || !found {
+	if err != nil {
+		glog.V(2).Infof(
+			"job=attention-watcher action=tab_question_record item=%s session=%s get failed: %v",
+			record.ItemID,
+			record.SessionID,
+			err,
+		)
+		return
+	}
+	if !found {
 		return
 	}
 	if rec.SessionType != TabSessionRecordSessionType {
 		return
 	}
-	if rec.Question != nil && rec.Question.ID != "" {
-		if rec.Question.OpenedAt == nil || record.TS == nil {
-			return
+	if rec.Question != nil {
+		if rec.Question.ID == record.ItemID {
+			request.QuestionID = rec.Question.ID
 		}
-		ask := time.Unix(int64(*record.TS), 0)
-		opened := rec.Question.OpenedAt.Time()
-		if opened.Before(ask.Add(-gateAskSkew)) || opened.After(ask.Add(gateAskLag)) {
-			return
-		}
-		request.QuestionID = rec.Question.ID
 		return
 	}
-	if rec.Question == nil && rec.Closed != nil && rec.Closed.QuestionID != "" {
+	if rec.Closed != nil && rec.Closed.QuestionID == record.ItemID {
 		request.QuestionID = rec.Closed.QuestionID
 	}
 }
