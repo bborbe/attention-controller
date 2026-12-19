@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.5
 
 - perf: **who-needs-me stops globbing and stat-ing the attention state dir on every request.** `whoNeedsMeCaches.cachedDirEntries` lists the state dir once with the bulk directory scan and reuses the listing while the directory mtime is unchanged and the entry is younger than 2 s; `loadNeeds`/`loadTools` filter the cached listing by suffix instead of calling `filepath.Glob` three times per request, and `eventLogInWindow` reads the scanned per-file mtime instead of calling `os.Stat` per event log. New/removed/renamed entries are seen on the next read (dir mtime moves); an in-place file modification refreshes the scanned mtime within 2 s, while the per-file fold cache still keys on the file's own size+mtime so an append to a listed file is seen immediately. The who-needs-me reader now uses `NewTranscriptReaderWithStatCache` (2 s transcript path/stat freshness). Change set: `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-sections.go`, `pkg/transcript-reader.go`, `main.go`, `pkg/who-needs-me-dircache_internal_test.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
