@@ -1569,6 +1569,7 @@ func (a *application) addAttentionWatcherJobs(
 	)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
+		sessionRecords,
 	)
 
 	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)

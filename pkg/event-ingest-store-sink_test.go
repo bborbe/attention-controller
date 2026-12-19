@@ -85,6 +85,20 @@ func (p fakeGateProber) Probe(
 	return p.state, p.session
 }
 
+// fakeSessionRecordReader serves one session record to the sink's tab
+// question-id fallback.
+type fakeSessionRecordReader struct {
+	record pkg.SessionRecord
+	found  bool
+}
+
+func (f fakeSessionRecordReader) Get(
+	_ context.Context,
+	_ string,
+) (pkg.SessionRecord, bool, error) {
+	return f.record, f.found, nil
+}
+
 var _ = Describe("StoreEventSink", func() {
 	var ctx context.Context
 	var store *recordingIngestStore
@@ -340,6 +354,103 @@ var _ = Describe("StoreEventSink", func() {
 
 		Expect(store.requests[0].QuestionID).To(BeEmpty(),
 			"without a ts there is no turn key to synthesise the closer id from")
+	})
+
+	tabRecord := func(question *pkg.SessionRecordQuestion, closed *pkg.SessionRecordClosed) pkg.SessionRecord {
+		return pkg.SessionRecord{
+			SessionID:   "sid-1",
+			SessionType: pkg.TabSessionRecordSessionType,
+			Question:    question,
+			Closed:      closed,
+		}
+	}
+	openedAt := func(offset time.Duration) *libtime.DateTime {
+		at := libtime.DateTime(time.Unix(askUnix, 0).Add(offset))
+		return &at
+	}
+	recordSink := func(rec pkg.SessionRecord) pkg.EventIngestSink {
+		return pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(fakeSessionRecordReader{
+				record: rec,
+				found:  true,
+			}),
+		)
+	}
+
+	It("stamps a tab permission card's question id from the record's open question", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "rec-q-1",
+				Kind:     "permission",
+				OpenedAt: openedAt(time.Second),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("rec-q-1"),
+			"a tab session has no wrapper park to probe; the session record carries its question id")
+	})
+
+	It("stamps a tab choice card's question id from the record's open question", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "rec-q-2",
+				Kind:     "question",
+				OpenedAt: openedAt(time.Second),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("question", "which one?", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("rec-q-2"))
+	})
+
+	It("does not lend a later question's id to an earlier tab card", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "rec-q-later",
+				Kind:     "question",
+				OpenedAt: openedAt(time.Minute),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("question", "which one?", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"the record moved on to a later question; its id is not this card's")
+	})
+
+	It("stamps a tab card from the record's closed question when none is open", func() {
+		sink := recordSink(
+			tabRecord(nil, &pkg.SessionRecordClosed{QuestionID: "rec-q-closed", By: "pane"}),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("rec-q-closed"))
+	})
+
+	It("does not use the record fallback for a headless session", func() {
+		rec := tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "rec-q-1",
+				Kind:     "permission",
+				OpenedAt: openedAt(time.Second),
+			},
+			nil,
+		)
+		rec.SessionType = pkg.HeadlessSessionRecordSessionType
+		sink := recordSink(rec)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a headless card binds through the wrapper park; a stale record must not lend an id")
 	})
 
 	It("stamps the wrapper's own statement of the session mode", func() {

@@ -90,11 +90,23 @@ type eventIngestStore interface {
 // this owns the schema. Both are tested separately because the tailing rules
 // must not change and the schema mapping changes most often.
 type StoreEventSink struct {
-	store       eventIngestStore
-	resolveKind EventIngestProducerKindResolver
-	ledger      eventIngestSessionLedger
-	stateDir    string
-	prober      eventIngestGateProber
+	store          eventIngestStore
+	resolveKind    EventIngestProducerKindResolver
+	ledger         eventIngestSessionLedger
+	stateDir       string
+	prober         eventIngestGateProber
+	sessionRecords eventIngestSessionRecordReader
+}
+
+// eventIngestSessionRecordReader is the slice of the session-record store the
+// sink reads to stamp a tab question card's `question_id` at creation.
+//
+// ⚠️ It reads the session record, the question-id authority for a tab session
+// (the hook line carries no `tool_use_id` and there is no wrapper park to
+// probe). A nil reader leaves the previous behaviour: a tab card is created
+// with an empty id and the reconciler closes it as `question_closed`.
+type eventIngestSessionRecordReader interface {
+	Get(ctx context.Context, sessionID string) (SessionRecord, bool, error)
 }
 
 // eventIngestGateProber resolves the wrapper's pending request id for a session,
@@ -189,6 +201,25 @@ type eventIngestProberOption struct {
 func (o eventIngestProberOption) applyStoreEventSinkOption(sink *StoreEventSink) {
 	if sink.prober == nil && o.prober != nil {
 		sink.prober = o.prober
+	}
+}
+
+// WithEventIngestSessionRecordReader attaches the session-record store the
+// sink reads to stamp a tab question card's `question_id` at creation. A nil
+// reader leaves tab cards as before (empty id).
+func WithEventIngestSessionRecordReader(
+	reader eventIngestSessionRecordReader,
+) StoreEventSinkOption {
+	return eventIngestSessionRecordOption{reader: reader}
+}
+
+type eventIngestSessionRecordOption struct {
+	reader eventIngestSessionRecordReader
+}
+
+func (o eventIngestSessionRecordOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.sessionRecords == nil && o.reader != nil {
+		sink.sessionRecords = o.reader
 	}
 }
 
@@ -575,6 +606,66 @@ const gateAskLag = 30 * time.Second
 // ask by more than gateAskSkew nor trail it by more than gateAskLag). A card
 // that fails either check is left UNBOUND, never bound to "the current park".
 func (s *StoreEventSink) bindGateRequestID(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) {
+	s.bindGateRequestIDFromWrapper(ctx, record, request)
+	if request.QuestionID == "" {
+		s.bindQuestionIDFromRecord(ctx, record, request)
+	}
+}
+
+// bindQuestionIDFromRecord stamps the question id a tab session's record
+// carries when the hook line and the wrapper probe could not supply one.
+//
+// ⚠️ A tab session is not wrapper-managed (there is no park to probe) and its
+// hook line carries no `tool_use_id`, so before this fallback a tab question
+// card was created with an empty `question_id` (27 of the 49 mismatches in the
+// 2026-12-19 SC5 reading). The session record IS the question-id authority for
+// a tab (`docs/session-record.md` § The question id — the CS record writer
+// reads it from the transcript), and this sink reads it at creation.
+//
+// ⚠️ The join is time-guarded, never "the record's current question": a record
+// that has moved on to a LATER question must not lend that question's id to an
+// earlier card. The open question's `opened_at` must sit within the same ask
+// window the wrapper probe uses; the closed question's id is used only when no
+// question is open on the record at all.
+func (s *StoreEventSink) bindQuestionIDFromRecord(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) {
+	if s.sessionRecords == nil || record.SessionID == "" || request.QuestionID != "" {
+		return
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil || !found {
+		return
+	}
+	if rec.SessionType != TabSessionRecordSessionType {
+		return
+	}
+	if rec.Question != nil && rec.Question.ID != "" {
+		if rec.Question.OpenedAt == nil || record.TS == nil {
+			return
+		}
+		ask := time.Unix(int64(*record.TS), 0)
+		opened := rec.Question.OpenedAt.Time()
+		if opened.Before(ask.Add(-gateAskSkew)) || opened.After(ask.Add(gateAskLag)) {
+			return
+		}
+		request.QuestionID = rec.Question.ID
+		return
+	}
+	if rec.Question == nil && rec.Closed != nil && rec.Closed.QuestionID != "" {
+		request.QuestionID = rec.Closed.QuestionID
+	}
+}
+
+// bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
+// harness tool-use id on the request from the wrapper's own park state.
+func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
