@@ -85,20 +85,6 @@ func (p fakeGateProber) Probe(
 	return p.state, p.session
 }
 
-// fakeSessionRecordReader serves one session record to the sink's tab
-// question-id fallback.
-type fakeSessionRecordReader struct {
-	record pkg.SessionRecord
-	found  bool
-}
-
-func (f fakeSessionRecordReader) Get(
-	_ context.Context,
-	_ string,
-) (pkg.SessionRecord, bool, error) {
-	return f.record, f.found, nil
-}
-
 var _ = Describe("StoreEventSink", func() {
 	var ctx context.Context
 	var store *recordingIngestStore
@@ -369,12 +355,11 @@ var _ = Describe("StoreEventSink", func() {
 		return &at
 	}
 	recordSink := func(rec pkg.SessionRecord) pkg.EventIngestSink {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(rec, true, nil)
 		return pkg.NewStoreEventSink(
 			store, nil,
-			pkg.WithEventIngestSessionRecordReader(fakeSessionRecordReader{
-				record: rec,
-				found:  true,
-			}),
+			pkg.WithEventIngestSessionRecordReader(recordStore),
 		)
 	}
 
@@ -460,6 +445,46 @@ var _ = Describe("StoreEventSink", func() {
 
 		Expect(store.requests[0].QuestionID).To(BeEmpty(),
 			"the record's closed question is an earlier question, not this event's item")
+	})
+
+	It("stamps the closed question when the record carries a kind none question", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{Kind: pkg.NoSessionRecordQuestionKind},
+			&pkg.SessionRecordClosed{QuestionID: "iid-1", By: "pane"},
+		))
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"),
+			"a question object with kind none is not an open question; the closed question still stamps")
+	})
+
+	It("leaves the question id empty when the record lookup fails", func() {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(pkg.SessionRecord{}, false, fmt.Errorf("record store down"))
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a failed lookup must not fail the ingest and must not guess an id")
+	})
+
+	It("leaves the question id empty when the session has no record", func() {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(pkg.SessionRecord{}, false, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"no record means no id to stamp; the card stays open with an empty question_id")
 	})
 
 	It("does not use the record fallback for a headless session", func() {

@@ -636,7 +636,8 @@ func (s *StoreEventSink) bindGateRequestID(
 // and lends nothing. A window cannot tell those apart: a question opened
 // seconds either side of the ask sits inside any practical window, and
 // stamping another question's id onto a card makes the reconciler retire a
-// live card.
+// live card. A non-nil `question` object with kind `none` is not an open
+// question (`IsOpen`), so the closed question still stamps.
 func (s *StoreEventSink) bindQuestionIDFromRecord(
 	ctx context.Context,
 	record EventIngestRecord,
@@ -661,7 +662,7 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 	if rec.SessionType != TabSessionRecordSessionType {
 		return
 	}
-	if rec.Question != nil {
+	if rec.Question != nil && rec.Question.IsOpen() {
 		if rec.Question.ID == record.ItemID {
 			request.QuestionID = rec.Question.ID
 		}

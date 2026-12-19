@@ -182,8 +182,9 @@ wrapper's per-call, clock-minted value and cannot survive a resume.
 
 For a tab question whose hook line carries no `tool_use_id` (and is not a closer), the id is
 stamped from the session record: the record's open `question.id`, or its `closed.question_id` when
-no question is open, but only when that id is the event's own `ItemID` — the hook open line's item
-id, which is what the record carries for such a question. The join is that exact identity, never a
+no question is open (a `question` object with kind `none` is not open), but only when that id is
+the event's own `ItemID` — the hook open line's item id, which is what the record carries for such
+a question. The join is that exact identity, never a
 time window: a record that still shows an earlier question, or has moved on to a later one, carries
 a different id and lends nothing.
 
