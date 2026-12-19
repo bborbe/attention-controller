@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.8
 
 - fix: **the deploy gate follows a sign-at-launch shim to its source binary, and `make install` refuses when the job runs a different binary.** `pkg/deploy.ResolveProgram` follows a plist `ProgramArguments[0]` that is a shell shim to its last (fallback) `exec` target — the source binary the shim copies and signs at launch, not the stale `.signed` copy it execs first — so `cmd/deploy` reads a Go build identity instead of failing `buildinfo.ReadFile` on the shim script; `make install` runs a new `install-guard` target before `install-bin` (`cmd/deploy -guard-install`) that compares the job's resolved binary with `$(INSTALL_BIN)` and exits non-zero naming both paths when they differ (on this Mac the job runs the shim → `/opt/homebrew/bin/attention-controller`, not `~/.local/bin/attention-controller`). Change set: `pkg/deploy/shim.go`, `pkg/deploy/guard.go`, `pkg/deploy/shim_test.go`, `cmd/deploy/main.go`, `cmd/deploy/main_test.go`, `Makefile`, `README.md`, `CHANGELOG.md`. Task: c239db50-5dcc-494d-ab9c-844e865ea85f
 
