@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.6
 
 - perf: **the event-ingest job stops opening the fsnotify/kqueue directory watcher on a darwin build without cgo.** `eventIngestJob.openWatcher` returns nil immediately when the new build-tagged `eventIngestWatcherUsable` constant is false (`darwin && !cgo`, where the only compiled-in `taskDirWatcher` backend is fsnotify's kqueue one and its `dirChange` re-lists and lstats every entry in the 9,264-entry attention state dir on each change — 75.8% of daemon CPU in a 30 s profile on v0.168.4); the hot-set 2 s tick, 60 s bulk-scan backstop, watcher type, and `newSessionHeartbeatFSWatcher` are unchanged. The watcher-path specs override the constant through the `eventIngestWatcherAllowed` test seam so they still exercise the watcher on every platform. Change set: `pkg/event-ingest.go`, `pkg/event-ingest-watcher-darwin_nocgo.go`, `pkg/event-ingest-watcher-default.go`, `pkg/event-ingest-watcher_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
