@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -111,6 +112,20 @@ var _ = Describe("Event ingest watcher", func() {
 		go func() { done <- job.Run(ctx) }()
 	}
 
+	// useWatcherSeam overrides the build-tagged watcher usability so the watcher
+	// paths are exercised on every platform, including darwin && !cgo where the
+	// production build disables the watcher.
+	useWatcherSeam := func(watcher taskDirWatcher, err error) {
+		eventIngestWatcherAllowed = true
+		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
+			return watcher, err
+		}
+		DeferCleanup(func() {
+			eventIngestWatcherAllowed = eventIngestWatcherUsable
+			newEventIngestFSWatcher = newTaskDirWatcher
+		})
+	}
+
 	BeforeEach(func() {
 		ctx, cancel = context.WithCancel(context.Background())
 		stateDir = GinkgoT().TempDir()
@@ -128,10 +143,7 @@ var _ = Describe("Event ingest watcher", func() {
 
 	It("tails hot logs every tick and ingests watcher-reported new logs", func() {
 		watcher := newFakeEventIngestWatcher()
-		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
-			return watcher, nil
-		}
-		DeferCleanup(func() { newEventIngestFSWatcher = newTaskDirWatcher })
+		useWatcherSeam(watcher, nil)
 
 		writeLog("s1.events.jsonl", "a")
 		startRun(20 * time.Millisecond)
@@ -160,10 +172,7 @@ var _ = Describe("Event ingest watcher", func() {
 	})
 
 	It("tails the hot set every tick when the watcher cannot start", func() {
-		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
-			return nil, stderrors.New("watch unavailable")
-		}
-		DeferCleanup(func() { newEventIngestFSWatcher = newTaskDirWatcher })
+		useWatcherSeam(nil, stderrors.New("watch unavailable"))
 
 		writeLog("s1.events.jsonl", "a")
 		startRun(20 * time.Millisecond)
@@ -182,12 +191,42 @@ var _ = Describe("Event ingest watcher", func() {
 		Eventually(sink.openedItems, time.Second).Should(ContainElement("c"))
 	})
 
-	It("runs a full pass when the watcher reports an error", func() {
-		watcher := newFakeEventIngestWatcher()
+	It("skips the watcher when it is not usable and still ticks the hot set", func() {
+		eventIngestWatcherAllowed = false
+		DeferCleanup(func() { eventIngestWatcherAllowed = eventIngestWatcherUsable })
+		var calls atomic.Int32
 		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
-			return watcher, nil
+			calls.Add(1)
+			return newFakeEventIngestWatcher(), nil
 		}
 		DeferCleanup(func() { newEventIngestFSWatcher = newTaskDirWatcher })
+
+		job := &eventIngestJob{stateDir: stateDir, sink: sink, interval: time.Hour}
+		Expect(job.openWatcher()).To(BeNil())
+		Expect(calls.Load()).To(Equal(int32(0)))
+
+		writeLog("s1.events.jsonl", "a")
+		startRun(20 * time.Millisecond)
+		Eventually(sink.openedItems, time.Second).Should(ContainElement("a"))
+
+		appendLine := `{"item_id":"c","session_id":"s1","type":"open","kind":"permission","ts":101}` + "\n"
+		fh, err := os.OpenFile(
+			filepath.Join(stateDir, "s1.events.jsonl"),
+			os.O_APPEND|os.O_WRONLY,
+			0o600,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = fh.WriteString(appendLine)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fh.Close()).To(Succeed())
+		Eventually(sink.openedItems, time.Second).Should(ContainElement("c"))
+
+		Expect(calls.Load()).To(Equal(int32(0)))
+	})
+
+	It("runs a full pass when the watcher reports an error", func() {
+		watcher := newFakeEventIngestWatcher()
+		useWatcherSeam(watcher, nil)
 
 		writeLog("s1.events.jsonl", "a")
 		startRun(20 * time.Millisecond)
@@ -202,10 +241,7 @@ var _ = Describe("Event ingest watcher", func() {
 
 	It("retries a file whose previous pass failed without another event", func() {
 		watcher := newFakeEventIngestWatcher()
-		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
-			return watcher, nil
-		}
-		DeferCleanup(func() { newEventIngestFSWatcher = newTaskDirWatcher })
+		useWatcherSeam(watcher, nil)
 
 		sink.setErr(stderrors.New("store down"))
 		startRun(20 * time.Millisecond)
@@ -219,10 +255,7 @@ var _ = Describe("Event ingest watcher", func() {
 
 	It("keeps going when a watched file no longer exists", func() {
 		watcher := newFakeEventIngestWatcher()
-		newEventIngestFSWatcher = func(string) (taskDirWatcher, error) {
-			return watcher, nil
-		}
-		DeferCleanup(func() { newEventIngestFSWatcher = newTaskDirWatcher })
+		useWatcherSeam(watcher, nil)
 
 		startRun(20 * time.Millisecond)
 		watcher.events <- filepath.Join(stateDir, "ghost.events.jsonl")
