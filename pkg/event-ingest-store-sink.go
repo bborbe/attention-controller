@@ -673,6 +673,27 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 	}
 }
 
+// gateBindRetryInterval is how long the creation-time bind waits between
+// wrapper probes while the park for a permission ask is not visible yet.
+//
+// ⚠️ The wrapper registers a park when its permission tool receives the call,
+// which the harness makes AFTER it emits the PermissionRequest hook event. The
+// event ingest can therefore consume the event before the park is registered:
+// measured 2026-12-20 on v0.168.9, a headless permission card was created 0.36 s
+// after the ask while the wrapper still held the previous park, so the bind
+// missed and the card carried an empty `question_id` for its whole life (1
+// mismatch in the first 2.6 h of the 24 h SC5 window). The bind is the card's
+// only chance to learn the park's `tool_use_id`, so a miss is retried for a
+// short bounded window before the card is created unbound.
+const gateBindRetryInterval = 250 * time.Millisecond
+
+// gateBindRetryBound bounds both the re-probe wait and the age of an ask worth
+// re-probing. The wrapper registers a park right after the ask, so a park that
+// has not appeared within this window is not this ask's; an event older than
+// this belongs to a park that is already gone and re-probing it would only hold
+// the ingest loop.
+const gateBindRetryBound = 3 * time.Second
+
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
 func (s *StoreEventSink) bindGateRequestIDFromWrapper(
@@ -696,35 +717,58 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
 		return
 	}
-	state, session := s.prober.Probe(ctx, record.SessionID)
-	if state != WrapperProbeOK || session == nil {
-		return
+	deadline := time.Now().Add(gateBindRetryBound)
+	for {
+		state, session := s.prober.Probe(ctx, record.SessionID)
+		if state != WrapperProbeOK || session == nil {
+			return
+		}
+		// The wrapper's own statement about the session is a declaration, not a
+		// guess: stamp it whenever the wrapper knows the session at all, so the
+		// claimless-answer predicate has a value to read even for a card that
+		// cannot be bound.
+		s.stampWorkerMode(session, request)
+		if bindQuestionFromPark(record, request, session.Question) {
+			return
+		}
+		// The park may still be registering — the wrapper's permission tool
+		// registers it right after the hook event — so re-probe for a short
+		// bounded window while the ask is still fresh. An old event, or one with
+		// no ask time, has no park to wait for.
+		if !gateBindRetryWorthwhile(record) || !time.Now().Before(deadline) || ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(gateBindRetryInterval):
+		}
 	}
-	// The wrapper's own statement about the session is a declaration, not a
-	// guess: stamp it whenever the wrapper knows the session at all, so the
-	// claimless-answer predicate has a value to read even for a card that
-	// cannot be bound.
-	s.stampWorkerMode(session, request)
-	if record.TS == nil {
+}
+
+// bindQuestionFromPark stamps the wrapper's request id and harness tool-use id
+// when the park is this ask's, and reports whether it bound.
+func bindQuestionFromPark(
+	record EventIngestRecord,
+	request *PushRequest,
+	question *WrapperQuestion,
+) bool {
+	if record.TS == nil || question == nil {
 		// No ask time: the park cannot be proven to be this ask, and guessing
 		// is the defect. Leave it unbound; the arm fails closed.
-		return
+		return false
 	}
-	if session.Question == nil {
-		return
-	}
-	question := session.Question
 	if question.RequestID == "" || question.RequestID == request.RequestID {
-		return
+		return false
 	}
 	if !gateToolUseIDMatches(record.ToolUseID, question.ToolUseID) {
-		return
+		return false
 	}
 	if !gateParkMatches(record, question) {
-		return
+		return false
 	}
 	if !gateAskTimeMatches(*record.TS, question.RequestedAt) {
-		return
+		return false
 	}
 	request.RequestID = question.RequestID
 	// ⚠️ The park's own `tool_use_id` is the value the record's `question.id` is
@@ -735,6 +779,16 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	if question.ToolUseID != "" {
 		request.QuestionID = question.ToolUseID
 	}
+	return true
+}
+
+// gateBindRetryWorthwhile reports whether the ask is young enough that its
+// wrapper park may still be registering.
+func gateBindRetryWorthwhile(record EventIngestRecord) bool {
+	if record.TS == nil {
+		return false
+	}
+	return time.Since(time.Unix(int64(*record.TS), 0)) <= gateBindRetryBound
 }
 
 // isCloserRecord reports whether the record is a Stop closer: a question item
