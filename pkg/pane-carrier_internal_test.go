@@ -21,9 +21,9 @@ type fakePaneWriter struct {
 	// sessionPanes scripts the wrapper's session→pane resolver.
 	sessionPanes map[string]SessionPaneResult
 	entries      map[string]SessionEntry
-	panes      map[int]Pane
-	listErr    error
-	composer   map[int]ComposerState
+	panes        map[int]Pane
+	listErr      error
+	composer     map[int]ComposerState
 	// composerLine is the text the composer holds when it is busy.
 	composerLine map[int]string
 	// swallowEnter models the TUI dropping the `\r`: the composer keeps the

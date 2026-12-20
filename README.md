@@ -277,6 +277,7 @@ Every call between claude-supervisor and attention-controller is an HTTP route w
 | GET | /api/1.0/sessions | attention-controller → claude-supervisor | List sessions |
 | POST | /api/1.0/sessions | attention-controller → claude-supervisor | Resume a session |
 | GET | /api/1.0/sessions/{sessionID} | attention-controller → claude-supervisor | Probe one session |
+| GET | /api/1.0/sessions/{sessionID}/pane | attention-controller → claude-supervisor | Resolve the session's WezTerm pane (dtach-aware) |
 | POST | /api/1.0/sessions/{sessionID}/answer | attention-controller → claude-supervisor | Deliver an answer |
 | POST | /api/1.0/sessions/{sessionID}/message | attention-controller → claude-supervisor | Post a turn |
 | GET | /api/1.0/sweep/subjects | attention-controller → claude-supervisor | List sweep subjects |

@@ -344,42 +344,51 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		) {
 			continue
 		}
-		report, err := j.store.Delivery(ctx, item.ItemID)
-		if err != nil {
-			glog.Warningf(
-				"job=attention-watcher action=bound_read_error item=%s error=%v",
-				item.ItemID,
-				err,
-			)
-			continue
-		}
-		if j.settleDeliveredHeld(ctx, item, report) {
-			continue
-		}
-		// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
-		// arrived. Never mark it undeliverable and never reopen it before
-		// reconciliation — that is SC2's contract. Without this the bound reopens
-		// a card the marker deliberately left answerable-but-ambiguous.
-		if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
-			continue
-		}
-		// Mark first, but ONLY for a report the reopen predicate accepts: the
-		// marker rewrites the carrier, so marking a refuse or a hold would make the
-		// next tick misread it. #395's rule keeps an overdue card visible; the
-		// reopen below is the extra step for a genuine non-delivery.
-		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
-		// ⚠️ NOT settled. Settling here records the card as answered after the
-		// bound expires, which is exactly the harm this goal exists to remove: the
-		// operator's verdict left the board while the worker was never released,
-		// and nothing re-asks. Only a CONFIRMED delivery settles (the branch above);
-		// an overdue card is marked undeliverable and stays visible.
-		//
-		// ⚠️ A RECOVERABLE BLOCKER keeps the answer ACTIVE past the bound: the
-		// session exists and may come back, so reopening would clear the answer
-		// the returning session still needs. See recoverableBlocker.
-		if reopenableReport(report) && !recoverableBlocker(report) {
-			j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
-		}
+		j.resolveOverdueHeld(ctx, item)
+	}
+}
+
+// resolveOverdueHeld settles, marks or reopens ONE overdue held card: it reads
+// the card's delivery report and applies the bound's outcome.
+//
+// Extracted from closeOverdueHeld to keep that function inside the gocognit
+// ceiling; the decision logic is unchanged.
+func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item) {
+	report, err := j.store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=bound_read_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return
+	}
+	if j.settleDeliveredHeld(ctx, item, report) {
+		return
+	}
+	// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
+	// arrived. Never mark it undeliverable and never reopen it before
+	// reconciliation — that is SC2's contract. Without this the bound reopens
+	// a card the marker deliberately left answerable-but-ambiguous.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return
+	}
+	// Mark first, but ONLY for a report the reopen predicate accepts: the
+	// marker rewrites the carrier, so marking a refuse or a hold would make the
+	// next tick misread it. #395's rule keeps an overdue card visible; the
+	// reopen below is the extra step for a genuine non-delivery.
+	j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
+	// ⚠️ NOT settled. Settling here records the card as answered after the
+	// bound expires, which is exactly the harm this goal exists to remove: the
+	// operator's verdict left the board while the worker was never released,
+	// and nothing re-asks. Only a CONFIRMED delivery settles (the branch above);
+	// an overdue card is marked undeliverable and stays visible.
+	//
+	// ⚠️ A RECOVERABLE BLOCKER keeps the answer ACTIVE past the bound: the
+	// session exists and may come back, so reopening would clear the answer
+	// the returning session still needs. See recoverableBlocker.
+	if reopenableReport(report) && !recoverableBlocker(report) {
+		j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
 	}
 }
 
@@ -514,7 +523,7 @@ func (j *attentionWatcherJob) parkReleased(
 // the detached-dtach / pane-gone blocker — rather than an exited process or a
 // busy composer.
 func parkIsNoPaneBlocker(reason string) bool {
-	return strings.Contains(strings.ToLower(reason), "no pane on ")
+	return strings.Contains(strings.ToLower(reason), noPaneReasonPrefix)
 }
 
 // readBoard reads the board and its delivery reports under storeReadTimeout.
@@ -1090,7 +1099,7 @@ func recoverableBlocker(report *DeliveryReport) bool {
 	}
 	reason := strings.ToLower(report.Reason)
 	for _, blocker := range []string{
-		"no pane on ",
+		noPaneReasonPrefix,
 		"has no live process with a tty",
 		"ended its turn and its process exited",
 		"is pane-less and its process exited",

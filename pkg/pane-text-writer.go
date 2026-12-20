@@ -659,6 +659,7 @@ func (w *wrapperPaneTextWriter) SessionPane(
 ) SessionPaneResult {
 	res, err := w.client.SessionPane(ctx, sessionID)
 	if err != nil {
+		glog.V(2).Infof("session pane %s failed: %v", sessionID, err)
 		return SessionPaneResult{}
 	}
 	return res

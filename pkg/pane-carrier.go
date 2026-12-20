@@ -44,6 +44,11 @@ const (
 // WITH the answer.
 const deliverPrefix = "Operator answer, via attention board:"
 
+// noPaneReasonPrefix opens the reason the pane carrier writes when no pane's
+// tty matches the session's. The watcher keys on it (recoverableBlocker and
+// parkIsNoPaneBlocker), so producer and consumers share this one literal.
+const noPaneReasonPrefix = "no pane on "
+
 // transcriptLagBytes is how far the transcript must have moved past a typing's
 // byte mark before an empty composer counts as proof the copy was SWALLOWED
 // rather than merely not yet flushed.
@@ -928,7 +933,7 @@ func (c *paneCarrier) paneForSession(
 	}
 	switch len(matches) {
 	case 0:
-		return 0, false, "no pane on " + want + " for session " + shortID(sessionID)
+		return 0, false, noPaneReasonPrefix + want + " for session " + shortID(sessionID)
 	case 1:
 		return matches[0], true, "resolved pane " + strconv.Itoa(
 			matches[0],
