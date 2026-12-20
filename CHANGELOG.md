@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.14
 
 - fix: **a state record citing a card the store no longer holds refuses with a named recovery instead of `FAILED: no such item`.** `attention-controller-approve-run` now confirms the cited card still exists before resuming it (`resumeCitedCard`); on `ErrItemNotFound` it prints a `REFUSED:` naming the recovery — a different `--cwd` is a fresh key and posts a fresh card — and exits 2 without posting or running anything. A record showing the payload already ran (`used_at` or a `consumed` entry) is refused as already consumed instead, and the live-citation resume path is unchanged. Documented in `--help` and `docs/approve-run-state.md`. Change set: `cmd/approve-run/main.go`, `cmd/approve-run/vanished_citation_test.go`, `docs/approve-run-state.md`, `CHANGELOG.md`. Task: 9f6cd4ac-8c78-4242-9b41-c703b2c08ac1
 
