@@ -146,6 +146,19 @@ type Item struct {
 	// Empty reads as operator (the fail-open default). Derived at raise and moved
 	// only by escalation. See the schema page.
 	Target Target `json:"target,omitempty"`
+	// RoutingReason is WHY Target holds what it holds: the branch of the
+	// resolver that decided it, one of AvailableRoutingReasons. ⚠️ COMPUTED by
+	// the controller and never accepted from a producer, exactly as Target is —
+	// it is written by the same resolver call that writes Target, so the reason
+	// and the target it explains are always stored together.
+	//
+	// It exists so a routing question is a field read rather than a replay of
+	// the resolver against a source tree that may no longer exist: measured
+	// 2026-12-12, 176 of 202 operator-targeted cards could not be explained
+	// because the serving store had run an unrecorded `version=dev` build. Absent
+	// on every item minted before the field existed; a reader renders that
+	// absence as absent and never guesses a value for it.
+	RoutingReason RoutingReason `json:"routing_reason,omitempty"`
 	// Subject names what this card is ABOUT when that is not the session that
 	// raised it — a manager's card about a task row it does not own. Stored as a
 	// kind, a vault and a page NAME; the path is resolved at render against the
@@ -490,6 +503,7 @@ func (i Item) Validate(ctx context.Context) error {
 		validation.Name("Questions", validation.HasValidationFunc(i.validateQuestions)),
 		validation.Name("AnswerMechanism", i.AnswerMechanism),
 		validation.Name("Target", i.Target),
+		validation.Name("RoutingReason", i.RoutingReason),
 		validation.Name("Decision", i.Decision),
 		validation.Name("Answer", validation.HasValidationFunc(i.validateAnswer)),
 		validation.Name("Answers", validation.HasValidationFunc(i.validateAnswers)),

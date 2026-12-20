@@ -56,10 +56,10 @@ func ParseApprovePayload(payload Payload) (command string, cwd string, ok bool) 
 //
 // ⚠️ This is a superset check on the classifier, not a replacement: it can only
 // move a card TOWARD the operator. A command with no operator word still needs
-// the classifier's manager/allowlist verdict (`approveCommandIsManager`) to
+// the classifier's manager/allowlist verdict (`approveCommandManagerVerdict`) to
 // reach a manager.
 //
-// A payload carrying no command returns false; `approveCommandIsManager` then
+// A payload carrying no command returns false; `approveCommandManagerVerdict` then
 // returns false too and the card stays with the operator, so the fail-open
 // direction is unchanged.
 func approveCommandIsOperatorOnly(payload Payload) bool {
