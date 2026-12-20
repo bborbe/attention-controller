@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	"errors"
+	"sync"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -149,6 +150,9 @@ var _ = Describe("manager wake job", func() {
 		live       map[string]bool
 		now        stdtime.Time
 		clock      libtime.CurrentDateTimeGetter
+		// clockMu guards now between the test goroutine (advance) and a Run
+		// goroutine reading the injected clock.
+		clockMu sync.Mutex
 	)
 
 	BeforeEach(func() {
@@ -171,6 +175,8 @@ var _ = Describe("manager wake job", func() {
 		store.WakeDeliveredSinceReturns(false, nil)
 		now = stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC)
 		clock = libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			clockMu.Lock()
+			defer clockMu.Unlock()
 			return libtime.DateTime(now)
 		})
 	})
@@ -193,6 +199,8 @@ var _ = Describe("manager wake job", func() {
 
 	// advance moves the injected clock forward.
 	advance := func(duration stdtime.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
 		now = now.Add(duration)
 	}
 

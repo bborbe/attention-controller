@@ -119,6 +119,30 @@ var _ = Describe("eventIngestJob cursor cache", func() {
 		Expect(job.IngestOnce(ctx)).To(Succeed())
 		Expect(sink.openedItems()).To(BeEmpty())
 	})
+
+	It("retries a transient cursor read error instead of latching empty cursors", func() {
+		line := `{"item_id":"i1","session_id":"s1","type":"open","kind":"permission","ts":100}` + "\n"
+		write("s1.events.jsonl", line)
+		// A directory where the cursor file belongs makes the read fail
+		// transiently (EISDIR, not "absent").
+		Expect(os.Mkdir(filepath.Join(stateDir, eventIngestCursorFile), 0o755)).To(Succeed())
+
+		job := NewEventIngestJob(stateDir, sink, nil, stdtime.Hour)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"i1"}))
+
+		// The cursor file becomes readable: the next pass must load it and see
+		// the event log already at its cursor, not re-forward the record.
+		Expect(os.Remove(filepath.Join(stateDir, eventIngestCursorFile))).To(Succeed())
+		body, err := json.Marshal(eventIngestCursors{
+			Offsets: map[string]int64{"s1.events.jsonl": int64(len(line))},
+			Marks:   map[string]float64{},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		write(eventIngestCursorFile, string(body))
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(HaveLen(1))
+	})
 })
 
 // isPermanentIngestError is the gate that decides whether the cursor may move
