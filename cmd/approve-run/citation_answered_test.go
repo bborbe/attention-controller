@@ -130,16 +130,81 @@ var _ = Describe("a citation answered with a non-helper option label", func() {
 		Expect(out.String()).To(ContainSubstring("carries no readable command"))
 	})
 
-	It("accepts an option label starting with no when the caller names it exactly", func() {
+	It("declines a decline label even when the caller names it exactly", func() {
 		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
 			return answeredCard("echo hi", dir, "not now"), nil
 		}
 		out := &bytes.Buffer{}
 		code := run(ctx, citationOptions(dir, store, run_, out, "not now"))
 
+		Expect(code).To(Equal(exitDeclined))
+		Expect(run_.calls).To(BeEmpty(), "a decline must never release execution")
+		Expect(out.String()).To(ContainSubstring("DECLINED: " + testItemID + " -- nothing ran"))
+	})
+
+	It("declines a card option the card marks as not recommended", func() {
+		item := answeredCard("echo hi", dir, "proceed")
+		item.Options = pkg.AnswerOptions{
+			{Label: "proceed", Recommended: true},
+			{Label: "later", Recommended: false},
+		}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "later"}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "later"))
+
+		Expect(code).To(Equal(exitDeclined))
+		Expect(run_.calls).To(BeEmpty(), "a non-recommended option must never release execution")
+		Expect(out.String()).To(ContainSubstring("DECLINED: " + testItemID + " -- nothing ran"))
+	})
+
+	It("executes a held open card carrying an answer stamp", func() {
+		now := libtime.NewCurrentDateTime().Now()
+		item := answeredCard("echo hi", dir, "approve")
+		item.State = pkg.OpenState
+		item.AnsweredAt = &now
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
 		Expect(code).To(Equal(exitOK))
 		Expect(run_.calls).To(Equal([]string{"echo hi"}))
-		Expect(out.String()).To(ContainSubstring("APPROVED: " + testItemID + " -- not now"))
+	})
+
+	It("executes an awaiting-evidence card answered with the expected option", func() {
+		item := answeredCard("echo hi", dir, "approve")
+		item.State = pkg.AwaitingEvidenceState
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
+		Expect(code).To(Equal(exitOK))
+		Expect(run_.calls).To(Equal([]string{"echo hi"}))
+	})
+
+	It("refuses when the answer changes to a different option while polling", func() {
+		approved := answeredCard("echo hi", dir, "approve")
+		changed := answeredCard("echo hi", dir, "maybe")
+		calls := 0
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			calls++
+			if calls == 1 {
+				return approved, nil
+			}
+			return changed, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(run_.calls).To(BeEmpty())
+		Expect(out.String()).To(ContainSubstring(`answered "maybe", expected "approve"`))
 	})
 
 	It("refuses a prose payload whose first backtick span is not the -cmd", func() {
@@ -205,44 +270,43 @@ var _ = Describe("citation refusal messages", func() {
 		run_ = &fakeRunner{}
 	})
 
-	It(
-		"says open for a card with no answer and names state/answer/expected when unreadable",
-		func() {
-			openItem := &pkg.Item{
-				ItemID:     pkg.ItemID(testItemID),
-				ProducerID: pkg.ProducerID("producer-1"),
-				State:      pkg.OpenState,
-			}
-			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
-				return openItem, nil
-			}
-			openOut := &bytes.Buffer{}
-			openCode := run(ctx, citationOptions(dir, store, run_, openOut, "approve"))
-			Expect(openCode).To(Equal(exitRefused))
-			Expect(openOut.String()).To(ContainSubstring("is open, not ANSWERED"))
+	It("says open for a card with no answer", func() {
+		openItem := &pkg.Item{
+			ItemID:     pkg.ItemID(testItemID),
+			ProducerID: pkg.ProducerID("producer-1"),
+			State:      pkg.OpenState,
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return openItem, nil
+		}
+		openOut := &bytes.Buffer{}
+		openCode := run(ctx, citationOptions(dir, store, run_, openOut, "approve"))
+		Expect(openCode).To(Equal(exitRefused))
+		Expect(openOut.String()).To(ContainSubstring("is open, not ANSWERED"))
+		Expect(run_.calls).To(BeEmpty())
+	})
 
-			now := libtime.NewCurrentDateTime().Now()
-			unreadable := &pkg.Item{
-				ItemID:     pkg.ItemID(testItemID),
-				ProducerID: pkg.ProducerID("producer-1"),
-				State:      pkg.AnsweredState,
-				AnsweredAt: &now,
-				AnsweredBy: "operator",
-			}
-			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
-				return unreadable, nil
-			}
-			unreadableOut := &bytes.Buffer{}
-			unreadableCode := run(ctx, citationOptions(dir, store, run_, unreadableOut, "approve"))
-			Expect(unreadableCode).To(Equal(exitRefused))
-			Expect(unreadableOut.String()).To(ContainSubstring("state: answered"))
-			Expect(unreadableOut.String()).To(ContainSubstring("answer: none"))
-			Expect(unreadableOut.String()).To(ContainSubstring(`expected "approve"`))
-			Expect(unreadableOut.String()).NotTo(Equal(openOut.String()),
-				"an unanswered card and an answered-but-unreadable card must not print the same line")
-			Expect(run_.calls).To(BeEmpty())
-		},
-	)
+	It("names state, answer and expected when the answered card is unreadable", func() {
+		now := libtime.NewCurrentDateTime().Now()
+		unreadable := &pkg.Item{
+			ItemID:     pkg.ItemID(testItemID),
+			ProducerID: pkg.ProducerID("producer-1"),
+			State:      pkg.AnsweredState,
+			AnsweredAt: &now,
+			AnsweredBy: "operator",
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return unreadable, nil
+		}
+		unreadableOut := &bytes.Buffer{}
+		unreadableCode := run(ctx, citationOptions(dir, store, run_, unreadableOut, "approve"))
+		Expect(unreadableCode).To(Equal(exitRefused))
+		Expect(unreadableOut.String()).To(ContainSubstring("state: answered"))
+		Expect(unreadableOut.String()).To(ContainSubstring("answer: none"))
+		Expect(unreadableOut.String()).To(ContainSubstring(`expected "approve"`))
+		Expect(unreadableOut.String()).NotTo(ContainSubstring("is open, not ANSWERED"))
+		Expect(run_.calls).To(BeEmpty())
+	})
 
 	It("names what the card answered when it answered a different option", func() {
 		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {

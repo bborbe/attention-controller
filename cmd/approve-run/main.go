@@ -756,11 +756,13 @@ func answerText(item *pkg.Item) string {
 // answered with a label verdict has never seen, so verdict called the operator's
 // `approve` answer "unanswered" and the citation was refused although the store
 // carried the answer (measured 2026-12-13, card 2b9dee0c). Here the caller's
-// named option is the release condition: the card must have been answered with
-// exactly that label, whatever the label reads — verdict()'s `no` prefix
-// heuristic is not applied on this path, so an option like `not now` or
-// `normal` is not misread as a decline — and an answer KIND that can never
-// release (hidden, skip) stays refused whatever the label says.
+// named option is the release condition, but a decline never releases: an answer
+// label the helper reads as a decline (`no` prefix, `skip`) or one the card
+// itself marks as not recommended (when it declares a recommended option) is
+// classified declined whatever -expect-option names, so a caller naming the
+// card's decline option cannot turn the operator's decline into an execution.
+// An answer KIND that can never release (hidden, skip) stays refused whatever
+// the label says.
 func citationVerdict(item *pkg.Item, expectOption string) (string, string) {
 	if item == nil {
 		return "unanswered", ""
@@ -783,10 +785,46 @@ func citationVerdict(item *pkg.Item, expectOption string) (string, string) {
 	if text == "" {
 		return "unanswered", text
 	}
+	if isDeclineLabel(text) || isUnrecommendedOption(item, text) {
+		return "declined", text
+	}
 	if text != expectOption {
 		return "mismatch", text
 	}
 	return "approved", text
+}
+
+// isDeclineLabel reports whether an answer label reads as a decline to the
+// helper: the helper's own `no` label (or a label starting with it, such as
+// `not now`) or `skip`.
+func isDeclineLabel(text string) bool {
+	lowered := strings.ToLower(text)
+	return strings.HasPrefix(lowered, declineLabel) || lowered == "skip"
+}
+
+// isUnrecommendedOption reports whether the card declares a recommended option
+// and the answer label is a declared option that is NOT recommended — the
+// card's own marking of the decline choice. A card with no declared options, or
+// with no option marked recommended, leaves the decision to the label checks.
+func isUnrecommendedOption(item *pkg.Item, text string) bool {
+	if item == nil || len(item.Options) == 0 {
+		return false
+	}
+	hasRecommended := false
+	for _, option := range item.Options {
+		if option.Recommended {
+			hasRecommended = true
+		}
+	}
+	if !hasRecommended {
+		return false
+	}
+	for _, option := range item.Options {
+		if option.Label == text {
+			return !option.Recommended
+		}
+	}
+	return false
 }
 
 // answeredAtAll reports whether the card carries the store's record of an
@@ -952,6 +990,8 @@ func waitAndRun(
 		case "hidden":
 			fmt.Fprintf(opts.Stdout, "HIDDEN: %s -- nothing ran\n", itemID)
 			return exitHidden
+		case "mismatch":
+			return refuseCitation(opts, itemID, item, "mismatch", text)
 		}
 
 		if outcome != last {
@@ -1417,7 +1457,14 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 	}
 	if opts.ExpectOption != "" {
 		outcome, text := citationVerdict(cited, opts.ExpectOption)
-		if outcome != "approved" {
+		switch outcome {
+		case "approved":
+		case "declined":
+			if text != opts.ExpectOption {
+				return refuseCitation(opts, itemID, cited, "mismatch", text)
+			}
+			return declinedExit(opts, itemID, cited)
+		default:
 			return refuseCitation(opts, itemID, cited, outcome, text)
 		}
 	}
@@ -1439,6 +1486,21 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		opts.SessionID,
 		onApprove,
 	)
+}
+
+// declinedExit reports a cited card the operator answered with a decline — the
+// same way waitAndRun reports a declined card: DECLINED, nothing ran.
+func declinedExit(opts options, itemID string, cited *pkg.Item) int {
+	if managerDecline(cited) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"DECLINED (manager): %s -- nothing ran; no operator cooldown applied\n",
+			itemID,
+		)
+		return exitManagerDeclined
+	}
+	fmt.Fprintf(opts.Stdout, "DECLINED: %s -- nothing ran\n", itemID)
+	return exitDeclined
 }
 
 // refuseCitation prints the refusal for a cited card whose answer cannot
