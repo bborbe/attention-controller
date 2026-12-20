@@ -471,10 +471,7 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 	It("folds an event log incrementally as it grows", func() {
 		stateDir := GinkgoT().TempDir()
 		path := filepath.Join(stateDir, "s1.events.jsonl")
-		writeLatencyFile(
-			path,
-			latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n",
-		)
+		writeLatencyFile(path, latencyEvent("s1", "a1", "", "gate", now.Add(-time.Minute).Unix())+"\n")
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
 		bytesRead := 0
 		origRead := reader.caches.readFrom

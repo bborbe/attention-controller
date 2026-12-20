@@ -418,9 +418,7 @@ var _ = Describe("StoreEventSink", func() {
 
 		Expect(sink.Open(ctx, permissionAt("", "Bash: ls"))).To(Succeed())
 
-		Expect(
-			prober.calls,
-		).To(Equal(1), "an ask older than the retry window has no park to wait for")
+		Expect(prober.calls).To(Equal(1), "an ask older than the retry window has no park to wait for")
 		Expect(store.requests[0].QuestionID).To(BeEmpty())
 	})
 

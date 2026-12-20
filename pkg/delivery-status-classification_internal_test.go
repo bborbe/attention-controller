@@ -134,22 +134,19 @@ var _ = Describe("Delivery status classification", func() {
 			Expect(report.Status).To(Equal(FailedStatus))
 		})
 
-		It(
-			"reads not_deliverable for a producer-label card posted before cron was declared",
-			func() {
-				// The legacy stalled-tab shape: producer_kind is session, yet the
-				// liveness ref is the producer's own label and not a session id, so no
-				// arm can deliver it.
-				item := newItem(SessionProducerKind, LivenessRef("owner:stalled-tab:demo"))
-				item.ProducerID = "stalled-tab:demo"
-				report := deriveDeliveryReport(
-					item,
-					newAttempt(FailedOutcome, "stalled-tab:demo"),
-				)
+		It("reads not_deliverable for a producer-label card posted before cron was declared", func() {
+			// The legacy stalled-tab shape: producer_kind is session, yet the
+			// liveness ref is the producer's own label and not a session id, so no
+			// arm can deliver it.
+			item := newItem(SessionProducerKind, LivenessRef("owner:stalled-tab:demo"))
+			item.ProducerID = "stalled-tab:demo"
+			report := deriveDeliveryReport(
+				item,
+				newAttempt(FailedOutcome, "stalled-tab:demo"),
+			)
 
-				Expect(report.Status).To(Equal(NotDeliverableStatus))
-			},
-		)
+			Expect(report.Status).To(Equal(NotDeliverableStatus))
+		})
 	})
 
 	Context("an expired park", func() {

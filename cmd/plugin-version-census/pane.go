@@ -459,10 +459,7 @@ func processErr(result processResult) error {
 func runProcess(name string, args ...string) processResult {
 	ctx, cancel := context.WithTimeout(context.Background(), processTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		name,
-		args...) // #nosec G204 -- fixed binary names and literal argv
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed binary names and literal argv
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

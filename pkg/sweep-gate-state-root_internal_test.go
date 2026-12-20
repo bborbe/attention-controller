@@ -32,11 +32,7 @@ func TestSweepGateStateRoot(t *testing.T) {
 			t.Fatalf("resolved root = %q, want %q", got, harnessRoot)
 		}
 		if strings.Contains(got, productionStateRoot) {
-			t.Fatalf(
-				"resolved root %q sits inside the production tree %q",
-				got,
-				productionStateRoot,
-			)
+			t.Fatalf("resolved root %q sits inside the production tree %q", got, productionStateRoot)
 		}
 	})
 
@@ -47,11 +43,7 @@ func TestSweepGateStateRoot(t *testing.T) {
 			t.Fatalf("resolved root = %q, want %q", got, want)
 		}
 		if !strings.Contains(got, productionStateRoot) {
-			t.Fatalf(
-				"fallback %q should sit inside the production tree %q",
-				got,
-				productionStateRoot,
-			)
+			t.Fatalf("fallback %q should sit inside the production tree %q", got, productionStateRoot)
 		}
 	})
 }

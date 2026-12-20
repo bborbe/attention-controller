@@ -72,17 +72,14 @@ var _ = Describe("PageExists", func() {
 		Expect(exists).To(BeFalse())
 	})
 
-	It(
-		"returns an error for a 500 so the caller fails closed rather than reading it as absent",
-		func() {
-			status = http.StatusInternalServerError
-			lookup := vaultapi.NewPageLookup(server.URL, "secret")
+	It("returns an error for a 500 so the caller fails closed rather than reading it as absent", func() {
+		status = http.StatusInternalServerError
+		lookup := vaultapi.NewPageLookup(server.URL, "secret")
 
-			_, err := lookup.PageExists(ctx, "private-personal", "25 Tasks/Demo Task.md")
+		_, err := lookup.PageExists(ctx, "private-personal", "25 Tasks/Demo Task.md")
 
-			Expect(err).To(HaveOccurred())
-		},
-	)
+		Expect(err).To(HaveOccurred())
+	})
 })
 
 var _ = Describe("CreateDecisionRecord", func() {
