@@ -26,11 +26,18 @@ const sessionRecordFileSuffix = ".json"
 //
 // ⚠️ It bounds only the WATCHER's view of a directory another process wrote.
 // This process's own writes update the snapshot immediately, so a post and the
-// read that follows it never wait for a tick. The interval is 10 s rather than
-// 2 s because the bulk directory scan is the tick's whole cost (measured
-// 2026-12-20: 0.12 s per 30 s at 2 s over ~1,050 records) and nothing in this
-// process waits on it: the snapshot is current on every accepted write.
-const sessionRecordWatchInterval = 10 * time.Second
+// read that follows it never wait for a tick. The interval is 30 s: the bulk
+// directory scan is the tick's whole cost (measured 2026-12-20: 0.12 s per 30 s
+// at 2 s, 0.04 s at 10 s over ~1,250 records) and nothing in this process waits
+// on it. Deferred refreshes are flushed separately every
+// sessionRecordFlushInterval, so the durable refresh bound does not grow with
+// the scan interval.
+const sessionRecordWatchInterval = 30 * time.Second
+
+// sessionRecordFlushInterval is how often Run flushes due deferred records
+// between directory scans. 15 s refresh + 10 s flush = 25 s worst-case durable
+// lag, well inside the 60 s freshness window.
+const sessionRecordFlushInterval = 10 * time.Second
 
 // sessionRecordRefreshInterval is how long an UNCHANGED record may keep its
 // persisted `observed_at` before the tick rewrites it.
@@ -553,15 +560,19 @@ func (s *sessionRecordStore) readRecordFile(
 // pruning at that boundary would collapse `absent` onto `stale`, the one
 // distinction the read endpoints exist to keep.
 func (s *sessionRecordStore) Run(ctx context.Context) error {
-	ticker := time.NewTicker(sessionRecordWatchInterval)
-	defer ticker.Stop()
+	scanTicker := time.NewTicker(sessionRecordWatchInterval)
+	defer scanTicker.Stop()
+	flushTicker := time.NewTicker(sessionRecordFlushInterval)
+	defer flushTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			// Best effort: persist any deferred refresh before the process ends.
 			s.flushPending(ctx, true)
 			return nil
-		case <-ticker.C:
+		case <-flushTicker.C:
+			s.flushPending(ctx, false)
+		case <-scanTicker.C:
 			if err := s.tick(ctx); err != nil {
 				// ⚠️ Fail-soft: an unwatchable directory costs freshness and
 				// loses nothing, so the loop keeps ticking rather than exiting.
