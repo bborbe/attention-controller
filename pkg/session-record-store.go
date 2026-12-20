@@ -549,6 +549,9 @@ func (s *sessionRecordStore) flushPending(ctx context.Context, force bool) {
 	}
 	now := s.now.Now().Time()
 	for sessionID, record := range s.pending {
+		if ctx.Err() != nil {
+			return
+		}
 		if !force &&
 			now.Sub(s.lastWriteAt[sessionID]) < sessionRecordRefreshInterval {
 			continue

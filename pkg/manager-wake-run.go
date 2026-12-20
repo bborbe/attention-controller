@@ -47,7 +47,7 @@ func (j *managerWakeJob) Run(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			j.runPass(ctx)
-			lastPass = time.Now()
+			lastPass = j.currentDateTimeGetter.Now().Time()
 			if deferredC != nil {
 				deferred.Stop()
 				deferredC = nil
@@ -55,17 +55,18 @@ func (j *managerWakeJob) Run(ctx context.Context) error {
 		case <-changes:
 			// A store write is the news; the tick is only the backstop for a
 			// signal that was coalesced or lost.
-			if lastPass.IsZero() || time.Since(lastPass) >= managerWakeMinPassInterval {
+			now := j.currentDateTimeGetter.Now().Time()
+			if lastPass.IsZero() || now.Sub(lastPass) >= managerWakeMinPassInterval {
 				j.runPass(ctx)
-				lastPass = time.Now()
+				lastPass = j.currentDateTimeGetter.Now().Time()
 			} else if deferredC == nil {
-				deferred.Reset(managerWakeMinPassInterval - time.Since(lastPass))
+				deferred.Reset(managerWakeMinPassInterval - now.Sub(lastPass))
 				deferredC = deferred.C
 			}
 		case <-deferredC:
 			deferredC = nil
 			j.runPass(ctx)
-			lastPass = time.Now()
+			lastPass = j.currentDateTimeGetter.Now().Time()
 		}
 	}
 }
