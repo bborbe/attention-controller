@@ -85,6 +85,26 @@ func (p fakeGateProber) Probe(
 	return p.state, p.session
 }
 
+// scriptedGateProber answers each Probe with the next scripted session, then
+// repeats the last one — the shape a registration race takes: the first probe
+// sees the wrapper before the park for this ask exists, a later one sees it.
+type scriptedGateProber struct {
+	sessions []*pkg.WrapperSession
+	calls    int
+}
+
+func (p *scriptedGateProber) Probe(
+	_ context.Context,
+	_ string,
+) (pkg.WrapperProbeState, *pkg.WrapperSession) {
+	i := p.calls
+	if i >= len(p.sessions) {
+		i = len(p.sessions) - 1
+	}
+	p.calls++
+	return pkg.WrapperProbeOK, p.sessions[i]
+}
+
 var _ = Describe("StoreEventSink", func() {
 	var ctx context.Context
 	var store *recordingIngestStore
@@ -317,6 +337,89 @@ var _ = Describe("StoreEventSink", func() {
 		)
 		Expect(req.QuestionID).To(Equal("tu-park"),
 			"the park's tool_use_id is the value the record's question.id derives from")
+	})
+
+	It("re-probes a fresh permission ask whose park registers after the first probe", func() {
+		// ⚠️ The registration race: the harness emits the PermissionRequest hook
+		// event before the child calls the wrapper's permission tool, so the
+		// ingest can probe while the wrapper still holds the PREVIOUS park (or no
+		// question yet). The card's question id is stamped only at creation, so a
+		// miss here leaves it empty for the card's whole life.
+		now := time.Now()
+		ts := float64(now.Unix())
+		rec := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls", Raw: []byte(`{}`),
+		}
+		previous := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-old",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-old",
+			RequestedAt: now.Add(-5 * time.Minute),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		current := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-new",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-new",
+			RequestedAt: now.Add(200 * time.Millisecond),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		prober := &scriptedGateProber{sessions: []*pkg.WrapperSession{previous, current}}
+		sink := pkg.NewStoreEventSink(store, nil, pkg.WithEventIngestGateProber(prober))
+
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(prober.calls).To(BeNumerically(">=", 2),
+			"the bind must re-probe instead of creating an unbound card on the first miss")
+		Expect(store.requests[0].RequestID).To(Equal("req-new"))
+		Expect(store.requests[0].QuestionID).To(Equal("tu-new"),
+			"the card carries the park's tool_use_id from creation even when the park registered after the first probe")
+	})
+
+	It("re-probes when the wrapper holds no question yet", func() {
+		now := time.Now()
+		ts := float64(now.Unix())
+		rec := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls", Raw: []byte(`{}`),
+		}
+		empty := &pkg.WrapperSession{}
+		current := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-new",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-new",
+			RequestedAt: now.Add(100 * time.Millisecond),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		prober := &scriptedGateProber{sessions: []*pkg.WrapperSession{empty, current}}
+		sink := pkg.NewStoreEventSink(store, nil, pkg.WithEventIngestGateProber(prober))
+
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(prober.calls).To(BeNumerically(">=", 2))
+		Expect(store.requests[0].QuestionID).To(Equal("tu-new"))
+	})
+
+	It("does not re-probe a park miss on an ask older than the retry window", func() {
+		// A late event belongs to a park that is already gone; the bind must probe
+		// once and return instead of holding the ingest loop for the retry window.
+		prober := &scriptedGateProber{sessions: []*pkg.WrapperSession{
+			{Question: &pkg.WrapperQuestion{
+				RequestID: "req-old", ToolName: "Bash", ToolUseID: "tu-old",
+				RequestedAt: time.Unix(askUnix, 0).Add(-5 * time.Minute),
+			}},
+			{Question: &pkg.WrapperQuestion{
+				RequestID: "req-new", ToolName: "Bash", ToolUseID: "tu-new",
+				RequestedAt: time.Unix(askUnix, 0).Add(time.Second),
+			}},
+		}}
+		sink := pkg.NewStoreEventSink(store, nil, pkg.WithEventIngestGateProber(prober))
+
+		Expect(sink.Open(ctx, permissionAt("", "Bash: ls"))).To(Succeed())
+
+		Expect(prober.calls).To(Equal(1), "an ask older than the retry window has no park to wait for")
+		Expect(store.requests[0].QuestionID).To(BeEmpty())
 	})
 
 	It("synthesises a closer's question id from the open line's ts", func() {
