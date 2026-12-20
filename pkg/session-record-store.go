@@ -197,16 +197,19 @@ func (s *sessionRecordStore) WriteObserved(
 		sameSessionRecordContent(previous, record) &&
 		now.Sub(s.lastWriteAt[record.SessionID]) < sessionRecordRefreshInterval {
 		s.deferWriteLocked(record)
-		s.writeMu.Unlock()
+		// ⚠️ publish runs while writeMu is held so the snapshot update is
+		// atomic with the write: a tick that scans the directory cannot
+		// interleave between them and publish a snapshot missing this record.
 		s.publish(record)
+		s.writeMu.Unlock()
 		return record, nil
 	}
 	if err := s.writeRecordLocked(ctx, record); err != nil {
 		s.writeMu.Unlock()
 		return SessionRecord{}, err
 	}
-	s.writeMu.Unlock()
 	s.publish(record)
+	s.writeMu.Unlock()
 	return record, nil
 }
 
@@ -244,8 +247,11 @@ func (s *sessionRecordStore) writeRecordLocked(
 		ctx, s.dir, ".session-record-*.tmp", s.path(record.SessionID), content,
 	); err != nil {
 		// A vanished directory is re-created by the next write rather than
-		// failing every write after it.
-		s.dirReady = false
+		// failing every write after it. Any other failure leaves dirReady alone
+		// — re-running os.MkdirAll would not fix a full disk.
+		if _, statErr := os.Stat(s.dir); statErr != nil {
+			s.dirReady = false
+		}
 		return errors.Wrap(ctx, err, "write session record failed")
 	}
 	if s.lastWriteAt == nil {
@@ -385,13 +391,11 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "load session-record snapshot failed")
 	}
-	// A record whose disk write is deferred is not in the file yet; it must
-	// still appear in the snapshot the load publishes.
+	// ⚠️ writeMu then mu: the same order WriteObserved uses (writeMu held across
+	// publish), so a write accepted while the scan was in flight is never
+	// overwritten by the scan's older rows.
 	s.writeMu.Lock()
-	for sessionID, record := range s.pending {
-		rows[sessionID] = record
-	}
-	s.writeMu.Unlock()
+	rows = s.mergeWritesLocked(rows)
 	s.mu.Lock()
 	// ⚠️ Publish only if nothing else has loaded in the meantime — the same
 	// lost-update guard the heartbeat store carries. `tick` publishes a PRUNED
@@ -402,7 +406,36 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 		s.loaded = true
 	}
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	return nil
+}
+
+// mergeWritesLocked overlays the records this store has accepted on top of a
+// directory scan. The caller holds writeMu.
+//
+// ⚠️ The scan reads the directory without writeMu held, so a WriteObserved
+// accepted while the scan was in flight is not in the scanned rows. lastRecord
+// holds the newest record written to disk and pending the newest deferred one,
+// so merging both keeps a concurrent write from being overwritten by an older
+// scan (the snapshot would otherwise serve the stale record until the next
+// tick).
+func (s *sessionRecordStore) mergeWritesLocked(
+	rows map[string]SessionRecord,
+) map[string]SessionRecord {
+	if rows == nil {
+		rows = map[string]SessionRecord{}
+	}
+	for sessionID, record := range s.lastRecord {
+		if scanned, ok := rows[sessionID]; ok &&
+			!record.ObservedAt.Time().After(scanned.ObservedAt.Time()) {
+			continue
+		}
+		rows[sessionID] = record
+	}
+	for sessionID, record := range s.pending {
+		rows[sessionID] = record
+	}
+	return rows
 }
 
 // readAll scans the directory into a fresh snapshot map.
@@ -573,18 +606,18 @@ func (s *sessionRecordStore) tick(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read session records failed")
 	}
-	// ⚠️ A deferred record is not on disk yet; it must stay in the snapshot the
-	// scan publishes, or the tick would drop a record the writer already holds.
-	s.writeMu.Lock()
-	for sessionID, record := range s.pending {
-		rows[sessionID] = record
-	}
-	s.writeMu.Unlock()
 	now := s.now.Now()
+	// ⚠️ writeMu then mu: WriteObserved holds writeMu across its publish, so a
+	// write accepted while the scan was in flight is merged over the scan
+	// (mergeWritesLocked) and cannot be overwritten by the older snapshot.
+	s.writeMu.Lock()
+	rows = s.mergeWritesLocked(rows)
 	for sessionID, record := range rows {
 		age := now.Sub(record.ObservedAt)
 		if age > s.retention {
 			delete(rows, sessionID)
+			delete(s.lastRecord, sessionID)
+			delete(s.pending, sessionID)
 			if err := os.Remove(s.path(sessionID)); err != nil && !os.IsNotExist(err) {
 				glog.Warningf("prune session-record file for %s failed: %v", sessionID, err)
 			}
@@ -595,6 +628,7 @@ func (s *sessionRecordStore) tick(ctx context.Context) error {
 	s.rows = rows
 	s.loaded = true
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	if changed {
 		s.notifier.Notify()
 	}

@@ -130,6 +130,38 @@ var _ = Describe("sessionRecordStore write coalescing", func() {
 		Expect(onDisk(record().SessionID).ObservedAt).To(Equal(deferred.ObservedAt))
 	})
 
+	It("keeps a write accepted during a directory scan over the stale scanned copy", func() {
+		first, err := store.WriteObserved(ctx, record())
+		Expect(err).NotTo(HaveOccurred())
+
+		now = now.Add(stdtime.Second)
+		changed := record()
+		changed.Activity = IdleSessionRecordActivity
+		stored, err := store.WriteObserved(ctx, changed)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Simulate a scan that read the file before the second write: seed the
+		// read cache with the old record under the CURRENT file stamp so
+		// readAll returns the stale copy.
+		store.cacheMu.Lock()
+		current := store.cache[record().SessionID+sessionRecordFileSuffix].stamp
+		store.cache[record().SessionID+sessionRecordFileSuffix] = sessionRecordCacheEntry{
+			stamp:  current,
+			record: first,
+			valid:  true,
+		}
+		store.cacheMu.Unlock()
+
+		// The tick's scan returns the stale copy; the merge of the store's own
+		// accepted writes must keep the newer record in the snapshot.
+		Expect(store.tick(ctx)).To(Succeed())
+		read, found, err := store.Get(ctx, record().SessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeTrue())
+		Expect(read.Activity).To(Equal(IdleSessionRecordActivity))
+		Expect(read.ObservedAt).To(Equal(stored.ObservedAt))
+	})
+
 	It("compares records by value across every field", func() {
 		left := SessionRecord{
 			SessionID: "s1",

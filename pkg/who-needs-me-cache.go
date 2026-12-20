@@ -44,12 +44,11 @@ const (
 	whoNeedsMeCacheMaxEntries = 4096
 )
 
-// dirListCacheEntry is one cached bulk directory scan and the directory mtime
-// and clock reading it was taken at.
+// dirListCacheEntry is one cached bulk directory scan and the clock reading it
+// was taken at.
 type dirListCacheEntry struct {
-	entries    []dirScanEntry
-	dirModTime time.Time
-	at         time.Time
+	entries []dirScanEntry
+	at      time.Time
 }
 
 // turnCacheEntry is one cached transcript-tail verdict.
@@ -178,10 +177,6 @@ func (c *whoNeedsMeCaches) cachedDirEntries(
 	if dir == "" {
 		return nil
 	}
-	info, err := c.stat(dir)
-	if err != nil {
-		return nil
-	}
 	c.mu.Lock()
 	entry, ok := c.dirLists[dir]
 	c.mu.Unlock()
@@ -195,9 +190,8 @@ func (c *whoNeedsMeCaches) cachedDirEntries(
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	c.mu.Lock()
 	c.dirLists[dir] = dirListCacheEntry{
-		entries:    entries,
-		dirModTime: info.ModTime(),
-		at:         now,
+		entries: entries,
+		at:      now,
 	}
 	c.mu.Unlock()
 	return entries
