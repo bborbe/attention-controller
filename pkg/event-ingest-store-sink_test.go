@@ -342,6 +342,169 @@ var _ = Describe("StoreEventSink", func() {
 			"without a ts there is no turn key to synthesise the closer id from")
 	})
 
+	tabRecord := func(question *pkg.SessionRecordQuestion, closed *pkg.SessionRecordClosed) pkg.SessionRecord {
+		return pkg.SessionRecord{
+			SessionID:   "sid-1",
+			SessionType: pkg.TabSessionRecordSessionType,
+			Question:    question,
+			Closed:      closed,
+		}
+	}
+	openedAt := func(offset time.Duration) *libtime.DateTime {
+		at := libtime.DateTime(time.Unix(askUnix, 0).Add(offset))
+		return &at
+	}
+	recordSink := func(rec pkg.SessionRecord) pkg.EventIngestSink {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(rec, true, nil)
+		return pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+	}
+
+	It("stamps a tab permission card's question id from the record's open question", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "iid-1",
+				Kind:     "permission",
+				OpenedAt: openedAt(0),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"),
+			"a tab session has no wrapper park to probe; the session record carries its question id — the open line's own item id, which is this event's ItemID")
+	})
+
+	It("stamps a tab choice card's question id from the record's open question", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "iid-1",
+				Kind:     "question",
+				OpenedAt: openedAt(0),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("question", "which one?", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"))
+	})
+
+	It("does not lend a later question's id to an earlier tab card", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "rec-q-later",
+				Kind:     "question",
+				OpenedAt: openedAt(3 * time.Second),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("question", "which one?", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"the record moved on to a later question opened 3 s after the ask; its id is not this card's")
+	})
+
+	It("does not lend an earlier question's id to a later tab card", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "rec-q-earlier",
+				Kind:     "permission",
+				OpenedAt: openedAt(-time.Second),
+			},
+			nil,
+		))
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a lagging record that still shows the previous question lends nothing")
+	})
+
+	It("stamps a tab card from the record's closed question when it is this event's item", func() {
+		sink := recordSink(
+			tabRecord(nil, &pkg.SessionRecordClosed{QuestionID: "iid-1", By: "pane"}),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"))
+	})
+
+	It("does not lend a stale closed question id to a later tab card", func() {
+		sink := recordSink(
+			tabRecord(nil, &pkg.SessionRecordClosed{QuestionID: "rec-q-stale", By: "pane"}),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"the record's closed question is an earlier question, not this event's item")
+	})
+
+	It("stamps the closed question when the record carries a kind none question", func() {
+		sink := recordSink(tabRecord(
+			&pkg.SessionRecordQuestion{Kind: pkg.NoSessionRecordQuestionKind},
+			&pkg.SessionRecordClosed{QuestionID: "iid-1", By: "pane"},
+		))
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"),
+			"a question object with kind none is not an open question; the closed question still stamps")
+	})
+
+	It("leaves the question id empty when the record lookup fails", func() {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(pkg.SessionRecord{}, false, fmt.Errorf("record store down"))
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a failed lookup must not fail the ingest and must not guess an id")
+	})
+
+	It("leaves the question id empty when the session has no record", func() {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(pkg.SessionRecord{}, false, nil)
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"no record means no id to stamp; the card stays open with an empty question_id")
+	})
+
+	It("does not use the record fallback for a headless session", func() {
+		rec := tabRecord(
+			&pkg.SessionRecordQuestion{
+				ID:       "iid-1",
+				Kind:     "permission",
+				OpenedAt: openedAt(0),
+			},
+			nil,
+		)
+		rec.SessionType = pkg.HeadlessSessionRecordSessionType
+		sink := recordSink(rec)
+
+		Expect(sink.Open(ctx, record("permission", "Bash: ls", `{}`))).To(Succeed())
+
+		Expect(store.requests[0].QuestionID).To(BeEmpty(),
+			"a headless card binds through the wrapper park; a stale record must not lend an id")
+	})
+
 	It("stamps the wrapper's own statement of the session mode", func() {
 		session := parked("req-42", "Bash", "", time.Second)
 		session.Mode = "headless"
