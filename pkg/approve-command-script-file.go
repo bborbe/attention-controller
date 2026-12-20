@@ -77,7 +77,7 @@ var scriptFileAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 // reads as a script file.
 //
 // A payload carrying no command returns false, exactly as
-// `approveCommandIsOperatorOnly` does: `approveCommandIsManager` then returns
+// `approveCommandIsOperatorOnly` does: `approveCommandManagerVerdict` then returns
 // false too and the card stays with the operator, so the fail-open direction is
 // unchanged.
 func approveCommandRunsScriptFile(payload Payload) bool {

@@ -13,6 +13,12 @@
 // object: the one the operator read. The run step also re-checks that the parsed
 // command matches the one this invocation posted, and refuses on any mismatch.
 //
+// ⚠️ A card posted by another producer — an attention-ask.py ask with `approve` /
+// `not now` options — carries its command as prose, not in the fenced block
+// renderPayload writes. Citing such a card with -resume -expect-option requires
+// the caller's -cmd to be named in the payload as a backtick span, so the string
+// that runs is still the one the operator read on the card (citedCommand).
+//
 // WHY THIS IS A CLIENT, NOT A DAEMON FEATURE
 // Execution stays a child of the agent's own Bash call, so the output lands in
 // the transcript and cwd/env are the session's. A launchd-run process would have
@@ -130,6 +136,14 @@ re-run and names the evidence, its used_at and its card id. Deleting the record
 to force a fresh card therefore cannot make a consumed key look new — and a test
 of the duplicate-card refusal can clear a throwaway record and still assert the
 refusal, because the evidence outlives the clear.
+
+A state record whose cited card the store no longer holds refuses with a named
+recovery instead of FAILED: no such item. The key is sha256(cwd + NUL + cmd),
+so re-running the same command in the same cwd keeps resuming the missing card;
+run from a different --cwd to ask again — a different cwd is a fresh key and
+posts a fresh card. The record stays as the guard's evidence. A record that
+shows the payload already ran is refused as already consumed instead; a
+vanished citation is never re-posted automatically.
 
 `
 	// consumedCarrier names this client in the delivery trail once it commits
@@ -742,6 +756,114 @@ func answerText(item *pkg.Item) string {
 	return item.Answer.Value
 }
 
+// citationVerdict classifies a cited card against the option the caller named in
+// -expect-option.
+//
+// ⚠️ verdict() knows only the helper's own menu (`run it` / `no`). A card posted
+// by another producer — an attention-ask.py ask with `approve` / `not now` — is
+// answered with a label verdict has never seen, so verdict called the operator's
+// `approve` answer "unanswered" and the citation was refused although the store
+// carried the answer (measured 2026-12-13, card 2b9dee0c). Here the caller's
+// named option is the release condition, but a decline never releases: an answer
+// label the helper reads as a decline (`no` prefix, `skip`) or one the card
+// itself marks as not recommended (when it declares a recommended option) is
+// classified declined whatever -expect-option names, so a caller naming the
+// card's decline option cannot turn the operator's decline into an execution.
+// An answer KIND that can never release (hidden, skip) stays refused whatever
+// the label says.
+func citationVerdict(item *pkg.Item, expectOption string) (string, string) {
+	if item == nil {
+		return "unanswered", ""
+	}
+	text := strings.TrimSpace(answerText(item))
+	if item.Answer != nil {
+		switch item.Answer.Kind {
+		case pkg.HiddenAnswerKind:
+			return "hidden", text
+		case pkg.SkipAnswerKind:
+			return "declined", text
+		}
+	}
+	if !answeredAtAll(item) {
+		if item.State == pkg.OpenState {
+			return "open", text
+		}
+		return "unanswered", text
+	}
+	if text == "" {
+		return "unanswered", text
+	}
+	if isDeclineLabel(text) || isUnrecommendedOption(item, text) {
+		return "declined", text
+	}
+	if text != expectOption {
+		return "mismatch", text
+	}
+	return "approved", text
+}
+
+// isDeclineLabel reports whether an answer label reads as a decline to the
+// helper: the helper's own `no` label (or a label starting with it, such as
+// `not now`) or `skip`.
+func isDeclineLabel(text string) bool {
+	lowered := strings.ToLower(text)
+	return strings.HasPrefix(lowered, declineLabel) || lowered == "skip"
+}
+
+// isUnrecommendedOption reports whether the card declares a recommended option
+// and the answer label is a declared option that is NOT recommended — the
+// card's own marking of the decline choice. A card with no declared options, or
+// with no option marked recommended, leaves the decision to the label checks.
+func isUnrecommendedOption(item *pkg.Item, text string) bool {
+	if item == nil || len(item.Options) == 0 {
+		return false
+	}
+	hasRecommended := false
+	for _, option := range item.Options {
+		if option.Recommended {
+			hasRecommended = true
+		}
+	}
+	if !hasRecommended {
+		return false
+	}
+	for _, option := range item.Options {
+		if option.Label == text {
+			return !option.Recommended
+		}
+	}
+	return false
+}
+
+// answeredAtAll reports whether the card carries the store's record of an
+// answer: an answered_at stamp (including a held card still open while its
+// answer is delivered), an answer payload, or a state only an answer reaches.
+func answeredAtAll(item *pkg.Item) bool {
+	if item.AnsweredAt != nil || item.Answer != nil {
+		return true
+	}
+	return item.State == pkg.AnsweredState || item.State == pkg.AwaitingEvidenceState
+}
+
+// answerReading renders the answer record a refusal read: the kind and value
+// the store holds, or "none" when the card carries no answer content.
+func answerReading(item *pkg.Item) string {
+	if item == nil || item.Answer == nil {
+		return "none"
+	}
+	if len(item.Answer.Values) > 0 {
+		return fmt.Sprintf(
+			"kind=%s values=%q",
+			item.Answer.Kind,
+			strings.Join(item.Answer.Values, ", "),
+		)
+	}
+	if item.Answer.Kind == "" && item.Answer.Value == "" {
+		return "none"
+	}
+	return fmt.Sprintf("kind=%s value=%q", item.Answer.Kind, item.Answer.Value)
+}
+
 // verdict classifies an item as open / approved / declined / hidden /
 // unanswered, plus the operator's text.
 func verdict(item *pkg.Item) (string, string) {
@@ -846,6 +968,9 @@ func waitAndRun(
 		}
 
 		outcome, text := verdict(item)
+		if opts.ExpectOption != "" {
+			outcome, text = citationVerdict(item, opts.ExpectOption)
+		}
 		switch outcome {
 		case "approved":
 			return handleApproved(
@@ -873,6 +998,8 @@ func waitAndRun(
 		case "hidden":
 			fmt.Fprintf(opts.Stdout, "HIDDEN: %s -- nothing ran\n", itemID)
 			return exitHidden
+		case "mismatch":
+			return refuseCitation(opts, itemID, item, "mismatch", text)
 		}
 
 		if outcome != last {
@@ -917,6 +1044,9 @@ func handleApproved(
 		return exitRefused
 	}
 	parsed, parsedOK := parsePayload(string(item.Payload))
+	if !parsedOK {
+		parsed, parsedOK = citedCommand(item, opts)
+	}
 	if !parsedOK {
 		fmt.Fprintf(
 			opts.Stdout,
@@ -1120,15 +1250,7 @@ func runCommand(
 	}
 
 	if record.UsedAt == "" && record.ItemID != "" {
-		itemID := record.ItemID
-		fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
-		resumedPayload := record.Payload
-		if resumedPayload == "" {
-			resumedPayload = renderPayload(cmd, cwd, opts.Reason)
-		}
-		return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
-			markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
-		})
+		return resumeCitedCard(ctx, opts, key, cmd, cwd, record, wait, interval)
 	}
 
 	producerID := opts.SessionID
@@ -1241,7 +1363,16 @@ func refuseConsumedReRun(
 		return 0, false
 	}
 	cited, getErr := opts.Store.Get(ctx, pkg.ItemID(record.ItemID))
-	if getErr != nil && !errors.Is(getErr, pkg.ErrItemNotFound) {
+	if errors.Is(getErr, pkg.ErrItemNotFound) {
+		// ⚠️ A record whose used_at is set shows this key already ran, and the
+		// card that proved it is gone. Refuse unless the record's stored payload
+		// names a different ask — a changed --reason is a new ask and may post.
+		if record.Payload != "" && payloadFingerprint(record.Payload) != fingerprint {
+			return 0, false
+		}
+		return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
+	}
+	if getErr != nil {
 		fmt.Fprintf(
 			opts.Stdout,
 			"FAILED: store returned an error for %s; nothing ran\n",
@@ -1249,10 +1380,56 @@ func refuseConsumedReRun(
 		)
 		return exitStoreFailure, true
 	}
-	if getErr != nil || payloadFingerprint(string(cited.Payload)) != fingerprint {
+	if payloadFingerprint(string(cited.Payload)) != fingerprint {
 		return 0, false
 	}
 	return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
+}
+
+// resumeCitedCard resumes the card a key's state record cites, after confirming
+// the store still holds it. A record outlives the card it cites (the store
+// prunes, the record persists); resuming a missing card used to print
+// CARD: (resumed) and then FAILED: no such item, wedging the key in both
+// directions with no path forward.
+func resumeCitedCard(
+	ctx context.Context,
+	opts options,
+	key, cmd, cwd string,
+	record state,
+	wait, interval time.Duration,
+) int {
+	itemID := record.ItemID
+	if _, getErr := opts.Store.Get(ctx, pkg.ItemID(itemID)); getErr != nil {
+		if errors.Is(getErr, pkg.ErrItemNotFound) {
+			return refuseVanishedCitation(opts, itemID)
+		}
+		fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", getErr)
+		return exitStoreFailure
+	}
+	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
+	resumedPayload := record.Payload
+	if resumedPayload == "" {
+		resumedPayload = renderPayload(cmd, cwd, opts.Reason)
+	}
+	return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+		markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
+	})
+}
+
+// refuseVanishedCitation prints the refusal for a state record citing a card the
+// store no longer holds, and names the recovery: the key is sha256(cwd + NUL +
+// cmd), so a different --cwd is a fresh key and posts a fresh card. It never
+// offers deleting the record — that is the guard's evidence — and it never
+// re-posts automatically: a vanished card could have been answered `run it`
+// before it left the store, and a record showing an executed answer is refused
+// as already consumed instead.
+func refuseVanishedCitation(opts options, itemID string) int {
+	fmt.Fprintf(
+		opts.Stdout,
+		"REFUSED: the state record for this command cites card %s, which the attention store no longer holds; nothing ran. The key is sha256(cwd + NUL + cmd), so re-running the same command in the same cwd keeps resuming that missing card. To ask again, run from a different --cwd: a different cwd is a fresh key and posts a fresh card. The record stays as the guard's evidence; nothing ran\n",
+		itemID,
+	)
+	return exitRefused
 }
 
 // refuseAlreadyConsumed prints the refusal for an already-consumed answer and
@@ -1334,33 +1511,137 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		return exitStoreFailure
 	}
 	if opts.ExpectOption != "" {
-		outcome, text := verdict(cited)
-		if outcome != "approved" && outcome != "declined" {
-			fmt.Fprintf(
-				opts.Stdout,
-				"REFUSED: citation %s is %s, not ANSWERED; nothing ran\n",
-				itemID,
-				outcome,
-			)
-			return exitRefused
-		}
-		if text != opts.ExpectOption {
-			fmt.Fprintf(
-				opts.Stdout,
-				"REFUSED: citation %s answered %q, expected %q; nothing ran\n",
-				itemID,
-				text,
-				opts.ExpectOption,
-			)
-			return exitRefused
+		outcome, text := citationVerdict(cited, opts.ExpectOption)
+		switch outcome {
+		case "approved":
+		case "declined":
+			if text != opts.ExpectOption {
+				return refuseCitation(opts, itemID, cited, "mismatch", text)
+			}
+			return declinedExit(opts, itemID, cited)
+		default:
+			return refuseCitation(opts, itemID, cited, outcome, text)
 		}
 	}
+	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
 	key := stateKeyForItem(opts.StateDir, itemID)
 	var onApprove func()
 	if key != "" {
 		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
 	}
-	return waitAndRun(ctx, opts, itemID, "", false, wait, interval, opts.SessionID, onApprove)
+	expect := strings.TrimSpace(opts.Cmd)
+	return waitAndRun(
+		ctx,
+		opts,
+		itemID,
+		expect,
+		expect != "",
+		wait,
+		interval,
+		opts.SessionID,
+		onApprove,
+	)
+}
+
+// declinedExit reports a cited card the operator answered with a decline — the
+// same way waitAndRun reports a declined card: DECLINED, nothing ran.
+func declinedExit(opts options, itemID string, cited *pkg.Item) int {
+	if managerDecline(cited) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"DECLINED (manager): %s -- nothing ran; no operator cooldown applied\n",
+			itemID,
+		)
+		return exitManagerDeclined
+	}
+	fmt.Fprintf(opts.Stdout, "DECLINED: %s -- nothing ran\n", itemID)
+	return exitDeclined
+}
+
+// refuseCitation prints the refusal for a cited card whose answer cannot
+// release, and returns the refusal exit code.
+//
+// A genuinely unanswered card (state open, no answer) prints `is open, not
+// ANSWERED`; a card in an answered state whose answer carries no readable
+// option label names what the refusal read — state, answer and the expected
+// option — so the two cases cannot be mistaken for each other.
+func refuseCitation(opts options, itemID string, cited *pkg.Item, outcome, text string) int {
+	switch outcome {
+	case "mismatch", "declined":
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: citation %s answered %q, expected %q; nothing ran\n",
+			itemID,
+			text,
+			opts.ExpectOption,
+		)
+	case "hidden":
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: citation %s is hidden, not ANSWERED; nothing ran\n",
+			itemID,
+		)
+	case "open":
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: citation %s is open, not ANSWERED; nothing ran\n",
+			itemID,
+		)
+	default:
+		state := ""
+		if cited != nil {
+			state = string(cited.State)
+		}
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: citation %s is answered but its answer is unreadable (state: %s, answer: %s), expected %q; nothing ran\n",
+			itemID,
+			state,
+			answerReading(cited),
+			opts.ExpectOption,
+		)
+	}
+	return exitRefused
+}
+
+// citedCommand resolves the command for a cited card whose payload is not an
+// approve payload.
+//
+// A card posted by another producer — an attention-ask.py ask whose options are
+// `approve` / `not now` — carries its command as prose, not in the fenced block
+// renderPayload writes. The caller supplies -cmd and -cwd; the payload must name
+// that exact command as its FIRST backtick span, so a payload that mentions
+// several backticked spans can only release the one the operator read first,
+// and the string that runs is still the one the operator read on the card. A
+// payload that does not name it, or an invocation with no -cmd, runs nothing.
+func citedCommand(item *pkg.Item, opts options) (parsedPayload, bool) {
+	cmd := strings.TrimSpace(opts.Cmd)
+	if cmd == "" {
+		return parsedPayload{}, false
+	}
+	if firstBacktickSpan(string(item.Payload)) != cmd {
+		return parsedPayload{}, false
+	}
+	cwd, err := filepath.Abs(opts.Cwd)
+	if err != nil || !isDir(cwd) {
+		return parsedPayload{}, false
+	}
+	return parsedPayload{Cmd: cmd, Cwd: cwd}, true
+}
+
+// firstBacktickSpan returns the text of the first `...` span in payload, or ""
+// when the payload carries none.
+func firstBacktickSpan(payload string) string {
+	start := strings.Index(payload, "`")
+	if start < 0 {
+		return ""
+	}
+	rest := payload[start+1:]
+	end := strings.Index(rest, "`")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
 }
 
 // firstOr returns value, or fallback when value is empty.
