@@ -129,6 +129,66 @@ var _ = Describe("a citation answered with a non-helper option label", func() {
 		Expect(run_.calls).To(BeEmpty())
 		Expect(out.String()).To(ContainSubstring("carries no readable command"))
 	})
+
+	It("accepts an option label starting with no when the caller names it exactly", func() {
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return answeredCard("echo hi", dir, "not now"), nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "not now"))
+
+		Expect(code).To(Equal(exitOK))
+		Expect(run_.calls).To(Equal([]string{"echo hi"}))
+		Expect(out.String()).To(ContainSubstring("APPROVED: " + testItemID + " -- not now"))
+	})
+
+	It("refuses a prose payload whose first backtick span is not the -cmd", func() {
+		item := &pkg.Item{
+			ItemID:     pkg.ItemID(testItemID),
+			ProducerID: pkg.ProducerID("producer-1"),
+			State:      pkg.ClosedState,
+			Payload:    pkg.Payload("approve: `echo hi`; note `echo other` is separate"),
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "approve"},
+			AnsweredBy: "attention-board",
+			AnsweredClient: &pkg.AnsweredClient{
+				UserAgent: "board", RemoteAddr: "127.0.0.1",
+			},
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		opts := citationOptions(dir, store, run_, out, "approve")
+		opts.Cmd = "echo other"
+		code := run(ctx, opts)
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(run_.calls).To(BeEmpty())
+		Expect(out.String()).To(ContainSubstring("carries no readable command"))
+	})
+
+	It("refuses an empty -cmd on a prose payload", func() {
+		item := &pkg.Item{
+			ItemID:     pkg.ItemID(testItemID),
+			ProducerID: pkg.ProducerID("producer-1"),
+			State:      pkg.ClosedState,
+			Payload:    pkg.Payload("approve: `echo hi` — restarts the thing"),
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "approve"},
+			AnsweredBy: "attention-board",
+			AnsweredClient: &pkg.AnsweredClient{
+				UserAgent: "board", RemoteAddr: "127.0.0.1",
+			},
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(run_.calls).To(BeEmpty())
+		Expect(out.String()).To(ContainSubstring("carries no readable command"))
+	})
 })
 
 var _ = Describe("citation refusal messages", func() {
@@ -193,6 +253,48 @@ var _ = Describe("citation refusal messages", func() {
 
 		Expect(code).To(Equal(exitRefused))
 		Expect(out.String()).To(ContainSubstring(`answered "not now", expected "approve"`))
+		Expect(run_.calls).To(BeEmpty())
+	})
+
+	It("refuses a hidden answer kind", func() {
+		item := answeredCard("echo hi", dir, "approve")
+		item.Answer = &pkg.Answer{Kind: pkg.HiddenAnswerKind}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(out.String()).To(ContainSubstring("is hidden, not ANSWERED"))
+		Expect(run_.calls).To(BeEmpty())
+	})
+
+	It("refuses a skip answer kind", func() {
+		item := answeredCard("echo hi", dir, "approve")
+		item.Answer = &pkg.Answer{Kind: pkg.SkipAnswerKind}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(out.String()).To(ContainSubstring(`answered "", expected "approve"`))
+		Expect(run_.calls).To(BeEmpty())
+	})
+
+	It("names a multi-value answer by its joined values", func() {
+		item := answeredCard("echo hi", dir, "approve")
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Values: []string{"approve", "yes"}}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return item, nil
+		}
+		out := &bytes.Buffer{}
+		code := run(ctx, citationOptions(dir, store, run_, out, "approve"))
+
+		Expect(code).To(Equal(exitRefused))
+		Expect(out.String()).To(ContainSubstring(`answered "approve, yes", expected "approve"`))
 		Expect(run_.calls).To(BeEmpty())
 	})
 })

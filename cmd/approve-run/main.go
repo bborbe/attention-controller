@@ -757,8 +757,10 @@ func answerText(item *pkg.Item) string {
 // `approve` answer "unanswered" and the citation was refused although the store
 // carried the answer (measured 2026-12-13, card 2b9dee0c). Here the caller's
 // named option is the release condition: the card must have been answered with
-// exactly that label, and an answer kind that can never release (hidden, skip)
-// stays refused whatever the label says.
+// exactly that label, whatever the label reads — verdict()'s `no` prefix
+// heuristic is not applied on this path, so an option like `not now` or
+// `normal` is not misread as a decline — and an answer KIND that can never
+// release (hidden, skip) stays refused whatever the label says.
 func citationVerdict(item *pkg.Item, expectOption string) (string, string) {
 	if item == nil {
 		return "unanswered", ""
@@ -780,10 +782,6 @@ func citationVerdict(item *pkg.Item, expectOption string) (string, string) {
 	}
 	if text == "" {
 		return "unanswered", text
-	}
-	lowered := strings.ToLower(text)
-	if strings.HasPrefix(lowered, declineLabel) || lowered == "skip" {
-		return "declined", text
 	}
 	if text != expectOption {
 		return "mismatch", text
@@ -1495,15 +1493,16 @@ func refuseCitation(opts options, itemID string, cited *pkg.Item, outcome, text 
 // A card posted by another producer — an attention-ask.py ask whose options are
 // `approve` / `not now` — carries its command as prose, not in the fenced block
 // renderPayload writes. The caller supplies -cmd and -cwd; the payload must name
-// that exact command as a backtick span, so the string that runs is still the
-// one the operator read on the card. A payload that does not name it, or an
-// invocation with no -cmd, runs nothing.
+// that exact command as its FIRST backtick span, so a payload that mentions
+// several backticked spans can only release the one the operator read first,
+// and the string that runs is still the one the operator read on the card. A
+// payload that does not name it, or an invocation with no -cmd, runs nothing.
 func citedCommand(item *pkg.Item, opts options) (parsedPayload, bool) {
 	cmd := strings.TrimSpace(opts.Cmd)
 	if cmd == "" {
 		return parsedPayload{}, false
 	}
-	if !strings.Contains(string(item.Payload), "`"+cmd+"`") {
+	if firstBacktickSpan(string(item.Payload)) != cmd {
 		return parsedPayload{}, false
 	}
 	cwd, err := filepath.Abs(opts.Cwd)
@@ -1511,6 +1510,21 @@ func citedCommand(item *pkg.Item, opts options) (parsedPayload, bool) {
 		return parsedPayload{}, false
 	}
 	return parsedPayload{Cmd: cmd, Cwd: cwd}, true
+}
+
+// firstBacktickSpan returns the text of the first `...` span in payload, or ""
+// when the payload carries none.
+func firstBacktickSpan(payload string) string {
+	start := strings.Index(payload, "`")
+	if start < 0 {
+		return ""
+	}
+	rest := payload[start+1:]
+	end := strings.Index(rest, "`")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
 }
 
 // firstOr returns value, or fallback when value is empty.
