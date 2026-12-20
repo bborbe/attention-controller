@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -234,5 +235,149 @@ var _ = Describe("approve-run executor", func() {
 		Expect(
 			strings.TrimSpace(store.attempts[0].TargetSession),
 		).To(Equal(string(card.ProducerID)))
+	})
+
+	It("preserves the consumed record when it saves completed after markUsed", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		executorPass(ctx, opts) // executing + markUsed + run + completed
+
+		key := stateKey("echo hi", dir)
+		record := loadState(dir, key)
+		Expect(record.ExecState).To(Equal(execStateCompleted))
+		Expect(record.ExecItemID).To(Equal(card.ItemID.String()))
+		Expect(record.UsedAt).NotTo(BeEmpty(), "completed must not clobber markUsed's used_at")
+		Expect(record.Consumed).To(HaveLen(1),
+			"completed must not clobber markUsed's consumed entry")
+		Expect(consumedForItem(dir, key, record, card.ItemID.String())).To(BeTrue())
+	})
+
+	It("picks up a card whose helper pid is dead", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		cmd := exec.Command("true")
+		Expect(cmd.Start()).To(Succeed())
+		deadPID := cmd.Process.Pid
+		Expect(cmd.Wait()).To(Succeed())
+
+		key := stateKey("echo hi", dir)
+		record := loadState(dir, key)
+		record.HelperPID = deadPID
+		Expect(saveState(ctx, dir, key, record)).To(Succeed())
+
+		executorPass(ctx, newOptions())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.ApprovedOutcome}))
+	})
+
+	It("treats a record stamped pending_since as no longer waiting on its helper pid", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		key := stateKey("echo hi", dir)
+		record := loadState(dir, key)
+		record.HelperPID = os.Getpid() // a live pid, reused after the helper exited PENDING
+		record.PendingSince = "2026-12-20T22:00:00Z"
+		Expect(saveState(ctx, dir, key, record)).To(Succeed())
+
+		executorPass(ctx, newOptions())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.ApprovedOutcome}))
+		Expect(store.attempts[0].Reason).To(ContainSubstring("2026-12-20T22:00:00Z"))
+	})
+
+	It("returns exitOK when the context is cancelled", func() {
+		store.listFunc = func(context.Context) ([]pkg.Item, error) { return nil, nil }
+		opts := newOptions()
+		opts.Clock = realClock{}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		Expect(runExecutor(cancelled, opts, time.Hour)).To(Equal(exitOK))
+	})
+
+	It("refuses a card without attribution and records the refusal once", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		card.AnsweredClient = nil
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		executorPass(ctx, opts) // refused
+
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
+			pkg.ApprovedOutcome, pkg.AcceptedOutcome, pkg.FailedOutcome,
+		}))
+		Expect(store.attempts[2].Reason).To(ContainSubstring("refused"))
+		Expect(loadState(dir, stateKey("echo hi", dir)).ExecState).To(Equal(execStateRefused))
+
+		executorPass(ctx, opts)
+		Expect(outcomesOf()).To(HaveLen(3), "a refused card is not retried every pass")
+	})
+
+	It("reconciles an interrupted execution that was already consumed without re-running", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecItemID = itemID
+			record.ExecState = execStateExecuting
+		})).To(Succeed())
+		markUsed(ctx, dir, key, itemID, string(card.Payload))
+
+		executorPass(ctx, newOptions())
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.CompletedOutcome}))
+		Expect(store.attempts[0].Reason).To(ContainSubstring("reconciled"))
+		Expect(loadState(dir, key).ExecState).To(Equal(execStateCompleted))
+	})
+
+	It("runs a card left in executing before markUsed, since the command never started", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		key := stateKey("echo hi", dir)
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecItemID = card.ItemID.String()
+			record.ExecState = execStateExecuting
+		})).To(Succeed())
+
+		executorPass(ctx, newOptions())
+		Expect(run_.calls).To(Equal([]string{"echo hi"}))
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
+			pkg.ExecutingOutcome, pkg.CompletedOutcome,
+		}))
+	})
+
+	It("records helper_pid on a -resume of a cited card with no state record", func() {
+		card := approveRunCard("echo hi", dir, "")
+		card.AnsweredAt = nil
+		card.Answer = nil
+		card.State = pkg.OpenState
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
+		opts := newOptions()
+		opts.Resume = card.ItemID.String()
+		opts.Wait = 0
+		opts.SessionID = "session-1"
+
+		Expect(runResume(ctx, opts, 0, minInterval)).To(Equal(exitPending))
+		record := loadState(dir, stateKey("echo hi", dir))
+		Expect(record.ItemID).To(Equal(card.ItemID.String()))
+		Expect(record.HelperPID).To(BeZero())
+		Expect(record.PendingSince).NotTo(BeEmpty())
 	})
 })

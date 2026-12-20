@@ -19,13 +19,18 @@ import (
 // it ran after the helper's wait elapsed.
 const executorIdentity = "approve-run:executor"
 
+// execState is the executor's lifecycle state for one card, kept in the key's
+// state record (state.ExecState).
+type execState string
+
 // executor states kept in the key's state record (state.ExecState).
 const (
-	execStateApproved  = "approved"
-	execStateAccepted  = "accepted"
-	execStateExecuting = "executing"
-	execStateExpired   = "expired"
-	execStateCompleted = "completed"
+	execStateApproved  execState = "approved"
+	execStateAccepted  execState = "accepted"
+	execStateExecuting execState = "executing"
+	execStateExpired   execState = "expired"
+	execStateRefused   execState = "refused"
+	execStateCompleted execState = "completed"
 )
 
 // runExecutor is the resident executor: every interval it scans the store for
@@ -54,6 +59,9 @@ func executorPass(ctx context.Context, opts options) {
 		return
 	}
 	for i := range items {
+		if ctx.Err() != nil {
+			return
+		}
 		executorAdvance(ctx, opts, &items[i])
 	}
 }
@@ -63,6 +71,16 @@ func executorPass(ctx context.Context, opts options) {
 func isApproveRunCard(item *pkg.Item) bool {
 	return strings.HasPrefix(string(item.DedupKey), pkg.CommandApprovalDedupPrefix) &&
 		item.InterruptClass == pkg.ApproveInterruptClass
+}
+
+// helperWaiting reports whether a live helper is still inside its wait on the
+// card. A helper that exited PENDING cleared helper_pid and stamped
+// pending_since, so a record carrying pending_since is never treated as waiting
+// even if an unrelated process later reused the pid.
+func helperWaiting(record state) bool {
+	return record.HelperPID > 0 &&
+		record.PendingSince == "" &&
+		processAlive(record.HelperPID)
 }
 
 // executorAdvance advances one card by at most one state. It never runs a card
@@ -86,10 +104,24 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	record := loadState(opts.StateDir, key)
 	if consumedForItem(opts.StateDir, key, record, itemID) {
 		// already run: the consumed record + evidence log are the idempotency
-		// proof a retry reconciles against — never re-run (SC4).
+		// proof a retry reconciles against — never re-run (SC4). A crash after
+		// markUsed but before `completed` was recorded leaves the card in
+		// `executing`; reconcile it to completed without re-running.
+		if record.ExecItemID == itemID && record.ExecState == execStateExecuting {
+			executorSetState(
+				ctx,
+				opts,
+				item,
+				itemID,
+				key,
+				execStateCompleted,
+				pkg.CompletedOutcome,
+				"reconciled from the consumed record after an interrupted run; the command was not re-run",
+			)
+		}
 		return
 	}
-	if record.HelperPID > 0 && processAlive(record.HelperPID) {
+	if helperWaiting(record) {
 		// the helper is still waiting and will run the command itself.
 		return
 	}
@@ -99,32 +131,44 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	}
 	if answerExpired(item) {
 		if record.ExecState != execStateExpired {
-			executorSetState(ctx, opts, item, itemID, key, &record, execStateExpired,
+			executorSetState(ctx, opts, item, itemID, key, execStateExpired,
 				pkg.ExpiredOutcome, "answer arrived after the card's expires_at; nothing ran")
 		}
 		return
 	}
 	switch record.ExecState {
 	case "":
-		executorSetState(ctx, opts, item, itemID, key, &record, execStateApproved,
-			pkg.ApprovedOutcome, "operator answered run it; queued for the approve-run executor")
+		reason := "operator answered run it; queued for the approve-run executor"
+		if record.PendingSince != "" {
+			reason = "operator answered run it after the helper's wait ended at " +
+				record.PendingSince + "; queued for the approve-run executor"
+		}
+		executorSetState(ctx, opts, item, itemID, key, execStateApproved,
+			pkg.ApprovedOutcome, reason)
 	case execStateApproved:
-		executorSetState(ctx, opts, item, itemID, key, &record, execStateAccepted,
+		executorSetState(ctx, opts, item, itemID, key, execStateAccepted,
 			pkg.AcceptedOutcome, "accepted by the approve-run executor")
-	case execStateAccepted:
-		executorExecute(ctx, opts, item, itemID, text, key, &record)
+	case execStateAccepted, execStateExecuting:
+		// `executing` with no consumed record is a crash between the state save
+		// and markUsed: the command has not started, so it runs now.
+		executorExecute(ctx, opts, item, itemID, text, key)
 	}
 }
 
 // executorSetState records one lifecycle state on the card's board record and
 // saves it in the key's state record.
+//
+// ⚠️ It load-modify-saves the record under the key's lock instead of writing a
+// snapshot taken earlier in the pass: markUsed (and the helper) write UsedAt /
+// Consumed / HelperPID into the same file, and saving a stale snapshot would
+// erase them — losing the consumed proof would let an already-run card run
+// again.
 func executorSetState(
 	ctx context.Context,
 	opts options,
 	item *pkg.Item,
 	itemID, key string,
-	record *state,
-	next string,
+	next execState,
 	outcome pkg.DeliveryOutcome,
 	reason string,
 ) {
@@ -132,9 +176,10 @@ func executorSetState(
 		fmt.Fprintf(opts.Stderr, "FAILED: record %s for %s: %v\n", outcome, itemID, err)
 		return
 	}
-	record.ExecItemID = itemID
-	record.ExecState = next
-	if err := saveState(ctx, opts.StateDir, key, *record); err != nil {
+	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		record.ExecItemID = itemID
+		record.ExecState = next
+	}); err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: save state for %s: %v\n", itemID, err)
 	}
 }
@@ -170,20 +215,21 @@ func executorExecute(
 	opts options,
 	item *pkg.Item,
 	itemID, text, key string,
-	record *state,
 ) {
-	parsed, rc, ok := approveChecks(opts, item, itemID, "", false, executorIdentity)
+	parsed, _, ok := approveChecks(opts, item, itemID, "", false, executorIdentity)
 	if !ok {
-		_ = rc
+		executorSetState(ctx, opts, item, itemID, key, execStateRefused,
+			pkg.FailedOutcome, "approve-run checks refused the card; nothing ran")
 		return
 	}
 	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
 		return
 	}
-	record.ExecItemID = itemID
-	record.ExecState = execStateExecuting
-	if err := saveState(ctx, opts.StateDir, key, *record); err != nil {
+	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		record.ExecItemID = itemID
+		record.ExecState = execStateExecuting
+	}); err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: save state for %s: %v\n", itemID, err)
 	}
 	markUsed(ctx, opts.StateDir, key, itemID, string(item.Payload))
@@ -191,12 +237,12 @@ func executorExecute(
 	runRC, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {
 		fmt.Fprintf(opts.Stdout, "FAILED: %v\n", runErr)
-		executorSetState(ctx, opts, item, itemID, key, record, execStateCompleted,
+		executorSetState(ctx, opts, item, itemID, key, execStateCompleted,
 			pkg.FailedOutcome, "executor could not start the command: "+runErr.Error())
 		return
 	}
 	fmt.Fprintf(opts.Stdout, "EXIT: %d\n", runRC)
-	executorSetState(ctx, opts, item, itemID, key, record, execStateCompleted,
+	executorSetState(ctx, opts, item, itemID, key, execStateCompleted,
 		pkg.CompletedOutcome, fmt.Sprintf("exit code %d", runRC))
 }
 
@@ -227,6 +273,10 @@ func answerExpired(item *pkg.Item) bool {
 }
 
 // processAlive reports whether pid names a live process.
+//
+// ⚠️ Signal(0) cannot tell a live helper from a zombie or a reused pid; a
+// zombie is reaped by its parent, and the pending_since stamp in
+// helperWaiting covers the reuse-after-PENDING case.
 func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -241,11 +291,12 @@ func processAlive(pid int) bool {
 // markHelperWaiting records that this process is the helper waiting on the card,
 // so the executor leaves the card to the helper while the helper is alive.
 func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
-	record := loadState(opts.StateDir, key)
-	record.ItemID = itemID
-	record.HelperPID = os.Getpid()
-	record.PendingSince = ""
-	if err := saveState(ctx, opts.StateDir, key, record); err != nil {
+	err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		record.ItemID = itemID
+		record.HelperPID = os.Getpid()
+		record.PendingSince = ""
+	})
+	if err != nil {
 		fmt.Fprintf(opts.Stderr, "WARNING: record waiting helper for %s failed: %v\n", itemID, err)
 	}
 }
@@ -254,12 +305,13 @@ func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
 // PENDING stamps pending_since, which is what lets the executor pick the card
 // up when the operator answers after the wait elapsed.
 func markHelperDone(ctx context.Context, opts options, key, itemID string, pending bool) {
-	record := loadState(opts.StateDir, key)
-	record.HelperPID = 0
-	if pending {
-		record.PendingSince = nowISO(time.Now())
-	}
-	if err := saveState(ctx, opts.StateDir, key, record); err != nil {
+	err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		record.HelperPID = 0
+		if pending {
+			record.PendingSince = nowISO(opts.Clock.Now())
+		}
+	})
+	if err != nil {
 		fmt.Fprintf(opts.Stderr, "WARNING: record helper done for %s failed: %v\n", itemID, err)
 	}
 }

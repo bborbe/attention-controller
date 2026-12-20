@@ -166,7 +166,8 @@ const (
 	RetryingStatus DeliveryStatus = "retrying"
 	// AcceptedStatus is an attempt record whose arm handed the answer to the
 	// session's own process and saw it ACCEPTED, but has not yet confirmed that
-	// the gate was released.
+	// the gate was released — or, for an approve-run card, the executor's
+	// `accepted` outcome claiming the answered card before the command starts.
 	//
 	// ⚠️ It is not RetryingStatus. A retry means the answer has not landed
 	// anywhere; an accepted answer is inside the wrapper and only the release

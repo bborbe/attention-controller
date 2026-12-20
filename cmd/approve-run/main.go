@@ -72,6 +72,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	berrors "github.com/bborbe/errors"
@@ -112,7 +113,7 @@ const (
 	// declineCooldown is how long a declined command is not re-offered.
 	declineCooldown = 2 * time.Hour
 	// approveLabel is the only answer label that releases execution.
-	approveLabel = "run it"
+	approveLabel = pkg.CommandApprovalApproveLabel
 	// declineLabel is the label that declines.
 	declineLabel = "no"
 	// storeItemIDLen is the hex length of a store item id (128-bit, hex).
@@ -541,9 +542,9 @@ type state struct {
 	// the card up when the answer arrives later.
 	PendingSince string `json:"pending_since,omitempty"`
 	// ExecItemID / ExecState track the executor's lifecycle for one card:
-	// approved -> accepted -> executing -> completed (or expired).
-	ExecItemID string `json:"exec_item_id,omitempty"`
-	ExecState  string `json:"exec_state,omitempty"`
+	// approved -> accepted -> executing -> completed (or expired / refused).
+	ExecItemID string    `json:"exec_item_id,omitempty"`
+	ExecState  execState `json:"exec_state,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
@@ -578,7 +579,8 @@ func loadState(dir, key string) state {
 	return record
 }
 
-// saveState writes a key's record atomically.
+// saveState writes a key's record atomically, through a unique temp file so a
+// concurrent writer never renames a half-written sibling into place.
 func saveState(ctx context.Context, dir, key string, record state) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return berrors.Wrap(ctx, err, "create state dir failed")
@@ -587,14 +589,47 @@ func saveState(ctx context.Context, dir, key string, record state) error {
 	if err != nil {
 		return berrors.Wrap(ctx, err, "encode state failed")
 	}
-	tmp := statePath(dir, key) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, key+".tmp-*")
+	if err != nil {
+		return berrors.Wrap(ctx, err, "create state temp failed")
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
 		return berrors.Wrap(ctx, err, "write state temp failed")
 	}
-	if err := os.Rename(tmp, statePath(dir, key)); err != nil {
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return berrors.Wrap(ctx, err, "close state temp failed")
+	}
+	if err := os.Rename(tmpName, statePath(dir, key)); err != nil {
+		_ = os.Remove(tmpName)
 		return berrors.Wrap(ctx, err, "rename state failed")
 	}
 	return nil
+}
+
+// updateState runs a load-modify-save of the key's record under an exclusive
+// flock on <key>.lock, so the helper and the resident executor — two OS
+// processes writing the same record — never interleave a read and a write and
+// lose each other's fields (helper_pid, used_at, consumed, exec_state).
+func updateState(ctx context.Context, dir, key string, mutate func(*state)) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return berrors.Wrap(ctx, err, "create state dir failed")
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, key+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "open state lock failed")
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return berrors.Wrap(ctx, err, "lock state failed")
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	record := loadState(dir, key)
+	mutate(&record)
+	return saveState(ctx, dir, key, record)
 }
 
 // markUsed records that the approved command is starting, BEFORE it runs, so a
@@ -602,24 +637,28 @@ func saveState(ctx context.Context, dir, key string, record state) error {
 // ran is kept per key, so a re-run of an ALREADY-RUN payload is still refused
 // after a different reason has posted and run a later card.
 func markUsed(ctx context.Context, dir, key, itemID, payload string) {
-	record := loadState(dir, key)
-	record.ItemID = itemID
-	record.UsedAt = nowISO(time.Now())
-	if payload != "" {
-		entry := consumedRecord{
-			Payload: payloadFingerprint(payload),
-			ItemID:  itemID,
-			UsedAt:  record.UsedAt,
+	var entry consumedRecord
+	err := updateState(ctx, dir, key, func(record *state) {
+		record.ItemID = itemID
+		record.UsedAt = nowISO(time.Now())
+		if payload != "" {
+			entry = consumedRecord{
+				Payload: payloadFingerprint(payload),
+				ItemID:  itemID,
+				UsedAt:  record.UsedAt,
+			}
+			record.Consumed = appendConsumed(record.Consumed, entry)
 		}
-		record.Consumed = appendConsumed(record.Consumed, entry)
+	})
+	if err != nil {
+		glog.Warningf("approve-run: mark used for %s failed: %v", itemID, err)
+	}
+	if payload != "" {
 		// ⚠️ The evidence log is written OUTSIDE the record file on purpose, so a
 		// later clear of <key>.json cannot erase the proof that this payload ran.
 		if err := appendConsumedEvidence(ctx, dir, key, entry); err != nil {
 			glog.Warningf("approve-run: record consumed evidence for %s failed: %v", itemID, err)
 		}
-	}
-	if err := saveState(ctx, dir, key, record); err != nil {
-		glog.Warningf("approve-run: mark used for %s failed: %v", itemID, err)
 	}
 }
 
@@ -769,7 +808,7 @@ func buildPushRequest(cmd, cwd, reason, key, producerID string, clock Clock) pkg
 		ProducerID:      pkg.ProducerID(producerID),
 		ProducerKind:    pkg.SessionProducerKind,
 		LivenessRef:     pkg.LivenessRef("owner:" + producerID),
-		DedupKey:        pkg.DedupKey("command-approval:" + key),
+		DedupKey:        pkg.DedupKey(pkg.CommandApprovalDedupPrefix + key),
 		InterruptClass:  pkg.InterruptClass("approve"),
 		Risk:            pkg.ElevatedRisk,
 		Payload:         pkg.Payload(renderPayload(cmd, cwd, reason)),
@@ -1074,12 +1113,6 @@ func waitAndRun(
 	}
 }
 
-// handleApproved validates an approved card and runs the command it carries.
-//
-// ⚠️ The command is parsed back OUT OF THE CARD, never from the invocation's own
-// argument, and a parsed command that differs from the one this invocation
-// posted is refused. That is the whole contract: what the operator approved is
-// what runs.
 // approveChecks validates an approved card and returns the command it carries.
 // Shared by the in-wait helper (handleApproved) and the resident executor, so
 // the two paths can never disagree on what a card releases.
@@ -1125,6 +1158,12 @@ func approveChecks(
 	return parsed, 0, true
 }
 
+// handleApproved validates an approved card and runs the command it carries.
+//
+// ⚠️ The command is parsed back OUT OF THE CARD, never from the invocation's own
+// argument, and a parsed command that differs from the one this invocation
+// posted is refused. That is the whole contract: what the operator approved is
+// what runs.
 func handleApproved(
 	ctx context.Context,
 	opts options,
@@ -1346,14 +1385,15 @@ func runCommand(
 	payload := renderPayload(cmd, cwd, opts.Reason)
 	// ⚠️ Load-modify-save, not a fresh struct: the consumed list must survive a
 	// new post, or a re-run of an earlier payload would post a redundant twin.
-	next := loadState(opts.StateDir, key)
-	next.ItemID = itemID
-	next.Cmd = cmd
-	next.Cwd = cwd
-	next.Payload = payload
-	next.UsedAt = ""
-	next.DeclinedAt = ""
-	if err := saveState(ctx, opts.StateDir, key, next); err != nil {
+	err = updateState(ctx, opts.StateDir, key, func(next *state) {
+		next.ItemID = itemID
+		next.Cmd = cmd
+		next.Cwd = cwd
+		next.Payload = payload
+		next.UsedAt = ""
+		next.DeclinedAt = ""
+	})
+	if err != nil {
 		glog.Warningf("approve-run: save state for %s failed: %v", itemID, err)
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
@@ -1481,9 +1521,12 @@ func resumeCitedCard(
 	if resumedPayload == "" {
 		resumedPayload = renderPayload(cmd, cwd, opts.Reason)
 	}
-	return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+	markHelperWaiting(ctx, opts, key, itemID)
+	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
 	})
+	markHelperDone(ctx, opts, key, itemID, rc == exitPending)
+	return rc
 }
 
 // refuseVanishedCitation prints the refusal for a state record citing a card the
@@ -1545,10 +1588,11 @@ func withinDeclineCooldown(record state) (string, bool) {
 
 // recordDecline records that the operator declined this exact command.
 func recordDecline(ctx context.Context, dir, key, itemID string) {
-	updated := loadState(dir, key)
-	updated.ItemID = itemID
-	updated.DeclinedAt = nowISO(time.Now())
-	if err := saveState(ctx, dir, key, updated); err != nil {
+	err := updateState(ctx, dir, key, func(record *state) {
+		record.ItemID = itemID
+		record.DeclinedAt = nowISO(time.Now())
+	})
+	if err != nil {
 		glog.Warningf("approve-run: record decline for %s failed: %v", itemID, err)
 	}
 }
@@ -1594,7 +1638,7 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		}
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
-	key := stateKeyForItem(opts.StateDir, itemID)
+	key := resumeStateKey(opts.StateDir, itemID, cited)
 	var onApprove func()
 	if key != "" {
 		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
@@ -1616,6 +1660,23 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		markHelperDone(ctx, opts, key, itemID, rc == exitPending)
 	}
 	return rc
+}
+
+// resumeStateKey resolves the key whose state record belongs to the cited card:
+// the record already citing it, or — when no record exists yet — the key
+// derived from the card's own payload. Without the derived key a `-resume` of a
+// card the helper did not post (or whose record was cleared) would wait with no
+// helper_pid on record, and the executor would not see that a helper is
+// waiting.
+func resumeStateKey(dir, itemID string, cited *pkg.Item) string {
+	if key := stateKeyForItem(dir, itemID); key != "" {
+		return key
+	}
+	parsed, ok := parsePayload(string(cited.Payload))
+	if !ok || parsed.Cmd == "" || parsed.Cwd == "" {
+		return ""
+	}
+	return stateKey(parsed.Cmd, parsed.Cwd)
 }
 
 // declinedExit reports a cited card the operator answered with a decline — the

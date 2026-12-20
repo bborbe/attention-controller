@@ -27,6 +27,32 @@ var (
 // the attention watcher must not carry it: the answer is not a message.
 const CommandApprovalDedupPrefix = "command-approval:"
 
+// CommandApprovalApproveLabel is the answer option label that releases a
+// command-approval card's command. The helper posts it as the card's
+// recommended option and only an answer starting with it runs anything.
+const CommandApprovalApproveLabel = "run it"
+
+// isCommandApprovalCard reports whether the item is an approve-run card whose
+// answer the approve-run helper or its resident executor consumes.
+func isCommandApprovalCard(item Item) bool {
+	return strings.HasPrefix(string(item.DedupKey), CommandApprovalDedupPrefix)
+}
+
+// commandApprovalAnswerApproved reports whether the card's answer is the
+// approve label, read the way the helper's verdict reads it: the answer text
+// starts with CommandApprovalApproveLabel. Any other answer — declined, hidden
+// or skipped — can never release a command.
+func commandApprovalAnswerApproved(item Item) bool {
+	if item.Answer == nil {
+		return false
+	}
+	text := strings.TrimSpace(item.Answer.Value)
+	if len(item.Answer.Values) > 0 {
+		text = strings.TrimSpace(strings.Join(item.Answer.Values, ", "))
+	}
+	return strings.HasPrefix(strings.ToLower(text), CommandApprovalApproveLabel)
+}
+
 // ParseApprovePayload returns the command and cwd an approve card's payload
 // carries, and whether it carries a command at all.
 //

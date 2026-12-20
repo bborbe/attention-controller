@@ -94,11 +94,20 @@ after the wait elapsed the helper has already exited `PENDING`, so nothing
 would run the approved command. Two state fields close that gap:
 
 - `helper_pid` is the helper process currently waiting on the key's card. It is
-  written before the wait and cleared when the wait ends. The executor leaves a
-  card alone while that pid is alive — the helper itself will run it.
+  written before the wait on every wait path (a fresh `-cmd`, a resumed record,
+  and a `-resume` citation — the citation's key is derived from the card
+  payload when no record exists yet) and cleared when the wait ends. The
+  executor leaves a card alone while that pid is alive and no `pending_since` is
+  stamped — the helper itself will run it.
 - `pending_since` is stamped when a wait ends `PENDING`. It marks the card as
-  one the helper gave up on, so the executor picks the answer up when it
-  arrives.
+  one the helper gave up on: a record carrying it is never treated as waiting on
+  its `helper_pid` (that pid may have been reused), the executor picks the
+  answer up when it arrives, and the `approved` reason names the stamp.
+
+Every write to `<key>.json` is a load-modify-save under an exclusive `flock` on
+`<key>.lock` through a unique temp file, so the helper and the resident
+executor — two OS processes — never lose each other's fields (`helper_pid`,
+`used_at`, `consumed`, `exec_state`).
 
 `attention-controller-approve-run -executor` is the resident executor (launchd
 job `com.github.bborbe.attention-approve-executor`, installed by
@@ -112,10 +121,21 @@ board record (`delivery_status` / `delivery_outcome`) shows every state:
 | `accepted` | the executor accepted the answered card |
 | `executing` | the command starts |
 | `completed` | the command exited; the reason carries its exit code |
+| `expired` | the answer arrived after the card's `expires_at`; nothing ran |
+| `refused` | the shared `approveChecks` refused the card (attribution, payload, cwd); nothing ran |
 
 A card answered after its `expires_at` is never run: the executor records
 `expired` with the reason and leaves the card visible. A declined, hidden or
 skipped card runs nothing. The consumed record (`used_at`, `consumed` list and
 the evidence log) is written **before** the command runs, so a crash mid-run
-leaves the card consumed: the next pass reconciles against the log instead of
-running the command twice.
+leaves the card consumed: the next pass reconciles an `executing` card that has
+a consumed record to `completed` (reason says it was not re-run) instead of
+running the command twice. A card left in `executing` with no consumed record
+crashed before `markUsed`; the command never started, so it runs.
+
+The attention watcher skips command-approval cards as pane deliveries and owns
+their hold bound: it settles a card whose report is terminal (`delivered` from
+the helper, `completed` / `failed` / `expired` from the executor) and a
+declined / hidden / skipped answer at once; an approved answer no consumer has
+recorded yet stays held on the board (never marked undeliverable, never
+reopened), so the answer waits for the executor instead of being cleared.
