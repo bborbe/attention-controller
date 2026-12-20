@@ -205,6 +205,15 @@ func WithManagerWakeInterval(interval time.Duration) ManagerWakeOption {
 	}
 }
 
+// WithManagerWakeMinPassInterval overrides the floor between two
+// change-triggered passes. It is a seam for specs, not a deployment knob: the
+// production value is managerWakeMinPassInterval.
+func WithManagerWakeMinPassInterval(interval time.Duration) ManagerWakeOption {
+	return func(job *managerWakeJob) {
+		job.minPassInterval = interval
+	}
+}
+
 // WithManagerWakeGoalScope enables the foreign-goal exclusion. Without it the
 // job keeps every gate the spawn edge keeps — the behaviour before the vault was
 // consulted, which is what a spec that does not care about scoping should get.
@@ -276,6 +285,7 @@ func NewManagerWakeJob(
 		currentDateTimeGetter: currentDateTimeGetter,
 		sink:                  sink,
 		interval:              ManagerWakeInterval,
+		minPassInterval:       managerWakeMinPassInterval,
 		reemitAfter:           ManagerWakeReemitAfter,
 		emitted:               map[string]map[ItemID]libtime.DateTime{},
 		parks:                 map[string]string{},
@@ -297,6 +307,7 @@ type managerWakeJob struct {
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	sink                  ManagerWakeEmissionSink
 	interval              time.Duration
+	minPassInterval       time.Duration
 	reemitAfter           time.Duration
 
 	// transcriptSource is the job's second source; nil disables the transcript

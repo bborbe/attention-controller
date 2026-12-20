@@ -29,6 +29,10 @@ func (j *managerWakeJob) Run(ctx context.Context) error {
 	if j.interval <= 0 {
 		return errors.Errorf(ctx, "manager wake interval must be positive")
 	}
+	minPass := j.minPassInterval
+	if minPass <= 0 {
+		minPass = managerWakeMinPassInterval
+	}
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
 	changes, unsubscribe := j.notifier.Subscribe()
@@ -40,6 +44,22 @@ func (j *managerWakeJob) Run(ctx context.Context) error {
 		<-deferred.C
 	}
 	defer deferred.Stop()
+	// clearDeferred stops the pending deferred timer and disarms it, so a pass
+	// that just ran from a change signal or the ticker is not followed by a
+	// duplicate pass from the timer it superseded, and a stale channel is not
+	// left armed to suppress every later deferred pass until the ticker.
+	clearDeferred := func() {
+		if deferredC == nil {
+			return
+		}
+		if !deferred.Stop() {
+			select {
+			case <-deferred.C:
+			default:
+			}
+		}
+		deferredC = nil
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -48,19 +68,17 @@ func (j *managerWakeJob) Run(ctx context.Context) error {
 		case <-ticker.C:
 			j.runPass(ctx)
 			lastPass = j.currentDateTimeGetter.Now().Time()
-			if deferredC != nil {
-				deferred.Stop()
-				deferredC = nil
-			}
+			clearDeferred()
 		case <-changes:
 			// A store write is the news; the tick is only the backstop for a
 			// signal that was coalesced or lost.
 			now := j.currentDateTimeGetter.Now().Time()
-			if lastPass.IsZero() || now.Sub(lastPass) >= managerWakeMinPassInterval {
+			if lastPass.IsZero() || now.Sub(lastPass) >= minPass {
 				j.runPass(ctx)
 				lastPass = j.currentDateTimeGetter.Now().Time()
+				clearDeferred()
 			} else if deferredC == nil {
-				deferred.Reset(managerWakeMinPassInterval - now.Sub(lastPass))
+				deferred.Reset(minPass - now.Sub(lastPass))
 				deferredC = deferred.C
 			}
 		case <-deferredC:
