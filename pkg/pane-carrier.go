@@ -170,6 +170,17 @@ func (c *paneCarrier) Locate(
 	return c.resolveDeliveryPane(ctx, delivery)
 }
 
+// SessionPane reports which pane holds a session's terminal, through the same
+// wrapper session→pane resolver delivery uses for dtach-wrapped sessions. The
+// delivery arm's park release check reads it to tell a live-but-detached dtach
+// session from one whose pane resolves again.
+func (c *paneCarrier) SessionPane(
+	ctx context.Context,
+	sessionID string,
+) SessionPaneResult {
+	return c.writer.SessionPane(ctx, sessionID)
+}
+
 // PaneCarrierAndLocator is what NewPaneCarrier returns: the prose carrier plus
 // the pane resolution the menu arm needs.
 //
@@ -818,6 +829,13 @@ func (c *paneCarrier) resolveDeliveryPane(
 	// resolved from the tty below, which finds pane 0 when it is the real one.
 	if delivery.Pane > 0 && c.writer.PaneTTY(ctx, delivery.Pane) == want {
 		return DeliveryOK, delivery.Pane, "ok"
+	}
+	// The wrapper's own session→pane resolver follows a dtach-wrapped session
+	// through its dtach attach client (pane tty = client tty ≠ claude tty).
+	if res := c.writer.SessionPane(ctx, delivery.SessionID); res.Found {
+		delivery.Pane = res.PaneID
+		return DeliveryOK, res.PaneID, "resolved pane " + strconv.Itoa(res.PaneID) +
+			" for session " + shortID(delivery.SessionID) + " via the wrapper session pane"
 	}
 	pane, found, reason := c.paneForSession(ctx, delivery.SessionID, want)
 	if !found {

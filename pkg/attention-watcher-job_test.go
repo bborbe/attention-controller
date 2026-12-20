@@ -25,6 +25,9 @@ type recordingCarrier struct {
 	entries []*pkg.PaneDelivery
 	verdict pkg.DeliveryVerdict
 	reason  string
+	// sessionPane is what the wrapper's session→pane lookup reports. Found=false
+	// models a live-but-detached dtach session (process alive, no attached pane).
+	sessionPane pkg.SessionPaneResult
 }
 
 func (c *recordingCarrier) TypeIntoPane(
@@ -39,6 +42,15 @@ func (c *recordingCarrier) TypeIntoPane(
 		return c.verdict, c.reason
 	}
 	return c.verdict, "scripted"
+}
+
+// SessionPane exposes the wrapper session→pane lookup the delivery arm's park
+// release check reads.
+func (c *recordingCarrier) SessionPane(
+	_ context.Context,
+	_ string,
+) pkg.SessionPaneResult {
+	return c.sessionPane
 }
 
 // fakeClaimStore is a scripted ClaimStore: LiveClaim answers the map, and the
@@ -834,9 +846,10 @@ var _ = Describe("attention watcher delivery job", func() {
 			"a reopened card carries no answer, so the bound must not fire again")
 	})
 
-	// A retrying answer the wrapper did NOT accept is a genuine pane retry and
-	// reopens; one it ACCEPTED is inside the wrapper and must not.
-	It("reopens a retrying answer the wrapper did not accept", func() {
+	// A retrying answer is a RECOVERABLE BLOCKER — the busy/unreadable composer
+	// retry arm — so past the bound it keeps the active answer instead of
+	// reopening; an accepted answer is inside the wrapper and never reopens either.
+	It("keeps a retrying answer past the bound instead of reopening it", func() {
 		clock := libtime.NewCurrentDateTime()
 		job = pkg.NewAttentionWatcherJob(
 			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
@@ -847,7 +860,8 @@ var _ = Describe("attention watcher delivery job", func() {
 		carrier.verdict = pkg.DeliveryRetry
 		store.ReadBoardReturns(pkg.Items{boundItem(clock, 10*time.Minute)}, nil)
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
-		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(1))
+		Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+			"a retrying answer is a recoverable blocker and must stay the active answer")
 	})
 
 	It("never reopens an accepted answer", func() {

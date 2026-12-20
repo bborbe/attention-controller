@@ -92,6 +92,10 @@ func (f *fakeSessions) SessionEntry(_ context.Context, _ string) (pkg.SessionEnt
 
 func (f *fakeSessions) SessionTTY(_ context.Context, _ string) string { return f.tty }
 
+func (f *fakeSessions) SessionPane(_ context.Context, _ string) pkg.SessionPaneResult {
+	return pkg.SessionPaneResult{}
+}
+
 // permissionItem builds an open permission gate for a wrapper child.
 func permissionItem(id string) pkg.Item {
 	return pkg.Item{
