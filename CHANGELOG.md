@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.11
 
 - fix: **a headless permission card carries its `question_id` from creation even when the wrapper's park registers after the first probe.** The wrapper registers a park when its permission tool receives the call, which the harness makes after it emits the `PermissionRequest` hook event; the event-ingest tick could consume the event first (measured 2026-12-20 on v0.168.9: a headless permission card created 0.36 s after the ask while the wrapper still held the previous park, leaving `question_id` empty for the card's life — 1 mismatch in the first 2.6 h of the 24 h SC5 window). `StoreEventSink.bindGateRequestIDFromWrapper` now re-probes the wrapper every 250 ms for up to 3 s while the ask is fresh (`gateBindRetryInterval`, `gateBindRetryBound`, `gateBindRetryWorthwhile`) before leaving the card unbound; the match gates (`gateToolUseIDMatches`, `gateParkMatches`, `gateAskTimeMatches`) and the ask-time window are unchanged, and an ask older than the retry window still probes once. Change set: `pkg/event-ingest-store-sink.go`, `pkg/event-ingest-store-sink_test.go`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
 
