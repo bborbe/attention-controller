@@ -123,8 +123,11 @@ homebrew_casks:
       - attention-controller-approve-run
       - attention-controller-permission-answer-hook
       - attention-log-event
-    # The binaries are unsigned; strip the download quarantine so they run
-    # without a Gatekeeper "unidentified developer" prompt on first use.
+    # The binaries are signed post-install by `de.bborbe.local-autosign` (the
+    # centralized local signer), not in CI, and are not notarized (no paid Apple
+    # Developer Program membership), so a quarantined copy would still be blocked
+    # as an unidentified developer. Strip the download quarantine so they run on
+    # first use.
     hooks:
       post:
         install_steps: |

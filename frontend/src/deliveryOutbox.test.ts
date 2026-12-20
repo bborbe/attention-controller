@@ -71,6 +71,21 @@ describe("deliveryBadge", () => {
     expect(deliveryLevel(entries)).toBe("failed");
   });
 
+  it("treats a failed_closed card as failed even when the derived board status is not failed", () => {
+    // A card closed because its question provably ended carries the stored
+    // answer_delivery fact; the badge must key on it rather than only on the
+    // derived board status.
+    const closed = item({
+      state: "closed",
+      answer_delivery: "failed_closed",
+      board: { delivery_status: "never_attempted", delivery_reason: "", failed_reason: "" },
+    });
+    const entries = deliveryEntries([closed], NOW);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].status).toBe("failed");
+    expect(deliveryLevel(entries)).toBe("failed");
+  });
+
   it("drops a reopened card once it is successfully answered again", () => {
     const reanswered = item({
       state: "answered",

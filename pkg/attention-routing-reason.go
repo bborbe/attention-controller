@@ -69,15 +69,27 @@ const (
 	// question this field was added to answer is about ownership, and a second
 	// axis on the permission path would widen the enum without a reader.
 	RoutingReasonPermissionTierNotManager RoutingReason = "permission-tier-not-manager"
-	// RoutingReasonOwnershipLedgerError — the ownership walk could not read the
-	// spawn ledger, so it failed open to the operator.
+	// RoutingReasonPermissionQuestionOperatorTier — a question card published as
+	// `permission` (an AskUserQuestion park) that the pick rule's operator-word
+	// check keeps with the operator: a manager-produced card, or a session card
+	// whose question text names an operator-only word.
 	//
-	// ⚠️ This is the value a card minted after this field existed carries when the
-	// fail-open fired. It is separate from the two arms below precisely so "the
-	// fail-open fired" is distinguishable from "the walk resolved to the
-	// operator", which is what a replay against an unrecorded build could not
-	// tell apart.
+	// ⚠️ It is separate from RoutingReasonPermissionTierNotManager because it is a
+	// different branch: a question card skips the payload classifier entirely and
+	// is judged by the operator-word rule instead.
+	RoutingReasonPermissionQuestionOperatorTier RoutingReason = "permission-question-operator-tier"
+	// RoutingReasonOwnershipLedgerError — the ownership walk could not read the
+	// spawn ledger, so it degraded to the ledger-less walk (the vault is still
+	// readable, so the producer's own subject — or the fleet — can still answer).
+	//
+	// ⚠️ It is separate from the two arms below precisely so "the ledger was
+	// unreadable" is distinguishable from "the walk resolved to the operator",
+	// which is what a replay against an unrecorded build could not tell apart.
 	RoutingReasonOwnershipLedgerError RoutingReason = "ownership-ledger-error"
+	// RoutingReasonFleetReservedForOperator — ownership resolved to the fleet,
+	// and the store reserved the fleet for the operator because the card's class
+	// is one a manager answers from the board (approve, pick or ack).
+	RoutingReasonFleetReservedForOperator RoutingReason = "fleet-reserved-for-operator"
 	// RoutingReasonOwnershipNoScope — the ownership walk had no vault scope to
 	// read, so no structural fact could be established. Also a fail-open, and
 	// also its own value: it is a configuration state, not an unreadable ledger.
@@ -118,7 +130,9 @@ var AvailableRoutingReasons = RoutingReasons{
 	RoutingReasonApproveClassifierOperator,
 	RoutingReasonOperatorTierForm,
 	RoutingReasonPermissionTierNotManager,
+	RoutingReasonPermissionQuestionOperatorTier,
 	RoutingReasonOwnershipLedgerError,
+	RoutingReasonFleetReservedForOperator,
 	RoutingReasonOwnershipNoScope,
 	RoutingReasonOwnershipResolvedOperator,
 	RoutingReasonOwnershipUnreported,

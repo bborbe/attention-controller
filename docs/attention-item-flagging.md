@@ -24,21 +24,32 @@ coupling between them**. Each has its own query parameter, and each parameter na
 
 | Parameter | Governs | Default | Off value |
 |---|---|---|---|
-| `hide` | answered records | on (`hide=answered`) | `hide=none` |
+| `hide` | answered cards, in three levels | on (`hide=all`, absent = `all`) | `hide=none` (show all), `hide=pending` (hide store-held only) |
 | `flags` | flagged cards | on (`flags=flagged`) | `flags=none` |
+
+**The answered filter has three levels, each hiding strictly more than the one before.** The
+parameter names the set that is hidden. ⚠️ 2026-12-18: the default `all` hides store-held
+cards again on the operator's report that stale failed/expired held cards filled the board;
+PR #669's held-card visibility change is intentionally reversed here, and a scoped
+"just-answered card stays visible" exception is a separate follow-up.
+
+| `hide` value | Hidden set |
+|---|---|
+| absent or `all` | every answered card: store-held (`state: open` + `answered_at`) and submitted (`state: answered`) |
+| `pending` | store-held cards only — answered but not yet delivered; submitted records stay visible |
+| `none` | nothing — show all cards |
 
 **A row is visible only when both filters let it through.** The predicate is per row and is
 re-evaluated on every change:
 
 ```
-visible(row) = (hideOff || !row.answered) && (flagsOff || !row.flagged)
-hideOff      = (hide == "none")
+visible(row) = !hiddenByHideLevel(row, hide) && (flagsOff || !row.flagged)
 flagsOff     = (flags == "none")
 ```
 
 **Each half reads only its own parameter.** `hide=none` reveals the answered records and leaves the
 flag filter exactly where it was; `flags=none` reveals the flagged cards and leaves the answered
-filter exactly where it was. Neither switch writes the other's parameter.
+filter exactly where it was. Neither control writes the other's parameter.
 
 > ⚠️ Until 2026-10-29 `flagsOff` also read `hideOff` — `hide=none` was documented as a **union view**
 > that disabled both filters. That coupling was the defect: un-hiding answers silently re-flooded the

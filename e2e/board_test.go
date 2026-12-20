@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -55,9 +56,11 @@ const (
 	e2eTabSessionID = "22222222-2222-4222-8222-222222222222"
 	// e2eProducerID is the producer every fixture item is pushed under.
 	e2eProducerID = "e2e-producer"
-	// switchSelector is the board's Hide-answered control. It is a
-	// role="switch" button, not a checkbox.
-	switchSelector = "button[data-board-filter]"
+	// hideNoneSelector and hideAllSelector are the two ends of the board's
+	// three-level answered control: `none` shows every card, `all` (the
+	// default) hides every answered card.
+	hideNoneSelector = `button[data-hide-level="none"]`
+	hideAllSelector  = `button[data-hide-level="all"]`
 	// speakSelector is the read-aloud control, present only when -tts-url is set.
 	speakSelector = "button[data-speak]"
 	// infoToggleSelector is the card's info affordance — the `i` button at the
@@ -120,6 +123,11 @@ var (
 	baseURL     string
 	proc        *exec.Cmd
 	tts         *ttsStub
+	wrapper     *wrapperStub
+	// permGateSeq numbers the permission cards a spec pushes per session, so each
+	// card's RequestID tracks the wrapperStub's per-session counter (which
+	// advances on each /answer). Reset per spec alongside wrapper.reset().
+	permGateSeq map[string]int
 
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -167,6 +175,109 @@ func (s *ttsStub) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.says = nil
+}
+
+// wrapperStub stands in for the claude-wrapper the answer-delivery arm posts to.
+//
+// ⚠️ It exists so the suite exercises the PRODUCT's own delivery arm — the
+// attentionWatcherJob and headlessAnswerDelivery, registered by
+// `-probe-delivery-url` — with only the external sink stubbed. `deliveries`
+// counts the answer/message requests that actually reached it, which is what
+// SC2 reads: a probe-only shim that wrote `delivered` directly would leave it at
+// zero.
+//
+// ⚠️ The pending question is per-session and ADVANCES on each answer rather than
+// clearing. `AwaitRelease` only confirms a release when the wrapper stops naming
+// the answered request; clearing to "no question" would also release, but then
+// the NEXT card on the same session would probe `none` and be refused. Advancing
+// keeps one card's release observable while leaving a fresh question for the next.
+type wrapperStub struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	requests int            // answer + message calls that reached the stub
+	pending  map[string]int // sessionID -> request counter (0 = none yet)
+}
+
+func newWrapperStub() *wrapperStub {
+	stub := &wrapperStub{pending: map[string]int{}}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /api/1.0/sessions/<id>            (GET  = Probe)
+		// /api/1.0/sessions/<id>/answer      (POST = AnswerViaWrapper)
+		// /api/1.0/sessions/<id>/message     (POST = DeliverMessage)
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 4 || parts[0] != "api" || parts[2] != "sessions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sessionID := parts[3]
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && len(parts) == 4:
+			if stub.pending[sessionID] == 0 {
+				stub.pending[sessionID] = 1
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": "running",
+				"mode":  "headless",
+				"question": map[string]string{
+					"request_id": fmt.Sprintf("req-%s-%d", sessionID, stub.pending[sessionID]),
+				},
+			})
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "answer":
+			stub.requests++
+			stub.pending[sessionID]++
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "message":
+			stub.requests++
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	return stub
+}
+
+// deliveries returns how many answer/message requests reached the stub.
+func (s *wrapperStub) deliveries() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
+}
+
+// reset clears the request count and pending questions between specs.
+func (s *wrapperStub) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = 0
+	s.pending = map[string]int{}
+}
+
+// alignPending points the stub's pending question at the gate a permission card
+// names, so a card left open by an earlier spec can still be delivered. The
+// pending counter advances on every answer so AwaitRelease can confirm a
+// release; a card pushed in an earlier spec still names the gate it was created
+// for (req-<session>-1), which the stub has already moved past. Without the
+// alignment the delivery arm retries "gate changed under the decision" until the
+// next spec resets the stub — past the empty-state specs' 1 s Eventually timeout.
+func (s *wrapperStub) alignPending(requestID string) {
+	// requestID is "req-<session>-<n>", where the session id itself carries
+	// hyphens, so split on the LAST hyphen.
+	trimmed := strings.TrimPrefix(requestID, "req-")
+	idx := strings.LastIndex(trimmed, "-")
+	if idx <= 0 {
+		return
+	}
+	sessionID := trimmed[:idx]
+	var n int
+	if _, err := fmt.Sscanf(trimmed[idx+1:], "%d", &n); err != nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending[sessionID] = n
 }
 
 // writeSessionRegistry creates a hermetic session registry holding one live
@@ -293,19 +404,65 @@ func buildBinary(repoRoot, out string) error {
 // hermetic registry, and waits for /healthz. The spawn ledger is NOT a flag any
 // more — it is a bucket in the binary's own BoltDB, seeded through the
 // /api/1.0/session-ledger endpoint once this returns (see seedLedger).
+//
+// ⚠️ `-probe-mode` is the harness's whole isolation, not a convenience. Without
+// it the suite starts the FULL production job set against the operator's
+// machine: the sweep-gate job publishes to prod and wakes managers, the metrics
+// push reads TeamVault and pushes to the prod VictoriaMetrics, the heartbeat
+// watch runs kubectl against nuke-prod, and the transcript/state jobs write
+// under ~/.claude. That is not hypothetical — leaked e2e binaries did exactly
+// this on 2026-12-04, and a "scratch" probe woke a real manager on 2026-12-10.
+// `-datadir` isolates only the store; every other path is a setting this
+// harness must set. Probe mode registers no outward job at all (see
+// probe_mode_wiring.go), so the suite can only ever touch its own temp dir.
+//
+// ⚠️ The heartbeat directory is passed explicitly for the same reason: its
+// default is the supervisor's live store, and a board read loads it. Probe mode
+// skips the watcher, but the read path is a route rather than a job, so the
+// directory itself has to be hermetic.
 func startBinary(port int) error {
 	proc = exec.Command(binPath,
 		"-listen", fmt.Sprintf("127.0.0.1:%d", port),
 		"-datadir", filepath.Join(tmpRoot, "data"),
 		"-sessions-dir", sessionsDir,
 		"-tts-url", tts.server.URL,
+		// ⚠️ Registers the REAL answer-delivery arm against the stub wrapper, so
+		// the suite exercises the product's own delivery path rather than a
+		// probe-only settle shim. Without it `-probe-mode` skips the arm and every
+		// held card stays open forever (see probe_mode_wiring.go).
+		"-probe-delivery-url", wrapper.server.URL,
+		// ⚠️ The wrapper URL is a SEPARATE default from the delivery URL: it points at
+		// the operator's live claude-wrapper on 127.0.0.1:18090, which on a running Mac
+		// is a real service. Unpinned, the suite's watcher probed and delivered through
+		// the LIVE wrapper and its stub never saw the request — measured 2026-12-14:
+		// 38 specs failed, cascading from one answer that never settled. The stub speaks
+		// the same three routes (Probe, AnswerViaWrapper, DeliverMessage), so pinning it
+		// here is the same hermeticity the other flags already give.
+		"-attention-wrapper-url", wrapper.server.URL,
 		"-attention-state-dir", filepath.Join(tmpRoot, "state"),
+		"-session-heartbeat-dir", filepath.Join(tmpRoot, "heartbeats"),
+		// ⚠️ Empty disables every vault-api read (main.go: `-vault-name` empty
+		// disables them). Without it the binary defaults to
+		// `-vault-api-url http://127.0.0.1:9091` and reads the OPERATOR'S vault:
+		// the task-index init step then waits on that service, and on a host where
+		// it is up but slow the binary never reaches ready — measured 2026-12-13,
+		// `BeforeSuite` failed at 35 s with `binary did not become ready`, 0 of 67
+		// specs run. On a host with no vault-api the connection is refused fast and
+		// the step fails soft, which is why CI never showed this. The frontend
+		// harness has passed `-vault-dir ""` all along (global-setup.ts:330).
+		"-vault-dir", "",
 		// Empty disables the legacy pane-addressed jump listener. It is passed
 		// explicitly because its default is a real address (127.0.0.1:1337),
 		// which the suite must not bind.
 		"-jump-listen", "",
+		"-probe-mode",
 		"-v", "2",
 	)
+	// ⚠️ Its own process group, so AfterSuite can kill the whole tree. Probe
+	// mode spawns no children, but a bare Kill leaves a helper or a re-exec'd
+	// child behind the moment one appears — and the leaked parentless controller
+	// binaries on 2026-12-04 are exactly what this prevents.
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	proc.Stdout, proc.Stderr = os.Stderr, os.Stderr
 	if err := proc.Start(); err != nil {
 		return err
@@ -355,6 +512,7 @@ var _ = BeforeSuite(func() {
 	Expect(writeSessionRegistry(sessionsDir)).To(Succeed())
 
 	tts = newTTSStub()
+	wrapper = newWrapperStub()
 
 	binPath = filepath.Join(tmpRoot, "attention-controller")
 	Expect(buildBinary(repoRoot, binPath)).To(Succeed())
@@ -377,6 +535,25 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 })
 
+var _ = BeforeEach(func() {
+	// ⚠️ Reset the wrapper stub per spec so a spec's delivery count is its own.
+	// SC2 asserts `wrapper.deliveries()` after one answered permission card; without
+	// this reset the counter accumulates across specs and the assertion is meaningless.
+	wrapper.reset()
+	permGateSeq = map[string]int{}
+})
+
+// nextPermGate returns the gate request id for the next permission card a spec
+// pushes, in lockstep with wrapperStub's per-session counter: after the per-spec
+// reset the stub's first Probe reports `req-<session>-1`, the next after an
+// /answer reports `req-<session>-2`, and so on. A permission card must carry the
+// id its gate will report at delivery time, or `deliverPermission` fails closed
+// ("no gate request id") and the card never settles.
+func nextPermGate(sessionID string) string {
+	permGateSeq[sessionID]++
+	return fmt.Sprintf("req-%s-%d", sessionID, permGateSeq[sessionID])
+}
+
 var _ = AfterSuite(func() {
 	if browser != nil {
 		_ = browser.Close()
@@ -385,11 +562,19 @@ var _ = AfterSuite(func() {
 		_ = pw.Stop()
 	}
 	if proc != nil && proc.Process != nil {
+		// Kill the whole group, not just the direct child: the binary starts in
+		// its own process group (see startBinary), so this also reaches anything
+		// it spawned. A leaked binary is not merely wasteful — outside probe mode
+		// it keeps publishing to prod, which is the 2026-12-04 incident.
+		_ = syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
 		_ = proc.Process.Kill()
 		_, _ = proc.Process.Wait()
 	}
 	if tts != nil && tts.server != nil {
 		tts.server.Close()
+	}
+	if wrapper != nil && wrapper.server != nil {
+		wrapper.server.Close()
 	}
 	if tmpRoot != "" {
 		_ = os.RemoveAll(tmpRoot)
@@ -426,6 +611,15 @@ func push(payload, dedupKey string) string {
 // pushOfKind seeds one card of the given producer kind. The kind is a parameter
 // rather than a second helper because the board's filter reads exactly this
 // field, so a spec about the filter has to be able to choose it.
+//
+// ⚠️ `OperatorOnly` is load-bearing, not decoration. The operator board renders
+// only operator-targeted items (row C, a6c80c9), and a fixture session card with
+// no goal subject resolves through ownership to `fleet` — the tier that owns
+// unowned work. A fleet-targeted card is on the store and off the board, so the
+// page's initial read comes back empty and no stream event ever names the row:
+// every case that pushes a card and waits for it times out. Measured on a quiet
+// CI runner 2026-12-12: 60/66 Go and 38/51 frontend specs red, with the push
+// answering 2xx and `GET /api/1.0/attention/<id>` returning the item.
 func pushOfKind(payload, dedupKey string, kind pkg.ProducerKind) string {
 	request := pkg.PushRequest{
 		ProducerID:      pkg.ProducerID(e2eProducerID),
@@ -435,6 +629,14 @@ func pushOfKind(payload, dedupKey string, kind pkg.ProducerKind) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
+		// ⚠️ OperatorOnly, or the card never renders on this board. The board
+		// keeps only operator-targeted items (`operatorTargetedItems`), and the
+		// store routes a card from an UNOWNED session to the fleet — the fixture
+		// session has no goal, no topic and no spawner, so `ownerTierOf` ends the
+		// chain at `FleetTarget`. Without this the store accepts the push (201) and
+		// every spec that waits for a row times out: measured 2026-12-11, 60 of 66
+		// specs red on an untouched master for exactly this reason.
+		OperatorOnly: true,
 	}
 	raw, err := json.Marshal(request)
 	Expect(err).NotTo(HaveOccurred())
@@ -468,6 +670,9 @@ func pushQuestions(payload, dedupKey string) string {
 		InterruptClass:  pkg.InterruptClass("pick"),
 		Payload:         pkg.Payload(payload),
 		AnswerMechanism: pkg.MessageAnswerMechanism,
+		// OperatorOnly for the reason pushOfKind gives: an unowned fixture session
+		// routes to the fleet, and the operator board renders only operator items.
+		OperatorOnly: true,
 		Questions: pkg.Questions{
 			{
 				Tab:         "Alpha",
@@ -513,9 +718,45 @@ func pushQuestions(payload, dedupKey string) string {
 // reach question-bearing cards too, so the helper has to speak both shapes or
 // those specs fail on the guard rather than on the thing they assert.
 func answer(itemID string) {
-	questions := getItem(itemID).Questions
+	// An item that already carries an answer (store-held: open + answered_at)
+	// rejects a second answer with 409; the cleanup loops that walk the open set
+	// must skip it rather than fail on the guard.
+	item := getItem(itemID)
+	if item.AnsweredAt != nil {
+		return
+	}
+	// ⚠️ A permission card must be answered with a decision, never text. The
+	// store accepts a text answer on a permission card — validateAnswerRequest
+	// checks only the answer shape — but the delivery arm refuses an answer
+	// carrying no permission verdict ("the card carries no permission verdict
+	// (decision )"), so the card stays HELD (open + answered_at) forever and
+	// never leaves the open list. The cleanup loops that call this over every
+	// open item reach permission cards an earlier spec left open (the held-answer
+	// specs deliberately leave theirs open), so a text answer there leaks a card
+	// the empty-state specs' Eventually(openItemIDs).Should(BeEmpty()) then waits
+	// on until its 1 s timeout.
+	if item.AnswerMechanism == pkg.PermissionAnswerMechanism {
+		// ⚠️ The stub's pending question advances on every answer (so AwaitRelease
+		// can confirm a release). A permission card left open by an earlier spec
+		// still names the gate it was pushed with (req-<session>-1) while the stub
+		// has moved past it, so the delivery arm retries "gate changed under the
+		// decision" until the next spec resets the stub — past the empty-state
+		// specs' 1 s Eventually timeout. Align the stub to the card's gate, post
+		// the decision, and wait for the card to settle before returning so a
+		// cleanup loop answering several stale permission cards in a row aligns
+		// each one after the previous delivery advanced the gate.
+		wrapper.alignPending(item.RequestID)
+		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
+			"answered_by": "e2e",
+			"decision":    "deny",
+		})
+		Eventually(func() pkg.State { return getItem(itemID).State }, "5s").
+			Should(Equal(pkg.AnsweredState))
+		return
+	}
+	questions := item.Questions
 	if len(questions) == 0 {
-		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
+		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
 			"answered_by": "e2e",
 			"answer":      map[string]string{"kind": "text", "value": "e2e answer"},
 		})
@@ -532,10 +773,39 @@ func answer(itemID string) {
 			"value":    "e2e answer",
 		})
 	}
-	post("api/1.0/attention/"+itemID+"/answer", map[string]any{
+	postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
 		"answered_by": "e2e",
 		"answers":     answers,
 	})
+}
+
+// postIdempotentAnswer sends one answer and treats the store's ALREADY_ANSWERED
+// refusal as success.
+//
+// ⚠️ The cleanup loops that call answer() run over every item the list returns,
+// and a HELD permission card — open, answered_at set, delivery not yet observed —
+// is still on that list while its verdict is already recorded. Re-answering it is
+// refused 409 by design, and that refusal IS the end state a helper whose
+// contract is "ensure this item is answered" is asking for. Treating it as a
+// failure made the three empty-state cases red on their own cleanup loop rather
+// than on the thing they assert.
+func postIdempotentAnswer(path string, body any) {
+	raw, err := json.Marshal(body)
+	Expect(err).NotTo(HaveOccurred())
+	resp, err := http.Post(
+		baseURL+strings.TrimPrefix(path, "/"),
+		"application/json",
+		bytes.NewReader(raw),
+	)
+	Expect(err).NotTo(HaveOccurred())
+	defer resp.Body.Close()
+	content, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusConflict &&
+		strings.Contains(string(content), "ALREADY_ANSWERED") {
+		return
+	}
+	Expect(resp.StatusCode).To(BeNumerically(">=", 200), "POST %s: %s", path, string(content))
+	Expect(resp.StatusCode).To(BeNumerically("<", 300), "POST %s: %s", path, string(content))
 }
 
 // answerAs answers a card through the API with an explicit User-Agent, so a case
@@ -861,7 +1131,7 @@ var _ = Describe("the attention board", func() {
 	})
 
 	It(
-		"returns a parked answered card to the DOM when the Hide answered switch is clicked",
+		"returns a parked answered card to the DOM when the Hide none level is clicked",
 		func() {
 			itemID := push("e2e: the switch case", "e2e-switch")
 			answer(itemID)
@@ -875,14 +1145,14 @@ var _ = Describe("the attention board", func() {
 			// with every line of inline JS deleted.
 			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(0))
 
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 
 			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 		},
 	)
 
 	It(
-		"rebuilds the kind link after the Hide answered switch rewrites the URL",
+		"rebuilds the kind link after the answered control rewrites the URL",
 		func() {
 			// ⚠️ The kind link's href is server-rendered from the load-time
 			// request, while the answered switch rewrites the query with
@@ -897,9 +1167,9 @@ var _ = Describe("the attention board", func() {
 			page := newPage("")
 			defer func() { _ = page.Close() }()
 
-			// Toggle Hide answered OFF: the URL gains hide=none, and the kind
+			// Pick the Hide none level: the URL gains hide=none, and the kind
 			// link must be rebuilt from it.
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 			Eventually(func() string { return page.URL() }).Should(ContainSubstring("hide=none"))
 
 			// ⚠️ The assertion that actually catches the defect: FOLLOW the
@@ -919,7 +1189,7 @@ var _ = Describe("the attention board", func() {
 		"keeps the hide choice when the kind link is followed from the managers-only view",
 		func() {
 			// The other direction, and the one the review named second: from the
-			// managers-only view, toggling Hide answered OFF and then following
+			// managers-only view, picking Hide none and then following
 			// the link must land on the all-kinds view with the answered records
 			// still showing, not silently re-hide them.
 			itemID := push("e2e: the kind link back", "e2e-kind-link-back")
@@ -928,7 +1198,7 @@ var _ = Describe("the attention board", func() {
 			page := newPage("?producer_kind=manager")
 			defer func() { _ = page.Close() }()
 
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 			Eventually(func() string { return page.URL() }).Should(ContainSubstring("hide=none"))
 
 			Expect(page.Locator(`[data-board-kind]`).Click()).To(Succeed())
@@ -1163,7 +1433,7 @@ var _ = Describe("the attention board", func() {
 	// its own all-answered precondition, then pushes and answers one fresh card
 	// so the toggle has exactly one parked record to restore.
 	It(
-		"replaces the empty statement with the parked record when the Hide answered switch is clicked",
+		"replaces the empty statement with the parked record when the Hide none level is clicked",
 		func() {
 			for _, itemID := range openItemIDs() {
 				answer(itemID)
@@ -1183,11 +1453,69 @@ var _ = Describe("the attention board", func() {
 			Eventually(func() int { return emptyStateCount(page) }).
 				WithTimeout(5 * time.Second).Should(Equal(1))
 
-			Expect(page.Locator(switchSelector).Click()).To(Succeed())
+			Expect(page.Locator(hideNoneSelector).Click()).To(Succeed())
 
 			// The record returns and the statement is gone.
 			Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 			Eventually(func() int { return emptyStateCount(page) }).Should(Equal(0))
+		},
+	)
+
+	// ⚠️ The cleanup-helper contract for a permission card. The empty-state
+	// cases above answer every open item through answer(), and the store is
+	// shared, so a permission card an earlier spec left open reaches it. A text
+	// answer on a permission card is accepted by the store but never delivered
+	// ("the card carries no permission verdict (decision )"), leaving the card
+	// HELD and open forever — the 1 s Eventually(openItemIDs).Should(BeEmpty())
+	// timeout that failed v0.160.0–v0.161.0. The helper must send a decision so
+	// the card settles and leaves the open list.
+	It("answers a permission card with a decision so the delivery arm settles it", func() {
+		itemID := pushPermission(
+			"e2e: the cleanup helper answers a permission card",
+			"e2e-answer-permission-card",
+		)
+
+		answer(itemID)
+
+		Eventually(func() pkg.State { return getItem(itemID).State }, "5s").
+			Should(Equal(pkg.AnsweredState))
+		Expect(getItem(itemID).Decision).To(Equal(pkg.DenyDecision))
+		Eventually(openItemIDs).ShouldNot(ContainElement(itemID))
+	})
+
+	// ⚠️ Two permission cards naming the SAME gate — what two specs each pushing
+	// their first permission card produce (permGateSeq resets per spec, so both
+	// carry req-<session>-1). The cleanup loop answers both in one spec: the
+	// first delivery advances the stub's pending question to -2, so the second
+	// card's gate no longer matches and the delivery arm retries "gate changed
+	// under the decision" until the next spec resets the stub — past the
+	// empty-state Eventually's 1 s timeout (v0.163.2 run 49748711246).
+	It(
+		"settles a second permission card the cleanup loop answers after an earlier one advanced the stub gate",
+		func() {
+			gate := nextPermGate(e2eSessionID)
+			first := pushCardFor(e2eSessionID, pkg.PushRequest{
+				DedupKey:        "e2e-cleanup-perm-1",
+				Payload:         "e2e: the first cleanup permission card",
+				InterruptClass:  pkg.InterruptClass("approve"),
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       gate,
+			})
+			second := pushCardFor(e2eSessionID, pkg.PushRequest{
+				DedupKey:        "e2e-cleanup-perm-2",
+				Payload:         "e2e: the second cleanup permission card",
+				InterruptClass:  pkg.InterruptClass("approve"),
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+				RequestID:       gate,
+			})
+
+			answer(first)
+			answer(second)
+
+			Eventually(func() pkg.State { return getItem(first).State }, "5s").
+				Should(Equal(pkg.AnsweredState))
+			Eventually(func() pkg.State { return getItem(second).State }, "5s").
+				Should(Equal(pkg.AnsweredState))
 		},
 	)
 
@@ -2161,12 +2489,12 @@ var _ = Describe("the attention board", func() {
 		Expect(disabled).To(BeFalse())
 	})
 
-	// The live half of the decoupling: toggling Hide answered OFF in a browser
+	// The live half of the decoupling: picking the Hide none level in a browser
 	// must leave the flag switch on and keep flagged cards parked. The server
 	// render alone cannot show this — it is the client state that used to
 	// recompute flagsOn from hideOn.
 	It(
-		"keeps the flag switch on and flagged rows parked when Hide answered is toggled off",
+		"keeps the flag switch on and flagged rows parked when the Hide none level is picked",
 		func() {
 			answeredID := push("e2e: the answered card to un-hide", "e2e-decouple-answered")
 			flaggedID := push("e2e: the open flagged card to keep parked", "e2e-decouple-flagged")
@@ -2176,20 +2504,21 @@ var _ = Describe("the attention board", func() {
 			page := newPage("")
 			defer func() { _ = page.Close() }()
 
-			answeredSwitch := page.Locator("[data-board-filter]")
+			hideAll := page.Locator(hideAllSelector)
+			hideNone := page.Locator(hideNoneSelector)
 			flagSwitch := page.Locator("[data-flag-filter]")
 
 			// The landing state for this page: both filters on (newPage opts into
 			// the all-kinds view, so this case is not about the kind filter).
 			Eventually(func() (string, error) {
-				return answeredSwitch.GetAttribute("aria-checked")
+				return hideAll.GetAttribute("aria-checked")
 			}).Should(Equal("true"))
 			Expect(flagSwitch.GetAttribute("aria-checked")).To(Equal("true"))
 			Eventually(func() int { return rowCount(page, answeredID) }).Should(Equal(0))
 			Eventually(func() int { return rowCount(page, flaggedID) }).Should(Equal(0))
 
 			// Un-hide the answered records.
-			Expect(answeredSwitch.Click()).To(Succeed())
+			Expect(hideNone.Click()).To(Succeed())
 			Eventually(func() string { return page.URL() }).Should(ContainSubstring("hide=none"))
 			Eventually(func() int { return rowCount(page, answeredID) }).Should(Equal(1))
 
@@ -2228,8 +2557,12 @@ var _ = Describe("the attention board", func() {
 		Eventually(func() string { return getItem(itemID).FlagReason }).Should(BeEmpty())
 
 		// Back to the default view's filters: an unflagged card is no longer
-		// parked, which is the half a cleared field alone cannot show.
+		// parked, which is the half a cleared field alone cannot show. The click
+		// re-reads the board asynchronously, so wait for the row to render before
+		// asserting it stays — a bare Consistently here reads the pre-re-read DOM
+		// (0 rows at 0.004 s, the v0.161.0 failure).
 		Expect(page.Locator("[data-flag-filter]").Click()).To(Succeed())
+		Eventually(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 		Consistently(func() int { return rowCount(page, itemID) }).Should(Equal(1))
 	})
 })

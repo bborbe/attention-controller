@@ -268,7 +268,11 @@ var _ = Describe("RoutingReason", func() {
 				name:     "approve card the classifier rates operator",
 				expected: RoutingReasonApproveClassifierOperator,
 				buildStore: func(db libboltkv.DB) *attentionStore {
-					return buildStore(db, resolvedOwner, scriptedTier{tier: RoutineBashTierOperator})
+					return buildStore(
+						db,
+						resolvedOwner,
+						scriptedTier{tier: RoutineBashTierOperator},
+					)
 				},
 				request:  func() PushRequest { return approveRequest("git commit -am x") },
 				storable: true,
@@ -293,9 +297,45 @@ var _ = Describe("RoutingReason", func() {
 				name:     "permission card the classifier will not place at manager",
 				expected: RoutingReasonPermissionTierNotManager,
 				buildStore: func(db libboltkv.DB) *attentionStore {
-					return buildStore(db, resolvedOwner, scriptedTier{tier: RoutineBashTierOperator})
+					return buildStore(
+						db,
+						resolvedOwner,
+						scriptedTier{tier: RoutineBashTierOperator},
+					)
 				},
 				request:  permissionRequest,
+				storable: true,
+				target:   OperatorTarget,
+			},
+			{
+				name:     "question card published as permission with an operator-only word",
+				expected: RoutingReasonPermissionQuestionOperatorTier,
+				buildStore: func(db libboltkv.DB) *attentionStore {
+					return buildStore(db, resolvedOwner, nil)
+				},
+				request: func() PushRequest {
+					request := routineRequest()
+					request.InterruptClass = PickInterruptClass
+					request.AnswerMechanism = PermissionAnswerMechanism
+					request.AskTool = AskUserQuestionTool
+					request.Payload = "Deploy to prod?"
+					request.DedupKey = "reason-question-operator"
+					return request
+				},
+				storable: true,
+				target:   OperatorTarget,
+			},
+			{
+				name:     "fleet resolution reserved for the operator on an answerable class",
+				expected: RoutingReasonFleetReservedForOperator,
+				buildStore: func(db libboltkv.DB) *attentionStore {
+					return buildStore(
+						db,
+						goalOwner{target: FleetTarget, ok: true, reason: RoutingReasonResolved},
+						nil,
+					)
+				},
+				request:  routineRequest,
 				storable: true,
 				target:   OperatorTarget,
 			},

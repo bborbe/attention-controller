@@ -5,9 +5,8 @@
 package main
 
 import (
-	libtime "github.com/bborbe/time"
-
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // decisionRecordStoreOptions attaches the Decision Record writer when a vault
@@ -18,13 +17,14 @@ import (
 // no directory to write the page into (the cluster backend's case), so the card
 // announces the class and blast radius without pointing at a page it cannot
 // write; the operator records and acknowledges it out of band.
-func decisionRecordStoreOptions(vaultDir string) []pkg.AttentionStoreOption {
-	if vaultDir == "" {
+func decisionRecordStoreOptions(
+	client vaultapi.DecisionRecordCreator,
+	vaultName string,
+) []pkg.AttentionStoreOption {
+	if vaultName == "" {
 		return nil
 	}
 	return []pkg.AttentionStoreOption{
-		pkg.WithDecisionRecordWriter(
-			pkg.NewVaultDecisionRecordWriter(vaultDir, libtime.NewCurrentDateTime()),
-		),
+		pkg.WithDecisionRecordWriter(pkg.NewVaultAPIDecisionRecordWriter(client)),
 	}
 }

@@ -439,24 +439,39 @@ func eventLineAged(line string, cutoff time.Time) bool {
 	return time.Unix(int64(*record.TS), 0).Before(cutoff)
 }
 
-// eventLogNames lists the attention event logs directly beneath stateDir.
-func eventLogNames(ctx context.Context, stateDir string) ([]string, error) {
-	entries, err := os.ReadDir(stateDir)
+// scanEventLogEntries lists the attention event logs directly beneath stateDir
+// with the size and modification time from the directory scan. The scan is
+// non-recursive, so nested directories and their contents are ignored.
+func scanEventLogEntries(ctx context.Context, stateDir string) ([]dirScanEntry, error) {
+	entries, err := scanDirEntries(ctx, stateDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	names := make([]string, 0, len(entries))
+	logs := make([]dirScanEntry, 0, len(entries))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".events.jsonl") {
+		if entry.IsDir || !strings.HasSuffix(entry.Name, ".events.jsonl") {
 			continue
 		}
-		names = append(names, entry.Name())
+		logs = append(logs, entry)
+	}
+	return logs, nil
+}
+
+// eventLogNames lists the attention event logs directly beneath stateDir.
+func eventLogNames(ctx context.Context, stateDir string) ([]string, error) {
+	entries, err := scanEventLogEntries(ctx, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name)
 	}
 	return names, nil
 }

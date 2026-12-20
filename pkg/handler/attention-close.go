@@ -140,6 +140,15 @@ func wrapItemError(ctx context.Context, err error, itemID pkg.ItemID, what strin
 		return wrapItemResponse(
 			ctx, err, what, pkg.ErrorCodeHeldCardCloseNeedsArm, http.StatusConflict, itemID,
 		)
+	case errors.Is(err, pkg.ErrHeldCardNeverAttempted):
+		// The card is open, holds an answer, and NO delivery arm has looked at it
+		// yet. Naming an arm is not enough here: retiring it would abandon an
+		// answer nothing has seen and `countLostAnswer` would count it as lost
+		// from the trail's absence alone. The caller's fix is to wait for the
+		// delivery arm's first record, not to correct a body.
+		return wrapItemResponse(
+			ctx, err, what, pkg.ErrorCodeHeldCardNeverAttempted, http.StatusConflict, itemID,
+		)
 	case errors.Is(err, pkg.ErrUnansweredQuestionClose):
 		// The card is open, unanswered and carries options: it is a live question
 		// put to the operator, and a non-operator arm may not retire it. The fix

@@ -6,9 +6,52 @@ package handler
 
 import (
 	"context"
+	"sort"
+
+	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/attention-controller/pkg"
 )
+
+// sortBoardItems orders the board's population by arrival, ascending: the oldest
+// card first, the newest last.
+//
+// ⚠️ The key is (FirstSeenAt, ItemID), NOT CreatedAt. CreatedAt is rewritten on
+// every duplicate re-push (updateExistingIfLive), so ordering by it would move a
+// card each time its producer re-asked — the jump this ordering exists to remove.
+// FirstSeenAt is first-write-wins, so a card's place is fixed when it first
+// arrives.
+//
+// ⚠️ The ItemID tie-break is load-bearing rather than decoration: a batch push
+// writes several items inside one transaction and they can share a nanosecond, so
+// FirstSeenAt alone is not a total order and two rows could swap between reads.
+//
+// ⚠️ A nil FirstSeenAt is a row written before the field existed and never
+// re-pushed since; it falls back to CreatedAt, the best evidence that row has. It
+// is deliberately NOT zero-filled: a zero time would sort every legacy row ahead
+// of cards that genuinely arrived first.
+//
+// The order is neutral between classes — arrival carries no interrupt class, risk
+// or producer — which is the condition [[Attention Item Schema]] § The stack does
+// not rank puts on any ordering the board adopts.
+func sortBoardItems(items pkg.Items) {
+	sort.SliceStable(items, func(i, j int) bool {
+		left := boardArrivalOf(&items[i]).Time()
+		right := boardArrivalOf(&items[j]).Time()
+		if !left.Equal(right) {
+			return left.Before(right)
+		}
+		return items[i].ItemID < items[j].ItemID
+	})
+}
+
+// boardArrivalOf returns the instant a card arrived, for ordering purposes.
+func boardArrivalOf(item *pkg.Item) libtime.DateTime {
+	if item.FirstSeenAt != nil {
+		return *item.FirstSeenAt
+	}
+	return item.CreatedAt
+}
 
 // boardItemsOf pairs every item with the render data the board shows for it.
 //
@@ -27,26 +70,30 @@ func boardItemsOf(
 	items pkg.Items,
 	speakEnabled bool,
 	vaultName string,
-	vaultDir string,
+	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) []pkg.BoardItem {
 	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
 	// A manager-targeted item renders on that manager's gate feed, never here;
 	// an item with no target reads as operator (the fail-open default).
 	items = operatorTargetedItems(items)
+	// Ordered before any row is built, so the JSON board and the page agree on
+	// one sequence. See sortBoardItems for why the key is not CreatedAt.
+	sortBoardItems(items)
 	provenances := provenance.Resolve(ctx, items)
 	reports := deliveryReportsOf(ctx, store, items)
 	claimsByItem := liveClaimsOf(ctx, claims, items)
 	result := make([]pkg.BoardItem, 0, len(items))
 	for _, item := range items {
 		row := newBoardRow(
+			ctx,
 			item,
 			provenances[item.ItemID],
 			reports[item.ItemID],
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
-			vaultDir,
+			lookup,
 			pages,
 		)
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})

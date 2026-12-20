@@ -186,8 +186,12 @@ func (a *attentionStore) finalizeLostAnswers(
 //
 // ⚠️ The close-time backfill record is NOT evidence that an arm looked: it is
 // written by the close itself, with the gate-resolved carrier, precisely because
-// no arm had. Any other record — delivered, held or failed — was written by a
-// delivery arm, so the answer was not lost and the counter must not count it.
+// no arm had. The same holds for QuestionEndedCarrier: it is written by the
+// question-ended close itself (CloseUndeliveredQuestionEnded), not by a
+// delivery arm, so a held card closed that way with no arm attempt is still a
+// lost answer. Any other record — delivered, held, retried or failed — was
+// written by a delivery arm, so the answer was not lost and the counter must
+// not count it.
 func (a *attentionStore) pendingLostAnswerStillLost(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -199,7 +203,8 @@ func (a *attentionStore) pendingLostAnswerStillLost(
 		if attempt == nil {
 			return true, nil
 		}
-		return attempt.Carrier == attentionCloseCarrier, nil
+		return attempt.Carrier == attentionCloseCarrier ||
+			attempt.Carrier == QuestionEndedCarrier, nil
 	case isNotFound(err):
 		return true, nil
 	default:

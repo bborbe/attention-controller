@@ -32,6 +32,14 @@ const (
 	RedundantReraiseCloseReason CloseReason = "redundant_reraise"
 	// UnanswerableCloseReason is a row whose ask could not be captured.
 	UnanswerableCloseReason CloseReason = "unanswerable"
+	// QuestionClosedCloseReason is a card whose question its session record
+	// reports closed — answered, released by policy, timed out, forgotten, or
+	// moved past. Closed by the question reconciler.
+	QuestionClosedCloseReason CloseReason = "question_closed"
+	// NotOpenQuestionCloseReason is a card that names a question which is not
+	// its session record's open question — the record has moved on to another
+	// one. Closed by the question reconciler, never re-pointed at the new ask.
+	NotOpenQuestionCloseReason CloseReason = "not_open_question"
 )
 
 // CloseReasons is a collection of CloseReason.
@@ -41,6 +49,8 @@ type CloseReasons []CloseReason
 var AvailableCloseReasons = CloseReasons{
 	RedundantReraiseCloseReason,
 	UnanswerableCloseReason,
+	QuestionClosedCloseReason,
+	NotOpenQuestionCloseReason,
 }
 
 // String returns the close reason as a string.

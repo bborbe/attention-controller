@@ -118,6 +118,14 @@ func (n *notifyingAttentionStore) HistoryJSON(
 	return n.store.HistoryJSON(ctx, limit, offset, filters...)
 }
 
+// AnsweredByProducersJSON delegates and never signals: it is a counting read.
+func (n *notifyingAttentionStore) AnsweredByProducersJSON(
+	ctx context.Context,
+	producers []ProducerID,
+) ([]byte, error) {
+	return n.store.AnsweredByProducersJSON(ctx, producers)
+}
+
 // HistoryCreatedSince delegates and never signals: it is a counting read.
 func (n *notifyingAttentionStore) HistoryCreatedSince(
 	ctx context.Context,
@@ -266,6 +274,48 @@ func (n *notifyingAttentionStore) CloseIfOpen(
 		n.notifier.Notify()
 	}
 	return closed, nil
+}
+
+// CloseWithReason delegates and signals only when it actually closed something.
+// An already-closed no-op is not a write, so signalling it would run a wake pass
+// for a store that did not change — the same amplification CloseIfOpen's
+// idempotency exists to stop.
+func (n *notifyingAttentionStore) CloseWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+) (*Item, error) {
+	item, err := n.store.CloseWithReason(ctx, itemID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
+// CloseUndeliveredQuestionEnded delegates and signals only when the item
+// actually changed state — an idempotent no-op on an already-closed card is not
+// a write.
+func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.CloseUndeliveredQuestionEnded(ctx, itemID, reason, expectedAnsweredAt)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && item.State != before.State {
+		n.notifier.Notify()
+	}
+	return item, nil
 }
 
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
@@ -604,6 +654,29 @@ func (n *notifyingAttentionStore) SubmitIntent(
 // RecordSubmitIntent does not: it changes no rendered item.
 func (n *notifyingAttentionStore) ClearSubmitIntent(ctx context.Context, itemID ItemID) error {
 	return n.store.ClearSubmitIntent(ctx, itemID)
+}
+
+// RecordTypedLine delegates and never signals: the per-pane typed line is
+// delivery bookkeeping, not item state.
+func (n *notifyingAttentionStore) RecordTypedLine(
+	ctx context.Context,
+	pane int,
+	line PaneTypedLine,
+) error {
+	return n.store.RecordTypedLine(ctx, pane, line)
+}
+
+// TypedLines delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) TypedLines(
+	ctx context.Context,
+) (map[int]PaneTypedLine, error) {
+	return n.store.TypedLines(ctx)
+}
+
+// ClearTypedLine delegates and never signals, for the same reason
+// RecordTypedLine does not.
+func (n *notifyingAttentionStore) ClearTypedLine(ctx context.Context, pane int) error {
+	return n.store.ClearTypedLine(ctx, pane)
 }
 
 // SweepAnswered delegates and signals ONLY when it closed something.

@@ -41,7 +41,10 @@ func fleetManagerRegistryOrNil() pkg.FleetManagerRegistry {
 		glog.Warningf("resolve home dir for fleet registry failed: %v", err)
 		return nil
 	}
-	return pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home))
+	return pkg.NewFleetManagerRegistry(
+		pkg.DefaultWorkerManagerDir(home),
+		libtime.NewCurrentDateTime(),
+	)
 }
 
 // attentionWrapperClient builds the ONE wrapper client the settle arm, the
@@ -72,11 +75,13 @@ func (a *application) attentionSink(
 	stateDir string,
 	contextDir string,
 	wrapper pkg.ClaudeWrapperClient,
+	sessionRecords pkg.SessionRecordStore,
 ) pkg.EventIngestSink {
 	fleet := fleetManagerRegistryOrNil()
 	sink := factory.CreateEventIngestSink(
 		store, sessionLedger, stateDir, fleet,
 		pkg.WithEventIngestGateProber(wrapper),
+		pkg.WithEventIngestSessionRecordReader(sessionRecords),
 	)
 	a.addContextCrossingJob(
 		ctx, runner, store, sessionLedger, fleet, liveness, stateDir, contextDir,
@@ -116,7 +121,10 @@ func managerWakeFleetOption() pkg.ManagerWakeOption {
 		return pkg.WithManagerWakeFleetRegistry(nil)
 	}
 	return pkg.WithManagerWakeFleetRegistry(
-		pkg.NewFleetManagerRegistry(pkg.DefaultWorkerManagerDir(home)),
+		pkg.NewFleetManagerRegistry(
+			pkg.DefaultWorkerManagerDir(home),
+			libtime.NewCurrentDateTime(),
+		),
 	)
 }
 
@@ -148,7 +156,7 @@ func (a *application) managerWakeTranscriptOption(
 		pkg.NewManagerTranscriptSource(
 			sessionsDir,
 			heartbeats,
-			pkg.NewTranscriptReader(transcriptRoot),
+			pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
 			libtime.NewCurrentDateTime(),
 		),
 		pkg.NewManagerGateTracker(stateDir, libtime.NewCurrentDateTime()),

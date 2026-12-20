@@ -16,6 +16,8 @@ import (
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
 // whoNeedsMeTimeFormat is the wire timestamp format for this feed.
@@ -113,12 +115,48 @@ type WhoNeedsMeSession struct {
 	SessionID string `json:"session_id"`
 	// Name is the name the session holds now, or "".
 	Name string `json:"name"`
-	// AgeState is `ok` when a transcript was found, `absent` otherwise.
+	// AgeState is the session's transcript classification: `quiet` when the
+	// transcript is stale (or absent), `active` when fresh, `unknown` when the
+	// read failed. It carries the same value as Classification so a consumer that
+	// already reads age_state gets the real signal, not the constant "ok".
 	AgeState string `json:"age_state"`
+	// Classification is `quiet` | `active` | `unknown` | `ambiguous` — the
+	// `--ages` verdict for this session.
+	Classification string `json:"classification"`
 	// AgeSeconds is the seconds since the transcript's last write; 0 when absent.
 	AgeSeconds int64 `json:"age_seconds"`
 	// Pane is the pane id whose title equals the session's name, or "".
 	Pane string `json:"pane"`
+}
+
+// WhoNeedsMeSectionRow is one row in a rendered section, as DATA.
+//
+// ⚠️ This is not a rendering: it is the typed record a caller formats itself.
+// The sections it fills are `board_missing`, `rendered_panels`, `stuck`,
+// `reapable`, `idle_turn_ended` and `last_closers` — the six the Python
+// `who-needs-me.py` renders beyond `needs-you`.
+type WhoNeedsMeSectionRow struct {
+	// ItemID is the record's item id (the event log's `item_id`).
+	ItemID string `json:"item_id"`
+	// SessionID is the session the record belongs to, or "".
+	SessionID string `json:"session_id"`
+	// Kind is `permission`, `question`, `idle` or `tool`.
+	Kind string `json:"kind"`
+	// Event is the harness event that wrote the record (`Stop`, …), or "".
+	Event string `json:"event,omitempty"`
+	// Detail is the record's human-readable detail, single-lined.
+	Detail string `json:"detail"`
+	// Pane is the record's pane id, or "".
+	Pane string `json:"pane,omitempty"`
+	// AgeSeconds is the whole seconds since the record's timestamp.
+	AgeSeconds int64 `json:"age_seconds"`
+	// CreatedAt is the record's timestamp, RFC3339.
+	CreatedAt string `json:"created_at"`
+	// Closer is the session's live `👤 You:` closer line, or the record detail.
+	Closer string `json:"closer,omitempty"`
+	// Class is the `last_closers` class: `ask`, `routine`, `parked-wait` or
+	// `none`. Empty on every other section.
+	Class string `json:"class,omitempty"`
 }
 
 // WhoNeedsMePane is one live WezTerm pane.
@@ -143,6 +181,22 @@ type WhoNeedsMeFeed struct {
 	Sessions []WhoNeedsMeSession `json:"sessions"`
 	// Panes is the live pane listing.
 	Panes []WhoNeedsMePane `json:"panes"`
+	// RenderedPanels is the `Rendered panels` section: `Stop`-written closer
+	// panels still waiting on the operator.
+	RenderedPanels []WhoNeedsMeSectionRow `json:"rendered_panels"`
+	// Stuck is the `Probably stuck > Nm` section: tool calls open past the
+	// threshold.
+	Stuck []WhoNeedsMeSectionRow `json:"stuck"`
+	// Reapable is the `Reapable` section: close gates whose anchored task is done.
+	Reapable []WhoNeedsMeSectionRow `json:"reapable"`
+	// IdleTurnEnded is the `Idle, turn ended` section.
+	IdleTurnEnded []WhoNeedsMeSectionRow `json:"idle_turn_ended"`
+	// LastClosers is the `Last closers` section: one row per live session, its
+	// last-turn closer and class (`ask` / `routine` / `parked-wait` / `none`).
+	LastClosers []WhoNeedsMeSectionRow `json:"last_closers"`
+	// BoardMissing is the `Board card missing` section: open gates the event log
+	// holds and the store did not card.
+	BoardMissing []WhoNeedsMeSectionRow `json:"board_missing"`
 }
 
 //counterfeiter:generate -o ../mocks/who-needs-me-reader.go --fake-name WhoNeedsMeReader . WhoNeedsMeReader
@@ -157,9 +211,9 @@ type WhoNeedsMeReader interface {
 // NewWhoNeedsMeReader creates the reader over the store, the provenance
 // resolver, the pane lister, the transcript reader and the registry.
 //
-// ⚠️ Every input is already held by this process, so this adds no HTTP client
-// and no second liveness model — which is the whole point of moving the read
-// here from the per-tick Python script.
+// ⚠️ The vault task status is read through vault-api (`client` + `vaultName`),
+// never from a vault file: an empty vaultName disables that read, matching the
+// rest of the process's vault-api wiring.
 func NewWhoNeedsMeReader(
 	store AttentionStore,
 	provenance ProvenanceResolver,
@@ -167,6 +221,8 @@ func NewWhoNeedsMeReader(
 	transcripts TranscriptReader,
 	sessionsDir string,
 	stateDir string,
+	client vaultapi.Client,
+	vaultName string,
 	now libtime.CurrentDateTimeGetter,
 ) WhoNeedsMeReader {
 	return &whoNeedsMeReader{
@@ -177,6 +233,7 @@ func NewWhoNeedsMeReader(
 		sessionsDir: sessionsDir,
 		stateDir:    stateDir,
 		now:         now,
+		caches:      newWhoNeedsMeCaches(client, vaultName),
 	}
 }
 
@@ -188,6 +245,7 @@ type whoNeedsMeReader struct {
 	sessionsDir string
 	stateDir    string
 	now         libtime.CurrentDateTimeGetter
+	caches      *whoNeedsMeCaches
 }
 
 // Read builds the feed, falling back to the event log when the store is down.
@@ -215,7 +273,21 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 		rows = append(rows, row)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt < rows[j].CreatedAt })
-	sessions, panes, sources := r.hostSnapshot(ctx, now)
+	sessions, panes, panesByID, sources := r.hostSnapshot(ctx, now)
+	// The store's carded set is the session ids it returned, keyed the way the
+	// script's store_session_ids keys them (the item's ProducerID); the event
+	// log's uncarded gates are `board_missing`.
+	carded := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if sessionID := storeItemSessionID(item); sessionID != "" {
+			carded[sessionID] = struct{}{}
+		}
+	}
+	sections := r.buildSections(
+		ctx, now, storeNeeds(items, provenances), carded, true,
+		liveSessionSet(sessions), sources.Registry == sourceOK,
+		panesByID, sessionPanesOf(sessions),
+	)
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -223,10 +295,16 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 			Registry: sources.Registry,
 			Panes:    sources.Panes,
 		},
-		GeneratedAt: now.Format(whoNeedsMeTimeFormat),
-		Items:       rows,
-		Sessions:    sessions,
-		Panes:       panes,
+		GeneratedAt:    now.Format(whoNeedsMeTimeFormat),
+		Items:          rows,
+		Sessions:       sessions,
+		Panes:          panes,
+		RenderedPanels: sections.RenderedPanels,
+		Stuck:          sections.Stuck,
+		Reapable:       sections.Reapable,
+		IdleTurnEnded:  sections.IdleTurnEnded,
+		LastClosers:    sections.LastClosers,
+		BoardMissing:   sections.BoardMissing,
 	}, nil
 }
 
@@ -295,11 +373,13 @@ func optionsOf(item Item) []string {
 	return labels
 }
 
-// hostSnapshot reads the registry and the pane listing.
+// hostSnapshot reads the registry and the pane listing. It returns the pane
+// listing both as rows and as the id-keyed map the liveness filter reads; the
+// map is nil when the listing failed (the script's `pmap is None`).
 func (r *whoNeedsMeReader) hostSnapshot(
 	ctx context.Context,
 	now time.Time,
-) ([]WhoNeedsMeSession, []WhoNeedsMePane, WhoNeedsMeSources) {
+) ([]WhoNeedsMeSession, []WhoNeedsMePane, map[int]Pane, WhoNeedsMeSources) {
 	panesByID, panesErr := r.panes.List(ctx)
 	sources := WhoNeedsMeSources{Registry: sourceOK, Panes: sourceOK}
 	if panesErr != nil {
@@ -325,7 +405,19 @@ func (r *whoNeedsMeReader) hostSnapshot(
 		sessions,
 		func(i, j int) bool { return sessions[i].SessionID < sessions[j].SessionID },
 	)
-	return sessions, paneRows(panesByID), sources
+	return sessions, paneRows(panesByID), panesByID, sources
+}
+
+// sessionPanesOf maps a registered session id to its resolved pane, the input
+// `resolveMissingPanes` uses to fill an empty recorded pane.
+func sessionPanesOf(sessions []WhoNeedsMeSession) map[string]string {
+	out := make(map[string]string, len(sessions))
+	for _, session := range sessions {
+		if session.Pane != "" {
+			out[session.SessionID] = session.Pane
+		}
+	}
+	return out
 }
 
 // sessionRow builds one session row, including its transcript age and pane.
@@ -336,15 +428,33 @@ func (r *whoNeedsMeReader) sessionRow(
 	paths map[string]string,
 	now time.Time,
 ) WhoNeedsMeSession {
-	row := WhoNeedsMeSession{SessionID: sessionID, Name: entry.Name, AgeState: "absent"}
-	if path := paths[sessionID]; path != "" {
-		if info, err := os.Stat(path); err == nil {
-			row.AgeState = sourceOK
-			row.AgeSeconds = int64(now.Sub(info.ModTime()).Seconds())
-		}
-	}
+	// An absent transcript is honestly stale (`quiet`), a failed read is
+	// `unknown` — the same two-fact split the script's `_transcript_age_read`
+	// keeps. `age_state` carries the classification so an existing consumer gets
+	// the real signal.
+	row := WhoNeedsMeSession{SessionID: sessionID, Name: entry.Name}
+	row.Classification, row.AgeSeconds = classifyTranscript(paths[sessionID], now)
+	row.AgeState = row.Classification
 	row.Pane = resolveSessionPane(panesByID, entry.Name)
 	return row
+}
+
+// classifyTranscript returns the session's `--ages` classification and age from
+// its transcript path: `quiet` when the transcript is absent or stale, `active`
+// when fresh, `unknown` when the stat fails.
+func classifyTranscript(path string, now time.Time) (string, int64) {
+	if path == "" {
+		return "quiet", 0
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "unknown", 0
+	}
+	age := int64(now.Sub(info.ModTime()).Seconds())
+	if age >= stallTranscriptSeconds {
+		return "quiet", age
+	}
+	return "active", age
 }
 
 // resolveSessionPane finds the pane whose glyph-stripped title equals the
@@ -364,6 +474,18 @@ func resolveSessionPane(panesByID map[int]Pane, name string) string {
 		return strconv.Itoa(paneID)
 	}
 	return ""
+}
+
+// liveSessionSet is the session-id set the session registry reports, which is
+// the liveness membership the open/recent record window keeps regardless of
+// age. A session without a resolved pane (headless, unnamed, title-mismatched)
+// is still live.
+func liveSessionSet(sessions []WhoNeedsMeSession) map[string]struct{} {
+	out := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		out[session.SessionID] = struct{}{}
+	}
+	return out
 }
 
 // paneRows flattens the pane listing into a stable, sorted slice.
@@ -399,7 +521,12 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 	// ⚠️ The host snapshot is still readable when only the store is down, so the
 	// fallback populates sessions/panes and their source status too — AC1's
 	// arrays and per-source block must hold on this path, not only the store path.
-	sessions, panes, hostSources := r.hostSnapshot(ctx, now)
+	sessions, panes, panesByID, hostSources := r.hostSnapshot(ctx, now)
+	sections := r.buildSections(
+		ctx, now, nil, nil, false,
+		liveSessionSet(sessions), hostSources.Registry == sourceOK,
+		panesByID, sessionPanesOf(sessions),
+	)
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{
@@ -407,10 +534,16 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 			Registry: hostSources.Registry,
 			Panes:    hostSources.Panes,
 		},
-		GeneratedAt: now.Format(whoNeedsMeTimeFormat),
-		Items:       rows,
-		Sessions:    sessions,
-		Panes:       panes,
+		GeneratedAt:    now.Format(whoNeedsMeTimeFormat),
+		Items:          rows,
+		Sessions:       sessions,
+		Panes:          panes,
+		RenderedPanels: sections.RenderedPanels,
+		Stuck:          sections.Stuck,
+		Reapable:       sections.Reapable,
+		IdleTurnEnded:  sections.IdleTurnEnded,
+		LastClosers:    sections.LastClosers,
+		BoardMissing:   sections.BoardMissing,
 	}, nil
 }
 

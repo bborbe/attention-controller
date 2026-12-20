@@ -38,6 +38,83 @@ on both and the board page applies the hide as a client-side render filter. A
 reader looking for a missing card should check target, answered state, the probe
 tag and the answered-twin suppression before concluding anything was dropped.
 
+## What the answered-twin suppression costs
+
+The answered twin withholds a card the store still holds `state: open`, so the
+cost is stated here rather than left to be rediscovered from a count that looks
+wrong. It is not the only condition that withholds an open card — a synthetic
+probe is omitted too — but it is the one whose withholding is not the end of the
+story.
+
+The suppression is not a comparison against the items a read happened to decode.
+`read(ctx, includeAnswered=true)` calls `suppressAnsweredTwins`, which consults
+the durable answered index (`attention-store-answered-twins.go`), keyed on
+`askIdentity(item)` — `DedupKey + "\x00" + Payload`. That index outlives the twin
+itself: the answered sweep closes an answered item at `answeredMaxAge` (1 h by
+default), which removes it from the live index, and the index is what stops the
+next push of the same ask from re-rendering a question the operator has already
+answered.
+
+Two exemptions are load-bearing and both are checked on the read **and** on the
+close, so neither half can undo the other:
+
+- **Escalated.** An item with `escalated_at` set is never suppressed. Escalation
+  is the store's own act of raising the ask to a higher tier (`Escalate` stamps
+  `escalated_by`/`escalated_at`); withholding the card it just raised would make
+  the escalation a no-op. The un-escalated byte-identical re-raise is still
+  withheld, so one-ask-one-card still holds.
+- **Held.** An item that is open **with `answered_at` set** is the answered card
+  itself, not a re-raise of it — the hold keeps the answer on an open card until
+  delivery — so it is never suppressed against its own record.
+
+The row is **dropped from the board, not deleted**: the store still writes the
+re-raise (suppression is open-scoped, and that rule belongs to the schema).
+`closeRedundantReraises`, the second pass of `SweepAnswered` (ticked every
+minute), closes a redundant re-raise `open -> closed` so the producer gets its
+outcome instead of being parked on the twin's remaining lifetime. ⚠️ **A cron
+producer is exempt from that close** (`item.ProducerKind == CronProducerKind`) —
+a cron re-scans and re-pushes on its own interval, so closing its re-raise is
+what makes the next scan post it again. A cron re-raise therefore stays
+`state: open` and withheld from the board until it expires.
+
+Measured 2026-12-13 against the live store:
+
+```
+operator-targeted open=108  on-board=104  missing=4
+```
+
+All four were answered-twin suppressions, all four were `producer_kind: cron`
+(hence still open), and all four were `state: open` with `answered_at: null`.
+Each row carries the probe's per-id fields and the three other documented
+conditions ruled out for that id:
+
+| Item | Dedup key | Class | Probe fields | Ruled out | Withheld by |
+|---|---|---|---|---|---|
+| `1d79d15fa7a5` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 2 open — the other two rows of this ask identity | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin (`askIdentity` in the durable index); cron, so `closeRedundantReraises` leaves it open |
+| `39645ebf0af7` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 2 open — the other two rows of this ask identity | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+| `b8dc236cc56e` | `fleet-keeper-lapse-1800000000-d0` | pick | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 2 open — the other two rows of this ask identity | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+| `75481d5b84e5` | `park:d8f4586e` | ack | `state: open`, `answered_at: null`, `displayed_at: null`, siblings: 55 closed | Target — `target: operator`; Answered — `answered_at: null`; Probes — payload carries no probe tag | answered twin; cron, so not closed |
+
+The three `fleet-keeper-lapse` rows share one `askIdentity` — the same ask pushed
+three times — so each sees the other two as open siblings. `75481d5b84e5`'s 55
+closed siblings are its earlier re-raises, counted over the 1000-row
+`/attention/history` window.
+
+So the count to expect per round is **not zero**: a cron producer that re-raises
+on a timer — a stale-round lapse, a park on a session that stays parked —
+contributes one withheld open row per re-raise until it stops pushing or the
+item expires. A reader must not treat `missing > 0` as proof of a defect, and
+must not treat `missing == 0` as proof the suppression is not firing: the three
+`fleet-keeper-lapse` rows above were a single ask pushed three times, which is
+why `missing` and "the number of distinct withheld asks" are different numbers.
+
+The consumer side is a manager's problem, not the board's, and it has its own
+signal: an asking session polls the re-raise and reads `OPEN`, which is true of
+the item and false of the operator's ability to see it. `claude-supervisor`'s
+`attention-ask.py poll` prints `ON_BOARD: no` beside `OPEN` for an
+operator-targeted item the board does not render, so the manager can tell "not
+answered yet" from "cannot be seen" without waiting a tick.
+
 ## What the SPA reads
 
 The board page fetches `GET /api/1.0/attention/board` for its population and
@@ -45,6 +122,38 @@ subscribes to `GET /api/1.0/attention/stream` only to know when to re-read it. I
 never reads `GET /api/1.0/attention`. A reader who equates "the board" with
 `/attention/board` and "the open set" with `/attention` will see two sets that do
 not line up, and that is the reading this page exists to prevent.
+
+## The order the board renders in
+
+The board sorts its population by arrival, ascending — the oldest card first, the
+newest last — in `boardItemsOf` (`pkg/handler/attention-board-view.go`), before any
+row is built. The sort is `(first_seen_at, item_id)`:
+
+- **`first_seen_at`, not `created_at`.** `created_at` is rewritten on every
+  duplicate re-push (`updateExistingIfLive`), because a suppressed re-push is a
+  re-ask. Ordering by it would move a card every time its producer re-asked — a
+  worse jump than no order at all. `first_seen_at` is first-write-wins, written
+  once at insert, so a card's place is fixed when it first arrives.
+- **`item_id` breaks ties.** A batch push writes several items inside one
+  transaction and they can share a nanosecond, so `first_seen_at` alone is not a
+  total order. The id makes it total, and it never changes, so two rows cannot
+  swap between reads.
+- **A nil `first_seen_at` falls back to `created_at`.** That is a row written
+  before the field existed and never re-pushed since; it is filled on its first
+  re-push from that row's *prior* `created_at`, so a legacy card freezes where it
+  already sits instead of jumping once.
+- **Answered rows stay interleaved.** They are ordered by the same key, not
+  grouped below the open ones — grouping would make every answer a visible jump.
+
+This is the only ordering the board adopts, and it is neutral between classes:
+arrival carries no interrupt class, risk or producer. See `[[Attention Item
+Schema]]` § The stack does not rank, which permits an ordering on exactly that
+condition.
+
+⚠️ The sort lives in the handler, **not** in the store's read. `Read` and
+`ReadBoard` still return their items in index order and the store still ranks
+nothing — the ordering is a property of this page's rendering, which is the
+boundary the schema page draws.
 
 ## How the split is pinned
 

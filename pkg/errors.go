@@ -237,6 +237,60 @@ var (
 	// to it while an answer is undelivered.
 	ErrHeldCardCloseNeedsArm = stderrors.New("held card close needs arm")
 
+	// ErrHeldCardNeverAttempted is returned when a close naming an ARM is
+	// attempted on a HELD card whose answer no delivery arm has ever looked at —
+	// there is no attempt record for it at all.
+	//
+	// ⚠️ Naming an arm was not enough to protect the answer. The board's corner X
+	// names `attention-board`, so it passed ErrHeldCardCloseNeedsArm's check,
+	// retired an answer no arm had ever seen, and `countLostAnswer` counted it as
+	// lost because the trail held nothing but the close's own backfill. Measured
+	// 2026-12-13: eight such closes since the 2026-12-03 baseline — the counter
+	// went 46 → 54 → 55, and one of them was the very card that asked how to take
+	// the zero-increment window.
+	//
+	// ⚠️ It refuses ONLY the never-attempted shape. A held card that carries any
+	// attempt record — delivered, held, retrying, failed, or the undeliverable
+	// marker — is closable as before: an arm has looked, the record already says
+	// what happened to the answer, and retiring the card abandons nothing
+	// invisible. That is what keeps a genuinely undeliverable card clearable by
+	// the operator without waiting on a delivery that will never come.
+	//
+	// ⚠️ It is deliberately NOT ErrHeldCardCloseNeedsArm: that sentinel means
+	// "say which arm did this", and the caller here has. This one means "let the
+	// delivery arm look at the answer first".
+	ErrHeldCardNeverAttempted = stderrors.New("held card close before any delivery attempt")
+
+	// ErrManagerTierCloseBeforeDispatch is returned when an ARM-LESS, REASON-LESS
+	// close is attempted on an open, UNANSWERED `permission` card that the routine
+	// policy held for a manager (`rule=tier-manager`).
+	//
+	// Such a card is a routine permission a manager is meant to answer. The
+	// producing session's hook clears its own local marker when the tool call
+	// resolves, and the event feed forwards that clear as an arm-less close — which
+	// retires the card 30–90 s after it was raised, before any manager is
+	// dispatched. `closed` is terminal, so the gate's only manager-answer path is
+	// consumed and it counts as "closed with no answer". Measured 2026-12-14: 5,419
+	// of 7,129 `rule=tier-manager` gates in a 7-day window closed with no answer,
+	// every one via this arm-less close, 16 min to 24 h before its own `expires_at`.
+	//
+	// ⚠️ A REASON is exempt. `CloseWithReason` is the expiry sweep and the question
+	// reconciler, both of which end the card for a real reason (`expired`,
+	// `question_closed`) rather than the producer withdrawing it. Only the
+	// arm-less, reason-less withdrawal is refused, so a resolved question and a
+	// card past its deadline still retire normally.
+	//
+	// ⚠️ An operator or manager arm is exempt: that is the gate being settled, not
+	// withdrawn.
+	//
+	// ⚠️ It is deliberately NOT ErrManagerTierAnswerGrace. That one refuses an
+	// automated arm's ANSWER inside the grace window; this one refuses the CLOSE
+	// that would otherwise retire the gate before any answer can land. Both are
+	// needed — the close, not the answer, is what actually removes the card.
+	ErrManagerTierCloseBeforeDispatch = stderrors.New(
+		"manager-tier gate closed before dispatch",
+	)
+
 	// ErrUnansweredQuestionClose is returned when a close naming a NON-OPERATOR
 	// arm is attempted on an open, UNANSWERED card that carries `options`.
 	//

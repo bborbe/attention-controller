@@ -36,15 +36,44 @@ const menuCancel = "\x1b"
 // change alone must never be able to disable delivery again.
 const menuMark = "enter to select"
 
+// menuMarkMultiSelect is the footer a MULTI-SELECT dialog draws. It replaces
+// `enter to select` entirely: a pick-many question offers no Enter-to-select
+// hint, so a match on the single-select footer alone reads every multi-select
+// menu as absent.
+//
+// ⚠️ Measured 2026-12-12: six parked sessions, every board answer undeliverable,
+// the panes still showing their menus while the arm recorded `pane N shows no
+// open menu` and gave up after 15 cycles — and the board then re-posted an
+// unanswerable `park:` card for each of them.
+//
+// ⚠️ `esc to cancel` is deliberately NOT a mark. It also closes a permission
+// modal, and matching it would type option digits into one.
+const menuMarkMultiSelect = "space to toggle"
+
 // hasMenuMark reports whether text carries an open menu's footer, ignoring case.
 func hasMenuMark(text string) bool {
-	return strings.Contains(strings.ToLower(text), menuMark)
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, menuMark) ||
+		strings.Contains(lower, menuMarkMultiSelect)
 }
 
 // submitRowPattern finds the review screen's Submit row and the digit that
 // submits it. The digit is READ OFF THE SCREEN, never assumed: its value depends
 // on how many questions the menu carried.
 var submitRowPattern = regexp.MustCompile(`(\d)\.\s+Submit answers`)
+
+// bareSubmitRowPattern finds the CURRENT review screen's Submit row, which
+// carries no digit and no word "answers": it is drawn as a bare `Submit` under
+// the last option, so there is no key to read off the screen. Enter submits it.
+//
+// ⚠️ The cursor glyph is optional because the selected row is drawn with it
+// (`  ❯    Submit`) — measured live 2026-12-14 in pane 13: the bare
+// `^\s*Submit\s*$` missed the cursor-prefixed row, the review screen's footer
+// (`enter to confirm`) carries no menu mark, and finishMenu recorded `delivered`
+// while the menu sat open at Submit.
+var bareSubmitRowPattern = regexp.MustCompile(
+	`(?m)^\s*(?:` + composerPromptGlyph + `\s*)?Submit\s*$`,
+)
 
 // MenuAnswerInterval is how often the menu arm looks for an answered menu card.
 // It matches the prose arm's pace, which is the cadence the board's
@@ -96,6 +125,11 @@ type menuProgress struct {
 	retryRecorded bool
 	// done marks a card that reached a terminal outcome, so it is not retried.
 	done bool
+	// submitSent reports that the bare `Submit` row's Enter has been sent. It
+	// lives here, not in finishMenu's frame: a retry cycle re-enters finishMenu,
+	// and a fresh local guard would send a second Enter into the session's
+	// composer.
+	submitSent bool
 }
 
 // MenuQuestion is one question unit of an open AskUserQuestion menu: the tab the
@@ -623,6 +657,10 @@ func (j *menuAnswerJob) deliver(
 	if !sameKeys(progress.keys, keys) {
 		progress.keys = keys
 		progress.typed = false
+		// ⚠️ Cleared with `typed`: a re-answer types a NEW key sequence, and its
+		// review screen still needs its Enter. Left set, a re-answered bare-`Submit`
+		// menu never submits and the card settles `failed` (bot review, #555).
+		progress.submitSent = false
 		progress.cycles = 0
 		progress.retryRecorded = false
 		progress.done = false
@@ -703,7 +741,7 @@ func (j *menuAnswerJob) answerOnce(
 	progress *menuProgress,
 ) (DeliveryVerdict, string) {
 	if progress.typed {
-		return j.finishMenu(ctx, pane, keys)
+		return j.finishMenu(ctx, pane, keys, progress)
 	}
 	text, ok := j.writer.Text(ctx, pane)
 	if !ok {
@@ -730,7 +768,7 @@ func (j *menuAnswerJob) answerOnce(
 		}
 		time.Sleep(settle)
 	}
-	return j.finishMenu(ctx, pane, keys)
+	return j.finishMenu(ctx, pane, keys, progress)
 }
 
 // retry logs a cycle that delivered nothing, records that this arm looked, and
@@ -815,6 +853,12 @@ func (j *menuAnswerJob) settle(
 	reason string,
 	targetSession string,
 ) {
+	if outcome == FailedOutcome {
+		// ⚠️ A bare `gave up after 15 cycles: pane 12 shows no open menu` tells the
+		// operator nothing they can act on. Name the session and the question, and
+		// say where the answer has to be given (2026-12-12).
+		reason = deliveryRecoveryReason(item, reason)
+	}
 	if !j.recordAttempt(ctx, item, outcome, reason, targetSession) {
 		return
 	}
@@ -868,6 +912,70 @@ func (j *menuAnswerJob) deliverHeadless(
 	if j.headless.DeliverHeadless(ctx, item).Terminal {
 		progress.done = true
 	}
+}
+
+// submitReviewRow submits a review screen and reports whether the pane showed
+// one. Two generations are accepted: the older `N. Submit answers` row, whose
+// own digit is read off the screen, and the current bare `Submit` row, which
+// Enter submits.
+//
+// ⚠️ The bare Submit is sent at most once, guarded on `progress` so it survives
+// a retry cycle. A repeated Enter on a review screen that is slow to redraw
+// submits twice, and the second one lands in the session's composer as a bare
+// prompt.
+func (j *menuAnswerJob) submitReviewRow(
+	ctx context.Context,
+	pane int,
+	text string,
+	progress *menuProgress,
+) bool {
+	if submit := submitRowPattern.FindAllStringSubmatch(text, -1); len(submit) > 0 {
+		// The row's own digit, read off the screen — the last match wins, as the
+		// review screen renders the Submit row once at its foot.
+		if err := j.writer.SendText(ctx, pane, submit[len(submit)-1][1]); err != nil {
+			glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
+		}
+		return true
+	}
+	if !bareSubmitRowPattern.MatchString(text) {
+		return false
+	}
+	if !progress.submitSent {
+		progress.submitSent = true
+		if err := j.writer.SendText(ctx, pane, "\r"); err != nil {
+			glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
+		}
+	}
+	return true
+}
+
+// deliveryRecoveryReason turns a failure reason into something the operator can
+// act on: which session, which question, and where the answer must be given.
+func deliveryRecoveryReason(item Item, reason string) string {
+	session := strings.TrimPrefix(string(item.LivenessRef), "session:")
+	if len(session) > 8 {
+		session = session[:8]
+	}
+	out := "session " + session
+	if question := firstLine(string(item.Payload)); question != "" {
+		out += " (" + question + ")"
+	}
+	return out + ": " + reason + " — answer it in the pane"
+}
+
+// firstLine is a payload's first line, bounded so a heredoc body cannot become
+// the failure record.
+func firstLine(text string) string {
+	line := text
+	if index := strings.IndexByte(line, '\n'); index >= 0 {
+		line = line[:index]
+	}
+	line = strings.TrimSpace(line)
+	runes := []rune(line)
+	if len(runes) > 80 {
+		return string(runes[:80]) + "…"
+	}
+	return line
 }
 
 // settleQuietly marks the card terminal WITHOUT recording an attempt.
@@ -938,6 +1046,7 @@ func (j *menuAnswerJob) finishMenu(
 	ctx context.Context,
 	pane int,
 	keys []string,
+	progress *menuProgress,
 ) (DeliveryVerdict, string) {
 	cancelled := len(keys) == 1 && keys[0] == menuCancel
 	picked := describeKeys(keys)
@@ -953,19 +1062,19 @@ func (j *menuAnswerJob) finishMenu(
 			// happened — the false-`ok` failure this arm exists to avoid.
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " unreadable"
 		}
-		if submit := submitRowPattern.FindAllStringSubmatch(text, -1); len(submit) > 0 {
-			// The row's own digit, read off the screen — the last match wins, as
-			// the review screen renders the Submit row once at its foot.
-			if err := j.writer.SendText(ctx, pane, submit[len(submit)-1][1]); err != nil {
-				glog.V(2).Infof("send submit into pane %d failed: %v", pane, err)
-			}
-		} else if !hasMenuMark(text) {
+		if j.submitReviewRow(ctx, pane, text, progress) {
+			time.Sleep(j.keySettle * 2)
+			continue
+		}
+		if !hasMenuMark(text) {
 			if cancelled {
 				return DeliveryOK, "cancelled the menu in pane " + strconv.Itoa(
 					pane,
 				) + " — gate released as a decline"
 			}
-			return DeliveryOK, "picked " + picked + " in pane " + strconv.Itoa(pane) + "; menu closed"
+			return DeliveryOK, "picked " + picked + " in pane " + strconv.Itoa(
+				pane,
+			) + "; menu closed"
 		}
 		time.Sleep(j.keySettle * 2)
 	}

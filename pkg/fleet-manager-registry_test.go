@@ -8,7 +8,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	stdtime "time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -16,10 +18,16 @@ import (
 )
 
 var _ = Describe("fleet manager registry", func() {
-	var dir string
+	var (
+		dir   string
+		now   libtime.DateTime
+		clock libtime.CurrentDateTimeGetter
+	)
 
 	BeforeEach(func() {
 		dir = GinkgoT().TempDir()
+		now = libtime.DateTime(stdtime.Date(2026, 12, 17, 0, 0, 0, 0, stdtime.UTC))
+		clock = libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now })
 	})
 
 	write := func(name, body string) {
@@ -30,7 +38,7 @@ var _ = Describe("fleet manager registry", func() {
 		write("fleet-1.json", `{"branch":"fleet","resolved_at":"2026-11-21T10:00:00+01:00"}`)
 		write("mgr-1.json", `{"branch":"goal","subject":"Goal A"}`)
 
-		registrations := pkg.NewFleetManagerRegistry(dir).Registrations(context.Background())
+		registrations := pkg.NewFleetManagerRegistry(dir, clock).Registrations(context.Background())
 		Expect(registrations).To(HaveLen(1))
 		// ⚠️ The session id is the file's BASE NAME. The record does not repeat
 		// it, so a reader that took it from the JSON would resolve "" and make
@@ -50,14 +58,30 @@ var _ = Describe("fleet manager registry", func() {
 	})
 
 	It("TestFleetManagerRegistryMissingDirectoryIsEmpty", func() {
-		Expect(pkg.NewFleetManagerRegistry(filepath.Join(dir, "nope")).
+		Expect(pkg.NewFleetManagerRegistry(filepath.Join(dir, "nope"), clock).
 			Registrations(context.Background())).To(BeEmpty())
-		Expect(pkg.NewFleetManagerRegistry("").Registrations(context.Background())).To(BeEmpty())
+		Expect(pkg.NewFleetManagerRegistry("", clock).
+			Registrations(context.Background())).To(BeEmpty())
 	})
 
 	It("TestFleetManagerRegistrySkipsMalformedAndNonFleet", func() {
 		write("bad.json", "{not json")
 		write("worker.json", `{"branch":"goal"}`)
-		Expect(pkg.NewFleetManagerRegistry(dir).Registrations(context.Background())).To(BeEmpty())
+		Expect(pkg.NewFleetManagerRegistry(dir, clock).
+			Registrations(context.Background())).To(BeEmpty())
+	})
+
+	It("TestFleetManagerRegistryCachesWithinTTLAndRefreshesAfter", func() {
+		write("fleet-1.json", `{"branch":"fleet","resolved_at":"2026-11-21T10:00:00+01:00"}`)
+		registry := pkg.NewFleetManagerRegistry(dir, clock)
+		Expect(registry.Registrations(context.Background())).To(HaveLen(1))
+
+		write("fleet-2.json", `{"branch":"fleet","resolved_at":"2026-11-21T11:00:00+01:00"}`)
+		Expect(registry.Registrations(context.Background())).To(HaveLen(1),
+			"a second pass within the TTL re-read the directory")
+
+		now = libtime.DateTime(stdtime.Time(now).Add(11 * stdtime.Second))
+		Expect(registry.Registrations(context.Background())).To(HaveLen(2),
+			"the cache did not refresh after the TTL elapsed")
 	})
 })

@@ -336,6 +336,9 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		if j.claimHeld(ctx, item) {
 			continue
 		}
+		if j.settleNonDeliverableHeld(ctx, item) {
+			continue
+		}
 		if j.currentDateTimeGetter.Now().Time().Before(
 			item.AnsweredAt.Time().Add(AttentionDeliveryBound),
 		) {
@@ -350,10 +353,7 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			)
 			continue
 		}
-		if report != nil && report.Status == DeliveredStatus {
-			// Delivered but still OPEN: the arm recorded delivery but died before
-			// settling. Settle it so the card leaves the open set.
-			j.settleAnswer(ctx, item)
+		if j.settleDeliveredHeld(ctx, item, report) {
 			continue
 		}
 		// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
@@ -377,6 +377,35 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 			j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
 		}
 	}
+}
+
+// settleDeliveredHeld settles a held card whose delivery report says delivered
+// but which is still OPEN: the arm recorded delivery and died before settling.
+func (j *attentionWatcherJob) settleDeliveredHeld(
+	ctx context.Context, item Item, report *DeliveryReport,
+) bool {
+	if report == nil || report.Status != DeliveredStatus {
+		return false
+	}
+	j.settleAnswer(ctx, item)
+	return true
+}
+
+// settleNonDeliverableHeld settles a held card that no delivery arm can ever
+// settle: a producer label (`stalled-tab:<slug>`, `keeper-census`) is not a
+// session id, so no pane or headless worker can receive the answer. Settling it
+// at once lets the producer's poll read ANSWERED — these are the legacy held
+// cards from before `holdsAnswer` exempted them (measured 2026-12-16: 135
+// cards, 85 of them stalled-tab restart cards).
+//
+// ⚠️ Extracted from closeOverdueHeld to keep that function inside the
+// gocognit ceiling; the decision is one predicate, `itemHasNoDeliverableSession`.
+func (j *attentionWatcherJob) settleNonDeliverableHeld(ctx context.Context, item Item) bool {
+	if !itemHasNoDeliverableSession(item) {
+		return false
+	}
+	j.settleAnswer(ctx, item)
+	return true
 }
 
 // eligible reports whether an item may be attempted NOW, applying the backoff
@@ -478,6 +507,13 @@ func (j *attentionWatcherJob) deliverable(
 		// OpenState item with no answer is still not ours.
 		return false
 	}
+	// ⚠️ A card with no deliverable session has nothing for an arm to type into:
+	// its target is a producer label (`stalled-tab:<slug>`, `keeper-census`), not
+	// a session id. Leaving it in the delivery path only records `failed` attempts
+	// against a target no arm can resolve; the producer drains the answer by poll.
+	if itemHasNoDeliverableSession(item) {
+		return false
+	}
 	// An approved compact card is the TRIO's answer, not prose. This arm would
 	// type the picked label as a message ("Operator answer, … Compact now [id]"),
 	// which starts with "Operator" rather than "/", so the session would read it
@@ -519,7 +555,7 @@ func (j *attentionWatcherJob) deliverable(
 	if _, ok := MenuQuestionsOf(ctx, item); ok {
 		return false
 	}
-	_, ok := answerText(item)
+	_, ok := deliveryText(item)
 	return ok
 }
 
@@ -634,7 +670,7 @@ func (j *attentionWatcherJob) deliver(
 	if !ok {
 		return
 	}
-	text, ok := answerText(item)
+	text, ok := deliveryText(item)
 	if !ok {
 		return
 	}
@@ -1256,6 +1292,27 @@ func answerText(item Item) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// deliveryText returns the prose this arm carries for the item's answer.
+//
+// ⚠️ answerText reads Decision and Answer only, and a question-bearing item
+// carries its content in Answers — mutually exclusive with Answer. An item
+// deliverable only through Answers therefore read as having nothing to carry:
+// deliverable() never selected it and deliver() returned before the carrier
+// ran, leaving the card held open forever (measured 2026-12-14 on CI run
+// 49338866624: six question-bearing specs timed out with the answer stored,
+// `open != answered`, and no `deliver` line logged). answerLines already
+// renders Answers for the headless arm, so this falls back to it.
+func deliveryText(item Item) (string, bool) {
+	if text, ok := answerText(item); ok {
+		return text, true
+	}
+	lines := answerLines(item)
+	if len(lines) == 0 {
+		return "", false
+	}
+	return strings.Join(lines, "\n"), true
 }
 
 // Compile-time guard: the job must satisfy its own interface.

@@ -129,13 +129,36 @@ Configuration is managed through environment variables. See `example.env` for de
 ### Local (launchd)
 
 There is no Kubernetes deploy. The store runs on this machine as the launchd job
-`com.bborbe.attention-controller`, serving `http://127.0.0.1:18080`:
+`com.github.bborbe.attention-controller`, serving `http://127.0.0.1:18080`:
 
 ```bash
 make install          # build → codesign → retain .prev → restart → readiness gate
 make launchd-reload   # restart only, same gate
 make install-bin      # build + install, no restart
 ```
+
+⚠️ **Never split `launchctl bootout` from `launchctl bootstrap` — reload is one command: `make launchd-reload`.**
+Run `make launchd-reload` as a single command (one `attention-controller-approve-run` card when
+the session is headless): it boots the job out, waits for launchd to release it, bootstraps, and
+gates on `/readiness`, `/healthz` and the footer commit. The installed binary path is resolved
+from the plist's `ProgramArguments[0]` — the brew-cask symlink
+`/opt/homebrew/bin/attention-controller` on a cask install, `~/.local/bin/attention-controller`
+on a source install — and when `ProgramArguments[0]` is a shell shim (the sign-at-launch
+pattern), the gate follows the shim to its source binary (the fallback `exec` target, e.g.
+`/opt/homebrew/bin/attention-controller`), not the `.signed` copy the shim execs first, so the
+identity gate checks the build the next launch will serve. When no
+`.prev` binary exists (a cask install has none), a failed start re-bootstraps the installed build
+once before reporting the board dark.
+
+⚠️ **`make install` refuses when the launchd job runs a different binary than the one it
+writes.** `make install` builds into `$(INSTALL_BIN)` (`~/.local/bin/attention-controller`)
+and then restarts the job and gates on the board serving that build. On a Mac where the job
+runs the sign-at-launch shim → Homebrew cask, that path is never executed: the guard compares
+the job's resolved binary against `$(INSTALL_BIN)` before building or writing anything and
+exits non-zero naming both paths. Deploy a release on the Mac with
+`brew update && brew upgrade --cask attention-controller`, then `make launchd-reload`;
+`make install` remains the source-install path where the plist names
+`~/.local/bin/attention-controller` directly.
 
 ⚠️ **`make install` is a gate, not a restart.** It is not done until the board
 serves the build it installed: `cmd/deploy` polls `/readiness`, `/healthz` and the
@@ -174,7 +197,7 @@ That reads the running binary, not the checkout: it answers *which build is
 deployed*, which is the question the footer exists to answer. The binary's mtime
 does not — it proves a build happened, not what was built.
 
-The plist lives at `~/Library/LaunchAgents/com.bborbe.attention-controller.plist`.
+The plist lives at `~/Library/LaunchAgents/com.github.bborbe.attention-controller.plist`.
 
 ### Docker
 

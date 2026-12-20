@@ -35,7 +35,11 @@ import (
 )
 
 // defaultLabel is the launchd job the Mac board runs as.
-const defaultLabel = "com.bborbe.attention-controller"
+const defaultLabel = "com.github.bborbe.attention-controller"
+
+// legacyDefaultLabel is the pre-rename job label stopped by default before the
+// new job starts, so a direct cmd/deploy invocation also retires it.
+const legacyDefaultLabel = "com.bborbe.attention-controller"
 
 func main() {
 	// ⚠️ A signal must reach the driver, not kill it. An interrupt between
@@ -88,8 +92,13 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	mode := flags.String("mode", string(deploy.InstallMode), "entry point: install or reload")
 	bin := flags.String(
-		"bin", filepath.Join(home, ".local", "bin", "attention-controller"),
-		"installed binary path",
+		"bin",
+		"",
+		"installed binary path (default: the Go binary the plist's ProgramArguments[0] resolves to, following a shell shim)",
+	)
+	guardInstall := flags.String(
+		"guard-install", "",
+		"refuse when the launchd job runs a different binary than this install destination",
 	)
 	expect := flags.String(
 		"expect", "",
@@ -97,6 +106,10 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	)
 	prev := flags.String("prev", "", "previous binary path (default <bin>.prev)")
 	label := flags.String("label", defaultLabel, "launchd job label")
+	legacyLabel := flags.String(
+		"legacy-label", legacyDefaultLabel,
+		"pre-rename launchd job label stopped before the new job starts",
+	)
 	plist := flags.String(
 		"plist", filepath.Join(home, "Library", "LaunchAgents", defaultLabel+".plist"),
 		"launchd plist path",
@@ -112,15 +125,26 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	if err := flags.Parse(args); err != nil {
 		return deploy.Aborted, err
 	}
+	if *bin == "" {
+		resolved, resolveErr := resolveBin(ctx, "", *plist)
+		if resolveErr != nil {
+			return deploy.Aborted, resolveErr
+		}
+		*bin = resolved
+	}
+	if *guardInstall != "" {
+		return runGuardInstall(ctx, *bin, *guardInstall)
+	}
 	if *prev == "" {
 		*prev = *bin + ".prev"
 	}
 	driver := &deploy.Driver{
 		Mode: deploy.Mode(*mode),
 		Supervisor: &deploy.LaunchctlSupervisor{
-			Label: *label,
-			Plist: *plist,
-			UID:   os.Getuid(),
+			Label:       *label,
+			LegacyLabel: *legacyLabel,
+			Plist:       *plist,
+			UID:         os.Getuid(),
 		},
 		Prober: newProber(*board),
 		Binary: &deploy.FileBinary{Bin: *bin, Prev: *prev},
@@ -141,6 +165,21 @@ func run(ctx context.Context, args []string) (deploy.Outcome, error) {
 	return driver.Run(ctx)
 }
 
+// runGuardInstall checks that the install destination is the binary the launchd
+// job executes: Healthy when they match, Aborted naming both paths when they do
+// not. It runs before the driver so a mismatch never restarts anything.
+func runGuardInstall(ctx context.Context, jobBinary, dest string) (deploy.Outcome, error) {
+	if err := deploy.GuardInstallPath(ctx, jobBinary, dest); err != nil {
+		return deploy.Aborted, err
+	}
+	_, _ = fmt.Fprintf(
+		os.Stdout,
+		"install destination matches the launchd job binary: %s\n",
+		filepath.Clean(dest),
+	)
+	return deploy.Healthy, nil
+}
+
 // newProber builds the board prober for a base URL.
 func newProber(board string) *deploy.HTTPProber {
 	base := strings.TrimSuffix(board, "/")
@@ -149,4 +188,24 @@ func newProber(board string) *deploy.HTTPProber {
 		HealthURL:    base + "/healthz",
 		BoardURL:     base + "/",
 	}
+}
+
+// resolveBin returns the installed binary path: an explicit -bin wins, otherwise
+// the path is read from the launchd plist's ProgramArguments[0] and followed
+// through a shell shim to the Go binary the job actually executes, so a
+// brew-cask install behind a sign-at-launch shim resolves the cask binary
+// rather than the shim script (which carries no Go build identity).
+func resolveBin(ctx context.Context, flagValue, plist string) (string, error) {
+	if flagValue != "" {
+		return flagValue, nil
+	}
+	program, err := deploy.ProgramPath(ctx, plist)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "resolve installed binary from %s failed", plist)
+	}
+	resolved, err := deploy.ResolveProgram(ctx, program)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "resolve installed binary from %s failed", plist)
+	}
+	return resolved, nil
 }

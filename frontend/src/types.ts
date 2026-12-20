@@ -62,6 +62,16 @@ export const FailedReturnedAnswerDelivery: AnswerDelivery = "failed_returned";
  */
 export const SentUnrecordedAnswerDelivery: AnswerDelivery = "sent_unrecorded";
 /**
+ * FailedClosedAnswerDelivery means the question provably ENDED before the
+ * answer could be delivered (the session record no longer holds it open, or
+ * the hook's close event cleared its gate), so the card was closed with the
+ * operator's answer preserved on it instead of being reopened. The answer
+ * never reached the session and there is no menu left to carry it into.
+ * ⚠️ Terminal, like the close that carries it: a closed card is never
+ * reopened, and the board must not offer answer controls for it.
+ */
+export const FailedClosedAnswerDelivery: AnswerDelivery = "failed_closed";
+/**
  * AnswerDeliveries is a collection of AnswerDelivery.
  */
 export type AnswerDeliveries = AnswerDelivery[];
@@ -629,8 +639,25 @@ export interface Item {
   state: State;
   /**
    * CreatedAt is when the item entered the stack. Written by the store.
+   * ⚠️ It is a re-ask timestamp, not a first sighting: a duplicate-suppressed
+   * re-push rewrites it (updateExistingIfLive). It is therefore NOT the board's
+   * ordering key — FirstSeenAt is. See [[Attention Item Schema]] § Fields.
    */
   created_at: any /* libtime.DateTime */;
+  /**
+   * FirstSeenAt is when the store FIRST received this item — the board's
+   * ordering key. Written once at insert from the same instant as CreatedAt,
+   * and FIRST WRITE WINS: a duplicate re-push rewrites CreatedAt (it is a
+   * re-ask) but never this field, so a card keeps its place while the operator
+   * works the queue.
+   * ⚠️ A row written before this field existed is filled on its first re-push
+   * from that row's PRIOR CreatedAt, read before the re-push overwrites it — so
+   * a legacy card freezes where it already sits instead of jumping once to the
+   * bottom. Absent on a row never re-pushed since the field existed; a reader
+   * orders it by CreatedAt and renders the absence as absent, never as a zero
+   * timestamp. See [[Attention Item Schema]] § Fields.
+   */
+  first_seen_at?: any /* libtime.DateTime */;
   /**
    * AskedAt is when the gate was actually asked — the pane hook event's own
    * timestamp, forwarded by the watcher. Supplied by the producer, never
@@ -792,6 +819,26 @@ export interface Item {
    * guessing which gate to release.
    */
   request_id?: string;
+  /**
+   * QuestionID is the stable id of the question this card stands for — the
+   * same value the session record carries as `question.id`.
+   * ⚠️ It is NOT `RequestID`. RequestID names the wrapper's pending request,
+   * which the child's permission tool mints from its own clock per call, so it
+   * changes on every resume and a card keyed on it cannot survive one. The
+   * question id is the harness's `tool_use_id` of the call that raised the
+   * prompt — `<session_id>:closer:<turn-key>` for a closer — so the same
+   * question keeps one id from open to close. See `docs/session-record.md`
+   * § The question id.
+   * ⚠️ Fixed when the card is CREATED, first-write-wins. A later re-push may
+   * supply it when creation could not resolve the record, but it never
+   * replaces a value already stored: re-pointing a card at a different
+   * question is the defect the reconciler closes, not a repair.
+   * Empty means the producer could not prove which question this card is
+   * about — a card created before this field existed, or a hook line that
+   * carried no `tool_use_id` and no matching park. The reconciler never
+   * closes an empty-id card on a mismatch; absence is not a contradiction.
+   */
+  question_id?: string;
   /**
    * WorkerMode is the kind of worker the asking session is, as the wrapper
    * resolved it at spawn: `headless` or `interactive`.
@@ -980,15 +1027,30 @@ export const RoutingReasonOperatorTierForm: RoutingReason = "operator-tier-form"
  */
 export const RoutingReasonPermissionTierNotManager: RoutingReason = "permission-tier-not-manager";
 /**
+ * RoutingReasonPermissionQuestionOperatorTier — a question card published as
+ * `permission` (an AskUserQuestion park) that the pick rule's operator-word
+ * check keeps with the operator: a manager-produced card, or a session card
+ * whose question text names an operator-only word.
+ * ⚠️ It is separate from RoutingReasonPermissionTierNotManager because it is a
+ * different branch: a question card skips the payload classifier entirely and
+ * is judged by the operator-word rule instead.
+ */
+export const RoutingReasonPermissionQuestionOperatorTier: RoutingReason = "permission-question-operator-tier";
+/**
  * RoutingReasonOwnershipLedgerError — the ownership walk could not read the
- * spawn ledger, so it failed open to the operator.
- * ⚠️ This is the value a card minted after this field existed carries when the
- * fail-open fired. It is separate from the two arms below precisely so "the
- * fail-open fired" is distinguishable from "the walk resolved to the
- * operator", which is what a replay against an unrecorded build could not
- * tell apart.
+ * spawn ledger, so it degraded to the ledger-less walk (the vault is still
+ * readable, so the producer's own subject — or the fleet — can still answer).
+ * ⚠️ It is separate from the two arms below precisely so "the ledger was
+ * unreadable" is distinguishable from "the walk resolved to the operator",
+ * which is what a replay against an unrecorded build could not tell apart.
  */
 export const RoutingReasonOwnershipLedgerError: RoutingReason = "ownership-ledger-error";
+/**
+ * RoutingReasonFleetReservedForOperator — ownership resolved to the fleet,
+ * and the store reserved the fleet for the operator because the card's class
+ * is one a manager answers from the board (approve, pick or ack).
+ */
+export const RoutingReasonFleetReservedForOperator: RoutingReason = "fleet-reserved-for-operator";
 /**
  * RoutingReasonOwnershipNoScope — the ownership walk had no vault scope to
  * read, so no structural fact could be established. Also a fail-open, and
@@ -1340,6 +1402,18 @@ export const RedundantReraiseCloseReason: CloseReason = "redundant_reraise";
  * UnanswerableCloseReason is a row whose ask could not be captured.
  */
 export const UnanswerableCloseReason: CloseReason = "unanswerable";
+/**
+ * QuestionClosedCloseReason is a card whose question its session record
+ * reports closed — answered, released by policy, timed out, forgotten, or
+ * moved past. Closed by the question reconciler.
+ */
+export const QuestionClosedCloseReason: CloseReason = "question_closed";
+/**
+ * NotOpenQuestionCloseReason is a card that names a question which is not
+ * its session record's open question — the record has moved on to another
+ * one. Closed by the question reconciler, never re-pointed at the new ask.
+ */
+export const NotOpenQuestionCloseReason: CloseReason = "not_open_question";
 /**
  * CloseReasons is a collection of CloseReason.
  */

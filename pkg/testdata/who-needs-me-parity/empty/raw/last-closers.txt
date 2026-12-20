@@ -1,0 +1,2 @@
+
+Last closers (0, headless=0)  — last-turn closer and class (ask | routine | parked-wait | none)

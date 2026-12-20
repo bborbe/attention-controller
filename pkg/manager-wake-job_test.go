@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	"errors"
+	"sync"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -149,6 +150,9 @@ var _ = Describe("manager wake job", func() {
 		live       map[string]bool
 		now        stdtime.Time
 		clock      libtime.CurrentDateTimeGetter
+		// clockMu guards now between the test goroutine (advance) and a Run
+		// goroutine reading the injected clock.
+		clockMu sync.Mutex
 	)
 
 	BeforeEach(func() {
@@ -171,6 +175,8 @@ var _ = Describe("manager wake job", func() {
 		store.WakeDeliveredSinceReturns(false, nil)
 		now = stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC)
 		clock = libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			clockMu.Lock()
+			defer clockMu.Unlock()
 			return libtime.DateTime(now)
 		})
 	})
@@ -193,6 +199,8 @@ var _ = Describe("manager wake job", func() {
 
 	// advance moves the injected clock forward.
 	advance := func(duration stdtime.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
 		now = now.Add(duration)
 	}
 
@@ -797,11 +805,12 @@ var _ = Describe("manager wake job", func() {
 	)
 
 	It(
-		"TestSuccessfulDeliveryWritesNoPendingWake — a pass-boundary delivery leaves the store empty, so the drain cannot re-deliver",
+		"TestSuccessfulDeliveryClearsThePendingWakeQueuedAtCreation — the record is written at creation and cleared on delivery, so the drain cannot re-deliver",
 		func() {
-			// SC2's discriminating half: a wake that lands on the ordinary pass never
-			// reaches the store, so the turn-boundary drain finds nothing for it and
-			// the item is delivered exactly once.
+			// The wake is queued at card creation so the drain can deliver it at the
+			// manager's next POST; a pass delivery clears the record again, so the
+			// turn-boundary drain finds nothing for it and the item is delivered
+			// exactly once.
 			oneManager()
 			store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
 			job := newJob()
@@ -812,7 +821,11 @@ var _ = Describe("manager wake job", func() {
 			Expect(job.WakeOnce(context.Background())).To(Succeed())
 
 			Expect(sink.records).To(HaveLen(1))
-			Expect(store.PutPendingWakeCallCount()).To(Equal(0))
+			Expect(store.PutPendingWakeCallCount()).To(BeNumerically(">=", 1))
+			Expect(store.ClearPendingWakesCallCount()).To(Equal(1))
+			_, managerSession, itemIDs := store.ClearPendingWakesArgsForCall(0)
+			Expect(managerSession).To(Equal("mgr-1"))
+			Expect(itemIDs).To(ConsistOf(pkg.ItemID("item-1")))
 		},
 	)
 
@@ -1205,6 +1218,79 @@ var _ = Describe("manager wake job", func() {
 		},
 	)
 
+	It("TestChangeSignalsWithinTheFloorCoalesceToOnePass", func() {
+		oneManager()
+		store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+		changes := make(chan struct{}, 1)
+		notifier.SubscribeReturns(changes, func() {})
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			_ = newJob(
+				pkg.WithManagerWakeInterval(stdtime.Hour),
+				pkg.WithManagerWakeMinPassInterval(300*stdtime.Millisecond),
+			).Run(runCtx)
+		}()
+		Eventually(notifier.SubscribeCallCount).Should(Equal(1))
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(1))
+
+		// A burst of signals inside the floor runs no extra pass immediately.
+		changes <- struct{}{}
+		changes <- struct{}{}
+		Consistently(store.ReadCallCount, 150*stdtime.Millisecond).Should(Equal(1))
+
+		// The deferred pass runs once the floor has passed.
+		Eventually(store.ReadCallCount, 1500*stdtime.Millisecond).Should(BeNumerically(">=", 2))
+		cancel()
+		Eventually(done).Should(BeClosed())
+	})
+
+	It("TestChangeSignalAfterFloorDisarmsTheDeferredTimer", func() {
+		oneManager()
+		store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+		changes := make(chan struct{}, 1)
+		notifier.SubscribeReturns(changes, func() {})
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			_ = newJob(
+				pkg.WithManagerWakeInterval(stdtime.Hour),
+				pkg.WithManagerWakeMinPassInterval(300*stdtime.Millisecond),
+			).Run(runCtx)
+		}()
+		Eventually(notifier.SubscribeCallCount).Should(Equal(1))
+
+		// Signal 1 runs a pass immediately.
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(1))
+
+		// Signal 2 inside the floor arms the deferred timer.
+		changes <- struct{}{}
+		Consistently(store.ReadCallCount, 120*stdtime.Millisecond).Should(Equal(1))
+
+		// Signal 3 after the floor runs a pass now and must disarm the pending
+		// deferred timer: a superseded timer firing would be a duplicate pass.
+		advance(400 * stdtime.Millisecond)
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(2))
+		Consistently(store.ReadCallCount, 450*stdtime.Millisecond).Should(Equal(2),
+			"the superseded deferred timer must not fire a duplicate pass")
+
+		// Signal 4 inside the floor arms a fresh deferred pass: deferredC was
+		// disarmed, not left stale, so the deferred wake still runs.
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount, 1500*stdtime.Millisecond).Should(Equal(3))
+		cancel()
+		Eventually(done).Should(BeClosed())
+	})
+
 	It("TestRestartReTypesOnce — a fresh process re-types the kept set once", func() {
 		oneManager()
 		store.ReadReturns(pkg.Items{
@@ -1467,17 +1553,28 @@ func (s *stubFleetRegistry) Registrations(_ context.Context) []pkg.FleetManagerR
 	return s.registrations
 }
 
-// recordingTranscriptSource records the open-item set the pass hands it.
+// recordingTranscriptSource records the open-item set the pass hands it, plus
+// how many times it was asked and for which sessions.
+//
+// ⚠️ `calls` is a regression guard, not bookkeeping: `GateStates` re-reads the
+// registry and re-globs the whole transcript tree on every call, so the job must
+// ask it ONCE per pass and project the answer onto each manager. Asking it per
+// manager is the latency defect this seam exists to catch.
 type recordingTranscriptSource struct {
-	seen map[string]struct{}
+	seen       map[string]struct{}
+	calls      int
+	sessionIDs []string
 }
 
 func (r *recordingTranscriptSource) GateStates(
 	_ context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	_ map[string]struct{},
 ) (pkg.ManagerGateStates, error) {
+	r.calls++
 	r.seen = openItems
+	r.sessionIDs = sessionIDs
 	states := make(pkg.ManagerGateStates, 0, len(sessionIDs))
 	for _, sessionID := range sessionIDs {
 		states = append(states, pkg.ManagerGateState{SessionID: sessionID, Label: sessionID})
@@ -1526,6 +1623,40 @@ var _ = Describe("manager wake transcript source wiring", func() {
 		Expect(source.seen).To(HaveKey("w-1"))
 		Expect(source.seen).NotTo(HaveKey(""))
 	})
+
+	// ⚠️ One call per pass, covering every manager's tracked sessions. The source
+	// re-reads the registry and re-globs the transcript tree on each call, so a
+	// per-manager call is managers × whole-tree-glob for one answer — the latency
+	// defect measured 2026-12-11 at 112–135 ms per manager on a flat curve.
+	It("GateStatesIsAskedOncePerPassForEveryManager", func() {
+		store := &mocks.AttentionStore{}
+		ledger := &mocks.SessionLedgerStore{}
+		provenance := &mocks.ProvenanceResolver{}
+		provenance.ResolveReturns(pkg.Provenances{})
+		notifier := &mocks.AttentionChangeNotifier{}
+		notifier.SubscribeReturns(make(chan struct{}), func() {})
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC))
+		})
+		store.IsSessionLiveReturns(true)
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			ledgerRow("mgr-1", "manager", ""),
+			ledgerRow("w-1", "agent", "mgr-1"),
+			ledgerRow("mgr-2", "manager", ""),
+			ledgerRow("w-2", "agent", "mgr-2"),
+		}, nil)
+		store.ReadReturns(pkg.Items{}, nil)
+
+		source := &recordingTranscriptSource{}
+		job := pkg.NewManagerWakeJob(
+			store, ledger, provenance, newWakeRecordingCarrier(), notifier, clock,
+			&recordingEmissionSink{},
+			pkg.WithManagerWakeTranscriptSource(source, &stubGateTracker{}),
+		)
+		Expect(job.WakeOnce(context.Background())).To(Succeed())
+		Expect(source.calls).To(Equal(1))
+		Expect(source.sessionIDs).To(ConsistOf("mgr-1", "w-1", "mgr-2", "w-2"))
+	})
 })
 
 // openItemStateSource computes a tracked session's gate decision FROM the open
@@ -1540,6 +1671,7 @@ func (s *openItemStateSource) GateStates(
 	_ context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	_ map[string]struct{},
 ) (pkg.ManagerGateStates, error) {
 	s.seen = openItems
 	states := make(pkg.ManagerGateStates, 0, len(sessionIDs))

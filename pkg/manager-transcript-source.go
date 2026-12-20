@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -15,6 +16,13 @@ import (
 // worker re-stamps every 30 s and reads live until 60 s; the TTL is a constant,
 // never a config knob.
 const managerHeartbeatTTL = 60 * time.Second
+
+// managerSessionStatusesTTL bounds how stale the cached session-registry
+// statuses may be. The wake pass runs many times per 10 s tick on change
+// signals; reading the registry directory every pass measured 0.06 s (1.04 % of
+// samples) in the after5 profile (45 passes). A status change is still seen
+// within 2 s — far inside the wake tick.
+const managerSessionStatusesTTL = 2 * time.Second
 
 // managerGateDetailMax bounds the detail a gate carries, in runes, so one long
 // closer body cannot paste a page into a manager's composer.
@@ -35,10 +43,17 @@ type ManagerTranscriptSource interface {
 	// read once per pass by the caller. A nil set means the store was NOT
 	// consulted and must reproduce the rows as they were before the set
 	// existed — an unread store is never evidence that nothing is open.
+	//
+	// answeredItems is the subset of openItems whose cards are ALL answered,
+	// read from the same store read. Row 1 splits on it: a dead session whose
+	// card was answered owes a CLEARED, not a HELD that can never clear. A nil
+	// set means "not all answered" — never the reverse — so an unpopulated
+	// field can only leave a gate HELD.
 	GateStates(
 		ctx context.Context,
 		sessionIDs []string,
 		openItems map[string]struct{},
+		answeredItems map[string]struct{},
 	) (ManagerGateStates, error)
 }
 
@@ -63,6 +78,37 @@ type managerTranscriptSource struct {
 	heartbeats            SessionHeartbeatStore
 	transcripts           TranscriptReader
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
+	// statuses caches readSessionStatuses for managerSessionStatusesTTL. The
+	// clock is the injected one, so the boundary is testable.
+	statusesMu     sync.Mutex
+	statuses       map[string]string
+	statusesAt     libtime.DateTime
+	statusesLoaded bool
+}
+
+// sessionStatuses returns the session-registry statuses, reusing a read younger
+// than managerSessionStatusesTTL. A read error is returned uncached so the next
+// pass retries rather than serving a stale failure.
+func (s *managerTranscriptSource) sessionStatuses(ctx context.Context) (map[string]string, error) {
+	now := s.currentDateTimeGetter.Now()
+	s.statusesMu.Lock()
+	age := now.Sub(s.statusesAt)
+	if s.statusesLoaded && age >= 0 && age < libtime.Duration(managerSessionStatusesTTL) {
+		cached := s.statuses
+		s.statusesMu.Unlock()
+		return cached, nil
+	}
+	s.statusesMu.Unlock()
+	statuses, err := readSessionStatuses(ctx, s.registryDir)
+	if err != nil {
+		return statuses, err
+	}
+	s.statusesMu.Lock()
+	s.statuses = statuses
+	s.statusesAt = now
+	s.statusesLoaded = true
+	s.statusesMu.Unlock()
+	return statuses, nil
 }
 
 // GateStates runs one pass over the given session ids.
@@ -80,10 +126,16 @@ func (s *managerTranscriptSource) GateStates(
 	ctx context.Context,
 	sessionIDs []string,
 	openItems map[string]struct{},
+	answeredItems map[string]struct{},
 ) (ManagerGateStates, error) {
-	statuses, registryErr := readSessionStatuses(ctx, s.registryDir)
+	statuses, registryErr := s.sessionStatuses(ctx)
 	registryReadable := registryErr == nil
 	now := s.currentDateTimeGetter.Now()
+	// ⚠️ ONE heartbeat snapshot read for every session, from the store's in-memory
+	// snapshot (List). managerHeartbeatLive used to call Get per session, which
+	// os.ReadFile'd one heartbeat file per tracked session per pass — measured
+	// 2026-12-16 in the after4 profile: 0.18 s (2.25 % of samples) across 66 passes.
+	heartbeats := managerHeartbeatSnapshot(ctx, s.heartbeats)
 	// ⚠️ ONE scan for every session, resolved before the loop. Resolving a path
 	// inside gateState cost four whole-tree filepath.Glob walks per session per
 	// pass (LastAssistantText, PendingToolCall, ModifiedAt and transcriptTails
@@ -96,13 +148,14 @@ func (s *managerTranscriptSource) GateStates(
 		states = append(
 			states,
 			s.gateState(
-				ctx,
 				sessionID,
 				paths[sessionID],
 				statuses,
 				registryReadable,
+				heartbeats,
 				now,
 				openItems,
+				answeredItems,
 			),
 		)
 	}
@@ -111,16 +164,17 @@ func (s *managerTranscriptSource) GateStates(
 
 // gateState reads one session's two halves and computes its verdict.
 func (s *managerTranscriptSource) gateState(
-	ctx context.Context,
 	sessionID string,
 	path string,
 	statuses map[string]string,
 	registryReadable bool,
+	heartbeats map[string]SessionHeartbeat,
 	now libtime.DateTime,
 	openItems map[string]struct{},
+	answeredItems map[string]struct{},
 ) ManagerGateState {
 	status := managerRegisteredStatus(statuses, sessionID, registryReadable)
-	headlessLive := managerHeartbeatLive(ctx, s.heartbeats, sessionID, now)
+	headlessLive := managerHeartbeatLive(heartbeats, sessionID, now)
 	// ⚠️ One evidence read for all four facts, from the path already resolved.
 	evidence := s.transcripts.GateEvidence(path)
 	closerBody, _ := managerCloserBody(evidence.LastAssistantText)
@@ -145,24 +199,45 @@ func (s *managerTranscriptSource) gateState(
 		)
 	}
 	decision, reason := managerGateVerdict(managerGateInput{
-		Status:       status,
-		HeadlessLive: headlessLive,
-		Stuck:        stuck,
-		CloserKnown:  evidence.AssistantTextKnown,
-		CloserBody:   closerBody,
-		PendingTool:  evidence.PendingToolCall,
-		Frozen:       frozen,
-		SessionID:    sessionID,
-		OpenItems:    openItems,
+		Status:        status,
+		HeadlessLive:  headlessLive,
+		Stuck:         stuck,
+		CloserKnown:   evidence.AssistantTextKnown,
+		CloserBody:    closerBody,
+		PendingTool:   evidence.PendingToolCall,
+		Frozen:        frozen,
+		SessionID:     sessionID,
+		OpenItems:     openItems,
+		AnsweredItems: answeredItems,
 	})
+	content := s.parkPrompt(path, sessionID, decision, reason, openItems)
 	return ManagerGateState{
-		SessionID: sessionID,
-		Label:     sessionID,
-		Decision:  decision,
-		Reason:    reason,
-		Detail:    managerGateDetail(reason, closerBody),
-		Prompt:    s.parkPrompt(path, sessionID, decision, reason, openItems),
+		SessionID:   sessionID,
+		Label:       sessionID,
+		Decision:    decision,
+		Reason:      reason,
+		Detail:      managerGateDetail(reason, closerBody),
+		Prompt:      content.Prompt,
+		AskTool:     content.AskTool,
+		Options:     content.Options,
+		Cardinality: content.Cardinality,
 	}
+}
+
+// managerParkContent is what a park card can say and offer about a park.
+type managerParkContent struct {
+	// Prompt is the operator-facing text (question + option labels, or the
+	// permission park's tool and command).
+	Prompt string
+	// AskTool is the pending tool's name when it is an AskUserQuestion, so the
+	// card can be answered from the board. Empty for every other park.
+	AskTool string
+	// Options are the pending question's option labels.
+	Options AnswerOptions
+	// Cardinality is the pending question's own pick count — multiple when the
+	// ask declared `multiSelect: true`. Carried so the card and the menu arm
+	// agree; dropping it makes a multi-select answer impossible.
+	Cardinality AnswerCardinality
 }
 
 // parkPrompt renders what an ack-class park is waiting on, for the park card.
@@ -178,18 +253,18 @@ func (s *managerTranscriptSource) parkPrompt(
 	decision ManagerGateDecision,
 	reason string,
 	openItems map[string]struct{},
-) string {
-	if decision != ManagerGateGated || managerRepostMechanism(reason) != AckAnswerMechanism {
-		return ""
+) managerParkContent {
+	if decision != ManagerGateGated || managerRepostMechanism(reason, "") != AckAnswerMechanism {
+		return managerParkContent{}
 	}
 	if _, open := openItems[sessionID]; open {
-		return ""
+		return managerParkContent{}
 	}
 	pending, ok := s.transcripts.PendingToolInput(path)
 	if !ok {
-		return ""
+		return managerParkContent{}
 	}
-	return managerPendingPrompt(pending)
+	return managerPendingContent(pending)
 }
 
 // managerRegisteredStatus returns the registry status for a session, or nil when
@@ -210,20 +285,38 @@ func managerRegisteredStatus(
 	return &value
 }
 
-// managerHeartbeatLive reports whether a session has a fresh heartbeat. Absent,
-// error or not-fresh all read false, which is the safe direction: a stuck
-// headless worker then reads `unregistered` rather than `stuck:`.
-func managerHeartbeatLive(
+// managerHeartbeatSnapshot reads the store's in-memory snapshot once per
+// GateStates call, keyed by session id. A nil store, a List error or an empty
+// snapshot all read as no heartbeats, the same fail-open answer Get gave for an
+// absent or unreadable row.
+func managerHeartbeatSnapshot(
 	ctx context.Context,
 	store SessionHeartbeatStore,
+) map[string]SessionHeartbeat {
+	if store == nil {
+		return nil
+	}
+	rows, err := store.List(ctx)
+	if err != nil {
+		return nil
+	}
+	bySession := make(map[string]SessionHeartbeat, len(rows))
+	for _, row := range rows {
+		bySession[row.SessionID] = row
+	}
+	return bySession
+}
+
+// managerHeartbeatLive reports whether a session has a fresh heartbeat. Absent
+// or not-fresh both read false, which is the safe direction: a stuck headless
+// worker then reads `unregistered` rather than `stuck:`.
+func managerHeartbeatLive(
+	heartbeats map[string]SessionHeartbeat,
 	sessionID string,
 	now libtime.DateTime,
 ) bool {
-	if store == nil {
-		return false
-	}
-	heartbeat, ok, err := store.Get(ctx, sessionID)
-	if err != nil || !ok {
+	heartbeat, ok := heartbeats[sessionID]
+	if !ok {
 		return false
 	}
 	return heartbeat.IsFresh(now, libtime.Duration(managerHeartbeatTTL))

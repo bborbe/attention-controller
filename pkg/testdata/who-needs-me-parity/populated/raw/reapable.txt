@@ -1,0 +1,5 @@
+
+Reapable (1)  — finished work on a close gate, yours to close
+  [  40] 8999h35m  name-sess-dddd                                      Which option?
+         —:— · —
+         wezterm cli activate-pane --pane-id 40

@@ -11,55 +11,98 @@ import {
   captureItemRequests,
   expect,
   flagViaAPI,
+  getItem,
   openBoard,
   pushMessage,
+  pushPermission,
   requestsFor,
   row,
   test,
 } from "./support";
 
-test("hide-answered toggles the parked dimmed records and the URL, with no request", async ({
+test("the three hide levels park the right populations and write only hide, with no request", async ({
   page,
   request,
   st,
 }) => {
-  const itemID = await pushMessage(request, st, { payload: "e2e: answered record" });
-  await answerViaAPI(request, st, itemID);
+  // Three populations: an open card, a store-held card (answered, still open
+  // because no delivery arm has read it), and a submitted record.
+  const openID = await pushMessage(request, st, { payload: "e2e: open card" });
+  const heldID = await pushPermission(request, st, "e2e: held card");
+  const answerRes = await request.post(`${st.baseURL}/api/1.0/attention/${heldID}/answer`, {
+    data: { answered_by: "e2e", decision: "allow" },
+  });
+  expect(answerRes.status(), `held answer failed: ${await answerRes.text()}`).toBeLessThan(300);
+  const heldStored = await getItem(request, st, heldID);
+  expect(heldStored.state).toBe("open");
+  expect(heldStored.answered_at).toBeTruthy();
+  const submittedID = await pushMessage(request, st, { payload: "e2e: submitted record" });
+  await answerViaAPI(request, st, submittedID);
 
   await openBoard(page, st, "?producer_kind=all");
-  // Default view parks the answered record.
-  await expect(row(page, itemID)).toHaveCount(0);
 
-  const toggle = page.locator("button[data-board-filter]");
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const hideAll = page.locator('[data-hide-level="all"]');
+  const hidePending = page.locator('[data-hide-level="pending"]');
+  const hideNone = page.locator('[data-hide-level="none"]');
+  await expect(hideAll).toHaveAttribute("aria-checked", "true");
+  // Default (`hide` absent, `all`): both answered populations park.
+  await expect(row(page, openID)).toBeVisible();
+  await expect(row(page, heldID)).toHaveCount(0);
+  await expect(row(page, submittedID)).toHaveCount(0);
+
   const seen = captureItemRequests(page);
   const urlBefore = page.url();
 
-  await toggle.click();
-
-  // The record unparks, dimmed, and the URL records the choice.
-  await expect(row(page, itemID)).toBeVisible();
-  await expect(row(page, itemID)).toHaveClass(/dimmed/);
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await hideNone.click();
+  await expect(row(page, heldID)).toBeVisible();
+  await expect(row(page, submittedID)).toBeVisible();
+  await expect(hideNone).toHaveAttribute("aria-checked", "true");
   expect(new URL(page.url()).searchParams.get("hide")).toBe("none");
   // replaceState, not a navigation.
   expect(new URL(page.url()).pathname).toBe(new URL(urlBefore).pathname);
-  expect(requestsFor(seen, itemID)).toHaveLength(0);
 
-  // Toggling back re-parks it and clears the param.
-  await toggle.click();
-  await expect(row(page, itemID)).toHaveCount(0);
+  await hidePending.click();
+  await expect(row(page, heldID)).toHaveCount(0);
+  await expect(row(page, submittedID)).toBeVisible();
+  await expect(hidePending).toHaveAttribute("aria-checked", "true");
+  expect(new URL(page.url()).searchParams.get("hide")).toBe("pending");
+
+  await hideAll.click();
+  await expect(row(page, heldID)).toHaveCount(0);
+  await expect(row(page, submittedID)).toHaveCount(0);
+  await expect(hideAll).toHaveAttribute("aria-checked", "true");
   expect(new URL(page.url()).searchParams.get("hide")).toBeNull();
+  expect(requestsFor(seen, heldID)).toHaveLength(0);
+  expect(requestsFor(seen, submittedID)).toHaveLength(0);
 });
 
-test("the flag filter is independent of the hide switch", async ({ page, request, st }) => {
+test("the selected hide level survives a reload", async ({ page, request, st }) => {
+  const heldID = await pushPermission(request, st, "e2e: reload held card");
+  const answerRes = await request.post(`${st.baseURL}/api/1.0/attention/${heldID}/answer`, {
+    data: { answered_by: "e2e", decision: "allow" },
+  });
+  expect(answerRes.status(), `held answer failed: ${await answerRes.text()}`).toBeLessThan(300);
+  const submittedID = await pushMessage(request, st, { payload: "e2e: reload submitted record" });
+  await answerViaAPI(request, st, submittedID);
+
+  await openBoard(page, st, "?producer_kind=all");
+  await page.locator('[data-hide-level="pending"]').click();
+  expect(new URL(page.url()).searchParams.get("hide")).toBe("pending");
+
+  await page.reload();
+  await expect(page.locator('[data-hide-level="pending"]')).toHaveAttribute("aria-checked", "true");
+  await expect(row(page, heldID)).toHaveCount(0);
+  await expect(row(page, submittedID)).toBeVisible();
+});
+
+test("the flag filter is independent of the hide level", async ({ page, request, st }) => {
   const itemID = await pushMessage(request, st, { payload: "e2e: flagged record" });
   await flagViaAPI(request, st, itemID);
 
   await openBoard(page, st, "?producer_kind=all");
   await expect(row(page, itemID)).toHaveCount(0);
 
-  const hideToggle = page.locator("button[data-board-filter]");
+  const hideAll = page.locator('[data-hide-level="all"]');
   const flagToggle = page.locator("button[data-flag-filter]");
   await expect(flagToggle).toHaveAttribute("aria-checked", "true");
   const seen = captureItemRequests(page);
@@ -68,8 +111,8 @@ test("the flag filter is independent of the hide switch", async ({ page, request
   await expect(row(page, itemID)).toBeVisible();
   await expect(flagToggle).toHaveAttribute("aria-checked", "false");
   expect(new URL(page.url()).searchParams.get("flags")).toBe("none");
-  // The hide switch is untouched by the flag switch.
-  await expect(hideToggle).toHaveAttribute("aria-checked", "true");
+  // The hide level is untouched by the flag switch.
+  await expect(hideAll).toHaveAttribute("aria-checked", "true");
   expect(requestsFor(seen, itemID)).toHaveLength(0);
 
   await flagToggle.click();

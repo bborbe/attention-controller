@@ -1,0 +1,344 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+// Internal specs: the reconciler's decision table is a pure function of the
+// board and the record, so it is driven directly through `cycle` rather than
+// through the ticker — the same shape the other in-process jobs' specs use.
+
+import (
+	"context"
+	stderrors "errors"
+	"os"
+	"time"
+
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// recordingReconcileStore records the reconciler's closes instead of performing
+// them, so a spec asserts the DECISION without a store round-trip.
+type recordingReconcileStore struct {
+	board             Items
+	readErr           error
+	closeErr          error
+	closed            map[ItemID]CloseReason
+	closedUndelivered map[ItemID]CloseReason
+}
+
+func (s *recordingReconcileStore) ReadBoard(_ context.Context) (Items, error) {
+	if s.readErr != nil {
+		return nil, s.readErr
+	}
+	return s.board, nil
+}
+
+func (s *recordingReconcileStore) CloseWithReason(
+	_ context.Context,
+	itemID ItemID,
+	reason CloseReason,
+) (*Item, error) {
+	if s.closeErr != nil {
+		return nil, s.closeErr
+	}
+	if s.closed == nil {
+		s.closed = map[ItemID]CloseReason{}
+	}
+	s.closed[itemID] = reason
+	return &Item{ItemID: itemID, CloseReason: reason}, nil
+}
+
+func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
+	_ context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	_ *libtime.DateTime,
+) (*Item, error) {
+	if s.closeErr != nil {
+		return nil, s.closeErr
+	}
+	if s.closedUndelivered == nil {
+		s.closedUndelivered = map[ItemID]CloseReason{}
+	}
+	s.closedUndelivered[itemID] = reason
+	return &Item{ItemID: itemID, CloseReason: reason}, nil
+}
+
+var _ = Describe("questionReconcileJob", func() {
+	var ctx context.Context
+	var store *recordingReconcileStore
+	var records SessionRecordStore
+	var writeClock libtime.CurrentDateTime
+	var window libtime.Duration
+
+	const sessionID = "11111111-1111-4111-8111-111111111111"
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		store = &recordingReconcileStore{}
+		writeClock = libtime.NewCurrentDateTime()
+		window = libtime.Duration(60 * time.Second)
+		records = NewSessionRecordStore(
+			// A temp dir per spec: the store's snapshot is its own state.
+			tempRecordDir(),
+			writeClock,
+			libtime.Duration(time.Hour),
+			NewAttentionChangeNotifier(),
+		)
+	})
+
+	// job builds the reconciler under test with an explicit read clock, so the
+	// freshness verdict is deterministic, and the same clock for the grace guard.
+	job := func(readClock libtime.CurrentDateTime) *questionReconcileJob {
+		return &questionReconcileJob{
+			store:     store,
+			records:   records,
+			projector: NewSessionRecordProjector(readClock, window),
+			clock:     readClock,
+			interval:  QuestionReconcileDefaultInterval,
+			grace:     window,
+		}
+	}
+
+	openCard := func(questionID string) Item {
+		return Item{
+			ItemID:     "card-1",
+			ProducerID: ProducerID(sessionID),
+			State:      OpenState,
+			QuestionID: questionID,
+		}
+	}
+
+	writeRecord := func(record SessionRecord) {
+		_, err := records.WriteObserved(ctx, record)
+		Expect(err).To(BeNil())
+	}
+
+	permissionRecord := func(questionID string) SessionRecord {
+		return SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Question: &SessionRecordQuestion{
+				ID:      questionID,
+				Kind:    PermissionSessionRecordQuestionKind,
+				Channel: PermissionToolSessionRecordQuestionChannel,
+			},
+		}
+	}
+
+	It("leaves a freshly created card alone", func() {
+		// ⚠️ The card and the record are written by two producers, so a card that
+		// is younger than the grace window must not be closed on a record that has
+		// simply not caught up yet — the mismatch here is LAG, not evidence.
+		writeRecord(permissionRecord("tu-2"))
+		card := openCard("tu-1")
+		card.CreatedAt = writeClock.Now()
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a card younger than the grace window is not evidence yet")
+	})
+
+	It("closes a card once it is older than the grace window", func() {
+		writeRecord(permissionRecord("tu-2"))
+		card := openCard("tu-1")
+		card.CreatedAt = writeClock.Now().Add(-(window + libtime.Duration(time.Second)))
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(HaveKeyWithValue(
+			ItemID("card-1"), NotOpenQuestionCloseReason,
+		), "past the grace window the record has had a full window to speak")
+	})
+
+	It("leaves the board alone when the read fails", func() {
+		store.board = Items{openCard("tu-1")}
+		store.readErr = stderrors.New("board unavailable")
+
+		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
+		Expect(store.closed).To(BeEmpty(),
+			"a failed board read closes nothing")
+	})
+
+	It("leaves a card alone when it names the record's open question", func() {
+		writeRecord(permissionRecord("tu-1"))
+		store.board = Items{openCard("tu-1")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a card that IS its record's open question must stay open")
+	})
+
+	It("closes a card whose question the record reports closed", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "answer"},
+		})
+		store.board = Items{openCard("tu-1")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(HaveKeyWithValue(
+			ItemID("card-1"), QuestionClosedCloseReason,
+		))
+	})
+
+	// One case per close cause: each closes the card in the same pass that sees
+	// the close. Policy release and timeout both release the park through the
+	// answer path (`claude-supervisor` `pkg/supervisor.go` `applyPolicy` and
+	// `scheduleTimeout` call `Answer`), so the record's `closed.by` is `answer`
+	// for all three; a pane answer closes with `pane`; the next prompt moves the
+	// record's open question on.
+	closedRecord := func(by string) SessionRecord {
+		return SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: by},
+		}
+	}
+
+	DescribeTable("closes a card in the same pass for every close cause",
+		func(record SessionRecord, want CloseReason) {
+			writeRecord(record)
+			store.board = Items{openCard("tu-1")}
+
+			job(writeClock).cycle(ctx)
+
+			Expect(store.closed).To(HaveKeyWithValue(ItemID("card-1"), want))
+		},
+		Entry("answer", closedRecord("answer"), QuestionClosedCloseReason),
+		Entry("policy release", closedRecord("answer"), QuestionClosedCloseReason),
+		Entry("timeout", closedRecord("answer"), QuestionClosedCloseReason),
+		Entry("forget", closedRecord("forget"), QuestionClosedCloseReason),
+		Entry("pane answer", closedRecord("pane"), QuestionClosedCloseReason),
+		Entry("next prompt", permissionRecord("tu-2"), NotOpenQuestionCloseReason),
+	)
+
+	It("closes a card whose question is not the record's open one", func() {
+		writeRecord(permissionRecord("tu-2"))
+		store.board = Items{openCard("tu-1")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(HaveKeyWithValue(
+			ItemID("card-1"), NotOpenQuestionCloseReason,
+		))
+	})
+
+	It("never re-points a card at the record's new question", func() {
+		writeRecord(permissionRecord("tu-2"))
+		store.board = Items{openCard("tu-1")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(HaveKeyWithValue(
+			ItemID("card-1"), NotOpenQuestionCloseReason,
+		), "the card is retired, not bound to the new ask")
+	})
+
+	It("leaves a card with no question id alone", func() {
+		writeRecord(permissionRecord("tu-2"))
+		store.board = Items{openCard("")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"absence of an id is not a contradiction")
+	})
+
+	It("leaves a card alone when its session has no record", func() {
+		store.board = Items{openCard("tu-1")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a record that does not exist cannot say the question closed")
+	})
+
+	It("leaves a card alone when the record is stale", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "answer"},
+		})
+		store.board = Items{openCard("tu-1")}
+		staleClock := libtime.NewCurrentDateTime()
+		staleClock.SetNow(writeClock.Now().Add(2 * window))
+
+		job(staleClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a stale record is a snapshot, not a statement about now")
+	})
+
+	It("closes a held card as undelivered when its question provably ended", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "answer"},
+		})
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a held card is closed through the undelivered transition, not CloseWithReason")
+		Expect(store.closedUndelivered).To(HaveKeyWithValue(
+			ItemID("card-1"), QuestionClosedCloseReason,
+		), "a question that ended has no menu left to carry the answer into")
+	})
+
+	It("leaves a held card alone while its question is still open", func() {
+		writeRecord(permissionRecord("tu-1"))
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty())
+		Expect(store.closedUndelivered).To(BeEmpty(),
+			"a live question still owns its held answer")
+	})
+
+	It("leaves a closed card alone", func() {
+		writeRecord(permissionRecord("tu-2"))
+		card := openCard("tu-1")
+		card.State = ClosedState
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty())
+	})
+
+	It("keeps going when one close fails", func() {
+		writeRecord(permissionRecord("tu-2"))
+		store.board = Items{openCard("tu-1")}
+		store.closeErr = stderrors.New("store unavailable")
+
+		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
+		Expect(store.closed).To(BeEmpty())
+	})
+})
+
+// tempRecordDir makes a throwaway directory for one record store. Ginkgo specs
+// have no *testing.T, so t.TempDir is not available here.
+func tempRecordDir() string {
+	dir, err := os.MkdirTemp("", "session-record-*")
+	Expect(err).To(BeNil())
+	DeferCleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}

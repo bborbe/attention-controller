@@ -36,7 +36,8 @@ var _ = Describe("WhoNeedsMeReader", func() {
 		sessionsDir, stateDir string,
 	) pkg.WhoNeedsMeReader {
 		return pkg.NewWhoNeedsMeReader(
-			store, provenance, panes, pkg.NewTranscriptReader(""), sessionsDir, stateDir, now,
+			store, provenance, panes, pkg.NewTranscriptReader(""), sessionsDir, stateDir,
+			nil, "", now,
 		)
 	}
 

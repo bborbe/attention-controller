@@ -40,11 +40,17 @@ func NewAttentionStore(
 		answeredIndex: libkv.NewStoreTx[string, Item](
 			attentionAnsweredIndexBucketName,
 		),
+		answeredByProducerIndex: libkv.NewStoreTx[string, Item](
+			attentionAnsweredByProducerIndexBucketName,
+		),
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
 		submitIntents: libkv.NewStoreTx[string, SubmitIntent](
 			submitIntentBucketName,
+		),
+		paneTypedLines: libkv.NewStoreTx[string, PaneTypedLine](
+			paneTypedLineBucketName,
 		),
 		stageDeltaObservations: libkv.NewStoreTx[string, StageDeltaObservation](
 			attentionStageDeltaObservationsBucketName,
@@ -62,7 +68,7 @@ func NewAttentionStore(
 		// The live-invocation claim, read inside the answer's own transaction so
 		// admission and the write cannot be split by a release or an expiry.
 		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
-		pendingWakes: libkv.NewStoreTx[string, Item](
+		pendingWakes: libkv.NewStoreTx[string, pendingWakeRecord](
 			pendingWakeBucketName,
 		),
 		wakeEvents: libkv.NewStoreTx[string, WakeEvent](
@@ -222,16 +228,20 @@ func (o decisionRecordWriterOption) applyAttentionStoreOption(store *attentionSt
 }
 
 type attentionStore struct {
-	store         libkv.StoreTx[string, Item]
-	liveIndex     libkv.StoreTx[string, Item]
-	openIndex     libkv.StoreTx[string, Item]
-	historyIndex  libkv.StoreTx[string, Item]
-	dedupIndex    libkv.StoreTx[string, Item]
-	answeredIndex libkv.StoreTx[string, Item]
-	attempts      libkv.StoreTx[string, DeliveryAttempt]
+	store                   libkv.StoreTx[string, Item]
+	liveIndex               libkv.StoreTx[string, Item]
+	openIndex               libkv.StoreTx[string, Item]
+	historyIndex            libkv.StoreTx[string, Item]
+	dedupIndex              libkv.StoreTx[string, Item]
+	answeredIndex           libkv.StoreTx[string, Item]
+	answeredByProducerIndex libkv.StoreTx[string, Item]
+	attempts                libkv.StoreTx[string, DeliveryAttempt]
 	// submitIntents holds the line+offset a delivery typed, written BEFORE the
 	// Enter so a restart can tell "transcript lagging" from "did not land".
 	submitIntents libkv.StoreTx[string, SubmitIntent]
+	// paneTypedLines holds the last line the carrier typed into each pane, so a
+	// restart can recognise a stranded draft as its own. See PaneTypedLine.
+	paneTypedLines libkv.StoreTx[string, PaneTypedLine]
 	// stageDeltaObservations holds one record per completed leg; DERIVED data,
 	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
 	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
@@ -241,7 +251,7 @@ type attentionStore struct {
 	// that changes a count invalidates it. See attemptCountsCache.
 	attemptCountsCache     *attemptCountsCache
 	parks                  libkv.StoreTx[string, DeliveryPark]
-	pendingWakes           libkv.StoreTx[string, Item]
+	pendingWakes           libkv.StoreTx[string, pendingWakeRecord]
 	claims                 libkv.StoreTx[string, Claim]
 	wakeEvents             libkv.StoreTx[string, WakeEvent]
 	db                     libkv.DB
@@ -255,6 +265,11 @@ type attentionStore struct {
 	// evidenceRunner probes the artifact a `done`-class answer claimed. See
 	// attention-evidence.go.
 	evidenceRunner EvidenceRunner
+	// evidenceVault resolves vault-path claims through vault-api. The zero value
+	// has no vault dir, so it performs no vault-path detection and an absolute
+	// claim is stat'd directly; the fail-closed vault routing applies once
+	// WithEvidenceVault attaches a non-empty vault dir.
+	evidenceVault EvidenceVault
 	// lostAnswers is the in-process counter. It is moved by addLostAnswersTotal
 	// only, after a close transaction commits — closeItem never touches it.
 	// Nil when the store was built without one, which is the spec default.

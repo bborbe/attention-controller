@@ -7,10 +7,21 @@ import { useHeldAnswer } from "./useHeldAnswer";
 import { pruneCardStates, syncSignature, updateCardState } from "./cardState";
 import { createBoardLoader } from "./boardLoader";
 import type { BoardLoader } from "./boardLoader";
-import { answerFailureMessage, isAnswered, signatureOf } from "./itemView";
+import { answerFailureMessage, hiddenByHideLevel, isDimmed, signatureOf } from "./itemView";
+import type { HideLevel } from "./itemView";
 
 const HIDE_PARAM = "hide";
 const HIDE_NONE = "none";
+const HIDE_PENDING = "pending";
+// The three levels of the answered filter, in the order the control offers
+// them: each hides strictly more than the one before. The label names the set
+// the level hides; the `hide` parameter names the same set, with `all` spelled
+// by the parameter's absence (the default).
+const HIDE_LEVELS: { value: HideLevel; label: string }[] = [
+  { value: "none", label: "Hide none" },
+  { value: "pending", label: "Hide undelivered" },
+  { value: "all", label: "Hide all answered" },
+];
 const FLAGS_PARAM = "flags";
 const FLAGS_FLAGGED = "flagged";
 const FLAGS_NONE = "none";
@@ -31,16 +42,26 @@ const STALE_RELOAD_MS = 1500;
 const BOARD_NOTE_MS = 8000;
 
 interface Filters {
-  hideOn: boolean;
+  hide: HideLevel;
   flagsOn: boolean;
   hiddenOn: boolean;
   kind: string;
 }
 
+// readHideLevel maps the `hide` parameter onto the three levels. An absent or
+// unrecognised value falls back to `all`, the default, so a stale bookmark
+// never silently disables the filter.
+function readHideLevel(p: URLSearchParams): HideLevel {
+  const raw = p.get(HIDE_PARAM);
+  if (raw === HIDE_NONE) return "none";
+  if (raw === HIDE_PENDING) return "pending";
+  return "all";
+}
+
 function readFilters(): Filters {
   const p = new URLSearchParams(window.location.search);
   return {
-    hideOn: p.get(HIDE_PARAM) !== HIDE_NONE,
+    hide: readHideLevel(p),
     flagsOn: p.get(FLAGS_PARAM) !== FLAGS_NONE,
     hiddenOn: p.get(HIDDEN_PARAM) !== HIDDEN_NONE,
     kind: p.get(KIND_PARAM) || KIND_DEFAULT,
@@ -125,10 +146,14 @@ export default function App() {
     (itemID: string, status: number, body: string) => {
       const failure =
         status === 0
-          ? { text: `Answer failed - ${body}`, stale: false }
+          ? { text: `Answer failed - ${body}`, stale: false, reload: false }
           : answerFailureMessage(status, body);
       updateCardState(itemID, { note: { text: failure.text, error: true } });
-      if (failure.stale) window.setTimeout(load, STALE_RELOAD_MS);
+      if (failure.reload) {
+        window.setTimeout(() => window.location.reload(), STALE_RELOAD_MS);
+      } else if (failure.stale) {
+        window.setTimeout(load, STALE_RELOAD_MS);
+      }
     },
     [load],
   );
@@ -165,16 +190,23 @@ export default function App() {
     kindAll || item.producer_kind === filters.kind || !!item.board?.uncovered;
 
   // The rows the kind filter withholds that the operator would otherwise see:
-  // under the answered filter an answered record is already parked by that
-  // filter, so only the open ones (store-held included) count.
+  // a record the answered filter already parks is not counted, so only the rows
+  // the answered filter at its current level lets through count.
   const kindHidden = kindAll
     ? 0
-    : items.filter((item) => !kindMatches(item) && (!filters.hideOn || !isAnswered(item))).length;
+    : items.filter(
+        (item) => !kindMatches(item) && !hiddenByHideLevel(item, filters.hide),
+      ).length;
+
+  // The rows the three-level control has something to act on: every card the
+  // control can hide (store-held or submitted), independent of the current
+  // level and the other filters.
+  const hideableCount = items.filter(isDimmed).length;
 
   const visible = items.filter((item) => {
     const flagged = !!item.flagged_at;
     if (held && item.item_id === held.itemID) return false;
-    if (filters.hideOn && isAnswered(item)) return false;
+    if (hiddenByHideLevel(item, filters.hide)) return false;
     if (filters.flagsOn && flagged) return false;
     if (filters.hiddenOn && item.hidden_at) return false;
     if (!kindMatches(item)) return false;
@@ -191,7 +223,7 @@ export default function App() {
     ? items.filter(
         (item) =>
           !!item.hidden_at &&
-          (!filters.hideOn || !isAnswered(item)) &&
+          !hiddenByHideLevel(item, filters.hide) &&
           (!filters.flagsOn || !item.flagged_at) &&
           kindMatches(item),
       ).length
@@ -201,10 +233,12 @@ export default function App() {
   const heldItem = held ? items?.find((item) => item.item_id === held.itemID) : undefined;
   const heldTitle = held ? (heldItem?.payload || held.itemID).replace(/\s+/g, " ").trim() : "";
 
-  function toggleHide() {
-    const next = !filters.hideOn;
-    writeFilter(HIDE_PARAM, next ? null : HIDE_NONE);
-    setFilters({ ...filters, hideOn: next });
+  // The level is written by its own parameter only; `all` is the default and is
+  // spelled by the parameter's absence, matching the other filters' convention
+  // that the parameter names the set that is hidden.
+  function setHideLevel(level: HideLevel) {
+    writeFilter(HIDE_PARAM, level === "all" ? null : level);
+    setFilters({ ...filters, hide: level });
   }
 
   function toggleFlags() {
@@ -243,17 +277,26 @@ export default function App() {
             {kindHidden} hidden
           </span>
         ) : null}
-        <button
-          type="button"
-          className="board-filter"
-          role="switch"
-          data-board-filter
-          aria-checked={filters.hideOn}
-          onClick={toggleHide}
-        >
-          {SWITCH}
-          <span className="switch-label">Hide answered</span>
-        </button>
+        {/* Rendered only when it has something to act on: at least one card
+            the control can hide (store-held or submitted). On a board with
+            neither, the control would be inert. */}
+        {hideableCount > 0 ? (
+          <div className="hide-levels" role="radiogroup" aria-label="Answered cards" data-hide-levels>
+            {HIDE_LEVELS.map((level) => (
+              <button
+                key={level.value}
+                type="button"
+                role="radio"
+                className="hide-level"
+                data-hide-level={level.value}
+                aria-checked={filters.hide === level.value}
+                onClick={() => setHideLevel(level.value)}
+              >
+                {level.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <button
           type="button"
           className="board-filter flag-filter"

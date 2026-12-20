@@ -26,8 +26,22 @@ const sessionRecordFileSuffix = ".json"
 //
 // ⚠️ It bounds only the WATCHER's view of a directory another process wrote.
 // This process's own writes update the snapshot immediately, so a post and the
-// read that follows it never wait for a tick.
-const sessionRecordWatchInterval = 2 * time.Second
+// read that follows it never wait for a tick. The interval is 10 s rather than
+// 2 s because the bulk directory scan is the tick's whole cost (measured
+// 2026-12-20: 0.12 s per 30 s at 2 s over ~1,050 records) and nothing in this
+// process waits on it: the snapshot is current on every accepted write.
+const sessionRecordWatchInterval = 10 * time.Second
+
+// sessionRecordRefreshInterval is how long an UNCHANGED record may keep its
+// persisted `observed_at` before the tick rewrites it.
+//
+// ⚠️ A session that posts the same record on every event (measured 2026-12-20:
+// 719 POSTs in 30 s, 418 of them from one session) would otherwise rewrite an
+// identical file on every POST — the write is a temp-file create, write, close
+// and rename, ~0.6 ms each. The snapshot still carries the fresh stamp on every
+// accepted write; only the durable copy is refreshed on this cadence, well
+// inside the 60 s freshness window. A CONTENT change is always written at once.
+const sessionRecordRefreshInterval = 15 * time.Second
 
 //counterfeiter:generate -o ../mocks/session-record-store.go --fake-name SessionRecordStore . SessionRecordStore
 
@@ -106,6 +120,46 @@ type sessionRecordStore struct {
 	mu     sync.RWMutex
 	rows   map[string]SessionRecord
 	loaded bool
+
+	// cacheMu guards cache. It is separate from mu because readAll does disk
+	// I/O, which mu must never cover.
+	cacheMu sync.Mutex
+	cache   map[string]sessionRecordCacheEntry
+
+	// writeMu serialises disk writes and guards pending, lastWriteAt, lastRecord
+	// and dirReady. pending holds the latest record for a session whose disk
+	// write was deferred (an unchanged record within the refresh interval); the
+	// snapshot carries it immediately, the tick flushes it. lastWriteAt is the
+	// observed_at of the record last written to disk for a session — the age of
+	// the durable copy. lastRecord is the record last written to disk, the
+	// comparison base for "unchanged". dirReady is set once the directory exists
+	// so the common write skips the per-write os.MkdirAll.
+	writeMu     sync.Mutex
+	pending     map[string]SessionRecord
+	lastWriteAt map[string]time.Time
+	lastRecord  map[string]SessionRecord
+	dirReady    bool
+}
+
+// sessionRecordFileStamp identifies one version of a record file. Size and
+// modification time are what ReadDir exposes cheaply; a tick re-reads and
+// unmarshals only files whose stamp changed instead of every *.json file.
+type sessionRecordFileStamp struct {
+	size    int64
+	modTime time.Time
+}
+
+func (s sessionRecordFileStamp) equal(other sessionRecordFileStamp) bool {
+	return s.size == other.size && s.modTime.Equal(other.modTime)
+}
+
+// sessionRecordCacheEntry is one parsed record file. valid is false when the
+// file was unparseable or carried no session id, so the stamp is still cached
+// and an unchanged invalid file is not re-read every tick.
+type sessionRecordCacheEntry struct {
+	stamp  sessionRecordFileStamp
+	record SessionRecord
+	valid  bool
 }
 
 // WriteObserved stores one record, stamping `observed_at` from the store's own
@@ -130,23 +184,104 @@ func (s *sessionRecordStore) WriteObserved(
 		return SessionRecord{}, err
 	}
 	record.ObservedAt = s.now.Now()
-	// 0750 rather than 0755: the directory is read only by this process and the
-	// supervisor scripts running as the same user, and the records inside it
-	// name each session's task and vault.
-	if err := os.MkdirAll(s.dir, 0750); err != nil {
-		return SessionRecord{}, errors.Wrapf(
-			ctx, err, "create session-record dir '%s' failed", s.dir,
-		)
+	now := time.Time(record.ObservedAt)
+
+	// ⚠️ A session that posts the same record on every event writes the file
+	// once per sessionRecordRefreshInterval, not once per POST: the snapshot
+	// carries the fresh observed_at immediately, and the tick refreshes the
+	// durable copy when the persisted stamp is old enough. A content change is
+	// always written at once, so a reader never sees a stale field.
+	s.writeMu.Lock()
+	previous, seen := s.lastRecord[record.SessionID]
+	if seen &&
+		sameSessionRecordContent(previous, record) &&
+		now.Sub(s.lastWriteAt[record.SessionID]) < sessionRecordRefreshInterval {
+		s.deferWriteLocked(record)
+		// ⚠️ publish runs while writeMu is held so the snapshot update is
+		// atomic with the write: a tick that scans the directory cannot
+		// interleave between them and publish a snapshot missing this record.
+		s.publish(record)
+		s.writeMu.Unlock()
+		return record, nil
+	}
+	if err := s.writeRecordLocked(ctx, record); err != nil {
+		s.writeMu.Unlock()
+		return SessionRecord{}, err
+	}
+	s.publish(record)
+	s.writeMu.Unlock()
+	return record, nil
+}
+
+// deferWriteLocked records a record whose disk write is deferred to the tick.
+// The caller holds writeMu.
+func (s *sessionRecordStore) deferWriteLocked(record SessionRecord) {
+	if s.pending == nil {
+		s.pending = map[string]SessionRecord{}
+	}
+	s.pending[record.SessionID] = record
+}
+
+// writeRecordLocked writes one record to disk and records it as the session's
+// durable copy. The caller holds writeMu.
+func (s *sessionRecordStore) writeRecordLocked(
+	ctx context.Context,
+	record SessionRecord,
+) error {
+	if !s.dirReady {
+		// 0750 rather than 0755: the directory is read only by this process and
+		// the supervisor scripts running as the same user, and the records
+		// inside it name each session's task and vault.
+		if err := os.MkdirAll(s.dir, 0750); err != nil {
+			return errors.Wrapf(
+				ctx, err, "create session-record dir '%s' failed", s.dir,
+			)
+		}
+		s.dirReady = true
 	}
 	content, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
-		return SessionRecord{}, errors.Wrap(ctx, err, "marshal session record failed")
+		return errors.Wrap(ctx, err, "marshal session record failed")
 	}
 	if err := writeFileAtomic(
 		ctx, s.dir, ".session-record-*.tmp", s.path(record.SessionID), content,
 	); err != nil {
-		return SessionRecord{}, errors.Wrap(ctx, err, "write session record failed")
+		// A vanished directory is re-created by the next write rather than
+		// failing every write after it. Any other failure leaves dirReady alone
+		// — re-running os.MkdirAll would not fix a full disk.
+		if _, statErr := os.Stat(s.dir); statErr != nil {
+			s.dirReady = false
+		}
+		return errors.Wrap(ctx, err, "write session record failed")
 	}
+	if s.lastWriteAt == nil {
+		s.lastWriteAt = map[string]time.Time{}
+	}
+	if s.lastRecord == nil {
+		s.lastRecord = map[string]SessionRecord{}
+	}
+	s.lastWriteAt[record.SessionID] = time.Time(record.ObservedAt)
+	s.lastRecord[record.SessionID] = record
+	delete(s.pending, record.SessionID)
+	// Keep the read cache current so the next directory scan does not re-read
+	// and re-parse the file this write just replaced.
+	if info, statErr := os.Stat(s.path(record.SessionID)); statErr == nil {
+		s.cacheMu.Lock()
+		if s.cache == nil {
+			s.cache = map[string]sessionRecordCacheEntry{}
+		}
+		s.cache[record.SessionID+sessionRecordFileSuffix] = sessionRecordCacheEntry{
+			stamp:  sessionRecordFileStamp{size: info.Size(), modTime: info.ModTime()},
+			record: record,
+			valid:  true,
+		}
+		s.cacheMu.Unlock()
+	}
+	return nil
+}
+
+// publish updates the in-memory snapshot and signals subscribers.
+func (s *sessionRecordStore) publish(record SessionRecord) {
 	s.mu.Lock()
 	if s.loaded {
 		s.rows[record.SessionID] = record
@@ -157,7 +292,6 @@ func (s *sessionRecordStore) WriteObserved(
 	// update would let a waking stream read the pre-write record and send
 	// nothing, then miss the change entirely.
 	s.notifier.Notify()
-	return record, nil
 }
 
 // Get returns the record for one session id, and false when there is none.
@@ -171,6 +305,20 @@ func (s *sessionRecordStore) Get(
 ) (SessionRecord, bool, error) {
 	if err := validateSessionID(ctx, sessionID); err != nil {
 		return SessionRecord{}, false, err
+	}
+	// ⚠️ A record whose disk write is deferred lives in pending and the snapshot
+	// first, so both answer before the file does.
+	s.writeMu.Lock()
+	pending, deferred := s.pending[sessionID]
+	s.writeMu.Unlock()
+	if deferred {
+		return pending, true, nil
+	}
+	s.mu.RLock()
+	snapshot, inSnapshot := s.rows[sessionID]
+	s.mu.RUnlock()
+	if inSnapshot {
+		return snapshot, true, nil
 	}
 	content, err := os.ReadFile(s.path(sessionID))
 	if err != nil {
@@ -243,6 +391,11 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "load session-record snapshot failed")
 	}
+	// ⚠️ writeMu then mu: the same order WriteObserved uses (writeMu held across
+	// publish), so a write accepted while the scan was in flight is never
+	// overwritten by the scan's older rows.
+	s.writeMu.Lock()
+	rows = s.mergeWritesLocked(rows)
 	s.mu.Lock()
 	// ⚠️ Publish only if nothing else has loaded in the meantime — the same
 	// lost-update guard the heartbeat store carries. `tick` publishes a PRUNED
@@ -253,7 +406,36 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 		s.loaded = true
 	}
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	return nil
+}
+
+// mergeWritesLocked overlays the records this store has accepted on top of a
+// directory scan. The caller holds writeMu.
+//
+// ⚠️ The scan reads the directory without writeMu held, so a WriteObserved
+// accepted while the scan was in flight is not in the scanned rows. lastRecord
+// holds the newest record written to disk and pending the newest deferred one,
+// so merging both keeps a concurrent write from being overwritten by an older
+// scan (the snapshot would otherwise serve the stale record until the next
+// tick).
+func (s *sessionRecordStore) mergeWritesLocked(
+	rows map[string]SessionRecord,
+) map[string]SessionRecord {
+	if rows == nil {
+		rows = map[string]SessionRecord{}
+	}
+	for sessionID, record := range s.lastRecord {
+		if scanned, ok := rows[sessionID]; ok &&
+			!record.ObservedAt.Time().After(scanned.ObservedAt.Time()) {
+			continue
+		}
+		rows[sessionID] = record
+	}
+	for sessionID, record := range s.pending {
+		rows[sessionID] = record
+	}
+	return rows
 }
 
 // readAll scans the directory into a fresh snapshot map.
@@ -261,40 +443,106 @@ func (s *sessionRecordStore) ensureLoaded(ctx context.Context) error {
 // ⚠️ A file that cannot be parsed is skipped with a log line rather than failing
 // the listing, so one corrupt record cannot take the read path down — but the
 // skip is logged, so it is visible rather than silent.
+//
+// Parsed files are cached by name and (size, modTime): the directory held 1,038
+// records on 2026-12-18, and reading and unmarshalling every one every two
+// seconds was 15.8% of the daemon's CPU. The directory scan reads every entry's
+// name, size and modTime in bulk (getattrlistbulk on darwin) instead of one
+// lstat per file; only new or changed files are read, and entries whose file
+// vanished are dropped from the cache.
 func (s *sessionRecordStore) readAll(ctx context.Context) (map[string]SessionRecord, error) {
-	entries, err := os.ReadDir(s.dir)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	entries, err := scanDirEntries(ctx, s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A store that has never been written to holds nothing. That is an
 			// empty answer, not a failure.
+			s.cache = map[string]sessionRecordCacheEntry{}
 			return map[string]SessionRecord{}, nil
 		}
 		return nil, errors.Wrapf(ctx, err, "list session-record dir '%s' failed", s.dir)
 	}
+	if s.cache == nil {
+		s.cache = map[string]sessionRecordCacheEntry{}
+	}
+	seen := make(map[string]struct{}, len(entries))
 	rows := make(map[string]SessionRecord, len(entries))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return nil, errors.Wrap(ctx, ctx.Err(), "read session-record dir cancelled")
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), sessionRecordFileSuffix) {
+		cached, ok := s.cachedRecordEntry(entry, seen)
+		if !ok {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if err != nil {
-			glog.Warningf("read session-record file %s failed: %v", entry.Name(), err)
-			continue
+		if cached.valid {
+			rows[cached.record.SessionID] = cached.record
 		}
-		var record SessionRecord
-		if err := json.Unmarshal(content, &record); err != nil {
-			glog.Warningf("parse session-record file %s failed: %v", entry.Name(), err)
-			continue
-		}
-		if record.SessionID == "" {
-			continue
-		}
-		rows[record.SessionID] = record
 	}
+	s.dropVanishedCacheEntries(seen)
 	return rows, nil
+}
+
+// cachedRecordEntry returns the cached record for one directory entry,
+// re-reading it when its stamp changed. The bool is false for entries that are
+// not record files.
+func (s *sessionRecordStore) cachedRecordEntry(
+	entry dirScanEntry,
+	seen map[string]struct{},
+) (sessionRecordCacheEntry, bool) {
+	if entry.IsDir || !strings.HasSuffix(entry.Name, sessionRecordFileSuffix) {
+		return sessionRecordCacheEntry{}, false
+	}
+	name := entry.Name
+	seen[name] = struct{}{}
+	stamp := sessionRecordFileStamp{size: entry.Size, modTime: entry.ModTime}
+	cached, ok := s.cache[name]
+	if ok && cached.stamp.equal(stamp) {
+		return cached, true
+	}
+	cached, cacheable := s.readRecordFile(name, stamp)
+	if cacheable {
+		s.cache[name] = cached
+	} else {
+		delete(s.cache, name)
+	}
+	return cached, true
+}
+
+// dropVanishedCacheEntries removes cache entries whose file is no longer in
+// the directory.
+func (s *sessionRecordStore) dropVanishedCacheEntries(seen map[string]struct{}) {
+	for name := range s.cache {
+		if _, ok := seen[name]; !ok {
+			delete(s.cache, name)
+		}
+	}
+}
+
+// readRecordFile reads and parses one record file, reporting whether the result
+// may be cached. A read error is not cached so the next tick retries it; a
+// parse failure is cached because the file is unchanged until its stamp moves.
+func (s *sessionRecordStore) readRecordFile(
+	name string,
+	stamp sessionRecordFileStamp,
+) (sessionRecordCacheEntry, bool) {
+	content, err := os.ReadFile(filepath.Join(s.dir, name))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			glog.Warningf("read session-record file %s failed: %v", name, err)
+		}
+		return sessionRecordCacheEntry{stamp: stamp}, false
+	}
+	var record SessionRecord
+	if err := json.Unmarshal(content, &record); err != nil {
+		glog.Warningf("parse session-record file %s failed: %v", name, err)
+		return sessionRecordCacheEntry{stamp: stamp}, true
+	}
+	if record.SessionID == "" {
+		return sessionRecordCacheEntry{stamp: stamp}, true
+	}
+	return sessionRecordCacheEntry{stamp: stamp, record: record, valid: true}, true
 }
 
 // Run re-reads the directory on every tick, publishes any difference into the
@@ -310,6 +558,8 @@ func (s *sessionRecordStore) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			// Best effort: persist any deferred refresh before the process ends.
+			s.flushPending(ctx, true)
 			return nil
 		case <-ticker.C:
 			if err := s.tick(ctx); err != nil {
@@ -321,17 +571,53 @@ func (s *sessionRecordStore) Run(ctx context.Context) error {
 	}
 }
 
-// tick performs one watch pass.
+// flushPending writes deferred records whose durable observed_at is older than
+// sessionRecordRefreshInterval (or every deferred record when force is set).
+// A write failure is logged and the record stays pending for the next tick.
+func (s *sessionRecordStore) flushPending(ctx context.Context, force bool) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if len(s.pending) == 0 {
+		return
+	}
+	now := s.now.Now().Time()
+	for sessionID, record := range s.pending {
+		// On shutdown (force) the context is already cancelled and the flush is
+		// the last thing the loop does; a mid-loop cancel stops only a tick flush.
+		if !force && ctx.Err() != nil {
+			return
+		}
+		if !force &&
+			now.Sub(s.lastWriteAt[sessionID]) < sessionRecordRefreshInterval {
+			continue
+		}
+		if err := s.writeRecordLocked(ctx, record); err != nil {
+			glog.Warningf("flush session-record %s failed: %v", sessionID, err)
+		}
+	}
+}
+
+// tick performs one watch pass: flushes due deferred writes, re-reads the
+// directory, publishes any difference into the snapshot and prunes records past
+// the retention bound.
 func (s *sessionRecordStore) tick(ctx context.Context) error {
+	s.flushPending(ctx, false)
 	rows, err := s.readAll(ctx)
 	if err != nil {
 		return errors.Wrap(ctx, err, "read session records failed")
 	}
 	now := s.now.Now()
+	// ⚠️ writeMu then mu: WriteObserved holds writeMu across its publish, so a
+	// write accepted while the scan was in flight is merged over the scan
+	// (mergeWritesLocked) and cannot be overwritten by the older snapshot.
+	s.writeMu.Lock()
+	rows = s.mergeWritesLocked(rows)
 	for sessionID, record := range rows {
 		age := now.Sub(record.ObservedAt)
 		if age > s.retention {
 			delete(rows, sessionID)
+			delete(s.lastRecord, sessionID)
+			delete(s.pending, sessionID)
 			if err := os.Remove(s.path(sessionID)); err != nil && !os.IsNotExist(err) {
 				glog.Warningf("prune session-record file for %s failed: %v", sessionID, err)
 			}
@@ -342,6 +628,7 @@ func (s *sessionRecordStore) tick(ctx context.Context) error {
 	s.rows = rows
 	s.loaded = true
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	if changed {
 		s.notifier.Notify()
 	}
@@ -349,11 +636,6 @@ func (s *sessionRecordStore) tick(ctx context.Context) error {
 }
 
 // sameSessionRecords reports whether two snapshots hold identical records.
-//
-// ⚠️ It compares the marshalled form rather than the structs, because
-// SessionRecord carries a pointer field (`Question`) and is therefore not
-// comparable with `==`. The marshalled form is also exactly what a reader would
-// see, so a difference here is a difference the stream must send.
 func sameSessionRecords(left, right map[string]SessionRecord) bool {
 	if len(left) != len(right) {
 		return false
@@ -370,16 +652,78 @@ func sameSessionRecords(left, right map[string]SessionRecord) bool {
 	return true
 }
 
-// sameSessionRecord reports whether two records would serialise identically.
+// sameSessionRecord reports whether two records carry the same values,
+// including `observed_at`.
 func sameSessionRecord(left, right SessionRecord) bool {
-	leftJSON, leftErr := json.Marshal(left)
-	rightJSON, rightErr := json.Marshal(right)
-	if leftErr != nil || rightErr != nil {
-		// An un-marshallable record cannot be compared; treat it as changed so
-		// the stream re-sends rather than silently withholding an update.
+	return sameSessionRecordContent(left, right) &&
+		left.ObservedAt.Time().Equal(right.ObservedAt.Time())
+}
+
+// sameSessionRecordContent reports whether two records carry the same values
+// apart from `observed_at` — what a write compares to decide the file is
+// already current.
+//
+// ⚠️ It compares the fields directly rather than marshalling both to JSON: the
+// tick calls it for every record every interval (1,038 records on 2026-12-20),
+// and two json.Marshal calls per record measured 0.04 s per 30 s of CPU. The
+// comparison still covers every field a reader can see, including the pointer
+// fields and the question's option slice.
+func sameSessionRecordContent(left, right SessionRecord) bool {
+	if left.SessionID != right.SessionID ||
+		left.Role != right.Role ||
+		left.Owner != right.Owner ||
+		left.Task != right.Task ||
+		left.Vault != right.Vault ||
+		left.SessionType != right.SessionType ||
+		left.Activity != right.Activity ||
+		left.Composer != right.Composer ||
+		left.TranscriptOffset != right.TranscriptOffset {
 		return false
 	}
-	return string(leftJSON) == string(rightJSON)
+	return sameSessionRecordLocation(left.Location, right.Location) &&
+		sameSessionRecordQuestion(left.Question, right.Question) &&
+		sameSessionRecordClosed(left.Closed, right.Closed)
+}
+
+func sameSessionRecordLocation(left, right *SessionRecordLocation) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
+}
+
+func sameSessionRecordQuestion(left, right *SessionRecordQuestion) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	if left.ID != right.ID ||
+		left.Kind != right.Kind ||
+		left.Text != right.Text ||
+		left.Channel != right.Channel {
+		return false
+	}
+	if (left.OpenedAt == nil) != (right.OpenedAt == nil) {
+		return false
+	}
+	if left.OpenedAt != nil && !left.OpenedAt.Time().Equal(right.OpenedAt.Time()) {
+		return false
+	}
+	if len(left.Options) != len(right.Options) {
+		return false
+	}
+	for i := range left.Options {
+		if left.Options[i] != right.Options[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameSessionRecordClosed(left, right *SessionRecordClosed) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 // path resolves one session's file inside the store directory.

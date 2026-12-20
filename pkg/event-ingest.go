@@ -11,6 +11,10 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -163,6 +167,15 @@ type eventIngestJob struct {
 	sink     EventIngestSink
 	filter   EventIngestFilter
 	interval time.Duration
+
+	// cursors caches the parsed cursor file across passes. The job is the only
+	// writer of that file, so re-reading and unmarshalling it on every 2 s tick
+	// (6,676 entries on 2026-11-16, 0.07 s per 30 s of CPU measured 2026-12-20)
+	// was pure repetition. cursorsLoaded is false until the first pass has read
+	// it from disk.
+	cursorsMu     sync.Mutex
+	cursors       *eventIngestCursors
+	cursorsLoaded bool
 }
 
 // eventIngestCursors is the job's own read position per file: how far it has
@@ -176,10 +189,75 @@ type eventIngestCursors struct {
 	Marks   map[string]float64 `json:"marks"`
 }
 
+// eventIngestHotIndexFile is the small append-only index the hook writer
+// appends a session id to whenever it appends an event line (attnlog
+// HotIndexFile). The tick reads it from its own offset and adds the named
+// logs to the hot set, so a cold session's next event is ingested within one
+// tick instead of waiting for the full directory scan — on a build without a
+// usable directory watcher, that wait let a permission gate clear before its
+// card was created, leaving the card with no question id.
+const eventIngestHotIndexFile = "hot.jsonl"
+
+// eventIngestHotIndexLimit bounds the hot index. Past it the file is truncated
+// and the reader restarts at 0; an index line lost in that race costs at most
+// one tick of freshness for that session (its next event re-adds it, and the
+// full scan is the backstop).
+const eventIngestHotIndexLimit = 1 << 20
+
+// eventIngestFullPassInterval is the backstop full scan of the attention state
+// directory. Between full passes the job tails only the hot set — event logs
+// recently modified or whose size differs from their cursor — plus any file the
+// directory watcher reported and any file whose previous pass failed. On
+// 2026-12-18 the directory held 4,028 *.events.jsonl files among 9,264 entries
+// and stat-ing every one every two seconds was 36.4% of the daemon's CPU; a
+// full bulk scan of all entries still costs ~75 ms, so it runs on this cadence
+// rather than every tick.
+const eventIngestFullPassInterval = 60 * time.Second
+
+// eventIngestHotWindow is how recently an event log must have been modified for
+// a full scan to keep it in the hot set. Only a small number of event logs are
+// written at any time (the live sessions); the rest are idle.
+const eventIngestHotWindow = 10 * time.Minute
+
+// newEventIngestFSWatcher is a package variable so a spec can drive the
+// construction-failure and event-delivery paths. It is the same platform
+// backend the task index and heartbeat store use: FSEvents on darwin with cgo,
+// fsnotify elsewhere.
+var newEventIngestFSWatcher = newTaskDirWatcher
+
+// eventIngestWatcherAllowed is a test seam over the build-tagged
+// eventIngestWatcherUsable constant. Production reads the constant: on a
+// darwin build without cgo the only taskDirWatcher backend is fsnotify's kqueue
+// one, which re-lists and lstats every entry in the state directory on each
+// change — so the event-ingest job runs without a watcher and relies on the
+// hot-set tick plus the 60 s backstop.
+var eventIngestWatcherAllowed = eventIngestWatcherUsable
+
 // Run ingests until the context is cancelled.
+//
+// The watcher narrows each tick to the event logs that changed since the
+// previous pass, and the hot set keeps the recently active logs on the 2 s
+// cadence. A full pass over the directory runs at startup, every
+// eventIngestFullPassInterval as a backstop, on a watcher error (a dropped
+// FSEvents batch), and on a tick when the watcher cannot be established and
+// nothing is hot.
 func (j *eventIngestJob) Run(ctx context.Context) error {
 	if j.interval <= 0 {
 		return errors.Errorf(ctx, "event ingest interval must be positive")
+	}
+	watcher := j.openWatcher()
+	var events <-chan string
+	var watchErrors <-chan error
+	watcherDown := true
+	if watcher != nil {
+		defer func() { _ = watcher.Close() }()
+		events = watcher.Events()
+		watchErrors = watcher.Errors()
+		watcherDown = false
+	}
+	state := newEventIngestRunState()
+	if err := j.fullPass(ctx, state); err != nil {
+		glog.Warningf("job=attention-watcher action=ingest_error error=%v", err)
 	}
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
@@ -188,24 +266,108 @@ func (j *eventIngestJob) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			glog.V(2).Infof("event ingest stopped")
 			return nil
+		case eventPath, ok := <-events:
+			if !ok {
+				events = nil
+				watcherDown = true
+				continue
+			}
+			state.addEvent(j.stateDir, eventPath)
+		case watchErr, ok := <-watchErrors:
+			if !ok {
+				watchErrors = nil
+				continue
+			}
+			glog.Warningf(
+				"job=attention-watcher action=ingest_watch_error error=%v",
+				watchErr,
+			)
+			if err := j.fullPass(ctx, state); err != nil {
+				state.forceFull = true
+				glog.Warningf("job=attention-watcher action=ingest_error error=%v", err)
+			}
 		case <-ticker.C:
-			if err := j.IngestOnce(ctx); err != nil {
+			if err := j.tick(ctx, state, watcherDown); err != nil {
 				glog.Warningf("job=attention-watcher action=ingest_error error=%v", err)
 			}
 		}
 	}
 }
 
-// IngestOnce tails every event log once, forwarding what it has not yet read.
-func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
+// openWatcher establishes the directory watcher, returning nil on failure so
+// the caller falls back to a full pass every tick.
+func (j *eventIngestJob) openWatcher() taskDirWatcher {
 	if j.stateDir == "" {
 		return nil
 	}
-	names, err := eventLogNames(ctx, j.stateDir)
-	if err != nil {
-		return errors.Wrap(ctx, err, "list event logs failed")
+	if !eventIngestWatcherAllowed {
+		glog.V(1).Infof(
+			"job=attention-watcher action=ingest_watch_disabled dir=%s reason=watcher-not-usable-on-this-build",
+			j.stateDir,
+		)
+		return nil
 	}
+	watcher, err := newEventIngestFSWatcher(j.stateDir)
+	if err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=ingest_watch_unavailable dir=%s error=%v",
+			j.stateDir,
+			err,
+		)
+		return nil
+	}
+	return watcher
+}
+
+// tick runs one pass: a full scan when the backstop is due, a previous pass
+// asked for one, or the watcher is unavailable and nothing is hot; otherwise
+// only the hot set, pending watcher names, and failed retries.
+func (j *eventIngestJob) tick(
+	ctx context.Context,
+	state *eventIngestRunState,
+	_ bool,
+) error {
+	if state.forceFull ||
+		time.Since(state.lastFull) >= eventIngestFullPassInterval {
+		return j.fullPass(ctx, state)
+	}
+	if err := j.refreshHotIndex(ctx, state); err != nil {
+		state.forceFull = true
+		return err
+	}
+	names := state.names()
 	if len(names) == 0 {
+		return nil
+	}
+	sizes, err := j.statNames(ctx, names)
+	if err != nil {
+		state.forceFull = true
+		return err
+	}
+	failed, _, err := j.ingestPass(ctx, names, sizes)
+	if err != nil {
+		// Setup failure: keep pending and retry so the next tick tries again;
+		// a full pass next tick covers anything the partial list missed.
+		state.forceFull = true
+		return err
+	}
+	state.reset(failed)
+	return nil
+}
+
+// refreshHotIndex reads the lines the hook writer appended to the hot index
+// since the previous tick and adds each named session's event log to the
+// pending set, so the tick's stat-and-ingest pass covers a log that has been
+// cold for longer than the hot window.
+//
+// A missing index file is not an error: an old hook that never writes it
+// leaves the hot-set contract exactly as it was. A torn final line is left for
+// the next tick, matching the event-log tailing contract.
+func (j *eventIngestJob) refreshHotIndex(
+	ctx context.Context,
+	state *eventIngestRunState,
+) error {
+	if j.stateDir == "" {
 		return nil
 	}
 	root, err := os.OpenRoot(j.stateDir)
@@ -213,13 +375,184 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "open attention state dir failed")
 	}
 	defer root.Close()
+	content, start, err := readRootFileFrom(root, eventIngestHotIndexFile, state.hotIndexOffset)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	offset := start
+	for len(content) > 0 {
+		index := bytes.IndexByte(content, '\n')
+		if index < 0 {
+			break
+		}
+		line := content[:index]
+		content = content[index+1:]
+		offset += int64(index) + 1
+		var entry struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+		if !validHotIndexSession(entry.SessionID) {
+			continue
+		}
+		state.pending[entry.SessionID+".events.jsonl"] = struct{}{}
+	}
+	state.hotIndexOffset = offset
+	if offset > eventIngestHotIndexLimit {
+		j.truncateHotIndex(root)
+		state.hotIndexOffset = 0
+	}
+	return nil
+}
+
+// truncateHotIndex empties the hot index after it passed its size bound. Best
+// effort: a failure only lets the index grow, and the next tick retries.
+func (j *eventIngestJob) truncateHotIndex(root *os.Root) {
+	file, err := root.OpenFile(
+		eventIngestHotIndexFile,
+		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
+		0o600,
+	)
+	if err != nil {
+		glog.V(3).Infof("job=attention-watcher action=hot_index_truncate_error error=%v", err)
+		return
+	}
+	if err := file.Close(); err != nil {
+		glog.V(3).Infof("job=attention-watcher action=hot_index_close_error error=%v", err)
+	}
+}
+
+// validHotIndexSession rejects a session id that could not name an event log
+// directly under the state directory.
+func validHotIndexSession(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	if strings.ContainsAny(sessionID, `/\`) {
+		return false
+	}
+	return !strings.Contains(sessionID, "..")
+}
+
+// statNames returns the current size of each named event log, one stat per
+// name. A name that no longer exists is left out of the map so ingestPass
+// treats it as vanished rather than failed.
+func (j *eventIngestJob) statNames(
+	ctx context.Context,
+	names []string,
+) (map[string]int64, error) {
+	root, err := os.OpenRoot(j.stateDir)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "open attention state dir failed")
+	}
+	defer root.Close()
+	sizes := make(map[string]int64, len(names))
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return sizes, nil
+		}
+		info, err := root.Stat(name)
+		if err != nil {
+			// Absent or unreadable: leave the name out of sizes so ingestPass
+			// attempts the read and records a real failure for retry.
+			continue
+		}
+		sizes[name] = info.Size()
+	}
+	return sizes, nil
+}
+
+// fullPass tails every event log in the state directory, records the files
+// that failed so the next tick retries them without waiting for the backstop,
+// and refreshes the hot set from the scan's name/size/mtime metadata.
+func (j *eventIngestJob) fullPass(ctx context.Context, state *eventIngestRunState) error {
+	entries, failed, cursors, err := j.ingestAll(ctx)
+	if err != nil {
+		return err
+	}
+	state.reset(failed)
+	now := time.Now()
+	state.setHot(entries, cursors, now)
+	state.lastFull = now
+	state.forceFull = false
+	return nil
+}
+
+// ingestAll lists and tails every event log in the state directory, returning
+// the scanned entries and the cursors after the pass so the caller can refresh
+// the hot set.
+//
+// ⚠️ The directory scan reads every entry's name, size and mtime in bulk (one
+// getattrlistbulk syscall per buffer on darwin), and ingestPass skips any file
+// whose scanned size already equals its cursor. On 2026-12-18 the directory
+// held 4,028 event logs among 9,264 entries, and one lstat per file every two
+// seconds was 51.65% of the daemon's CPU.
+func (j *eventIngestJob) ingestAll(
+	ctx context.Context,
+) ([]dirScanEntry, []string, *eventIngestCursors, error) {
+	if j.stateDir == "" {
+		return nil, nil, nil, nil
+	}
+	entries, err := scanEventLogEntries(ctx, j.stateDir)
+	if err != nil {
+		return nil, nil, nil, errors.Wrap(ctx, err, "list event logs failed")
+	}
+	if len(entries) == 0 {
+		return nil, nil, nil, nil
+	}
+	names := make([]string, 0, len(entries))
+	sizes := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+		sizes[entry.Name] = entry.Size
+	}
+	failed, cursors, err := j.ingestPass(ctx, names, sizes)
+	return entries, failed, cursors, err
+}
+
+// IngestOnce tails every event log once, forwarding what it has not yet read.
+func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
+	_, _, _, err := j.ingestAll(ctx)
+	return err
+}
+
+// ingestPass tails the named event logs in one pass and returns the names
+// whose ingest failed so the caller can retry them, plus the cursors after the
+// pass so a full scan can refresh the hot set.
+//
+// sizes carries the file sizes from a bulk directory scan or the hot-set stat;
+// a nil map means the caller has no scanned size. When a scanned size equals
+// the file's cursor, nothing was appended and the file was not truncated, so it
+// is skipped without an open or stat — exactly the outcome readRootFileFrom
+// would have produced at a fraction of the syscall cost. A file whose size
+// differs from its cursor (grown, truncated, or new) is still handed to
+// ingestFile, preserving rewind detection and per-record cursors.
+func (j *eventIngestJob) ingestPass(
+	ctx context.Context,
+	names []string,
+	sizes map[string]int64,
+) ([]string, *eventIngestCursors, error) {
+	root, err := os.OpenRoot(j.stateDir)
+	if err != nil {
+		return nil, nil, errors.Wrap(ctx, err, "open attention state dir failed")
+	}
+	defer root.Close()
 
 	cursors := j.loadCursors(ctx, root)
 	opened, closed, skipped := 0, 0, 0
 	advanced := false
+	var failed []string
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
-			return nil
+			return failed, cursors, nil
+		}
+		if size, ok := sizes[name]; ok && size == cursors.Offsets[name] {
+			continue
 		}
 		counts, err := j.ingestFile(ctx, root, name, cursors)
 		// ⚠️ Accumulated BEFORE the error check, not after it. A file whose pass
@@ -230,6 +563,11 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 		// write when nothing moved.
 		advanced = advanced || counts.advanced
 		if err != nil {
+			if os.IsNotExist(err) {
+				// The file vanished between the event/list and the read; there is
+				// nothing to ingest and nothing to retry.
+				continue
+			}
 			// The cursor for this file was not advanced past the failed
 			// record, so the next pass retries it rather than skipping it.
 			glog.Warningf(
@@ -237,6 +575,7 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 				name,
 				err,
 			)
+			failed = append(failed, name)
 			continue
 		}
 		opened += counts.opened
@@ -258,7 +597,116 @@ func (j *eventIngestJob) IngestOnce(ctx context.Context) error {
 		closed,
 		skipped,
 	)
-	return nil
+	return failed, cursors, nil
+}
+
+// eventIngestRunState is the per-Run incremental ingest state: event-log names
+// the watcher reported since the previous pass, files whose previous pass
+// failed, the hot set of recently active event logs, and when the last full
+// pass ran.
+type eventIngestRunState struct {
+	pending   map[string]struct{}
+	retry     map[string]struct{}
+	hot       map[string]struct{}
+	lastFull  time.Time
+	forceFull bool
+	// hotIndexOffset is how far the hot index has been read. It starts at 0
+	// on every Run, so a restart re-reads the whole index — the names are
+	// idempotent pending additions.
+	hotIndexOffset int64
+}
+
+func newEventIngestRunState() *eventIngestRunState {
+	return &eventIngestRunState{
+		pending: map[string]struct{}{},
+		retry:   map[string]struct{}{},
+		hot:     map[string]struct{}{},
+	}
+}
+
+func (s *eventIngestRunState) addEvent(stateDir, eventPath string) {
+	name, ok := eventLogNameFromPath(stateDir, eventPath)
+	if !ok {
+		return
+	}
+	s.pending[name] = struct{}{}
+}
+
+func (s *eventIngestRunState) names() []string {
+	set := make(map[string]struct{}, len(s.hot)+len(s.pending)+len(s.retry))
+	for name := range s.hot {
+		set[name] = struct{}{}
+	}
+	for name := range s.pending {
+		set[name] = struct{}{}
+	}
+	for name := range s.retry {
+		set[name] = struct{}{}
+	}
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (s *eventIngestRunState) reset(failed []string) {
+	s.pending = map[string]struct{}{}
+	s.retry = make(map[string]struct{}, len(failed))
+	for _, name := range failed {
+		s.retry[name] = struct{}{}
+	}
+}
+
+// setHot replaces the hot set from a full scan's entries and the cursors after
+// that pass. A log is hot when it was modified within eventIngestHotWindow or
+// when its scanned size differs from its cursor (grown, truncated, or new), so
+// a hot tick keeps 2 s freshness for the few logs being written while the bulk
+// scan only runs on the backstop.
+func (s *eventIngestRunState) setHot(
+	entries []dirScanEntry,
+	cursors *eventIngestCursors,
+	now time.Time,
+) {
+	hot := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir {
+			continue
+		}
+		recent := !entry.ModTime.IsZero() && now.Sub(entry.ModTime) <= eventIngestHotWindow
+		var cursor int64
+		if cursors != nil {
+			cursor = cursors.Offsets[entry.Name]
+		}
+		if recent || entry.Size != cursor {
+			hot[entry.Name] = struct{}{}
+		}
+	}
+	s.hot = hot
+}
+
+// eventLogNameFromPath maps a watcher event path to an event-log base name
+// directly under stateDir. FSEvents reports real paths; newTaskDirWatcher maps
+// them back under the configured dir, and this accepts the symlink-resolved
+// directory too. Non event-log files and subdirectory entries are ignored.
+func eventLogNameFromPath(stateDir, eventPath string) (string, bool) {
+	name := filepath.Base(eventPath)
+	if !strings.HasSuffix(name, ".events.jsonl") {
+		return "", false
+	}
+	eventDir := filepath.Clean(filepath.Dir(eventPath))
+	if eventDir == filepath.Clean(stateDir) {
+		return name, true
+	}
+	resolvedDir, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		return "", false
+	}
+	if eventDir == filepath.Clean(resolvedDir) {
+		return name, true
+	}
+	return "", false
 }
 
 // ingestCounts is what one file's pass did, for the cycle's log line.
@@ -569,17 +1017,46 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 // file as "nothing read yet". A cursor file is a cache of what was forwarded,
 // never the record itself, so starting over re-forwards into a store that
 // dedups on the dedup key.
+//
+// ⚠️ The parsed cursors are kept in memory for the job's lifetime: the job is
+// the only writer of the file, so the first pass reads it and every later pass
+// reuses the same maps that saveCursors persists.
 func (j *eventIngestJob) loadCursors(
 	ctx context.Context,
 	root *os.Root,
 ) *eventIngestCursors {
+	// The mutex is held across the one-time read so two concurrent passes
+	// cannot each load and hand out different cursor objects.
+	j.cursorsMu.Lock()
+	defer j.cursorsMu.Unlock()
+	if j.cursorsLoaded {
+		return j.cursors
+	}
 	cursors := &eventIngestCursors{
 		Offsets: map[string]int64{},
 		Marks:   map[string]float64{},
 	}
 	content, err := readRootFile(root, eventIngestCursorFile)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
+		// A transient read failure is retried on the next pass rather than
+		// latched as "nothing read yet".
 		return cursors
+	}
+	if err == nil {
+		cursors = parseEventIngestCursors(content)
+	}
+	j.cursors = cursors
+	j.cursorsLoaded = true
+	_ = ctx
+	return cursors
+}
+
+// parseEventIngestCursors decodes the cursor file body, treating an unparseable
+// body as "nothing read yet" (logged) — the same answer an absent file gives.
+func parseEventIngestCursors(content []byte) *eventIngestCursors {
+	cursors := &eventIngestCursors{
+		Offsets: map[string]int64{},
+		Marks:   map[string]float64{},
 	}
 	var loaded eventIngestCursors
 	if err := json.Unmarshal(content, &loaded); err != nil {
@@ -592,7 +1069,6 @@ func (j *eventIngestJob) loadCursors(
 	if loaded.Marks != nil {
 		cursors.Marks = loaded.Marks
 	}
-	_ = ctx
 	return cursors
 }
 
