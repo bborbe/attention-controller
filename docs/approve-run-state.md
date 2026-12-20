@@ -63,6 +63,26 @@ To run an already-consumed command again deliberately, cite its answer:
 attention-controller-approve-run --resume <item-id> --expect-option 'run it'
 ```
 
+## When the cited card is gone
+
+A record can outlive the card it cites: the store prunes, the record persists.
+A record citing a card the store no longer holds is refused — never `FAILED: no
+such item` — and the refusal names the recovery:
+
+```
+REFUSED: the state record for this command cites card <id>, which the attention
+store no longer holds; nothing ran. ... To ask again, run from a different --cwd:
+a different cwd is a fresh key and posts a fresh card. The record stays as the
+guard's evidence; nothing ran
+```
+
+The key is `sha256(cwd + "\x00" + cmd)`, so a changed `--reason` is the same key
+and does not post a fresh card; a different `--cwd` is a fresh key. The record
+is kept as the guard's evidence — do not clear it. A record that shows the
+payload already ran (`used_at` or a `consumed` entry) is refused as already
+consumed instead, naming `-resume <id> -expect-option 'run it'`; a vanished
+citation is never re-posted automatically.
+
 Measured 2026-12-06: a worker cleared a record and re-ran the identical command.
 The helper could not recognise the repeat, posted duplicate card `aed1f831…`, and
 held 338 s past its 300 s deadline.

@@ -131,6 +131,14 @@ to force a fresh card therefore cannot make a consumed key look new — and a te
 of the duplicate-card refusal can clear a throwaway record and still assert the
 refusal, because the evidence outlives the clear.
 
+A state record whose cited card the store no longer holds refuses with a named
+recovery instead of FAILED: no such item. The key is sha256(cwd + NUL + cmd),
+so re-running the same command in the same cwd keeps resuming the missing card;
+run from a different --cwd to ask again — a different cwd is a fresh key and
+posts a fresh card. The record stays as the guard's evidence. A record that
+shows the payload already ran is refused as already consumed instead; a
+vanished citation is never re-posted automatically.
+
 `
 	// consumedCarrier names this client in the delivery trail once it commits
 	// to running the approved command.
@@ -1120,15 +1128,7 @@ func runCommand(
 	}
 
 	if record.UsedAt == "" && record.ItemID != "" {
-		itemID := record.ItemID
-		fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
-		resumedPayload := record.Payload
-		if resumedPayload == "" {
-			resumedPayload = renderPayload(cmd, cwd, opts.Reason)
-		}
-		return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
-			markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
-		})
+		return resumeCitedCard(ctx, opts, key, cmd, cwd, record, wait, interval)
 	}
 
 	producerID := opts.SessionID
@@ -1241,7 +1241,16 @@ func refuseConsumedReRun(
 		return 0, false
 	}
 	cited, getErr := opts.Store.Get(ctx, pkg.ItemID(record.ItemID))
-	if getErr != nil && !errors.Is(getErr, pkg.ErrItemNotFound) {
+	if errors.Is(getErr, pkg.ErrItemNotFound) {
+		// ⚠️ A record whose used_at is set shows this key already ran, and the
+		// card that proved it is gone. Refuse unless the record's stored payload
+		// names a different ask — a changed --reason is a new ask and may post.
+		if record.Payload != "" && payloadFingerprint(record.Payload) != fingerprint {
+			return 0, false
+		}
+		return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
+	}
+	if getErr != nil {
 		fmt.Fprintf(
 			opts.Stdout,
 			"FAILED: store returned an error for %s; nothing ran\n",
@@ -1249,10 +1258,56 @@ func refuseConsumedReRun(
 		)
 		return exitStoreFailure, true
 	}
-	if getErr != nil || payloadFingerprint(string(cited.Payload)) != fingerprint {
+	if payloadFingerprint(string(cited.Payload)) != fingerprint {
 		return 0, false
 	}
 	return refuseAlreadyConsumed(opts, record.ItemID, record.UsedAt), true
+}
+
+// resumeCitedCard resumes the card a key's state record cites, after confirming
+// the store still holds it. A record outlives the card it cites (the store
+// prunes, the record persists); resuming a missing card used to print
+// CARD: (resumed) and then FAILED: no such item, wedging the key in both
+// directions with no path forward.
+func resumeCitedCard(
+	ctx context.Context,
+	opts options,
+	key, cmd, cwd string,
+	record state,
+	wait, interval time.Duration,
+) int {
+	itemID := record.ItemID
+	if _, getErr := opts.Store.Get(ctx, pkg.ItemID(itemID)); getErr != nil {
+		if errors.Is(getErr, pkg.ErrItemNotFound) {
+			return refuseVanishedCitation(opts, itemID)
+		}
+		fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", getErr)
+		return exitStoreFailure
+	}
+	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
+	resumedPayload := record.Payload
+	if resumedPayload == "" {
+		resumedPayload = renderPayload(cmd, cwd, opts.Reason)
+	}
+	return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+		markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
+	})
+}
+
+// refuseVanishedCitation prints the refusal for a state record citing a card the
+// store no longer holds, and names the recovery: the key is sha256(cwd + NUL +
+// cmd), so a different --cwd is a fresh key and posts a fresh card. It never
+// offers deleting the record — that is the guard's evidence — and it never
+// re-posts automatically: a vanished card could have been answered `run it`
+// before it left the store, and a record showing an executed answer is refused
+// as already consumed instead.
+func refuseVanishedCitation(opts options, itemID string) int {
+	fmt.Fprintf(
+		opts.Stdout,
+		"REFUSED: the state record for this command cites card %s, which the attention store no longer holds; nothing ran. The key is sha256(cwd + NUL + cmd), so re-running the same command in the same cwd keeps resuming that missing card. To ask again, run from a different --cwd: a different cwd is a fresh key and posts a fresh card. The record stays as the guard's evidence; nothing ran\n",
+		itemID,
+	)
+	return exitRefused
 }
 
 // refuseAlreadyConsumed prints the refusal for an already-consumed answer and
