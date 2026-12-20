@@ -205,6 +205,15 @@ func WithManagerWakeInterval(interval time.Duration) ManagerWakeOption {
 	}
 }
 
+// WithManagerWakeMinPassInterval overrides the floor between two
+// change-triggered passes. It is a seam for specs, not a deployment knob: the
+// production value is managerWakeMinPassInterval.
+func WithManagerWakeMinPassInterval(interval time.Duration) ManagerWakeOption {
+	return func(job *managerWakeJob) {
+		job.minPassInterval = interval
+	}
+}
+
 // WithManagerWakeGoalScope enables the foreign-goal exclusion. Without it the
 // job keeps every gate the spawn edge keeps — the behaviour before the vault was
 // consulted, which is what a spec that does not care about scoping should get.
@@ -276,6 +285,7 @@ func NewManagerWakeJob(
 		currentDateTimeGetter: currentDateTimeGetter,
 		sink:                  sink,
 		interval:              ManagerWakeInterval,
+		minPassInterval:       managerWakeMinPassInterval,
 		reemitAfter:           ManagerWakeReemitAfter,
 		emitted:               map[string]map[ItemID]libtime.DateTime{},
 		parks:                 map[string]string{},
@@ -297,6 +307,7 @@ type managerWakeJob struct {
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 	sink                  ManagerWakeEmissionSink
 	interval              time.Duration
+	minPassInterval       time.Duration
 	reemitAfter           time.Duration
 
 	// transcriptSource is the job's second source; nil disables the transcript
@@ -375,38 +386,6 @@ type managerWakeBatch struct {
 	passes int
 	// items are the batch's items, in the order they entered.
 	items []Item
-}
-
-// Run runs a pass on every change signal and every tick until cancellation.
-func (j *managerWakeJob) Run(ctx context.Context) error {
-	if j.interval <= 0 {
-		return errors.Errorf(ctx, "manager wake interval must be positive")
-	}
-	ticker := time.NewTicker(j.interval)
-	defer ticker.Stop()
-	changes, unsubscribe := j.notifier.Subscribe()
-	defer unsubscribe()
-	for {
-		select {
-		case <-ctx.Done():
-			glog.V(2).Infof("manager wake job stopped")
-			return nil
-		case <-ticker.C:
-			j.runPass(ctx)
-		case <-changes:
-			// A store write is the news; the tick is only the backstop for a
-			// signal that was coalesced or lost.
-			j.runPass(ctx)
-		}
-	}
-}
-
-// runPass runs one pass, logging rather than returning: a failed pass costs one
-// interval, and taking the job down for it would leave every manager unwoken.
-func (j *managerWakeJob) runPass(ctx context.Context) {
-	if err := j.WakeOnce(ctx); err != nil {
-		glog.Warningf("job=manager-wake action=cycle_error error=%v", err)
-	}
 }
 
 // WakeOnce computes every live manager's kept set and types the entries that
