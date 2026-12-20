@@ -377,38 +377,6 @@ type managerWakeBatch struct {
 	items []Item
 }
 
-// Run runs a pass on every change signal and every tick until cancellation.
-func (j *managerWakeJob) Run(ctx context.Context) error {
-	if j.interval <= 0 {
-		return errors.Errorf(ctx, "manager wake interval must be positive")
-	}
-	ticker := time.NewTicker(j.interval)
-	defer ticker.Stop()
-	changes, unsubscribe := j.notifier.Subscribe()
-	defer unsubscribe()
-	for {
-		select {
-		case <-ctx.Done():
-			glog.V(2).Infof("manager wake job stopped")
-			return nil
-		case <-ticker.C:
-			j.runPass(ctx)
-		case <-changes:
-			// A store write is the news; the tick is only the backstop for a
-			// signal that was coalesced or lost.
-			j.runPass(ctx)
-		}
-	}
-}
-
-// runPass runs one pass, logging rather than returning: a failed pass costs one
-// interval, and taking the job down for it would leave every manager unwoken.
-func (j *managerWakeJob) runPass(ctx context.Context) {
-	if err := j.WakeOnce(ctx); err != nil {
-		glog.Warningf("job=manager-wake action=cycle_error error=%v", err)
-	}
-}
-
 // WakeOnce computes every live manager's kept set and types the entries that
 // entered it.
 //

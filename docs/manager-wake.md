@@ -118,6 +118,12 @@ therefore pairs an old emission with a new creation — measured 2026-12-08, a j
 produced a delta of **−6178 s**, an emission 1.7 h before the card it named was created.
 `(item_id, created_at)` names one incarnation.
 
+**Change-triggered passes are floored at one per second.** The attention store is written many
+times a second and every write signals the wake job. A signal arriving inside
+`managerWakeMinPassInterval` (1 s) schedules one deferred pass at the floor's edge instead of
+running at once, so a burst of writes costs one pass rather than one per write; the 10 s tick is
+unchanged.
+
 ## The line's fields
 
 A batched line reads:

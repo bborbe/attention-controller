@@ -45,11 +45,10 @@ func writeFileAtomic(
 	if err := temp.Close(); err != nil {
 		return errors.Wrapf(ctx, err, "close temp file '%s' failed", tempName)
 	}
-	// 0600 rather than the legacy 0644: a record names the session's task and
-	// vault, which is more than the legacy shape carried.
-	if err := os.Chmod(tempName, 0600); err != nil {
-		return errors.Wrapf(ctx, err, "chmod temp file '%s' failed", tempName)
-	}
+	// ⚠️ No os.Chmod: os.CreateTemp creates the file 0600 already (it opens with
+	// O_CREATE|O_EXCL and mode 0600), which is the mode a record needs — a
+	// record names the session's task and vault, so 0600 rather than the legacy
+	// 0644. The chmod was a redundant syscall on every write.
 	if err := os.Rename(tempName, target); err != nil {
 		return errors.Wrapf(ctx, err, "rename temp file to '%s' failed", target)
 	}

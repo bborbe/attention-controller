@@ -6,8 +6,10 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	stdtime "time"
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/validation"
@@ -76,6 +78,46 @@ var _ = Describe("readRootFileFrom", func() {
 		Expect(err).To(BeNil())
 		Expect(start).To(Equal(int64(0)))
 		Expect(string(content)).To(Equal("one\ntwo\n"))
+	})
+})
+
+// The job is the only writer of its cursor file, so the parsed cursors stay in
+// memory across passes: re-reading and unmarshalling the file on every 2 s tick
+// was 0.07 s per 30 s of CPU (measured 2026-12-20).
+var _ = Describe("eventIngestJob cursor cache", func() {
+	var ctx context.Context
+	var stateDir string
+	var sink *ingestWatcherSink
+
+	write := func(name, content string) {
+		Expect(os.WriteFile(filepath.Join(stateDir, name), []byte(content), 0o600)).To(Succeed())
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		stateDir = GinkgoT().TempDir()
+		sink = &ingestWatcherSink{}
+	})
+
+	It("keeps the parsed cursors in memory instead of re-reading the file every pass", func() {
+		line := `{"item_id":"i1","session_id":"s1","type":"open","kind":"permission","ts":100}` + "\n"
+		write("s1.events.jsonl", line)
+		body, err := json.Marshal(eventIngestCursors{
+			Offsets: map[string]int64{"s1.events.jsonl": int64(len(line))},
+			Marks:   map[string]float64{},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		write(eventIngestCursorFile, string(body))
+
+		job := NewEventIngestJob(stateDir, sink, nil, stdtime.Hour)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(BeEmpty())
+
+		// A rewrite of the cursor file on disk is not re-read: the in-memory
+		// cursors are authoritative for this job.
+		write(eventIngestCursorFile, `{"offsets":{},"marks":{}}`)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(BeEmpty())
 	})
 })
 
