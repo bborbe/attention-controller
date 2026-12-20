@@ -66,7 +66,7 @@ var _ = Describe("a state record citing a vanished card", func() {
 		Expect(elapsed).To(BeNumerically("<", 5*time.Second),
 			"a vanished citation must not wait out the poll timeout")
 		Expect(out.String()).NotTo(ContainSubstring("FAILED: no such item"),
-			"the FAILED: no such item dead end is the defect this task removes")
+			"must not print the FAILED: no such item dead end")
 		Expect(out.String()).To(ContainSubstring("REFUSED:"))
 		Expect(out.String()).To(ContainSubstring("--cwd"),
 			"the refusal must name the measured recovery (a different --cwd)")
