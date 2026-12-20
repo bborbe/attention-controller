@@ -18,6 +18,15 @@ var (
 	approveCwdRe = regexp.MustCompile("(?m)^cwd: `([^`]+)`$")
 )
 
+// CommandApprovalDedupPrefix is the dedup-key prefix cmd/approve-run puts on
+// every command-approval card it posts (`command-approval:<key>`). It is what
+// proves a cited card is an approve-run card.
+//
+// ⚠️ The answer to such a card is consumed by the approve-run helper or its
+// executor (the command it carries runs), never typed into a pane as prose, so
+// the attention watcher must not carry it: the answer is not a message.
+const CommandApprovalDedupPrefix = "command-approval:"
+
 // ParseApprovePayload returns the command and cwd an approve card's payload
 // carries, and whether it carries a command at all.
 //

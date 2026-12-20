@@ -86,3 +86,36 @@ citation is never re-posted automatically.
 Measured 2026-12-06: a worker cleared a record and re-ran the identical command.
 The helper could not recognise the repeat, posted duplicate card `aed1f831…`, and
 held 338 s past its 300 s deadline.
+
+## The executor: answers that arrive after the helper's wait
+
+A foreground helper waits `--wait` (default 300 s). When the operator answers
+after the wait elapsed the helper has already exited `PENDING`, so nothing
+would run the approved command. Two state fields close that gap:
+
+- `helper_pid` is the helper process currently waiting on the key's card. It is
+  written before the wait and cleared when the wait ends. The executor leaves a
+  card alone while that pid is alive — the helper itself will run it.
+- `pending_since` is stamped when a wait ends `PENDING`. It marks the card as
+  one the helper gave up on, so the executor picks the answer up when it
+  arrives.
+
+`attention-controller-approve-run -executor` is the resident executor (launchd
+job `com.github.bborbe.attention-approve-executor`, installed by
+`make install-approve-executor`). It polls the store for answered
+`command-approval:*` cards and advances each one state per pass, so the card's
+board record (`delivery_status` / `delivery_outcome`) shows every state:
+
+| state | written when |
+|---|---|
+| `approved` | the operator answered `run it`; the card is queued for the executor |
+| `accepted` | the executor accepted the answered card |
+| `executing` | the command starts |
+| `completed` | the command exited; the reason carries its exit code |
+
+A card answered after its `expires_at` is never run: the executor records
+`expired` with the reason and leaves the card visible. A declined, hidden or
+skipped card runs nothing. The consumed record (`used_at`, `consumed` list and
+the evidence log) is written **before** the command runs, so a crash mid-run
+leaves the card consumed: the next pass reconciles against the log instead of
+running the command twice.

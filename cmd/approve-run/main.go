@@ -214,6 +214,10 @@ type parsedPayload struct {
 type storeClient interface {
 	Post(ctx context.Context, request pkg.PushRequest) (pkg.Item, error)
 	Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error)
+	// List returns every open item the store holds, answered ones included — the
+	// executor's scan for approve-run cards the operator answered after the
+	// helper's wait elapsed.
+	List(ctx context.Context) ([]pkg.Item, error)
 	// RecordAttempt writes this client's own delivery observation. It is how a
 	// run that happened in the session's process is recorded as the answer
 	// having arrived, so the controller neither re-delivers it into a pane nor
@@ -340,6 +344,42 @@ func (c *httpStoreClient) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item
 		return nil, berrors.Wrap(ctx, err, "decode item failed")
 	}
 	return &item, nil
+}
+
+// List reads the store's open items (answered ones included) from the read
+// route.
+func (c *httpStoreClient) List(ctx context.Context) ([]pkg.Item, error) {
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		c.baseURL+"/api/1.0/attention",
+		nil,
+	)
+	if err != nil {
+		return nil, berrors.Wrap(ctx, err, "build list request failed")
+	}
+	for key, value := range c.headers() {
+		req.Header.Set(key, value)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		glog.V(2).Infof("attention store LIST failed: %v", err)
+		return nil, berrors.Wrap(ctx, err, "list from attention store failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, berrors.Wrapf(
+			ctx,
+			errors.New("unexpected status"),
+			"list returned %d",
+			resp.StatusCode,
+		)
+	}
+	var items []pkg.Item
+	if err := decode(ctx, resp.Body, &items); err != nil {
+		return nil, berrors.Wrap(ctx, err, "decode item list failed")
+	}
+	return items, nil
 }
 
 // RecordAttempt posts this client's delivery observation to the attempt route.
@@ -493,6 +533,17 @@ type state struct {
 	UsedAt     string           `json:"used_at,omitempty"`
 	DeclinedAt string           `json:"declined_at,omitempty"`
 	Consumed   []consumedRecord `json:"consumed,omitempty"`
+	// HelperPID is the helper process currently waiting on this key's card; the
+	// executor leaves the card to the helper while the process is alive.
+	HelperPID int `json:"helper_pid,omitempty"`
+	// PendingSince is stamped when a helper wait ends PENDING (the operator did
+	// not answer inside the wait). It is the marker that lets the executor pick
+	// the card up when the answer arrives later.
+	PendingSince string `json:"pending_since,omitempty"`
+	// ExecItemID / ExecState track the executor's lifecycle for one card:
+	// approved -> accepted -> executing -> completed (or expired).
+	ExecItemID string `json:"exec_item_id,omitempty"`
+	ExecState  string `json:"exec_state,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
@@ -1029,19 +1080,20 @@ func waitAndRun(
 // argument, and a parsed command that differs from the one this invocation
 // posted is refused. That is the whole contract: what the operator approved is
 // what runs.
-func handleApproved(
-	ctx context.Context,
+// approveChecks validates an approved card and returns the command it carries.
+// Shared by the in-wait helper (handleApproved) and the resident executor, so
+// the two paths can never disagree on what a card releases.
+func approveChecks(
 	opts options,
 	item *pkg.Item,
-	itemID, text, expect string,
+	itemID, expect string,
 	expectSet bool,
 	sessionID string,
-	onApprove func(),
-) int {
+) (parsedPayload, int, bool) {
 	ok, why := attribution(item, sessionID)
 	if !ok {
 		fmt.Fprintf(opts.Stdout, "REFUSED: %s; nothing ran\n", why)
-		return exitRefused
+		return parsedPayload{}, exitRefused, false
 	}
 	parsed, parsedOK := parsePayload(string(item.Payload))
 	if !parsedOK {
@@ -1053,14 +1105,14 @@ func handleApproved(
 			"REFUSED: card %s carries no readable command; nothing ran\n",
 			itemID,
 		)
-		return exitRefused
+		return parsedPayload{}, exitRefused, false
 	}
 	if expectSet && parsed.Cmd != expect {
 		fmt.Fprintln(
 			opts.Stdout,
 			"REFUSED: the card's command is not the command this invocation posted; nothing ran",
 		)
-		return exitRefused
+		return parsedPayload{}, exitRefused, false
 	}
 	if parsed.Cwd == "" || !isDir(parsed.Cwd) {
 		fmt.Fprintf(
@@ -1068,7 +1120,23 @@ func handleApproved(
 			"REFUSED: card cwd is not a directory: %q; nothing ran\n",
 			parsed.Cwd,
 		)
-		return exitRefused
+		return parsedPayload{}, exitRefused, false
+	}
+	return parsed, 0, true
+}
+
+func handleApproved(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID, text, expect string,
+	expectSet bool,
+	sessionID string,
+	onApprove func(),
+) int {
+	parsed, rc, ok := approveChecks(opts, item, itemID, expect, expectSet, sessionID)
+	if !ok {
+		return rc
 	}
 	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
 	if onApprove != nil {
@@ -1290,9 +1358,11 @@ func runCommand(
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
 
+	markHelperWaiting(ctx, opts, key, itemID)
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, payload)
 	})
+	markHelperDone(ctx, opts, key, itemID, rc == exitPending)
 	// Only an OPERATOR decline starts the cooldown. A manager decline returns
 	// exitManagerDeclined, so the worker's re-post to the operator is not
 	// suppressed by a cooldown meant for the operator (SC4's decline split).
@@ -1528,9 +1598,10 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 	var onApprove func()
 	if key != "" {
 		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
+		markHelperWaiting(ctx, opts, key, itemID)
 	}
 	expect := strings.TrimSpace(opts.Cmd)
-	return waitAndRun(
+	rc := waitAndRun(
 		ctx,
 		opts,
 		itemID,
@@ -1541,6 +1612,10 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		opts.SessionID,
 		onApprove,
 	)
+	if key != "" {
+		markHelperDone(ctx, opts, key, itemID, rc == exitPending)
+	}
+	return rc
 }
 
 // declinedExit reports a cited card the operator answered with a decline — the
@@ -1697,6 +1772,11 @@ func main() {
 		"",
 		"the option the cited card must already have been answered with (-resume only)",
 	)
+	executor := flags.Bool(
+		"executor",
+		false,
+		"run as the resident executor: scan the store for approve-run cards answered after the helper's wait elapsed and run them",
+	)
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(exitRefused)
 	}
@@ -1723,6 +1803,9 @@ func main() {
 		),
 		Runner: execRunner{stdout: os.Stdout, stderr: os.Stderr},
 		Clock:  realClock{},
+	}
+	if *executor {
+		os.Exit(runExecutor(context.Background(), opts, *interval))
 	}
 	os.Exit(run(context.Background(), opts))
 }

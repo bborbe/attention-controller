@@ -134,19 +134,22 @@ var _ = Describe("Delivery status classification", func() {
 			Expect(report.Status).To(Equal(FailedStatus))
 		})
 
-		It("reads not_deliverable for a producer-label card posted before cron was declared", func() {
-			// The legacy stalled-tab shape: producer_kind is session, yet the
-			// liveness ref is the producer's own label and not a session id, so no
-			// arm can deliver it.
-			item := newItem(SessionProducerKind, LivenessRef("owner:stalled-tab:demo"))
-			item.ProducerID = "stalled-tab:demo"
-			report := deriveDeliveryReport(
-				item,
-				newAttempt(FailedOutcome, "stalled-tab:demo"),
-			)
+		It(
+			"reads not_deliverable for a producer-label card posted before cron was declared",
+			func() {
+				// The legacy stalled-tab shape: producer_kind is session, yet the
+				// liveness ref is the producer's own label and not a session id, so no
+				// arm can deliver it.
+				item := newItem(SessionProducerKind, LivenessRef("owner:stalled-tab:demo"))
+				item.ProducerID = "stalled-tab:demo"
+				report := deriveDeliveryReport(
+					item,
+					newAttempt(FailedOutcome, "stalled-tab:demo"),
+				)
 
-			Expect(report.Status).To(Equal(NotDeliverableStatus))
-		})
+				Expect(report.Status).To(Equal(NotDeliverableStatus))
+			},
+		)
 	})
 
 	Context("an expired park", func() {
@@ -165,6 +168,31 @@ var _ = Describe("Delivery status classification", func() {
 
 		It("is a legal outcome the store accepts", func() {
 			Expect(ExpiredOutcome.Validate(context.Background())).To(Succeed())
+		})
+	})
+
+	Context("an approve-run executor's card", func() {
+		It("reads approved, accepted, executing and completed for the executor's outcomes", func() {
+			item := newItem(SessionProducerKind, LivenessRef("session:"+liveSession))
+			Expect(deriveDeliveryReport(item, newAttempt(ApprovedOutcome, liveSession)).Status).
+				To(Equal(ApprovedStatus))
+			Expect(deriveDeliveryReport(item, newAttempt(AcceptedOutcome, liveSession)).Status).
+				To(Equal(AcceptedStatus))
+			Expect(deriveDeliveryReport(item, newAttempt(ExecutingOutcome, liveSession)).Status).
+				To(Equal(ExecutingStatus))
+			Expect(deriveDeliveryReport(item, newAttempt(CompletedOutcome, liveSession)).Status).
+				To(Equal(CompletedStatus))
+		})
+
+		It("accepts the four outcomes as legal", func() {
+			for _, outcome := range []DeliveryOutcome{
+				ApprovedOutcome,
+				AcceptedOutcome,
+				ExecutingOutcome,
+				CompletedOutcome,
+			} {
+				Expect(outcome.Validate(context.Background())).To(Succeed())
+			}
 		})
 	})
 })

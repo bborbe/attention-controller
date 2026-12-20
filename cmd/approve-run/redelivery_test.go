@@ -48,6 +48,15 @@ func (a realStoreClient) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item,
 	return a.store.Get(ctx, itemID)
 }
 
+// List reads the store's board items, answered ones included.
+func (a realStoreClient) List(ctx context.Context) ([]pkg.Item, error) {
+	items, err := a.store.ReadBoard(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []pkg.Item(items), nil
+}
+
 func (a realStoreClient) RecordAttempt(
 	ctx context.Context,
 	itemID pkg.ItemID,

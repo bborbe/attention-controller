@@ -507,6 +507,13 @@ func (j *attentionWatcherJob) deliverable(
 		// OpenState item with no answer is still not ours.
 		return false
 	}
+	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
+	// or its executor — it runs the command the card carries — and is never
+	// typed into a pane as prose. Carrying it here would race the executor and
+	// write failed attempts against a session that is waiting on the helper.
+	if strings.HasPrefix(string(item.DedupKey), CommandApprovalDedupPrefix) {
+		return false
+	}
 	// ⚠️ A card with no deliverable session has nothing for an arm to type into:
 	// its target is a producer label (`stalled-tab:<slug>`, `keeper-census`), not
 	// a session id. Leaving it in the delivery path only records `failed` attempts

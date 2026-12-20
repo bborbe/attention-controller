@@ -72,6 +72,17 @@ const (
 	// (2026-12-11: 3 cards read `carrier claude-wrapper:board:park-gone reported
 	// failed without a reason`).
 	ExpiredOutcome DeliveryOutcome = "expired"
+	// ApprovedOutcome is an approve-run card the operator answered `run it`:
+	// the command is queued for the approve-run executor. Written before the
+	// command runs, so a card whose command never ran never reads `delivered`.
+	ApprovedOutcome DeliveryOutcome = "approved"
+	// AcceptedOutcome is the approve-run executor claiming the answered card.
+	AcceptedOutcome DeliveryOutcome = "accepted"
+	// ExecutingOutcome is the approve-run executor starting the command.
+	ExecutingOutcome DeliveryOutcome = "executing"
+	// CompletedOutcome is the approve-run executor observing the command exit;
+	// the exit code is carried in the attempt's reason.
+	CompletedOutcome DeliveryOutcome = "completed"
 )
 
 // DeliveryOutcomes is a collection of DeliveryOutcome.
@@ -84,6 +95,10 @@ var AvailableDeliveryOutcomes = DeliveryOutcomes{
 	HeldOutcome,
 	RetriedOutcome,
 	ExpiredOutcome,
+	ApprovedOutcome,
+	AcceptedOutcome,
+	ExecutingOutcome,
+	CompletedOutcome,
 }
 
 // String returns the outcome as a string.
@@ -180,6 +195,15 @@ const (
 	// on correct behaviour and trained the operator to ignore it (2026-12-11: 11
 	// of the board's 14 `failed` cards were exactly this).
 	NotDeliverableStatus DeliveryStatus = "not_deliverable"
+	// ApprovedStatus is an approve-run card the operator answered `run it` and
+	// the executor has not yet accepted.
+	ApprovedStatus DeliveryStatus = "approved"
+	// ExecutingStatus is an approve-run card whose command the executor has
+	// started and not yet seen exit.
+	ExecutingStatus DeliveryStatus = "executing"
+	// CompletedStatus is an approve-run card whose command the executor saw
+	// exit (the exit code is in the attempt's reason).
+	CompletedStatus DeliveryStatus = "completed"
 )
 
 // DeliveryTrailEpoch is the instant the delivery-attempt record first shipped.

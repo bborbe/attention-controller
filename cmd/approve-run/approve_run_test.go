@@ -43,10 +43,21 @@ func (c *fakeClock) Timer(time.Duration) <-chan time.Time {
 type fakeStore struct {
 	getFunc   func(context.Context, pkg.ItemID) (*pkg.Item, error)
 	postFunc  func(context.Context, pkg.PushRequest) (pkg.Item, error)
+	listFunc  func(context.Context) ([]pkg.Item, error)
 	posts     []pkg.PushRequest
 	gets      []pkg.ItemID
+	lists     int
 	attempts  []attemptCall
 	recordErr error
+}
+
+// List returns the configured items, or an empty list.
+func (s *fakeStore) List(ctx context.Context) ([]pkg.Item, error) {
+	s.lists++
+	if s.listFunc != nil {
+		return s.listFunc(ctx)
+	}
+	return nil, nil
 }
 
 // attemptCall is one RecordAttempt invocation, kept so a spec can prove the
