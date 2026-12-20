@@ -30,6 +30,7 @@ packages:
       - question.go
       - attention-state.go
       - attention-target.go
+      - attention-routing-reason.go
       - attention-subject.go
       - board-item.go
     frontmatter: |
