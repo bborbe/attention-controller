@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.168.10
 
 - test: **a skipped spec records the cold/stale task-index routing failure — a producer whose task page exists but is missed by a cold/stale `TaskIndex` resolves `topic:` instead of `goal:`.** `pkg/owner-tier-cold-stale_test.go` builds a fixture vault (the producer's task page declaring goal `Cold Stale Goal`, the goal page, and a topic page stamped with the walk session), asserts the warm positive control resolves the producer to `goal:Cold Stale Goal`, asserts the cold/stale index (`mocks.VaultAPIClient` with `ListTasksReturns` omitting the producer's task) returns `Lookup(producer)` false, then skips with the would-be assertion `Expect(target).To(Equal(pkg.Target("goal:Cold Stale Goal")))` below the skip (the fix is out of scope; today's cold/stale resolution is `topic:Cold Stale Topic`). Change set: `pkg/owner-tier-cold-stale_test.go`, `CHANGELOG.md`. Task: 703939e9-424e-41ac-9a7b-4815126a9666
 
