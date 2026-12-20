@@ -24,7 +24,7 @@ var _ = Describe("who-needs-me cached directory listing", func() {
 		now = time.Unix(1765000000, 0)
 	})
 
-	It("reuses the directory scan within the TTL and rescans when the dir mtime moves", func() {
+	It("reuses the directory scan within the TTL and rescans once the TTL expires", func() {
 		stateDir := GinkgoT().TempDir()
 		writeLatencyFile(filepath.Join(stateDir, "s1.events.jsonl"), "x")
 		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
@@ -43,13 +43,15 @@ var _ = Describe("who-needs-me cached directory listing", func() {
 		Expect(second).To(HaveLen(1))
 		Expect(scans).To(Equal(1), "unchanged directory within the TTL is not rescanned")
 
-		// A new entry moves the directory mtime: seen on the next read.
+		// A new entry moves the directory mtime, but the cache is bounded by the
+		// TTL alone: the state directory's mtime moves on almost every event-log
+		// or marker create, so an mtime-keyed cache paid a ~9k-entry scan per read.
 		writeLatencyFile(filepath.Join(stateDir, "s2.events.jsonl"), "y")
 		moved := now.Add(2 * time.Second)
 		Expect(os.Chtimes(stateDir, moved, moved)).To(Succeed())
 		third := reader.caches.cachedDirEntries(ctx, stateDir, now.Add(time.Second))
-		Expect(third).To(HaveLen(2))
-		Expect(scans).To(Equal(2), "a moved directory mtime rescans immediately")
+		Expect(third).To(HaveLen(1))
+		Expect(scans).To(Equal(1), "a moved directory mtime does not rescan before the TTL")
 
 		// An in-place content change moves no directory mtime: the TTL refreshes.
 		writeLatencyFile(filepath.Join(stateDir, "s2.events.jsonl"), "yy")
@@ -57,7 +59,7 @@ var _ = Describe("who-needs-me cached directory listing", func() {
 			ctx, stateDir, now.Add(whoNeedsMeDirCacheTTL+time.Second),
 		)
 		Expect(fourth).To(HaveLen(2))
-		Expect(scans).To(Equal(3))
+		Expect(scans).To(Equal(2))
 	})
 
 	It("loads event logs from the cached listing and sees appended and new records", func() {
@@ -87,14 +89,15 @@ var _ = Describe("who-needs-me cached directory listing", func() {
 		Expect(reader.loadNeeds(ctx, now, nil, false)).To(HaveLen(2))
 		Expect(scans).To(Equal(1), "an append to an existing file needs no rescan")
 
-		// A new event log moves the directory mtime and is picked up immediately.
+		// A new event log is picked up on the first read after the TTL expires.
 		writeLatencyFile(
 			filepath.Join(stateDir, "s2.events.jsonl"),
 			latencyEvent("s2", "b1", "", "new gate", now.Unix())+"\n",
 		)
 		moved := now.Add(5 * time.Second)
 		Expect(os.Chtimes(stateDir, moved, moved)).To(Succeed())
-		Expect(reader.loadNeeds(ctx, now, nil, false)).To(HaveLen(3))
+		later := now.Add(whoNeedsMeDirCacheTTL + time.Second)
+		Expect(reader.loadNeeds(ctx, later, nil, false)).To(HaveLen(3))
 		Expect(scans).To(Equal(2))
 	})
 
