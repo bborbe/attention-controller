@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"testing"
+
+	"github.com/onsi/ginkgo/v2"
+	"github.com/onsi/gomega"
 )
 
 // This file is the CI guard for the capstone's three frontmatter probes: it
@@ -265,243 +267,200 @@ func formatFrontmatterStale(exemptions []frontmatterExemption) string {
 	return strings.Join(lines, "\n")
 }
 
-func fpgRepoRoot(t *testing.T) string {
-	t.Helper()
+func fpgRepoRoot() string {
 	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	return strings.TrimSpace(string(out))
 }
 
-func fpgNewGitFixture(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, string(out))
-	}
+func fpgNewGitFixture() string {
+	root := ginkgo.GinkgoT().TempDir()
+	out, err := exec.Command("git", "init", "-q", root).CombinedOutput()
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), string(out))
 	return root
 }
 
-func fpgWrite(t *testing.T, root, rel, content string) {
-	t.Helper()
+func fpgWrite(root, rel, content string) {
 	path := filepath.Join(root, rel)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	gomega.Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(gomega.Succeed())
+	gomega.Expect(os.WriteFile(path, []byte(content), 0o644)).To(gomega.Succeed())
 }
 
-func fpgTrackAll(t *testing.T, root string) {
-	t.Helper()
-	if out, err := exec.Command("git", "-C", root, "add", "-A").CombinedOutput(); err != nil {
-		t.Fatalf("git add: %v: %s", err, string(out))
-	}
+func fpgTrackAll(root string) {
+	out, err := exec.Command("git", "-C", root, "add", "-A").CombinedOutput()
+	gomega.Expect(err).NotTo(gomega.HaveOccurred(), string(out))
 }
 
 func fpgFileWithLineAt(line int, text string) string {
 	return "package pkg\n" + strings.Repeat("\n", line-2) + text + "\n"
 }
 
-func TestFrontmatterProbeGuard(t *testing.T) {
-	checkFrontmatterGuardCleanTree(t)
-	checkFrontmatterGuardPlantedProbes(t)
-	checkFrontmatterGuardNegativeControls(t)
-	checkFrontmatterGuardDispositions(t)
-	checkFrontmatterGuardExemptionSet(t)
-}
-
-func checkFrontmatterGuardCleanTree(t *testing.T) {
-	t.Helper()
-	result, err := scanFrontmatterProbes(fpgRepoRoot(t), frontmatterExemptions)
-	if err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	if len(result.violations) > 0 {
-		t.Errorf("non-exempt frontmatter probe hits:\n%s",
+var _ = ginkgo.Describe("frontmatter probe guard", func() {
+	ginkgo.It("passes on the clean tree with the named exemption set", func() {
+		result, err := scanFrontmatterProbes(fpgRepoRoot(), frontmatterExemptions)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.violations).To(gomega.BeEmpty(),
 			formatFrontmatterHits(result.violations))
-	}
-	if len(result.stale) > 0 {
-		t.Errorf("stale exemption entries:\n%s", formatFrontmatterStale(result.stale))
-	}
-}
+		gomega.Expect(result.stale).To(gomega.BeEmpty(),
+			formatFrontmatterStale(result.stale))
+	})
 
-func checkFrontmatterGuardPlantedProbes(t *testing.T) {
-	t.Helper()
-	cases := []struct {
-		name    string
-		probe   string
-		content string
-	}{
-		{
-			name:    "probe 1 matches .Frontmatter",
-			probe:   "probe-1-frontmatter-field",
-			content: "package pkg\n\nvar x = task.Frontmatter\n",
+	ginkgo.DescribeTable("fails on a planted hit for each probe",
+		func(probe, rel, content string) {
+			root := fpgNewGitFixture()
+			fpgWrite(root, rel, content)
+			fpgTrackAll(root)
+			result, err := scanFrontmatterProbes(root, nil)
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+			gomega.Expect(result.raw).To(gomega.Equal(1))
+			gomega.Expect(result.violations).To(gomega.HaveLen(1))
+			gomega.Expect(result.violations[0].probe).To(gomega.Equal(probe))
+			gomega.Expect(result.violations[0].path).To(gomega.Equal(rel))
+			gomega.Expect(result.violations[0].line).To(gomega.Equal(3))
 		},
-		{
-			name:    "probe 2 matches a named symbol",
-			probe:   "probe-2-named-symbols",
-			content: "package pkg\n\nvar x = frontmatterValue\n",
-		},
-		{
-			name:    "probe 3 matches the fence literal",
-			probe:   "probe-3-rename-proof",
-			content: "package pkg\n\nvar x = \"---\"\n",
-		},
-	}
-	for _, c := range cases {
-		root := fpgNewGitFixture(t)
-		fpgWrite(t, root, "pkg/planted.go", c.content)
-		fpgTrackAll(t, root)
+		ginkgo.Entry("probe 1 matches .Frontmatter", "probe-1-frontmatter-field",
+			"pkg/planted.go", "package pkg\n\nvar x = task.Frontmatter\n"),
+		ginkgo.Entry("probe 2 matches a named symbol", "probe-2-named-symbols",
+			"pkg/planted.go", "package pkg\n\nvar x = frontmatterValue\n"),
+		ginkgo.Entry("probe 3 matches the fence literal", "probe-3-rename-proof",
+			"pkg/planted.go", "package pkg\n\nvar x = \"---\"\n"),
+	)
+
+	ginkgo.It("ignores a // comment line naming a probe token", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/doc.go", "package pkg\n\n// frontmatterValue returns a scalar.\n")
+		fpgTrackAll(root)
 		result, err := scanFrontmatterProbes(root, nil)
-		if err != nil {
-			t.Fatalf("%s: scan: %v", c.name, err)
-		}
-		if result.raw != 1 || len(result.violations) != 1 {
-			t.Errorf("%s: want 1 hit and 1 violation, got raw=%d violations=%d",
-				c.name, result.raw, len(result.violations))
-			continue
-		}
-		if result.violations[0].probe != c.probe {
-			t.Errorf("%s: want probe %q, got %q",
-				c.name, c.probe, result.violations[0].probe)
-		}
-		if result.violations[0].path != "pkg/planted.go" || result.violations[0].line != 3 {
-			t.Errorf("%s: want pkg/planted.go:3, got %s:%d",
-				c.name, result.violations[0].path, result.violations[0].line)
-		}
-	}
-}
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.raw).To(gomega.Equal(1))
+		gomega.Expect(result.violations).To(gomega.BeEmpty())
+	})
 
-func checkFrontmatterGuardNegativeControls(t *testing.T) {
-	t.Helper()
-	clean := []struct {
-		name    string
-		rel     string
-		content string
-	}{
-		{
-			name:    "comment line naming a probe token",
-			rel:     "pkg/doc.go",
-			content: "package pkg\n\n// frontmatterValue returns a scalar.\n",
-		},
-		{
-			name:    ".py file",
-			rel:     "hack/read.py",
-			content: "frontmatterValue = \"---\"\n",
-		},
-		{
-			name:    "_test.go file",
-			rel:     "pkg/code_test.go",
-			content: "package pkg\n\nvar x = frontmatterValue\n",
-		},
-		{
-			name:    "testdata fixture for probe 3",
-			rel:     "testdata/fixture.go",
-			content: "package fixture\n\nvar x = \"---\"\n",
-		},
-	}
-	for _, c := range clean {
-		root := fpgNewGitFixture(t)
-		fpgWrite(t, root, c.rel, c.content)
-		fpgTrackAll(t, root)
+	ginkgo.It("still fails a code line carrying a trailing comment with a probe token", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/code.go", "package pkg\n\nvar x = frontmatterValue // comment\n")
+		fpgTrackAll(root)
 		result, err := scanFrontmatterProbes(root, nil)
-		if err != nil {
-			t.Fatalf("%s: scan: %v", c.name, err)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.violations).To(gomega.HaveLen(1))
+	})
+
+	ginkgo.It("does not scan .py files", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "hack/read.py", "frontmatterValue = \"---\"\n")
+		fpgTrackAll(root)
+		result, err := scanFrontmatterProbes(root, nil)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.raw).To(gomega.BeZero())
+	})
+
+	ginkgo.It("does not scan _test.go files", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/code_test.go", "package pkg\n\nvar x = frontmatterValue\n")
+		fpgTrackAll(root)
+		result, err := scanFrontmatterProbes(root, nil)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.raw).To(gomega.BeZero())
+	})
+
+	ginkgo.It("does not scan testdata fixtures for probe 3", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "testdata/fixture.go", "package fixture\n\nvar x = \"---\"\n")
+		fpgTrackAll(root)
+		result, err := scanFrontmatterProbes(root, nil)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.raw).To(gomega.BeZero())
+	})
+
+	ginkgo.It("ignores a hit on an exempt path and marks the exemption used", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/decision-record.go", fpgFileWithLineAt(141, "\tvar x = \"---\""))
+		fpgTrackAll(root)
+		exemptions := []frontmatterExemption{{
+			kind: fpgKindDisposition, path: "pkg/decision-record.go", line: 141,
+			expect: `var x = "---"`,
+		}}
+		result, err := scanFrontmatterProbes(root, exemptions)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.violations).To(gomega.BeEmpty())
+		gomega.Expect(result.stale).To(gomega.BeEmpty())
+	})
+
+	ginkgo.It("reports an exemption that matched nothing as stale", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/clean.go", "package pkg\n")
+		fpgTrackAll(root)
+		exemptions := []frontmatterExemption{{
+			kind:       fpgKindBaseline,
+			path:       "pkg/goalcondition/goalcondition.go",
+			owner:      "some task",
+			removeWhen: "conversion merges",
+		}}
+		result, err := scanFrontmatterProbes(root, exemptions)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.stale).To(gomega.HaveLen(1))
+		gomega.Expect(result.stale[0].path).To(gomega.Equal("pkg/goalcondition/goalcondition.go"))
+	})
+
+	ginkgo.It("dispositions a line-keyed hit when line and content match", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/decision-record.go",
+			fpgFileWithLineAt(141, "\t"+`builder.WriteString("---\n")`))
+		fpgTrackAll(root)
+		exemptions := []frontmatterExemption{{
+			kind: fpgKindDisposition, path: "pkg/decision-record.go", line: 141,
+			expect: `builder.WriteString("---\n")`,
+		}}
+		result, err := scanFrontmatterProbes(root, exemptions)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.violations).To(gomega.BeEmpty())
+		gomega.Expect(result.stale).To(gomega.BeEmpty())
+	})
+
+	ginkgo.It("fails a line-keyed disposition when the line moved", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/decision-record.go",
+			fpgFileWithLineAt(142, "\t"+`builder.WriteString("---\n")`))
+		fpgTrackAll(root)
+		exemptions := []frontmatterExemption{{
+			kind: fpgKindDisposition, path: "pkg/decision-record.go", line: 141,
+			expect: `builder.WriteString("---\n")`,
+		}}
+		result, err := scanFrontmatterProbes(root, exemptions)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.violations).To(gomega.HaveLen(1))
+		gomega.Expect(result.stale).To(gomega.HaveLen(1))
+	})
+
+	ginkgo.It("fails a line-keyed disposition when the line content changed", func() {
+		root := fpgNewGitFixture()
+		fpgWrite(root, "pkg/decision-record.go", fpgFileWithLineAt(141, "\tvar x = \"---\""))
+		fpgTrackAll(root)
+		exemptions := []frontmatterExemption{{
+			kind: fpgKindDisposition, path: "pkg/decision-record.go", line: 141,
+			expect: `builder.WriteString("---\n")`,
+		}}
+		result, err := scanFrontmatterProbes(root, exemptions)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(result.violations).To(gomega.HaveLen(1))
+		gomega.Expect(result.stale).To(gomega.HaveLen(1))
+	})
+
+	ginkgo.It("equals the task's named exemption and disposition set", func() {
+		want := []string{
+			`disposition|pkg/decision-record.go|141|builder.WriteString("---\n")`,
+			`disposition|pkg/decision-record.go|148|builder.WriteString("---\n")`,
 		}
-		if len(result.violations) != 0 {
-			t.Errorf("%s: want no violations, got:\n%s",
-				c.name, formatFrontmatterHits(result.violations))
+		gomega.Expect(frontmatterExemptionKeys(frontmatterExemptions)).To(gomega.ConsistOf(want))
+	})
+
+	ginkgo.It("names an owning task and removal trigger on every baseline entry", func() {
+		for _, exemption := range frontmatterExemptions {
+			if exemption.kind != fpgKindBaseline {
+				continue
+			}
+			gomega.Expect(exemption.owner).NotTo(gomega.BeEmpty())
+			gomega.Expect(exemption.removeWhen).NotTo(gomega.BeEmpty())
 		}
-	}
-	// The comment rule must not swallow a code line that merely carries a
-	// trailing comment mentioning a probe token.
-	root := fpgNewGitFixture(t)
-	fpgWrite(t, root, "pkg/code.go", "package pkg\n\nvar x = frontmatterValue // comment\n")
-	fpgTrackAll(t, root)
-	result, err := scanFrontmatterProbes(root, nil)
-	if err != nil {
-		t.Fatalf("trailing comment: scan: %v", err)
-	}
-	if len(result.violations) != 1 {
-		t.Errorf("trailing comment: want 1 violation, got %d", len(result.violations))
-	}
-}
-
-func checkFrontmatterGuardDispositions(t *testing.T) {
-	t.Helper()
-	const expect = `builder.WriteString("---\n")`
-
-	// A hit on an exempt path is ignored and the exemption is marked used.
-	root := fpgNewGitFixture(t)
-	fpgWrite(t, root, "pkg/decision-record.go",
-		fpgFileWithLineAt(141, "\t"+expect))
-	fpgTrackAll(t, root)
-	exemptions := []frontmatterExemption{{
-		kind: fpgKindDisposition, path: "pkg/decision-record.go", line: 141, expect: expect,
-	}}
-	result, err := scanFrontmatterProbes(root, exemptions)
-	if err != nil {
-		t.Fatalf("disposition match: scan: %v", err)
-	}
-	if len(result.violations) != 0 || len(result.stale) != 0 {
-		t.Errorf("disposition match: want no violations or stale, got %d / %d",
-			len(result.violations), len(result.stale))
-	}
-
-	// The same line one line lower is not dispositioned, and the entry is stale.
-	root = fpgNewGitFixture(t)
-	fpgWrite(t, root, "pkg/decision-record.go",
-		fpgFileWithLineAt(142, "\t"+expect))
-	fpgTrackAll(t, root)
-	result, err = scanFrontmatterProbes(root, exemptions)
-	if err != nil {
-		t.Fatalf("disposition moved: scan: %v", err)
-	}
-	if len(result.violations) != 1 || len(result.stale) != 1 {
-		t.Errorf("disposition moved: want 1 violation and 1 stale, got %d / %d",
-			len(result.violations), len(result.stale))
-	}
-
-	// Changed content at the dispositioned line is not dispositioned.
-	root = fpgNewGitFixture(t)
-	fpgWrite(t, root, "pkg/decision-record.go", fpgFileWithLineAt(141, "\tvar x = \"---\""))
-	fpgTrackAll(t, root)
-	result, err = scanFrontmatterProbes(root, exemptions)
-	if err != nil {
-		t.Fatalf("disposition changed: scan: %v", err)
-	}
-	if len(result.violations) != 1 || len(result.stale) != 1 {
-		t.Errorf("disposition changed: want 1 violation and 1 stale, got %d / %d",
-			len(result.violations), len(result.stale))
-	}
-}
-
-func checkFrontmatterGuardExemptionSet(t *testing.T) {
-	t.Helper()
-	want := []string{
-		`disposition|pkg/decision-record.go|141|builder.WriteString("---\n")`,
-		`disposition|pkg/decision-record.go|148|builder.WriteString("---\n")`,
-	}
-	got := frontmatterExemptionKeys(frontmatterExemptions)
-	if len(got) != len(want) {
-		t.Fatalf("exemption set: want %d entries, got %d: %v", len(want), len(got), got)
-	}
-	seen := make(map[string]bool, len(want))
-	for _, key := range want {
-		seen[key] = true
-	}
-	for _, key := range got {
-		if !seen[key] {
-			t.Errorf("exemption set: unexpected entry %q", key)
-		}
-	}
-	for _, exemption := range frontmatterExemptions {
-		if exemption.kind == fpgKindBaseline &&
-			(exemption.owner == "" || exemption.removeWhen == "") {
-			t.Errorf("baseline entry %s names no owner or removal trigger", exemption.path)
-		}
-	}
-}
+	})
+})

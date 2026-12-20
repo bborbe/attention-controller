@@ -44,7 +44,7 @@ endif
 # another file, so the guard's own run must carry -count=1.
 .PHONY: test-frontmatter-guard
 test-frontmatter-guard:
-	go test -mod=mod -count=1 -run TestFrontmatterProbeGuard .
+	go test -mod=mod -count=1 -run TestSuite -ginkgo.focus "frontmatter probe guard" .
 
 .PHONY: test
 test: test-frontmatter-guard
