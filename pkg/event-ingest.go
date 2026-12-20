@@ -1025,24 +1025,28 @@ func (j *eventIngestJob) loadCursors(
 	ctx context.Context,
 	root *os.Root,
 ) *eventIngestCursors {
+	// The mutex is held across the one-time read so two concurrent passes
+	// cannot each load and hand out different cursor objects.
 	j.cursorsMu.Lock()
+	defer j.cursorsMu.Unlock()
 	if j.cursorsLoaded {
-		cursors := j.cursors
-		j.cursorsMu.Unlock()
-		return cursors
+		return j.cursors
 	}
-	j.cursorsMu.Unlock()
 	cursors := &eventIngestCursors{
 		Offsets: map[string]int64{},
 		Marks:   map[string]float64{},
 	}
-	if content, err := readRootFile(root, eventIngestCursorFile); err == nil {
+	content, err := readRootFile(root, eventIngestCursorFile)
+	if err != nil && !os.IsNotExist(err) {
+		// A transient read failure is retried on the next pass rather than
+		// latched as "nothing read yet".
+		return cursors
+	}
+	if err == nil {
 		cursors = parseEventIngestCursors(content)
 	}
-	j.cursorsMu.Lock()
 	j.cursors = cursors
 	j.cursorsLoaded = true
-	j.cursorsMu.Unlock()
 	_ = ctx
 	return cursors
 }

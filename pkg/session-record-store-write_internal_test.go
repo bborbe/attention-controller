@@ -100,16 +100,34 @@ var _ = Describe("sessionRecordStore write coalescing", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		// The tick runs before the refresh interval has passed: the scan cannot
-		// see the deferred record on disk, so the snapshot must keep it.
+		// see the deferred record on disk, so the snapshot must keep it. List
+		// reads the snapshot (not pending), so a missing pending merge fails here.
 		Expect(store.tick(ctx)).To(Succeed())
-		read, found, err := store.Get(ctx, record().SessionID)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(found).To(BeTrue())
-		Expect(read.ObservedAt).To(Equal(deferred.ObservedAt))
-
 		all, err := store.List(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(all).To(HaveLen(1))
+		Expect(all[0].ObservedAt).To(Equal(deferred.ObservedAt))
+	})
+
+	It("flushes a deferred record when Run stops", func() {
+		first, err := store.WriteObserved(ctx, record())
+		Expect(err).NotTo(HaveOccurred())
+
+		now = now.Add(stdtime.Second)
+		deferred, err := store.WriteObserved(ctx, record())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(onDisk(record().SessionID).ObservedAt).To(Equal(first.ObservedAt))
+
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			Expect(store.Run(runCtx)).To(Succeed())
+		}()
+		cancel()
+		Eventually(done, stdtime.Second).Should(BeClosed())
+		Expect(onDisk(record().SessionID).ObservedAt).To(Equal(deferred.ObservedAt))
 	})
 
 	It("compares records by value across every field", func() {
@@ -136,7 +154,7 @@ var _ = Describe("sessionRecordStore write coalescing", func() {
 			Options: []string{"a", "c"},
 		}
 		Expect(sameSessionRecordContent(left, changed)).To(BeFalse())
-		Expect(sameSessionRecordContent(left, changed)).To(BeFalse())
+		Expect(sameSessionRecord(left, changed)).To(BeFalse())
 
 		later := left
 		later.ObservedAt = libtime.DateTime(now.Add(stdtime.Second))

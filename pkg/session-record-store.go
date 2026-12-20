@@ -549,7 +549,9 @@ func (s *sessionRecordStore) flushPending(ctx context.Context, force bool) {
 	}
 	now := s.now.Now().Time()
 	for sessionID, record := range s.pending {
-		if ctx.Err() != nil {
+		// On shutdown (force) the context is already cancelled and the flush is
+		// the last thing the loop does; a mid-loop cancel stops only a tick flush.
+		if !force && ctx.Err() != nil {
 			return
 		}
 		if !force &&

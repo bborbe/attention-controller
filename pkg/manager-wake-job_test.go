@@ -1210,6 +1210,34 @@ var _ = Describe("manager wake job", func() {
 		},
 	)
 
+	It("TestChangeSignalsWithinTheFloorCoalesceToOnePass", func() {
+		oneManager()
+		store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+		changes := make(chan struct{}, 1)
+		notifier.SubscribeReturns(changes, func() {})
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			_ = newJob(pkg.WithManagerWakeInterval(stdtime.Hour)).Run(runCtx)
+		}()
+		Eventually(notifier.SubscribeCallCount).Should(Equal(1))
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(1))
+
+		// A burst of signals inside the 1 s floor runs no extra pass immediately.
+		changes <- struct{}{}
+		changes <- struct{}{}
+		Consistently(store.ReadCallCount, 300*stdtime.Millisecond).Should(Equal(1))
+
+		// The deferred pass runs once the floor has passed.
+		Eventually(store.ReadCallCount, 2*stdtime.Second).Should(BeNumerically(">=", 2))
+		cancel()
+		Eventually(done).Should(BeClosed())
+	})
+
 	It("TestRestartReTypesOnce — a fresh process re-types the kept set once", func() {
 		oneManager()
 		store.ReadReturns(pkg.Items{
