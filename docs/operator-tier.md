@@ -29,6 +29,11 @@ holds:
 - its `interrupt_class` is `pick`, its producer kind is `session`, and its payload matches one of
   the operator words below.
 
+A `permission` card is operator-tier when its stored `Target` is the operator — the
+classifier verdict recorded at push time (`permissionCardTarget`: an `operator` verdict, no
+classifier attached, a failed call, or a payload truncated at the store cap). A
+manager-targeted permission card is manager-tier and keeps `ManagerTierAnswerGrace`.
+
 A `pick` from a session whose payload matches none of the words is manager-tier and unchanged.
 Any other producer kind is unrated.
 

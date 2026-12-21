@@ -171,4 +171,28 @@ var _ = Describe("operator-tier permission card", func() {
 		Expect(released.AnsweredBy).To(Equal("attention-board"),
 			"the release write must not relabel the arm that carried the answer")
 	})
+
+	It("stamps the new arm on a fresh answer to a parked awaiting_evidence card", func() {
+		store := newStore(nil)
+		item := pushPermission(store, "Bash: rm -rf /tmp/probe", "perm-parked")
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision,
+			&pkg.Answer{
+				Kind:  pkg.OptionAnswerKind,
+				Value: "done https://github.com/bborbe/attention-controller/pull/1",
+			},
+			nil, nil,
+		)
+		Expect(err).To(BeNil())
+		parked, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(parked.State).To(Equal(pkg.AwaitingEvidenceState))
+
+		answered, err := store.Answer(
+			ctx, item.ItemID, "operator", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil(), "a fresh answer to a parked card takes the normal path")
+		Expect(answered.AnsweredBy).To(Equal("operator"),
+			"a fresh answer is not a release write and stamps its own arm")
+	})
 })

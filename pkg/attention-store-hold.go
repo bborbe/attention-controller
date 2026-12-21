@@ -377,7 +377,9 @@ func managerTierCloseAllowed(
 		// gate still inside the routine settle window: an interactive/tab gate
 		// answered in the pane never receives a manager hold and must stay
 		// closeable.
-		withinHoldWindow := time.Time(now).Sub(time.Time(item.CreatedAt)) <= routineGatePreHoldWindow
+		withinHoldWindow := time.Time(now).
+			Sub(time.Time(item.CreatedAt)) <=
+			routineGatePreHoldWindow
 		if item.ProvenanceClass == HookProvenanceClass &&
 			item.InterruptClass == ApproveInterruptClass &&
 			withinHoldWindow {
@@ -482,8 +484,11 @@ func answerTransitionAllowed(
 	// ⚠️ The release write on an already-answered permission card is exempt: it
 	// carries no new answer, only the resolver the delivery arm attaches after
 	// delivering the answer the operator already gave. Refusing it would leave
-	// every held operator answer unsettled.
-	releaseWrite := item.AnswerMechanism == PermissionAnswerMechanism && item.AnsweredAt != nil
+	// every held operator answer unsettled. A fresh answer to a parked
+	// `awaiting_evidence` card is NOT a release write — it settles the parked
+	// card and takes the ordinary operator-tier gate.
+	releaseWrite := item.AnswerMechanism == PermissionAnswerMechanism &&
+		item.AnsweredAt != nil && item.State != AwaitingEvidenceState
 	if !releaseWrite && operatorTierLowerArmRefused(item, answeredBy, false) {
 		return errors.Wrapf(
 			ctx,
