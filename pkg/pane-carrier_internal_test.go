@@ -18,10 +18,12 @@ import (
 // fakePaneWriter is a scripted PaneTextWriter.
 type fakePaneWriter struct {
 	sessionTTY map[string]string
-	entries    map[string]SessionEntry
-	panes      map[int]Pane
-	listErr    error
-	composer   map[int]ComposerState
+	// sessionPanes scripts the wrapper's session→pane resolver.
+	sessionPanes map[string]SessionPaneResult
+	entries      map[string]SessionEntry
+	panes        map[int]Pane
+	listErr      error
+	composer     map[int]ComposerState
 	// composerLine is the text the composer holds when it is busy.
 	composerLine map[int]string
 	// swallowEnter models the TUI dropping the `\r`: the composer keeps the
@@ -184,6 +186,10 @@ func (f *fakePaneWriter) ListPanes(_ context.Context) (map[int]Pane, error) {
 
 func (f *fakePaneWriter) SessionTTY(_ context.Context, sessionID string) string {
 	return f.sessionTTY[sessionID]
+}
+
+func (f *fakePaneWriter) SessionPane(_ context.Context, sessionID string) SessionPaneResult {
+	return f.sessionPanes[sessionID]
 }
 
 func (f *fakePaneWriter) SessionEntry(_ context.Context, sessionID string) (SessionEntry, bool) {
@@ -389,6 +395,44 @@ var _ = Describe("pane carrier", func() {
 			verdict, _, reason := carrier.Locate(ctx, delivery)
 			Expect(verdict).To(Equal(DeliveryRefuse))
 			Expect(reason).To(HavePrefix("no pane on " + tty))
+		})
+	})
+
+	// Under dtach the claude process tty is the dtach pty while the pane tty is
+	// the dtach attach client's tty, so the tty-equality join cannot match. The
+	// wrapper's own session→pane resolver knows the attach client.
+	Describe("a dtach-held session", func() {
+		const (
+			claudeTTY = "/dev/ttys040"
+			paneTTY   = "/dev/ttys029"
+		)
+		BeforeEach(func() {
+			writer.sessionTTY = map[string]string{sessionID: claudeTTY}
+			writer.panes = map[int]Pane{
+				5: {PaneID: 5, TTYName: paneTTY},
+			}
+			writer.composer = map[int]ComposerState{17: ComposerEmpty}
+		})
+
+		It("resolves through the wrapper session pane when the claude tty differs from the pane tty", func() {
+			writer.sessionPanes = map[string]SessionPaneResult{
+				sessionID: {PaneID: 17, Found: true},
+			}
+			verdict, pane, reason := carrier.Locate(ctx, delivery)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(pane).To(Equal(17))
+			Expect(reason).To(ContainSubstring("via the wrapper session pane"))
+			Expect(delivery.Pane).To(Equal(17))
+		})
+
+		It("refuses on the claude tty when the wrapper resolves no pane", func() {
+			writer.sessionPanes = map[string]SessionPaneResult{
+				sessionID: {Found: false, Reason: `no-pane: session "x" has no pane`},
+			}
+			verdict, pane, reason := carrier.Locate(ctx, delivery)
+			Expect(verdict).To(Equal(DeliveryRefuse))
+			Expect(pane).To(Equal(0))
+			Expect(reason).To(HavePrefix("no pane on " + claudeTTY))
 		})
 	})
 
