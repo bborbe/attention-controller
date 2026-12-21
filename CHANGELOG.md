@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: **reword the two comment lines in `pkg/provenance.go` and `pkg/sweep-gate-owner.go` that named the fixture's frontmatter helpers, so the canonical frontmatter grep returns zero files in attention-controller — no behavior change.** The comments now say "the fixture's frontmatter list reader" and "the fixture's scalar reader" and keep the same explanation (goals key read as quoted Obsidian wikilinks; raw scalar passed through so an explicit YAML null reads as `null` and a tilde as `~`). Change set: `pkg/provenance.go`, `pkg/sweep-gate-owner.go`, `CHANGELOG.md`. Task: f0c048c7-079f-4f49-8077-ec0248473477
+
 ## v0.170.4
 
 - fix: **the board's default "Hide all answered" level hides every answered card, including one answered seconds ago.** A ten-minute window (`isJustAnswered`, added with the dtach delivery fix) kept a freshly answered store-held card on the default view, so the operator's queue showed cards that could no longer be answered — measured 2026-12-21, cards answered 12 s to 4 min earlier rendered with their `answered:` line. `hiddenByHideLevel` now parks every store-held and submitted card at `all`; a failed delivery still surfaces in the delivery badge with its reason and under `hide=none`. The store is unchanged. Change set: `frontend/src/itemView.ts`, `frontend/src/itemView.test.ts`, `frontend/src/App.test.tsx`, `docs/attention-item-flagging.md`. Task: 2117caa0-f300-4eea-b9c9-c9b2a56d6743
