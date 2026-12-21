@@ -166,6 +166,33 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 		Expect(afterTwo.AnsweredAt).NotTo(BeNil())
 	})
 
+	It("does not settle an approved command-approval card on a failed attempt from another carrier", func() {
+		item := commandApprovalCard(&pkg.Answer{
+			Kind:  pkg.OptionAnswerKind,
+			Value: pkg.CommandApprovalApproveLabel,
+		})
+		// A legacy watcher-arm failed record (the old pane delivery) is not a
+		// consumer outcome: settling on it would clear the card out of the open
+		// set before the executor runs the command.
+		_, err := store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			"attention-watcher",
+			pkg.FailedOutcome,
+			"pane delivery failed",
+			sessionID,
+		)
+		Expect(err).To(BeNil())
+		job := jobAt(pastBound(item))
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		after, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(after.State).To(Equal(pkg.OpenState),
+			"an attempt no approve-run consumer wrote must not settle the card")
+		Expect(after.AnsweredAt).NotTo(BeNil())
+	})
+
 	It("settles an approved command-approval card once the executor records completion", func() {
 		item := commandApprovalCard(&pkg.Answer{
 			Kind:  pkg.OptionAnswerKind,

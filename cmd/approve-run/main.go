@@ -159,7 +159,7 @@ vanished citation is never re-posted automatically.
 	// operator's next click into the session. Measured 2026-12-04 on card
 	// 2eda8418: answered and run at 13:07, reopened at 13:12 and 13:22, then
 	// delivered as "run it" at 13:28 for a command that had already run.
-	consumedCarrier = "approve-run:client"
+	consumedCarrier = pkg.CommandApprovalHelperCarrier
 )
 
 // Exit codes, read by callers and by the specs.
@@ -1152,6 +1152,17 @@ func approveChecks(
 			opts.Stdout,
 			"REFUSED: card cwd is not a directory: %q; nothing ran\n",
 			parsed.Cwd,
+		)
+		return parsedPayload{}, exitRefused, false
+	}
+	// ⚠️ The secret-print guard is re-applied here, not only when the helper
+	// composes a command: a card posted by another producer under the
+	// command-approval prefix reaches this check without passing run()'s.
+	if secretLeakRe.MatchString(parsed.Cmd) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: card %s carries a command that prints Secret/ConfigMap values; nothing ran\n",
+			itemID,
 		)
 		return parsedPayload{}, exitRefused, false
 	}

@@ -462,22 +462,29 @@ func (j *attentionWatcherJob) handleCommandApprovalHeld(ctx context.Context, ite
 // commandApprovalTerminal reports whether the delivery report shows the
 // command-approval card's answer reached its consumer and reached an end: the
 // helper's delivered record, or the executor's completed / failed / expired
-// outcome. approved, accepted and executing are in-flight — the card stays
-// held while the executor advances it.
+// outcome.
+//
+// ⚠️ Scoped to the CONSUMER's own carrier. An unscoped status read would
+// settle an approved card on an attempt no consumer wrote — a legacy
+// watcher-arm `failed` record from the old pane delivery, or a
+// `not_deliverable` status derived from the item's shape — clearing the card
+// out of the open set the executor reads before the command ever runs. approved,
+// accepted and executing are in-flight: the card stays held while the executor
+// advances it.
 func commandApprovalTerminal(report *DeliveryReport) bool {
 	if report == nil {
 		return false
 	}
-	switch report.Status {
-	case DeliveredStatus,
-		CompletedStatus,
-		FailedStatus,
-		ExpiredStatus,
-		NotDeliverableStatus:
-		return true
-	default:
-		return false
+	switch report.Carrier {
+	case CommandApprovalHelperCarrier:
+		return report.Status == DeliveredStatus || report.Status == NotDeliverableStatus
+	case CommandApprovalExecutorCarrier:
+		switch report.Status {
+		case CompletedStatus, FailedStatus, ExpiredStatus, NotDeliverableStatus:
+			return true
+		}
 	}
+	return false
 }
 
 // settleNonDeliverableHeld settles a held card that no delivery arm can ever

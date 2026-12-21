@@ -134,8 +134,17 @@ running the command twice. A card left in `executing` with no consumed record
 crashed before `markUsed`; the command never started, so it runs.
 
 The attention watcher skips command-approval cards as pane deliveries and owns
-their hold bound: it settles a card whose report is terminal (`delivered` from
-the helper, `completed` / `failed` / `expired` from the executor) and a
-declined / hidden / skipped answer at once; an approved answer no consumer has
-recorded yet stays held on the board (never marked undeliverable, never
-reopened), so the answer waits for the executor instead of being cleared.
+their hold bound: it settles a card whose report is terminal from a consumer's
+own carrier — `delivered` under `approve-run:client` from the helper, or
+`completed` / `failed` / `expired` under `approve-run:executor` from the
+executor (or the `not_deliverable` status derived for those carrier records) —
+and a declined / hidden / skipped answer at once; an approved answer no
+consumer has recorded yet stays held on the board (never marked undeliverable,
+never reopened), so the answer waits for the executor instead of being cleared.
+A `failed` attempt from another carrier or a shape-derived `not_deliverable`
+never settles it.
+
+The executor claims a card atomically: under the key's lock it re-checks the
+consumed record and the live-helper gate, then writes `executing`, `used_at`
+and the consumed entry together before the command runs, so the check and the
+write cannot interleave with the helper or a second executor process.

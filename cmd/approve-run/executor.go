@@ -17,7 +17,7 @@ import (
 
 // executorIdentity names the resident executor in the delivery trail of a card
 // it ran after the helper's wait elapsed.
-const executorIdentity = "approve-run:executor"
+const executorIdentity = pkg.CommandApprovalExecutorCarrier
 
 // execState is the executor's lifecycle state for one card, kept in the key's
 // state record (state.ExecState).
@@ -206,10 +206,73 @@ func executorRecord(
 	)
 }
 
-// executorExecute validates the approved card, records `executing`, writes the
-// consumed record BEFORE the command runs, runs it, and records `completed`
-// with the exit code. A crash after markUsed but before `completed` leaves the
-// consumed record in place, so the next pass reconciles instead of re-running.
+// claimForExecution atomically claims the card for execution and writes the
+// consumed record in ONE critical section under the key's lock: it re-checks
+// that the card is not already consumed and that no live helper is waiting,
+// then sets `executing`, `used_at` and the consumed entry together. The
+// evidence log is appended after the lock is released.
+//
+// ⚠️ The check and the write must be one locked step. Checking consumed in one
+// lock and writing it in another leaves a window where the helper (or a second
+// executor process) can consume the same card between them, and both would run
+// the command. It also means a crash can never leave `executing` recorded
+// without the consumed record that reconciles it.
+//
+// Reports whether this process now owns the run.
+func claimForExecution(
+	ctx context.Context,
+	opts options,
+	key, itemID, payload string,
+) (bool, error) {
+	var (
+		claimed bool
+		entry   consumedRecord
+	)
+	err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		if consumedForItem(opts.StateDir, key, *record, itemID) {
+			return
+		}
+		if helperWaiting(*record) {
+			return
+		}
+		usedAt := nowISO(opts.Clock.Now())
+		record.ItemID = itemID
+		record.UsedAt = usedAt
+		record.ExecItemID = itemID
+		record.ExecState = execStateExecuting
+		if payload != "" {
+			entry = consumedRecord{
+				Payload: payloadFingerprint(payload),
+				ItemID:  itemID,
+				UsedAt:  usedAt,
+			}
+			record.Consumed = appendConsumed(record.Consumed, entry)
+		}
+		claimed = true
+	})
+	if err != nil {
+		return false, err
+	}
+	if claimed && payload != "" {
+		// ⚠️ The evidence log is written OUTSIDE the record file on purpose, so a
+		// later clear of <key>.json cannot erase the proof that this payload ran.
+		if err := appendConsumedEvidence(ctx, opts.StateDir, key, entry); err != nil {
+			fmt.Fprintf(
+				opts.Stderr,
+				"WARNING: record consumed evidence for %s failed: %v\n",
+				itemID,
+				err,
+			)
+		}
+	}
+	return claimed, nil
+}
+
+// executorExecute validates the approved card, claims it atomically (setting
+// `executing` and the consumed record together BEFORE the command runs), runs
+// it, and records `completed` with the exit code. A crash after the claim but
+// before `completed` leaves the consumed record in place, so the next pass
+// reconciles instead of re-running.
 func executorExecute(
 	ctx context.Context,
 	opts options,
@@ -222,17 +285,20 @@ func executorExecute(
 			pkg.FailedOutcome, "approve-run checks refused the card; nothing ran")
 		return
 	}
-	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
-		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
+	claimed, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
+	if err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: claim %s: %v\n", itemID, err)
 		return
 	}
-	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
-		record.ExecItemID = itemID
-		record.ExecState = execStateExecuting
-	}); err != nil {
-		fmt.Fprintf(opts.Stderr, "FAILED: save state for %s: %v\n", itemID, err)
+	if !claimed {
+		// consumed by another path, or a helper is still waiting: do not run.
+		return
 	}
-	markUsed(ctx, opts.StateDir, key, itemID, string(item.Payload))
+	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
+		// The card is claimed and consumed; the board trail is best-effort here so
+		// the approved command still runs.
+		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
+	}
 	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
 	runRC, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {

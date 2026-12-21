@@ -361,6 +361,56 @@ var _ = Describe("approve-run executor", func() {
 		}))
 	})
 
+	It("claims a card atomically: executing and consumed are written together", func() {
+		key := stateKey("echo hi", dir)
+		itemID := testItemID
+		payload := renderPayload("echo hi", dir, "")
+		claimed, err := claimForExecution(ctx, newOptions(), key, itemID, payload)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claimed).To(BeTrue())
+		record := loadState(dir, key)
+		Expect(record.ExecState).To(Equal(execStateExecuting))
+		Expect(record.UsedAt).NotTo(BeEmpty())
+		Expect(consumedForItem(dir, key, record, itemID)).To(BeTrue())
+
+		// a second claim on the same card loses: it is already consumed
+		claimed, err = claimForExecution(ctx, newOptions(), key, itemID, payload)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claimed).To(BeFalse())
+	})
+
+	It("does not claim a card while a live helper is waiting", func() {
+		key := stateKey("echo hi", dir)
+		record := loadState(dir, key)
+		record.HelperPID = os.Getpid()
+		Expect(saveState(ctx, dir, key, record)).To(Succeed())
+
+		claimed, err := claimForExecution(
+			ctx, newOptions(), key, testItemID, renderPayload("echo hi", dir, ""),
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claimed).To(BeFalse())
+		Expect(loadState(dir, key).ExecState).To(BeEmpty())
+	})
+
+	It("refuses a card whose command prints Secret/ConfigMap values", func() {
+		card := approveRunCard("kubectl get secret foo -o yaml", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		executorPass(ctx, opts) // refused
+
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
+			pkg.ApprovedOutcome, pkg.AcceptedOutcome, pkg.FailedOutcome,
+		}))
+		Expect(loadState(dir, stateKey("kubectl get secret foo -o yaml", dir)).ExecState).
+			To(Equal(execStateRefused))
+	})
+
 	It("records helper_pid on a -resume of a cited card with no state record", func() {
 		card := approveRunCard("echo hi", dir, "")
 		card.AnsweredAt = nil

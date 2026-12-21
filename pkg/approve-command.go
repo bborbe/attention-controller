@@ -32,10 +32,21 @@ const CommandApprovalDedupPrefix = "command-approval:"
 // recommended option and only an answer starting with it runs anything.
 const CommandApprovalApproveLabel = "run it"
 
+// CommandApprovalHelperCarrier is the delivery-attempt carrier the in-wait
+// approve-run helper records when it consumes an approved card.
+const CommandApprovalHelperCarrier = "approve-run:client"
+
+// CommandApprovalExecutorCarrier is the delivery-attempt carrier the resident
+// approve-run executor records its lifecycle outcomes under.
+const CommandApprovalExecutorCarrier = "approve-run:executor"
+
 // isCommandApprovalCard reports whether the item is an approve-run card whose
-// answer the approve-run helper or its resident executor consumes.
+// answer the approve-run helper or its resident executor consumes. Both the
+// dedup-key prefix and the approve interrupt class must match, the same
+// predicate the executor's isApproveRunCard applies.
 func isCommandApprovalCard(item Item) bool {
-	return strings.HasPrefix(string(item.DedupKey), CommandApprovalDedupPrefix)
+	return strings.HasPrefix(string(item.DedupKey), CommandApprovalDedupPrefix) &&
+		item.InterruptClass == ApproveInterruptClass
 }
 
 // commandApprovalAnswerApproved reports whether the card's answer is the
