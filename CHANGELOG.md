@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: **bump the frontend dev dependency `jsdom` 25.0.1 → 31.3.0 so `parse5` resolves to 8.1.1, clearing GHSA-wp8c-jm64-5g84 flagged by `osv-scanner` in CI.** `jsdom` 31.3.0 requires Node `^22.22.2 || ^24.15.0 || >=26.0.0` (local Node v26.15.1; the release workflow uses Node 22); frontend unit tests 75/75 pass and `npm run build` succeeds. Change set: `frontend/package.json`, `frontend/package-lock.json`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
+
 ## v0.170.10
 
 - perf: **the who-needs-me read reuses the event-ingest full-pass state-dir listing instead of scanning the ~9k-entry directory per request.** In the 2026-12-21 18:50 30 s profile of v0.170.8 `whoNeedsMeReader.Read` was 0.64 s (12.85%) → `buildSections` 0.55 → `loadNeeds` 0.21 → `cachedDirEntries` → `bulkScanDirPlatform` 0.16 s (one getattrlistbulk syscall over ~9k entries); the event-ingest full pass (every 300 s) already scans the same directory. Both now share one `stateDirListing` (`pkg/state-dir-listing.go`): the full pass refreshes it and `whoNeedsMeCaches.cachedDirEntries` reuses it while younger than `whoNeedsMeDirCacheTTL` (30 s → 300 s), merging the session ids the hook appends to `hot.jsonl` since the listing was taken (each named `.events.jsonl` stat-ed directly) so a new session's log is still seen without a directory walk. Create/delete visibility for `.tool.json`/`.needs.json` markers is bounded by the 300 s full-pass interval (the authoritative gates come from the attention store). Change set: `pkg/state-dir-listing.go`, `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-dircache_internal_test.go`, `pkg/event-ingest.go`, `pkg/event-prune.go`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
