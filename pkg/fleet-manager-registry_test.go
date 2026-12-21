@@ -80,7 +80,7 @@ var _ = Describe("fleet manager registry", func() {
 		Expect(registry.Registrations(context.Background())).To(HaveLen(1),
 			"a second pass within the TTL re-read the directory")
 
-		now = libtime.DateTime(stdtime.Time(now).Add(31 * stdtime.Second))
+		now = libtime.DateTime(stdtime.Time(now).Add(121 * stdtime.Second))
 		Expect(registry.Registrations(context.Background())).To(HaveLen(2),
 			"the cache did not refresh after the TTL elapsed")
 	})
