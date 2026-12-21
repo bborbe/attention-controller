@@ -590,8 +590,7 @@ func (s *UnforwardedClosersScanner) idleFinding(
 		return nil
 	}
 	transcript := s.safeTranscript(asString(record["transcript"]))
-	message := finalAssistantMessage(ctx, transcript, at, s.transcripts)
-	ask := waitingAsk(message)
+	ask := finalAssistantAsk(ctx, transcript, at, s.transcripts)
 	if ask == "" {
 		return nil
 	}
@@ -755,9 +754,10 @@ func (s *UnforwardedClosersScanner) safeTranscript(path string) string {
 	return resolved
 }
 
-// finalAssistantMessage returns the last assistant text at or before `at`
-// (+1 s slack), or "" when the transcript cannot be read.
-func finalAssistantMessage(
+// finalAssistantAsk returns the waiting ask of the last assistant message at or
+// before `at` (+1 s slack), or "" when the transcript cannot be read or that
+// message owns no waiting ask.
+func finalAssistantAsk(
 	ctx context.Context,
 	path string,
 	at float64,
@@ -766,14 +766,7 @@ func finalAssistantMessage(
 	if path == "" {
 		return ""
 	}
-	messages := transcripts.Messages(ctx, path)
-	index := sort.Search(len(messages), func(i int) bool {
-		return messages[i].At > at+1
-	})
-	if index == 0 {
-		return ""
-	}
-	return messages[index-1].Text
+	return transcripts.FinalAsk(ctx, path, at)
 }
 
 // readAssistantMessagesFrom parses one open transcript's assistant text
