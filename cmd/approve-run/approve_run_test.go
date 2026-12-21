@@ -41,12 +41,37 @@ func (c *fakeClock) Timer(time.Duration) <-chan time.Time {
 
 // fakeStore is a recording storeClient.
 type fakeStore struct {
-	getFunc   func(context.Context, pkg.ItemID) (*pkg.Item, error)
-	postFunc  func(context.Context, pkg.PushRequest) (pkg.Item, error)
-	posts     []pkg.PushRequest
-	gets      []pkg.ItemID
-	attempts  []attemptCall
-	recordErr error
+	getFunc      func(context.Context, pkg.ItemID) (*pkg.Item, error)
+	postFunc     func(context.Context, pkg.PushRequest) (pkg.Item, error)
+	listFunc     func(context.Context) ([]pkg.Item, error)
+	deliveryFunc func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
+	posts        []pkg.PushRequest
+	gets         []pkg.ItemID
+	lists        int
+	attempts     []attemptCall
+	recordErr    error
+}
+
+// Delivery returns the configured report, or an absent-attempt report when
+// unset — the shape the store's attempt route returns for a card with no
+// attempt yet.
+func (s *fakeStore) Delivery(
+	ctx context.Context,
+	itemID pkg.ItemID,
+) (*pkg.DeliveryReport, error) {
+	if s.deliveryFunc != nil {
+		return s.deliveryFunc(ctx, itemID)
+	}
+	return &pkg.DeliveryReport{Status: pkg.NeverAttemptedStatus}, nil
+}
+
+// List returns the configured items, or an empty list.
+func (s *fakeStore) List(ctx context.Context) ([]pkg.Item, error) {
+	s.lists++
+	if s.listFunc != nil {
+		return s.listFunc(ctx)
+	}
+	return nil, nil
 }
 
 // attemptCall is one RecordAttempt invocation, kept so a spec can prove the

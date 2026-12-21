@@ -85,6 +85,10 @@ func (w *fakeMenuWriter) ListPanes(_ context.Context) (map[int]pkg.Pane, error) 
 
 func (w *fakeMenuWriter) SessionTTY(_ context.Context, _ string) string { return "" }
 
+func (w *fakeMenuWriter) SessionPane(_ context.Context, _ string) pkg.SessionPaneResult {
+	return pkg.SessionPaneResult{}
+}
+
 func (w *fakeMenuWriter) SessionEntry(_ context.Context, _ string) (pkg.SessionEntry, bool) {
 	return pkg.SessionEntry{}, false
 }

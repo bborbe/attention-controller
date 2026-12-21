@@ -30,12 +30,15 @@ coupling between them**. Each has its own query parameter, and each parameter na
 **The answered filter has three levels, each hiding strictly more than the one before.** The
 parameter names the set that is hidden. ⚠️ 2026-12-18: the default `all` hides store-held
 cards again on the operator's report that stale failed/expired held cards filled the board;
-PR #669's held-card visibility change is intentionally reversed here, and a scoped
-"just-answered card stays visible" exception is a separate follow-up.
+PR #669's held-card visibility change is intentionally reversed here. 2026-12-20: the scoped
+"just-answered card stays visible" exception is implemented — a store-held card answered
+within `JUST_ANSWERED_MS` (10 min, `frontend/src/itemView.ts`) stays visible at the default
+level with its delivery reason, so a failed answer does not vanish from the queue; a stale
+held card stays hidden.
 
 | `hide` value | Hidden set |
 |---|---|
-| absent or `all` | every answered card: store-held (`state: open` + `answered_at`) and submitted (`state: answered`) |
+| absent or `all` | every answered card: store-held (`state: open` + `answered_at`) and submitted (`state: answered`) — except a just-answered store-held card (answered within `JUST_ANSWERED_MS`), which stays visible with its delivery reason |
 | `pending` | store-held cards only — answered but not yet delivered; submitted records stay visible |
 | `none` | nothing — show all cards |
 

@@ -133,6 +133,11 @@ type PaneTextWriter interface {
 	// process with no tty — and the caller must not treat them alike.
 	SessionTTY(ctx context.Context, sessionID string) string
 
+	// SessionPane asks the wrapper which pane holds the session's terminal. Found is
+	// false when the wrapper resolves no pane (detached dtach session, no registry
+	// entry, or an unreadable answer).
+	SessionPane(ctx context.Context, sessionID string) SessionPaneResult
+
 	// SessionEntry returns the session's registry record, or false when there is
 	// none. The delivery path needs the pid (is the process alive?), the
 	// entrypoint (is the session pane-less by construction?) and the cwd (the
@@ -645,6 +650,19 @@ func (w *wrapperPaneTextWriter) SessionTTY(ctx context.Context, sessionID string
 		return "/dev/" + tty
 	}
 	return tty
+}
+
+// SessionPane asks the wrapper which pane holds the session's terminal.
+func (w *wrapperPaneTextWriter) SessionPane(
+	ctx context.Context,
+	sessionID string,
+) SessionPaneResult {
+	res, err := w.client.SessionPane(ctx, sessionID)
+	if err != nil {
+		glog.V(2).Infof("session pane %s failed: %v", sessionID, err)
+		return SessionPaneResult{}
+	}
+	return res
 }
 
 // sessionsDir is where the session registry lives. It is a method so a spec can
