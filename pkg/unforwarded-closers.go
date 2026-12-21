@@ -777,10 +777,12 @@ func finalAssistantMessage(
 }
 
 // readAssistantMessagesFrom parses one open transcript's assistant text
-// messages, sorted by timestamp.
+// messages, sorted by timestamp. It parses only complete lines (those ending in
+// a newline): a trailing partial line is left for the next read, so a full read
+// and an incremental tail read of the same file agree on what a line is.
 //
 // ⚠️ `complete` is false when the scan could not finish — a canceled context or
-// a scanner error. The caller still receives the messages parsed so far, but must
+// a read error. The caller still receives the messages parsed so far, but must
 // not retain them: a partial reading cached under a `(size, mtime)` stamp would
 // answer every later pass with an incomplete list, and a truncated list reads as
 // "nothing was lost", which is the one failure this job exists to prevent.
@@ -788,40 +790,38 @@ func readAssistantMessagesFrom(
 	ctx context.Context,
 	fh *os.File,
 ) ([]unforwardedTranscriptMessage, bool) {
-	messages := make([]unforwardedTranscriptMessage, 0, 8)
-	scanner := newLineScanner(fh)
-	for scanner.Scan() {
-		if err := checkCanceled(ctx); err != nil {
-			return messages, false
-		}
-		line := scanner.Bytes()
-		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"text"`)) {
-			continue
-		}
-		var record map[string]any
-		if json.Unmarshal(line, &record) != nil {
-			continue
-		}
-		if asString(record["type"]) != "assistant" {
-			continue
-		}
-		at, ok := transcriptEpoch(record["timestamp"])
-		if !ok {
-			continue
-		}
-		text := messageText(record["message"])
-		if strings.TrimSpace(text) == "" {
-			continue
-		}
-		messages = append(messages, unforwardedTranscriptMessage{At: at, Text: text})
-	}
-	if err := scanner.Err(); err != nil {
+	messages, _, complete := readAssistantMessagesTail(ctx, fh, 0)
+	if !complete {
 		return messages, false
 	}
 	sort.SliceStable(messages, func(i int, j int) bool {
 		return messages[i].At < messages[j].At
 	})
 	return messages, true
+}
+
+// parseAssistantMessageLine parses one transcript line into its assistant text
+// message, reporting false for any other record.
+func parseAssistantMessageLine(line []byte) (unforwardedTranscriptMessage, bool) {
+	if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"text"`)) {
+		return unforwardedTranscriptMessage{}, false
+	}
+	var record map[string]any
+	if json.Unmarshal(line, &record) != nil {
+		return unforwardedTranscriptMessage{}, false
+	}
+	if asString(record["type"]) != "assistant" {
+		return unforwardedTranscriptMessage{}, false
+	}
+	at, ok := transcriptEpoch(record["timestamp"])
+	if !ok {
+		return unforwardedTranscriptMessage{}, false
+	}
+	text := messageText(record["message"])
+	if strings.TrimSpace(text) == "" {
+		return unforwardedTranscriptMessage{}, false
+	}
+	return unforwardedTranscriptMessage{At: at, Text: text}, true
 }
 
 // messageText joins a transcript record's assistant text content blocks.

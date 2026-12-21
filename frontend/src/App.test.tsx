@@ -136,6 +136,34 @@ describe("App answered hide levels", () => {
     expect(new URLSearchParams(window.location.search).get("hide")).toBeNull();
   });
 
+  it("keeps a just-answered card whose delivery failed visible at the default level with its reason", async () => {
+    const answeredAt = new Date(Date.now() - 60 * 1000).toISOString();
+    const failed = boardItem("just", {
+      answered_at: answeredAt,
+      board: {
+        ...boardViewOf({ item_id: "just" } as BoardItem),
+        delivery_status: "failed",
+        undeliverable: true,
+        delivery_reason: "no pane on /dev/ttys096 for session 1da93b8e",
+      },
+    });
+    stubBoard([failed, boardItem("open")]);
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("li.item")).not.toBeNull());
+
+    expect(visibleIDs(container)).toEqual(["just", "open"]);
+    expect(container.querySelector(".delivery-undeliverable")?.textContent).toContain(
+      "no pane on /dev/ttys096 for session 1da93b8e",
+    );
+  });
+
+  it("hides a stale held card again at the default level", async () => {
+    stubBoard(population());
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("li.item")).not.toBeNull());
+    expect(visibleIDs(container)).toEqual(["open"]);
+  });
+
   it("restores the selected level from the URL on reload", async () => {
     window.history.replaceState(null, "", "/?hide=pending");
     stubBoard(population());

@@ -6,8 +6,10 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	stdtime "time"
 
 	"github.com/bborbe/errors"
 	"github.com/bborbe/validation"
@@ -76,6 +78,102 @@ var _ = Describe("readRootFileFrom", func() {
 		Expect(err).To(BeNil())
 		Expect(start).To(Equal(int64(0)))
 		Expect(string(content)).To(Equal("one\ntwo\n"))
+	})
+})
+
+// The job is the only writer of its cursor file, so the parsed cursors stay in
+// memory across passes: re-reading and unmarshalling the file on every 2 s tick
+// was 0.07 s per 30 s of CPU (measured 2026-12-20).
+var _ = Describe("eventIngestJob cursor cache", func() {
+	var ctx context.Context
+	var stateDir string
+	var sink *ingestWatcherSink
+
+	write := func(name, content string) {
+		Expect(os.WriteFile(filepath.Join(stateDir, name), []byte(content), 0o600)).To(Succeed())
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		stateDir = GinkgoT().TempDir()
+		sink = &ingestWatcherSink{}
+	})
+
+	It("keeps the parsed cursors in memory instead of re-reading the file every pass", func() {
+		line := `{"item_id":"i1","session_id":"s1","type":"open","kind":"permission","ts":100}` + "\n"
+		write("s1.events.jsonl", line)
+		body, err := json.Marshal(eventIngestCursors{
+			Offsets: map[string]int64{"s1.events.jsonl": int64(len(line))},
+			Marks:   map[string]float64{},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		write(eventIngestCursorFile, string(body))
+
+		job := NewEventIngestJob(stateDir, sink, nil, stdtime.Hour)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(BeEmpty())
+
+		// A rewrite of the cursor file on disk is not re-read: the in-memory
+		// cursors are authoritative for this job.
+		write(eventIngestCursorFile, `{"offsets":{},"marks":{}}`)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(BeEmpty())
+	})
+
+	It("retries a transient cursor read error instead of latching empty cursors", func() {
+		line := `{"item_id":"i1","session_id":"s1","type":"open","kind":"permission","ts":100}` + "\n"
+		write("s1.events.jsonl", line)
+		// A directory where the cursor file belongs makes the read fail
+		// transiently (EISDIR, not "absent").
+		Expect(os.Mkdir(filepath.Join(stateDir, eventIngestCursorFile), 0o755)).To(Succeed())
+
+		job := NewEventIngestJob(stateDir, sink, nil, stdtime.Hour)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"i1"}))
+
+		// The cursor file becomes readable: the next pass must load it and see
+		// the event log already at its cursor, not re-forward the record.
+		Expect(os.Remove(filepath.Join(stateDir, eventIngestCursorFile))).To(Succeed())
+		body, err := json.Marshal(eventIngestCursors{
+			Offsets: map[string]int64{"s1.events.jsonl": int64(len(line))},
+			Marks:   map[string]float64{},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		write(eventIngestCursorFile, string(body))
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(HaveLen(1))
+	})
+
+	It("saves the cursor file at most once per save interval", func() {
+		line := `{"item_id":"i1","session_id":"s1","type":"open","kind":"permission","ts":100}` + "\n"
+		write("s1.events.jsonl", line)
+		readOffsets := func() int64 {
+			content, err := os.ReadFile(filepath.Join(stateDir, eventIngestCursorFile))
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			var cursors eventIngestCursors
+			ExpectWithOffset(1, json.Unmarshal(content, &cursors)).To(Succeed())
+			return cursors.Offsets["s1.events.jsonl"]
+		}
+
+		job, ok := NewEventIngestJob(stateDir, sink, nil, stdtime.Hour).(*eventIngestJob)
+		Expect(ok).To(BeTrue())
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(readOffsets()).To(Equal(int64(len(line))), "the first advance writes at once")
+
+		// A second advance inside the interval stays in memory: the file keeps
+		// the earlier cursor.
+		line2 := `{"item_id":"i2","session_id":"s1","type":"open","kind":"permission","ts":101}` + "\n"
+		write("s1.events.jsonl", line+line2)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"i1", "i2"}))
+		Expect(readOffsets()).To(Equal(int64(len(line))))
+
+		// Once the interval has passed, the next pass writes the full set.
+		job.saveMu.Lock()
+		job.cursorsSavedAt = stdtime.Now().Add(-eventIngestCursorSaveInterval - stdtime.Second)
+		job.saveMu.Unlock()
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(readOffsets()).To(Equal(int64(len(line) + len(line2))))
 	})
 })
 

@@ -371,6 +371,52 @@ func managerTierCloseAllowed(
 	)
 }
 
+// managerTierCloseDeferred reports whether a REASON-BEARING close of an open,
+// UNANSWERED `permission` card held for a manager (`rule=tier-manager`) must
+// wait until the manager-tier answer grace window has elapsed.
+//
+// ⚠️ The question reconciler closes a card `question_closed` as soon as the
+// session record says the question ended. For a tier-manager held card the
+// manager answers the worker in-memory (`mcp__supervisor__answer_permission`),
+// which ends the question, while the supervisor server's store write waits out
+// the same 120 s grace window (`MANAGER_TIER_ANSWER_GRACE`) and reposts naming
+// the live invocation claim. Closing the card inside that window leaves the
+// refused answer landing on a closed card (`ITEM_CLOSED`) and the gate recorded
+// `closed` with `answered_at: null` — measured 2026-12-21 on items
+// `c88d4b33…`, `deb076…`, `4d8a8009…`. Deferring the close lets the grace-window
+// retry land the answer while the claim is live; after the window the reconciler
+// closes the card as usual.
+func managerTierCloseDeferred(
+	item Item,
+	attempt *DeliveryAttempt,
+	attemptErr error,
+	reason CloseReason,
+	now libtime.DateTime,
+) bool {
+	if reason == "" {
+		return false
+	}
+	if item.AnswerMechanism != PermissionAnswerMechanism {
+		return false
+	}
+	if item.State != OpenState || item.AnsweredAt != nil {
+		return false
+	}
+	// An unreadable trail is not evidence of a hold; fail open here, as the
+	// answer guard does.
+	if attemptErr != nil || attempt == nil {
+		return false
+	}
+	if heldCarrierOf(attempt) != routineBashRuleTierManager {
+		return false
+	}
+	base := item.CreatedAt
+	if item.AskedAt != nil {
+		base = *item.AskedAt
+	}
+	return now.Sub(base) < libtime.Duration(ManagerTierAnswerGrace)
+}
+
 // heldAnswerRefused reports whether a second answer must be refused because the
 // card is already answered but not yet settled (held).
 //
@@ -521,7 +567,13 @@ func (a *attentionStore) SettleAnswer(
 		// `delivered` would claim a delivery that never happened. It settles with
 		// `answer_delivery` left empty (the schema's "unknown"), and the board's
 		// derived status reads `not_deliverable` from the producer kind and target.
-		if !itemHasNoDeliverableSession(*item) {
+		//
+		// ⚠️ A command-approval card is the same case: its answer is consumed by
+		// the approve-run helper or executor (or declined, so nothing runs) and
+		// never delivered into a session, so stamping `delivered` here would
+		// claim a delivery that never happened. Its delivery trail carries the
+		// consumer's own outcome instead.
+		if !itemHasNoDeliverableSession(*item) && !IsCommandApprovalCard(*item) {
 			item.AnswerDelivery = DeliveredAnswerDelivery
 		}
 		if err := a.putItem(ctx, tx, *item); err != nil {

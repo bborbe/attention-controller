@@ -132,6 +132,10 @@ var _ = Describe("Event ingest watcher", func() {
 		sink = &ingestWatcherSink{}
 		done = make(chan error, 1)
 		started = false
+		// Shorten the hot-scan cadence so "tails the hot set on the next tick"
+		// specs observe it inside their 1 s Eventually.
+		eventIngestHotScanInterval = 30 * time.Millisecond
+		DeferCleanup(func() { eventIngestHotScanInterval = 10 * time.Second })
 	})
 
 	AfterEach(func() {

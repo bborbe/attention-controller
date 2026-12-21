@@ -44,6 +44,11 @@ const (
 // WITH the answer.
 const deliverPrefix = "Operator answer, via attention board:"
 
+// noPaneReasonPrefix opens the reason the pane carrier writes when no pane's
+// tty matches the session's. The watcher keys on it (recoverableBlocker and
+// parkIsNoPaneBlocker), so producer and consumers share this one literal.
+const noPaneReasonPrefix = "no pane on "
+
 // transcriptLagBytes is how far the transcript must have moved past a typing's
 // byte mark before an empty composer counts as proof the copy was SWALLOWED
 // rather than merely not yet flushed.
@@ -168,6 +173,17 @@ func (c *paneCarrier) Locate(
 	delivery *PaneDelivery,
 ) (DeliveryVerdict, int, string) {
 	return c.resolveDeliveryPane(ctx, delivery)
+}
+
+// SessionPane reports which pane holds a session's terminal, through the same
+// wrapper session→pane resolver delivery uses for dtach-wrapped sessions. The
+// delivery arm's park release check reads it to tell a live-but-detached dtach
+// session from one whose pane resolves again.
+func (c *paneCarrier) SessionPane(
+	ctx context.Context,
+	sessionID string,
+) SessionPaneResult {
+	return c.writer.SessionPane(ctx, sessionID)
 }
 
 // PaneCarrierAndLocator is what NewPaneCarrier returns: the prose carrier plus
@@ -819,6 +835,13 @@ func (c *paneCarrier) resolveDeliveryPane(
 	if delivery.Pane > 0 && c.writer.PaneTTY(ctx, delivery.Pane) == want {
 		return DeliveryOK, delivery.Pane, "ok"
 	}
+	// The wrapper's own session→pane resolver follows a dtach-wrapped session
+	// through its dtach attach client (pane tty = client tty ≠ claude tty).
+	if res := c.writer.SessionPane(ctx, delivery.SessionID); res.Found {
+		delivery.Pane = res.PaneID
+		return DeliveryOK, res.PaneID, "resolved pane " + strconv.Itoa(res.PaneID) +
+			" for session " + shortID(delivery.SessionID) + " via the wrapper session pane"
+	}
 	pane, found, reason := c.paneForSession(ctx, delivery.SessionID, want)
 	if !found {
 		if isTransientPaneReason(reason) {
@@ -910,7 +933,7 @@ func (c *paneCarrier) paneForSession(
 	}
 	switch len(matches) {
 	case 0:
-		return 0, false, "no pane on " + want + " for session " + shortID(sessionID)
+		return 0, false, noPaneReasonPrefix + want + " for session " + shortID(sessionID)
 	case 1:
 		return matches[0], true, "resolved pane " + strconv.Itoa(
 			matches[0],

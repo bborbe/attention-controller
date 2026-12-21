@@ -18,6 +18,57 @@ var (
 	approveCwdRe = regexp.MustCompile("(?m)^cwd: `([^`]+)`$")
 )
 
+// CommandApprovalDedupPrefix is the dedup-key prefix cmd/approve-run puts on
+// every command-approval card it posts (`command-approval:<key>`). It is what
+// proves a cited card is an approve-run card.
+//
+// ⚠️ The answer to such a card is consumed by the approve-run helper or its
+// executor (the command it carries runs), never typed into a pane as prose, so
+// the attention watcher must not carry it: the answer is not a message.
+const CommandApprovalDedupPrefix = "command-approval:"
+
+// CommandApprovalApproveLabel is the answer option label that releases a
+// command-approval card's command. The helper posts it as the card's
+// recommended option and only an answer starting with it runs anything.
+const CommandApprovalApproveLabel = "run it"
+
+// CommandApprovalHelperCarrier is the delivery-attempt carrier the in-wait
+// approve-run helper records when it consumes an approved card.
+const CommandApprovalHelperCarrier = "approve-run:client"
+
+// CommandApprovalExecutorCarrier is the delivery-attempt carrier the resident
+// approve-run executor records its lifecycle outcomes under.
+const CommandApprovalExecutorCarrier = "approve-run:executor"
+
+// CommandApprovalWatcherCarrier is the delivery-attempt carrier the attention
+// watcher records a declined / hidden / skipped command-approval answer under
+// before settling the card: nothing runs, so the answer needs no delivery.
+const CommandApprovalWatcherCarrier = "approve-run:watcher"
+
+// IsCommandApprovalCard reports whether the item is an approve-run card whose
+// answer the approve-run helper or its resident executor consumes. Both the
+// dedup-key prefix and the approve interrupt class must match, the same
+// predicate the executor's isApproveRunCard applies.
+func IsCommandApprovalCard(item Item) bool {
+	return strings.HasPrefix(string(item.DedupKey), CommandApprovalDedupPrefix) &&
+		item.InterruptClass == ApproveInterruptClass
+}
+
+// commandApprovalAnswerApproved reports whether the card's answer is the
+// approve label, read the way the helper's verdict reads it: the answer text
+// starts with CommandApprovalApproveLabel. Any other answer — declined, hidden
+// or skipped — can never release a command.
+func commandApprovalAnswerApproved(item Item) bool {
+	if item.Answer == nil {
+		return false
+	}
+	text := strings.TrimSpace(item.Answer.Value)
+	if len(item.Answer.Values) > 0 {
+		text = strings.TrimSpace(strings.Join(item.Answer.Values, ", "))
+	}
+	return strings.HasPrefix(strings.ToLower(text), CommandApprovalApproveLabel)
+}
+
 // ParseApprovePayload returns the command and cwd an approve card's payload
 // carries, and whether it carries a command at all.
 //
@@ -56,10 +107,10 @@ func ParseApprovePayload(payload Payload) (command string, cwd string, ok bool) 
 //
 // ⚠️ This is a superset check on the classifier, not a replacement: it can only
 // move a card TOWARD the operator. A command with no operator word still needs
-// the classifier's manager/allowlist verdict (`approveCommandIsManager`) to
+// the classifier's manager/allowlist verdict (`approveCommandManagerVerdict`) to
 // reach a manager.
 //
-// A payload carrying no command returns false; `approveCommandIsManager` then
+// A payload carrying no command returns false; `approveCommandManagerVerdict` then
 // returns false too and the card stays with the operator, so the fail-open
 // direction is unchanged.
 func approveCommandIsOperatorOnly(payload Payload) bool {

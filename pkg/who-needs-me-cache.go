@@ -44,12 +44,11 @@ const (
 	whoNeedsMeCacheMaxEntries = 4096
 )
 
-// dirListCacheEntry is one cached bulk directory scan and the directory mtime
-// and clock reading it was taken at.
+// dirListCacheEntry is one cached bulk directory scan and the clock reading it
+// was taken at.
 type dirListCacheEntry struct {
-	entries    []dirScanEntry
-	dirModTime time.Time
-	at         time.Time
+	entries []dirScanEntry
+	at      time.Time
 }
 
 // turnCacheEntry is one cached transcript-tail verdict.
@@ -152,17 +151,21 @@ func newWhoNeedsMeCaches(client vaultapi.Client, vaultName string) *whoNeedsMeCa
 }
 
 // cachedDirEntries returns dir's direct children from a bulk directory scan,
-// re-scanning only when the directory's mtime moved or the cached entry is
-// older than whoNeedsMeDirCacheTTL.
+// re-scanning at most once per whoNeedsMeDirCacheTTL.
 //
 // It replaces a filepath.Glob per pattern on every who-needs-me read: the state
 // directory holds ~9k entries, and three globs per request plus a per-file stat
-// per event log were the top cost of the read (measured 2026-12-18). New,
-// removed and renamed entries are seen on the next read (they move the directory
-// mtime); a file modified in place moves no directory mtime, so its scanned
-// mtime is refreshed within the TTL. File CONTENT is still keyed on the file's
-// own size+mtime by the per-file fold cache, so an append to a file already in
-// the listing is picked up immediately.
+// per event log were the top cost of the read (measured 2026-12-18).
+//
+// ⚠️ The cache is bounded by the TTL ALONE, not by the directory mtime. The
+// state directory's mtime moves constantly (every new event log, tool marker
+// or open-question file), so an mtime-keyed cache was invalidated by almost
+// every request and paid the full ~9k-entry getattrlistbulk scan (measured
+// 2026-12-19: 0.09 s on one request). A created, removed or renamed entry is
+// now seen within one TTL, the same bound a file modified in place already
+// had; file CONTENT stays keyed on the file's own size+mtime by the per-file
+// fold cache, so an append to a file already in the listing is picked up
+// immediately.
 //
 // A failed scan is not cached and yields nil — the same empty answer a failed
 // glob gave. The returned slice is READ-ONLY and shared with the cache.
@@ -174,15 +177,10 @@ func (c *whoNeedsMeCaches) cachedDirEntries(
 	if dir == "" {
 		return nil
 	}
-	info, err := c.stat(dir)
-	if err != nil {
-		return nil
-	}
 	c.mu.Lock()
 	entry, ok := c.dirLists[dir]
 	c.mu.Unlock()
-	if ok && entry.dirModTime.Equal(info.ModTime()) &&
-		now.Sub(entry.at) < whoNeedsMeDirCacheTTL {
+	if ok && now.Sub(entry.at) < whoNeedsMeDirCacheTTL {
 		return entry.entries
 	}
 	entries, err := c.scanDir(ctx, dir)
@@ -192,9 +190,8 @@ func (c *whoNeedsMeCaches) cachedDirEntries(
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	c.mu.Lock()
 	c.dirLists[dir] = dirListCacheEntry{
-		entries:    entries,
-		dirModTime: info.ModTime(),
-		at:         now,
+		entries: entries,
+		at:      now,
 	}
 	c.mu.Unlock()
 	return entries

@@ -1311,7 +1311,7 @@ var _ = Describe("transcript reader stat cache", func() {
 		Expect(cached.LastAssistantText).To(Equal(first.LastAssistantText),
 			"the stat cache was bypassed within the TTL")
 
-		now = now.Add(3 * time.Second)
+		now = now.Add(transcriptStatTTL + time.Second)
 		refreshed := reader.GateEvidence(path)
 		Expect(refreshed.LastAssistantText).NotTo(Equal(first.LastAssistantText),
 			"the stat cache did not refresh after the TTL")

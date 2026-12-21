@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -46,6 +47,98 @@ var _ = Describe("transcript messages cache", func() {
 
 		Expect(cache.Messages(ctx, path)).To(HaveLen(2),
 			"an appended line must reach the caller")
+	})
+
+	appendLine := func(path, line string) {
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		Expect(err).To(BeNil())
+		_, err = fh.WriteString(line)
+		Expect(err).To(BeNil())
+		Expect(fh.Close()).To(Succeed())
+	}
+
+	It("parses only the appended tail when the transcript grew", func() {
+		previous := transcriptMessagesTailReader
+		DeferCleanup(func() { transcriptMessagesTailReader = previous })
+		offsets := []int64{}
+		transcriptMessagesTailReader = func(
+			ctx context.Context, fh *os.File, offset int64,
+		) ([]unforwardedTranscriptMessage, int64, bool) {
+			offsets = append(offsets, offset)
+			return previous(ctx, fh, offset)
+		}
+
+		path := writeTranscript("first")
+		cache := newTranscriptMessagesCache()
+		Expect(cache.Messages(ctx, path)).To(HaveLen(1))
+		Expect(offsets).To(BeEmpty(), "the first read is a full read")
+
+		appendLine(path, transcriptLine("second"))
+		Expect(cache.Messages(ctx, path)).To(HaveLen(2))
+		Expect(offsets).To(HaveLen(1))
+		Expect(offsets[0]).To(BeNumerically(">", 0),
+			"a grown transcript is parsed from the cached offset, not from the start")
+	})
+
+	It("leaves a trailing partial line for the next pass", func() {
+		path := writeTranscript("first")
+		partial := transcriptLine("second")
+		appendLine(path, partial[:len(partial)/2])
+
+		cache := newTranscriptMessagesCache()
+		Expect(cache.Messages(ctx, path)).To(HaveLen(1),
+			"an incomplete trailing line is not parsed yet")
+
+		appendLine(path, partial[len(partial)/2:])
+		messages := cache.Messages(ctx, path)
+		Expect(messages).To(HaveLen(2), "the completed line is parsed once, not twice")
+		Expect(messages[1].Text).To(Equal("second"))
+	})
+
+	It("re-reads in full when a grown transcript was rewritten", func() {
+		path := writeTranscript("first")
+		cache := newTranscriptMessagesCache()
+		Expect(cache.Messages(ctx, path)).To(HaveLen(1))
+
+		// A rewrite larger than the cached reading: the prefix changed, so the
+		// cached offset no longer names a boundary in this file.
+		Expect(os.WriteFile(path, []byte(transcriptLine("rewritten-longer")), 0o600)).
+			To(Succeed())
+
+		messages := cache.Messages(ctx, path)
+		Expect(messages).To(HaveLen(1))
+		Expect(messages[0].Text).To(Equal("rewritten-longer"))
+	})
+
+	It("re-reads in full when the transcript shrank", func() {
+		path := writeTranscript("first")
+		appendLine(path, transcriptLine("second"))
+		cache := newTranscriptMessagesCache()
+		Expect(cache.Messages(ctx, path)).To(HaveLen(2))
+
+		Expect(os.WriteFile(path, []byte(transcriptLine("only")), 0o600)).To(Succeed())
+
+		messages := cache.Messages(ctx, path)
+		Expect(messages).To(HaveLen(1))
+		Expect(messages[0].Text).To(Equal("only"))
+	})
+
+	It("merges appended messages in timestamp order", func() {
+		lineAt := func(at int, text string) string {
+			return `{"type":"assistant","timestamp":` + fmt.Sprint(at) + `,` +
+				`"message":{"content":[{"type":"text","text":"` + text + `"}]}}` + "\n"
+		}
+		path := writeTranscript("late")
+		Expect(os.WriteFile(path, []byte(lineAt(200, "late")), 0o600)).To(Succeed())
+
+		cache := newTranscriptMessagesCache()
+		Expect(cache.Messages(ctx, path)).To(HaveLen(1))
+
+		appendLine(path, lineAt(100, "early"))
+		messages := cache.Messages(ctx, path)
+		Expect(messages).To(HaveLen(2))
+		Expect(messages[0].Text).To(Equal("early"))
+		Expect(messages[1].Text).To(Equal("late"))
 	})
 
 	It("serves the cached reading when the stamp is unchanged", func() {

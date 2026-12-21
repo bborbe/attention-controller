@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	"errors"
+	"sync"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -149,6 +150,9 @@ var _ = Describe("manager wake job", func() {
 		live       map[string]bool
 		now        stdtime.Time
 		clock      libtime.CurrentDateTimeGetter
+		// clockMu guards now between the test goroutine (advance) and a Run
+		// goroutine reading the injected clock.
+		clockMu sync.Mutex
 	)
 
 	BeforeEach(func() {
@@ -171,6 +175,8 @@ var _ = Describe("manager wake job", func() {
 		store.WakeDeliveredSinceReturns(false, nil)
 		now = stdtime.Date(2026, 11, 18, 12, 0, 0, 0, stdtime.UTC)
 		clock = libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			clockMu.Lock()
+			defer clockMu.Unlock()
 			return libtime.DateTime(now)
 		})
 	})
@@ -193,6 +199,8 @@ var _ = Describe("manager wake job", func() {
 
 	// advance moves the injected clock forward.
 	advance := func(duration stdtime.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
 		now = now.Add(duration)
 	}
 
@@ -1209,6 +1217,79 @@ var _ = Describe("manager wake job", func() {
 			Eventually(signalledDone).Should(BeClosed())
 		},
 	)
+
+	It("TestChangeSignalsWithinTheFloorCoalesceToOnePass", func() {
+		oneManager()
+		store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+		changes := make(chan struct{}, 1)
+		notifier.SubscribeReturns(changes, func() {})
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			_ = newJob(
+				pkg.WithManagerWakeInterval(stdtime.Hour),
+				pkg.WithManagerWakeMinPassInterval(300*stdtime.Millisecond),
+			).Run(runCtx)
+		}()
+		Eventually(notifier.SubscribeCallCount).Should(Equal(1))
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(1))
+
+		// A burst of signals inside the floor runs no extra pass immediately.
+		changes <- struct{}{}
+		changes <- struct{}{}
+		Consistently(store.ReadCallCount, 150*stdtime.Millisecond).Should(Equal(1))
+
+		// The deferred pass runs once the floor has passed.
+		Eventually(store.ReadCallCount, 1500*stdtime.Millisecond).Should(BeNumerically(">=", 2))
+		cancel()
+		Eventually(done).Should(BeClosed())
+	})
+
+	It("TestChangeSignalAfterFloorDisarmsTheDeferredTimer", func() {
+		oneManager()
+		store.ReadReturns(pkg.Items{wakeItem("item-1", "w-1")}, nil)
+		changes := make(chan struct{}, 1)
+		notifier.SubscribeReturns(changes, func() {})
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			_ = newJob(
+				pkg.WithManagerWakeInterval(stdtime.Hour),
+				pkg.WithManagerWakeMinPassInterval(300*stdtime.Millisecond),
+			).Run(runCtx)
+		}()
+		Eventually(notifier.SubscribeCallCount).Should(Equal(1))
+
+		// Signal 1 runs a pass immediately.
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(1))
+
+		// Signal 2 inside the floor arms the deferred timer.
+		changes <- struct{}{}
+		Consistently(store.ReadCallCount, 120*stdtime.Millisecond).Should(Equal(1))
+
+		// Signal 3 after the floor runs a pass now and must disarm the pending
+		// deferred timer: a superseded timer firing would be a duplicate pass.
+		advance(400 * stdtime.Millisecond)
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount).Should(Equal(2))
+		Consistently(store.ReadCallCount, 450*stdtime.Millisecond).Should(Equal(2),
+			"the superseded deferred timer must not fire a duplicate pass")
+
+		// Signal 4 inside the floor arms a fresh deferred pass: deferredC was
+		// disarmed, not left stale, so the deferred wake still runs.
+		changes <- struct{}{}
+		Eventually(store.ReadCallCount, 1500*stdtime.Millisecond).Should(Equal(3))
+		cancel()
+		Eventually(done).Should(BeClosed())
+	})
 
 	It("TestRestartReTypesOnce — a fresh process re-types the kept set once", func() {
 		oneManager()

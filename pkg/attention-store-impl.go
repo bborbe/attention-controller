@@ -356,7 +356,7 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 	// ⚠️ It also serves the re-push. A dedup re-push must refresh routing, so
 	// `updateExistingIfLive` consumes the same resolution — one read, both paths.
 	createdAt := a.currentDateTimeGetter.Now()
-	target, escalateAt := a.resolveTarget(ctx, request, createdAt)
+	target, escalateAt, routingReason := a.resolveTarget(ctx, request, createdAt)
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// ⚠️ FIRST, before `updateExistingIfLive`, because that is what reads the
@@ -369,7 +369,7 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 			return err
 		}
 		updated, err := a.updateExistingIfLive(
-			ctx, tx, request, createdAt, target, escalateAt,
+			ctx, tx, request, createdAt, target, routingReason, escalateAt,
 		)
 		if err != nil {
 			return err
@@ -378,7 +378,7 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 			result = updated
 			return nil
 		}
-		item, err := a.newItem(ctx, request, createdAt, target, escalateAt)
+		item, err := a.newItem(ctx, request, createdAt, target, routingReason, escalateAt)
 		if err != nil {
 			return err
 		}
