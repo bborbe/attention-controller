@@ -265,28 +265,51 @@ func ogWriteExprs(ext, content string) []string {
 	var exprs []string
 	switch ext {
 	case ".go":
-		for _, loc := range ogGoWriteCall.FindAllStringSubmatchIndex(content, -1) {
-			name := content[loc[2]:loc[3]]
-			exprs = append(exprs, ogPathArgs(name, ogCallArgs(content, loc[1]))...)
-		}
-		for _, loc := range ogGoOpenFile.FindAllStringIndex(content, -1) {
-			args, call := ogCall(content, loc[1])
-			if strings.Contains(call, "O_WRONLY") || strings.Contains(call, "O_CREATE") {
-				exprs = append(exprs, ogPathArgs("OpenFile", args)...)
-			}
-		}
+		exprs = ogGoWriteExprs(content)
 	case ".py":
-		for _, loc := range ogPyOpenCall.FindAllStringIndex(content, -1) {
-			args, _ := ogCall(content, loc[1])
-			if len(args) > 1 && ogPyWriteMode.MatchString(args[1]) {
-				exprs = append(exprs, args[0])
-			}
-		}
+		exprs = ogPyWriteExprs(content)
 	case ".ts", ".tsx":
-		for _, loc := range ogTsWriteCall.FindAllStringIndex(content, -1) {
-			exprs = append(exprs, ogPathArgs("writeFile", ogCallArgs(content, loc[1]))...)
+		exprs = ogTsWriteExprs(content)
+	}
+	return append(exprs, ogDotWriteExprs(content)...)
+}
+
+func ogGoWriteExprs(content string) []string {
+	var exprs []string
+	for _, loc := range ogGoWriteCall.FindAllStringSubmatchIndex(content, -1) {
+		name := content[loc[2]:loc[3]]
+		exprs = append(exprs, ogPathArgs(name, ogCallArgs(content, loc[1]))...)
+	}
+	for _, loc := range ogGoOpenFile.FindAllStringIndex(content, -1) {
+		args, call := ogCall(content, loc[1])
+		if strings.Contains(call, "O_WRONLY") || strings.Contains(call, "O_CREATE") {
+			exprs = append(exprs, ogPathArgs("OpenFile", args)...)
 		}
 	}
+	return exprs
+}
+
+func ogPyWriteExprs(content string) []string {
+	var exprs []string
+	for _, loc := range ogPyOpenCall.FindAllStringIndex(content, -1) {
+		args, _ := ogCall(content, loc[1])
+		if len(args) > 1 && ogPyWriteMode.MatchString(args[1]) {
+			exprs = append(exprs, args[0])
+		}
+	}
+	return exprs
+}
+
+func ogTsWriteExprs(content string) []string {
+	var exprs []string
+	for _, loc := range ogTsWriteCall.FindAllStringIndex(content, -1) {
+		exprs = append(exprs, ogPathArgs("writeFile", ogCallArgs(content, loc[1]))...)
+	}
+	return exprs
+}
+
+func ogDotWriteExprs(content string) []string {
+	var exprs []string
 	for _, line := range strings.Split(content, "\n") {
 		for _, loc := range ogDotWrite.FindAllStringIndex(line, -1) {
 			if receiver, ok := ogReceiver(line, loc[0]); ok {
@@ -318,14 +341,19 @@ func ogCallArgs(content string, open int) []string {
 // ogCall returns the top-level arguments of the call whose opening parenthesis
 // is at open, and the call's own text.
 func ogCall(content string, open int) ([]string, string) {
-	if open > len(content) {
+	end := ogCallEnd(content, open)
+	if end < 0 {
 		return nil, ""
 	}
+	return ogSplitArgs(content[open:end]), content[open-1 : end+1]
+}
+
+// ogCallEnd returns the index of the closing parenthesis matching the opening
+// parenthesis at open, or -1.
+func ogCallEnd(content string, open int) int {
 	depth := 0
 	inString := false
 	var quote byte
-	start := open
-	var args []string
 	for i := open; i < len(content); i++ {
 		c := content[i]
 		if inString {
@@ -346,21 +374,52 @@ func ogCall(content string, open int) ([]string, string) {
 			depth++
 		case ')', ']', '}':
 			if depth == 0 {
-				arg := strings.TrimSpace(content[start:i])
-				if arg != "" {
-					args = append(args, arg)
-				}
-				return args, content[open-1 : i+1]
+				return i
 			}
+			depth--
+		}
+	}
+	return -1
+}
+
+// ogSplitArgs splits the top-level comma-separated arguments of a call body.
+func ogSplitArgs(body string) []string {
+	var args []string
+	depth := 0
+	inString := false
+	var quote byte
+	start := 0
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if inString {
+			if c == '\\' && quote != '`' {
+				i++
+				continue
+			}
+			if c == quote {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			inString = true
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
 			depth--
 		case ',':
 			if depth == 0 {
-				args = append(args, strings.TrimSpace(content[start:i]))
+				args = append(args, strings.TrimSpace(body[start:i]))
 				start = i + 1
 			}
 		}
 	}
-	return args, ""
+	if arg := strings.TrimSpace(body[start:]); arg != "" {
+		args = append(args, arg)
+	}
+	return args
 }
 
 func ogReceiver(line string, dot int) (string, bool) {
