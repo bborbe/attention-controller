@@ -184,6 +184,57 @@ var _ = Describe("ContextCrossingJob", func() {
 		// measured 2026-11-20 (six cards for one session at a constant count).
 		Expect(sink.raised).To(Equal([]string{"sid-1"}))
 	})
+
+	It("serves an unchanged state file from the cache without re-reading it", func() {
+		writeState("b.json", "sid-b", 400000)
+		path := filepath.Join(dir, "b.json")
+		info, err := os.Stat(path)
+		Expect(err).To(BeNil())
+		one := job(true, 500000)
+
+		Expect(one.ScanOnce(ctx)).To(Succeed())
+		Expect(sink.raised).To(BeEmpty())
+
+		// Same length, different bytes, same stamp: only a cache hit returns the
+		// original below-threshold reading.
+		Expect(os.WriteFile(path, []byte(
+			`{"session_id":"sid-b","session_name":"n","total_input_tokens":600000}`,
+		), 0o600)).To(Succeed())
+		Expect(os.Chtimes(path, info.ModTime(), info.ModTime())).To(Succeed())
+		Expect(one.ScanOnce(ctx)).To(Succeed())
+		Expect(sink.raised).To(BeEmpty(), "an unchanged stamp must not trigger a re-read")
+
+		Expect(
+			os.Chtimes(
+				path,
+				info.ModTime().Add(stdtime.Second),
+				info.ModTime().Add(stdtime.Second),
+			),
+		).
+			To(Succeed())
+		Expect(one.ScanOnce(ctx)).To(Succeed())
+		Expect(sink.raised).To(Equal([]string{"sid-b"}),
+			"a moved stamp must re-read the file")
+	})
+
+	It("re-reads a state file whose size changed at the same mtime", func() {
+		writeState("c.json", "sid-c", 400000)
+		path := filepath.Join(dir, "c.json")
+		info, err := os.Stat(path)
+		Expect(err).To(BeNil())
+		one := job(true, 500000)
+
+		Expect(one.ScanOnce(ctx)).To(Succeed())
+		Expect(sink.raised).To(BeEmpty())
+
+		Expect(os.WriteFile(path, []byte(
+			`{"session_id":"sid-c","session_name":"n","total_input_tokens":6000000}`,
+		), 0o600)).To(Succeed())
+		Expect(os.Chtimes(path, info.ModTime(), info.ModTime())).To(Succeed())
+		Expect(one.ScanOnce(ctx)).To(Succeed())
+		Expect(sink.raised).To(Equal([]string{"sid-c"}),
+			"a size change must re-read even when the mtime is unchanged")
+	})
 })
 
 // switchableLiveness flips between live and not, so a spec can drive a
