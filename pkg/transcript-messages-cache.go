@@ -132,7 +132,7 @@ type transcriptMessagesEntry struct {
 	// grown transcript is parsed only from here on.
 	offset int64
 	// headHash and tailHash fingerprint the bytes before offset: the first
-	// transcriptPrefixSample bytes and the transcriptTailSample bytes ending at
+	// fileFingerprintPrefixSample bytes and the fileFingerprintTailSample bytes ending at
 	// offset. A grown file whose fingerprint no longer matches was rewritten, not
 	// appended to, and is re-read in full.
 	headHash uint64
@@ -240,7 +240,7 @@ func (c *transcriptMessagesCache) asksFor(
 		return asksFromMessages(messages)
 	}
 	offset := completeLineOffset(fh, info.Size())
-	head, tail, ok := transcriptFingerprint(fh, offset)
+	head, tail, ok := fileFingerprint(fh, offset)
 	if !ok {
 		head, tail = 0, 0
 	}
@@ -262,7 +262,7 @@ func (c *transcriptMessagesCache) appendGrown(
 	key transcriptMessagesKey,
 	prior *transcriptMessagesEntry,
 ) ([]transcriptAsk, bool) {
-	head, tail, ok := transcriptFingerprint(fh, prior.offset)
+	head, tail, ok := fileFingerprint(fh, prior.offset)
 	if !ok || head != prior.headHash || tail != prior.tailHash {
 		return nil, false
 	}
@@ -275,7 +275,7 @@ func (c *transcriptMessagesCache) appendGrown(
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 		return asks, true
 	}
-	newHead, newTail, ok := transcriptFingerprint(fh, end)
+	newHead, newTail, ok := fileFingerprint(fh, end)
 	if !ok {
 		return asks, true
 	}
@@ -296,41 +296,41 @@ func asksFromMessages(messages []unforwardedTranscriptMessage) []transcriptAsk {
 	return asks
 }
 
-// transcriptPrefixSample and transcriptTailSample size the two windows the
+// fileFingerprintPrefixSample and fileFingerprintTailSample size the two windows the
 // fingerprint hashes.
 const (
-	transcriptPrefixSample = 4096
-	transcriptTailSample   = 64
+	fileFingerprintPrefixSample = 4096
+	fileFingerprintTailSample   = 64
 )
 
-// transcriptFingerprint hashes the first transcriptPrefixSample bytes of the
-// file and the transcriptTailSample bytes ending at offset. A rewritten file
+// fileFingerprint hashes the first fileFingerprintPrefixSample bytes of the
+// file and the fileFingerprintTailSample bytes ending at offset. A rewritten file
 // changes at least one of them; an appended file changes neither.
-func transcriptFingerprint(fh *os.File, offset int64) (uint64, uint64, bool) {
+func fileFingerprint(fh *os.File, offset int64) (uint64, uint64, bool) {
 	if offset <= 0 {
 		return 0, 0, true
 	}
 	headLen := offset
-	if headLen > transcriptPrefixSample {
-		headLen = transcriptPrefixSample
+	if headLen > fileFingerprintPrefixSample {
+		headLen = fileFingerprintPrefixSample
 	}
 	headBuf := make([]byte, headLen)
 	if _, err := fh.ReadAt(headBuf, 0); err != nil {
 		return 0, 0, false
 	}
 	tailLen := offset
-	if tailLen > transcriptTailSample {
-		tailLen = transcriptTailSample
+	if tailLen > fileFingerprintTailSample {
+		tailLen = fileFingerprintTailSample
 	}
 	tailBuf := make([]byte, tailLen)
 	if _, err := fh.ReadAt(tailBuf, offset-tailLen); err != nil {
 		return 0, 0, false
 	}
-	return hashTranscriptBytes(headBuf), hashTranscriptBytes(tailBuf), true
+	return hashFileBytes(headBuf), hashFileBytes(tailBuf), true
 }
 
-// hashTranscriptBytes is FNV-1a over b.
-func hashTranscriptBytes(b []byte) uint64 {
+// hashFileBytes is FNV-1a over b.
+func hashFileBytes(b []byte) uint64 {
 	const (
 		offset64 = 14695981039346656037
 		prime64  = 1099511628211
