@@ -26,16 +26,37 @@ export function isDimmed(item: Item): boolean {
 // store-held and the submitted records.
 export type HideLevel = "none" | "pending" | "all";
 
+// JUST_ANSWERED_MS is how long a just-answered card whose answer has not been
+// delivered yet stays visible under the default hide level. Past the window the
+// held card is stale and the default hides it again (the 2026-12-18 decision:
+// stale failed/expired held cards must not fill the board).
+export const JUST_ANSWERED_MS = 10 * 60 * 1000;
+
+// isJustAnswered reports whether the card is store-held (answered, answer not
+// yet delivered) and was answered within JUST_ANSWERED_MS of `now`. Such a card
+// is the operator's live answer awaiting delivery — it stays visible so a failed
+// answer does not vanish from the queue the moment it is given.
+export function isJustAnswered(item: Item, now: number): boolean {
+  if (!isStoreHeld(item) || !item.answered_at) return false;
+  const at = new Date(item.answered_at).getTime();
+  if (!Number.isFinite(at)) return false;
+  const age = now - at;
+  return age >= 0 && age <= JUST_ANSWERED_MS;
+}
+
 // hiddenByHideLevel reports whether the answered filter at `level` parks the
-// row. Each level hides strictly more than the one before: `pending` hides the
-// store-held cards; `all` (the default) hides both store-held and submitted
-// answered cards. 2026-12-18: the default hides held cards again on the
-// operator's report that stale failed/expired held cards filled the board; the
-// scoped "just-answered card stays visible" behaviour from PR #669 is a
-// separate follow-up.
-export function hiddenByHideLevel(item: Item, level: HideLevel): boolean {
+// row. `pending` hides the store-held cards; `all` (the default) hides both
+// store-held and submitted answered cards, EXCEPT a just-answered card whose
+// answer has not been delivered yet — it stays visible with its delivery reason
+// for JUST_ANSWERED_MS, and a stale held card stays hidden (2026-12-18).
+export function hiddenByHideLevel(
+  item: Item,
+  level: HideLevel,
+  now: number = Date.now(),
+): boolean {
   if (level === "none") return false;
   if (level === "pending") return isStoreHeld(item);
+  if (isJustAnswered(item, now)) return false;
   return isDimmed(item);
 }
 
