@@ -330,6 +330,13 @@ func heldCarrierOf(attempt *DeliveryAttempt) string {
 // real reason (`expired`, `question_closed`) rather than the producer withdrawing
 // it. Only the arm-less, reason-less withdrawal is refused, so a genuinely
 // resolved question and a card past its deadline still retire normally.
+// routineGatePreHoldWindow bounds how soon after creation a gate can be refused
+// an arm-less close before its first manager hold lands. The settle arm holds
+// every routine gate on its 2 s tick; a gate older than this never received a
+// manager hold (an interactive/tab gate answered in the pane) and stays
+// closeable.
+const routineGatePreHoldWindow = 4 * RoutineGateSettleInterval
+
 func managerTierCloseAllowed(
 	ctx context.Context,
 	item Item,
@@ -338,6 +345,7 @@ func managerTierCloseAllowed(
 	reason CloseReason,
 	attempt *DeliveryAttempt,
 	attemptErr error,
+	now libtime.DateTime,
 ) error {
 	if item.AnswerMechanism != PermissionAnswerMechanism {
 		return nil
@@ -356,8 +364,30 @@ func managerTierCloseAllowed(
 		return nil
 	}
 	// An unreadable trail is not evidence of a hold; fail open here, as the answer
-	// guard does, so a store read fault cannot strand a closeable card.
-	if attemptErr != nil || attempt == nil {
+	// guard does, so a store read fault cannot strand a closeable card. A
+	// not-found attempt is not a read fault: it is a gate whose first
+	// `hold_routine_gate` tick has not landed yet.
+	if attemptErr != nil && !isNotFound(attemptErr) {
+		return nil
+	}
+	if attempt == nil {
+		// ⚠️ The arm-less close can arrive before the first
+		// `hold_routine_gate rule=tier-manager` tick — `attempt == nil` at close
+		// time — measured 2026-12-21: 3 of 15 premature closes. Refuse only a
+		// gate still inside the routine settle window: an interactive/tab gate
+		// answered in the pane never receives a manager hold and must stay
+		// closeable.
+		withinHoldWindow := time.Time(now).Sub(time.Time(item.CreatedAt)) <= routineGatePreHoldWindow
+		if item.ProvenanceClass == HookProvenanceClass &&
+			item.InterruptClass == ApproveInterruptClass &&
+			withinHoldWindow {
+			return errors.Wrapf(
+				ctx,
+				ErrManagerTierCloseBeforeDispatch,
+				"item %s is a hook-provenance approve permission gate with no attempt recorded yet; an arm-less close cannot retire it before dispatch",
+				itemID,
+			)
+		}
 		return nil
 	}
 	if heldCarrierOf(attempt) != routineBashRuleTierManager {
