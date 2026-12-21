@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	berrors "github.com/bborbe/errors"
 
 	"github.com/bborbe/attention-controller/pkg"
 )
@@ -96,22 +99,22 @@ var helperLocks = struct {
 
 // acquireHelperLock takes the key's exclusive helper lock for this process and
 // keeps the file open until releaseHelperLock.
-func acquireHelperLock(dir, key string) error {
+func acquireHelperLock(ctx context.Context, dir, key string) error {
 	helperLocks.mu.Lock()
 	defer helperLocks.mu.Unlock()
 	if _, ok := helperLocks.byKey[key]; ok {
 		return nil
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
+		return berrors.Wrap(ctx, err, "create helper lock dir failed")
 	}
 	f, err := os.OpenFile(helperLockPath(dir, key), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return berrors.Wrap(ctx, err, "open helper lock failed")
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return err
+		return berrors.Wrap(ctx, err, "take helper lock failed")
 	}
 	helperLocks.byKey[key] = f
 	return nil
@@ -131,10 +134,79 @@ func releaseHelperLock(key string) {
 }
 
 // helperLockHeld reports whether a live helper holds the key's helper lock.
+//
+// ⚠️ Fails closed on any error other than a missing lock file: a permissions or
+// I/O error is unknown, so the probe assumes a helper may be waiting rather than
+// letting the executor claim a card a helper is guarding.
 func helperLockHeld(dir, key string) bool {
 	f, err := os.OpenFile(helperLockPath(dir, key), os.O_RDWR, 0o600)
 	if err != nil {
-		return false
+		return !os.IsNotExist(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+// execRunLockPath is the lock file the claiming executor holds for the duration
+// of a run, so a second executor pass that sees `executing` + consumed does not
+// reconcile the card to interrupted while the command is still running.
+func execRunLockPath(dir, key, itemID string) string {
+	return filepath.Join(dir, key+"."+itemID+".exec.lock")
+}
+
+// execRunLocks holds this process's open run-lock files.
+var execRunLocks = struct {
+	mu   sync.Mutex
+	byID map[string]*os.File
+}{byID: map[string]*os.File{}}
+
+// acquireExecRunLock takes the card's exclusive run lock for this process.
+func acquireExecRunLock(ctx context.Context, dir, key, itemID string) error {
+	id := dir + "\x00" + key + "\x00" + itemID
+	execRunLocks.mu.Lock()
+	defer execRunLocks.mu.Unlock()
+	if _, ok := execRunLocks.byID[id]; ok {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return berrors.Wrap(ctx, err, "create exec run lock dir failed")
+	}
+	f, err := os.OpenFile(execRunLockPath(dir, key, itemID), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "open exec run lock failed")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return berrors.Wrap(ctx, err, "take exec run lock failed")
+	}
+	execRunLocks.byID[id] = f
+	return nil
+}
+
+// releaseExecRunLock drops this process's run lock for the card.
+func releaseExecRunLock(dir, key, itemID string) {
+	id := dir + "\x00" + key + "\x00" + itemID
+	execRunLocks.mu.Lock()
+	defer execRunLocks.mu.Unlock()
+	f, ok := execRunLocks.byID[id]
+	if !ok {
+		return
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
+	delete(execRunLocks.byID, id)
+}
+
+// execRunLockHeld reports whether a live executor holds the card's run lock.
+// Fails closed on an unexpected probe error (assumes a run may be in flight).
+func execRunLockHeld(dir, key, itemID string) bool {
+	f, err := os.OpenFile(execRunLockPath(dir, key, itemID), os.O_RDWR, 0o600)
+	if err != nil {
+		return !os.IsNotExist(err)
 	}
 	defer func() { _ = f.Close() }()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
@@ -170,22 +242,14 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	itemID := item.ItemID.String()
 	key := stateKey(parsed.Cmd, parsed.Cwd)
 	record := loadState(opts.StateDir, key)
+	if retryPendingRecord(ctx, opts, item, itemID, key, record) {
+		return
+	}
 	exec := record.ExecStates[itemID]
 	if consumedForItem(opts.StateDir, key, record, itemID) {
 		// already run: the consumed record + evidence log are the idempotency
-		// proof a retry reconciles against — never re-run. A card left in
-		// `executing` is a process that died after the claim and before the exit
-		// record: reconcile it to `interrupted` (board `failed`), never
-		// `completed`.
-		if exec == execStateExecuting {
-			reason := "interrupted after the command started; whether it ran is unknown, so it was not re-run"
-			if !hasConsumedEvidence(opts.StateDir, key, itemID) {
-				reason = "interrupted before the command started; nothing ran"
-			}
-			executorSetState(
-				ctx, opts, item, itemID, key, execStateInterrupted, pkg.FailedOutcome, reason,
-			)
-		}
+		// proof a retry reconciles against — never re-run.
+		reconcileConsumed(ctx, opts, item, itemID, key, exec)
 		return
 	}
 	if helperWaiting(opts.StateDir, key) {
@@ -219,6 +283,53 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	}
 }
 
+// retryPendingRecord retries a board outcome the store refused on an earlier
+// pass and reports whether it handled the card this pass. A superseded answer
+// drops the parked outcome instead of retrying it forever.
+func retryPendingRecord(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID, key string,
+	record state,
+) bool {
+	pending, ok := record.PendingRecord[itemID]
+	if !ok {
+		return false
+	}
+	if err := executorRecord(ctx, opts, item, pending.Outcome, pending.Reason); err != nil {
+		if errors.Is(err, errAnswerSuperseded) {
+			clearPendingRecord(ctx, opts, key, itemID)
+		}
+		return true
+	}
+	clearPendingRecord(ctx, opts, key, itemID)
+	return true
+}
+
+// reconcileConsumed reconciles a consumed card left in `executing` whose run
+// lock is no longer held: the claim owner died between the claim and the exit
+// record. While the run lock is held the owner is still running, so the card is
+// left alone.
+func reconcileConsumed(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	itemID, key string,
+	exec execState,
+) {
+	if exec != execStateExecuting || execRunLockHeld(opts.StateDir, key, itemID) {
+		return
+	}
+	reason := "interrupted after the command started; whether it ran is unknown, so it was not re-run"
+	if !hasConsumedEvidence(opts.StateDir, key, itemID) {
+		reason = "interrupted before the command started; nothing ran"
+	}
+	executorSetState(
+		ctx, opts, item, itemID, key, execStateInterrupted, pkg.FailedOutcome, reason,
+	)
+}
+
 // executorSetState records one lifecycle state on the card's board record and
 // saves it in the key's state record.
 //
@@ -236,19 +347,39 @@ func executorSetState(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 ) {
-	if err := executorRecord(ctx, opts, item, outcome, reason); err != nil {
-		// ⚠️ The local lifecycle state is saved even when the board record fails:
-		// leaving a completed card in `executing` would make the next pass
-		// reconcile it to `interrupted` and misreport a command that ran.
-		fmt.Fprintf(opts.Stderr, "FAILED: record %s for %s: %v\n", outcome, itemID, err)
+	recordErr := executorRecord(ctx, opts, item, outcome, reason)
+	if recordErr != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: record %s for %s: %v\n", outcome, itemID, recordErr)
 	}
 	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		if record.ExecStates == nil {
 			record.ExecStates = map[string]execState{}
 		}
 		record.ExecStates[itemID] = next
+		// ⚠️ The local lifecycle state is saved even when the board record fails,
+		// so a completed command is never reconciled to `interrupted`; the refused
+		// outcome is parked in pending_record and retried on the next pass so the
+		// card does not stay non-terminal on the board either.
+		if recordErr != nil {
+			if record.PendingRecord == nil {
+				record.PendingRecord = map[string]pendingRecord{}
+			}
+			record.PendingRecord[itemID] = pendingRecord{Outcome: outcome, Reason: reason}
+		} else if record.PendingRecord != nil {
+			delete(record.PendingRecord, itemID)
+		}
 	}); err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: save state for %s: %v\n", itemID, err)
+	}
+}
+
+// clearPendingRecord removes a card's parked board outcome after the retry
+// landed (or the answer it was bound to was superseded).
+func clearPendingRecord(ctx context.Context, opts options, key, itemID string) {
+	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		delete(record.PendingRecord, itemID)
+	}); err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: clear pending record for %s: %v\n", itemID, err)
 	}
 }
 
@@ -392,17 +523,25 @@ func executorExecute(
 			pkg.FailedOutcome, "approve-run checks refused the card; nothing ran")
 		return
 	}
-	claimed, entry, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
-	if err != nil {
-		fmt.Fprintf(opts.Stderr, "FAILED: claim %s: %v\n", itemID, err)
+	// Take the card's run lock before claiming: a second executor pass that sees
+	// `executing` + consumed must see this lock held and leave the running card
+	// alone instead of reconciling it to interrupted.
+	if err := acquireExecRunLock(ctx, opts.StateDir, key, itemID); err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: run lock %s: %v\n", itemID, err)
 		return
 	}
-	if !claimed {
+	claimed, entry, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
+	if err != nil || !claimed {
+		releaseExecRunLock(opts.StateDir, key, itemID)
+		if err != nil {
+			fmt.Fprintf(opts.Stderr, "FAILED: claim %s: %v\n", itemID, err)
+		}
 		// Another path consumed the card or a helper still holds the key's helper
 		// lock: write NOTHING to the board — a losing executor must never overwrite
 		// the winner's terminal outcome with a non-terminal `executing`.
 		return
 	}
+	defer releaseExecRunLock(opts.StateDir, key, itemID)
 	// ⚠️ Only the claim owner writes `executing`, and it fails closed: the store
 	// refuses the write with a superseded-answer error when the card was reopened
 	// or re-answered since the read. On any error the claim is released and
@@ -473,7 +612,7 @@ func answerExpired(item *pkg.Item) bool {
 // must refuse to wait — a helper that runs without holding the lock would race
 // the executor and could execute the same approved command twice.
 func markHelperWaiting(ctx context.Context, opts options, key, itemID string) error {
-	if err := acquireHelperLock(opts.StateDir, key); err != nil {
+	if err := acquireHelperLock(ctx, opts.StateDir, key); err != nil {
 		return err
 	}
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {

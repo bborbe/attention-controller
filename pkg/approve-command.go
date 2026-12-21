@@ -40,11 +40,11 @@ const CommandApprovalHelperCarrier = "approve-run:client"
 // approve-run executor records its lifecycle outcomes under.
 const CommandApprovalExecutorCarrier = "approve-run:executor"
 
-// isCommandApprovalCard reports whether the item is an approve-run card whose
+// IsCommandApprovalCard reports whether the item is an approve-run card whose
 // answer the approve-run helper or its resident executor consumes. Both the
 // dedup-key prefix and the approve interrupt class must match, the same
 // predicate the executor's isApproveRunCard applies.
-func isCommandApprovalCard(item Item) bool {
+func IsCommandApprovalCard(item Item) bool {
 	return strings.HasPrefix(string(item.DedupKey), CommandApprovalDedupPrefix) &&
 		item.InterruptClass == ApproveInterruptClass
 }

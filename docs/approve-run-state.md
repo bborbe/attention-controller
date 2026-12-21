@@ -135,8 +135,14 @@ A losing executor (another path already consumed the card, or a helper still
 holds the helper lock) writes NOTHING to the board, so it can never overwrite a
 winner's terminal outcome with a non-terminal `executing`. A refused executing
 receipt releases the claim (`used_at` cleared when it is the claim's own stamp).
-The executor saves its local lifecycle state even when a board record fails, so
-a completed command is never reconciled to `interrupted`.
+The claim owner holds `<key>.<item>.exec.lock` for the duration of the run; a
+pass that sees `executing` + consumed reconciles the card to `interrupted` only
+when that lock is not held (the owner died), so a second executor never
+misreconciles a running command. The executor saves its local lifecycle state
+even when a board record fails, so a completed command is never reconciled to
+`interrupted`; the refused board outcome is parked in `pending_record` and
+retried on the next pass until it lands. The helper-lock probe fails closed on
+any unexpected error (only a missing lock file reads as no helper waiting).
 
 The helper fails closed on the same guards: it refuses to post or resume when
 it cannot take the key's helper lock (another helper is already waiting), and
@@ -171,7 +177,10 @@ undeliverable, never reopened), so the answer waits for the executor instead of
 being cleared. The check reads the report's `outcome` field, never the derived
 `status`, because status can be overridden from the card's shape (a
 `not_deliverable` card reads not_deliverable whatever its outcome). A `failed`
-attempt from another carrier never settles it.
+attempt from another carrier never settles it. The board does not paint a
+command-approval card with the undeliverable failure marker for a
+`never_attempted` status: no watcher arm delivers these cards, so that status is
+their normal state until a consumer records an outcome.
 
 The executor claims a card atomically: under the key's lock it re-checks the
 consumed record and the live-helper gate, then writes `executing`, `used_at`

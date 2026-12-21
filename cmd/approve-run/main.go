@@ -547,6 +547,17 @@ type state struct {
 	// for the same command would otherwise reset each other's state on every
 	// pass and neither would ever run.
 	ExecStates map[string]execState `json:"exec_states,omitempty"`
+	// PendingRecord maps a card's item id to a board outcome the store refused
+	// (a transient failure). The next executor pass retries it before advancing
+	// the card, so a transient board failure never leaves a card stuck on a
+	// non-terminal status.
+	PendingRecord map[string]pendingRecord `json:"pending_record,omitempty"`
+}
+
+// pendingRecord is one board outcome awaiting retry.
+type pendingRecord struct {
+	Outcome pkg.DeliveryOutcome `json:"outcome"`
+	Reason  string              `json:"reason,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
@@ -1442,6 +1453,17 @@ func runCommand(
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
 
+	return waitPostedCard(ctx, opts, key, itemID, cmd, payload, wait, interval)
+}
+
+// waitPostedCard waits on the posted card, runs the approved command, and
+// records an operator decline's cooldown.
+func waitPostedCard(
+	ctx context.Context,
+	opts options,
+	key, itemID, cmd, payload string,
+	wait, interval time.Duration,
+) int {
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, payload)
 	})

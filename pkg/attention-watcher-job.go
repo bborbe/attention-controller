@@ -441,7 +441,7 @@ func (j *attentionWatcherJob) settleDeliveredHeld(
 //     is stored on the board for the helper or executor to pick up later, and
 //     is never marked undeliverable and never reopened.
 func (j *attentionWatcherJob) handleCommandApprovalHeld(ctx context.Context, item Item) bool {
-	if !isCommandApprovalCard(item) {
+	if !IsCommandApprovalCard(item) {
 		return false
 	}
 	report, err := j.store.Delivery(ctx, item.ItemID)
@@ -658,7 +658,7 @@ func (j *attentionWatcherJob) deliverable(
 	// typed into a pane as prose. Carrying it here would race the executor and
 	// write failed attempts against a session that is waiting on the helper.
 	// handleCommandApprovalHeld owns its settling and hold bound.
-	if isCommandApprovalCard(item) {
+	if IsCommandApprovalCard(item) {
 		return false
 	}
 	// ⚠️ A card with no deliverable session has nothing for an arm to type into:

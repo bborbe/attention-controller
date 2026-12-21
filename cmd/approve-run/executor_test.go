@@ -669,8 +669,33 @@ var _ = Describe("approve-run executor", func() {
 		store.recordErr = nil
 		executorPass(ctx, opts)
 		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
-			pkg.ApprovedOutcome, pkg.AcceptedOutcome, pkg.ExecutingOutcome,
-		}), "a completed command must not be reconciled to interrupted")
+			pkg.ApprovedOutcome, pkg.AcceptedOutcome, pkg.ExecutingOutcome, pkg.CompletedOutcome,
+		}), "the refused completed record is retried; a completed command is not reconciled to interrupted")
+		Expect(loadState(dir, key).PendingRecord).To(BeEmpty())
+	})
+
+	It("does not reconcile a card whose run lock is still held by a running executor", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecStates = map[string]execState{itemID: execStateExecuting}
+		})).To(Succeed())
+		markUsed(ctx, dir, key, itemID, string(card.Payload))
+		opts := newOptions()
+		Expect(acquireExecRunLock(ctx, dir, key, itemID)).To(Succeed())
+
+		executorPass(ctx, opts)
+		Expect(outcomesOf()).To(BeEmpty(),
+			"a running executor's claim must not be reconciled to interrupted")
+
+		releaseExecRunLock(dir, key, itemID)
+		executorPass(ctx, opts)
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.FailedOutcome}))
+		Expect(loadState(dir, key).ExecStates[itemID]).To(Equal(execStateInterrupted))
 	})
 
 	It("releaseClaim clears used_at even when another card's consumed entry remains", func() {
