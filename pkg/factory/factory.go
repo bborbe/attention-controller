@@ -285,9 +285,9 @@ func CreateAttentionFlagHandler(store pkg.AttentionStore) http.Handler {
 // never re-posts the answer.
 func CreateAttentionRetryDeliveryHandler(
 	store pkg.AttentionStore,
-	waker pkg.AttentionWatcherWaker,
+	wake func(),
 ) http.Handler {
-	return handler.NewAttentionRetryDeliveryHandler(store, waker)
+	return handler.NewAttentionRetryDeliveryHandler(store, wake)
 }
 
 // CreateAttentionUnflagHandler creates the handler that clears an item's flag.

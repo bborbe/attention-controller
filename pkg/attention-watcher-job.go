@@ -170,13 +170,6 @@ func WithAttentionWatcherNotifier(notifier AttentionChangeNotifier) AttentionWat
 	}
 }
 
-// AttentionWatcherWaker wakes a delivery arm when a blocker's state changes
-// (session idle, resume/register, dtach attach, hold release, retry, controller
-// startup, wrapper recovery).
-type AttentionWatcherWaker interface {
-	Wake()
-}
-
 // WithAttentionWatcherClaims sets the live-invocation store.
 //
 // ⚠️ It is an option rather than a constructor parameter so a spec that does not
@@ -1071,8 +1064,9 @@ func isWaitingVerdict(verdict DeliveryVerdict, reason string) bool {
 
 // pendingBackoff returns the bounded exponential backoff with jitter for a
 // waiting answer: base 2 s, doubled per consecutive failure up to a 5-minute
-// cap, with jitter in [0, base/2].
-func pendingBackoff(consecutive int) time.Duration {
+// cap, with jitter in [0, base/2]. now is the injected clock's instant, never
+// time.Now — the jitter is derived from it so a spec can move the clock.
+func pendingBackoff(consecutive int, now time.Time) time.Duration {
 	const base = 2 * time.Second
 	backoff := base
 	for i := 0; i < consecutive && backoff < AttentionDeliveryRetryBackoff; i++ {
@@ -1081,7 +1075,7 @@ func pendingBackoff(consecutive int) time.Duration {
 	if backoff > AttentionDeliveryRetryBackoff {
 		backoff = AttentionDeliveryRetryBackoff
 	}
-	jitter := time.Duration(time.Now().UnixNano() % int64(backoff/2+1))
+	jitter := time.Duration(now.UnixNano() % int64(backoff/2+1))
 	return backoff + jitter
 }
 
@@ -1094,9 +1088,8 @@ func (j *attentionWatcherJob) setPendingWaiting(
 	reason string,
 	consecutive int,
 ) {
-	next := libtime.DateTime(
-		j.currentDateTimeGetter.Now().Time().Add(pendingBackoff(consecutive)),
-	)
+	now := j.currentDateTimeGetter.Now().Time()
+	next := libtime.DateTime(now.Add(pendingBackoff(consecutive, now)))
 	if err := j.store.SetPendingDeliveryWaiting(ctx, item.ItemID, code, reason, &next); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=pending_waiting_error item=%s error=%v",

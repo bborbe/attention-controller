@@ -277,7 +277,7 @@ var _ = Describe("PendingDelivery", func() {
 			answerReview()
 			Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-			waker, ok := job.(pkg.AttentionWatcherWaker)
+			waker, ok := job.(interface{ Wake() })
 			Expect(ok).To(BeTrue())
 			carrier.verdict = pkg.DeliveryOK
 			carrier.reason = ""

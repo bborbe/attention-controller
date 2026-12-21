@@ -327,6 +327,9 @@ func (a *attentionStore) ReconcileBacklog(
 	now := a.currentDateTimeGetter.Now()
 	reconciled := 0
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return reconciled, err
+		}
 		report, err := a.Delivery(ctx, item.ItemID)
 		if err != nil {
 			if errors.Is(err, ErrItemNotFound) {

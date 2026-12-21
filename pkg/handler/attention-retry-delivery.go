@@ -21,16 +21,17 @@ import (
 //
 // It re-evaluates the session and resets the retry schedule for the current
 // answer generation — it never re-posts the answer, never records a second
-// answer, and never writes `answer`, `answered_at` or `decision`. A nil waker
-// is allowed: the reset still stands and the next sweep delivers.
+// answer, and never writes `answer`, `answered_at` or `decision`. wake, when
+// non-nil, asks the delivery arm to run a cycle now; a nil wake is allowed
+// because the store write itself notifies the arm and the next sweep delivers.
 func NewAttentionRetryDeliveryHandler(
 	store pkg.AttentionStore,
-	waker pkg.AttentionWatcherWaker,
+	wake func(),
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionRetryDelivery(ctx, resp, req, store, waker)
+				return handleAttentionRetryDelivery(ctx, resp, req, store, wake)
 			},
 		),
 	)
@@ -41,7 +42,7 @@ func handleAttentionRetryDelivery(
 	resp http.ResponseWriter,
 	req *http.Request,
 	store pkg.AttentionStore,
-	waker pkg.AttentionWatcherWaker,
+	wake func(),
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -86,8 +87,8 @@ func handleAttentionRetryDelivery(
 	); err != nil {
 		return errors.Wrap(ctx, err, "reset pending delivery failed")
 	}
-	if waker != nil {
-		waker.Wake()
+	if wake != nil {
+		wake()
 	}
 	if err := libhttp.SendJSONResponse(ctx, resp, item, http.StatusOK); err != nil {
 		return errors.Wrap(ctx, err, "send response failed")
