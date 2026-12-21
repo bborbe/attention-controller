@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.6
 
 - perf: **the transcript cache stores each assistant message as its waiting ask instead of its full text, so the unforwarded-closers cache holds its working set.** In the 2026-12-21 15:24 60 s profile of v0.170.4 (10.15 s samples = 16.88% of one core) `UnforwardedClosersJob.Run` was 4.41 s (43.45%) → `scanEvent` 4.11 s → `idleFinding` 3.73 s → `transcriptMessagesCache.Messages` 3.71 s → `readAssistantMessagesFrom` 3.69 s (36.35%): the 22 MB message-text budget could not hold the working set (341 transcripts modified in the last hour total ~6.5 GB, avg ~19 MB), so every entry was evicted before the next 900 s scan and the incremental tail path never engaged. The cache now keeps, per assistant message, only `(At, waitingAsk(text))` (`transcriptAsk` — a few dozen bytes instead of the whole text) and serves `FinalAsk(ctx, path, at)` (the ask of the last message at or before `at+1`); `finalAssistantAsk` replaces `finalAssistantMessage`. Change set: `pkg/transcript-messages-cache.go`, `pkg/transcript-messages-cache_internal_test.go`, `pkg/unforwarded-closers.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
