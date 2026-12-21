@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.5
 
 - chore: **reword the two comment lines in `pkg/provenance.go` and `pkg/sweep-gate-owner.go` that named the fixture's frontmatter helpers, so the canonical frontmatter grep returns zero files in attention-controller — no behavior change.** The comments now say "the fixture's frontmatter list reader" and "the fixture's scalar reader" and keep the same explanation (goals key read as quoted Obsidian wikilinks; raw scalar passed through so an explicit YAML null reads as `null` and a tilde as `~`). Change set: `pkg/provenance.go`, `pkg/sweep-gate-owner.go`, `CHANGELOG.md`. Task: f0c048c7-079f-4f49-8077-ec0248473477
 
