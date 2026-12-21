@@ -5,14 +5,17 @@ the doctrine for which message cards are operator-tier and which arms may settle
 tables below are mirrored from `pkg/operator-tier.go` — `TestOperatorTierDocMatchesCode` parses
 them and compares row for row, so a missing, extra or reordered row fails the build.
 
-The `permission` class is **not** governed by this operator rule: `permission-tier.py` tiers
-permission gates, and a manager-tier permission answer still lands. It is governed instead by a
-separate, time-bounded rule — `ManagerTierAnswerGrace` (120 s): a permission card the routine
-policy held for a manager (`rule=tier-manager`) refuses an automated arm's answer until the
-grace window closes, so the manager's wake pass can type it first. The operator's arms and a
-manager's arm answer throughout, and a release write (`resolved_by` set) is exempt. After the
-window every arm answers exactly as before. The `ack` class is not governed either — it is a
-separate operator-tier class with its own producer path.
+A `permission` card is tiered by the classifier verdict stored on the item at push time
+(`permissionCardTarget`): an `operator` verdict — or no classifier attached, a failed call, or a
+payload truncated at the store cap (`permissiontier.TierForPayload`) — keeps `Target` on the
+operator, and an operator-target permission card refuses a lower arm's answer (the operator-tier
+gate reads the stored `Target`). A manager-tier permission card still answers as before, and the
+time-bounded rule — `ManagerTierAnswerGrace` (120 s) — still governs a permission card the
+routine policy held for a manager (`rule=tier-manager`). The **release write** on an
+already-answered permission card (the delivery arm attaching `resolved_by`) is exempt from the
+refusal, and it does not relabel the arm: `answered_by` is stamped on the first write only.
+The `ack` class is not governed by the store — it is a separate operator-tier class with its own
+producer path.
 
 ## Which cards are operator-tier
 
@@ -77,7 +80,8 @@ payload. `resolveTarget` tiers it in this order, and the first step that decides
    undetermined class never defaults to the structural owner.
 
 A `permission` card is excluded from all four steps — it is also `approve`-class but carries a
-`Tool: text` payload, and it is tiered by the permission rule above.
+`Tool: text` payload, and it is tiered by the permission rule above (the classifier verdict
+stored on the item at push time).
 
 Steps 1 and 2 are pure reads of the fenced command and run before step 3, which spawns a
 classifier subprocess with a timeout: a card either string rule already reserves for the operator
@@ -104,6 +108,12 @@ operator.
 `docs/answer-attribution.md`), so a caller that declares `attention-board` bypasses the refusal.
 The control raises the cost of an accidental lower-tier settle; it does not defeat a deliberate
 misdeclaration.
+
+⚠️ `answered_by` is stamped on the **first** write only. A `permission` card accepts a second
+write — the delivery arm's release write attaching `resolved_by` — and that write must not
+relabel the arm that carried the answer: the operator's board answer (`attention-board`) stays
+on the record. (Measured 2026-12-21: 40 rows read `supervisor` only because the release write
+overwrote the operator's arm.)
 
 ## The probe it mirrors
 
@@ -170,9 +180,9 @@ deployment from observe to enforce on upgrade, with no operator action.
 command is not the operator's (`approveCommandIsManager`), and that verdict is stored as the
 item's `Target`. The answer gate reads that same stored decision: a card whose target is not
 the operator's must be answered by a session the controller can prove is live, so the
-routing decision and the verification cannot drift apart. The `permission` mechanism is
-excluded, because its answer path is governed by `ManagerTierAnswerGrace` rather than by
-this rule.
+routing decision and the verification cannot drift apart. A `permission` card is verified the
+same way when its stored `Target` is a manager tier; an operator-target permission card is
+refused to a lower arm by the operator-tier gate.
 
 **The stored arm is the one the check proved.** Under enforcement `answered_by` is written
 from the channel that passed, not from the body: a board answer stores `operator` even
