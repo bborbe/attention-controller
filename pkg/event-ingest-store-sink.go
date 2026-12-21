@@ -96,6 +96,7 @@ type StoreEventSink struct {
 	stateDir       string
 	prober         eventIngestGateProber
 	sessionRecords eventIngestSessionRecordReader
+	clock          libtime.CurrentDateTimeGetter
 }
 
 // eventIngestSessionRecordReader is the slice of the session-record store the
@@ -177,13 +178,34 @@ func NewStoreEventSink(
 			return SessionProducerKind
 		}
 	}
-	sink := &StoreEventSink{store: store, resolveKind: resolveKind}
+	sink := &StoreEventSink{
+		store:       store,
+		resolveKind: resolveKind,
+		clock:       libtime.NewCurrentDateTime(),
+	}
 	for _, option := range options {
 		if option != nil {
 			option.applyStoreEventSinkOption(sink)
 		}
 	}
 	return sink
+}
+
+// WithEventIngestClock overrides the clock the creation-time bind reads for its
+// retry deadlines, so a spec can drive the retry window instead of sleeping
+// through it.
+func WithEventIngestClock(clock libtime.CurrentDateTimeGetter) StoreEventSinkOption {
+	return eventIngestClockOption{clock: clock}
+}
+
+type eventIngestClockOption struct {
+	clock libtime.CurrentDateTimeGetter
+}
+
+func (o eventIngestClockOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if o.clock != nil {
+		sink.clock = o.clock
+	}
 }
 
 // WithEventIngestGateProber attaches the wrapper probe that binds a permission
@@ -610,9 +632,14 @@ func (s *StoreEventSink) bindGateRequestID(
 	record EventIngestRecord,
 	request *PushRequest,
 ) {
-	s.bindGateRequestIDFromWrapper(ctx, record, request)
+	// ⚠️ One deadline shared by both binds: the wrapper probe and the tab
+	// record re-read run in sequence on the serial ingest pass, so separate
+	// windows would hold it for up to twice gateBindRetryBound on an event whose
+	// park and record are both absent.
+	deadline := s.clock.Now().Time().Add(gateBindRetryBound)
+	s.bindGateRequestIDFromWrapper(ctx, record, request, deadline)
 	if request.QuestionID == "" {
-		s.bindQuestionIDFromRecord(ctx, record, request)
+		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
 }
 
@@ -642,6 +669,7 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
+	deadline time.Time,
 ) {
 	if s.sessionRecords == nil || record.SessionID == "" || request.QuestionID != "" {
 		return
@@ -651,14 +679,13 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 	// at card creation the record may still show the previous question: measured
 	// 2026-12-21, 6 tab `AskUserQuestion` cards were created 0.13–1.2 s after the
 	// hook event while the record had not yet named the event's item id, and
-	// each carried an empty `question_id` for its whole life. Re-read for a
-	// short bounded window while the record is catching up — the same
+	// each carried an empty `question_id` for its whole life. Re-read for the
+	// shared bounded window while the record is catching up — the same
 	// lag-tolerance the wrapper probe retry gives a headless park.
-	deadline := time.Now().Add(gateBindRetryBound)
 	for {
 		bound, retry := s.tryBindQuestionIDFromRecord(ctx, record, request)
-		if bound || !retry || !gateBindRetryWorthwhile(record) ||
-			!time.Now().Before(deadline) || ctx.Err() != nil {
+		if bound || !retry || !gateBindRetryWorthwhile(record, s.clock.Now().Time()) ||
+			!s.clock.Now().Time().Before(deadline) || ctx.Err() != nil {
 			return
 		}
 		select {
@@ -702,8 +729,13 @@ func (s *StoreEventSink) tryBindQuestionIDFromRecord(
 		// A question opened AFTER the ask is the record moving on, not lag —
 		// waiting cannot make it name this item. One opened before the ask may
 		// still be the previous question its writer has not yet replaced.
+		// ⚠️ Compare at the ask's own precision: truncating the ask's float
+		// seconds to a whole second makes a question opened earlier in the same
+		// second read as "after", which stops the retry before the lag clears.
 		if rec.Question.OpenedAt != nil && record.TS != nil &&
-			rec.Question.OpenedAt.Time().After(time.Unix(int64(*record.TS), 0)) {
+			rec.Question.OpenedAt.Time().After(
+				time.Unix(0, int64(*record.TS*float64(time.Second))),
+			) {
 			return false, false
 		}
 		return false, true
@@ -745,6 +777,7 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
+	deadline time.Time,
 ) {
 	// The harness's own id for the gated call is the question's stable id, and
 	// it is the same value the session record carries as `question.id`
@@ -762,7 +795,6 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
 		return
 	}
-	deadline := time.Now().Add(gateBindRetryBound)
 	for {
 		state, session := s.prober.Probe(ctx, record.SessionID)
 		if state != WrapperProbeOK || session == nil {
@@ -780,7 +812,8 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// registers it right after the hook event — so re-probe for a short
 		// bounded window while the ask is still fresh. An old event, or one with
 		// no ask time, has no park to wait for.
-		if !gateBindRetryWorthwhile(record) || !time.Now().Before(deadline) || ctx.Err() != nil {
+		if !gateBindRetryWorthwhile(record, s.clock.Now().Time()) ||
+			!s.clock.Now().Time().Before(deadline) || ctx.Err() != nil {
 			return
 		}
 		select {
@@ -839,11 +872,11 @@ func bindQuestionFromPark(
 // cards were created with an empty `question_id` and every one of them was
 // created 2.1–3.2 s after its ask. A park trailing by more than gateAskLag
 // belongs to a later gate and the gate refuses it anyway.
-func gateBindRetryWorthwhile(record EventIngestRecord) bool {
+func gateBindRetryWorthwhile(record EventIngestRecord, now time.Time) bool {
 	if record.TS == nil {
 		return false
 	}
-	return time.Since(time.Unix(int64(*record.TS), 0)) <= gateAskLag
+	return now.Sub(time.Unix(int64(*record.TS), 0)) <= gateAskLag
 }
 
 // isCloserRecord reports whether the record is a Stop closer: a question item

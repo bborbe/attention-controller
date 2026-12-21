@@ -747,6 +747,43 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(store.requests[0].QuestionID).To(BeEmpty())
 	})
 
+	It("re-reads when the record's question opened earlier in the ask's own second", func() {
+		// ⚠️ The ask timestamp is float seconds; truncating it to a whole second
+		// made a question opened earlier in the same second read as "after the
+		// ask" and stopped the retry before the lag cleared.
+		now := time.Now()
+		ask := now.Add(-200 * time.Millisecond)
+		ts := float64(ask.UnixNano()) / float64(time.Second)
+		rec := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question",
+			TS: &ts, Open: true, Detail: "which one?", Raw: []byte(`{}`),
+		}
+		earlierAt := libtime.DateTime(ask.Add(-100 * time.Millisecond))
+		caughtUpAt := libtime.DateTime(now)
+		lagging := tabRecord(
+			&pkg.SessionRecordQuestion{ID: "rec-q-earlier", Kind: "question", OpenedAt: &earlierAt},
+			nil,
+		)
+		caughtUp := tabRecord(
+			&pkg.SessionRecordQuestion{ID: "iid-1", Kind: "question", OpenedAt: &caughtUpAt},
+			nil,
+		)
+		recordStore := &scriptedSessionRecordStore{
+			records: []pkg.SessionRecord{lagging, caughtUp},
+			founds:  []bool{true, true},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(recordStore.calls).To(BeNumerically(">=", 2),
+			"a question opened earlier in the ask's own second is lag, not a later question")
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"))
+	})
+
 	It("stamps the wrapper's own statement of the session mode", func() {
 		session := parked("req-42", "Bash", "", time.Second)
 		session.Mode = "headless"
