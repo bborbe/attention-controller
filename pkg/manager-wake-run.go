@@ -22,7 +22,12 @@ import (
 // 2026-12-20 over 300 passes, 132 gaps between passes were under one second
 // and most re-read the same unchanged state. A signal arriving inside the floor
 // schedules one deferred pass at the floor's edge rather than running at once.
-const managerWakeMinPassInterval = time.Second
+//
+// ⚠️ Equal to the tick: a change signal may pull the next pass forward only to
+// the tick's own cadence, so the job runs one pass per ManagerWakeInterval
+// instead of one per signal burst (measured 15-23 passes per 30 s at a 1 s
+// floor, 0.35 s per 30 s of CPU).
+const managerWakeMinPassInterval = ManagerWakeInterval
 
 // Run runs a pass on every change signal and every tick until cancellation.
 func (j *managerWakeJob) Run(ctx context.Context) error {

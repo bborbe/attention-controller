@@ -103,13 +103,14 @@ manager's roster all read the same records.
 - **`observed_at` is stamped by the store, never by the caller.** A writer that could declare its
   own freshness could declare itself immortal.
 - **The durable copy lags an unchanged re-post by at most `sessionRecordRefreshInterval` plus one
-  watcher tick (15 s + 10 s = 25 s).** Every accepted write stamps `observed_at` and the in-memory
+  flush interval (15 s + 10 s = 25 s).** Every accepted write stamps `observed_at` and the in-memory
   snapshot (every read endpoint) carries it immediately. A content change rewrites the record file
-  at once; an unchanged record (only `observed_at` moved) is written by the store's watcher tick
-  once the persisted stamp is older than 15 s — well inside the 60 s freshness window, so a restart
-  never reads a live session as stale. On shutdown the store flushes every deferred record. The
-  watcher tick itself runs every `sessionRecordWatchInterval` (10 s): the store's own writes update
-  the snapshot immediately, so the tick only bounds the view of a directory another process wrote.
+  at once; an unchanged record (only `observed_at` moved) is written by the store's flush tick
+  (`sessionRecordFlushInterval`, 10 s) once the persisted stamp is older than 15 s — well inside
+  the 60 s freshness window, so a restart never reads a live session as stale. On shutdown the
+  store flushes every deferred record. The directory scan runs every `sessionRecordWatchInterval`
+  (30 s): the store's own writes update the snapshot immediately, so the scan only bounds the view
+  of a directory another process wrote.
 - **Past the window a reader derives `unknown`.** `unknown` means *the record is stale*, never
   *the session is dead* — the store answers about the record, not about the process. The
   distinction matters because `absent` (no record at all) and `stale` (a record past the window)
