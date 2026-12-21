@@ -646,6 +646,38 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 	if s.sessionRecords == nil || record.SessionID == "" || request.QuestionID != "" {
 		return
 	}
+	// ⚠️ The record can LAG the hook event. A tab's record is written by its own
+	// writer on a 500 ms poll (`claude-supervisor` `DefaultTabPollInterval`), so
+	// at card creation the record may still show the previous question: measured
+	// 2026-12-21, 6 tab `AskUserQuestion` cards were created 0.13–1.2 s after the
+	// hook event while the record had not yet named the event's item id, and
+	// each carried an empty `question_id` for its whole life. Re-read for a
+	// short bounded window while the record is catching up — the same
+	// lag-tolerance the wrapper probe retry gives a headless park.
+	deadline := time.Now().Add(gateBindRetryBound)
+	for {
+		bound, retry := s.tryBindQuestionIDFromRecord(ctx, record, request)
+		if bound || !retry || !gateBindRetryWorthwhile(record) ||
+			!time.Now().Before(deadline) || ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(gateBindRetryInterval):
+		}
+	}
+}
+
+// tryBindQuestionIDFromRecord reads the session record once and stamps the
+// question id when the record names this event's item id. retry reports whether
+// a later read could still name it: a tab record that does not yet carry the id
+// is lag from its writer, while a non-tab record or a read error is final.
+func (s *StoreEventSink) tryBindQuestionIDFromRecord(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) (bound bool, retry bool) {
 	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
 	if err != nil {
 		glog.V(2).Infof(
@@ -654,23 +686,33 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 			record.SessionID,
 			err,
 		)
-		return
+		return false, false
 	}
 	if !found {
-		return
+		return false, true
 	}
 	if rec.SessionType != TabSessionRecordSessionType {
-		return
+		return false, false
 	}
 	if rec.Question != nil && rec.Question.IsOpen() {
 		if rec.Question.ID == record.ItemID {
 			request.QuestionID = rec.Question.ID
+			return true, false
 		}
-		return
+		// A question opened AFTER the ask is the record moving on, not lag —
+		// waiting cannot make it name this item. One opened before the ask may
+		// still be the previous question its writer has not yet replaced.
+		if rec.Question.OpenedAt != nil && record.TS != nil &&
+			rec.Question.OpenedAt.Time().After(time.Unix(int64(*record.TS), 0)) {
+			return false, false
+		}
+		return false, true
 	}
 	if rec.Closed != nil && rec.Closed.QuestionID == record.ItemID {
 		request.QuestionID = rec.Closed.QuestionID
+		return true, false
 	}
+	return false, true
 }
 
 // gateBindRetryInterval is how long the creation-time bind waits between
@@ -687,12 +729,15 @@ func (s *StoreEventSink) bindQuestionIDFromRecord(
 // short bounded window before the card is created unbound.
 const gateBindRetryInterval = 250 * time.Millisecond
 
-// gateBindRetryBound bounds both the re-probe wait and the age of an ask worth
-// re-probing. The wrapper registers a park right after the ask, so a park that
-// has not appeared within this window is not this ask's; an event older than
-// this belongs to a park that is already gone and re-probing it would only hold
-// the ingest loop.
-const gateBindRetryBound = 3 * time.Second
+// gateBindRetryBound bounds the re-probe wait (and the tab record re-read wait)
+// measured from the START of the bind, never from the ask. The wrapper registers
+// a park right after the ask, so a park that has not appeared within this window
+// is not this ask's. It is a wait from now because the event ingest can consume
+// a permission event 2–3 s after the ask: measured 2026-12-21, every one of the
+// 9 headless permission cards that carried an empty `question_id` was created
+// 2.1–3.2 s after its ask, and the wrapper's park followed the ask by up to
+// ~6.6 s (the routine-gate probe first saw it 3.5–6.6 s after the ask).
+const gateBindRetryBound = 5 * time.Second
 
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
@@ -784,11 +829,21 @@ func bindQuestionFromPark(
 
 // gateBindRetryWorthwhile reports whether the ask is young enough that its
 // wrapper park may still be registering.
+//
+// ⚠️ The age bound is the ask-time gate's own upper bound (`gateAskLag`), not
+// the probe deadline. A park that trails the ask by up to gateAskLag is still
+// this ask's park (`gateAskTimeMatches` accepts it), so a re-probe may wait for
+// it as long as the ask is inside that window. With the probe deadline as the
+// age bound, an event consumed 2–3 s after the ask had already exhausted the
+// window before the first retry: measured 2026-12-21, 9 headless permission
+// cards were created with an empty `question_id` and every one of them was
+// created 2.1–3.2 s after its ask. A park trailing by more than gateAskLag
+// belongs to a later gate and the gate refuses it anyway.
 func gateBindRetryWorthwhile(record EventIngestRecord) bool {
 	if record.TS == nil {
 		return false
 	}
-	return time.Since(time.Unix(int64(*record.TS), 0)) <= gateBindRetryBound
+	return time.Since(time.Unix(int64(*record.TS), 0)) <= gateAskLag
 }
 
 // isCloserRecord reports whether the record is a Stop closer: a question item

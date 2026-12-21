@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a session-question card created seconds after its ask is no longer left with an empty `question_id`.** The 2026-12-21 24 h SC5 reading compared 219 cards and found 15 mismatches (all empty `question_id`): 9 headless permission cards created 2.1–3.2 s after their ask, and 6 tab `AskUserQuestion` cards created 0.13–1.2 s after the hook event. `gateBindRetryWorthwhile` bounded the wrapper re-probe by the 3 s probe deadline instead of the ask-time gate's own `gateAskLag`, so an event consumed 2–3 s after the ask had already exhausted the window before the first retry; the bound is now `gateAskLag` and `gateBindRetryBound` is 5 s. `bindQuestionIDFromRecord` read the tab session record once, while the tab writer posts it on a 500 ms poll; it now re-reads for the same bounded window while the record has not yet named the event's item, and stops early when the record already shows a later question. Change set: `pkg/event-ingest-store-sink.go`, `pkg/event-ingest-store-sink_test.go`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
+
 ## v0.170.4
 
 - fix: **the board's default "Hide all answered" level hides every answered card, including one answered seconds ago.** A ten-minute window (`isJustAnswered`, added with the dtach delivery fix) kept a freshly answered store-held card on the default view, so the operator's queue showed cards that could no longer be answered — measured 2026-12-21, cards answered 12 s to 4 min earlier rendered with their `answered:` line. `hiddenByHideLevel` now parks every store-held and submitted card at `all`; a failed delivery still surfaces in the delivery badge with its reason and under `hide=none`. The store is unchanged. Change set: `frontend/src/itemView.ts`, `frontend/src/itemView.test.ts`, `frontend/src/App.test.tsx`, `docs/attention-item-flagging.md`. Task: 2117caa0-f300-4eea-b9c9-c9b2a56d6743

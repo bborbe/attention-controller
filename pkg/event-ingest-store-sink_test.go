@@ -105,6 +105,40 @@ func (p *scriptedGateProber) Probe(
 	return pkg.WrapperProbeOK, p.sessions[i]
 }
 
+// scriptedSessionRecordStore answers each Get with the next scripted record,
+// then repeats the last one — the shape a lagging tab writer takes: the first
+// read sees the record before it names the new question, a later one sees it.
+type scriptedSessionRecordStore struct {
+	records []pkg.SessionRecord
+	founds  []bool
+	calls   int
+}
+
+func (s *scriptedSessionRecordStore) WriteObserved(
+	_ context.Context,
+	record pkg.SessionRecord,
+) (pkg.SessionRecord, error) {
+	return record, nil
+}
+
+func (s *scriptedSessionRecordStore) Get(
+	_ context.Context,
+	_ string,
+) (pkg.SessionRecord, bool, error) {
+	i := s.calls
+	if i >= len(s.records) {
+		i = len(s.records) - 1
+	}
+	s.calls++
+	return s.records[i], s.founds[i], nil
+}
+
+func (s *scriptedSessionRecordStore) List(
+	_ context.Context,
+) (pkg.SessionRecords, error) {
+	return nil, nil
+}
+
 var _ = Describe("StoreEventSink", func() {
 	var ctx context.Context
 	var store *recordingIngestStore
@@ -418,8 +452,47 @@ var _ = Describe("StoreEventSink", func() {
 
 		Expect(sink.Open(ctx, permissionAt("", "Bash: ls"))).To(Succeed())
 
-		Expect(prober.calls).To(Equal(1), "an ask older than the retry window has no park to wait for")
+		Expect(
+			prober.calls,
+		).To(Equal(1), "an ask older than the retry window has no park to wait for")
 		Expect(store.requests[0].QuestionID).To(BeEmpty())
+	})
+
+	It("re-probes a permission ask ingested seconds after it was asked", func() {
+		// ⚠️ The ingest tick can consume a permission event 2–3 s after the ask
+		// (measured 2026-12-21: every headless permission card with an empty
+		// `question_id` was created 2.1–3.2 s after its ask), and the wrapper's
+		// park can trail the ask by up to gateAskLag. With the probe deadline as
+		// the age bound the retry had already expired when such an event arrived.
+		now := time.Now()
+		ts := float64(now.Add(-10 * time.Second).Unix())
+		rec := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls", Raw: []byte(`{}`),
+		}
+		previous := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-old",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-old",
+			RequestedAt: now.Add(-5 * time.Minute),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		current := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-new",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-new",
+			RequestedAt: time.Unix(int64(ts), 0).Add(8 * time.Second),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		prober := &scriptedGateProber{sessions: []*pkg.WrapperSession{previous, current}}
+		sink := pkg.NewStoreEventSink(store, nil, pkg.WithEventIngestGateProber(prober))
+
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(prober.calls).To(BeNumerically(">=", 2),
+			"an event consumed seconds after the ask must still re-probe: the park trails the ask by up to gateAskLag")
+		Expect(store.requests[0].RequestID).To(Equal("req-new"))
+		Expect(store.requests[0].QuestionID).To(Equal("tu-new"))
 	})
 
 	It("synthesises a closer's question id from the open line's ts", func() {
@@ -606,6 +679,72 @@ var _ = Describe("StoreEventSink", func() {
 
 		Expect(store.requests[0].QuestionID).To(BeEmpty(),
 			"a headless card binds through the wrapper park; a stale record must not lend an id")
+	})
+
+	It("re-reads the tab record when it has not yet named the event's item", func() {
+		// ⚠️ The tab record is written by its own writer on a 500 ms poll, so at
+		// card creation it can still show the PREVIOUS question (measured
+		// 2026-12-21: tab AskUserQuestion cards created 0.13–1.2 s after the hook
+		// event while the record lagged — 6 of the 15 mismatches in the 24 h
+		// reading). The bind must re-read instead of leaving the card unbound.
+		now := time.Now()
+		ts := float64(now.Unix())
+		rec := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question",
+			TS: &ts, Open: true, Detail: "which one?", Raw: []byte(`{}`),
+		}
+		laggingAt := libtime.DateTime(now.Add(-time.Second))
+		caughtUpAt := libtime.DateTime(now)
+		lagging := tabRecord(
+			&pkg.SessionRecordQuestion{ID: "rec-q-earlier", Kind: "question", OpenedAt: &laggingAt},
+			nil,
+		)
+		caughtUp := tabRecord(
+			&pkg.SessionRecordQuestion{ID: "iid-1", Kind: "question", OpenedAt: &caughtUpAt},
+			nil,
+		)
+		recordStore := &scriptedSessionRecordStore{
+			records: []pkg.SessionRecord{lagging, caughtUp},
+			founds:  []bool{true, true},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(recordStore.calls).To(BeNumerically(">=", 2),
+			"the bind must re-read a lagging tab record instead of leaving the card unbound")
+		Expect(store.requests[0].QuestionID).To(Equal("iid-1"))
+	})
+
+	It("does not re-read a tab record that already names a later question", func() {
+		now := time.Now()
+		ts := float64(now.Unix())
+		rec := pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "question",
+			TS: &ts, Open: true, Detail: "which one?", Raw: []byte(`{}`),
+		}
+		laterAt := libtime.DateTime(now.Add(3 * time.Second))
+		later := tabRecord(
+			&pkg.SessionRecordQuestion{ID: "rec-q-later", Kind: "question", OpenedAt: &laterAt},
+			nil,
+		)
+		recordStore := &scriptedSessionRecordStore{
+			records: []pkg.SessionRecord{later},
+			founds:  []bool{true},
+		}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+		)
+
+		Expect(sink.Open(ctx, rec)).To(Succeed())
+
+		Expect(recordStore.calls).To(Equal(1),
+			"a record already showing a later question is not lag; waiting cannot make it name this item")
+		Expect(store.requests[0].QuestionID).To(BeEmpty())
 	})
 
 	It("stamps the wrapper's own statement of the session mode", func() {
