@@ -450,6 +450,15 @@ func scanEventLogEntries(ctx context.Context, stateDir string) ([]dirScanEntry, 
 		}
 		return nil, err
 	}
+	return filterEventLogEntries(ctx, entries)
+}
+
+// filterEventLogEntries keeps the `*.events.jsonl` entries of a state-dir
+// listing, so a caller that already holds the shared listing does not re-scan.
+func filterEventLogEntries(
+	ctx context.Context,
+	entries []dirScanEntry,
+) ([]dirScanEntry, error) {
 	logs := make([]dirScanEntry, 0, len(entries))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
