@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- chore: **bump the frontend dev dependency `jsdom` 25.0.1 → 31.3.0 so `parse5` resolves to 8.1.1, clearing GHSA-wp8c-jm64-5g84 flagged by `osv-scanner` in CI.** `jsdom` 31.3.0 requires Node `^22.22.2 || ^24.15.0 || >=26.0.0` (local Node v26.15.1; the release workflow uses Node 22); frontend unit tests 75/75 pass and `npm run build` succeeds. Change set: `frontend/package.json`, `frontend/package-lock.json`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
+
 ## v0.170.10
 
 - test: **ownership grep CI guard for PW, PS and PF.** `ownership_grep_guard_test.go` fails `make precommit` / CI when a non-exempt tracked file matches the canonical `wezterm cli` (PW), the shared state root (PS, write-primitive probe with attention-controller's owned `state/attention` and `state/command-approval` folders allowed) or frontmatter (PF) pattern; `Makefile.precommit` adds a `test-ownership-guard` target with `-count=1` because the guard shells out to `git grep`, which Go's test cache cannot see. Change set: `ownership_grep_guard_test.go`, `Makefile.precommit`, `CHANGELOG.md`. Task: a2615f02-52fa-42ab-bd72-802ca0d7d02a
