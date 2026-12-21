@@ -570,36 +570,14 @@ func ogFuncBody(content, name string) (string, bool) {
 // at open, ignoring strings and line comments, or -1.
 func ogBraceEnd(content string, open int) int {
 	depth := 0
-	inString := false
-	var quote byte
-	lineComment := false
 	for i := open; i < len(content); i++ {
-		c := content[i]
-		if inString {
-			if c == '\\' && quote != '`' {
-				i++
-				continue
-			}
-			if c == quote {
-				inString = false
-			}
-			continue
-		}
-		if lineComment {
-			if c == '\n' {
-				lineComment = false
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(content) && content[i+1] == '/' {
-			lineComment = true
-			i++
-			continue
-		}
-		switch c {
+		switch c := content[i]; c {
 		case '"', '\'', '`':
-			inString = true
-			quote = c
+			i = ogSkipString(content, i, c)
+		case '/':
+			if i+1 < len(content) && content[i+1] == '/' {
+				i = ogLineEnd(content, i)
+			}
 		case '{':
 			depth++
 		case '}':
@@ -610,6 +588,29 @@ func ogBraceEnd(content string, open int) int {
 		}
 	}
 	return -1
+}
+
+// ogSkipString returns the index of the closing quote of the string literal
+// opened at start.
+func ogSkipString(content string, start int, quote byte) int {
+	for i := start + 1; i < len(content); i++ {
+		if content[i] == '\\' && quote != '`' {
+			i++
+			continue
+		}
+		if content[i] == quote {
+			return i
+		}
+	}
+	return len(content)
+}
+
+// ogLineEnd returns the index of the newline ending the line at start.
+func ogLineEnd(content string, start int) int {
+	if idx := strings.IndexByte(content[start:], '\n'); idx >= 0 {
+		return start + idx
+	}
+	return len(content)
 }
 
 func ogFormatViolations(violations []ogViolation) string {
