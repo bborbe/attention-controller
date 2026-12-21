@@ -1384,16 +1384,23 @@ func runCommand(
 		return exitRefused
 	}
 
+	// ⚠️ Record the waiting helper BEFORE posting the card: an operator answer can
+	// land the instant the store accepts the post, and a helper_pid written after
+	// Post leaves a window where the executor sees the answered card and runs it
+	// while this helper also does.
+	markHelperWaiting(ctx, opts, key, "")
 	item, err := opts.Store.Post(
 		ctx,
 		buildPushRequest(cmd, cwd, opts.Reason, key, producerID, opts.Clock),
 	)
 	if err != nil {
+		markHelperDone(ctx, opts, key, "", false)
 		fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", err)
 		return exitStoreFailure
 	}
 	itemID := item.ItemID.String()
 	if itemID == "" {
+		markHelperDone(ctx, opts, key, "", false)
 		fmt.Fprintf(opts.Stdout, "FAILED: store returned no item id: %+v; nothing ran\n", item)
 		return exitStoreFailure
 	}

@@ -107,23 +107,27 @@ would run the approved command. Two state fields close that gap:
 Every write to `<key>.json` is a load-modify-save under an exclusive `flock` on
 `<key>.lock` through a unique temp file, so the helper and the resident
 executor — two OS processes — never lose each other's fields (`helper_pid`,
-`used_at`, `consumed`, `exec_state`).
+`used_at`, `consumed`, `exec_states`). The helper also writes `helper_pid`
+BEFORE it posts the card, so an answer that lands the instant the post is
+accepted cannot race the helper.
 
 `attention-controller-approve-run -executor` is the resident executor (launchd
 job `com.github.bborbe.attention-approve-executor`, installed by
 `make install-approve-executor`). It polls the store for answered
-`command-approval:*` cards and advances each one state per pass, so the card's
-board record (`delivery_status` / `delivery_outcome`) shows every state:
+`command-approval:*` cards and advances each one state per pass, recording the
+matching delivery outcome on the card's board record (`delivery_status` /
+`delivery_outcome`):
 
-| state | written when |
-|---|---|
-| `approved` | the operator answered `run it`; the card is queued for the executor |
-| `accepted` | the executor accepted the answered card |
-| `executing` | the command starts |
-| `completed` | the command exited; the reason carries its exit code |
-| `expired` | the answer arrived after the card's `expires_at`; nothing ran |
-| `refused` | the shared `approveChecks` refused the card (attribution, payload, cwd, secret-print guard); nothing ran |
-| `interrupted` | the card was claimed (consumed written) and the process died before the exit record: whether the command ran is unknown, so it is not re-run and the board records `failed`, never `completed` |
+| internal state | board outcome | written when |
+|---|---|---|
+| `approved` | `approved` | the operator answered `run it`; the card is queued for the executor |
+| `accepted` | `accepted` | the executor accepted the answered card |
+| `executing` | `executing` | the command starts; recorded BEFORE the claim and fail-closed (a store error or superseded answer stops the run) |
+| `completed` | `completed` | the command exited; the reason carries its exit code |
+| `completed` | `failed` | the command could not be started (reason names the error) |
+| `expired` | `expired` | the answer arrived after the card's `expires_at`; nothing ran |
+| `refused` | `failed` | the shared `approveChecks` refused the card (attribution, payload, cwd, secret-print guard); nothing ran |
+| `interrupted` | `failed` | the card was claimed (consumed written) and the process died before the exit record: whether the command ran is unknown, so it is not re-run and the board records `failed`, never `completed` |
 
 The lifecycle state is kept per card (`exec_states` maps item id → state), not
 one slot per key: two answered cards for the same command each advance on their

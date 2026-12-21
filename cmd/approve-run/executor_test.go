@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,6 +207,9 @@ var _ = Describe("approve-run executor", func() {
 		"marks the helper pending when its wait ends unanswered, so the executor picks the card up",
 		func() {
 			store.postFunc = func(context.Context, pkg.PushRequest) (pkg.Item, error) {
+				// helper_pid is already on record before the card exists, so an
+				// answer landing the instant the post is accepted cannot race it.
+				Expect(loadState(dir, stateKey("echo hi", dir)).HelperPID).To(Equal(os.Getpid()))
 				return pkg.Item{ItemID: pkg.ItemID(testItemID)}, nil
 			}
 			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
@@ -481,6 +485,31 @@ var _ = Describe("approve-run executor", func() {
 		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
 			pkg.ApprovedOutcome, pkg.AcceptedOutcome,
 		}))
+	})
+
+	It("fails closed when the executing receipt cannot be recorded", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		store.recordErr = errors.New("answer superseded")
+		executorPass(ctx, opts) // executing receipt refused: nothing may run
+
+		Expect(run_.calls).To(BeEmpty())
+		key := stateKey("echo hi", dir)
+		Expect(consumedForItem(dir, key, loadState(dir, key), card.ItemID.String())).To(BeFalse())
+		Expect(loadState(dir, key).ExecStates[card.ItemID.String()]).To(Equal(execStateAccepted))
+
+		// once the store accepts the receipt, the next pass runs the command.
+		store.recordErr = nil
+		executorPass(ctx, opts)
+		Expect(run_.calls).To(Equal([]string{"echo hi"}))
 	})
 
 	It("refuses a card whose command prints Secret/ConfigMap values", func() {

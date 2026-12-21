@@ -25,8 +25,9 @@ import (
 
 var _ = Describe("command-approval cards and the hold bound", func() {
 	var (
-		ctx   context.Context
-		store pkg.AttentionStore
+		ctx     context.Context
+		store   pkg.AttentionStore
+		carrier *recordingCarrier
 	)
 
 	BeforeEach(func() {
@@ -45,6 +46,7 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
 		)
+		carrier = &recordingCarrier{}
 	})
 
 	// sessionID is the asking session the approve-run helper names as the card's
@@ -93,7 +95,7 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 
 	jobAt := func(clock libtime.CurrentDateTimeGetter) pkg.AttentionWatcherJob {
 		return pkg.NewAttentionWatcherJob(
-			store, &recordingCarrier{}, &fakeHeadlessDeliverer{}, time.Hour, clock,
+			store, carrier, &fakeHeadlessDeliverer{}, time.Hour, clock,
 		)
 	}
 
@@ -118,6 +120,8 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 		Expect(after.State).To(Equal(pkg.AnsweredState),
 			"a declined answer is terminal: nothing runs, so the card settles")
 		Expect(after.AnsweredAt).NotTo(BeNil(), "the declined answer must not be cleared")
+		Expect(carrier.calls).To(BeEmpty(),
+			"a command-approval card must never be delivered into a pane")
 
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 		afterTwo, err := store.Get(ctx, item.ItemID)
@@ -151,6 +155,8 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 		Expect(after.AnsweredAt).NotTo(BeNil())
 		Expect(after.Answer).NotTo(BeNil())
 		Expect(after.Answer.Value).To(Equal(pkg.CommandApprovalApproveLabel))
+		Expect(carrier.calls).To(BeEmpty(),
+			"a command-approval card must never be delivered into a pane")
 
 		report, err := store.Delivery(ctx, item.ItemID)
 		Expect(err).To(BeNil())

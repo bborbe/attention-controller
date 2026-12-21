@@ -97,7 +97,7 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	}
 	outcome, text := verdict(item)
 	if outcome != "approved" {
-		// declined / hidden / skipped: nothing runs (SC5).
+		// declined / hidden / skipped: nothing runs.
 		return
 	}
 	parsed, ok := parsePayload(string(item.Payload))
@@ -110,7 +110,7 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	exec := record.ExecStates[itemID]
 	if consumedForItem(opts.StateDir, key, record, itemID) {
 		// already run: the consumed record + evidence log are the idempotency
-		// proof a retry reconciles against — never re-run (SC4). A card left in
+		// proof a retry reconciles against — never re-run. A card left in
 		// `executing` is a process that died after the claim and before the exit
 		// record: whether the command ran is unknown, so it reconciles to
 		// `interrupted` (board `failed`), never `completed`.
@@ -308,6 +308,14 @@ func executorExecute(
 			pkg.FailedOutcome, "approve-run checks refused the card; nothing ran")
 		return
 	}
+	// ⚠️ Record `executing` BEFORE the claim and FAIL CLOSED on any error: the
+	// store refuses the write with a superseded-answer error when the card was
+	// reopened or re-answered since the read, and running anyway would defeat
+	// that guard. Nothing is claimed or consumed when this write fails.
+	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
+		return
+	}
 	claimed, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
 	if err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: claim %s: %v\n", itemID, err)
@@ -316,11 +324,6 @@ func executorExecute(
 	if !claimed {
 		// consumed by another path, or a helper is still waiting: do not run.
 		return
-	}
-	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
-		// The card is claimed and consumed; the board trail is best-effort here so
-		// the approved command still runs.
-		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
 	}
 	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
 	runRC, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
@@ -381,7 +384,9 @@ func processAlive(pid int) bool {
 // so the executor leaves the card to the helper while the helper is alive.
 func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {
-		record.ItemID = itemID
+		if itemID != "" {
+			record.ItemID = itemID
+		}
 		record.HelperPID = os.Getpid()
 		record.PendingSince = ""
 	})
