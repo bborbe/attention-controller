@@ -184,6 +184,7 @@ type UnforwardedClosersScanner struct {
 	grace          time.Duration
 	now            libtime.CurrentDateTimeGetter
 	transcripts    *transcriptMessagesCache
+	eventFiles     *unforwardedEventFileCache
 }
 
 // NewUnforwardedClosersScanner builds a scanner over the given inputs.
@@ -208,6 +209,7 @@ func NewUnforwardedClosersScanner(config UnforwardedClosersConfig) *UnforwardedC
 		grace:          grace,
 		now:            now,
 		transcripts:    newTranscriptMessagesCache(),
+		eventFiles:     newUnforwardedEventFileCache(),
 	}
 }
 
@@ -440,10 +442,12 @@ func (s *UnforwardedClosersScanner) scanEventFiles(
 	}
 	findings := make([]UnforwardedFinding, 0, 4)
 	scanned := 0
+	seen := make(map[string]bool, len(paths))
 	for _, path := range paths {
 		if err := checkCanceled(ctx); err != nil {
 			return nil, 0, err
 		}
+		seen[path] = true
 		fileFindings, fileScanned, err := s.scanEventFile(ctx, path, window)
 		if err != nil {
 			return nil, 0, err
@@ -451,10 +455,13 @@ func (s *UnforwardedClosersScanner) scanEventFiles(
 		findings = append(findings, fileFindings...)
 		scanned += fileScanned
 	}
+	s.eventFiles.prune(seen)
 	return findings, scanned, nil
 }
 
-// scanEventFile reads one producer's event log.
+// scanEventFile reads one producer's event log through the parsed-record cache,
+// so an unchanged file costs a stat and a grown file parses only the appended
+// lines.
 func (s *UnforwardedClosersScanner) scanEventFile(
 	ctx context.Context,
 	path string,
@@ -462,17 +469,27 @@ func (s *UnforwardedClosersScanner) scanEventFile(
 ) ([]UnforwardedFinding, int, error) {
 	fh, err := os.Open(path)
 	if err != nil {
-		return nil, 0, errors.Wrapf(ctx, err, "read attention events %s", path)
+		return nil, 0, scanError(ctx, path, err)
 	}
 	defer fh.Close()
-	findings := make([]UnforwardedFinding, 0, 4)
-	scanned := 0
-	scanner := newLineScanner(fh)
-	for scanner.Scan() {
+	info, err := fh.Stat()
+	if err != nil {
+		return nil, 0, scanError(ctx, path, err)
+	}
+	records, ok := s.eventFiles.records(ctx, path, fh, info, window.since)
+	if !ok {
 		if err := checkCanceled(ctx); err != nil {
 			return nil, 0, err
 		}
-		finding, counted := s.scanEvent(ctx, scanner.Bytes(), window)
+		return nil, 0, scanError(ctx, path, errors.Errorf(ctx, "incomplete event-file read"))
+	}
+	findings := make([]UnforwardedFinding, 0, 4)
+	scanned := 0
+	for i := range records {
+		if err := checkCanceled(ctx); err != nil {
+			return nil, 0, err
+		}
+		finding, counted := s.scanEvent(ctx, records[i], window)
 		if !counted {
 			continue
 		}
@@ -481,9 +498,6 @@ func (s *UnforwardedClosersScanner) scanEventFile(
 			findings = append(findings, *finding)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, 0, errors.Wrapf(ctx, err, "read attention events %s", path)
-	}
 	return findings, scanned, nil
 }
 
@@ -491,27 +505,20 @@ func (s *UnforwardedClosersScanner) scanEventFile(
 // row is not a loss) and whether the row counted toward `scanned`.
 func (s *UnforwardedClosersScanner) scanEvent(
 	ctx context.Context,
-	line []byte,
+	record unforwardedEventRecord,
 	window unforwardedWindow,
 ) (*UnforwardedFinding, bool) {
-	var record map[string]any
-	if json.Unmarshal(line, &record) != nil {
+	at := float64(record.Ts)
+	if at < window.since || at > window.until {
 		return nil, false
 	}
-	if asString(record["type"]) != "open" {
-		return nil, false
-	}
-	at, ok := asFloat(record["ts"])
-	if !ok || at < window.since || at > window.until {
-		return nil, false
-	}
-	item := firstEight(asString(record["item_id"]))
-	kind := asString(record["kind"])
+	item := firstEight(record.ItemID)
+	kind := record.Kind
 	switch kind {
 	case "question", "permission":
 		return s.questionFinding(at, item, kind, record, window), true
 	case "idle":
-		if asString(record["event"]) != "Stop" {
+		if record.Event != "Stop" {
 			return nil, true
 		}
 		return s.idleFinding(ctx, at, item, record, window), true
@@ -526,7 +533,7 @@ func (s *UnforwardedClosersScanner) questionFinding(
 	at float64,
 	item string,
 	kind string,
-	record map[string]any,
+	record unforwardedEventRecord,
 	window unforwardedWindow,
 ) *UnforwardedFinding {
 	if window.now-at < s.grace.Seconds() {
@@ -541,7 +548,7 @@ func (s *UnforwardedClosersScanner) questionFinding(
 	// nobody could read. A row with no captured ask is recorded here and
 	// never posted: a card whose payload is a placeholder is worse than no
 	// card, because it costs a wake and cannot be answered.
-	ask := strings.TrimSpace(asString(record["detail"]))
+	ask := strings.TrimSpace(record.Detail)
 	if ask == "" {
 		glog.V(2).Infof(
 			"job=%s action=skip_no_ask item=%s kind=%s — recorded, not carded",
@@ -553,7 +560,7 @@ func (s *UnforwardedClosersScanner) questionFinding(
 	}
 	return &UnforwardedFinding{
 		Item:    item,
-		Session: asString(record["session_id"]),
+		Session: record.SessionID,
 		Kind:    kind,
 		Why:     "no forward line",
 		Ask:     ask,
@@ -579,17 +586,17 @@ func (s *UnforwardedClosersScanner) idleFinding(
 	ctx context.Context,
 	at float64,
 	item string,
-	record map[string]any,
+	record unforwardedEventRecord,
 	window unforwardedWindow,
 ) *UnforwardedFinding {
 	if _, ok := window.forwarded[item]; ok {
 		return nil
 	}
-	session := asString(record["session_id"])
+	session := record.SessionID
 	if suppressedWithin(window.suppressed[session], at) {
 		return nil
 	}
-	transcript := s.safeTranscript(asString(record["transcript"]))
+	transcript := s.safeTranscript(record.Transcript)
 	ask := finalAssistantAsk(ctx, transcript, at, s.transcripts)
 	if ask == "" {
 		return nil
