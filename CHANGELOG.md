@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.7
 
 - fix: **a manager-tier gate is no longer retired before a manager is dispatched when the hold is re-classified or the close arrives before the first hold.** Two residual mechanisms measured 2026-12-21 (15 premature closes of 746 agent-produced `rule=tier-manager` gates over 3.9 days, 2.0%): (1) the routine policy re-holds the gate under another rule (`bash-denied-path`, `tier-error`) before the close, overwriting the attempt carrier so `managerTierCloseAllowed` failed open — `carryHold` now keeps a `tier-manager` hold across a later hold under another rule; (2) the arm-less close can arrive before the first `hold_routine_gate rule=tier-manager` tick (`attempt == nil`) — `managerTierCloseAllowed` now treats a not-found attempt as no attempt yet and refuses an arm-less close of a hook-provenance `approve` permission gate. Change set: `pkg/attention-store-attempt.go`, `pkg/attention-store-hold.go`, `pkg/manager-tier-close_test.go`, `pkg/carry-hold_internal_test.go`, `CHANGELOG.md`. Task: 6b83b2f5-1ba8-48b7-81db-f0303bb58212
 
