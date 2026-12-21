@@ -177,6 +177,42 @@ var _ = Describe("WhoNeedsMeReader", func() {
 		Expect(second.Items).To(BeEmpty())
 	})
 
+	It("memoises the feed within whoNeedsMeFeedTTL and rebuilds after it", func() {
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.NewDateTime(2026, stdtime.December, 21, 12, 0, 0, 0, stdtime.UTC))
+		prov := &mocks.ProvenanceResolver{}
+		prov.ResolveReturns(pkg.Provenances{})
+		panes := &mocks.PaneLister{}
+		panes.ListReturns(map[int]pkg.Pane{}, nil)
+		store := &mocks.AttentionStore{}
+		store.ReadReturns(pkg.Items{permissionItem()}, nil)
+		reader := pkg.NewWhoNeedsMeReader(
+			store, prov, panes, pkg.NewTranscriptReader(""), "", "",
+			nil, "", clock,
+		)
+
+		first, err := reader.Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(first.Items).To(HaveLen(1))
+
+		secondItem := permissionItem()
+		secondItem.ItemID = "store-2"
+		secondItem.DedupKey = "dedup-2"
+		store.ReadReturns(pkg.Items{permissionItem(), secondItem}, nil)
+
+		cached, err := reader.Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(cached.Items).To(HaveLen(1)) // still the memoised feed
+		Expect(store.ReadCallCount()).To(Equal(1))
+
+		// whoNeedsMeFeedTTL is 10 s: 11 s puts the next read past the memo window.
+		clock.SetNow(clock.Now().Add(libtime.Duration(11 * stdtime.Second)))
+		rebuilt, err := reader.Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(rebuilt.Items).To(HaveLen(2))
+		Expect(store.ReadCallCount()).To(Equal(2))
+	})
+
 	It("reports a failed registry read as a source status (AC5)", func() {
 		store := &mocks.AttentionStore{}
 		store.ReadReturns(pkg.Items{}, nil)

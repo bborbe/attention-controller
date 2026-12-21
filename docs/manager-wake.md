@@ -284,18 +284,18 @@ pass actually needs:
   (`List`) and looks up each tracked session from it, instead of `Get` per session (one
   `os.ReadFile` per tracked session per pass).
 - **Ledger maps** — `ledgerMaps` builds the by-session owners map and the by-spawner children
-  map in one pass and caches the pair for 30 s (`managerWakeLedgerTTL`).
+  map in one pass and caches the pair for 120 s (`managerWakeLedgerTTL`).
 - **Transcript stat** — the wake job's transcript source is built with
-  `NewTranscriptReaderWithStatCache`, which reuses an `os.Stat` result for 30 s
+  `NewTranscriptReaderWithStatCache`, which reuses an `os.Stat` result for 120 s
   (`transcriptStatTTL`); `GateEvidence` no longer stats every tracked transcript on every pass.
-- **Session-registry statuses** — cached for 30 s (`managerSessionStatusesTTL`) instead of
+- **Session-registry statuses** — cached for 120 s (`managerSessionStatusesTTL`) instead of
   re-reading the registry directory on every pass.
 - **Tracked set and gate-state projection** — `trackedFor(manager)` and `statesFor(manager)` are
   memoised on the pass (`trackedCache` / `statesCache`), and the ledger is indexed by spawner
   once per pass (`spawnerChildren`, `ledgerMaps`) so `trackedFor` is a lookup instead of a scan
   of every ledger row per manager.
-- **Fleet-manager registrations** — `fleetManagerRegistry` caches its directory read for 30 s
-  (`fleetManagerRegistryTTL`), three wake ticks; the pass resolves the Fleet
+- **Fleet-manager registrations** — `fleetManagerRegistry` caches its directory read for 120 s
+  (`fleetManagerRegistryTTL`), twelve wake ticks; the pass resolves the Fleet
   Manager on every pass.
 - **Provenance** — resolved lazily in `provenanceFor`, only for the items a wake line is built
   for (`managerWakeBatchLine` reads `SessionName`); a pass that types nothing resolves none.

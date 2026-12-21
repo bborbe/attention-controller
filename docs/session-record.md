@@ -103,10 +103,10 @@ manager's roster all read the same records.
 - **`observed_at` is stamped by the store, never by the caller.** A writer that could declare its
   own freshness could declare itself immortal.
 - **The durable copy lags an unchanged re-post by at most `sessionRecordRefreshInterval` plus one
-  flush interval (15 s + 10 s = 25 s).** Every accepted write stamps `observed_at` and the in-memory
+  flush interval (30 s + 10 s = 40 s).** Every accepted write stamps `observed_at` and the in-memory
   snapshot (every read endpoint) carries it immediately. A content change rewrites the record file
   at once; an unchanged record (only `observed_at` moved) is written by the store's flush tick
-  (`sessionRecordFlushInterval`, 10 s) once the persisted stamp is older than 15 s — well inside
+  (`sessionRecordFlushInterval`, 10 s) once the persisted stamp is older than 30 s — inside
   the 60 s freshness window, so a restart never reads a live session as stale. On shutdown the
   store flushes every deferred record. The directory scan runs every `sessionRecordWatchInterval`
   (30 s): the store's own writes update the snapshot immediately, so the scan only bounds the view
