@@ -211,7 +211,13 @@ func (c *whoNeedsMeCaches) mergeHotEventLogs(
 		if json.Unmarshal(scanner.Bytes(), &record) != nil {
 			continue
 		}
-		if record.SessionID == "" || record.TS < float64(since.Unix()) {
+		if record.TS < float64(since.Unix()) {
+			continue
+		}
+		// ⚠️ The session id becomes a file name below: a crafted id with a path
+		// separator or `..` would escape the state dir. Same guard the ingest
+		// reader applies to the hot index.
+		if !validHotIndexSession(record.SessionID) {
 			continue
 		}
 		if _, ok := seen[record.SessionID]; ok {

@@ -223,4 +223,35 @@ var _ = Describe("who-needs-me cached directory listing", func() {
 		Expect(scans).To(Equal(0),
 			"the hot index merge must stat only the named log, not rescan the directory")
 	})
+
+	It("ignores a hot.jsonl session id that could escape the state dir", func() {
+		stateDir := GinkgoT().TempDir()
+		outsideDir := GinkgoT().TempDir()
+		writeLatencyFile(
+			filepath.Join(outsideDir, "outside.events.jsonl"),
+			latencyEvent("evil", "e1", "", "gate", now.Unix())+"\n",
+		)
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		scans := 0
+		orig := reader.caches.scanDir
+		reader.caches.scanDir = func(ctx context.Context, dir string) ([]dirScanEntry, error) {
+			scans++
+			return orig(ctx, dir)
+		}
+		_, _, err := sharedStateDirListing(stateDir).refresh(ctx, stateDir, now, nil)
+		Expect(err).To(BeNil())
+
+		writeLatencyFile(
+			filepath.Join(stateDir, eventIngestHotIndexFile),
+			fmt.Sprintf(
+				`{"session_id":"../%s/outside","ts":%d}`+"\n",
+				filepath.Base(outsideDir),
+				now.Unix(),
+			),
+		)
+
+		Expect(reader.loadNeeds(ctx, now.Add(time.Second), nil, false)).To(BeEmpty(),
+			"a traversal session id must never become a file path")
+		Expect(scans).To(Equal(0))
+	})
 })
