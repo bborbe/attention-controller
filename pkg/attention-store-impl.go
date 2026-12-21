@@ -1391,7 +1391,8 @@ func (a *attentionStore) Answer(
 		// tell them apart. The attempt record the answer grace reads is fetched
 		// inside this same transaction, by the guard itself.
 		if err := answerTransitionAllowed(
-			ctx, item, itemID, answeredBy, resolvedBy, a.attempts, tx, now,
+			ctx, item, itemID, answeredBy, resolvedBy, decision, answer, answers,
+			a.attempts, tx, now,
 		); err != nil {
 			return err
 		}
@@ -1417,10 +1418,17 @@ func (a *attentionStore) Answer(
 		// reason="pane 5 composer holds text this delivery did not type"` at
 		// 12:01:17 — the card read answered over an answer that had not arrived.
 		// That third state is what SC2 forbids; `answered` now means DELIVERED.
-		if item.AnsweredAt == nil {
+		// ⚠️ answered_by is the arm that CARRIED the answer: stamped on the first
+		// write and on a fresh answer to a parked awaiting_evidence card, never by
+		// the delivery arm's release write (which relabelled the operator's board
+		// answer to supervisor — 40 of 74 rows, 2026-12-21).
+		firstWrite := item.AnsweredAt == nil
+		if firstWrite {
 			item.AnsweredAt = &now
 		}
-		item.AnsweredBy = answeredBy
+		if firstWrite || priorState == AwaitingEvidenceState {
+			item.AnsweredBy = answeredBy
+		}
 		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
 		// answered again, so it is no longer `failed_returned` and the previous
 		// failure's reason no longer describes it. Without this a re-answered

@@ -377,7 +377,9 @@ func managerTierCloseAllowed(
 		// gate still inside the routine settle window: an interactive/tab gate
 		// answered in the pane never receives a manager hold and must stay
 		// closeable.
-		withinHoldWindow := time.Time(now).Sub(time.Time(item.CreatedAt)) <= routineGatePreHoldWindow
+		withinHoldWindow := time.Time(now).
+			Sub(time.Time(item.CreatedAt)) <=
+			routineGatePreHoldWindow
 		if item.ProvenanceClass == HookProvenanceClass &&
 			item.InterruptClass == ApproveInterruptClass &&
 			withinHoldWindow {
@@ -471,14 +473,27 @@ func answerTransitionAllowed(
 	itemID ItemID,
 	answeredBy string,
 	resolvedBy string,
+	decision Decision,
+	answer *Answer,
+	answers Answers,
 	attempts libkv.StoreTx[string, DeliveryAttempt],
 	tx libkv.Tx,
 	now libtime.DateTime,
 ) error {
-	// An operator-tier message card may not be answered by a lower arm. Unlike
-	// the close route, the empty arm is NOT allowed here: an answer must name who
-	// gave it, and an armless answer cannot be shown to be the operator's.
-	if operatorTierLowerArmRefused(item, answeredBy, false) {
+	// An operator-tier card may not be answered by a lower arm. Unlike the close
+	// route, the empty arm is NOT allowed here: an answer must name who gave it,
+	// and an armless answer cannot be shown to be the operator's.
+	//
+	// ⚠️ The release write on an already-answered permission card is exempt ONLY
+	// when it adds nothing but the resolver — no answer content, and a decision
+	// that is empty or equal to the stored one — so a lower arm cannot re-answer
+	// an already-answered operator-target card. A fresh answer to a parked
+	// `awaiting_evidence` card is NOT a release write.
+	releaseWrite := item.AnswerMechanism == PermissionAnswerMechanism &&
+		item.AnsweredAt != nil && item.State != AwaitingEvidenceState &&
+		answer == nil && len(answers) == 0 &&
+		(decision == "" || decision == item.Decision)
+	if !releaseWrite && operatorTierLowerArmRefused(item, answeredBy, false) {
 		return errors.Wrapf(
 			ctx,
 			ErrOperatorTierLowerArm,

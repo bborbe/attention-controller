@@ -51,6 +51,7 @@ var _ = Describe("Manager-tier answer grace", func() {
 			liveness,
 			clock,
 			libtime.Duration(15*60*1e9),
+			managerTierPermissionStoreOptions()...,
 		)
 	})
 
