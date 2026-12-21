@@ -356,8 +356,27 @@ func managerTierCloseAllowed(
 		return nil
 	}
 	// An unreadable trail is not evidence of a hold; fail open here, as the answer
-	// guard does, so a store read fault cannot strand a closeable card.
-	if attemptErr != nil || attempt == nil {
+	// guard does, so a store read fault cannot strand a closeable card. A
+	// not-found attempt is not a read fault: it is a gate whose first
+	// `hold_routine_gate` tick has not landed yet.
+	if attemptErr != nil && !isNotFound(attemptErr) {
+		return nil
+	}
+	if attempt == nil {
+		// ⚠️ The arm-less close can arrive before the first
+		// `hold_routine_gate rule=tier-manager` tick — `attempt == nil` at close
+		// time — measured 2026-12-21: 3 of 15 premature closes. A
+		// hook-provenance `approve` permission gate is the routine gate the
+		// manager tier exists for, so refuse it before any hold lands too.
+		if item.ProvenanceClass == HookProvenanceClass &&
+			item.InterruptClass == ApproveInterruptClass {
+			return errors.Wrapf(
+				ctx,
+				ErrManagerTierCloseBeforeDispatch,
+				"item %s is a hook-provenance approve permission gate with no attempt recorded yet; an arm-less close cannot retire it before dispatch",
+				itemID,
+			)
+		}
 		return nil
 	}
 	if heldCarrierOf(attempt) != routineBashRuleTierManager {

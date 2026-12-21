@@ -829,6 +829,15 @@ func carryHold(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcome Deli
 		}
 	}
 	if outcome == HeldOutcome {
+		// ⚠️ A later hold under another rule (`bash-denied-path`, `tier-error`)
+		// must not erase a `tier-manager` hold: the manager-tier close guard
+		// reads the carrier from this marker, and overwriting it made the guard
+		// fail open — measured 2026-12-21: 12 of 15 premature closes.
+		if existing != nil && existing.Held != nil &&
+			existing.Held.Carrier == routineBashRuleTierManager &&
+			attempt.Carrier != routineBashRuleTierManager {
+			return
+		}
 		attempt.Held = &DeliveryHold{
 			Carrier:       attempt.Carrier,
 			AttemptedAt:   attempt.AttemptedAt,
