@@ -1039,6 +1039,7 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	}
 	report := &DeliveryReport{ItemID: item.ItemID}
 	attemptedAt := attempt.EffectiveAttemptedAt()
+	report.Outcome = attempt.EffectiveOutcome()
 	report.Carrier = attempt.EffectiveCarrier()
 	report.AttemptedAt = &attemptedAt
 	report.Reason = attempt.Reason

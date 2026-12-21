@@ -464,23 +464,25 @@ func (j *attentionWatcherJob) handleCommandApprovalHeld(ctx context.Context, ite
 // helper's delivered record, or the executor's completed / failed / expired
 // outcome.
 //
-// ⚠️ Scoped to the CONSUMER's own carrier. An unscoped status read would
-// settle an approved card on an attempt no consumer wrote — a legacy
-// watcher-arm `failed` record from the old pane delivery, or a
-// `not_deliverable` status derived from the item's shape — clearing the card
-// out of the open set the executor reads before the command ever runs. approved,
-// accepted and executing are in-flight: the card stays held while the executor
-// advances it.
+// ⚠️ Scoped to the CONSUMER's own carrier and its EFFECTIVE OUTCOME, never the
+// derived Status. Status can be overridden from the item's shape (a
+// `not_deliverable` card reads not_deliverable whatever its outcome), so a
+// status read would settle an approved card on the executor's first `approved`
+// attempt — clearing it out of the open set the executor reads before the
+// command ever runs. An unscoped read would also settle on an attempt no
+// consumer wrote (a legacy watcher-arm `failed` record from the old pane
+// delivery). approved, accepted and executing are in-flight: the card stays
+// held while the executor advances it.
 func commandApprovalTerminal(report *DeliveryReport) bool {
 	if report == nil {
 		return false
 	}
 	switch report.Carrier {
 	case CommandApprovalHelperCarrier:
-		return report.Status == DeliveredStatus || report.Status == NotDeliverableStatus
+		return report.Outcome == DeliveredOutcome
 	case CommandApprovalExecutorCarrier:
-		switch report.Status {
-		case CompletedStatus, FailedStatus, ExpiredStatus, NotDeliverableStatus:
+		switch report.Outcome {
+		case CompletedOutcome, FailedOutcome, ExpiredOutcome:
 			return true
 		}
 	}

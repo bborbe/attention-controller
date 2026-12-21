@@ -199,6 +199,30 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 		Expect(after.AnsweredAt).NotTo(BeNil())
 	})
 
+	It("keeps an approved command-approval card held while the executor outcome is in flight", func() {
+		item := commandApprovalCard(&pkg.Answer{
+			Kind:  pkg.OptionAnswerKind,
+			Value: pkg.CommandApprovalApproveLabel,
+		})
+		_, err := store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			pkg.CommandApprovalExecutorCarrier,
+			pkg.ApprovedOutcome,
+			"operator answered run it; queued for the approve-run executor",
+			sessionID,
+		)
+		Expect(err).To(BeNil())
+		job := jobAt(pastBound(item))
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		after, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(after.State).To(Equal(pkg.OpenState),
+			"an in-flight executor outcome must not settle the card out of the open set")
+		Expect(after.AnsweredAt).NotTo(BeNil())
+	})
+
 	It("settles an approved command-approval card once the executor records completion", func() {
 		item := commandApprovalCard(&pkg.Answer{
 			Kind:  pkg.OptionAnswerKind,

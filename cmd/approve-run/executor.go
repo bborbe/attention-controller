@@ -8,7 +8,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,8 +35,8 @@ const (
 	execStateCompleted execState = "completed"
 	// execStateInterrupted is a card claimed (consumed written) whose command's
 	// completion was never recorded — the process died between the claim and the
-	// exit record. Whether the command ran is unknown, so it is not re-run and
-	// the board records `failed`, never `completed`.
+	// exit record. It is not re-run and the board records `failed`, never
+	// `completed`.
 	execStateInterrupted execState = "interrupted"
 )
 
@@ -78,14 +80,75 @@ func isApproveRunCard(item *pkg.Item) bool {
 		item.InterruptClass == pkg.ApproveInterruptClass
 }
 
+// helperLockPath is the lock file a waiting helper holds an exclusive flock on
+// for the life of its wait. The kernel releases the lock when the helper exits,
+// including on a crash, so a stale helper_pid later reused by another process
+// cannot make the executor wait forever.
+func helperLockPath(dir, key string) string {
+	return filepath.Join(dir, key+".helper.lock")
+}
+
+// helperLocks holds this process's open helper-lock files by key.
+var helperLocks = struct {
+	mu    sync.Mutex
+	byKey map[string]*os.File
+}{byKey: map[string]*os.File{}}
+
+// acquireHelperLock takes the key's exclusive helper lock for this process and
+// keeps the file open until releaseHelperLock.
+func acquireHelperLock(dir, key string) error {
+	helperLocks.mu.Lock()
+	defer helperLocks.mu.Unlock()
+	if _, ok := helperLocks.byKey[key]; ok {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(helperLockPath(dir, key), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return err
+	}
+	helperLocks.byKey[key] = f
+	return nil
+}
+
+// releaseHelperLock drops this process's helper lock for the key.
+func releaseHelperLock(key string) {
+	helperLocks.mu.Lock()
+	defer helperLocks.mu.Unlock()
+	f, ok := helperLocks.byKey[key]
+	if !ok {
+		return
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
+	delete(helperLocks.byKey, key)
+}
+
+// helperLockHeld reports whether a live helper holds the key's helper lock.
+func helperLockHeld(dir, key string) bool {
+	f, err := os.OpenFile(helperLockPath(dir, key), os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
 // helperWaiting reports whether a live helper is still inside its wait on the
-// card. A helper that exited PENDING cleared helper_pid and stamped
-// pending_since, so a record carrying pending_since is never treated as waiting
-// even if an unrelated process later reused the pid.
-func helperWaiting(record state) bool {
-	return record.HelperPID > 0 &&
-		record.PendingSince == "" &&
-		processAlive(record.HelperPID)
+// card: it holds the key's helper lock for the life of the wait, so the lock —
+// not the recorded pid — is the liveness proof.
+func helperWaiting(dir, key string) bool {
+	return helperLockHeld(dir, key)
 }
 
 // executorAdvance advances one card by at most one state. It never runs a card
@@ -112,23 +175,20 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 		// already run: the consumed record + evidence log are the idempotency
 		// proof a retry reconciles against — never re-run. A card left in
 		// `executing` is a process that died after the claim and before the exit
-		// record: whether the command ran is unknown, so it reconciles to
-		// `interrupted` (board `failed`), never `completed`.
+		// record: reconcile it to `interrupted` (board `failed`), never
+		// `completed`.
 		if exec == execStateExecuting {
+			reason := "interrupted after the command started; whether it ran is unknown, so it was not re-run"
+			if !hasConsumedEvidence(opts.StateDir, key, itemID) {
+				reason = "interrupted before the command started; nothing ran"
+			}
 			executorSetState(
-				ctx,
-				opts,
-				item,
-				itemID,
-				key,
-				execStateInterrupted,
-				pkg.FailedOutcome,
-				"interrupted after the command was claimed; whether it ran is unknown, so it was not re-run",
+				ctx, opts, item, itemID, key, execStateInterrupted, pkg.FailedOutcome, reason,
 			)
 		}
 		return
 	}
-	if helperWaiting(record) {
+	if helperWaiting(opts.StateDir, key) {
 		// the helper is still waiting and will run the command itself.
 		return
 	}
@@ -212,24 +272,25 @@ func executorRecord(
 	)
 }
 
-// claimForExecution atomically claims the card for execution and writes the
-// consumed record in ONE critical section under the key's lock: it re-checks
-// that the card is not already consumed and that no live helper is waiting,
-// then sets `executing`, `used_at` and the consumed entry together. The
-// evidence log is appended after the lock is released.
+// claimForExecution atomically claims the card for execution and records the
+// consumed entry in ONE critical section under the key's lock: it re-checks that
+// the card is not already consumed and that no live helper holds the key's
+// helper lock, then sets `executing`, `used_at` and the consumed entry together.
+// The evidence log is NOT appended here: the caller appends it only after the
+// executing receipt is accepted, so a refused receipt can release the claim
+// cleanly.
 //
 // ⚠️ The check and the write must be one locked step. Checking consumed in one
 // lock and writing it in another leaves a window where the helper (or a second
 // executor process) can consume the same card between them, and both would run
-// the command. It also means a crash can never leave `executing` recorded
-// without the consumed record that reconciles it.
+// the command.
 //
-// Reports whether this process now owns the run.
+// Reports whether this process now owns the run, and the consumed entry written.
 func claimForExecution(
 	ctx context.Context,
 	opts options,
 	key, itemID, payload string,
-) (bool, error) {
+) (bool, consumedRecord, error) {
 	var (
 		claimed bool
 		entry   consumedRecord
@@ -238,7 +299,7 @@ func claimForExecution(
 		if consumedForItem(opts.StateDir, key, *record, itemID) {
 			return
 		}
-		if helperWaiting(*record) {
+		if helperWaiting(opts.StateDir, key) {
 			return
 		}
 		usedAt := nowISO(opts.Clock.Now())
@@ -259,28 +320,51 @@ func claimForExecution(
 		claimed = true
 	})
 	if err != nil {
-		return false, err
+		return false, consumedRecord{}, err
 	}
-	if claimed && payload != "" {
-		// ⚠️ The evidence log is written OUTSIDE the record file on purpose, so a
-		// later clear of <key>.json cannot erase the proof that this payload ran.
-		if err := appendConsumedEvidence(ctx, opts.StateDir, key, entry); err != nil {
-			fmt.Fprintf(
-				opts.Stderr,
-				"WARNING: record consumed evidence for %s failed: %v\n",
-				itemID,
-				err,
-			)
-		}
-	}
-	return claimed, nil
+	return claimed, entry, nil
 }
 
-// executorExecute re-reads the card, validates it, claims it atomically
-// (setting `executing` and the consumed record together BEFORE the command
-// runs), runs it, and records `completed` with the exit code. A crash after the
-// claim but before `completed` leaves the consumed record in place, so the next
-// pass reconciles it to `interrupted` instead of re-running.
+// releaseClaim undoes a claim whose executing receipt the store refused: it
+// removes the card's consumed entry and clears its executing state, so a later
+// pass evaluates the card again against the answer the store now holds.
+func releaseClaim(ctx context.Context, opts options, key, itemID string) {
+	err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		if record.ExecStates[itemID] == execStateExecuting {
+			delete(record.ExecStates, itemID)
+		}
+		kept := make([]consumedRecord, 0, len(record.Consumed))
+		for _, entry := range record.Consumed {
+			if entry.ItemID != itemID {
+				kept = append(kept, entry)
+			}
+		}
+		record.Consumed = kept
+		if record.ItemID == itemID && len(record.Consumed) == 0 {
+			record.UsedAt = ""
+		}
+	})
+	if err != nil {
+		fmt.Fprintf(opts.Stderr, "WARNING: release claim for %s failed: %v\n", itemID, err)
+	}
+}
+
+// hasConsumedEvidence reports whether the card's consumed entry reached the
+// append-only evidence log, which is written only after the executing receipt is
+// accepted and before the command starts.
+func hasConsumedEvidence(dir, key, itemID string) bool {
+	for _, entry := range loadConsumedEvidence(dir, key) {
+		if entry.ItemID == itemID {
+			return true
+		}
+	}
+	return false
+}
+
+// executorExecute re-reads the card, validates it, claims it atomically, records
+// `executing` (fail-closed) and only then runs the command and records
+// `completed` with the exit code. A losing claim writes nothing to the board,
+// so it can never overwrite a winner's terminal outcome with `executing`.
 func executorExecute(
 	ctx context.Context,
 	opts options,
@@ -308,22 +392,37 @@ func executorExecute(
 			pkg.FailedOutcome, "approve-run checks refused the card; nothing ran")
 		return
 	}
-	// ⚠️ Record `executing` BEFORE the claim and FAIL CLOSED on any error: the
-	// store refuses the write with a superseded-answer error when the card was
-	// reopened or re-answered since the read, and running anyway would defeat
-	// that guard. Nothing is claimed or consumed when this write fails.
-	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
-		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
-		return
-	}
-	claimed, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
+	claimed, entry, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
 	if err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: claim %s: %v\n", itemID, err)
 		return
 	}
 	if !claimed {
-		// consumed by another path, or a helper is still waiting: do not run.
+		// Another path consumed the card or a helper still holds the key's helper
+		// lock: write NOTHING to the board — a losing executor must never overwrite
+		// the winner's terminal outcome with a non-terminal `executing`.
 		return
+	}
+	// ⚠️ Only the claim owner writes `executing`, and it fails closed: the store
+	// refuses the write with a superseded-answer error when the card was reopened
+	// or re-answered since the read. On any error the claim is released and
+	// nothing runs.
+	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
+		releaseClaim(ctx, opts, key, itemID)
+		return
+	}
+	if entry.Payload != "" {
+		// ⚠️ The evidence log is written OUTSIDE the record file on purpose, so a
+		// later clear of <key>.json cannot erase the proof that this payload ran.
+		if err := appendConsumedEvidence(ctx, opts.StateDir, key, entry); err != nil {
+			fmt.Fprintf(
+				opts.Stderr,
+				"WARNING: record consumed evidence for %s failed: %v\n",
+				itemID,
+				err,
+			)
+		}
 	}
 	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
 	runRC, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
@@ -364,25 +463,14 @@ func answerExpired(item *pkg.Item) bool {
 	return item.AnsweredAt.Time().After(item.ExpiresAt.Time())
 }
 
-// processAlive reports whether pid names a live process.
-//
-// ⚠️ Signal(0) cannot tell a live helper from a zombie or a reused pid; a
-// zombie is reaped by its parent, and the pending_since stamp in
-// helperWaiting covers the reuse-after-PENDING case.
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return proc.Signal(syscall.Signal(0)) == nil
-}
-
-// markHelperWaiting records that this process is the helper waiting on the card,
-// so the executor leaves the card to the helper while the helper is alive.
+// markHelperWaiting records that this process is the helper waiting on the card:
+// it takes the key's exclusive helper lock for the life of the wait and records
+// helper_pid for diagnostics. The executor leaves the card to the helper while
+// the lock is held.
 func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
+	if err := acquireHelperLock(opts.StateDir, key); err != nil {
+		fmt.Fprintf(opts.Stderr, "WARNING: acquire helper lock for %s failed: %v\n", key, err)
+	}
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		if itemID != "" {
 			record.ItemID = itemID
@@ -395,10 +483,12 @@ func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
 	}
 }
 
-// markHelperDone clears the waiting pid when the wait ends; a wait that ended
-// PENDING stamps pending_since, which is what lets the executor pick the card
-// up when the operator answers after the wait elapsed.
+// markHelperDone releases the helper lock and clears the waiting pid when the
+// wait ends; a wait that ended PENDING stamps pending_since, which is what lets
+// the executor pick the card up when the operator answers after the wait
+// elapsed.
 func markHelperDone(ctx context.Context, opts options, key, itemID string, pending bool) {
+	releaseHelperLock(key)
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		record.HelperPID = 0
 		if pending {

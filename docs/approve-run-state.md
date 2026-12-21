@@ -93,23 +93,25 @@ A foreground helper waits `--wait` (default 300 s). When the operator answers
 after the wait elapsed the helper has already exited `PENDING`, so nothing
 would run the approved command. Two state fields close that gap:
 
-- `helper_pid` is the helper process currently waiting on the key's card. It is
-  written before the wait on every wait path (a fresh `-cmd`, a resumed record,
-  and a `-resume` citation — the citation's key is derived from the card
-  payload when no record exists yet) and cleared when the wait ends. The
-  executor leaves a card alone while that pid is alive and no `pending_since` is
-  stamped — the helper itself will run it.
+- a waiting helper holds an exclusive `flock` on `<key>.helper.lock` for the
+  life of its wait (taken before it posts the card and released when the wait
+  ends). The kernel releases the lock when the helper exits — including on a
+  crash — so a stale `helper_pid` later reused by another process cannot make
+  the executor wait forever. The executor leaves a card alone while that lock is
+  held — the helper itself will run it.
+- `helper_pid` is the helper process recorded for diagnostics on every wait
+  path (a fresh `-cmd`, a resumed record, and a `-resume` citation — the
+  citation's key is derived from the card payload when no record exists yet).
 - `pending_since` is stamped when a wait ends `PENDING`. It marks the card as
-  one the helper gave up on: a record carrying it is never treated as waiting on
-  its `helper_pid` (that pid may have been reused), the executor picks the
-  answer up when it arrives, and the `approved` reason names the stamp.
+  one the helper gave up on; the executor picks the answer up when it arrives,
+  and the `approved` reason names the stamp.
 
 Every write to `<key>.json` is a load-modify-save under an exclusive `flock` on
 `<key>.lock` through a unique temp file, so the helper and the resident
 executor — two OS processes — never lose each other's fields (`helper_pid`,
-`used_at`, `consumed`, `exec_states`). The helper also writes `helper_pid`
-BEFORE it posts the card, so an answer that lands the instant the post is
-accepted cannot race the helper.
+`used_at`, `consumed`, `exec_states`). The helper takes the helper lock BEFORE
+it posts the card, so an answer that lands the instant the post is accepted
+cannot race the helper.
 
 `attention-controller-approve-run -executor` is the resident executor (launchd
 job `com.github.bborbe.attention-approve-executor`, installed by
@@ -122,12 +124,16 @@ matching delivery outcome on the card's board record (`delivery_status` /
 |---|---|---|
 | `approved` | `approved` | the operator answered `run it`; the card is queued for the executor |
 | `accepted` | `accepted` | the executor accepted the answered card |
-| `executing` | `executing` | the command starts; recorded BEFORE the claim and fail-closed (a store error or superseded answer stops the run) |
+| `executing` | `executing` | the claim owner records it AFTER winning the claim and BEFORE the command starts; fail-closed — a store error or superseded answer releases the claim and stops the run |
 | `completed` | `completed` | the command exited; the reason carries its exit code |
 | `completed` | `failed` | the command could not be started (reason names the error) |
 | `expired` | `expired` | the answer arrived after the card's `expires_at`; nothing ran |
 | `refused` | `failed` | the shared `approveChecks` refused the card (attribution, payload, cwd, secret-print guard); nothing ran |
-| `interrupted` | `failed` | the card was claimed (consumed written) and the process died before the exit record: whether the command ran is unknown, so it is not re-run and the board records `failed`, never `completed` |
+| `interrupted` | `failed` | the card was claimed (consumed written) and the process died before the exit record: it is not re-run and the board records `failed`, never `completed`; the reason says whether the evidence log shows the command started (`interrupted after the command started…`) or not (`interrupted before the command started; nothing ran`) |
+
+A losing executor (another path already consumed the card, or a helper still
+holds the helper lock) writes NOTHING to the board, so it can never overwrite a
+winner's terminal outcome with a non-terminal `executing`.
 
 The lifecycle state is kept per card (`exec_states` maps item id → state), not
 one slot per key: two answered cards for the same command each advance on their
@@ -148,15 +154,16 @@ cannot be written by the claim; if present (e.g. a hand-edited record) the
 command never started and runs.
 
 The attention watcher skips command-approval cards as pane deliveries and owns
-their hold bound: it settles a card whose report is terminal from a consumer's
-own carrier — `delivered` under `approve-run:client` from the helper, or
-`completed` / `failed` / `expired` under `approve-run:executor` from the
-executor (or the `not_deliverable` status derived for those carrier records) —
-and a declined / hidden / skipped answer at once; an approved answer no
-consumer has recorded yet stays held on the board (never marked undeliverable,
-never reopened), so the answer waits for the executor instead of being cleared.
-A `failed` attempt from another carrier or a shape-derived `not_deliverable`
-never settles it.
+their hold bound: it settles a card whose report's effective OUTCOME is terminal
+from a consumer's own carrier — `delivered` under `approve-run:client` from the
+helper, or `completed` / `failed` / `expired` under `approve-run:executor` from
+the executor — and a declined / hidden / skipped answer at once; an approved
+answer no consumer has recorded yet stays held on the board (never marked
+undeliverable, never reopened), so the answer waits for the executor instead of
+being cleared. The check reads the report's `outcome` field, never the derived
+`status`, because status can be overridden from the card's shape (a
+`not_deliverable` card reads not_deliverable whatever its outcome). A `failed`
+attempt from another carrier never settles it.
 
 The executor claims a card atomically: under the key's lock it re-checks the
 consumed record and the live-helper gate, then writes `executing`, `used_at`

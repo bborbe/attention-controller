@@ -446,8 +446,14 @@ func (d DeliveryAttempt) Validate(ctx context.Context) error {
 // ⚠️ It carries the DERIVED status rather than the raw record, so a caller
 // never has to know the epoch rule to read an answer's fate.
 type DeliveryReport struct {
-	ItemID      ItemID            `json:"item_id"`
-	Status      DeliveryStatus    `json:"status"`
+	ItemID ItemID         `json:"item_id"`
+	Status DeliveryStatus `json:"status"`
+	// Outcome is the effective attempt outcome the report was derived from,
+	// before the status classification — which can override Status from the
+	// item's shape (for example `not_deliverable`). Empty when no attempt was
+	// recorded. A reader that must tell a terminal consumer outcome from an
+	// in-flight one reads Outcome, never the shape-overridable Status.
+	Outcome     DeliveryOutcome   `json:"outcome,omitempty"`
 	Carrier     string            `json:"carrier,omitempty"`
 	AttemptedAt *libtime.DateTime `json:"attempted_at,omitempty"`
 	// TargetSession is the session the effective attempt resolved and typed

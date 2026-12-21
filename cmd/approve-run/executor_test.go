@@ -118,9 +118,8 @@ var _ = Describe("approve-run executor", func() {
 		}
 		opts := newOptions()
 		key := stateKey("echo hi", dir)
-		record := loadState(dir, key)
-		record.HelperPID = os.Getpid()
-		Expect(saveState(ctx, dir, key, record)).To(Succeed())
+		markHelperWaiting(ctx, opts, key, testItemID)
+		defer markHelperDone(ctx, opts, key, testItemID, false)
 
 		executorPass(ctx, opts)
 		Expect(store.attempts).To(BeEmpty())
@@ -360,6 +359,28 @@ var _ = Describe("approve-run executor", func() {
 		Expect(loadState(dir, key).ExecStates[itemID]).To(Equal(execStateInterrupted))
 	})
 
+	It("reconciles a claim whose command never started to interrupted without running", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecStates = map[string]execState{itemID: execStateExecuting}
+			record.Consumed = []consumedRecord{{
+				Payload: payloadFingerprint(string(card.Payload)),
+				ItemID:  itemID,
+			}}
+		})).To(Succeed())
+
+		executorPass(ctx, newOptions())
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.FailedOutcome}))
+		Expect(store.attempts[0].Reason).To(ContainSubstring("before the command started"))
+		Expect(loadState(dir, key).ExecStates[itemID]).To(Equal(execStateInterrupted))
+	})
+
 	It("runs a card left in executing with no consumed record, since nothing started", func() {
 		card := approveRunCard("echo hi", dir, approveLabel)
 		store.listFunc = func(context.Context) ([]pkg.Item, error) {
@@ -384,32 +405,53 @@ var _ = Describe("approve-run executor", func() {
 		key := stateKey("echo hi", dir)
 		itemID := testItemID
 		payload := renderPayload("echo hi", dir, "")
-		claimed, err := claimForExecution(ctx, newOptions(), key, itemID, payload)
+		claimed, entry, err := claimForExecution(ctx, newOptions(), key, itemID, payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeTrue())
+		Expect(entry.ItemID).To(Equal(itemID))
 		record := loadState(dir, key)
 		Expect(record.ExecStates[itemID]).To(Equal(execStateExecuting))
 		Expect(record.UsedAt).NotTo(BeEmpty())
 		Expect(consumedForItem(dir, key, record, itemID)).To(BeTrue())
 
 		// a second claim on the same card loses: it is already consumed
-		claimed, err = claimForExecution(ctx, newOptions(), key, itemID, payload)
+		claimed, _, err = claimForExecution(ctx, newOptions(), key, itemID, payload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeFalse())
 	})
 
 	It("does not claim a card while a live helper is waiting", func() {
 		key := stateKey("echo hi", dir)
-		record := loadState(dir, key)
-		record.HelperPID = os.Getpid()
-		Expect(saveState(ctx, dir, key, record)).To(Succeed())
+		opts := newOptions()
+		markHelperWaiting(ctx, opts, key, testItemID)
+		defer markHelperDone(ctx, opts, key, testItemID, false)
 
-		claimed, err := claimForExecution(
-			ctx, newOptions(), key, testItemID, renderPayload("echo hi", dir, ""),
+		claimed, _, err := claimForExecution(
+			ctx, opts, key, testItemID, renderPayload("echo hi", dir, ""),
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeFalse())
 		Expect(loadState(dir, key).ExecStates).To(BeEmpty())
+	})
+
+	It("writes nothing to the board when it loses the claim to a waiting helper", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecStates = map[string]execState{itemID: execStateAccepted}
+		})).To(Succeed())
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
+		opts := newOptions()
+		markHelperWaiting(ctx, opts, key, itemID)
+		defer markHelperDone(ctx, opts, key, itemID, false)
+
+		executorExecute(ctx, opts, card, itemID, approveLabel, key)
+		Expect(store.attempts).To(BeEmpty(),
+			"a losing executor must not overwrite the board with a non-terminal outcome")
+		Expect(run_.calls).To(BeEmpty())
 	})
 
 	It("executes two answered cards for the same command, each exactly once", func() {
@@ -503,12 +545,17 @@ var _ = Describe("approve-run executor", func() {
 
 		Expect(run_.calls).To(BeEmpty())
 		key := stateKey("echo hi", dir)
-		Expect(consumedForItem(dir, key, loadState(dir, key), card.ItemID.String())).To(BeFalse())
-		Expect(loadState(dir, key).ExecStates[card.ItemID.String()]).To(Equal(execStateAccepted))
+		record := loadState(dir, key)
+		Expect(consumedForItem(dir, key, record, card.ItemID.String())).To(BeFalse(),
+			"a refused receipt must release the claim")
+		Expect(record.ExecStates[card.ItemID.String()]).To(BeEmpty())
+		Expect(record.UsedAt).To(BeEmpty())
 
-		// once the store accepts the receipt, the next pass runs the command.
+		// once the store accepts the receipt, the card advances again and runs.
 		store.recordErr = nil
-		executorPass(ctx, opts)
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		executorPass(ctx, opts) // executing + run + completed
 		Expect(run_.calls).To(Equal([]string{"echo hi"}))
 	})
 
