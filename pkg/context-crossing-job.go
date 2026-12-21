@@ -93,7 +93,18 @@ func NewContextCrossingJob(
 		threshold:  threshold,
 		interval:   interval,
 		book:       newContextCrossingBook(bookPath),
+		readings:   map[string]contextCrossingReading{},
 	}
+}
+
+// contextCrossingReading is one cached decode of a statusline state file,
+// keyed by the file's size and modification time so an unchanged file is not
+// re-read on every tick.
+type contextCrossingReading struct {
+	size    int64
+	modTime time.Time
+	record  ContextCrossingRecord
+	ok      bool
 }
 
 type contextCrossingJob struct {
@@ -107,6 +118,12 @@ type contextCrossingJob struct {
 	// own acknowledgement, so every card-anchored guard sees "never raised" on
 	// the next tick.
 	book *contextCrossingBook
+	// readings caches each state file's decoded reading by (size, mtime): the
+	// context dir holds ~6k *.json files (49 MB), and reading all of them every
+	// 60 s tick measured 1.44 s in the 2026-12-21 20:58 profile (27.62% of the
+	// window). The scan still stats every entry (one bulk directory scan); only
+	// a changed file is re-read.
+	readings map[string]contextCrossingReading
 }
 
 // Run scans until the context is cancelled.
@@ -153,16 +170,18 @@ func (j *contextCrossingJob) ScanOnce(ctx context.Context) error {
 			return errors.Wrap(ctx, err, "load crossing book failed")
 		}
 	}
-	names, err := contextStateNames(ctx, j.contextDir)
+	entries, err := contextStateEntries(ctx, j.contextDir)
 	if err != nil {
 		return errors.Wrap(ctx, err, "list context state failed")
 	}
 	raised := 0
-	for _, name := range names {
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		record, ok := readContextCrossing(ctx, j.contextDir, name)
+		seen[entry.Name] = struct{}{}
+		record, ok := j.reading(ctx, entry)
 		if !ok {
 			continue
 		}
@@ -174,14 +193,43 @@ func (j *contextCrossingJob) ScanOnce(ctx context.Context) error {
 			raised++
 		}
 	}
+	// Drop cached readings for files that vanished, so the map cannot grow with
+	// every session ever seen.
+	for name := range j.readings {
+		if _, ok := seen[name]; !ok {
+			delete(j.readings, name)
+		}
+	}
 	if raised > 0 {
 		glog.Infof(
 			"job=attention-watcher action=crossing files=%d raised=%d",
-			len(names),
+			len(entries),
 			raised,
 		)
 	}
 	return nil
+}
+
+// reading returns the decoded reading for one state file, re-reading it only
+// when its size or modification time changed since the previous tick. A file
+// that fails to decode is cached too, so an unchanged invalid file is not
+// re-read on every tick either.
+func (j *contextCrossingJob) reading(
+	ctx context.Context,
+	entry dirScanEntry,
+) (ContextCrossingRecord, bool) {
+	if cached, ok := j.readings[entry.Name]; ok &&
+		cached.size == entry.Size && cached.modTime.Equal(entry.ModTime) {
+		return cached.record, cached.ok
+	}
+	record, ok := readContextCrossing(ctx, j.contextDir, entry.Name)
+	j.readings[entry.Name] = contextCrossingReading{
+		size:    entry.Size,
+		modTime: entry.ModTime,
+		record:  record,
+		ok:      ok,
+	}
+	return record, ok
 }
 
 // scanRecord applies the crossing rule to one decoded reading, reporting whether
@@ -285,26 +333,28 @@ func readContextCrossing(
 	}, true
 }
 
-// contextStateNames lists the statusline state files beneath dir.
-func contextStateNames(ctx context.Context, dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+// contextStateEntries lists the statusline state files beneath dir with their
+// size and modification time in one bulk directory scan, so the unchanged-file
+// cache can skip a file without opening it.
+func contextStateEntries(ctx context.Context, dir string) ([]dirScanEntry, error) {
+	entries, err := scanDirEntries(ctx, dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	names := make([]string, 0, len(entries))
+	out := make([]dirScanEntry, 0, len(entries))
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir || !strings.HasSuffix(entry.Name, ".json") {
 			continue
 		}
-		names = append(names, entry.Name())
+		out = append(out, entry)
 	}
-	return names, nil
+	return out, nil
 }
 
 // shortSessionID returns the first eight characters of a session id.
