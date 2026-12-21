@@ -1192,6 +1192,24 @@ func handleApproved(
 	if !ok {
 		return rc
 	}
+	// ⚠️ Never run a card another consumer already executed: the executor may
+	// have claimed and run it while this helper waited or was resumed. The
+	// consumed record is the shared proof, so a helper that finds it refuses
+	// instead of running the command a second time.
+	consumedKey := stateKey(parsed.Cmd, parsed.Cwd)
+	if consumedForItem(
+		opts.StateDir,
+		consumedKey,
+		loadState(opts.StateDir, consumedKey),
+		itemID,
+	) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: %s was already consumed — the approved command ran, or its answer was consumed before it started; nothing ran\n",
+			itemID,
+		)
+		return exitRefused
+	}
 	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
 	if onApprove != nil {
 		onApprove()
@@ -1387,8 +1405,12 @@ func runCommand(
 	// ⚠️ Record the waiting helper BEFORE posting the card: an operator answer can
 	// land the instant the store accepts the post, and a helper_pid written after
 	// Post leaves a window where the executor sees the answered card and runs it
-	// while this helper also does.
-	markHelperWaiting(ctx, opts, key, "")
+	// while this helper also does. Fails closed: a helper that cannot take the
+	// lock refuses to post rather than run unguarded.
+	if err := markHelperWaiting(ctx, opts, key, ""); err != nil {
+		fmt.Fprintf(opts.Stdout, "REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n", err)
+		return exitRefused
+	}
 	item, err := opts.Store.Post(
 		ctx,
 		buildPushRequest(cmd, cwd, opts.Reason, key, producerID, opts.Clock),
@@ -1420,7 +1442,6 @@ func runCommand(
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
 
-	markHelperWaiting(ctx, opts, key, itemID)
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, payload)
 	})
@@ -1543,7 +1564,14 @@ func resumeCitedCard(
 	if resumedPayload == "" {
 		resumedPayload = renderPayload(cmd, cwd, opts.Reason)
 	}
-	markHelperWaiting(ctx, opts, key, itemID)
+	if err := markHelperWaiting(ctx, opts, key, itemID); err != nil {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n",
+			err,
+		)
+		return exitRefused
+	}
 	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
 	})
@@ -1664,7 +1692,14 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 	var onApprove func()
 	if key != "" {
 		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
-		markHelperWaiting(ctx, opts, key, itemID)
+		if err := markHelperWaiting(ctx, opts, key, itemID); err != nil {
+			fmt.Fprintf(
+				opts.Stdout,
+				"REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n",
+				err,
+			)
+			return exitRefused
+		}
 	}
 	expect := strings.TrimSpace(opts.Cmd)
 	rc := waitAndRun(

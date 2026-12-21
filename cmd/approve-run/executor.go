@@ -237,8 +237,10 @@ func executorSetState(
 	reason string,
 ) {
 	if err := executorRecord(ctx, opts, item, outcome, reason); err != nil {
+		// ⚠️ The local lifecycle state is saved even when the board record fails:
+		// leaving a completed card in `executing` would make the next pass
+		// reconcile it to `interrupted` and misreport a command that ran.
 		fmt.Fprintf(opts.Stderr, "FAILED: record %s for %s: %v\n", outcome, itemID, err)
-		return
 	}
 	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		if record.ExecStates == nil {
@@ -309,12 +311,10 @@ func claimForExecution(
 			record.ExecStates = map[string]execState{}
 		}
 		record.ExecStates[itemID] = execStateExecuting
+		entry = consumedRecord{UsedAt: usedAt}
 		if payload != "" {
-			entry = consumedRecord{
-				Payload: payloadFingerprint(payload),
-				ItemID:  itemID,
-				UsedAt:  usedAt,
-			}
+			entry.Payload = payloadFingerprint(payload)
+			entry.ItemID = itemID
 			record.Consumed = appendConsumed(record.Consumed, entry)
 		}
 		claimed = true
@@ -326,9 +326,9 @@ func claimForExecution(
 }
 
 // releaseClaim undoes a claim whose executing receipt the store refused: it
-// removes the card's consumed entry and clears its executing state, so a later
-// pass evaluates the card again against the answer the store now holds.
-func releaseClaim(ctx context.Context, opts options, key, itemID string) {
+// removes the card's consumed entry and clears its executing state, and clears
+// used_at when it is the stamp this claim wrote, so no stale used_at survives.
+func releaseClaim(ctx context.Context, opts options, key, itemID, usedAt string) {
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		if record.ExecStates[itemID] == execStateExecuting {
 			delete(record.ExecStates, itemID)
@@ -340,7 +340,7 @@ func releaseClaim(ctx context.Context, opts options, key, itemID string) {
 			}
 		}
 		record.Consumed = kept
-		if record.ItemID == itemID && len(record.Consumed) == 0 {
+		if usedAt != "" && record.UsedAt == usedAt {
 			record.UsedAt = ""
 		}
 	})
@@ -409,7 +409,7 @@ func executorExecute(
 	// nothing runs.
 	if err := executorRecord(ctx, opts, item, pkg.ExecutingOutcome, "command executing"); err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: record executing for %s: %v\n", itemID, err)
-		releaseClaim(ctx, opts, key, itemID)
+		releaseClaim(ctx, opts, key, itemID, entry.UsedAt)
 		return
 	}
 	if entry.Payload != "" {
@@ -467,9 +467,14 @@ func answerExpired(item *pkg.Item) bool {
 // it takes the key's exclusive helper lock for the life of the wait and records
 // helper_pid for diagnostics. The executor leaves the card to the helper while
 // the lock is held.
-func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
+//
+// ⚠️ FAILS CLOSED: when the lock cannot be taken (another helper already holds
+// it, or the lock file cannot be created) the error is returned and the caller
+// must refuse to wait — a helper that runs without holding the lock would race
+// the executor and could execute the same approved command twice.
+func markHelperWaiting(ctx context.Context, opts options, key, itemID string) error {
 	if err := acquireHelperLock(opts.StateDir, key); err != nil {
-		fmt.Fprintf(opts.Stderr, "WARNING: acquire helper lock for %s failed: %v\n", key, err)
+		return err
 	}
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		if itemID != "" {
@@ -481,6 +486,7 @@ func markHelperWaiting(ctx context.Context, opts options, key, itemID string) {
 	if err != nil {
 		fmt.Fprintf(opts.Stderr, "WARNING: record waiting helper for %s failed: %v\n", itemID, err)
 	}
+	return nil
 }
 
 // markHelperDone releases the helper lock and clears the waiting pid when the
