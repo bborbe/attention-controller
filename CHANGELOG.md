@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.12
 
 - perf: **the context-crossing scan re-reads a statusline state file only when its size or mtime changed.** In the 2026-12-21 20:58 60 s profile of v0.170.9 `contextCrossingJob.Run` was 1.45 s (27.62%) → `readContextCrossing` 1.39 s → `os.ReadFile` 1.44 s: every 60 s tick read and decoded all 6,205 `~/.claude/state/context/*.json` files (49 MB) with no unchanged-file cache. The job now lists the dir with one bulk scan (`contextStateEntries` → `scanDirEntries`, size+mtime) and caches each file's decoded reading keyed on (size, mtime) (`contextCrossingJob.readings`), re-reading only changed files and pruning vanished ones; an unchanged invalid file is cached too. Change set: `pkg/context-crossing-job.go`, `pkg/context-crossing-job_test.go`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
 
