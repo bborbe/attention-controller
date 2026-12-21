@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.1
 
 - fix: **a tier-manager held permission card's question-reconcile close waits out the 120 s manager-tier answer grace window.** The reconciler closed a `rule=tier-manager` card `question_closed` as soon as the worker's question ended, which for an `mcp__supervisor__answer_permission` answer happens in-memory while the supervisor server's store write is still waiting out `MANAGER_TIER_ANSWER_GRACE`; the grace-window retry then landed on a closed card (`ITEM_CLOSED`) and the gate ended `closed` with `answered_at: null` (measured 2026-12-21 on items `c88d4b33…`, `deb076…`, `4d8a8009…`). `closeTarget` now returns `ErrManagerTierCloseDeferred` for a reason-bearing close of an open unanswered `rule=tier-manager` permission card inside the grace window (`managerTierCloseDeferred`, `pkg/attention-store-hold.go`), and `question-reconcile` treats it as deferred (retried next pass, no error). Change set: `pkg/errors.go`, `pkg/attention-store-hold.go`, `pkg/attention-store-close.go`, `pkg/question-reconcile-job.go`, `pkg/manager-tier-reconcile-grace_test.go`, `pkg/manager-tier-close_test.go`, `pkg/question-reconcile-job_internal_test.go`, `CHANGELOG.md`. Task: 36c5e95c-98b4-4f34-b972-28a4a20ee60e
 
