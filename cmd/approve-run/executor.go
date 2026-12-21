@@ -613,7 +613,7 @@ func answerExpired(item *pkg.Item) bool {
 // the executor and could execute the same approved command twice.
 func markHelperWaiting(ctx context.Context, opts options, key, itemID string) error {
 	if err := acquireHelperLock(ctx, opts.StateDir, key); err != nil {
-		return err
+		return berrors.Wrap(ctx, err, "mark helper waiting failed")
 	}
 	err := updateState(ctx, opts.StateDir, key, func(record *state) {
 		if itemID != "" {

@@ -83,6 +83,12 @@ const (
 	// CompletedOutcome is the approve-run executor observing the command exit;
 	// the exit code is carried in the attempt's reason.
 	CompletedOutcome DeliveryOutcome = "completed"
+	// DeclinedOutcome is a command-approval card the operator answered
+	// something other than `run it` (declined, hidden or skipped): nothing runs,
+	// so the answer needs no delivery. The record exists so the card does not
+	// read `never_attempted` (no arm ever looked) and the lost-answer metric
+	// does not count a deliberately declined answer as lost.
+	DeclinedOutcome DeliveryOutcome = "declined"
 )
 
 // DeliveryOutcomes is a collection of DeliveryOutcome.
@@ -99,6 +105,7 @@ var AvailableDeliveryOutcomes = DeliveryOutcomes{
 	AcceptedOutcome,
 	ExecutingOutcome,
 	CompletedOutcome,
+	DeclinedOutcome,
 }
 
 // String returns the outcome as a string.
@@ -205,6 +212,9 @@ const (
 	// CompletedStatus is an approve-run card whose command the executor saw
 	// exit (the exit code is in the attempt's reason).
 	CompletedStatus DeliveryStatus = "completed"
+	// DeclinedStatus is a command-approval card the operator answered something
+	// other than `run it`: nothing runs, so there is nothing to deliver.
+	DeclinedStatus DeliveryStatus = "declined"
 )
 
 // DeliveryTrailEpoch is the instant the delivery-attempt record first shipped.

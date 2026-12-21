@@ -40,6 +40,11 @@ const CommandApprovalHelperCarrier = "approve-run:client"
 // approve-run executor records its lifecycle outcomes under.
 const CommandApprovalExecutorCarrier = "approve-run:executor"
 
+// CommandApprovalWatcherCarrier is the delivery-attempt carrier the attention
+// watcher records a declined / hidden / skipped command-approval answer under
+// before settling the card: nothing runs, so the answer needs no delivery.
+const CommandApprovalWatcherCarrier = "approve-run:watcher"
+
 // IsCommandApprovalCard reports whether the item is an approve-run card whose
 // answer the approve-run helper or its resident executor consumes. Both the
 // dedup-key prefix and the approve interrupt class must match, the same

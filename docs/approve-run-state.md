@@ -170,8 +170,13 @@ command never started and runs.
 The attention watcher skips command-approval cards as pane deliveries and owns
 their hold bound: it settles a card whose report's effective OUTCOME is terminal
 from a consumer's own carrier — `delivered` under `approve-run:client` from the
-helper, or `completed` / `failed` / `expired` under `approve-run:executor` from
-the executor — and a declined / hidden / skipped answer at once; an approved
+helper, `completed` / `failed` / `expired` under `approve-run:executor` from
+the executor, or `declined` under `approve-run:watcher` — and a declined /
+hidden / skipped answer at once (it records `declined` under
+`approve-run:watcher` BEFORE settling, so the card does not read
+`never_attempted` and the lost-answer metric does not count it; `SettleAnswer`
+leaves `answer_delivery` empty for command-approval cards, which are never
+delivered into a session); an approved
 answer no consumer has recorded yet stays held on the board (never marked
 undeliverable, never reopened), so the answer waits for the executor instead of
 being cleared. The check reads the report's `outcome` field, never the derived

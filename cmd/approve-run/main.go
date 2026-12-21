@@ -215,9 +215,10 @@ type parsedPayload struct {
 type storeClient interface {
 	Post(ctx context.Context, request pkg.PushRequest) (pkg.Item, error)
 	Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error)
-	// List returns every open item the store holds, answered ones included — the
-	// executor's scan for approve-run cards the operator answered after the
-	// helper's wait elapsed.
+	// List returns every open item the store holds; a held card (open with an
+	// answer, not yet settled) is included, which is how the executor sees
+	// approve-run cards the operator answered after the helper's wait elapsed.
+	// A settled card leaves the open set and is not returned.
 	List(ctx context.Context) ([]pkg.Item, error)
 	// RecordAttempt writes this client's own delivery observation. It is how a
 	// run that happened in the session's process is recorded as the answer
@@ -380,6 +381,7 @@ func (c *httpStoreClient) List(ctx context.Context) ([]pkg.Item, error) {
 	if err := decode(ctx, resp.Body, &items); err != nil {
 		return nil, berrors.Wrap(ctx, err, "decode item list failed")
 	}
+	glog.V(2).Infof("attention store LIST ok: %d items", len(items))
 	return items, nil
 }
 
@@ -1710,7 +1712,7 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		}
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
-	key := resumeStateKey(opts.StateDir, itemID, cited)
+	key := resumeKeyForCitation(opts, itemID, cited)
 	var onApprove func()
 	if key != "" {
 		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
@@ -1739,6 +1741,27 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		markHelperDone(ctx, opts, key, itemID, rc == exitPending)
 	}
 	return rc
+}
+
+// resumeKeyForCitation resolves the key whose state record belongs to the cited
+// card: the record citing it, the key derived from the card's payload, or — for
+// a prose payload (not the helper's fenced block) — the key derived from the
+// invocation's own -cmd / -cwd, the same command citedCommand will run. Without
+// it a `-resume` of such a card would wait with no helper lock, and the executor
+// would not see that a helper is waiting.
+func resumeKeyForCitation(opts options, itemID string, cited *pkg.Item) string {
+	if key := resumeStateKey(opts.StateDir, itemID, cited); key != "" {
+		return key
+	}
+	cmd := strings.TrimSpace(opts.Cmd)
+	if cmd == "" {
+		return ""
+	}
+	cwd, err := filepath.Abs(opts.Cwd)
+	if err != nil || !isDir(cwd) {
+		return ""
+	}
+	return stateKey(cmd, cwd)
 }
 
 // resumeStateKey resolves the key whose state record belongs to the cited card:

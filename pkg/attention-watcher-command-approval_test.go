@@ -120,8 +120,16 @@ var _ = Describe("command-approval cards and the hold bound", func() {
 		Expect(after.State).To(Equal(pkg.AnsweredState),
 			"a declined answer is terminal: nothing runs, so the card settles")
 		Expect(after.AnsweredAt).NotTo(BeNil(), "the declined answer must not be cleared")
+		Expect(after.AnswerDelivery).To(BeEmpty(),
+			"a declined command-approval card was not delivered into a session")
 		Expect(carrier.calls).To(BeEmpty(),
 			"a command-approval card must never be delivered into a pane")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(pkg.DeclinedOutcome),
+			"the declined outcome must be recorded, not never_attempted")
+		Expect(report.Status).To(Equal(pkg.DeclinedStatus))
+		Expect(report.Carrier).To(Equal(pkg.CommandApprovalWatcherCarrier))
 
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 		afterTwo, err := store.Get(ctx, item.ItemID)

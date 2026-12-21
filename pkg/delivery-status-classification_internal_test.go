@@ -182,14 +182,17 @@ var _ = Describe("Delivery status classification", func() {
 				To(Equal(ExecutingStatus))
 			Expect(deriveDeliveryReport(item, newAttempt(CompletedOutcome, liveSession)).Status).
 				To(Equal(CompletedStatus))
+			Expect(deriveDeliveryReport(item, newAttempt(DeclinedOutcome, liveSession)).Status).
+				To(Equal(DeclinedStatus))
 		})
 
-		It("accepts the four outcomes as legal", func() {
+		It("accepts the five outcomes as legal", func() {
 			for _, outcome := range []DeliveryOutcome{
 				ApprovedOutcome,
 				AcceptedOutcome,
 				ExecutingOutcome,
 				CompletedOutcome,
+				DeclinedOutcome,
 			} {
 				Expect(outcome.Validate(context.Background())).To(Succeed())
 			}

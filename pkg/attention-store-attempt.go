@@ -1075,6 +1075,8 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 		report.Status = ExecutingStatus
 	case CompletedOutcome:
 		report.Status = CompletedStatus
+	case DeclinedOutcome:
+		report.Status = DeclinedStatus
 	default:
 		report.Status = FailedStatus
 	}

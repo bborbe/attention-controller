@@ -453,7 +453,30 @@ func (j *attentionWatcherJob) handleCommandApprovalHeld(ctx context.Context, ite
 		)
 		return true
 	}
-	if commandApprovalTerminal(report) || !commandApprovalAnswerApproved(item) {
+	if commandApprovalTerminal(report) {
+		j.settleAnswer(ctx, item)
+		return true
+	}
+	if !commandApprovalAnswerApproved(item) {
+		// Declined / hidden / skipped: nothing runs. Record the declined outcome
+		// BEFORE settling so the card does not read never_attempted (no arm ever
+		// looked) and the lost-answer metric does not count a deliberately
+		// declined answer as lost.
+		if _, err := j.store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			CommandApprovalWatcherCarrier,
+			DeclinedOutcome,
+			"operator answered something other than run it; the command does not run",
+			strings.TrimSpace(item.ProducerID.String()),
+		); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=command_approval_declined_record_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return true
+		}
 		j.settleAnswer(ctx, item)
 	}
 	return true
@@ -485,6 +508,8 @@ func commandApprovalTerminal(report *DeliveryReport) bool {
 		case CompletedOutcome, FailedOutcome, ExpiredOutcome:
 			return true
 		}
+	case CommandApprovalWatcherCarrier:
+		return report.Outcome == DeclinedOutcome
 	}
 	return false
 }
