@@ -237,6 +237,10 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	}
 	parsed, ok := parsePayload(string(item.Payload))
 	if !ok || parsed.Cmd == "" || parsed.Cwd == "" {
+		// An approved card whose payload carries no readable command or cwd can
+		// never run: record a terminal failure once so the watcher settles the
+		// card instead of it being held forever.
+		executorRefuseUnreadable(ctx, opts, item)
 		return
 	}
 	itemID := item.ItemID.String()
@@ -246,6 +250,11 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 		return
 	}
 	exec := record.ExecStates[itemID]
+	if exec != "" && record.ExecAnsweredAt[itemID] != nowISO(item.AnsweredAt.Time()) {
+		// The card was re-answered (a different answered_at): start a fresh
+		// lifecycle instead of inheriting a terminal state from the old answer.
+		exec = ""
+	}
 	if consumedForItem(opts.StateDir, key, record, itemID) {
 		// already run: the consumed record + evidence log are the idempotency
 		// proof a retry reconciles against — never re-run.
@@ -307,10 +316,39 @@ func retryPendingRecord(
 	return true
 }
 
+// executorRefuseUnreadable records a terminal failure for an approved card
+// whose payload carries no readable command or cwd, once.
+func executorRefuseUnreadable(ctx context.Context, opts options, item *pkg.Item) {
+	if report, err := opts.Store.Delivery(ctx, item.ItemID); err == nil &&
+		executorTerminalOutcome(report) {
+		return
+	}
+	if err := executorRecord(ctx, opts, item, pkg.FailedOutcome,
+		"card payload carries no readable command or cwd; nothing ran"); err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: record unreadable card %s: %v\n", item.ItemID, err)
+	}
+}
+
+// executorTerminalOutcome reports whether the report shows a terminal outcome
+// this executor already recorded for the card.
+func executorTerminalOutcome(report *pkg.DeliveryReport) bool {
+	if report == nil || report.Carrier != executorIdentity {
+		return false
+	}
+	switch report.Outcome {
+	case pkg.CompletedOutcome, pkg.FailedOutcome, pkg.ExpiredOutcome:
+		return true
+	}
+	return false
+}
+
 // reconcileConsumed reconciles a consumed card left in `executing` whose run
 // lock is no longer held: the claim owner died between the claim and the exit
 // record. While the run lock is held the owner is still running, so the card is
-// left alone.
+// left alone. If the board already shows a terminal outcome this executor
+// recorded (the exit record landed and only the local state save failed), the
+// local state adopts it instead of overwriting the board with a failed
+// interrupted outcome.
 func reconcileConsumed(
 	ctx context.Context,
 	opts options,
@@ -321,6 +359,11 @@ func reconcileConsumed(
 	if exec != execStateExecuting || execRunLockHeld(opts.StateDir, key, itemID) {
 		return
 	}
+	if report, err := opts.Store.Delivery(ctx, item.ItemID); err == nil &&
+		executorTerminalOutcome(report) {
+		executorSaveState(ctx, opts, key, itemID, execStateCompleted)
+		return
+	}
 	reason := "interrupted after the command started; whether it ran is unknown, so it was not re-run"
 	if !hasConsumedEvidence(opts.StateDir, key, itemID) {
 		reason = "interrupted before the command started; nothing ran"
@@ -328,6 +371,22 @@ func reconcileConsumed(
 	executorSetState(
 		ctx, opts, item, itemID, key, execStateInterrupted, pkg.FailedOutcome, reason,
 	)
+}
+
+// executorSaveState writes only the local lifecycle state for the card (and
+// clears any parked board outcome), without recording anything on the board.
+func executorSaveState(ctx context.Context, opts options, key, itemID string, next execState) {
+	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
+		if record.ExecStates == nil {
+			record.ExecStates = map[string]execState{}
+		}
+		record.ExecStates[itemID] = next
+		if record.PendingRecord != nil {
+			delete(record.PendingRecord, itemID)
+		}
+	}); err != nil {
+		fmt.Fprintf(opts.Stderr, "FAILED: save state for %s: %v\n", itemID, err)
+	}
 }
 
 // executorSetState records one lifecycle state on the card's board record and
@@ -356,6 +415,12 @@ func executorSetState(
 			record.ExecStates = map[string]execState{}
 		}
 		record.ExecStates[itemID] = next
+		if item.AnsweredAt != nil {
+			if record.ExecAnsweredAt == nil {
+				record.ExecAnsweredAt = map[string]string{}
+			}
+			record.ExecAnsweredAt[itemID] = nowISO(item.AnsweredAt.Time())
+		}
 		// ⚠️ The local lifecycle state is saved even when the board record fails,
 		// so a completed command is never reconciled to `interrupted`; the refused
 		// outcome is parked in pending_record and retried on the next pass so the
@@ -422,7 +487,7 @@ func executorRecord(
 func claimForExecution(
 	ctx context.Context,
 	opts options,
-	key, itemID, payload string,
+	key, itemID, payload, answeredAt string,
 ) (bool, consumedRecord, error) {
 	var (
 		claimed bool
@@ -442,6 +507,10 @@ func claimForExecution(
 			record.ExecStates = map[string]execState{}
 		}
 		record.ExecStates[itemID] = execStateExecuting
+		if record.ExecAnsweredAt == nil {
+			record.ExecAnsweredAt = map[string]string{}
+		}
+		record.ExecAnsweredAt[itemID] = answeredAt
 		entry = consumedRecord{UsedAt: usedAt}
 		if payload != "" {
 			entry.Payload = payloadFingerprint(payload)
@@ -530,7 +599,9 @@ func executorExecute(
 		fmt.Fprintf(opts.Stderr, "FAILED: run lock %s: %v\n", itemID, err)
 		return
 	}
-	claimed, entry, err := claimForExecution(ctx, opts, key, itemID, string(item.Payload))
+	claimed, entry, err := claimForExecution(
+		ctx, opts, key, itemID, string(item.Payload), nowISO(item.AnsweredAt.Time()),
+	)
 	if err != nil || !claimed {
 		releaseExecRunLock(opts.StateDir, key, itemID)
 		if err != nil {
@@ -596,10 +667,19 @@ func consumedForItem(dir, key string, record state, itemID string) bool {
 // answerExpired reports whether the operator answered after the card's
 // expires_at.
 func answerExpired(item *pkg.Item) bool {
-	if item.ExpiresAt == nil || item.AnsweredAt == nil {
+	if item.AnsweredAt == nil {
 		return false
 	}
-	return item.AnsweredAt.Time().After(item.ExpiresAt.Time())
+	deadline := item.ExpiresAt
+	if deadline == nil && !item.CreatedAt.Time().IsZero() {
+		d := item.CreatedAt.Add(pkg.DefaultItemExpiry)
+		deadline = &d
+	}
+	if deadline == nil {
+		return false
+	}
+	// Same boundary as the store's isExpired: at or after the deadline is expired.
+	return !item.AnsweredAt.Time().Before(deadline.Time())
 }
 
 // markHelperWaiting records that this process is the helper waiting on the card:

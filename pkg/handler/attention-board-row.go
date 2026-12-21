@@ -153,9 +153,10 @@ func (r boardRow) Undeliverable() bool {
 	// its normal state until a consumer records an outcome — not a lost answer.
 	// Marking it undeliverable would paint the red failure badge on a healthy
 	// held card (approved, waiting for the executor) or a settled declined /
-	// hidden / skipped one.
+	// hidden / skipped one. An executor-recorded `failed` outcome is a real
+	// failure and keeps its marker.
 	if pkg.IsCommandApprovalCard(r.Item) {
-		return false
+		return r.DeliveryStatus == pkg.FailedStatus
 	}
 	return r.DeliveryStatus == pkg.FailedStatus ||
 		r.DeliveryStatus == pkg.NeverAttemptedStatus

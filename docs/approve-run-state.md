@@ -147,7 +147,18 @@ any unexpected error (only a missing lock file reads as no helper waiting).
 The helper fails closed on the same guards: it refuses to post or resume when
 it cannot take the key's helper lock (another helper is already waiting), and
 before running an approved card it refuses when the card is already consumed
-(the executor may have run it while the helper waited or was resumed).
+(the executor may have run it while the helper waited or was resumed). It writes
+the board receipt (`approve-run:client` delivered) BEFORE its local consumed
+proof (`used_at`/`consumed`/evidence), so a failed or superseded receipt leaves
+the card unconsumed and re-runnable instead of stuck.
+
+An approved card whose payload carries no readable command or cwd gets a
+terminal `failed` record once (never held forever). An answer at or after
+`expires_at` is expired (the same boundary as the store's `isExpired`). The
+executor tracks the `answered_at` each lifecycle state belongs to: a re-answered
+card starts a fresh lifecycle instead of inheriting a terminal state. On the
+board, a command-approval card keeps the undeliverable marker for an
+executor-recorded `failed` outcome but not for `never_attempted`.
 
 The lifecycle state is kept per card (`exec_states` maps item id → state), not
 one slot per key: two answered cards for the same command each advance on their

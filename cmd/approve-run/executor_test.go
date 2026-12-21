@@ -349,6 +349,7 @@ var _ = Describe("approve-run executor", func() {
 		itemID := card.ItemID.String()
 		Expect(updateState(ctx, dir, key, func(record *state) {
 			record.ExecStates = map[string]execState{itemID: execStateExecuting}
+			record.ExecAnsweredAt = map[string]string{itemID: nowISO(card.AnsweredAt.Time())}
 		})).To(Succeed())
 		markUsed(ctx, dir, key, itemID, string(card.Payload))
 
@@ -369,6 +370,7 @@ var _ = Describe("approve-run executor", func() {
 		itemID := card.ItemID.String()
 		Expect(updateState(ctx, dir, key, func(record *state) {
 			record.ExecStates = map[string]execState{itemID: execStateExecuting}
+			record.ExecAnsweredAt = map[string]string{itemID: nowISO(card.AnsweredAt.Time())}
 			record.Consumed = []consumedRecord{{
 				Payload: payloadFingerprint(string(card.Payload)),
 				ItemID:  itemID,
@@ -393,6 +395,7 @@ var _ = Describe("approve-run executor", func() {
 		key := stateKey("echo hi", dir)
 		Expect(updateState(ctx, dir, key, func(record *state) {
 			record.ExecStates = map[string]execState{card.ItemID.String(): execStateExecuting}
+			record.ExecAnsweredAt = map[string]string{card.ItemID.String(): nowISO(card.AnsweredAt.Time())}
 		})).To(Succeed())
 
 		executorPass(ctx, newOptions())
@@ -406,7 +409,7 @@ var _ = Describe("approve-run executor", func() {
 		key := stateKey("echo hi", dir)
 		itemID := testItemID
 		payload := renderPayload("echo hi", dir, "")
-		claimed, entry, err := claimForExecution(ctx, newOptions(), key, itemID, payload)
+		claimed, entry, err := claimForExecution(ctx, newOptions(), key, itemID, payload, "2026-12-21T05:00:00Z")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeTrue())
 		Expect(entry.ItemID).To(Equal(itemID))
@@ -416,7 +419,7 @@ var _ = Describe("approve-run executor", func() {
 		Expect(consumedForItem(dir, key, record, itemID)).To(BeTrue())
 
 		// a second claim on the same card loses: it is already consumed
-		claimed, _, err = claimForExecution(ctx, newOptions(), key, itemID, payload)
+		claimed, _, err = claimForExecution(ctx, newOptions(), key, itemID, payload, "2026-12-21T05:00:00Z")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeFalse())
 	})
@@ -428,7 +431,7 @@ var _ = Describe("approve-run executor", func() {
 		defer markHelperDone(ctx, opts, key, testItemID, false)
 
 		claimed, _, err := claimForExecution(
-			ctx, opts, key, testItemID, renderPayload("echo hi", dir, ""),
+			ctx, opts, key, testItemID, renderPayload("echo hi", dir, ""), "2026-12-21T05:00:00Z",
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeFalse())
@@ -583,7 +586,7 @@ var _ = Describe("approve-run executor", func() {
 		).To(Equal(execStateRefused))
 	})
 
-	It("records helper_pid on a -resume of a cited card with no state record", func() {
+	It("records pending_since on a -resume of a cited card with no state record and releases the helper lock", func() {
 		card := approveRunCard("echo hi", dir, "")
 		card.AnsweredAt = nil
 		card.Answer = nil
@@ -597,10 +600,13 @@ var _ = Describe("approve-run executor", func() {
 		opts.SessionID = "session-1"
 
 		Expect(runResume(ctx, opts, 0, minInterval)).To(Equal(exitPending))
-		record := loadState(dir, stateKey("echo hi", dir))
+		key := stateKey("echo hi", dir)
+		record := loadState(dir, key)
 		Expect(record.ItemID).To(Equal(card.ItemID.String()))
 		Expect(record.HelperPID).To(BeZero())
 		Expect(record.PendingSince).NotTo(BeEmpty())
+		Expect(helperLockHeld(dir, key)).To(BeFalse(),
+			"the helper lock must be released when the wait ends")
 	})
 
 	It("refuses to run a card another consumer already consumed", func() {
@@ -627,6 +633,84 @@ var _ = Describe("approve-run executor", func() {
 
 		Expect(run(ctx, opts)).To(Equal(exitRefused))
 		Expect(run_.calls).To(BeEmpty())
+	})
+
+	It("records a terminal failure for an approved card with no readable command", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		card.Payload = "no fenced block here"
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts)
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.FailedOutcome}))
+		Expect(store.attempts[0].Reason).To(ContainSubstring("no readable command"))
+
+		// once the executor's terminal outcome is on the board it is not re-recorded.
+		store.deliveryFunc = func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error) {
+			return &pkg.DeliveryReport{
+				Carrier: executorIdentity,
+				Outcome: pkg.FailedOutcome,
+				Status:  pkg.FailedStatus,
+			}, nil
+		}
+		executorPass(ctx, opts)
+		Expect(outcomesOf()).To(HaveLen(1))
+	})
+
+	It("treats an answer at exactly expires_at as expired, matching the store", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		at := libtime.DateTime(card.AnsweredAt.Time())
+		card.ExpiresAt = &at
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		executorPass(ctx, newOptions())
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.ExpiredOutcome}))
+	})
+
+	It("starts a fresh lifecycle when a card is re-answered", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		old := libtime.DateTime(card.AnsweredAt.Time().Add(-time.Hour))
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecStates = map[string]execState{itemID: execStateRefused}
+			record.ExecAnsweredAt = map[string]string{itemID: nowISO(old.Time())}
+		})).To(Succeed())
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		executorPass(ctx, newOptions())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.ApprovedOutcome}),
+			"the new answer starts a fresh lifecycle")
+	})
+
+	It("adopts an already-terminal executor outcome instead of recording interrupted", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		store.deliveryFunc = func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error) {
+			return &pkg.DeliveryReport{
+				Carrier: executorIdentity,
+				Outcome: pkg.CompletedOutcome,
+				Status:  pkg.CompletedStatus,
+			}, nil
+		}
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecStates = map[string]execState{itemID: execStateExecuting}
+			record.ExecAnsweredAt = map[string]string{itemID: nowISO(card.AnsweredAt.Time())}
+		})).To(Succeed())
+		markUsed(ctx, dir, key, itemID, string(card.Payload))
+
+		executorPass(ctx, newOptions())
+		Expect(store.attempts).To(BeEmpty(),
+			"a completed board outcome must not be overwritten with failed")
+		Expect(loadState(dir, key).ExecStates[itemID]).To(Equal(execStateCompleted))
 	})
 
 	It("refuses to post when another helper holds the key's helper lock", func() {
@@ -683,6 +767,7 @@ var _ = Describe("approve-run executor", func() {
 		itemID := card.ItemID.String()
 		Expect(updateState(ctx, dir, key, func(record *state) {
 			record.ExecStates = map[string]execState{itemID: execStateExecuting}
+			record.ExecAnsweredAt = map[string]string{itemID: nowISO(card.AnsweredAt.Time())}
 		})).To(Succeed())
 		markUsed(ctx, dir, key, itemID, string(card.Payload))
 		opts := newOptions()
@@ -709,7 +794,7 @@ var _ = Describe("approve-run executor", func() {
 		})).To(Succeed())
 		opts := newOptions()
 		claimed, entry, err := claimForExecution(
-			ctx, opts, key, testItemID, renderPayload("echo hi", dir, ""),
+			ctx, opts, key, testItemID, renderPayload("echo hi", dir, ""), "2026-12-21T05:00:00Z",
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeTrue())

@@ -41,14 +41,26 @@ func (c *fakeClock) Timer(time.Duration) <-chan time.Time {
 
 // fakeStore is a recording storeClient.
 type fakeStore struct {
-	getFunc   func(context.Context, pkg.ItemID) (*pkg.Item, error)
-	postFunc  func(context.Context, pkg.PushRequest) (pkg.Item, error)
-	listFunc  func(context.Context) ([]pkg.Item, error)
-	posts     []pkg.PushRequest
-	gets      []pkg.ItemID
-	lists     int
-	attempts  []attemptCall
-	recordErr error
+	getFunc      func(context.Context, pkg.ItemID) (*pkg.Item, error)
+	postFunc     func(context.Context, pkg.PushRequest) (pkg.Item, error)
+	listFunc     func(context.Context) ([]pkg.Item, error)
+	deliveryFunc func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
+	posts        []pkg.PushRequest
+	gets         []pkg.ItemID
+	lists        int
+	attempts     []attemptCall
+	recordErr    error
+}
+
+// Delivery returns the configured report, or ErrItemNotFound when unset.
+func (s *fakeStore) Delivery(
+	ctx context.Context,
+	itemID pkg.ItemID,
+) (*pkg.DeliveryReport, error) {
+	if s.deliveryFunc != nil {
+		return s.deliveryFunc(ctx, itemID)
+	}
+	return nil, pkg.ErrItemNotFound
 }
 
 // List returns the configured items, or an empty list.

@@ -57,6 +57,14 @@ func (a realStoreClient) List(ctx context.Context) ([]pkg.Item, error) {
 	return []pkg.Item(items), nil
 }
 
+// Delivery reads the card's derived delivery report.
+func (a realStoreClient) Delivery(
+	ctx context.Context,
+	itemID pkg.ItemID,
+) (*pkg.DeliveryReport, error) {
+	return a.store.Delivery(ctx, itemID)
+}
+
 func (a realStoreClient) RecordAttempt(
 	ctx context.Context,
 	itemID pkg.ItemID,
