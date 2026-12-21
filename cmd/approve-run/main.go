@@ -541,10 +541,12 @@ type state struct {
 	// not answer inside the wait). It is the marker that lets the executor pick
 	// the card up when the answer arrives later.
 	PendingSince string `json:"pending_since,omitempty"`
-	// ExecItemID / ExecState track the executor's lifecycle for one card:
-	// approved -> accepted -> executing -> completed (or expired / refused).
-	ExecItemID string    `json:"exec_item_id,omitempty"`
-	ExecState  execState `json:"exec_state,omitempty"`
+	// ExecStates maps a card's item id to the executor's lifecycle state for it:
+	// approved -> accepted -> executing -> completed (or expired / refused /
+	// interrupted). Keyed per item, never one slot per key: two answered cards
+	// for the same command would otherwise reset each other's state on every
+	// pass and neither would ever run.
+	ExecStates map[string]execState `json:"exec_states,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
@@ -663,11 +665,13 @@ func markUsed(ctx context.Context, dir, key, itemID, payload string) {
 }
 
 // appendConsumed records one executed payload, replacing an earlier entry for the
-// same payload so the list stays one entry per payload.
+// same payload AND card so the list stays one entry per (payload, item). The card
+// id is part of the key because two separately approved cards for the same
+// command carry the same payload and each must keep its own consumed entry.
 func appendConsumed(list []consumedRecord, entry consumedRecord) []consumedRecord {
 	out := make([]consumedRecord, 0, len(list)+1)
 	for _, existing := range list {
-		if existing.Payload != entry.Payload {
+		if existing.Payload != entry.Payload || existing.ItemID != entry.ItemID {
 			out = append(out, existing)
 		}
 	}

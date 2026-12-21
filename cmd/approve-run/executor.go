@@ -19,11 +19,11 @@ import (
 // it ran after the helper's wait elapsed.
 const executorIdentity = pkg.CommandApprovalExecutorCarrier
 
-// execState is the executor's lifecycle state for one card, kept in the key's
-// state record (state.ExecState).
+// execState is the executor's lifecycle state for one card, kept per item id in
+// the key's state record (state.ExecStates).
 type execState string
 
-// executor states kept in the key's state record (state.ExecState).
+// executor states kept in the key's state record (state.ExecStates).
 const (
 	execStateApproved  execState = "approved"
 	execStateAccepted  execState = "accepted"
@@ -31,6 +31,11 @@ const (
 	execStateExpired   execState = "expired"
 	execStateRefused   execState = "refused"
 	execStateCompleted execState = "completed"
+	// execStateInterrupted is a card claimed (consumed written) whose command's
+	// completion was never recorded — the process died between the claim and the
+	// exit record. Whether the command ran is unknown, so it is not re-run and
+	// the board records `failed`, never `completed`.
+	execStateInterrupted execState = "interrupted"
 )
 
 // runExecutor is the resident executor: every interval it scans the store for
@@ -102,21 +107,23 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 	itemID := item.ItemID.String()
 	key := stateKey(parsed.Cmd, parsed.Cwd)
 	record := loadState(opts.StateDir, key)
+	exec := record.ExecStates[itemID]
 	if consumedForItem(opts.StateDir, key, record, itemID) {
 		// already run: the consumed record + evidence log are the idempotency
-		// proof a retry reconciles against — never re-run (SC4). A crash after
-		// markUsed but before `completed` was recorded leaves the card in
-		// `executing`; reconcile it to completed without re-running.
-		if record.ExecItemID == itemID && record.ExecState == execStateExecuting {
+		// proof a retry reconciles against — never re-run (SC4). A card left in
+		// `executing` is a process that died after the claim and before the exit
+		// record: whether the command ran is unknown, so it reconciles to
+		// `interrupted` (board `failed`), never `completed`.
+		if exec == execStateExecuting {
 			executorSetState(
 				ctx,
 				opts,
 				item,
 				itemID,
 				key,
-				execStateCompleted,
-				pkg.CompletedOutcome,
-				"reconciled from the consumed record after an interrupted run; the command was not re-run",
+				execStateInterrupted,
+				pkg.FailedOutcome,
+				"interrupted after the command was claimed; whether it ran is unknown, so it was not re-run",
 			)
 		}
 		return
@@ -125,18 +132,14 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 		// the helper is still waiting and will run the command itself.
 		return
 	}
-	if record.ExecItemID != itemID {
-		record.ExecItemID = itemID
-		record.ExecState = ""
-	}
 	if answerExpired(item) {
-		if record.ExecState != execStateExpired {
+		if exec != execStateExpired {
 			executorSetState(ctx, opts, item, itemID, key, execStateExpired,
 				pkg.ExpiredOutcome, "answer arrived after the card's expires_at; nothing ran")
 		}
 		return
 	}
-	switch record.ExecState {
+	switch exec {
 	case "":
 		reason := "operator answered run it; queued for the approve-run executor"
 		if record.PendingSince != "" {
@@ -149,8 +152,9 @@ func executorAdvance(ctx context.Context, opts options, item *pkg.Item) {
 		executorSetState(ctx, opts, item, itemID, key, execStateAccepted,
 			pkg.AcceptedOutcome, "accepted by the approve-run executor")
 	case execStateAccepted, execStateExecuting:
-		// `executing` with no consumed record is a crash between the state save
-		// and markUsed: the command has not started, so it runs now.
+		// claimForExecution writes `executing` only together with the consumed
+		// record, so `executing` here means the record was written another way;
+		// nothing was consumed, so the command has not started and runs now.
 		executorExecute(ctx, opts, item, itemID, text, key)
 	}
 }
@@ -177,8 +181,10 @@ func executorSetState(
 		return
 	}
 	if err := updateState(ctx, opts.StateDir, key, func(record *state) {
-		record.ExecItemID = itemID
-		record.ExecState = next
+		if record.ExecStates == nil {
+			record.ExecStates = map[string]execState{}
+		}
+		record.ExecStates[itemID] = next
 	}); err != nil {
 		fmt.Fprintf(opts.Stderr, "FAILED: save state for %s: %v\n", itemID, err)
 	}
@@ -238,8 +244,10 @@ func claimForExecution(
 		usedAt := nowISO(opts.Clock.Now())
 		record.ItemID = itemID
 		record.UsedAt = usedAt
-		record.ExecItemID = itemID
-		record.ExecState = execStateExecuting
+		if record.ExecStates == nil {
+			record.ExecStates = map[string]execState{}
+		}
+		record.ExecStates[itemID] = execStateExecuting
 		if payload != "" {
 			entry = consumedRecord{
 				Payload: payloadFingerprint(payload),
@@ -268,17 +276,32 @@ func claimForExecution(
 	return claimed, nil
 }
 
-// executorExecute validates the approved card, claims it atomically (setting
-// `executing` and the consumed record together BEFORE the command runs), runs
-// it, and records `completed` with the exit code. A crash after the claim but
-// before `completed` leaves the consumed record in place, so the next pass
-// reconciles instead of re-running.
+// executorExecute re-reads the card, validates it, claims it atomically
+// (setting `executing` and the consumed record together BEFORE the command
+// runs), runs it, and records `completed` with the exit code. A crash after the
+// claim but before `completed` leaves the consumed record in place, so the next
+// pass reconciles it to `interrupted` instead of re-running.
 func executorExecute(
 	ctx context.Context,
 	opts options,
 	item *pkg.Item,
 	itemID, text, key string,
 ) {
+	// ⚠️ Re-read the card before running: the list snapshot may be stale. A card
+	// reopened since (its answer cleared), or answered again with a different
+	// option or at a different time, must not run on the old answer.
+	current, err := opts.Store.Get(ctx, item.ItemID)
+	if err != nil {
+		return
+	}
+	if current.AnsweredAt == nil || item.AnsweredAt == nil ||
+		!current.AnsweredAt.Time().Equal(item.AnsweredAt.Time()) {
+		return
+	}
+	if outcome, _ := verdict(current); outcome != "approved" {
+		return
+	}
+	item = current
 	parsed, _, ok := approveChecks(opts, item, itemID, "", false, executorIdentity)
 	if !ok {
 		executorSetState(ctx, opts, item, itemID, key, execStateRefused,

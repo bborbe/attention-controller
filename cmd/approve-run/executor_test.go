@@ -79,8 +79,12 @@ var _ = Describe("approve-run executor", func() {
 	It(
 		"advances an answered card approved -> accepted -> executing -> completed, running the command once",
 		func() {
+			card := approveRunCard("echo hi", dir, approveLabel)
 			store.listFunc = func(context.Context) ([]pkg.Item, error) {
-				return []pkg.Item{*approveRunCard("echo hi", dir, approveLabel)}, nil
+				return []pkg.Item{*card}, nil
+			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return card, nil
 			}
 			opts := newOptions()
 
@@ -177,6 +181,9 @@ var _ = Describe("approve-run executor", func() {
 			store.listFunc = func(context.Context) ([]pkg.Item, error) {
 				return []pkg.Item{*card}, nil
 			}
+			store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+				return card, nil
+			}
 			opts := newOptions()
 			executorPass(ctx, opts) // approved
 			executorPass(ctx, opts) // accepted
@@ -237,23 +244,25 @@ var _ = Describe("approve-run executor", func() {
 		).To(Equal(string(card.ProducerID)))
 	})
 
-	It("preserves the consumed record when it saves completed after markUsed", func() {
+	It("preserves the consumed record when it saves completed after the claim", func() {
 		card := approveRunCard("echo hi", dir, approveLabel)
 		store.listFunc = func(context.Context) ([]pkg.Item, error) {
 			return []pkg.Item{*card}, nil
 		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
 		opts := newOptions()
 		executorPass(ctx, opts) // approved
 		executorPass(ctx, opts) // accepted
-		executorPass(ctx, opts) // executing + markUsed + run + completed
+		executorPass(ctx, opts) // claim (executing + consumed) + run + completed
 
 		key := stateKey("echo hi", dir)
 		record := loadState(dir, key)
-		Expect(record.ExecState).To(Equal(execStateCompleted))
-		Expect(record.ExecItemID).To(Equal(card.ItemID.String()))
-		Expect(record.UsedAt).NotTo(BeEmpty(), "completed must not clobber markUsed's used_at")
+		Expect(record.ExecStates[card.ItemID.String()]).To(Equal(execStateCompleted))
+		Expect(record.UsedAt).NotTo(BeEmpty(), "completed must not clobber the claim's used_at")
 		Expect(record.Consumed).To(HaveLen(1),
-			"completed must not clobber markUsed's consumed entry")
+			"completed must not clobber the claim's consumed entry")
 		Expect(consumedForItem(dir, key, record, card.ItemID.String())).To(BeTrue())
 	})
 
@@ -307,6 +316,9 @@ var _ = Describe("approve-run executor", func() {
 		store.listFunc = func(context.Context) ([]pkg.Item, error) {
 			return []pkg.Item{*card}, nil
 		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
 		opts := newOptions()
 		executorPass(ctx, opts) // approved
 		executorPass(ctx, opts) // accepted
@@ -317,7 +329,8 @@ var _ = Describe("approve-run executor", func() {
 			pkg.ApprovedOutcome, pkg.AcceptedOutcome, pkg.FailedOutcome,
 		}))
 		Expect(store.attempts[2].Reason).To(ContainSubstring("refused"))
-		Expect(loadState(dir, stateKey("echo hi", dir)).ExecState).To(Equal(execStateRefused))
+		Expect(loadState(dir, stateKey("echo hi", dir)).ExecStates[card.ItemID.String()]).
+			To(Equal(execStateRefused))
 
 		executorPass(ctx, opts)
 		Expect(outcomesOf()).To(HaveLen(3), "a refused card is not retried every pass")
@@ -331,27 +344,29 @@ var _ = Describe("approve-run executor", func() {
 		key := stateKey("echo hi", dir)
 		itemID := card.ItemID.String()
 		Expect(updateState(ctx, dir, key, func(record *state) {
-			record.ExecItemID = itemID
-			record.ExecState = execStateExecuting
+			record.ExecStates = map[string]execState{itemID: execStateExecuting}
 		})).To(Succeed())
 		markUsed(ctx, dir, key, itemID, string(card.Payload))
 
 		executorPass(ctx, newOptions())
 		Expect(run_.calls).To(BeEmpty())
-		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.CompletedOutcome}))
-		Expect(store.attempts[0].Reason).To(ContainSubstring("reconciled"))
-		Expect(loadState(dir, key).ExecState).To(Equal(execStateCompleted))
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{pkg.FailedOutcome}))
+		Expect(store.attempts[0].Reason).To(ContainSubstring("interrupted"))
+		Expect(store.attempts[0].Reason).To(ContainSubstring("not re-run"))
+		Expect(loadState(dir, key).ExecStates[itemID]).To(Equal(execStateInterrupted))
 	})
 
-	It("runs a card left in executing before markUsed, since the command never started", func() {
+	It("runs a card left in executing with no consumed record, since nothing started", func() {
 		card := approveRunCard("echo hi", dir, approveLabel)
 		store.listFunc = func(context.Context) ([]pkg.Item, error) {
 			return []pkg.Item{*card}, nil
 		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
 		key := stateKey("echo hi", dir)
 		Expect(updateState(ctx, dir, key, func(record *state) {
-			record.ExecItemID = card.ItemID.String()
-			record.ExecState = execStateExecuting
+			record.ExecStates = map[string]execState{card.ItemID.String(): execStateExecuting}
 		})).To(Succeed())
 
 		executorPass(ctx, newOptions())
@@ -369,7 +384,7 @@ var _ = Describe("approve-run executor", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeTrue())
 		record := loadState(dir, key)
-		Expect(record.ExecState).To(Equal(execStateExecuting))
+		Expect(record.ExecStates[itemID]).To(Equal(execStateExecuting))
 		Expect(record.UsedAt).NotTo(BeEmpty())
 		Expect(consumedForItem(dir, key, record, itemID)).To(BeTrue())
 
@@ -390,13 +405,91 @@ var _ = Describe("approve-run executor", func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(claimed).To(BeFalse())
-		Expect(loadState(dir, key).ExecState).To(BeEmpty())
+		Expect(loadState(dir, key).ExecStates).To(BeEmpty())
+	})
+
+	It("executes two answered cards for the same command, each exactly once", func() {
+		cardA := approveRunCard("echo hi", dir, approveLabel)
+		cardB := approveRunCard("echo hi", dir, approveLabel)
+		cardB.ItemID = pkg.ItemID("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*cardA, *cardB}, nil
+		}
+		store.getFunc = func(_ context.Context, id pkg.ItemID) (*pkg.Item, error) {
+			if id == cardA.ItemID {
+				return cardA, nil
+			}
+			return cardB, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+		executorPass(ctx, opts)
+
+		Expect(run_.calls).To(Equal([]string{"echo hi", "echo hi"}))
+		key := stateKey("echo hi", dir)
+		record := loadState(dir, key)
+		Expect(record.ExecStates[cardA.ItemID.String()]).To(Equal(execStateCompleted))
+		Expect(record.ExecStates[cardB.ItemID.String()]).To(Equal(execStateCompleted))
+		Expect(consumedForItem(dir, key, record, cardA.ItemID.String())).To(BeTrue())
+		Expect(consumedForItem(dir, key, record, cardB.ItemID.String())).To(BeTrue())
+	})
+
+	It("does not run a card whose answer was reopened since the list snapshot", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		reopened := *card
+		reopened.AnsweredAt = nil
+		reopened.Answer = nil
+		reopened.State = pkg.OpenState
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return &reopened, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		executorPass(ctx, opts) // re-read sees the reopened card
+
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
+			pkg.ApprovedOutcome, pkg.AcceptedOutcome,
+		}))
+		Expect(consumedForItem(dir, stateKey("echo hi", dir), loadState(dir, stateKey("echo hi", dir)), card.ItemID.String())).
+			To(BeFalse())
+	})
+
+	It("does not run a card whose answer was superseded since the list snapshot", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		reanswered := *card
+		later := libtime.DateTime(card.AnsweredAt.Time().Add(time.Minute))
+		reanswered.AnsweredAt = &later
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return &reanswered, nil
+		}
+		opts := newOptions()
+		executorPass(ctx, opts) // approved
+		executorPass(ctx, opts) // accepted
+		executorPass(ctx, opts) // re-read sees the new answered_at
+
+		Expect(run_.calls).To(BeEmpty())
+		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
+			pkg.ApprovedOutcome, pkg.AcceptedOutcome,
+		}))
 	})
 
 	It("refuses a card whose command prints Secret/ConfigMap values", func() {
 		card := approveRunCard("kubectl get secret foo -o yaml", dir, approveLabel)
 		store.listFunc = func(context.Context) ([]pkg.Item, error) {
 			return []pkg.Item{*card}, nil
+		}
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
 		}
 		opts := newOptions()
 		executorPass(ctx, opts) // approved
@@ -407,8 +500,10 @@ var _ = Describe("approve-run executor", func() {
 		Expect(outcomesOf()).To(Equal([]pkg.DeliveryOutcome{
 			pkg.ApprovedOutcome, pkg.AcceptedOutcome, pkg.FailedOutcome,
 		}))
-		Expect(loadState(dir, stateKey("kubectl get secret foo -o yaml", dir)).ExecState).
-			To(Equal(execStateRefused))
+		Expect(
+			loadState(dir, stateKey("kubectl get secret foo -o yaml", dir)).
+				ExecStates[card.ItemID.String()],
+		).To(Equal(execStateRefused))
 	})
 
 	It("records helper_pid on a -resume of a cited card with no state record", func() {

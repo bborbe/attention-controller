@@ -122,16 +122,26 @@ board record (`delivery_status` / `delivery_outcome`) shows every state:
 | `executing` | the command starts |
 | `completed` | the command exited; the reason carries its exit code |
 | `expired` | the answer arrived after the card's `expires_at`; nothing ran |
-| `refused` | the shared `approveChecks` refused the card (attribution, payload, cwd); nothing ran |
+| `refused` | the shared `approveChecks` refused the card (attribution, payload, cwd, secret-print guard); nothing ran |
+| `interrupted` | the card was claimed (consumed written) and the process died before the exit record: whether the command ran is unknown, so it is not re-run and the board records `failed`, never `completed` |
+
+The lifecycle state is kept per card (`exec_states` maps item id → state), not
+one slot per key: two answered cards for the same command each advance on their
+own and both run exactly once. The consumed list holds one entry per
+(payload, card), so each card keeps its own consumed proof.
 
 A card answered after its `expires_at` is never run: the executor records
 `expired` with the reason and leaves the card visible. A declined, hidden or
-skipped card runs nothing. The consumed record (`used_at`, `consumed` list and
-the evidence log) is written **before** the command runs, so a crash mid-run
-leaves the card consumed: the next pass reconciles an `executing` card that has
-a consumed record to `completed` (reason says it was not re-run) instead of
+skipped card runs nothing. Before running, the executor re-reads the card from
+the store and refuses to run if its answer was reopened (cleared), re-answered
+with another option, or answered at a different time since the list snapshot.
+The consumed record (`used_at`, `consumed` list and the evidence log) is written
+**before** the command runs, so a crash mid-run leaves the card consumed: the
+next pass reconciles an `executing` card that has a consumed record to
+`interrupted` (board `failed`, reason says it was not re-run) instead of
 running the command twice. A card left in `executing` with no consumed record
-crashed before `markUsed`; the command never started, so it runs.
+cannot be written by the claim; if present (e.g. a hand-edited record) the
+command never started and runs.
 
 The attention watcher skips command-approval cards as pane deliveries and owns
 their hold bound: it settles a card whose report is terminal from a consumer's
