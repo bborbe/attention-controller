@@ -225,14 +225,23 @@ func operatorTierLowerArmRefused(item *Item, arm string, allowEmptyArm bool) boo
 	// would fail closed to `operator` — silently re-blocking the manager answer
 	// this card was routed for. So read the decision the store already made.
 	//
-	// ⚠️ The `permission` mechanism is excluded: a permission gate is also
-	// `approve`-class, and its refusals come from `ManagerTierAnswerGrace`, not
-	// from this gate. Its own tiering is untouched by this change.
+	// ⚠️ A `permission` card's tier is the classifier verdict stored on the item
+	// at PUSH time (`permissionCardTarget`): an operator verdict keeps `Target`
+	// on the operator even when a manager owns the session. A MANAGER-tier
+	// permission card keeps its own tiering and `ManagerTierAnswerGrace`, but an
+	// operator-target permission card may not be answered by a lower arm — the
+	// permission mechanism is not an exemption from the operator tier.
+	// Measured 2026-12-21: 6 rows where `answer_permission` classified the full
+	// park input as manager while the store's stored-payload verdict kept the
+	// card on the operator, and the manager's answer landed.
 	//
 	// An empty target reads as the operator, so a card stored before the field
 	// existed stays refused to a lower arm: the fail-closed direction.
 	if item.InterruptClass == ApproveInterruptClass &&
 		item.AnswerMechanism != PermissionAnswerMechanism {
+		operator = item.Target.IsOperator()
+	}
+	if item.AnswerMechanism == PermissionAnswerMechanism {
 		operator = item.Target.IsOperator()
 	}
 	if arm == "" {

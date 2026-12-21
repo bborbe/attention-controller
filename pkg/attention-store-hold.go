@@ -445,10 +445,16 @@ func answerTransitionAllowed(
 	tx libkv.Tx,
 	now libtime.DateTime,
 ) error {
-	// An operator-tier message card may not be answered by a lower arm. Unlike
-	// the close route, the empty arm is NOT allowed here: an answer must name who
-	// gave it, and an armless answer cannot be shown to be the operator's.
-	if operatorTierLowerArmRefused(item, answeredBy, false) {
+	// An operator-tier card may not be answered by a lower arm. Unlike the close
+	// route, the empty arm is NOT allowed here: an answer must name who gave it,
+	// and an armless answer cannot be shown to be the operator's.
+	//
+	// ⚠️ The release write on an already-answered permission card is exempt: it
+	// carries no new answer, only the resolver the delivery arm attaches after
+	// delivering the answer the operator already gave. Refusing it would leave
+	// every held operator answer unsettled.
+	releaseWrite := item.AnswerMechanism == PermissionAnswerMechanism && item.AnsweredAt != nil
+	if !releaseWrite && operatorTierLowerArmRefused(item, answeredBy, false) {
 		return errors.Wrapf(
 			ctx,
 			ErrOperatorTierLowerArm,

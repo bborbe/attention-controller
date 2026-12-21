@@ -50,6 +50,7 @@ var _ = Describe("AttentionAnswerHandler", func() {
 			sessionLivenessChecker,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
+			managerTierStoreOptions()...,
 		)
 		httpHandler = handler.NewAttentionAnswerHandler(store)
 	})

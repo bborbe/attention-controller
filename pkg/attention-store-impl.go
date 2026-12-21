@@ -1417,10 +1417,17 @@ func (a *attentionStore) Answer(
 		// reason="pane 5 composer holds text this delivery did not type"` at
 		// 12:01:17 — the card read answered over an answer that had not arrived.
 		// That third state is what SC2 forbids; `answered` now means DELIVERED.
+		// ⚠️ answered_by is the arm that CARRIED the answer, so it is stamped on the
+		// FIRST write only. A permission card accepts a second write — the delivery
+		// arm's release write, which attaches the resolver after delivering the
+		// answer — and that write must not relabel the arm: the operator's board
+		// answer (`attention-board`) was overwritten to `supervisor` here, which
+		// made the placement control read an operator answer as a lower-tier
+		// breach (measured 2026-12-21: 40 of 74 rows).
 		if item.AnsweredAt == nil {
 			item.AnsweredAt = &now
+			item.AnsweredBy = answeredBy
 		}
-		item.AnsweredBy = answeredBy
 		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
 		// answered again, so it is no longer `failed_returned` and the previous
 		// failure's reason no longer describes it. Without this a re-answered

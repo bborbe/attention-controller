@@ -49,6 +49,7 @@ var _ = Describe("AttentionStore Close", func() {
 			sessionLivenessChecker,
 			clock,
 			libtime.Duration(15*60*1e9),
+			managerTierPermissionStoreOptions()...,
 		)
 	})
 

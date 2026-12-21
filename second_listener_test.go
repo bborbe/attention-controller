@@ -169,11 +169,15 @@ var _ = Describe("second listener", func() {
 		})
 		Expect(err).To(BeNil())
 
+		// ⚠️ An operator arm: with no classifier attached the store's fail-closed
+		// verdict keeps this permission card on the operator (Target = operator),
+		// and a lower arm answering it is refused by the operator-tier gate. The
+		// spec's subject is the listener admitting the answer route with its token.
 		rec := do(
 			http.MethodPost,
 			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
 			"Bearer "+secondListenerToken,
-			`{"answered_by":"telegram","resolved_by":"manager-1","decision":"allow"}`,
+			`{"answered_by":"operator","resolved_by":"manager-1","decision":"allow"}`,
 		)
 		Expect(rec.Code).To(Equal(http.StatusOK))
 	})
