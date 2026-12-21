@@ -69,12 +69,13 @@ func subjectVaultName(subject SweepGateSubject) string {
 // sweepGateOwnerID accepts a frontmatter scalar only when it is plausibly a
 // session id.
 //
-// `frontmatterValue` returns the raw scalar, so an explicit YAML null reads as
-// the literal `null` and a tilde as `~`; either would otherwise be posted as a
-// producer id and route the card to a session that never existed. The check is
-// deliberately loose — reject the null spellings, a leading `-` (which an
-// argument parser would read as a flag) and any embedded whitespace — rather
-// than pinning a UUID shape, because the id's shape is the vault's to define.
+// The fixture's scalar reader returns the raw value, so an explicit YAML null
+// reads as the literal `null` and a tilde as `~`; either would otherwise be
+// posted as a producer id and route the card to a session that never existed.
+// The check is deliberately loose — reject the null spellings, a leading `-`
+// (which an argument parser would read as a flag) and any embedded whitespace
+// — rather than pinning a UUID shape, because the id's shape is the vault's to
+// define.
 func sweepGateOwnerID(value string) string {
 	id := strings.Trim(strings.TrimSpace(value), `"'`)
 	switch strings.ToLower(id) {

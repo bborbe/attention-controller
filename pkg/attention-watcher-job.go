@@ -330,13 +330,7 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		if item.State != OpenState || item.AnsweredAt == nil {
 			continue
 		}
-		// ⚠️ A live hook invocation owns this answer's delivery. The bound below
-		// measures THIS arm's attempts, and this arm never attempts a permission
-		// card — so age alone is not evidence that the answer went nowhere.
-		if j.claimHeld(ctx, item) {
-			continue
-		}
-		if j.settleNonDeliverableHeld(ctx, item) {
+		if j.heldCardHandledEarly(ctx, item) {
 			continue
 		}
 		if j.currentDateTimeGetter.Now().Time().Before(
@@ -344,39 +338,72 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		) {
 			continue
 		}
-		report, err := j.store.Delivery(ctx, item.ItemID)
-		if err != nil {
-			glog.Warningf(
-				"job=attention-watcher action=bound_read_error item=%s error=%v",
-				item.ItemID,
-				err,
-			)
-			continue
-		}
-		if j.settleDeliveredHeld(ctx, item, report) {
-			continue
-		}
-		// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
-		// arrived. Never mark it undeliverable and never reopen it before
-		// reconciliation — that is SC2's contract. Without this the bound reopens
-		// a card the marker deliberately left answerable-but-ambiguous.
-		if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
-			continue
-		}
-		// Mark first, but ONLY for a report the reopen predicate accepts: the
-		// marker rewrites the carrier, so marking a refuse or a hold would make the
-		// next tick misread it. #395's rule keeps an overdue card visible; the
-		// reopen below is the extra step for a genuine non-delivery.
-		j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
-		// ⚠️ NOT settled. Settling here records the card as answered after the
-		// bound expires, which is exactly the harm this goal exists to remove: the
-		// operator's verdict left the board while the worker was never released,
-		// and nothing re-asks. Only a CONFIRMED delivery settles (the branch above);
-		// an overdue card is marked undeliverable and stays visible.
-		if reopenableReport(report) {
-			j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
-		}
+		j.resolveOverdueHeld(ctx, item)
 	}
+}
+
+// resolveOverdueHeld settles, marks or reopens ONE overdue held card: it reads
+// the card's delivery report and applies the bound's outcome.
+//
+// Extracted from closeOverdueHeld to keep that function inside the gocognit
+// ceiling; the decision logic is unchanged.
+func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item) {
+	report, err := j.store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=bound_read_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return
+	}
+	if j.settleDeliveredHeld(ctx, item, report) {
+		return
+	}
+	// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
+	// arrived. Never mark it undeliverable and never reopen it before
+	// reconciliation — that is SC2's contract. Without this the bound reopens
+	// a card the marker deliberately left answerable-but-ambiguous.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return
+	}
+	// Mark first, but ONLY for a report the reopen predicate accepts: the
+	// marker rewrites the carrier, so marking a refuse or a hold would make the
+	// next tick misread it. #395's rule keeps an overdue card visible; the
+	// reopen below is the extra step for a genuine non-delivery.
+	j.markUndeliverableIfOverdue(ctx, item, report, "delivery bound exceeded")
+	// ⚠️ NOT settled. Settling here records the card as answered after the
+	// bound expires, which is exactly the harm this goal exists to remove: the
+	// operator's verdict left the board while the worker was never released,
+	// and nothing re-asks. Only a CONFIRMED delivery settles (the branch above);
+	// an overdue card is marked undeliverable and stays visible.
+	//
+	// ⚠️ A RECOVERABLE BLOCKER keeps the answer ACTIVE past the bound: the
+	// session exists and may come back, so reopening would clear the answer
+	// the returning session still needs. See recoverableBlocker.
+	if reopenableReport(report) && !recoverableBlocker(report) {
+		j.reopenAfterFailedDelivery(ctx, item, "delivery bound exceeded")
+	}
+}
+
+// heldCardHandledEarly reports whether a held card is owned elsewhere and so
+// must not reach the bound's mark-undeliverable/reopen path:
+//   - a live hook invocation owns a permission card's delivery (the bound
+//     measures THIS arm's attempts, and this arm never attempts a permission
+//     card — age alone is not evidence that the answer went nowhere);
+//   - a command-approval card's answer is consumed by the approve-run helper or
+//     its executor, never delivered by an arm, so "no attempt = failed delivery"
+//     does not apply — handleCommandApprovalHeld settles it when terminal and
+//     leaves an approved answer held for the executor;
+//   - a card with no deliverable session (a producer label) is settled at once.
+func (j *attentionWatcherJob) heldCardHandledEarly(ctx context.Context, item Item) bool {
+	if j.claimHeld(ctx, item) {
+		return true
+	}
+	if j.handleCommandApprovalHeld(ctx, item) {
+		return true
+	}
+	return j.settleNonDeliverableHeld(ctx, item)
 }
 
 // settleDeliveredHeld settles a held card whose delivery report says delivered
@@ -389,6 +416,102 @@ func (j *attentionWatcherJob) settleDeliveredHeld(
 	}
 	j.settleAnswer(ctx, item)
 	return true
+}
+
+// handleCommandApprovalHeld owns the held-card sweep for a command-approval
+// card and reports whether it handled the card (so the bound's
+// mark-undeliverable/reopen path must not run for it).
+//
+// ⚠️ The answer to a command-approval card is consumed by the approve-run
+// helper or its resident executor — it runs the command the card carries —
+// never typed into a pane, so `deliverable` skips it and no delivery arm ever
+// records an attempt. Without this branch the hold's bound reads that silence
+// as a failed delivery and reopens the card, clearing the operator's answer:
+// a declined/hidden/skipped answer, which no consumer runs, would reopen
+// forever, and an approved answer not yet picked up by the executor would lose
+// the operator's `run it`.
+//
+// Settling rules:
+//   - a terminal report settles the card: the helper recorded delivery, or the
+//     executor recorded completed / failed / expired (the answer reached its
+//     consumer and the command's outcome is known);
+//   - an answer that is not the approve label (declined, hidden, skipped)
+//     settles at once: nothing will ever run, so the answer is terminal;
+//   - an approved answer no consumer has recorded yet stays HELD — the answer
+//     is stored on the board for the helper or executor to pick up later, and
+//     is never marked undeliverable and never reopened.
+func (j *attentionWatcherJob) handleCommandApprovalHeld(ctx context.Context, item Item) bool {
+	if !IsCommandApprovalCard(item) {
+		return false
+	}
+	report, err := j.store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=command_approval_read_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return true
+	}
+	if commandApprovalTerminal(report) {
+		j.settleAnswer(ctx, item)
+		return true
+	}
+	if !commandApprovalAnswerApproved(item) {
+		// Declined / hidden / skipped: nothing runs. Record the declined outcome
+		// BEFORE settling so the card does not read never_attempted (no arm ever
+		// looked) and the lost-answer metric does not count a deliberately
+		// declined answer as lost.
+		if _, err := j.store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			CommandApprovalWatcherCarrier,
+			DeclinedOutcome,
+			"operator answered something other than run it; the command does not run",
+			strings.TrimSpace(item.ProducerID.String()),
+		); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=command_approval_declined_record_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return true
+		}
+		j.settleAnswer(ctx, item)
+	}
+	return true
+}
+
+// commandApprovalTerminal reports whether the delivery report shows the
+// command-approval card's answer reached its consumer and reached an end: the
+// helper's delivered record, or the executor's completed / failed / expired
+// outcome.
+//
+// ⚠️ Scoped to the CONSUMER's own carrier and its EFFECTIVE OUTCOME, never the
+// derived Status. Status can be overridden from the item's shape (a
+// `not_deliverable` card reads not_deliverable whatever its outcome), so a
+// status read would settle an approved card on the executor's first `approved`
+// attempt — clearing it out of the open set the executor reads before the
+// command ever runs. An unscoped read would also settle on an attempt no
+// consumer wrote (a legacy watcher-arm `failed` record from the old pane
+// delivery). approved, accepted and executing are in-flight: the card stays
+// held while the executor advances it.
+func commandApprovalTerminal(report *DeliveryReport) bool {
+	if report == nil {
+		return false
+	}
+	switch report.Carrier {
+	case CommandApprovalHelperCarrier:
+		return report.Outcome == DeliveredOutcome
+	case CommandApprovalExecutorCarrier:
+		switch report.Outcome {
+		case CompletedOutcome, FailedOutcome, ExpiredOutcome:
+			return true
+		}
+	case CommandApprovalWatcherCarrier:
+		return report.Outcome == DeclinedOutcome
+	}
+	return false
 }
 
 // settleNonDeliverableHeld settles a held card that no delivery arm can ever
@@ -426,7 +549,7 @@ func (j *attentionWatcherJob) eligible(
 	park, parked := parks[item.ItemID]
 	if parked {
 		sessionID, ok := itemSessionID(ctx, item)
-		if !ok || !j.store.IsSessionLive(ctx, sessionID) {
+		if !ok || !j.parkReleased(ctx, park, sessionID) {
 			return false
 		}
 		// Live again: the park is over. Clearing it also forgets the attempts
@@ -463,6 +586,54 @@ func (j *attentionWatcherJob) eligible(
 	return !j.currentDateTimeGetter.Now().Time().Before(
 		count.LastAttemptedAt.Time().Add(DeliveryAttemptBackoff),
 	)
+}
+
+// sessionPaneResolver is the carrier's wrapper session→pane lookup. The park
+// release check uses it to tell a live-but-detached dtach session — process
+// alive, no attached pane — from one whose pane resolves again. Scripted test
+// carriers may omit it; a no-pane park then stays parked rather than release on
+// liveness alone.
+type sessionPaneResolver interface {
+	SessionPane(ctx context.Context, sessionID string) SessionPaneResult
+}
+
+// parkReleased reports whether a parked item's blocker has cleared.
+//
+// ⚠️ The release keys on the BLOCKER, not on session liveness alone. A
+// live-but-detached dtach session is live by every registry check, so a liveness
+// gate released its park every tick, the carrier refused it again with `no pane
+// on …`, and the count climbed back to the threshold — a loop whose park never
+// reflected the missing pane.
+//
+//   - `no pane on …`: release only when the wrapper resolves the session's pane
+//     again (`SessionPane` returns Found). A dead session stays parked, as it
+//     did before.
+//   - exited (`has no live process with a tty`, `ended its turn and its process
+//     exited`, `is pane-less and its process exited`), a busy/retry park, and any
+//     other blocker: today's rule — release when the session is live.
+func (j *attentionWatcherJob) parkReleased(
+	ctx context.Context,
+	park DeliveryPark,
+	sessionID string,
+) bool {
+	if !j.store.IsSessionLive(ctx, sessionID) {
+		return false
+	}
+	if !parkIsNoPaneBlocker(park.Reason) {
+		return true
+	}
+	resolver, ok := j.carrier.(sessionPaneResolver)
+	if !ok {
+		return false
+	}
+	return resolver.SessionPane(ctx, sessionID).Found
+}
+
+// parkIsNoPaneBlocker reports whether the park's reason names a missing pane —
+// the detached-dtach / pane-gone blocker — rather than an exited process or a
+// busy composer.
+func parkIsNoPaneBlocker(reason string) bool {
+	return strings.Contains(strings.ToLower(reason), noPaneReasonPrefix)
 }
 
 // readBoard reads the board and its delivery reports under storeReadTimeout.
@@ -505,6 +676,14 @@ func (j *attentionWatcherJob) deliverable(
 		// ⚠️ The HOLD: an answered card stays OPEN until an arm observes delivery,
 		// so this arm must carry an OpenState item that carries an answer. An
 		// OpenState item with no answer is still not ours.
+		return false
+	}
+	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
+	// or its executor — it runs the command the card carries — and is never
+	// typed into a pane as prose. Carrying it here would race the executor and
+	// write failed attempts against a session that is waiting on the helper.
+	// handleCommandApprovalHeld owns its settling and hold bound.
+	if IsCommandApprovalCard(item) {
 		return false
 	}
 	// ⚠️ A card with no deliverable session has nothing for an arm to type into:
@@ -1016,6 +1195,40 @@ func reopenableReport(report *DeliveryReport) bool {
 	}
 }
 
+// recoverableBlocker reports whether a delivery report describes a blocker the
+// session can recover from — the session exists and may come back — so the
+// answer must stay the ACTIVE answer past AttentionDeliveryBound instead of
+// being reopened and cleared.
+//
+// A busy or unreadable composer (`retrying`) is recoverable, as is a `failed`
+// report whose reason names a session that can return: a detached dtach session
+// with no attached pane (`no pane on `), an exited process, or a resumable
+// pane-less headless worker. The checks are case-insensitive substrings because
+// the reasons are the carriers' own words.
+func recoverableBlocker(report *DeliveryReport) bool {
+	if report == nil {
+		return false
+	}
+	if report.Status == RetryingStatus {
+		return true
+	}
+	if report.Status != FailedStatus {
+		return false
+	}
+	reason := strings.ToLower(report.Reason)
+	for _, blocker := range []string{
+		noPaneReasonPrefix,
+		"has no live process with a tty",
+		"ended its turn and its process exited",
+		"is pane-less and its process exited",
+	} {
+		if strings.Contains(reason, blocker) {
+			return true
+		}
+	}
+	return false
+}
+
 // markUndeliverableIfOverdue records the terminal `failed` marker for an answer
 // that has sat in a retry loop past AttentionDeliveryBound.
 //
@@ -1035,6 +1248,14 @@ func (j *attentionWatcherJob) markUndeliverableIfOverdue(
 	// ⚠️ Never overwrite a `sent_unrecorded` marker with a failure: the answer may
 	// have arrived, and the marker is SC2's ambiguous state, not a failure.
 	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return
+	}
+	// ⚠️ A RECOVERABLE BLOCKER is not a genuine non-delivery: the session exists
+	// and may come back, so the answer must stay ACTIVE past the bound. Marking
+	// would rewrite the carrier to `undeliverable`, replace the blocker's own
+	// reason, and make the next tick read `failed`+undeliverable and reopen the
+	// card. Leave the report (and its reason) exactly as the arm recorded it.
+	if recoverableBlocker(report) {
 		return
 	}
 	// The marker is written because the bound ran out, so the bound is its cause
@@ -1113,7 +1334,10 @@ func (j *attentionWatcherJob) reopenIfOverdue(
 	if j.currentDateTimeGetter.Now().Time().Before(answeredAt.Add(AttentionDeliveryBound)) {
 		return false
 	}
-	if !reopenableReport(report) {
+	// ⚠️ A recoverable blocker keeps the answer ACTIVE past the bound: the
+	// session exists and may come back, so the reopen would clear an answer it
+	// still needs.
+	if !reopenableReport(report) || recoverableBlocker(report) {
 		return false
 	}
 	j.markUndeliverableIfOverdue(ctx, item, report, reason)

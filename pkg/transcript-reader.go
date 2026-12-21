@@ -219,8 +219,10 @@ func NewTranscriptReader(root string) TranscriptReader {
 // reader was built with a clock (NewTranscriptReaderWithStatCache). The wake
 // pass calls GateEvidence for every tracked session on every pass, and the
 // Stat alone measured 0.34 s (3.7 % of samples) in the after6 profile
-// (2026-12-17, 44 passes); a 2 s reuse is far inside the 10 s wake tick.
-const transcriptStatTTL = 2 * time.Second
+// (2026-12-17, 44 passes); at the 2026-12-21 pass cadence (one pass per 10 s
+// tick) a 120 s reuse means each tracked transcript is stat-ed once per twelve
+// passes (statTranscript 0.06 s per 30 s at a 30 s TTL).
+const transcriptStatTTL = 120 * time.Second
 
 // transcriptStatCacheMax bounds the stat cache. A path is a session transcript,
 // so the working set is small, but the cache must not grow with every path the

@@ -232,6 +232,10 @@ func (f *questionSessions) SessionEntry(
 
 func (f *questionSessions) SessionTTY(_ context.Context, _ string) string { return "" }
 
+func (f *questionSessions) SessionPane(_ context.Context, _ string) pkg.SessionPaneResult {
+	return pkg.SessionPaneResult{}
+}
+
 var _ = Describe("operator-tier payload replay through the settle arm", func() {
 	var (
 		ctx       context.Context

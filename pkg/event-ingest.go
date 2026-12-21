@@ -176,6 +176,13 @@ type eventIngestJob struct {
 	cursorsMu     sync.Mutex
 	cursors       *eventIngestCursors
 	cursorsLoaded bool
+
+	// saveMu guards the cursor-save throttle: cursorsDirty is set when a cursor
+	// advanced since the last write, cursorsSavedAt is when the file was last
+	// written (zero = never, so the first advance writes at once).
+	saveMu         sync.Mutex
+	cursorsDirty   bool
+	cursorsSavedAt time.Time
 }
 
 // eventIngestCursors is the job's own read position per file: how far it has
@@ -212,12 +219,33 @@ const eventIngestHotIndexLimit = 1 << 20
 // and stat-ing every one every two seconds was 36.4% of the daemon's CPU; a
 // full bulk scan of all entries still costs ~75 ms, so it runs on this cadence
 // rather than every tick.
-const eventIngestFullPassInterval = 60 * time.Second
+const eventIngestFullPassInterval = 300 * time.Second
 
 // eventIngestHotWindow is how recently an event log must have been modified for
 // a full scan to keep it in the hot set. Only a small number of event logs are
 // written at any time (the live sessions); the rest are idle.
-const eventIngestHotWindow = 10 * time.Minute
+//
+// ⚠️ 30 s: measured 2026-12-21 on the busy fleet, a 2-minute window still put
+// 1,237 event logs in the hot set and stat-ing all of them on every hot scan
+// was 0.10 s per 30 s of CPU. Fresh hook writes reach the tick through hot.jsonl
+// (pending), so the hot set is only the fallback for writers that do not append
+// the index (the expiry closer) — a 30 s window still sees those within the
+// hot-scan cadence below.
+const eventIngestHotWindow = 30 * time.Second
+
+// eventIngestHotScanInterval is how often the tick stats the hot set. Between
+// hot scans the tick ingests only the names the hot index (hot.jsonl) or the
+// directory watcher reported plus failed retries — so a hook-written event is
+// still ingested on the next 2 s tick, while the ~250-entry hot set is stat-ed
+// every 10 s instead of every 2 s. A var so a spec can shorten the cadence.
+var eventIngestHotScanInterval = 30 * time.Second
+
+// eventIngestCursorSaveInterval bounds how often the cursor file is rewritten.
+// The cursors are a cache of what was forwarded (the store dedups on the dedup
+// key), so losing up to one interval of progress to a crash costs a re-read,
+// not a lost card — while rewriting the ~400 KB file on every 2 s tick that
+// advanced measured 0.05 s per 30 s of CPU.
+const eventIngestCursorSaveInterval = 30 * time.Second
 
 // newEventIngestFSWatcher is a package variable so a spec can drive the
 // construction-failure and event-delivery paths. It is the same platform
@@ -335,7 +363,18 @@ func (j *eventIngestJob) tick(
 		state.forceFull = true
 		return err
 	}
-	names := state.names()
+	// ⚠️ The hot set (~250 logs) is stat-ed once per eventIngestHotScanInterval;
+	// on the other ticks only the names the hot index or watcher reported plus
+	// retries are ingested, so a hook-written event still lands on the next tick.
+	now := time.Now()
+	var names []string
+	if state.lastHotScan.IsZero() ||
+		now.Sub(state.lastHotScan) >= eventIngestHotScanInterval {
+		state.lastHotScan = now
+		names = state.names()
+	} else {
+		names = state.pendingNames()
+	}
 	if len(names) == 0 {
 		return nil
 	}
@@ -582,14 +621,17 @@ func (j *eventIngestJob) ingestPass(
 		closed += counts.closed
 		skipped += counts.skipped
 	}
-	// ⚠️ Written only when a cursor actually moved. The cursor file is the whole
-	// population — 6676 entries on 2026-11-16 — so rewriting it on every pass
-	// rewrote ~400 KB every two seconds to record that nothing had changed. A
-	// skipped write is safe because an unchanged cursor and an unwritten one are
-	// the same claim; the next pass that does advance writes the full set.
+	// ⚠️ Written only when a cursor actually moved, and at most once per
+	// eventIngestCursorSaveInterval. The cursor file is the whole population —
+	// 6676 entries on 2026-11-16 — so rewriting it on every pass rewrote ~400 KB
+	// every two seconds to record that nothing had changed, and on a busy fleet
+	// it rewrote it on every 2 s tick that advanced (0.05 s per 30 s). A skipped
+	// write is safe because an unchanged cursor and an unwritten one are the same
+	// claim; a later pass that is due writes the full set.
 	if advanced {
-		j.saveCursors(ctx, root, cursors)
+		j.markCursorsDirty()
 	}
+	j.flushCursorsIfDue(ctx, root, cursors)
 	glog.V(2).Infof(
 		"job=attention-watcher action=ingest files=%d opened=%d closed=%d skipped=%d",
 		len(names),
@@ -602,14 +644,15 @@ func (j *eventIngestJob) ingestPass(
 
 // eventIngestRunState is the per-Run incremental ingest state: event-log names
 // the watcher reported since the previous pass, files whose previous pass
-// failed, the hot set of recently active event logs, and when the last full
-// pass ran.
+// failed, the hot set of recently active event logs, when the hot set was last
+// stat-ed, and when the last full pass ran.
 type eventIngestRunState struct {
-	pending   map[string]struct{}
-	retry     map[string]struct{}
-	hot       map[string]struct{}
-	lastFull  time.Time
-	forceFull bool
+	pending     map[string]struct{}
+	retry       map[string]struct{}
+	hot         map[string]struct{}
+	lastHotScan time.Time
+	lastFull    time.Time
+	forceFull   bool
 	// hotIndexOffset is how far the hot index has been read. It starts at 0
 	// on every Run, so a restart re-reads the whole index — the names are
 	// idempotent pending additions.
@@ -637,6 +680,25 @@ func (s *eventIngestRunState) names() []string {
 	for name := range s.hot {
 		set[name] = struct{}{}
 	}
+	for name := range s.pending {
+		set[name] = struct{}{}
+	}
+	for name := range s.retry {
+		set[name] = struct{}{}
+	}
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// pendingNames returns the names the hot index or watcher reported since the
+// previous pass plus failed retries — the per-tick set when the hot-set stat is
+// not due.
+func (s *eventIngestRunState) pendingNames() []string {
+	set := make(map[string]struct{}, len(s.pending)+len(s.retry))
 	for name := range s.pending {
 		set[name] = struct{}{}
 	}
@@ -1072,41 +1134,75 @@ func parseEventIngestCursors(content []byte) *eventIngestCursors {
 	return cursors
 }
 
-// saveCursors persists the read position. A failure is logged rather than
-// returned: the cycle's forwarding has already happened, and losing the cursor
-// costs a re-read that the store dedups, not a lost card.
+// saveCursors persists the read position, reporting whether the write landed.
+// A failure is logged rather than returned: the cycle's forwarding has already
+// happened, and losing the cursor costs a re-read that the store dedups, not a
+// lost card.
 func (j *eventIngestJob) saveCursors(
 	ctx context.Context,
 	root *os.Root,
 	cursors *eventIngestCursors,
-) {
+) bool {
 	body, err := json.Marshal(cursors)
 	if err != nil {
 		glog.Warningf("job=attention-watcher action=ingest_cursor_marshal error=%v", err)
-		return
+		return false
 	}
 	tmpName := eventIngestCursorFile + ".tmp"
 	handle, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		glog.Warningf("job=attention-watcher action=ingest_cursor_write error=%v", err)
-		return
+		return false
 	}
 	if _, err := handle.Write(append(body, '\n')); err != nil {
 		_ = handle.Close()
 		_ = root.Remove(tmpName)
 		glog.Warningf("job=attention-watcher action=ingest_cursor_write error=%v", err)
-		return
+		return false
 	}
 	if err := handle.Close(); err != nil {
 		_ = root.Remove(tmpName)
 		glog.Warningf("job=attention-watcher action=ingest_cursor_close error=%v", err)
-		return
+		return false
 	}
 	if err := root.Rename(tmpName, eventIngestCursorFile); err != nil {
 		_ = root.Remove(tmpName)
 		glog.Warningf("job=attention-watcher action=ingest_cursor_rename error=%v", err)
+		return false
 	}
 	_ = ctx
+	return true
+}
+
+// markCursorsDirty records that a cursor advanced since the last write.
+func (j *eventIngestJob) markCursorsDirty() {
+	j.saveMu.Lock()
+	j.cursorsDirty = true
+	j.saveMu.Unlock()
+}
+
+// flushCursorsIfDue writes the cursors when they are dirty and at least
+// eventIngestCursorSaveInterval has passed since the last write. The first
+// write after start is immediate (cursorsSavedAt zero).
+func (j *eventIngestJob) flushCursorsIfDue(
+	ctx context.Context,
+	root *os.Root,
+	cursors *eventIngestCursors,
+) {
+	j.saveMu.Lock()
+	defer j.saveMu.Unlock()
+	if !j.cursorsDirty {
+		return
+	}
+	if !j.cursorsSavedAt.IsZero() &&
+		time.Since(j.cursorsSavedAt) < eventIngestCursorSaveInterval {
+		return
+	}
+	if !j.saveCursors(ctx, root, cursors) {
+		return
+	}
+	j.cursorsSavedAt = time.Now()
+	j.cursorsDirty = false
 }
 
 // loadQuarantine reads the durable quarantine list, treating an absent or

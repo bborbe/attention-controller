@@ -1039,6 +1039,7 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 	}
 	report := &DeliveryReport{ItemID: item.ItemID}
 	attemptedAt := attempt.EffectiveAttemptedAt()
+	report.Outcome = attempt.EffectiveOutcome()
 	report.Carrier = attempt.EffectiveCarrier()
 	report.AttemptedAt = &attemptedAt
 	report.Reason = attempt.Reason
@@ -1066,6 +1067,16 @@ func deriveDeliveryReport(item *Item, attempt *DeliveryAttempt) *DeliveryReport 
 		// not a fault, and the default's `failed` is the reading this outcome
 		// exists to remove.
 		report.Status = ExpiredStatus
+	case ApprovedOutcome:
+		report.Status = ApprovedStatus
+	case AcceptedOutcome:
+		report.Status = AcceptedStatus
+	case ExecutingOutcome:
+		report.Status = ExecutingStatus
+	case CompletedOutcome:
+		report.Status = CompletedStatus
+	case DeclinedOutcome:
+		report.Status = DeclinedStatus
 	default:
 		report.Status = FailedStatus
 	}

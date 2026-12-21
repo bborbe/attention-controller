@@ -99,7 +99,7 @@ var _ = Describe("wake pass cost caches", func() {
 		Expect(children["mgr-1"]).To(Equal([]string{"child1"}),
 			"the ledger was re-read inside the TTL")
 
-		now = now.Add(libtime.Duration(3 * stdtime.Second))
+		now = now.Add(libtime.Duration(managerWakeLedgerTTL + stdtime.Second))
 		_, children, err = job.ledgerMaps(context.Background())
 		Expect(err).To(BeNil())
 		Expect(children["mgr-1"]).To(Equal([]string{"child1", "child2"}),

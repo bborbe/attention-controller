@@ -31,11 +31,15 @@ var _ = Describe("attention watcher sent_unrecorded", func() {
 
 	BeforeEach(func() {
 		store = &mocks.AttentionStore{}
-		// A `retrying` report is what the reopen predicate accepts; without it a
-		// nil report would never reopen, and the control spec could not tell a
-		// working reopen from a broken one.
+		// A `failed` report under the undeliverable carrier is what the reopen
+		// predicate accepts for a genuine non-delivery; a `retrying` report is a
+		// recoverable blocker under SC5 and never reopens, so the control spec
+		// could not tell a working reopen from a broken one with it.
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
-			"item-1": {Status: pkg.RetryingStatus},
+			"item-1": {
+				Status:  pkg.FailedStatus,
+				Carrier: pkg.AttentionWatcherUndeliverableCarrier,
+			},
 		}, nil)
 		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		carrier = &recordingCarrier{verdict: pkg.DeliveryRetry}

@@ -123,10 +123,13 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 
 	// A reason names a real close path (the expiry sweep, the question
 	// reconciler). Those must keep working, or a card past its deadline and a
-	// genuinely resolved question would both be stranded.
+	// genuinely resolved question would both be stranded. Inside the manager-tier
+	// answer grace window the close is deferred instead (see
+	// managerTierCloseDeferred), so this asserts it lands once the window elapses.
 	It("allows a reason-bearing close of a tier-manager gate", func() {
 		item := pushPermission("close-reason")
 		holdForManager(item)
+		now = libtime.DateTime(now.Time().Add(pkg.ManagerTierAnswerGrace + time.Second))
 
 		got, err := store.CloseWithReason(ctx, item.ItemID, pkg.QuestionClosedCloseReason)
 		Expect(err).To(BeNil())

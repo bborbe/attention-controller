@@ -1240,8 +1240,8 @@ const (
 	// topicDirName is the vault directory holding the topic pages.
 	topicDirName = "23 Topics"
 	// taskGoalsKey is the frontmatter key carrying a task's goals, as quoted
-	// Obsidian wikilinks. See frontmatterList and wikilinkTitle for the
-	// encoding actually read.
+	// Obsidian wikilinks. See the fixture's frontmatter list reader and
+	// wikilinkTitle for the encoding actually read.
 	taskGoalsKey = "goals"
 	// topicGoalsHeading is the heading whose section lists a topic's goals.
 	topicGoalsHeading = "## Goals"

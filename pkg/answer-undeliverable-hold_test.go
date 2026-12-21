@@ -157,7 +157,7 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
 	})
 
-	It("returns the card to open with the reason past the bound, counter unchanged (SC3)", func() {
+	It("keeps the active answer past the bound for a busy composer, then delivers once it clears (SC5)", func() {
 		answered := answerReview()
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
@@ -166,26 +166,137 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 		))
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 
-		returned, err := store.Get(ctx, item.ItemID)
+		held, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
-		Expect(returned.State).To(Equal(pkg.OpenState), "Returned: back at open")
-		Expect(returned.AnsweredAt).To(BeNil(), "the consumed answer is cleared")
-		Expect(returned.AnswerDelivery).To(Equal(pkg.FailedReturnedAnswerDelivery))
-		Expect(returned.FailedAnswer).NotTo(BeNil())
-		Expect(returned.FailedAnswer.Reason).To(ContainSubstring("composer holds text"),
-			"the reason is shown to the answerer")
+		Expect(held.State).To(Equal(pkg.OpenState), "stays open and answerable")
+		Expect(held.AnsweredAt).NotTo(BeNil(), "the answer is still active past the bound")
+		Expect(held.Answer).NotTo(BeNil(), "the answer itself is kept, not only FailedAnswer")
+		Expect(held.Answer.Value).To(Equal("review"))
+		Expect(held.FailedAnswer).To(BeNil(), "a recoverable blocker does not return the card")
 
-		// The answered sweep must not close a card whose answer was never
-		// delivered, and the lost-answer counter must not move for it.
-		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(2 * time.Hour)))
-		_, err = store.SweepAnswered(ctx, libtime.Duration(time.Hour))
+		report, err := store.Delivery(ctx, item.ItemID)
 		Expect(err).To(BeNil())
-
-		still, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(still.State).To(Equal(pkg.OpenState), "an undelivered answer is never closed")
+		Expect(report).NotTo(BeNil())
+		Expect(report.Reason).To(ContainSubstring("composer holds text"),
+			"the blocker's reason is recorded")
 		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0),
-			"attention_lost_answers_total must not count an undeliverable answer")
+			"attention_lost_answers_total must not count a retrying answer")
+
+		// The composer clears: the next delivery attempt carries the same active
+		// answer and settles the card.
+		clock.SetNow(libtime.DateTime(
+			clock.Now().Time().Add(pkg.AttentionDeliveryRetryBackoff + time.Second),
+		))
+		carrier.verdict = pkg.DeliveryOK
+		carrier.reason = "typed into pane 5 and submitted (Enter attempt 1)"
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(pkg.AnsweredState),
+			"a confirmed delivery is what settles the card")
+		Expect(settled.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
+		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
+	})
+})
+
+// SC5: a session that is temporarily unreachable — detached dtach, exited, or
+// resumable pane-less — is a RECOVERABLE blocker. The answer stays the ACTIVE
+// answer past AttentionDeliveryBound instead of being cleared and re-asked.
+var _ = Describe("a failed report naming a recoverable blocker past the bound", func() {
+	var (
+		ctx     context.Context
+		clock   libtime.CurrentDateTime
+		counter *mocks.Metrics
+		store   pkg.AttentionStore
+		item    pkg.Item
+		carrier *recordingCarrier
+		job     pkg.AttentionWatcherJob
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		clock = libtime.NewCurrentDateTime()
+		counter = &mocks.Metrics{}
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		store = pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			clock,
+			libtime.Duration(15*60*1e9),
+			pkg.WithLostAnswers(counter),
+		)
+
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:   pkg.ProducerID("5537e816-a008-4c6a-896e-fb2b3a8d11ea"),
+			ProducerKind: pkg.ManagerProducerKind,
+			LivenessRef:  pkg.LivenessRef("session:1da93b8e-1111-2222-3333-444455556666"),
+			DedupKey: pkg.DedupKey(
+				"1da93b8e1111222233334444555566661da93b8e111122223333444455556666",
+			),
+			InterruptClass:  "pick",
+			Payload:         "review: `bborbe/claude-supervisor#1435` — approve it on GitHub and I merge",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "review", Recommended: true},
+				{Label: "not now"},
+			},
+		})
+		Expect(err).To(BeNil())
+		item = *pushed
+
+		carrier = &recordingCarrier{verdict: pkg.DeliveryRetry, reason: composerHoldsText}
+		job = pkg.NewAttentionWatcherJob(store, carrier, nopHeadless{}, time.Hour, clock)
+	})
+
+	It("keeps the active answer when the failure names a detached dtach pane", func() {
+		answered, err := store.Answer(
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "review"},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+		clock.SetNow(libtime.DateTime(
+			answered.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
+		))
+		const noPaneReason = "no pane on /dev/ttys096 for session 1da93b8e — and the session cannot be resumed through the headless path"
+		_, err = store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			pkg.AttentionWatcherUndeliverableCarrier,
+			pkg.FailedOutcome,
+			noPaneReason,
+			"",
+		)
+		Expect(err).To(BeNil())
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		held, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(held.State).To(Equal(pkg.OpenState), "stays open, not reopened")
+		Expect(held.AnsweredAt).NotTo(BeNil(), "the active answer survives the bound")
+		Expect(held.Answer).NotTo(BeNil(), "the answer itself is kept")
+		Expect(held.Answer.Value).To(Equal("review"))
+		Expect(held.FailedAnswer).To(BeNil())
+
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report).NotTo(BeNil())
+		Expect(report.Reason).To(ContainSubstring("no pane on "))
+		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
 	})
 })
 

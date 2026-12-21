@@ -1,7 +1,9 @@
 // answerFailureMessage decides how the board reacts to a failed answer: re-read
 // the queue for a stale card, reload the document for a stale board token.
 import { describe, expect, it } from "vitest";
-import { answerFailureMessage } from "./itemView";
+import { answerFailureMessage, hiddenByHideLevel } from "./itemView";
+import type { HideLevel } from "./itemView";
+import type { Item } from "./types";
 
 describe("answerFailureMessage", () => {
   it("reloads on 401 - the board presented no identity", () => {
@@ -47,5 +49,33 @@ describe("answerFailureMessage", () => {
     expect(failure.stale).toBe(false);
     expect(failure.reload).toBe(false);
     expect(failure.text).toContain("500");
+  });
+});
+
+// The answered filter's three levels, per population. `all` (the default) hides
+// EVERY answered card whatever its age: the operator's queue shows only cards
+// they can answer (2026-12-21). A card answered seconds ago is the regression
+// case — a grace window kept it visible for ten minutes; do not reintroduce one
+// without breaking this table on purpose.
+describe("hiddenByHideLevel", () => {
+  const levels: HideLevel[] = ["none", "pending", "all"];
+  const secondsAgo = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const cases: [string, Item, boolean[]][] = [
+    ["an open unanswered card", { state: "open" } as Item, [false, false, false]],
+    [
+      "a store-held card answered seconds ago",
+      { state: "open", answered_at: secondsAgo(5) } as Item,
+      [false, true, true],
+    ],
+    [
+      "a store-held card answered days ago",
+      { state: "open", answered_at: "2026-12-12T11:00:00Z" } as Item,
+      [false, true, true],
+    ],
+    ["a submitted record", { state: "answered" } as Item, [false, false, true]],
+  ];
+
+  it.each(cases)("filters %s by hide level", (_name, item, expected) => {
+    expect(levels.map((level) => hiddenByHideLevel(item, level))).toEqual(expected);
   });
 });

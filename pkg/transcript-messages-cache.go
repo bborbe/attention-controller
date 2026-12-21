@@ -5,9 +5,13 @@
 package pkg
 
 import (
+	"bufio"
+	"bytes"
 	"container/list"
 	"context"
+	"io"
 	"os"
+	"sort"
 	"sync"
 	"time"
 )
@@ -48,6 +52,48 @@ const transcriptMessagesEntryOverhead = 24
 // report as complete.
 var transcriptMessagesReader = readAssistantMessagesFrom
 
+// transcriptMessagesTailReader parses the complete lines appended to a transcript
+// from offset on, returning the messages, the offset just past the last complete
+// line, and whether the read finished. A trailing line without a newline is left
+// for the next pass — the writer may still be appending to it — so its offset is
+// not advanced past it. It is a `var` so a spec can pin the tail path.
+var transcriptMessagesTailReader = readAssistantMessagesTail
+
+// readAssistantMessagesTail parses the complete lines of a transcript from
+// offset on, returning the messages, the offset just past the last complete
+// line, and whether the read finished. A trailing line without a newline is left
+// for the next pass — the writer may still be appending to it — so its offset is
+// not advanced past it.
+func readAssistantMessagesTail(
+	ctx context.Context,
+	fh *os.File,
+	offset int64,
+) ([]unforwardedTranscriptMessage, int64, bool) {
+	if _, err := fh.Seek(offset, io.SeekStart); err != nil {
+		return nil, offset, false
+	}
+	messages := make([]unforwardedTranscriptMessage, 0, 8)
+	reader := bufio.NewReader(fh)
+	for {
+		if err := checkCanceled(ctx); err != nil {
+			return messages, offset, false
+		}
+		line, err := reader.ReadBytes('\n')
+		if n := len(line); n > 0 && line[n-1] == '\n' {
+			if msg, ok := parseAssistantMessageLine(line[:n-1]); ok {
+				messages = append(messages, msg)
+			}
+			offset += int64(n)
+		}
+		if err != nil {
+			if err == io.EOF {
+				return messages, offset, true
+			}
+			return messages, offset, false
+		}
+	}
+}
+
 // transcriptMessagesKey identifies one reading of one transcript file.
 //
 // ⚠️ The stamp IS the invalidation rule, not a heuristic. A transcript is
@@ -66,6 +112,15 @@ type transcriptMessagesKey struct {
 type transcriptMessagesEntry struct {
 	key      transcriptMessagesKey
 	messages []unforwardedTranscriptMessage
+	// offset is the byte position just past the last complete line parsed, so a
+	// grown transcript is parsed only from here on.
+	offset int64
+	// headHash and tailHash fingerprint the bytes before offset: the first
+	// transcriptPrefixSample bytes and the transcriptTailSample bytes ending at
+	// offset. A grown file whose fingerprint no longer matches was rewritten, not
+	// appended to, and is re-read in full.
+	headHash uint64
+	tailHash uint64
 	bytes    int
 	element  *list.Element
 }
@@ -135,7 +190,13 @@ func (c *transcriptMessagesCache) Messages(
 		c.mu.Unlock()
 		return messages
 	}
+	prior := c.latestForPathLocked(path)
 	c.mu.Unlock()
+	if prior != nil && info.Size() > prior.key.size {
+		if messages, ok := c.appendGrown(ctx, fh, info, key, prior); ok {
+			return messages
+		}
+	}
 	messages, complete := transcriptMessagesReader(ctx, fh)
 	if !complete {
 		return messages
@@ -146,8 +207,170 @@ func (c *transcriptMessagesCache) Messages(
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 		return messages
 	}
-	c.store(ctx, key, messages)
+	offset := completeLineOffset(fh, info.Size())
+	head, tail, ok := transcriptFingerprint(fh, offset)
+	if !ok {
+		head, tail = 0, 0
+	}
+	c.store(ctx, key, messages, offset, head, tail)
 	return messages
+}
+
+// appendGrown parses only the bytes added since the cached reading of the same
+// transcript and merges them with it, so a growing transcript is not re-parsed
+// in full on every scan pass. ok is false when the tail read did not finish or
+// the cached prefix no longer matches the file; the caller then falls back to a
+// full read. Only a successful tail read whose after-stat still names the key is
+// stored.
+func (c *transcriptMessagesCache) appendGrown(
+	ctx context.Context,
+	fh *os.File,
+	info os.FileInfo,
+	key transcriptMessagesKey,
+	prior *transcriptMessagesEntry,
+) ([]unforwardedTranscriptMessage, bool) {
+	head, tail, ok := transcriptFingerprint(fh, prior.offset)
+	if !ok || head != prior.headHash || tail != prior.tailHash {
+		return nil, false
+	}
+	appended, end, complete := transcriptMessagesTailReader(ctx, fh, prior.offset)
+	if !complete {
+		return nil, false
+	}
+	messages := mergeTranscriptMessages(prior.messages, appended)
+	after, err := fh.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return messages, true
+	}
+	newHead, newTail, ok := transcriptFingerprint(fh, end)
+	if !ok {
+		return messages, true
+	}
+	c.store(ctx, key, messages, end, newHead, newTail)
+	return messages, true
+}
+
+// transcriptPrefixSample and transcriptTailSample size the two windows the
+// fingerprint hashes.
+const (
+	transcriptPrefixSample = 4096
+	transcriptTailSample   = 64
+)
+
+// transcriptFingerprint hashes the first transcriptPrefixSample bytes of the
+// file and the transcriptTailSample bytes ending at offset. A rewritten file
+// changes at least one of them; an appended file changes neither.
+func transcriptFingerprint(fh *os.File, offset int64) (uint64, uint64, bool) {
+	if offset <= 0 {
+		return 0, 0, true
+	}
+	headLen := offset
+	if headLen > transcriptPrefixSample {
+		headLen = transcriptPrefixSample
+	}
+	headBuf := make([]byte, headLen)
+	if _, err := fh.ReadAt(headBuf, 0); err != nil {
+		return 0, 0, false
+	}
+	tailLen := offset
+	if tailLen > transcriptTailSample {
+		tailLen = transcriptTailSample
+	}
+	tailBuf := make([]byte, tailLen)
+	if _, err := fh.ReadAt(tailBuf, offset-tailLen); err != nil {
+		return 0, 0, false
+	}
+	return hashTranscriptBytes(headBuf), hashTranscriptBytes(tailBuf), true
+}
+
+// hashTranscriptBytes is FNV-1a over b.
+func hashTranscriptBytes(b []byte) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	for _, c := range b {
+		h ^= uint64(c)
+		h *= prime64
+	}
+	return h
+}
+
+// latestForPathLocked returns the cached reading of path, whatever its stamp.
+// The caller holds c.mu.
+func (c *transcriptMessagesCache) latestForPathLocked(
+	path string,
+) *transcriptMessagesEntry {
+	for key, entry := range c.entries {
+		if key.path == path {
+			return entry
+		}
+	}
+	return nil
+}
+
+// mergeTranscriptMessages merges the appended messages into the cached ones,
+// keeping the result sorted by timestamp. The cached slice is never mutated:
+// callers may still hold it.
+func mergeTranscriptMessages(
+	prior []unforwardedTranscriptMessage,
+	tail []unforwardedTranscriptMessage,
+) []unforwardedTranscriptMessage {
+	if len(tail) == 0 {
+		return prior
+	}
+	sort.SliceStable(tail, func(i, j int) bool { return tail[i].At < tail[j].At })
+	if len(prior) == 0 {
+		return tail
+	}
+	out := make([]unforwardedTranscriptMessage, 0, len(prior)+len(tail))
+	i, j := 0, 0
+	for i < len(prior) && j < len(tail) {
+		if prior[i].At <= tail[j].At {
+			out = append(out, prior[i])
+			i++
+		} else {
+			out = append(out, tail[j])
+			j++
+		}
+	}
+	out = append(out, prior[i:]...)
+	out = append(out, tail[j:]...)
+	return out
+}
+
+// completeLineOffset returns the byte position just past the last complete line
+// (one ending in a newline). A trailing line without a newline is left out, so
+// the next read parses it once it is complete instead of parsing half of it.
+func completeLineOffset(fh *os.File, size int64) int64 {
+	if size == 0 {
+		return 0
+	}
+	last := make([]byte, 1)
+	if _, err := fh.ReadAt(last, size-1); err != nil {
+		return 0
+	}
+	if last[0] == '\n' {
+		return size
+	}
+	const chunk = 64 << 10
+	end := size
+	for end > 0 {
+		start := end - chunk
+		if start < 0 {
+			start = 0
+		}
+		buf := make([]byte, end-start)
+		if _, err := fh.ReadAt(buf, start); err != nil {
+			return 0
+		}
+		if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
+			return start + int64(i) + 1
+		}
+		end = start
+	}
+	return 0
 }
 
 // store retains one reading, evicting the least recently used entries until it
@@ -157,6 +380,8 @@ func (c *transcriptMessagesCache) store(
 	ctx context.Context,
 	key transcriptMessagesKey,
 	messages []unforwardedTranscriptMessage,
+	offset int64,
+	headHash, tailHash uint64,
 ) {
 	bytes := transcriptMessagesBytes(messages)
 	if bytes > transcriptMessagesCacheBudget {
@@ -185,7 +410,15 @@ func (c *transcriptMessagesCache) store(
 		c.remove(entry)
 	}
 	element := c.order.PushFront(nil)
-	entry := &transcriptMessagesEntry{key: key, messages: messages, bytes: bytes, element: element}
+	entry := &transcriptMessagesEntry{
+		key:      key,
+		messages: messages,
+		offset:   offset,
+		headHash: headHash,
+		tailHash: tailHash,
+		bytes:    bytes,
+		element:  element,
+	}
 	element.Value = entry
 	c.entries[key] = entry
 	c.total += bytes
