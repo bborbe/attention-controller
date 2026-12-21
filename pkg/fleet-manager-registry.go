@@ -27,9 +27,8 @@ const fleetManagerBranch = "fleet"
 // runs far faster than its 10 s tick when change signals arrive — 66 passes in
 // 30 s at the after4 profile, where Registrations (a ReadDir plus one ReadFile
 // per registration) measured 0.12 s (1.5 % of samples). Registrations change
-// rarely, and a 10 s TTL is no staler than the tick that resolves the manager in
-// the first place.
-const fleetManagerRegistryTTL = 10 * stdtime.Second
+// rarely, and a 30 s TTL covers three wake ticks.
+const fleetManagerRegistryTTL = 30 * stdtime.Second
 
 // FleetManagerRegistration is one `branch: fleet` record from the worker-manager
 // state directory.
