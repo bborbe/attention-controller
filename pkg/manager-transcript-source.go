@@ -20,8 +20,8 @@ const managerHeartbeatTTL = 60 * time.Second
 // managerSessionStatusesTTL bounds how stale the cached session-registry
 // statuses may be. The wake pass runs once per 10 s tick; reading the registry
 // directory every pass measured 0.06 s (1.04 % of samples) in the after5
-// profile (45 passes). A status change is still seen within 30 s, three ticks.
-const managerSessionStatusesTTL = 30 * time.Second
+// profile (45 passes). A status change is still seen within 120 s, twelve ticks.
+const managerSessionStatusesTTL = 120 * time.Second
 
 // managerGateDetailMax bounds the detail a gate carries, in runes, so one long
 // closer body cannot paste a page into a manager's composer.

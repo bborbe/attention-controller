@@ -46,9 +46,10 @@ const sessionRecordFlushInterval = 10 * time.Second
 // 719 POSTs in 30 s, 418 of them from one session) would otherwise rewrite an
 // identical file on every POST — the write is a temp-file create, write, close
 // and rename, ~0.6 ms each. The snapshot still carries the fresh stamp on every
-// accepted write; only the durable copy is refreshed on this cadence, well
-// inside the 60 s freshness window. A CONTENT change is always written at once.
-const sessionRecordRefreshInterval = 15 * time.Second
+// accepted write; only the durable copy is refreshed on this cadence (30 s +
+// the 10 s flush = 40 s worst case, inside the 60 s freshness window). A
+// CONTENT change is always written at once.
+const sessionRecordRefreshInterval = 30 * time.Second
 
 //counterfeiter:generate -o ../mocks/session-record-store.go --fake-name SessionRecordStore . SessionRecordStore
 

@@ -136,7 +136,8 @@ describe("App answered hide levels", () => {
     expect(new URLSearchParams(window.location.search).get("hide")).toBeNull();
   });
 
-  it("keeps a just-answered card whose delivery failed visible at the default level with its reason", async () => {
+  it("hides a freshly answered card at the default level and reports its delivery failure in the badge", async () => {
+    const reason = "no pane on /dev/ttys096 for session 1da93b8e";
     const answeredAt = new Date(Date.now() - 60 * 1000).toISOString();
     const failed = boardItem("just", {
       answered_at: answeredAt,
@@ -144,24 +145,25 @@ describe("App answered hide levels", () => {
         ...boardViewOf({ item_id: "just" } as BoardItem),
         delivery_status: "failed",
         undeliverable: true,
-        delivery_reason: "no pane on /dev/ttys096 for session 1da93b8e",
+        delivery_reason: reason,
       },
     });
     stubBoard([failed, boardItem("open")]);
     const { container } = render(<App />);
     await waitFor(() => expect(container.querySelector("li.item")).not.toBeNull());
 
-    expect(visibleIDs(container)).toEqual(["just", "open"]);
-    expect(container.querySelector(".delivery-undeliverable")?.textContent).toContain(
-      "no pane on /dev/ttys096 for session 1da93b8e",
-    );
-  });
-
-  it("hides a stale held card again at the default level", async () => {
-    stubBoard(population());
-    const { container } = render(<App />);
-    await waitFor(() => expect(container.querySelector("li.item")).not.toBeNull());
+    // The queue shows only what can be answered; the failure is the badge's.
     expect(visibleIDs(container)).toEqual(["open"]);
+    const badge = container.querySelector("[data-delivery-badge]");
+    expect(badge?.getAttribute("data-level")).toBe("failed");
+    const entry = container.querySelector("[data-delivery-entry]");
+    expect(entry?.getAttribute("data-status")).toBe("failed");
+    expect(entry?.textContent).toContain(reason);
+
+    // Hide none brings the row back, carrying the same reason.
+    fireEvent.click(container.querySelector('[data-hide-level="none"]')!);
+    expect(visibleIDs(container)).toEqual(["just", "open"]);
+    expect(container.querySelector(".delivery-undeliverable")?.textContent).toContain(reason);
   });
 
   it("restores the selected level from the URL on reload", async () => {

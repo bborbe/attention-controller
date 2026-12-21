@@ -34,11 +34,11 @@ const (
 	// so a burst of records does not list the vault once per record.
 	whoNeedsMeTaskCacheTTL = 30 * time.Second
 	// whoNeedsMeDirCacheTTL bounds how stale a cached directory listing may be.
-	// A created, removed or renamed entry moves the directory's mtime and is seen
-	// on the next read; the TTL bounds how stale a per-file mtime from the bulk
-	// scan may be when a file is modified in place (which moves no directory
-	// mtime).
-	whoNeedsMeDirCacheTTL = 2 * time.Second
+	// The listing is cached for the TTL alone (a directory-mtime move does not
+	// invalidate it) and the feed is memoised for whoNeedsMeFeedTTL, so a
+	// rebuild within 30 s reuses the ~9k-entry state-dir scan (0.15 s measured
+	// 2026-12-21).
+	whoNeedsMeDirCacheTTL = 30 * time.Second
 	// whoNeedsMeCacheMaxEntries bounds each per-key cache so a long-lived
 	// process cannot accumulate an entry per session ever seen.
 	whoNeedsMeCacheMaxEntries = 4096

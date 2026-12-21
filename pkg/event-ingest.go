@@ -219,33 +219,33 @@ const eventIngestHotIndexLimit = 1 << 20
 // and stat-ing every one every two seconds was 36.4% of the daemon's CPU; a
 // full bulk scan of all entries still costs ~75 ms, so it runs on this cadence
 // rather than every tick.
-const eventIngestFullPassInterval = 60 * time.Second
+const eventIngestFullPassInterval = 300 * time.Second
 
 // eventIngestHotWindow is how recently an event log must have been modified for
 // a full scan to keep it in the hot set. Only a small number of event logs are
 // written at any time (the live sessions); the rest are idle.
 //
-// ⚠️ 2 minutes, not 10: measured 2026-12-20 on the busy fleet, a 10-minute
-// window put 1,250 event logs in the hot set and stat-ing all of them every 2 s
-// tick was 0.18 s per 30 s of CPU. Fresh hook writes reach the tick through
-// hot.jsonl (pending), so the hot set is only the fallback for writers that do
-// not append the index (the expiry closer) — a 2-minute window still sees those
-// within the hot-scan cadence below.
-const eventIngestHotWindow = 2 * time.Minute
+// ⚠️ 30 s: measured 2026-12-21 on the busy fleet, a 2-minute window still put
+// 1,237 event logs in the hot set and stat-ing all of them on every hot scan
+// was 0.10 s per 30 s of CPU. Fresh hook writes reach the tick through hot.jsonl
+// (pending), so the hot set is only the fallback for writers that do not append
+// the index (the expiry closer) — a 30 s window still sees those within the
+// hot-scan cadence below.
+const eventIngestHotWindow = 30 * time.Second
 
 // eventIngestHotScanInterval is how often the tick stats the hot set. Between
 // hot scans the tick ingests only the names the hot index (hot.jsonl) or the
 // directory watcher reported plus failed retries — so a hook-written event is
 // still ingested on the next 2 s tick, while the ~250-entry hot set is stat-ed
 // every 10 s instead of every 2 s. A var so a spec can shorten the cadence.
-var eventIngestHotScanInterval = 10 * time.Second
+var eventIngestHotScanInterval = 30 * time.Second
 
 // eventIngestCursorSaveInterval bounds how often the cursor file is rewritten.
 // The cursors are a cache of what was forwarded (the store dedups on the dedup
 // key), so losing up to one interval of progress to a crash costs a re-read,
 // not a lost card — while rewriting the ~400 KB file on every 2 s tick that
 // advanced measured 0.05 s per 30 s of CPU.
-const eventIngestCursorSaveInterval = 10 * time.Second
+const eventIngestCursorSaveInterval = 30 * time.Second
 
 // newEventIngestFSWatcher is a package variable so a spec can drive the
 // construction-failure and event-delivery paths. It is the same platform
