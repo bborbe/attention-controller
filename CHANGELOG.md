@@ -8,9 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.170.11
+## Unreleased
 
 - perf: **the context-crossing scan re-reads a statusline state file only when its size or mtime changed.** In the 2026-12-21 20:58 60 s profile of v0.170.9 `contextCrossingJob.Run` was 1.45 s (27.62%) → `readContextCrossing` 1.39 s → `os.ReadFile` 1.44 s: every 60 s tick read and decoded all 6,205 `~/.claude/state/context/*.json` files (49 MB) with no unchanged-file cache. The job now lists the dir with one bulk scan (`contextStateEntries` → `scanDirEntries`, size+mtime) and caches each file's decoded reading keyed on (size, mtime) (`contextCrossingJob.readings`), re-reading only changed files and pruning vanished ones; an unchanged invalid file is cached too. Change set: `pkg/context-crossing-job.go`, `pkg/context-crossing-job_test.go`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
+
+## v0.170.11
+
 - chore: **bump the frontend dev dependency `jsdom` 25.0.1 → 31.3.0 so `parse5` resolves to 8.1.1, clearing GHSA-wp8c-jm64-5g84 flagged by `osv-scanner` in CI.** `jsdom` 31.3.0 requires Node `^22.22.2 || ^24.15.0 || >=26.0.0` (local Node v26.15.1; the release workflow uses Node 22); frontend unit tests 75/75 pass and `npm run build` succeeds. Change set: `frontend/package.json`, `frontend/package-lock.json`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
 
 ## v0.170.10
