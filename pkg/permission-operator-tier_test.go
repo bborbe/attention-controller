@@ -195,4 +195,42 @@ var _ = Describe("operator-tier permission card", func() {
 		Expect(answered.AnsweredBy).To(Equal("operator"),
 			"a fresh answer is not a release write and stamps its own arm")
 	})
+
+	It("refuses a lower arm answering a parked awaiting_evidence card", func() {
+		store := newStore(nil)
+		item := pushPermission(store, "Bash: rm -rf /tmp/probe", "perm-parked-lower")
+		_, err := store.Answer(
+			ctx, item.ItemID, "attention-board", "", pkg.AllowDecision,
+			&pkg.Answer{
+				Kind:  pkg.OptionAnswerKind,
+				Value: "done https://github.com/bborbe/attention-controller/pull/1",
+			},
+			nil, nil,
+		)
+		Expect(err).To(BeNil())
+
+		_, err = store.Answer(
+			ctx, item.ItemID, "manager", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(errors.Is(err, pkg.ErrOperatorTierLowerArm)).To(BeTrue(),
+			"a parked awaiting_evidence card takes the operator-tier gate")
+	})
+
+	It(
+		"refuses a lower arm re-answering an operator-target permission card with a new decision",
+		func() {
+			store := newStore(nil)
+			item := pushPermission(store, "Bash: rm -rf /tmp/probe", "perm-reanswer-lower")
+			_, err := store.Answer(
+				ctx, item.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+			)
+			Expect(err).To(BeNil())
+
+			_, err = store.Answer(
+				ctx, item.ItemID, "supervisor", "permission", pkg.DenyDecision, nil, nil, nil,
+			)
+			Expect(errors.Is(err, pkg.ErrOperatorTierLowerArm)).To(BeTrue(),
+				"the release-write exemption does not cover a changed decision")
+		},
+	)
 })

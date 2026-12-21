@@ -6,16 +6,18 @@ tables below are mirrored from `pkg/operator-tier.go` — `TestOperatorTierDocMa
 them and compares row for row, so a missing, extra or reordered row fails the build.
 
 A `permission` card is tiered by the classifier verdict stored on the item at push time
-(`permissionCardTarget`): an `operator` verdict — or no classifier attached, a failed call, or a
-payload truncated at the store cap (`permissiontier.TierForPayload`) — keeps `Target` on the
-operator, and an operator-target permission card refuses a lower arm's answer (the operator-tier
+(`permissionCardTarget` → `permissionTierManagerVerdict`): an `operator` verdict — or no
+classifier attached, a failed call, or a payload truncated at the store cap — keeps `Target` on
+the operator, and an operator-target permission card refuses a lower arm's answer (the operator-tier
 gate reads the stored `Target`). A manager-tier permission card still answers as before, and the
 time-bounded rule — `ManagerTierAnswerGrace` (120 s) — still governs a permission card the
 routine policy held for a manager (`rule=tier-manager`). The **release write** on an
 already-answered permission card (the delivery arm attaching `resolved_by`) is exempt from the
-refusal, and it does not relabel the arm: `answered_by` is stamped on the first write only.
-The `ack` class is not governed by the store — it is a separate operator-tier class with its own
-producer path.
+refusal only when it adds nothing but the resolver — no answer content, and a decision that is
+empty or equal to the stored one — and it does not relabel the arm: `answered_by` is stamped on
+the first write and on a fresh answer to a parked `awaiting_evidence` card, never by the release
+write. The `ack` class is not governed by the store — it is a separate operator-tier class with
+its own producer path.
 
 ## Which cards are operator-tier
 
@@ -185,9 +187,10 @@ deployment from observe to enforce on upgrade, with no operator action.
 command is not the operator's (`approveCommandIsManager`), and that verdict is stored as the
 item's `Target`. The answer gate reads that same stored decision: a card whose target is not
 the operator's must be answered by a session the controller can prove is live, so the
-routing decision and the verification cannot drift apart. A `permission` card is verified the
-same way when its stored `Target` is a manager tier; an operator-target permission card is
-refused to a lower arm by the operator-tier gate.
+routing decision and the verification cannot drift apart. The `permission` mechanism is not
+identity-verified by this rule: a manager-tier permission card answers under its own tiering
+(`ManagerTierAnswerGrace`), and an operator-target permission card is refused to a lower arm by
+the operator-tier gate.
 
 **The stored arm is the one the check proved.** Under enforcement `answered_by` is written
 from the channel that passed, not from the body: a board answer stores `operator` even

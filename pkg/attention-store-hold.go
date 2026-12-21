@@ -473,6 +473,9 @@ func answerTransitionAllowed(
 	itemID ItemID,
 	answeredBy string,
 	resolvedBy string,
+	decision Decision,
+	answer *Answer,
+	answers Answers,
 	attempts libkv.StoreTx[string, DeliveryAttempt],
 	tx libkv.Tx,
 	now libtime.DateTime,
@@ -481,14 +484,15 @@ func answerTransitionAllowed(
 	// route, the empty arm is NOT allowed here: an answer must name who gave it,
 	// and an armless answer cannot be shown to be the operator's.
 	//
-	// ⚠️ The release write on an already-answered permission card is exempt: it
-	// carries no new answer, only the resolver the delivery arm attaches after
-	// delivering the answer the operator already gave. Refusing it would leave
-	// every held operator answer unsettled. A fresh answer to a parked
-	// `awaiting_evidence` card is NOT a release write — it settles the parked
-	// card and takes the ordinary operator-tier gate.
+	// ⚠️ The release write on an already-answered permission card is exempt ONLY
+	// when it adds nothing but the resolver — no answer content, and a decision
+	// that is empty or equal to the stored one — so a lower arm cannot re-answer
+	// an already-answered operator-target card. A fresh answer to a parked
+	// `awaiting_evidence` card is NOT a release write.
 	releaseWrite := item.AnswerMechanism == PermissionAnswerMechanism &&
-		item.AnsweredAt != nil && item.State != AwaitingEvidenceState
+		item.AnsweredAt != nil && item.State != AwaitingEvidenceState &&
+		answer == nil && len(answers) == 0 &&
+		(decision == "" || decision == item.Decision)
 	if !releaseWrite && operatorTierLowerArmRefused(item, answeredBy, false) {
 		return errors.Wrapf(
 			ctx,

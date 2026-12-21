@@ -1391,7 +1391,8 @@ func (a *attentionStore) Answer(
 		// tell them apart. The attempt record the answer grace reads is fetched
 		// inside this same transaction, by the guard itself.
 		if err := answerTransitionAllowed(
-			ctx, item, itemID, answeredBy, resolvedBy, a.attempts, tx, now,
+			ctx, item, itemID, answeredBy, resolvedBy, decision, answer, answers,
+			a.attempts, tx, now,
 		); err != nil {
 			return err
 		}
