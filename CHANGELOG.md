@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.11
 
 - chore: **bump the frontend dev dependency `jsdom` 25.0.1 → 31.3.0 so `parse5` resolves to 8.1.1, clearing GHSA-wp8c-jm64-5g84 flagged by `osv-scanner` in CI.** `jsdom` 31.3.0 requires Node `^22.22.2 || ^24.15.0 || >=26.0.0` (local Node v26.15.1; the release workflow uses Node 22); frontend unit tests 75/75 pass and `npm run build` succeeds. Change set: `frontend/package.json`, `frontend/package-lock.json`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
 
