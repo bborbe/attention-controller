@@ -224,6 +224,7 @@ var (
 	ogPyOpenCall   = regexp.MustCompile(`\bopen\(`)
 	ogPyWriteMode  = regexp.MustCompile(`['"](?:w|a|wb|ab|x|xb)['"]`)
 	ogTsWriteCall  = regexp.MustCompile(`\b(?:writeFileSync|writeFile|appendFileSync|appendFile)\(`)
+	ogShWriteCall  = regexp.MustCompile(`(?:^|[^>&0-9])>>?\s*([^\s;|&)]+)`)
 	ogDotWrite     = regexp.MustCompile(`\.(?:WriteString|Write|write_text|write)\(`)
 	ogIdentifier   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 )
@@ -237,7 +238,7 @@ var ogKeywords = map[string]bool{
 	"defer": true, "range": true, "for": true, "new": true, "error": true,
 	"bool": true, "uint": true, "uint32": true, "int64": true, "float64": true,
 	"io": true, "bytes": true, "time": true, "regexp": true, "glog": true,
-	"errors": true, "join": true, "path": false, "args": true,
+	"errors": true, "join": true, "args": true,
 }
 
 // ogStateWriteFolders classifies the write primitives in one file the PS grep
@@ -270,6 +271,8 @@ func ogWriteExprs(ext, content string) []string {
 		exprs = ogPyWriteExprs(content)
 	case ".ts", ".tsx":
 		exprs = ogTsWriteExprs(content)
+	case ".sh":
+		exprs = ogShWriteExprs(content)
 	}
 	return append(exprs, ogDotWriteExprs(content)...)
 }
@@ -301,9 +304,19 @@ func ogPyWriteExprs(content string) []string {
 }
 
 func ogTsWriteExprs(content string) []string {
-	var exprs []string
-	for _, loc := range ogTsWriteCall.FindAllStringIndex(content, -1) {
+	locs := ogTsWriteCall.FindAllStringIndex(content, -1)
+	exprs := make([]string, 0, len(locs))
+	for _, loc := range locs {
 		exprs = append(exprs, ogPathArgs("writeFile", ogCallArgs(content, loc[1]))...)
+	}
+	return exprs
+}
+
+func ogShWriteExprs(content string) []string {
+	matches := ogShWriteCall.FindAllStringSubmatch(content, -1)
+	exprs := make([]string, 0, len(matches))
+	for _, match := range matches {
+		exprs = append(exprs, match[1])
 	}
 	return exprs
 }
@@ -543,8 +556,36 @@ func ogFuncBody(content, name string) (string, bool) {
 	}
 	open := loc[1] - 1 + offset
 	depth := 0
+	inString := false
+	var quote byte
+	lineComment := false
 	for i := open; i < len(content); i++ {
-		switch content[i] {
+		c := content[i]
+		if inString {
+			if c == '\\' && quote != '`' {
+				i++
+				continue
+			}
+			if c == quote {
+				inString = false
+			}
+			continue
+		}
+		if lineComment {
+			if c == '\n' {
+				lineComment = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(content) && content[i+1] == '/' {
+			lineComment = true
+			i++
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			inString = true
+			quote = c
 		case '{':
 			depth++
 		case '}':
