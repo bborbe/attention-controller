@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.4
 
 - fix: **the board's default "Hide all answered" level hides every answered card, including one answered seconds ago.** A ten-minute window (`isJustAnswered`, added with the dtach delivery fix) kept a freshly answered store-held card on the default view, so the operator's queue showed cards that could no longer be answered — measured 2026-12-21, cards answered 12 s to 4 min earlier rendered with their `answered:` line. `hiddenByHideLevel` now parks every store-held and submitted card at `all`; a failed delivery still surfaces in the delivery badge with its reason and under `hide=none`. The store is unchanged. Change set: `frontend/src/itemView.ts`, `frontend/src/itemView.test.ts`, `frontend/src/App.test.tsx`, `docs/attention-item-flagging.md`. Task: 2117caa0-f300-4eea-b9c9-c9b2a56d6743
 
