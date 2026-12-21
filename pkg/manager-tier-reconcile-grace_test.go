@@ -50,6 +50,7 @@ var _ = Describe("Manager-tier reconcile grace", func() {
 			liveness,
 			clock,
 			libtime.Duration(15*60*1e9),
+			managerTierPermissionStoreOptions()...,
 		)
 		claims = pkg.NewClaimStore(db, clock)
 	})

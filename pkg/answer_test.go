@@ -49,6 +49,7 @@ var _ = Describe("Board answers", func() {
 			sessionLivenessChecker,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
+			managerTierPermissionStoreOptions()...,
 		)
 	})
 
@@ -412,7 +413,10 @@ var _ = Describe("Board answers", func() {
 				nil,
 			)
 			Expect(err).To(BeNil())
-			Expect(arm.AnsweredBy).To(Equal("attention-answer.py"))
+			// ⚠️ The arm's write attaches the resolver; it must not relabel who
+			// carried the answer. The board's arm stays on the record — the
+			// relabel was 40 of the 74 lower-tier-answered rows measured 2026-12-21.
+			Expect(arm.AnsweredBy).To(Equal("attention-board"))
 			Expect(arm.ResolvedBy).To(Equal("session-a"))
 
 			got, err := store.Get(ctx, item.ItemID)

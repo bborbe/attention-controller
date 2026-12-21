@@ -770,8 +770,11 @@ func answer(itemID string) {
 		// cleanup loop answering several stale permission cards in a row aligns
 		// each one after the previous delivery advanced the gate.
 		wrapper.alignPending(item.RequestID)
+		// ⚠️ The operator arm: these fixtures are OperatorOnly, so the card's
+		// Target is the operator and a lower arm is refused by the operator-tier
+		// gate (the e2e cleanup plays the operator's answer).
 		postIdempotentAnswer("api/1.0/attention/"+itemID+"/answer", map[string]any{
-			"answered_by": "e2e",
+			"answered_by": "operator",
 			"decision":    "deny",
 		})
 		Eventually(func() pkg.State { return getItem(itemID).State }, "5s").
@@ -2328,8 +2331,10 @@ var _ = Describe("the attention board", func() {
 	// is not an acknowledgement.
 	It("closes a held permission card from its corner X", func() {
 		itemID := pushPermission("e2e: the held card's corner X", "e2e-held-corner-x")
+		// ⚠️ The operator arm: the fixture is OperatorOnly and an operator-target
+		// permission card refuses a lower arm (operator-tier gate).
 		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
-			"answered_by": "e2e",
+			"answered_by": "operator",
 			"decision":    "allow",
 		})
 		held := getItem(itemID)
@@ -2350,7 +2355,7 @@ var _ = Describe("the attention board", func() {
 		Eventually(func() string { return string(getItem(itemID).State) }).
 			WithTimeout(5 * time.Second).Should(Equal("closed"))
 		closed := getItem(itemID)
-		Expect(closed.AnsweredBy).To(Equal("e2e"))
+		Expect(closed.AnsweredBy).To(Equal("operator"))
 		Expect(closed.Decision).To(Equal(pkg.AllowDecision))
 	})
 
