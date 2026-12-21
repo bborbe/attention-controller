@@ -108,15 +108,31 @@ type transcriptMessagesKey struct {
 	modTime time.Time
 }
 
+// transcriptAsk is one assistant message reduced to what the unforwarded-closers
+// scan reads from it: its timestamp and the waiting ask its text owns (empty for
+// every message that is not a waiting closer).
+//
+// ⚠️ The cache stores this rather than the message text on purpose. In the
+// 2026-12-21 15:24 profile the 22 MB message-text cache could not hold the
+// working set — 341 transcripts modified in the last hour total ~6.5 GB, avg
+// ~19 MB — so every entry was evicted before the next 900 s scan and each pass
+// re-parsed every transcript in full (UnforwardedClosersJob.Run 4.41 s = 43.45%
+// of the 60 s profile). The scan only ever asks for waitingAsk(message), so an
+// entry of (At, ask) is a few dozen bytes per message instead of the whole text.
+type transcriptAsk struct {
+	At  float64
+	Ask string
+}
+
 // transcriptMessagesEntry is one cached transcript reading.
 type transcriptMessagesEntry struct {
-	key      transcriptMessagesKey
-	messages []unforwardedTranscriptMessage
+	key  transcriptMessagesKey
+	asks []transcriptAsk
 	// offset is the byte position just past the last complete line parsed, so a
 	// grown transcript is parsed only from here on.
 	offset int64
 	// headHash and tailHash fingerprint the bytes before offset: the first
-	// transcriptPrefixSample bytes and the transcriptTailSample bytes ending at
+	// fileFingerprintPrefixSample bytes and the fileFingerprintTailSample bytes ending at
 	// offset. A grown file whose fingerprint no longer matches was rewritten, not
 	// appended to, and is re-read in full.
 	headHash uint64
@@ -157,19 +173,35 @@ func newTranscriptMessagesCache() *transcriptMessagesCache {
 	}
 }
 
-// Messages returns a transcript's assistant messages, reading the file only when
-// its `(size, mtime)` stamp differs from the one already cached.
+// FinalAsk returns the waiting ask of the last assistant message of the
+// transcript at or before at+1 (epoch seconds), or "" when none. It reads the
+// file only when its `(size, mtime)` stamp differs from the one already cached.
 //
 // ⚠️ **Only a successful, complete read may populate the cache.** A read that
 // fails to open, errors partway, is canceled, or finds the file changed under it
-// returns its messages (usually none) and stores NOTHING, so the next pass
-// retries. Caching a failed read would freeze a transient I/O error into a
-// permanent empty answer — and an empty answer is exactly what this job reads as
-// "nothing was lost", which is the one failure it exists to prevent.
-func (c *transcriptMessagesCache) Messages(
+// returns its answer (usually "") and stores NOTHING, so the next pass retries.
+// Caching a failed read would freeze a transient I/O error into a permanent
+// empty answer — and an empty answer is exactly what this job reads as "nothing
+// was lost", which is the one failure it exists to prevent.
+func (c *transcriptMessagesCache) FinalAsk(
 	ctx context.Context,
 	path string,
-) []unforwardedTranscriptMessage {
+	at float64,
+) string {
+	asks := c.asksFor(ctx, path)
+	index := sort.Search(len(asks), func(i int) bool { return asks[i].At > at+1 })
+	if index == 0 {
+		return ""
+	}
+	return asks[index-1].Ask
+}
+
+// asksFor returns the cached (At, ask) readings of path, reading the file only
+// when its `(size, mtime)` stamp differs from the one already cached.
+func (c *transcriptMessagesCache) asksFor(
+	ctx context.Context,
+	path string,
+) []transcriptAsk {
 	fh, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -186,34 +218,35 @@ func (c *transcriptMessagesCache) Messages(
 	c.mu.Lock()
 	if entry, ok := c.entries[key]; ok {
 		c.order.MoveToFront(entry.element)
-		messages := entry.messages
+		asks := entry.asks
 		c.mu.Unlock()
-		return messages
+		return asks
 	}
 	prior := c.latestForPathLocked(path)
 	c.mu.Unlock()
 	if prior != nil && info.Size() > prior.key.size {
-		if messages, ok := c.appendGrown(ctx, fh, info, key, prior); ok {
-			return messages
+		if asks, ok := c.appendGrown(ctx, fh, info, key, prior); ok {
+			return asks
 		}
 	}
 	messages, complete := transcriptMessagesReader(ctx, fh)
 	if !complete {
-		return messages
+		return asksFromMessages(messages)
 	}
 	// The handle's own stat is the completeness test: a file that grew or shrank
 	// while it was being read did not produce the reading this key names.
 	after, err := fh.Stat()
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
-		return messages
+		return asksFromMessages(messages)
 	}
 	offset := completeLineOffset(fh, info.Size())
-	head, tail, ok := transcriptFingerprint(fh, offset)
+	head, tail, ok := fileFingerprint(fh, offset)
 	if !ok {
 		head, tail = 0, 0
 	}
-	c.store(ctx, key, messages, offset, head, tail)
-	return messages
+	asks := asksFromMessages(messages)
+	c.store(ctx, key, asks, offset, head, tail)
+	return asks
 }
 
 // appendGrown parses only the bytes added since the cached reading of the same
@@ -228,8 +261,8 @@ func (c *transcriptMessagesCache) appendGrown(
 	info os.FileInfo,
 	key transcriptMessagesKey,
 	prior *transcriptMessagesEntry,
-) ([]unforwardedTranscriptMessage, bool) {
-	head, tail, ok := transcriptFingerprint(fh, prior.offset)
+) ([]transcriptAsk, bool) {
+	head, tail, ok := fileFingerprint(fh, prior.offset)
 	if !ok || head != prior.headHash || tail != prior.tailHash {
 		return nil, false
 	}
@@ -237,54 +270,67 @@ func (c *transcriptMessagesCache) appendGrown(
 	if !complete {
 		return nil, false
 	}
-	messages := mergeTranscriptMessages(prior.messages, appended)
+	asks := mergeTranscriptAsks(prior.asks, asksFromMessages(appended))
 	after, err := fh.Stat()
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
-		return messages, true
+		return asks, true
 	}
-	newHead, newTail, ok := transcriptFingerprint(fh, end)
+	newHead, newTail, ok := fileFingerprint(fh, end)
 	if !ok {
-		return messages, true
+		return asks, true
 	}
-	c.store(ctx, key, messages, end, newHead, newTail)
-	return messages, true
+	c.store(ctx, key, asks, end, newHead, newTail)
+	return asks, true
 }
 
-// transcriptPrefixSample and transcriptTailSample size the two windows the
+// asksFromMessages reduces parsed messages to the (At, ask) pairs the scan
+// reads, keeping message order (the caller sorts by At).
+func asksFromMessages(messages []unforwardedTranscriptMessage) []transcriptAsk {
+	if len(messages) == 0 {
+		return nil
+	}
+	asks := make([]transcriptAsk, len(messages))
+	for i, message := range messages {
+		asks[i] = transcriptAsk{At: message.At, Ask: waitingAsk(message.Text)}
+	}
+	return asks
+}
+
+// fileFingerprintPrefixSample and fileFingerprintTailSample size the two windows the
 // fingerprint hashes.
 const (
-	transcriptPrefixSample = 4096
-	transcriptTailSample   = 64
+	fileFingerprintPrefixSample = 4096
+	fileFingerprintTailSample   = 64
 )
 
-// transcriptFingerprint hashes the first transcriptPrefixSample bytes of the
-// file and the transcriptTailSample bytes ending at offset. A rewritten file
+// fileFingerprint hashes the first fileFingerprintPrefixSample bytes of the
+// file and the fileFingerprintTailSample bytes ending at offset. A rewritten file
 // changes at least one of them; an appended file changes neither.
-func transcriptFingerprint(fh *os.File, offset int64) (uint64, uint64, bool) {
+func fileFingerprint(fh *os.File, offset int64) (uint64, uint64, bool) {
 	if offset <= 0 {
 		return 0, 0, true
 	}
 	headLen := offset
-	if headLen > transcriptPrefixSample {
-		headLen = transcriptPrefixSample
+	if headLen > fileFingerprintPrefixSample {
+		headLen = fileFingerprintPrefixSample
 	}
 	headBuf := make([]byte, headLen)
 	if _, err := fh.ReadAt(headBuf, 0); err != nil {
 		return 0, 0, false
 	}
 	tailLen := offset
-	if tailLen > transcriptTailSample {
-		tailLen = transcriptTailSample
+	if tailLen > fileFingerprintTailSample {
+		tailLen = fileFingerprintTailSample
 	}
 	tailBuf := make([]byte, tailLen)
 	if _, err := fh.ReadAt(tailBuf, offset-tailLen); err != nil {
 		return 0, 0, false
 	}
-	return hashTranscriptBytes(headBuf), hashTranscriptBytes(tailBuf), true
+	return hashFileBytes(headBuf), hashFileBytes(tailBuf), true
 }
 
-// hashTranscriptBytes is FNV-1a over b.
-func hashTranscriptBytes(b []byte) uint64 {
+// hashFileBytes is FNV-1a over b.
+func hashFileBytes(b []byte) uint64 {
 	const (
 		offset64 = 14695981039346656037
 		prime64  = 1099511628211
@@ -310,13 +356,13 @@ func (c *transcriptMessagesCache) latestForPathLocked(
 	return nil
 }
 
-// mergeTranscriptMessages merges the appended messages into the cached ones,
+// mergeTranscriptAsks merges the appended (At, ask) pairs into the cached ones,
 // keeping the result sorted by timestamp. The cached slice is never mutated:
 // callers may still hold it.
-func mergeTranscriptMessages(
-	prior []unforwardedTranscriptMessage,
-	tail []unforwardedTranscriptMessage,
-) []unforwardedTranscriptMessage {
+func mergeTranscriptAsks(
+	prior []transcriptAsk,
+	tail []transcriptAsk,
+) []transcriptAsk {
 	if len(tail) == 0 {
 		return prior
 	}
@@ -324,7 +370,7 @@ func mergeTranscriptMessages(
 	if len(prior) == 0 {
 		return tail
 	}
-	out := make([]unforwardedTranscriptMessage, 0, len(prior)+len(tail))
+	out := make([]transcriptAsk, 0, len(prior)+len(tail))
 	i, j := 0, 0
 	for i < len(prior) && j < len(tail) {
 		if prior[i].At <= tail[j].At {
@@ -379,11 +425,11 @@ func completeLineOffset(fh *os.File, size int64) int64 {
 func (c *transcriptMessagesCache) store(
 	ctx context.Context,
 	key transcriptMessagesKey,
-	messages []unforwardedTranscriptMessage,
+	asks []transcriptAsk,
 	offset int64,
 	headHash, tailHash uint64,
 ) {
-	bytes := transcriptMessagesBytes(messages)
+	bytes := transcriptMessagesBytes(asks)
 	if bytes > transcriptMessagesCacheBudget {
 		return
 	}
@@ -412,7 +458,7 @@ func (c *transcriptMessagesCache) store(
 	element := c.order.PushFront(nil)
 	entry := &transcriptMessagesEntry{
 		key:      key,
-		messages: messages,
+		asks:     asks,
 		offset:   offset,
 		headHash: headHash,
 		tailHash: tailHash,
@@ -445,10 +491,10 @@ func (c *transcriptMessagesCache) remove(entry *transcriptMessagesEntry) {
 }
 
 // transcriptMessagesBytes is what one reading costs on the heap.
-func transcriptMessagesBytes(messages []unforwardedTranscriptMessage) int {
+func transcriptMessagesBytes(asks []transcriptAsk) int {
 	total := 0
-	for _, message := range messages {
-		total += len(message.Text) + transcriptMessagesEntryOverhead
+	for _, ask := range asks {
+		total += len(ask.Ask) + transcriptMessagesEntryOverhead
 	}
 	return total
 }

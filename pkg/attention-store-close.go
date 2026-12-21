@@ -294,6 +294,7 @@ func (a *attentionStore) closeTarget(
 	// managerTierCloseAllowed.
 	if err := managerTierCloseAllowed(
 		ctx, *item, itemID, answeredBy, reason, attempt, attemptErr,
+		a.currentDateTimeGetter.Now(),
 	); err != nil {
 		return nil, false, err
 	}
