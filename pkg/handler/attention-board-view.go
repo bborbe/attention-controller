@@ -96,6 +96,12 @@ func boardItemsOf(
 			lookup,
 			pages,
 		)
+		if pending, pendingErr := store.PendingDeliveryFor(ctx, item.ItemID); pendingErr == nil &&
+			pending != nil {
+			row.PendingDeliveryStatus = string(pending.Status)
+			row.PendingDeliveryReason = pending.ReasonCode.BoardText()
+			row.PendingDeliveryReasonCode = string(pending.ReasonCode)
+		}
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
 	}
 	return result
@@ -178,22 +184,25 @@ func newBoardView(row boardRow) pkg.BoardView {
 		invocationID = row.Claim.InvocationID
 	}
 	return pkg.BoardView{
-		JumpURL:         row.JumpURL,
-		JumpCommand:     row.Jump,
-		NoJump:          row.NoJump,
-		Uncovered:       row.Provenance.Uncovered,
-		Provenance:      newBoardProvenance(row),
-		Timeline:        row.Timeline(),
-		DeliveryStatus:  string(row.DeliveryStatus),
-		DeliveryOutcome: row.DeliveryOutcome(),
-		Undeliverable:   row.Undeliverable(),
-		DeliveryReason:  row.DeliveryReason,
-		FailedReason:    row.FailedReason,
-		SpeakEnabled:    row.Speak,
-		Risk:            row.Risk,
-		BlastRadius:     row.BlastRadius,
-		CanRelease:      row.CanRelease(),
-		InvocationID:    invocationID,
+		JumpURL:                   row.JumpURL,
+		JumpCommand:               row.Jump,
+		NoJump:                    row.NoJump,
+		Uncovered:                 row.Provenance.Uncovered,
+		Provenance:                newBoardProvenance(row),
+		Timeline:                  row.Timeline(),
+		DeliveryStatus:            string(row.DeliveryStatus),
+		DeliveryOutcome:           row.DeliveryOutcome(),
+		Undeliverable:             row.Undeliverable(),
+		DeliveryReason:            row.DeliveryReason,
+		FailedReason:              row.FailedReason,
+		PendingDeliveryStatus:     row.PendingDeliveryStatus,
+		PendingDeliveryReason:     row.PendingDeliveryReason,
+		PendingDeliveryReasonCode: row.PendingDeliveryReasonCode,
+		SpeakEnabled:              row.Speak,
+		Risk:                      row.Risk,
+		BlastRadius:               row.BlastRadius,
+		CanRelease:                row.CanRelease(),
+		InvocationID:              invocationID,
 	}
 }
 

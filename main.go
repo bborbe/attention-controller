@@ -1577,7 +1577,7 @@ func (a *application) addAttentionWatcherJobs(
 	// the menu arm; the helper builds them, registers the delivery job, and hands
 	// both back so the menu arm wires the same instances.
 	signaller, headless := addAnswerDeliveryArms(
-		ctx, runner, store, wrapper, provenance, carrier, claims,
+		ctx, runner, store, wrapper, provenance, carrier, claims, notifier,
 	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,

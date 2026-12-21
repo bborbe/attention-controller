@@ -136,6 +136,9 @@ func (a *attentionStore) closeItem(
 	if err := a.putItem(ctx, tx, *item); err != nil {
 		return err
 	}
+	if err := a.cancelPendingDelivery(ctx, tx, item.ItemID); err != nil {
+		return err
+	}
 	// ⚠️ AFTER the candidate is recorded, never before: the candidate's meaning is
 	// "answered, closed, no record existed when it closed", and writing the record
 	// first would silently zero the metric rather than fix it. Both facts are true
@@ -747,4 +750,32 @@ func (a *attentionStore) addLostAnswersTotal(count int) {
 	for i := 0; i < count; i++ {
 		a.lostAnswers.LostAnswersTotalCounterInc()
 	}
+}
+
+// cancelPendingDelivery ends an item's pending-delivery entry as cancelled
+// inside the caller's transaction; a missing entry is a no-op.
+func (a *attentionStore) cancelPendingDelivery(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+) error {
+	pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
+	if err != nil {
+		if isNotFound(err) {
+			return nil
+		}
+		return errors.Wrap(ctx, err, "get pending delivery failed")
+	}
+	if pending.Status != PendingWaiting {
+		return nil
+	}
+	now := a.currentDateTimeGetter.Now()
+	pending.Status = PendingCancelled
+	pending.ReasonCode = ""
+	pending.Reason = ""
+	pending.UpdatedAt = &now
+	if err := pending.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate pending delivery failed")
+	}
+	return a.pendingDeliveries.Add(ctx, tx, itemID.String(), *pending)
 }

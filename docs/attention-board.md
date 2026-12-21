@@ -165,3 +165,10 @@ against a real boltkv store:
 - an answered card is on the board and absent from `GET /api/1.0/attention`.
 
 Each fails if either endpoint starts returning the other's population.
+
+
+## ANSWERS AWAITING DELIVERY
+
+The board renders answered-but-undelivered cards in a visible "ANSWERS AWAITING DELIVERY" section until delivery is resolved — per card: answer saved, the named waiting reason (`board.pending_delivery_reason`, falling back to `board.delivery_reason`), the session id (`producer_id`) and a Retry control. The section renders independently of the answered-card hide filter, so the default view (no `hide` parameter) always shows it.
+
+`POST /api/1.0/attention/<item-id>/retry-delivery` re-evaluates the session and its delivery targets and resets `next_attempt_at` to now when the previous attempt ended on a recoverable blocker and no receipt exists. It returns `200` with the updated item on success and `409` when the answer generation is superseded, a receipt (`delivered`/`accepted`) exists, `sent_unrecorded` is recorded, the answer expired, an operator hold is active, or the previous attempt ended on a non-recoverable blocker. It never re-posts the answer and never writes `answer`, `answered_at` or `decision`.

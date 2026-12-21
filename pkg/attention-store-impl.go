@@ -65,6 +65,9 @@ func NewAttentionStore(
 		parks: libkv.NewStoreTx[string, DeliveryPark](
 			deliveryParkBucketName,
 		),
+		pendingDeliveries: libkv.NewStoreTx[string, PendingDelivery](
+			pendingDeliveryBucketName,
+		),
 		// The live-invocation claim, read inside the answer's own transaction so
 		// admission and the write cannot be split by a release or an expiry.
 		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
@@ -251,6 +254,7 @@ type attentionStore struct {
 	// that changes a count invalidates it. See attemptCountsCache.
 	attemptCountsCache     *attemptCountsCache
 	parks                  libkv.StoreTx[string, DeliveryPark]
+	pendingDeliveries      libkv.StoreTx[string, PendingDelivery]
 	pendingWakes           libkv.StoreTx[string, pendingWakeRecord]
 	claims                 libkv.StoreTx[string, Claim]
 	wakeEvents             libkv.StoreTx[string, WakeEvent]
@@ -297,6 +301,9 @@ type attentionStore struct {
 	// card announces the class and blast radius without pointing at a page it
 	// could not write.
 	decisionRecordWriter DecisionRecordWriter
+	// pendingDeliveryWriteHook is a test seam that fails the pending-delivery
+	// write inside the answer transaction. Nil in production.
+	pendingDeliveryWriteHook func() error
 	// ownerTier computes an item's structural owner. Nil means the store cannot
 	// resolve one — the cluster backend's case, and every spec that does not
 	// attach one — and every item is then the operator's, which is the
@@ -1422,60 +1429,10 @@ func (a *attentionStore) Answer(
 		// write and on a fresh answer to a parked awaiting_evidence card, never by
 		// the delivery arm's release write (which relabelled the operator's board
 		// answer to supervisor — 40 of 74 rows, 2026-12-21).
-		firstWrite := item.AnsweredAt == nil
-		if firstWrite {
-			item.AnsweredAt = &now
-		}
-		if firstWrite || priorState == AwaitingEvidenceState {
-			item.AnsweredBy = answeredBy
-		}
-		// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being
-		// answered again, so it is no longer `failed_returned` and the previous
-		// failure's reason no longer describes it. Without this a re-answered
-		// reopened card renders permanently undeliverable with a stale reason —
-		// the board row's Undeliverable() keys on AnswerDelivery == failed_returned.
-		item.AnswerDelivery = ""
-		item.FailedAnswer = nil
-		// Stamped from the caller's declaration, never derived and never
-		// authenticated. An empty value is written as empty rather than
-		// backfilled from answeredBy: the arm is not an identity, so copying it
-		// here would record a value that looks like a resolver and is not one.
-		item.ResolvedBy = resolvedBy
-		// The route rides WITH the transition, never beside it: the item's state
-		// and the record of who settled it change together, which is the property
-		// that keeps the store single-writer.
-		item.stampAnswerRoute(answerRoute)
-		// Stamped from the caller's declaration for the same reason, and never
-		// derived either: the arm is not a decision, so an empty decision stays
-		// empty rather than being inferred from the arm that supplied it.
-		//
-		// ⚠️ A verdict already recorded on a `permission` item is the OPERATOR's
-		// and is not overwritten by the arm's second write. That write exists to
-		// attach the resolver the release path reads, and `decision` is optional
-		// on the request body — so without this guard an arm POSTing only
-		// `resolved_by` erased the operator's denial, and an arm POSTing the
-		// opposite verdict flipped an authorization gate's `deny` to `allow`.
-		// Every other path reaching here has an open item, whose Decision is
-		// empty, so the caller's value is taken exactly as before.
-		if item.Decision == "" {
-			item.Decision = decision
-		}
-		// The operator's actual answer, stamped from the caller for the same
-		// reason again: the arm is not an answer either, so a nil answer stays
-		// nil rather than being backfilled from the arm or the decision. It rides
-		// this same transition — the schema is explicit that answer content is
-		// not a fourth state, so ValidateTransition is called exactly as before.
-		item.Answer = answer
-		// The same content for an item carrying `questions`, stamped from the
-		// caller on the same reasoning: one entry per tab, and never backfilled
-		// from the arm, the decision or the single answer.
-		item.Answers = answers
-		// What the store can say about the client that posted the answer, stamped
-		// from the caller for the same reason again and inside this same
-		// compare-and-set, so a rejected answer records no client. A nil value
-		// leaves the field absent, which is what a caller that has no request to
-		// read — and every item answered before this field existed — reads as.
-		item.AnsweredClient = answeredClient
+		firstWrite := stampAnswerFields(
+			item, answeredBy, resolvedBy, decision, answer, answers, answeredClient,
+			answerRoute, priorState, now,
+		)
 		// ⚠️ Both answer validators are called here rather than only in
 		// Item.Validate, because this path does not call Item.Validate: it mutates
 		// a stored item and writes it back. Without them an answer naming a
@@ -1519,6 +1476,9 @@ func (a *attentionStore) Answer(
 		item.clearStaleEvidence()
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
+		}
+		if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
+			return errors.Wrap(ctx, err, "write pending delivery failed")
 		}
 		result = item
 		return nil

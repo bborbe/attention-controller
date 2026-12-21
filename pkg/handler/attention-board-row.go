@@ -44,6 +44,15 @@ type boardRow struct {
 	// DeliveryAttemptedAt is when the attempting arm recorded its outcome. Nil
 	// when no attempt record exists — the honest absence, never a zero instant.
 	DeliveryAttemptedAt *libtime.DateTime
+	// PendingDeliveryStatus is the durable pending-delivery state of this card's
+	// answer.
+	PendingDeliveryStatus string
+	// PendingDeliveryReason is the board presentation text for the waiting
+	// reason.
+	PendingDeliveryReason string
+	// PendingDeliveryReasonCode is the machine reason code behind
+	// PendingDeliveryReason.
+	PendingDeliveryReasonCode string
 	// DeliveryReason is why the last attempt ended as it did, in the arm's own
 	// words. Empty when the arm wrote none, which renders no reason line rather
 	// than a placeholder.

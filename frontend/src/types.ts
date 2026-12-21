@@ -1289,6 +1289,22 @@ export interface BoardView {
    */
   failed_reason: string;
   /**
+   * PendingDeliveryStatus is the durable pending-delivery state of this card's
+   * answer: waiting, delivered, cancelled or expired_before_delivery. Empty
+   * when no pending-delivery record exists.
+   */
+  pending_delivery_status?: string;
+  /**
+   * PendingDeliveryReason is the board presentation text for the waiting
+   * reason, e.g. "Waiting for session to become idle".
+   */
+  pending_delivery_reason?: string;
+  /**
+   * PendingDeliveryReasonCode is the machine reason code behind
+   * PendingDeliveryReason.
+   */
+  pending_delivery_reason_code?: string;
+  /**
    * SpeakEnabled reports whether a tts server is configured.
    */
   speak_enabled: boolean;

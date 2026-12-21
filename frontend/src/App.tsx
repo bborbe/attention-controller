@@ -3,6 +3,7 @@ import type { BoardItem } from "./types";
 import { fetchBoard, seen, subscribeItems, takePrefetchedBoard } from "./api";
 import Card from "./Card";
 import DeliveryBadge from "./DeliveryBadge";
+import DeliverySection from "./DeliverySection";
 import { useHeldAnswer } from "./useHeldAnswer";
 import { pruneCardStates, syncSignature, updateCardState } from "./cardState";
 import { createBoardLoader } from "./boardLoader";
@@ -353,6 +354,7 @@ export default function App() {
           Undo · U
         </button>
       </div>
+      <DeliverySection items={items} onChanged={load} />
       {visible.length === 0 ? (
         <p className="empty">
           {kindAll

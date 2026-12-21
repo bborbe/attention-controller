@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package handler
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/bborbe/errors"
+	libhttp "github.com/bborbe/http"
+	libtime "github.com/bborbe/time"
+	"github.com/gorilla/mux"
+
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+// NewAttentionRetryDeliveryHandler creates the handler for
+// POST /api/1.0/attention/<item-id>/retry-delivery.
+//
+// It re-evaluates the session and resets the retry schedule for the current
+// answer generation — it never re-posts the answer, never records a second
+// answer, and never writes `answer`, `answered_at` or `decision`. A nil waker
+// is allowed: the reset still stands and the next sweep delivers.
+func NewAttentionRetryDeliveryHandler(
+	store pkg.AttentionStore,
+	waker pkg.AttentionWatcherWaker,
+) http.Handler {
+	return libhttp.NewJSONErrorHandler(
+		libhttp.WithErrorFunc(
+			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
+				return handleAttentionRetryDelivery(ctx, resp, req, store, waker)
+			},
+		),
+	)
+}
+
+func handleAttentionRetryDelivery(
+	ctx context.Context,
+	resp http.ResponseWriter,
+	req *http.Request,
+	store pkg.AttentionStore,
+	waker pkg.AttentionWatcherWaker,
+) error {
+	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
+	if itemID == "" {
+		return libhttp.WrapWithCode(
+			errors.New(ctx, "itemID is empty"),
+			libhttp.ErrorCodeValidation,
+			http.StatusBadRequest,
+		)
+	}
+	item, err := store.Get(ctx, itemID)
+	if err != nil {
+		if errors.Is(err, pkg.ErrItemNotFound) {
+			return libhttp.WrapWithCode(
+				err, libhttp.ErrorCodeNotFound, http.StatusNotFound,
+			)
+		}
+		return errors.Wrap(ctx, err, "get item failed")
+	}
+	if item.AnsweredAt == nil {
+		return retryRefusal(ctx, "item has no answer")
+	}
+	report, err := store.Delivery(ctx, itemID)
+	if err != nil && !errors.Is(err, pkg.ErrItemNotFound) {
+		return errors.Wrap(ctx, err, "read delivery failed")
+	}
+	if refusal := retryRefusalReason(item, report); refusal != "" {
+		return retryRefusal(ctx, refusal)
+	}
+	pending, err := store.PendingDeliveryFor(ctx, itemID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read pending delivery failed")
+	}
+	if pending == nil {
+		return retryRefusal(ctx, "no pending delivery for this item")
+	}
+	if refusal := pendingRetryRefusalReason(item, pending, report); refusal != "" {
+		return retryRefusal(ctx, refusal)
+	}
+	now := libtime.NewCurrentDateTime().Now()
+	if err := store.SetPendingDeliveryWaiting(
+		ctx, itemID, pkg.PendingReasonDelivering, "", &now,
+	); err != nil {
+		return errors.Wrap(ctx, err, "reset pending delivery failed")
+	}
+	if waker != nil {
+		waker.Wake()
+	}
+	if err := libhttp.SendJSONResponse(ctx, resp, item, http.StatusOK); err != nil {
+		return errors.Wrap(ctx, err, "send response failed")
+	}
+	return nil
+}
+
+// retryRefusalReason returns a refusal reason when the item's delivery report
+// shows a receipt, an uncertain submission, or a non-recoverable blocker.
+func retryRefusalReason(item *pkg.Item, report *pkg.DeliveryReport) string {
+	if item.AnswerDelivery == pkg.DeliveredAnswerDelivery ||
+		item.AnswerDelivery == pkg.SentUnrecordedAnswerDelivery {
+		return "answer already delivered or uncertain"
+	}
+	if report == nil {
+		return ""
+	}
+	if report.Status == pkg.DeliveredStatus || report.Status == pkg.AcceptedStatus ||
+		report.Accepted != nil {
+		return "answer already has a receipt"
+	}
+	if report.Status == pkg.FailedStatus && !pkg.IsWaitingReason(report.Reason) {
+		return "previous attempt ended on a non-recoverable blocker"
+	}
+	return ""
+}
+
+// pendingRetryRefusalReason returns a refusal reason when the pending-delivery
+// record is not waiting on a recoverable blocker: expired, held, superseded.
+func pendingRetryRefusalReason(
+	item *pkg.Item,
+	pending *pkg.PendingDelivery,
+	report *pkg.DeliveryReport,
+) string {
+	if pending.Status == pkg.PendingExpiredBeforeDelivery {
+		return "answer expired"
+	}
+	if pending.ReasonCode == pkg.PendingReasonOperatorHold ||
+		pending.ReasonCode == pkg.PendingReasonHoldUnverifiable ||
+		(report != nil && report.Status == pkg.HeldStatus) {
+		return "operator hold active"
+	}
+	if pending.AnsweredAt != nil && item.AnsweredAt != nil &&
+		!pending.AnsweredAt.Time().Equal(item.AnsweredAt.Time()) {
+		return "answer generation superseded"
+	}
+	return ""
+}
+
+// retryRefusal returns a 409 conflict with the refusal reason in the body.
+func retryRefusal(ctx context.Context, reason string) error {
+	return libhttp.WrapWithDetails(
+		errors.New(ctx, reason),
+		libhttp.ErrorCodeValidation,
+		http.StatusConflict,
+		map[string]any{"reason": reason},
+	)
+}

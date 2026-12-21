@@ -145,9 +145,9 @@ var _ = Describe("reopen across two ticks on a real store", func() {
 			"the bound marker must not turn a held report into a reopen on tick 2")
 	})
 
-	// The positive control: a genuine retry past the bound DOES reopen, with its
-	// reason preserved.
-	It("reopens a retrying answer past the bound", func() {
+	// A retrying answer is a recoverable blocker: past the bound it keeps the
+	// active answer instead of reopening the card (SC1 — Phase B).
+	It("keeps the active answer for a retrying answer past the bound", func() {
 		item := heldCard("retry-gate")
 		job := jobAt(pastBound(item))
 		carrier.verdict = pkg.DeliveryRetry
@@ -156,9 +156,8 @@ var _ = Describe("reopen across two ticks on a real store", func() {
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(got.State).To(Equal(pkg.OpenState))
-		Expect(got.AnsweredAt).To(BeNil())
-		Expect(got.AnswerDelivery).To(Equal(pkg.FailedReturnedAnswerDelivery))
-		Expect(got.FailedAnswer).NotTo(BeNil())
-		Expect(got.FailedAnswer.Reason).NotTo(BeEmpty())
+		Expect(got.AnsweredAt).NotTo(BeNil(), "the active answer is kept past the bound")
+		Expect(got.Decision).To(Equal(pkg.AllowDecision))
+		Expect(got.FailedAnswer).To(BeNil())
 	})
 })

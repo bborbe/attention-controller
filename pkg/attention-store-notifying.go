@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"io"
 
 	libtime "github.com/bborbe/time"
 )
@@ -769,4 +770,102 @@ func (n *notifyingAttentionStore) ReserveWake(
 	now libtime.DateTime,
 ) (bool, error) {
 	return n.store.ReserveWake(ctx, itemID, managerSession, carrier, stateAtEmission, now)
+}
+
+// ListPendingBySession delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) ListPendingBySession(
+	ctx context.Context,
+	targetSession string,
+) (PendingDeliveries, error) {
+	return n.store.ListPendingBySession(ctx, targetSession)
+}
+
+// PendingDeliveryFor delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) PendingDeliveryFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*PendingDelivery, error) {
+	return n.store.PendingDeliveryFor(ctx, itemID)
+}
+
+// SetPendingDeliveryWaiting delegates and signals on success: the pending
+// state changed, so a live view re-reads.
+func (n *notifyingAttentionStore) SetPendingDeliveryWaiting(
+	ctx context.Context,
+	itemID ItemID,
+	reasonCode PendingReasonCode,
+	reason string,
+	nextAttemptAt *libtime.DateTime,
+) error {
+	if err := n.store.SetPendingDeliveryWaiting(
+		ctx, itemID, reasonCode, reason, nextAttemptAt,
+	); err != nil {
+		return err
+	}
+	n.notifier.Notify()
+	return nil
+}
+
+// MarkPendingDeliveryDelivered delegates and signals on success.
+func (n *notifyingAttentionStore) MarkPendingDeliveryDelivered(
+	ctx context.Context,
+	itemID ItemID,
+) error {
+	if err := n.store.MarkPendingDeliveryDelivered(ctx, itemID); err != nil {
+		return err
+	}
+	n.notifier.Notify()
+	return nil
+}
+
+// MarkPendingDeliveryCancelled delegates and signals on success.
+func (n *notifyingAttentionStore) MarkPendingDeliveryCancelled(
+	ctx context.Context,
+	itemID ItemID,
+) error {
+	if err := n.store.MarkPendingDeliveryCancelled(ctx, itemID); err != nil {
+		return err
+	}
+	n.notifier.Notify()
+	return nil
+}
+
+// MarkPendingDeliveryExpired delegates and signals on success.
+func (n *notifyingAttentionStore) MarkPendingDeliveryExpired(
+	ctx context.Context,
+	itemID ItemID,
+) error {
+	if err := n.store.MarkPendingDeliveryExpired(ctx, itemID); err != nil {
+		return err
+	}
+	n.notifier.Notify()
+	return nil
+}
+
+// ExpirePendingDeliveries delegates and signals when an entry expired.
+func (n *notifyingAttentionStore) ExpirePendingDeliveries(ctx context.Context) (int, error) {
+	count, err := n.store.ExpirePendingDeliveries(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		n.notifier.Notify()
+	}
+	return count, nil
+}
+
+// ReconcileBacklog delegates and signals when it re-armed anything: it is a
+// write path for the unconsumed backlog items.
+func (n *notifyingAttentionStore) ReconcileBacklog(
+	ctx context.Context,
+	w io.Writer,
+) (int, error) {
+	count, err := n.store.ReconcileBacklog(ctx, w)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		n.notifier.Notify()
+	}
+	return count, nil
 }

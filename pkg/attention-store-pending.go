@@ -1,0 +1,408 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg
+
+// This file holds the PENDING-DELIVERY store: the durable per-producer-session
+// index written in the same transaction as the answer (see
+// [[Attention Item Schema]] § Pending delivery). It lives beside
+// attention-store-impl.go rather than inside it because that file sits at the
+// repository's 2000-line ceiling.
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sort"
+
+	"github.com/bborbe/errors"
+	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+)
+
+// pendingDeliveryBucketName is the bucket the pending-delivery records live in.
+// It is a STORAGE layout, not a schema: the schema names the record, this names
+// where it is kept.
+var pendingDeliveryBucketName = libkv.NewBucketName("attention-pending-deliveries")
+
+// WithPendingDeliveryWriteHook installs a test seam that fails the
+// pending-delivery write inside the answer transaction. Nil in production.
+func WithPendingDeliveryWriteHook(hook func() error) AttentionStoreOption {
+	return pendingDeliveryWriteHookOption{hook: hook}
+}
+
+type pendingDeliveryWriteHookOption struct {
+	hook func() error
+}
+
+func (o pendingDeliveryWriteHookOption) applyAttentionStoreOption(store *attentionStore) {
+	store.pendingDeliveryWriteHook = o.hook
+}
+
+// writePendingDeliveryForAnswer writes (or clears) the pending-delivery entry
+// inside the answer transaction.
+//
+// ⚠️ It runs INSIDE the caller's write transaction: the answer and its
+// pending-delivery entry commit together, and a failure here aborts the whole
+// transaction, so an item can never carry an answer without its pending entry.
+//
+// ⚠️ Only the FIRST answer write creates the entry. The delivery arm's release
+// write is a second Answer on the same card and must not reset a pending entry
+// back to waiting.
+func (a *attentionStore) writePendingDeliveryForAnswer(
+	ctx context.Context,
+	tx libkv.Tx,
+	item Item,
+	now libtime.DateTime,
+	firstWrite bool,
+) error {
+	if !firstWrite {
+		return nil
+	}
+	if !answerCarriesDelivery(item) {
+		// Nothing to deliver: the existing `watcher:nothing-to-deliver` shapes
+		// write no pending-delivery entry.
+		if err := a.pendingDeliveries.Remove(ctx, tx, item.ItemID.String()); err != nil {
+			return errors.Wrap(ctx, err, "remove pending delivery failed")
+		}
+		return nil
+	}
+	if a.pendingDeliveryWriteHook != nil {
+		if err := a.pendingDeliveryWriteHook(); err != nil {
+			return errors.Wrap(ctx, err, "pending delivery write hook failed")
+		}
+	}
+	targetSession, ok := itemSessionID(ctx, item)
+	if !ok {
+		targetSession = string(item.ProducerID)
+	}
+	pending := PendingDelivery{
+		ItemID:        item.ItemID,
+		TargetSession: targetSession,
+		Status:        PendingWaiting,
+		ReasonCode:    PendingReasonDelivering,
+		NextAttemptAt: &now,
+		ExpiresAt:     PendingDeliveryExpiryFor(item),
+		AnsweredAt:    item.AnsweredAt,
+		UpdatedAt:     &now,
+	}
+	if err := pending.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate pending delivery failed")
+	}
+	if err := a.pendingDeliveries.Add(ctx, tx, item.ItemID.String(), pending); err != nil {
+		return errors.Wrap(ctx, err, "add pending delivery failed")
+	}
+	return nil
+}
+
+// ListPendingBySession returns the pending-delivery entries waiting for the
+// given producer session, in item-id order.
+func (a *attentionStore) ListPendingBySession(
+	ctx context.Context,
+	targetSession string,
+) (PendingDeliveries, error) {
+	var result PendingDeliveries
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.pendingDeliveries.Map(
+			ctx,
+			tx,
+			func(ctx context.Context, _ string, pending PendingDelivery) error {
+				if pending.TargetSession == targetSession && pending.Status == PendingWaiting {
+					result = append(result, pending)
+				}
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "list pending deliveries failed")
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ItemID < result[j].ItemID })
+	return result, nil
+}
+
+// PendingDeliveryFor returns the pending-delivery record for one item, or nil
+// when none exists.
+func (a *attentionStore) PendingDeliveryFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*PendingDelivery, error) {
+	var result *PendingDelivery
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
+		if err != nil {
+			if isNotFound(err) {
+				return nil
+			}
+			return errors.Wrap(ctx, err, "get pending delivery failed")
+		}
+		result = pending
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "pending delivery read failed")
+	}
+	return result, nil
+}
+
+// SetPendingDeliveryWaiting records that the answer is still waiting on the
+// named blocker, with the next attempt time.
+func (a *attentionStore) SetPendingDeliveryWaiting(
+	ctx context.Context,
+	itemID ItemID,
+	reasonCode PendingReasonCode,
+	reason string,
+	nextAttemptAt *libtime.DateTime,
+) error {
+	now := a.currentDateTimeGetter.Now()
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
+		if err != nil {
+			if isNotFound(err) {
+				return nil
+			}
+			return errors.Wrap(ctx, err, "get pending delivery failed")
+		}
+		if pending.Status != PendingWaiting {
+			return nil
+		}
+		pending.ReasonCode = reasonCode
+		pending.Reason = reason
+		pending.NextAttemptAt = nextAttemptAt
+		pending.UpdatedAt = &now
+		if err := pending.Validate(ctx); err != nil {
+			return errors.Wrap(ctx, err, "validate pending delivery failed")
+		}
+		return a.pendingDeliveries.Add(ctx, tx, itemID.String(), *pending)
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "set pending delivery waiting failed")
+	}
+	return nil
+}
+
+// MarkPendingDeliveryDelivered records that the pending answer reached its
+// producer session.
+func (a *attentionStore) MarkPendingDeliveryDelivered(
+	ctx context.Context,
+	itemID ItemID,
+) error {
+	return a.updatePendingDelivery(
+		ctx,
+		itemID,
+		func(pending *PendingDelivery, now libtime.DateTime) {
+			pending.Status = PendingDelivered
+			pending.ReasonCode = ""
+			pending.Reason = ""
+			pending.UpdatedAt = &now
+		},
+	)
+}
+
+// MarkPendingDeliveryCancelled records that the operator closed the card, so
+// the pending entry no longer waits for delivery.
+func (a *attentionStore) MarkPendingDeliveryCancelled(
+	ctx context.Context,
+	itemID ItemID,
+) error {
+	return a.updatePendingDelivery(
+		ctx,
+		itemID,
+		func(pending *PendingDelivery, now libtime.DateTime) {
+			pending.Status = PendingCancelled
+			pending.ReasonCode = ""
+			pending.Reason = ""
+			pending.UpdatedAt = &now
+		},
+	)
+}
+
+// MarkPendingDeliveryExpired records that a time-sensitive answer's validity
+// deadline passed before delivery. It is distinct from the attempt-record
+// outcome `expired`.
+func (a *attentionStore) MarkPendingDeliveryExpired(
+	ctx context.Context,
+	itemID ItemID,
+) error {
+	return a.updatePendingDelivery(
+		ctx,
+		itemID,
+		func(pending *PendingDelivery, now libtime.DateTime) {
+			pending.Status = PendingExpiredBeforeDelivery
+			pending.ReasonCode = PendingReasonAnswerExpired
+			pending.Reason = PendingReasonAnswerExpired.BoardText()
+			pending.UpdatedAt = &now
+		},
+	)
+}
+
+// updatePendingDelivery applies mutate to the item's pending-delivery record
+// inside a write transaction; a missing record is a no-op.
+func (a *attentionStore) updatePendingDelivery(
+	ctx context.Context,
+	itemID ItemID,
+	mutate func(pending *PendingDelivery, now libtime.DateTime),
+) error {
+	now := a.currentDateTimeGetter.Now()
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
+		if err != nil {
+			if isNotFound(err) {
+				return nil
+			}
+			return errors.Wrap(ctx, err, "get pending delivery failed")
+		}
+		mutate(pending, now)
+		if err := pending.Validate(ctx); err != nil {
+			return errors.Wrap(ctx, err, "validate pending delivery failed")
+		}
+		return a.pendingDeliveries.Add(ctx, tx, itemID.String(), *pending)
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "update pending delivery failed")
+	}
+	return nil
+}
+
+// ExpirePendingDeliveries moves every waiting pending-delivery entry whose
+// delivery deadline has passed to expired_before_delivery. It returns how many
+// entries expired.
+//
+// ⚠️ Only a time-sensitive answer carries a delivery deadline (ExpiresAt); an
+// ordinary message's entry has none and stays waiting past the item's own
+// expires_at.
+func (a *attentionStore) ExpirePendingDeliveries(ctx context.Context) (int, error) {
+	now := a.currentDateTimeGetter.Now()
+	expired := 0
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		expired = 0
+		return a.pendingDeliveries.Map(
+			ctx,
+			tx,
+			func(ctx context.Context, key string, pending PendingDelivery) error {
+				if pending.Status != PendingWaiting || pending.ExpiresAt == nil {
+					return nil
+				}
+				if now.Time().Before(pending.ExpiresAt.Time()) {
+					return nil
+				}
+				pending.Status = PendingExpiredBeforeDelivery
+				pending.ReasonCode = PendingReasonAnswerExpired
+				pending.Reason = PendingReasonAnswerExpired.BoardText()
+				pending.UpdatedAt = &now
+				if err := pending.Validate(ctx); err != nil {
+					return errors.Wrap(ctx, err, "validate pending delivery failed")
+				}
+				if err := a.pendingDeliveries.Add(ctx, tx, key, pending); err != nil {
+					return errors.Wrap(ctx, err, "expire pending delivery failed")
+				}
+				expired++
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "expire pending deliveries failed")
+	}
+	return expired, nil
+}
+
+// ReconcileBacklog walks the existing failed-delivery backlog and reports one
+// line per item: `item=<id> disposition=<redeliver|skip>`.
+//
+// A backlog item is CONSUMED when the store holds evidence the answer reached
+// its producer — the attempt record's outcome is `delivered`, the item's
+// answer_delivery is `delivered`, or the item was closed — and is UNCONSUMED
+// otherwise. An unconsumed item's pending-delivery entry is re-armed
+// (waiting, next attempt now) and a consumed one is skipped.
+func (a *attentionStore) ReconcileBacklog(
+	ctx context.Context,
+	w io.Writer,
+) (int, error) {
+	items, err := a.allStoredItems(ctx)
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "read items failed")
+	}
+	now := a.currentDateTimeGetter.Now()
+	reconciled := 0
+	for _, item := range items {
+		report, err := a.Delivery(ctx, item.ItemID)
+		if err != nil {
+			if errors.Is(err, ErrItemNotFound) {
+				continue
+			}
+			return 0, errors.Wrapf(ctx, err, "read delivery for %s failed", item.ItemID)
+		}
+		if report == nil || report.Status != FailedStatus {
+			continue
+		}
+		consumed := report.Outcome == DeliveredOutcome ||
+			item.AnswerDelivery == DeliveredAnswerDelivery ||
+			item.State == ClosedState
+		disposition := "redeliver"
+		if consumed {
+			disposition = "skip"
+		}
+		if _, err := fmt.Fprintf(w, "item=%s disposition=%s\n", item.ItemID, disposition); err != nil {
+			return 0, errors.Wrap(ctx, err, "write reconciliation line failed")
+		}
+		reconciled++
+		if consumed {
+			continue
+		}
+		if err := a.rearmPendingDelivery(ctx, item, now); err != nil {
+			return 0, err
+		}
+	}
+	return reconciled, nil
+}
+
+// rearmPendingDelivery re-arms an unconsumed backlog item's pending-delivery
+// entry (waiting, next attempt now), creating the entry if absent.
+func (a *attentionStore) rearmPendingDelivery(
+	ctx context.Context,
+	item Item,
+	now libtime.DateTime,
+) error {
+	targetSession, ok := itemSessionID(ctx, item)
+	if !ok {
+		targetSession = string(item.ProducerID)
+	}
+	pending := PendingDelivery{
+		ItemID:        item.ItemID,
+		TargetSession: targetSession,
+		Status:        PendingWaiting,
+		ReasonCode:    PendingReasonDelivering,
+		NextAttemptAt: &now,
+		ExpiresAt:     PendingDeliveryExpiryFor(item),
+		AnsweredAt:    item.AnsweredAt,
+		UpdatedAt:     &now,
+	}
+	if err := pending.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate pending delivery failed")
+	}
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.pendingDeliveries.Add(ctx, tx, item.ItemID.String(), pending)
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "rearm pending delivery failed")
+	}
+	return nil
+}
+
+// allStoredItems reads every item in the store bucket, including closed ones —
+// the reconciliation report must name a closed backlog item's disposition.
+func (a *attentionStore) allStoredItems(ctx context.Context) ([]Item, error) {
+	var items []Item
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.store.Map(ctx, tx, func(ctx context.Context, _ string, item Item) error {
+			items = append(items, item)
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "read all items failed")
+	}
+	return items, nil
+}

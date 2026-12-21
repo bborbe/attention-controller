@@ -166,6 +166,7 @@ func (a *application) addProbeModeJobs(
 			signaller,
 			claims,
 			probeDeliveryInterval,
+			nil,
 		)
 		glog.V(0).Infof(
 			"job=attention-watcher action=probe_mode_delivery registered=%s url=%s",
