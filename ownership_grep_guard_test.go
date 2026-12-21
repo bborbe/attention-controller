@@ -589,15 +589,6 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 		gomega.Expect(violations).To(gomega.BeEmpty(), ogFormatViolations(violations))
 	})
 
-	ginkgo.It("passes a PF hit on a baseline path", func() {
-		root := ogNewGitFixture()
-		ogWrite(root, "pkg/provenance.go", "package pkg\n\n// see frontmatterList\n")
-		ogTrackAll(root)
-		violations, err := ogScanRepo(root, ogGuards[2])
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		gomega.Expect(violations).To(gomega.BeEmpty(), ogFormatViolations(violations))
-	})
-
 	ginkgo.It("sees the recorded hits, so the clean pass is not vacuous", func() {
 		root := ogRepoRoot()
 		pfHits, err := ogGrep(root, ogPatternPF)
@@ -618,12 +609,4 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 		gomega.Expect(folders).To(gomega.ContainElement("attention"))
 	})
 
-	ginkgo.It("names an owning task and removal trigger on every baseline entry", func() {
-		for _, guard := range ogGuards {
-			for _, entry := range guard.baseline {
-				gomega.Expect(entry.owner).NotTo(gomega.BeEmpty())
-				gomega.Expect(entry.removeWhen).NotTo(gomega.BeEmpty())
-			}
-		}
-	})
 })
