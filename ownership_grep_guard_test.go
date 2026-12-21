@@ -84,18 +84,6 @@ var ogGuards = []ogGuard{
 	},
 	{
 		pattern: ogPatternPF,
-		baseline: []ogBaseline{
-			{
-				path:       "pkg/provenance.go",
-				owner:      "Remove the Two Frontmatter-Probe Comment Hits in attention-controller",
-				removeWhen: "remove when the two comment hits are reworded",
-			},
-			{
-				path:       "pkg/sweep-gate-owner.go",
-				owner:      "Remove the Two Frontmatter-Probe Comment Hits in attention-controller",
-				removeWhen: "remove when the two comment hits are reworded",
-			},
-		},
 	},
 }
 
@@ -614,13 +602,7 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 		root := ogRepoRoot()
 		pfHits, err := ogGrep(root, ogPatternPF)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
-		baselineHits := 0
-		for _, hit := range pfHits {
-			if hit.path == "pkg/provenance.go" || hit.path == "pkg/sweep-gate-owner.go" {
-				baselineHits++
-			}
-		}
-		gomega.Expect(baselineHits).NotTo(gomega.BeZero())
+		gomega.Expect(pfHits).To(gomega.BeEmpty())
 		psHits, err := ogGrep(root, ogPatternPS)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		gomega.Expect(len(psHits)).NotTo(gomega.BeZero())
