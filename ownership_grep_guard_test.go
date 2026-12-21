@@ -224,7 +224,7 @@ var (
 	ogPyOpenCall   = regexp.MustCompile(`\bopen\(`)
 	ogPyWriteMode  = regexp.MustCompile(`['"](?:w|a|wb|ab|x|xb)['"]`)
 	ogTsWriteCall  = regexp.MustCompile(`\b(?:writeFileSync|writeFile|appendFileSync|appendFile)\(`)
-	ogShWriteCall  = regexp.MustCompile(`(?:^|[^>&0-9])>>?\s*([^\s;|&)]+)`)
+	ogShWriteCall  = regexp.MustCompile(`(?:^|[^>&0-9-])>>?\s*([^\s;|&)]+)`)
 	ogDotWrite     = regexp.MustCompile(`\.(?:WriteString|Write|write_text|write)\(`)
 	ogIdentifier   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 )
@@ -313,10 +313,14 @@ func ogTsWriteExprs(content string) []string {
 }
 
 func ogShWriteExprs(content string) []string {
-	matches := ogShWriteCall.FindAllStringSubmatch(content, -1)
-	exprs := make([]string, 0, len(matches))
-	for _, match := range matches {
-		exprs = append(exprs, match[1])
+	var exprs []string
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		for _, match := range ogShWriteCall.FindAllStringSubmatch(line, -1) {
+			exprs = append(exprs, match[1])
+		}
 	}
 	return exprs
 }
@@ -555,6 +559,16 @@ func ogFuncBody(content, name string) (string, bool) {
 		return "", false
 	}
 	open := loc[1] - 1 + offset
+	end := ogBraceEnd(content, open)
+	if end < 0 {
+		return "", false
+	}
+	return content[loc[0] : end+1], true
+}
+
+// ogBraceEnd returns the index of the closing brace matching the opening brace
+// at open, ignoring strings and line comments, or -1.
+func ogBraceEnd(content string, open int) int {
 	depth := 0
 	inString := false
 	var quote byte
@@ -591,11 +605,11 @@ func ogFuncBody(content, name string) (string, bool) {
 		case '}':
 			depth--
 			if depth == 0 {
-				return content[loc[0] : i+1], true
+				return i
 			}
 		}
 	}
-	return "", false
+	return -1
 }
 
 func ogFormatViolations(violations []ogViolation) string {
@@ -665,6 +679,14 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 				"func plant(home string) error {\n"+
 				"\treturn os.WriteFile(filepath.Join(home, \".claude\", \"state\", "+
 				"\"worker-manager\", \"x.json\"), []byte(\"{}\"), 0o600)\n}\n"),
+		ginkgo.Entry("PS matches a Python write to a non-owned state folder", 1, "pkg/planted.py",
+			"import os\n\nwith open(os.path.expanduser(\"~/.claude/state/worker-manager/x.json\"), "+
+				"\"w\") as f:\n    f.write(\"{}\")\n"),
+		ginkgo.Entry("PS matches a TypeScript write to a non-owned state folder", 1, "web/planted.ts",
+			"import { writeFileSync } from \"fs\";\n"+
+				"writeFileSync(\"/home/u/.claude/state/worker-manager/x.json\", \"{}\");\n"),
+		ginkgo.Entry("PS matches a shell redirect to a non-owned state folder", 1, "scripts/planted.sh",
+			"#!/bin/sh\necho hi > ~/.claude/state/worker-manager/x.json\n"),
 		ginkgo.Entry("PF matches frontmatter parsing", 2, "pkg/planted.go",
 			"package pkg\n\nfunc ParseFrontmatter(s string) {}\n"),
 	)
