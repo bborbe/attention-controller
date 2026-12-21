@@ -635,6 +635,48 @@ var _ = Describe("approve-run executor", func() {
 		Expect(run_.calls).To(BeEmpty())
 	})
 
+	It("retries a parked board outcome bound to the answer it was parked for", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.listFunc = func(context.Context) ([]pkg.Item, error) {
+			return []pkg.Item{*card}, nil
+		}
+		key := stateKey("echo hi", dir)
+		itemID := card.ItemID.String()
+		parkedAt := libtime.DateTime(card.AnsweredAt.Time().Add(-time.Minute))
+		Expect(updateState(ctx, dir, key, func(record *state) {
+			record.ExecStates = map[string]execState{itemID: execStateCompleted}
+			record.PendingRecord = map[string]pendingRecord{itemID: {
+				Outcome:            pkg.CompletedOutcome,
+				Reason:             "exit code 0",
+				ExpectedAnsweredAt: &parkedAt,
+			}}
+		})).To(Succeed())
+
+		executorPass(ctx, newOptions())
+		Expect(store.attempts).To(HaveLen(1))
+		Expect(store.attempts[0].ExpectedAnsweredAt).NotTo(BeNil())
+		Expect(store.attempts[0].ExpectedAnsweredAt.Time().Equal(parkedAt.Time())).To(BeTrue(),
+			"the retry must bind to the answer the outcome was parked for, not the current one")
+		Expect(loadState(dir, key).PendingRecord).To(BeEmpty())
+	})
+
+	It("does not stamp pending_since when the approved command exits with code 4", func() {
+		card := approveRunCard("echo hi", dir, approveLabel)
+		store.getFunc = func(context.Context, pkg.ItemID) (*pkg.Item, error) {
+			return card, nil
+		}
+		run_.rc = exitPending
+		opts := newOptions()
+		opts.Cmd = "echo hi"
+		opts.Cwd = dir
+		opts.Wait = 0
+		opts.SessionID = "session-1"
+
+		Expect(run(ctx, opts)).To(Equal(exitPending))
+		Expect(loadState(dir, stateKey("echo hi", dir)).PendingSince).To(BeEmpty(),
+			"a command exiting 4 is not the helper's PENDING")
+	})
+
 	It("records a terminal failure for an approved card with no readable command", func() {
 		card := approveRunCard("echo hi", dir, approveLabel)
 		card.Payload = "no fenced block here"

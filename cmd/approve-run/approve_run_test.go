@@ -52,7 +52,9 @@ type fakeStore struct {
 	recordErr    error
 }
 
-// Delivery returns the configured report, or ErrItemNotFound when unset.
+// Delivery returns the configured report, or an absent-attempt report when
+// unset — the shape the store's attempt route returns for a card with no
+// attempt yet.
 func (s *fakeStore) Delivery(
 	ctx context.Context,
 	itemID pkg.ItemID,
@@ -60,7 +62,7 @@ func (s *fakeStore) Delivery(
 	if s.deliveryFunc != nil {
 		return s.deliveryFunc(ctx, itemID)
 	}
-	return nil, pkg.ErrItemNotFound
+	return &pkg.DeliveryReport{Status: pkg.NeverAttemptedStatus}, nil
 }
 
 // List returns the configured items, or an empty list.

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	berrors "github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/attention-controller/pkg"
 )
@@ -306,7 +307,13 @@ func retryPendingRecord(
 	if !ok {
 		return false
 	}
-	if err := executorRecord(ctx, opts, item, pending.Outcome, pending.Reason); err != nil {
+	// ⚠️ The retry is bound to the answer the outcome was parked for, never the
+	// card's current answer: a re-answered card must not receive the old
+	// outcome (the store refuses it as superseded and the parked record is
+	// dropped).
+	if err := executorRecordBound(
+		ctx, opts, item, pending.Outcome, pending.Reason, pending.ExpectedAnsweredAt,
+	); err != nil {
 		if errors.Is(err, errAnswerSuperseded) {
 			clearPendingRecord(ctx, opts, key, itemID)
 		}
@@ -319,8 +326,12 @@ func retryPendingRecord(
 // executorRefuseUnreadable records a terminal failure for an approved card
 // whose payload carries no readable command or cwd, once.
 func executorRefuseUnreadable(ctx context.Context, opts options, item *pkg.Item) {
-	if report, err := opts.Store.Delivery(ctx, item.ItemID); err == nil &&
-		executorTerminalOutcome(report) {
+	report, err := opts.Store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		// Unknown board state: do not record a second outcome; retry next pass.
+		return
+	}
+	if executorTerminalOutcome(report) {
 		return
 	}
 	if err := executorRecord(ctx, opts, item, pkg.FailedOutcome,
@@ -359,8 +370,13 @@ func reconcileConsumed(
 	if exec != execStateExecuting || execRunLockHeld(opts.StateDir, key, itemID) {
 		return
 	}
-	if report, err := opts.Store.Delivery(ctx, item.ItemID); err == nil &&
-		executorTerminalOutcome(report) {
+	report, err := opts.Store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		// The board state is unknown: fail closed rather than overwrite a possibly
+		// terminal outcome with a failed interrupted one; retry on the next pass.
+		return
+	}
+	if executorTerminalOutcome(report) {
 		executorSaveState(ctx, opts, key, itemID, execStateCompleted)
 		return
 	}
@@ -429,7 +445,11 @@ func executorSetState(
 			if record.PendingRecord == nil {
 				record.PendingRecord = map[string]pendingRecord{}
 			}
-			record.PendingRecord[itemID] = pendingRecord{Outcome: outcome, Reason: reason}
+			record.PendingRecord[itemID] = pendingRecord{
+				Outcome:            outcome,
+				Reason:             reason,
+				ExpectedAnsweredAt: item.AnsweredAt,
+			}
 		} else if record.PendingRecord != nil {
 			delete(record.PendingRecord, itemID)
 		}
@@ -457,6 +477,19 @@ func executorRecord(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 ) error {
+	return executorRecordBound(ctx, opts, item, outcome, reason, item.AnsweredAt)
+}
+
+// executorRecordBound writes one executor outcome bound to the answer the
+// outcome belongs to (a pending retry passes the answer it was parked for).
+func executorRecordBound(
+	ctx context.Context,
+	opts options,
+	item *pkg.Item,
+	outcome pkg.DeliveryOutcome,
+	reason string,
+	expectedAnsweredAt *libtime.DateTime,
+) error {
 	target := strings.TrimSpace(item.ProducerID.String())
 	return opts.Store.RecordAttempt(
 		ctx,
@@ -466,7 +499,7 @@ func executorRecord(
 		reason,
 		target,
 		executorIdentity,
-		item.AnsweredAt,
+		expectedAnsweredAt,
 	)
 }
 

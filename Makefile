@@ -349,11 +349,15 @@ install-approve-run:
 # this target only renders and loads its plist.
 APPROVE_EXECUTOR_PLIST ?= $(HOME)/Library/LaunchAgents/com.github.bborbe.attention-approve-executor.plist
 APPROVE_EXECUTOR_LOG ?= $(HOME)/Library/Logs/attention-approve-executor.log
+# The binary the launchd job runs: the local install when present, else the
+# brew-cask install (brew --prefix/bin, /opt/homebrew/bin, /usr/local/bin), so
+# the target works on a brew-cask-only machine and with make install-approve-run.
+APPROVE_EXECUTOR_BIN ?= $(shell for p in "$(INSTALL_APPROVE_RUN_BIN)" "$$(brew --prefix 2>/dev/null)/bin/attention-controller-approve-run" /opt/homebrew/bin/attention-controller-approve-run /usr/local/bin/attention-controller-approve-run; do [ -x "$$p" ] && { echo "$$p"; break; }; done)
 .PHONY: install-approve-executor
 install-approve-executor:
-	@test -x "$(INSTALL_APPROVE_RUN_BIN)" || { echo "approve-run binary not installed: $(INSTALL_APPROVE_RUN_BIN)" >&2; exit 1; }
+	@test -n "$(APPROVE_EXECUTOR_BIN)" && test -x "$(APPROVE_EXECUTOR_BIN)" || { echo "approve-run binary not installed: looked for $(INSTALL_APPROVE_RUN_BIN) and the brew-cask locations; install with brew install --cask attention-controller or make install-approve-run" >&2; exit 1; }
 	@mkdir -p "$(dir $(APPROVE_EXECUTOR_PLIST))"
-	sed -e 's|@APPROVE_EXECUTOR_BIN@|$(INSTALL_APPROVE_RUN_BIN)|g' \
+	sed -e 's|@APPROVE_EXECUTOR_BIN@|$(APPROVE_EXECUTOR_BIN)|g' \
 		-e 's|@APPROVE_EXECUTOR_LOG@|$(APPROVE_EXECUTOR_LOG)|g' \
 		launchd/com.github.bborbe.attention-approve-executor.plist > "$(APPROVE_EXECUTOR_PLIST)"
 	plutil -lint "$(APPROVE_EXECUTOR_PLIST)"

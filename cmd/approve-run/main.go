@@ -336,10 +336,12 @@ type state struct {
 	PendingRecord map[string]pendingRecord `json:"pending_record,omitempty"`
 }
 
-// pendingRecord is one board outcome awaiting retry.
+// pendingRecord is one board outcome awaiting retry, bound to the answer it was
+// parked for: a retry must not land against a different (re-answered) answer.
 type pendingRecord struct {
-	Outcome pkg.DeliveryOutcome `json:"outcome"`
-	Reason  string              `json:"reason,omitempty"`
+	Outcome            pkg.DeliveryOutcome `json:"outcome"`
+	Reason             string              `json:"reason,omitempty"`
+	ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
@@ -840,7 +842,7 @@ func waitAndRun(
 	wait, interval time.Duration,
 	sessionID string,
 	onApprove func(),
-) int {
+) (int, bool) {
 	deadline := opts.Clock.Now().Add(wait)
 	last := ""
 	for {
@@ -848,10 +850,10 @@ func waitAndRun(
 		if err != nil {
 			if errors.Is(err, pkg.ErrItemNotFound) {
 				fmt.Fprintf(opts.Stdout, "FAILED: no such item %s; nothing ran\n", itemID)
-				return exitStoreFailure
+				return exitStoreFailure, false
 			}
 			fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", err)
-			return exitStoreFailure
+			return exitStoreFailure, false
 		}
 
 		outcome, text := verdict(item)
@@ -860,7 +862,7 @@ func waitAndRun(
 		}
 		switch outcome {
 		case "approved":
-			return handleApproved(
+			rc := handleApproved(
 				ctx,
 				opts,
 				item,
@@ -871,6 +873,7 @@ func waitAndRun(
 				sessionID,
 				onApprove,
 			)
+			return rc, false
 		case "declined":
 			if managerDecline(item) {
 				fmt.Fprintf(
@@ -878,15 +881,15 @@ func waitAndRun(
 					"DECLINED (manager): %s -- nothing ran; no operator cooldown applied\n",
 					itemID,
 				)
-				return exitManagerDeclined
+				return exitManagerDeclined, false
 			}
 			fmt.Fprintf(opts.Stdout, "DECLINED: %s -- nothing ran\n", itemID)
-			return exitDeclined
+			return exitDeclined, false
 		case "hidden":
 			fmt.Fprintf(opts.Stdout, "HIDDEN: %s -- nothing ran\n", itemID)
-			return exitHidden
+			return exitHidden, false
 		case "mismatch":
-			return refuseCitation(opts, itemID, item, "mismatch", text)
+			return refuseCitation(opts, itemID, item, "mismatch", text), false
 		}
 
 		if outcome != last {
@@ -900,12 +903,12 @@ func waitAndRun(
 				itemID,
 				wait.Seconds(),
 			)
-			return exitPending
+			return exitPending, true
 		}
 		select {
 		case <-opts.Clock.Timer(interval):
 		case <-ctx.Done():
-			return exitStoreFailure
+			return exitStoreFailure, false
 		}
 	}
 }
@@ -1246,10 +1249,10 @@ func waitPostedCard(
 	key, itemID, cmd, payload string,
 	wait, interval time.Duration,
 ) int {
-	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+	rc, pending := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, payload)
 	})
-	markHelperDone(ctx, opts, key, itemID, rc == exitPending)
+	markHelperDone(ctx, opts, key, itemID, pending)
 	// Only an OPERATOR decline starts the cooldown. A manager decline returns
 	// exitManagerDeclined, so the worker's re-post to the operator is not
 	// suppressed by a cooldown meant for the operator (SC4's decline split).
@@ -1376,10 +1379,10 @@ func resumeCitedCard(
 		)
 		return exitRefused
 	}
-	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+	rc, pending := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
 	})
-	markHelperDone(ctx, opts, key, itemID, rc == exitPending)
+	markHelperDone(ctx, opts, key, itemID, pending)
 	return rc
 }
 
@@ -1506,7 +1509,7 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		}
 	}
 	expect := strings.TrimSpace(opts.Cmd)
-	rc := waitAndRun(
+	rc, pending := waitAndRun(
 		ctx,
 		opts,
 		itemID,
@@ -1518,7 +1521,7 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		onApprove,
 	)
 	if key != "" {
-		markHelperDone(ctx, opts, key, itemID, rc == exitPending)
+		markHelperDone(ctx, opts, key, itemID, pending)
 	}
 	return rc
 }

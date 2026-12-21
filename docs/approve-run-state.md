@@ -140,9 +140,20 @@ pass that sees `executing` + consumed reconciles the card to `interrupted` only
 when that lock is not held (the owner died), so a second executor never
 misreconciles a running command. The executor saves its local lifecycle state
 even when a board record fails, so a completed command is never reconciled to
-`interrupted`; the refused board outcome is parked in `pending_record` and
-retried on the next pass until it lands. The helper-lock probe fails closed on
-any unexpected error (only a missing lock file reads as no helper waiting).
+`interrupted`; the refused board outcome is parked in `pending_record` (bound to
+the answer it was parked for, never the card's current answer) and retried on
+the next pass until it lands — a re-answered card makes the store refuse the old
+retry as superseded and the parked record is dropped. The helper-lock probe
+fails closed on any unexpected error (only a missing lock file reads as no
+helper waiting), and crash reconciliation treats a failed delivery-report read
+as unknown and does not overwrite the board.
+
+The helper treats `PENDING` as a state of its wait, never as an exit code: a
+command that exits 4 does not stamp `pending_since`. `make
+install-approve-executor` resolves the binary from the local install
+(`~/.local/bin`) or the brew-cask locations (`brew --prefix/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`), so it works on a brew-cask-only
+machine.
 
 The helper fails closed on the same guards: it refuses to post or resume when
 it cannot take the key's helper lock (another helper is already waiting), and
