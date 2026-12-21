@@ -342,6 +342,32 @@ install-approve-run:
 		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-approve-run" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_APPROVE_RUN_BIN)"
 
+# Installs the approve-run executor's launchd job: the resident executor
+# (`attention-controller-approve-run -executor`) that runs an approve-run card
+# the operator answered `run it` on after the helper's wait elapsed. The binary
+# is the installed approve-run helper (brew cask or `make install-approve-run`);
+# this target only renders and loads its plist.
+APPROVE_EXECUTOR_PLIST ?= $(HOME)/Library/LaunchAgents/com.github.bborbe.attention-approve-executor.plist
+APPROVE_EXECUTOR_LOG ?= $(HOME)/Library/Logs/attention-approve-executor.log
+# The binary the launchd job runs: the local install when present, else the
+# brew-cask install (brew --prefix/bin, /opt/homebrew/bin, /usr/local/bin), so
+# the target works on a brew-cask-only machine and with make install-approve-run.
+APPROVE_EXECUTOR_BIN ?= $(shell for p in "$(INSTALL_APPROVE_RUN_BIN)" "$$(brew --prefix 2>/dev/null)/bin/attention-controller-approve-run" /opt/homebrew/bin/attention-controller-approve-run /usr/local/bin/attention-controller-approve-run; do [ -x "$$p" ] && { echo "$$p"; break; }; done)
+.PHONY: install-approve-executor
+install-approve-executor:
+	@test -n "$(APPROVE_EXECUTOR_BIN)" && test -x "$(APPROVE_EXECUTOR_BIN)" || { echo "approve-run binary not installed: looked for $(INSTALL_APPROVE_RUN_BIN) and the brew-cask locations; install with brew install --cask attention-controller or make install-approve-run" >&2; exit 1; }
+	@mkdir -p "$(dir $(APPROVE_EXECUTOR_PLIST))"
+	sed -e 's|@APPROVE_EXECUTOR_BIN@|$(APPROVE_EXECUTOR_BIN)|g' \
+		-e 's|@APPROVE_EXECUTOR_LOG@|$(APPROVE_EXECUTOR_LOG)|g' \
+		launchd/com.github.bborbe.attention-approve-executor.plist > "$(APPROVE_EXECUTOR_PLIST)"
+	plutil -lint "$(APPROVE_EXECUTOR_PLIST)"
+	-@launchctl bootout "gui/$(shell id -u)/com.github.bborbe.attention-approve-executor" 2>/dev/null
+	@for i in $$(seq 1 40); do \
+		launchctl print "gui/$(shell id -u)/com.github.bborbe.attention-approve-executor" >/dev/null 2>&1 || break; \
+		sleep 0.5; \
+	done
+	launchctl bootstrap "gui/$(shell id -u)" "$(APPROVE_EXECUTOR_PLIST)"
+
 # Builds, signs and installs ONLY the attention-ask client (the Go replacement
 # for attention-ask.py), so installing it never swaps the daemon binary. Mirrors
 # the approve-run staging block.

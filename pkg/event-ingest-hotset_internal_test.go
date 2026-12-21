@@ -144,6 +144,47 @@ var _ = Describe("eventIngestJob hot set", func() {
 		Expect(sink.openedItems()).To(Equal([]string{"cold2"}))
 	})
 
+	It(
+		"stats the hot set once per hot-scan interval and ingests hot-index names every tick",
+		func() {
+			writeFile("hot.events.jsonl", record("a", 100))
+			state := newEventIngestRunState()
+			Expect(job.fullPass(ctx, state)).To(Succeed())
+			Expect(sink.openedItems()).To(Equal([]string{"a"}))
+
+			// The first tick after a full pass stats the hot set (lastHotScan unset).
+			Expect(job.tick(ctx, state, false)).To(Succeed())
+			Expect(state.lastHotScan).NotTo(BeZero())
+
+			// A hot-set file that grows inside the interval is not seen yet...
+			writeFile("hot.events.jsonl", record("a", 100)+record("b", 101))
+			Expect(job.tick(ctx, state, false)).To(Succeed())
+			Expect(sink.openedItems()).To(Equal([]string{"a"}))
+
+			// ...until the interval elapses.
+			state.lastHotScan = time.Now().Add(-eventIngestHotScanInterval - time.Second)
+			Expect(job.tick(ctx, state, false)).To(Succeed())
+			Expect(sink.openedItems()).To(Equal([]string{"a", "b"}))
+		},
+	)
+
+	It("ingests a hot-index name on a tick that does not scan the hot set", func() {
+		writeFile("s1.events.jsonl", record("a", 100))
+		state := newEventIngestRunState()
+		Expect(job.fullPass(ctx, state)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"a"}))
+		// A hot scan runs on this tick, setting lastHotScan.
+		Expect(job.tick(ctx, state, false)).To(Succeed())
+		Expect(state.lastHotScan).NotTo(BeZero())
+
+		// The next tick does not scan the hot set; the hot-index line still
+		// brings the new record in.
+		writeFile("s1.events.jsonl", record("a", 100)+record("b", 101))
+		writeFile(eventIngestHotIndexFile, `{"session_id":"s1","ts":101}`+"\n")
+		Expect(job.tick(ctx, state, false)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"a", "b"}))
+	})
+
 	It("ignores a hot-index line that names no valid session", func() {
 		writeFile("s1.events.jsonl", record("a", 100))
 		state := newEventIngestRunState()

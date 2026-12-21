@@ -70,6 +70,18 @@ var _ = Describe("carryHold", func() {
 		Expect(attempt.Held.Carrier).To(Equal("tier-manager"))
 	})
 
+	// A legacy record carries the hold only in its top-level outcome/carrier
+	// (no Held sub-record) — the sticky tier-manager hold must cover it too.
+	It("keeps a legacy tier-manager hold when a later hold names another rule", func() {
+		existing := &DeliveryAttempt{Carrier: "tier-manager", Outcome: HeldOutcome}
+		attempt := &DeliveryAttempt{Carrier: "bash-denied-path", Outcome: HeldOutcome}
+
+		carryHold(existing, attempt, HeldOutcome)
+
+		Expect(attempt.Held).NotTo(BeNil())
+		Expect(attempt.Held.Carrier).To(Equal("tier-manager"))
+	})
+
 	It("clears the hold on a delivered write", func() {
 		existing := &DeliveryAttempt{Held: &DeliveryHold{Carrier: "tier-manager"}}
 		attempt := &DeliveryAttempt{Carrier: "watcher:attention-watcher", Outcome: DeliveredOutcome}

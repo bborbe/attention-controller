@@ -13,6 +13,7 @@ package handler
 import (
 	"context"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -150,6 +151,71 @@ var _ = Describe("boardRow.Undeliverable", func() {
 			State:  pkg.ClosedState,
 		})
 		Expect(row.Undeliverable()).To(BeFalse())
+	})
+
+	It("does not mark a held approved command-approval card undeliverable", func() {
+		answeredAt := libtime.NewCurrentDateTime().Now()
+		row := newBoardRow(
+			context.Background(),
+			pkg.Item{
+				ItemID:         "command-approval-card",
+				State:          pkg.OpenState,
+				AnsweredAt:     &answeredAt,
+				DedupKey:       pkg.DedupKey(pkg.CommandApprovalDedupPrefix + "key"),
+				InterruptClass: pkg.ApproveInterruptClass,
+			},
+			pkg.Provenance{},
+			&pkg.DeliveryReport{Status: pkg.NeverAttemptedStatus},
+			nil,
+			false,
+			"",
+			nil,
+			nil,
+		)
+		Expect(row.Undeliverable()).To(BeFalse(),
+			"a command-approval card is consumed by the approve-run consumer, never pane-delivered")
+	})
+
+	It("marks a command-approval card whose executor recorded failed as undeliverable", func() {
+		answeredAt := libtime.NewCurrentDateTime().Now()
+		row := newBoardRow(
+			context.Background(),
+			pkg.Item{
+				ItemID:         "command-approval-failed",
+				State:          pkg.OpenState,
+				AnsweredAt:     &answeredAt,
+				DedupKey:       pkg.DedupKey(pkg.CommandApprovalDedupPrefix + "key"),
+				InterruptClass: pkg.ApproveInterruptClass,
+			},
+			pkg.Provenance{},
+			&pkg.DeliveryReport{Status: pkg.FailedStatus},
+			nil,
+			false,
+			"",
+			nil,
+			nil,
+		)
+		Expect(row.Undeliverable()).To(BeTrue())
+	})
+
+	It("still marks a non-command-approval answered card never attempted as undeliverable", func() {
+		answeredAt := libtime.NewCurrentDateTime().Now()
+		row := newBoardRow(
+			context.Background(),
+			pkg.Item{
+				ItemID:     "plain-answered",
+				State:      pkg.OpenState,
+				AnsweredAt: &answeredAt,
+			},
+			pkg.Provenance{},
+			&pkg.DeliveryReport{Status: pkg.NeverAttemptedStatus},
+			nil,
+			false,
+			"",
+			nil,
+			nil,
+		)
+		Expect(row.Undeliverable()).To(BeTrue())
 	})
 })
 

@@ -148,6 +148,16 @@ func (r boardRow) Undeliverable() bool {
 	if r.AnsweredAt == nil {
 		return false
 	}
+	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
+	// or its executor, never delivered by a watcher arm, so `never_attempted` is
+	// its normal state until a consumer records an outcome — not a lost answer.
+	// Marking it undeliverable would paint the red failure badge on a healthy
+	// held card (approved, waiting for the executor) or a settled declined /
+	// hidden / skipped one. An executor-recorded `failed` outcome is a real
+	// failure and keeps its marker.
+	if pkg.IsCommandApprovalCard(r.Item) {
+		return r.DeliveryStatus == pkg.FailedStatus
+	}
 	return r.DeliveryStatus == pkg.FailedStatus ||
 		r.DeliveryStatus == pkg.NeverAttemptedStatus
 }

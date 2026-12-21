@@ -297,6 +297,23 @@ func (a *attentionStore) closeTarget(
 	); err != nil {
 		return nil, false, err
 	}
+	// A tier-manager held card's question reconciler close must wait out the
+	// answer grace window: the manager's in-memory answer ends the question, and
+	// the store write that records it waits out the same window and reposts with
+	// the live invocation claim. Closing inside the window makes that retry land
+	// on a closed card. See managerTierCloseDeferred.
+	if managerTierCloseDeferred(
+		*item, attempt, attemptErr, reason, a.currentDateTimeGetter.Now(),
+	) {
+		return nil, false, errors.Wrapf(
+			ctx,
+			ErrManagerTierCloseDeferred,
+			"item %s is held for a manager (rule=tier-manager) and inside the %s answer grace window; deferring the %s close",
+			itemID,
+			ManagerTierAnswerGrace,
+			reason,
+		)
+	}
 	return item, false, nil
 }
 

@@ -207,12 +207,19 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 		Expect(getErr).To(BeNil())
 		Expect(got.State).To(Equal(pkg.OpenState))
 
-		// Still open at its deadline: the refused close did not retire it later.
+		// The deadline arm: past expires_at an arm-less close is still refused,
+		// and only a reason-bearing close retires the gate.
 		Expect(got.ExpiresAt).NotTo(BeNil())
 		now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
+		_, err = store.Close(ctx, item.ItemID, "", nil)
+		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
 		still, stillErr := store.Get(ctx, item.ItemID)
 		Expect(stillErr).To(BeNil())
 		Expect(still.State).To(Equal(pkg.OpenState))
+		closed, closeErr := store.CloseWithReason(ctx, item.ItemID, pkg.QuestionClosedCloseReason)
+		Expect(closeErr).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
 	})
 
 	// Residual mechanism 2 (measured 2026-12-21, 3 of 15 premature closes): the
@@ -239,11 +246,18 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 		Expect(getErr).To(BeNil())
 		Expect(got.State).To(Equal(pkg.OpenState))
 
-		// Still open at its deadline: the refused close did not retire it later.
+		// The deadline arm: past expires_at an arm-less close is still refused,
+		// and only a reason-bearing close retires the gate.
 		Expect(got.ExpiresAt).NotTo(BeNil())
 		now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
+		_, err = store.Close(ctx, item.ItemID, "", nil)
+		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
 		still, stillErr := store.Get(ctx, item.ItemID)
 		Expect(stillErr).To(BeNil())
 		Expect(still.State).To(Equal(pkg.OpenState))
+		closed, closeErr := store.CloseWithReason(ctx, item.ItemID, pkg.QuestionClosedCloseReason)
+		Expect(closeErr).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
 	})
 })

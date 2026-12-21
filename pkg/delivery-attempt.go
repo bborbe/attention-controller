@@ -72,6 +72,23 @@ const (
 	// (2026-12-11: 3 cards read `carrier claude-wrapper:board:park-gone reported
 	// failed without a reason`).
 	ExpiredOutcome DeliveryOutcome = "expired"
+	// ApprovedOutcome is an approve-run card the operator answered `run it`:
+	// the command is queued for the approve-run executor. Written before the
+	// command runs, so a card whose command never ran never reads `delivered`.
+	ApprovedOutcome DeliveryOutcome = "approved"
+	// AcceptedOutcome is the approve-run executor claiming the answered card.
+	AcceptedOutcome DeliveryOutcome = "accepted"
+	// ExecutingOutcome is the approve-run executor starting the command.
+	ExecutingOutcome DeliveryOutcome = "executing"
+	// CompletedOutcome is the approve-run executor observing the command exit;
+	// the exit code is carried in the attempt's reason.
+	CompletedOutcome DeliveryOutcome = "completed"
+	// DeclinedOutcome is a command-approval card the operator answered
+	// something other than `run it` (declined, hidden or skipped): nothing runs,
+	// so the answer needs no delivery. The record exists so the card does not
+	// read `never_attempted` (no arm ever looked) and the lost-answer metric
+	// does not count a deliberately declined answer as lost.
+	DeclinedOutcome DeliveryOutcome = "declined"
 )
 
 // DeliveryOutcomes is a collection of DeliveryOutcome.
@@ -84,6 +101,11 @@ var AvailableDeliveryOutcomes = DeliveryOutcomes{
 	HeldOutcome,
 	RetriedOutcome,
 	ExpiredOutcome,
+	ApprovedOutcome,
+	AcceptedOutcome,
+	ExecutingOutcome,
+	CompletedOutcome,
+	DeclinedOutcome,
 }
 
 // String returns the outcome as a string.
@@ -151,7 +173,8 @@ const (
 	RetryingStatus DeliveryStatus = "retrying"
 	// AcceptedStatus is an attempt record whose arm handed the answer to the
 	// session's own process and saw it ACCEPTED, but has not yet confirmed that
-	// the gate was released.
+	// the gate was released — or, for an approve-run card, the executor's
+	// `accepted` outcome claiming the answered card before the command starts.
 	//
 	// ⚠️ It is not RetryingStatus. A retry means the answer has not landed
 	// anywhere; an accepted answer is inside the wrapper and only the release
@@ -180,6 +203,18 @@ const (
 	// on correct behaviour and trained the operator to ignore it (2026-12-11: 11
 	// of the board's 14 `failed` cards were exactly this).
 	NotDeliverableStatus DeliveryStatus = "not_deliverable"
+	// ApprovedStatus is an approve-run card the operator answered `run it` and
+	// the executor has not yet accepted.
+	ApprovedStatus DeliveryStatus = "approved"
+	// ExecutingStatus is an approve-run card whose command the executor has
+	// started and not yet seen exit.
+	ExecutingStatus DeliveryStatus = "executing"
+	// CompletedStatus is an approve-run card whose command the executor saw
+	// exit (the exit code is in the attempt's reason).
+	CompletedStatus DeliveryStatus = "completed"
+	// DeclinedStatus is a command-approval card the operator answered something
+	// other than `run it`: nothing runs, so there is nothing to deliver.
+	DeclinedStatus DeliveryStatus = "declined"
 )
 
 // DeliveryTrailEpoch is the instant the delivery-attempt record first shipped.
@@ -421,8 +456,14 @@ func (d DeliveryAttempt) Validate(ctx context.Context) error {
 // ⚠️ It carries the DERIVED status rather than the raw record, so a caller
 // never has to know the epoch rule to read an answer's fate.
 type DeliveryReport struct {
-	ItemID      ItemID            `json:"item_id"`
-	Status      DeliveryStatus    `json:"status"`
+	ItemID ItemID         `json:"item_id"`
+	Status DeliveryStatus `json:"status"`
+	// Outcome is the effective attempt outcome the report was derived from,
+	// before the status classification — which can override Status from the
+	// item's shape (for example `not_deliverable`). Empty when no attempt was
+	// recorded. A reader that must tell a terminal consumer outcome from an
+	// in-flight one reads Outcome, never the shape-overridable Status.
+	Outcome     DeliveryOutcome   `json:"outcome,omitempty"`
 	Carrier     string            `json:"carrier,omitempty"`
 	AttemptedAt *libtime.DateTime `json:"attempted_at,omitempty"`
 	// TargetSession is the session the effective attempt resolved and typed

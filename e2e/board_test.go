@@ -474,7 +474,7 @@ func startBinary(port int) error {
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return waitReady(deadline)
+				return waitReady(baseURL, deadline)
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -484,18 +484,42 @@ func startBinary(port int) error {
 
 // waitReady polls /readiness until the binary's init steps have finished.
 // /healthz answers 200 while the store is still opening, and every API route
-// answers 503 {"status":"starting"} until then, so seeding the ledger straight
-// after /healthz raced that window.
-func waitReady(deadline time.Time) error {
-	for time.Now().Before(deadline) {
+// answers 503 {"status":"starting","step":…} until then, so seeding the ledger
+// straight after /healthz raced that window.
+//
+// On timeout the error names the init step the startup gate last reported as
+// pending and how long the wait ran — a bare "did not become ready" reads as a
+// defect in the branch under test rather than an environment failure.
+func waitReady(baseURL string, deadline time.Time) error {
+	start := time.Now()
+	step := ""
+	for {
 		resp, err := http.Get(baseURL + "readiness")
 		if err == nil {
+			body, readErr := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
+			if readErr == nil {
+				var starting struct {
+					Step string `json:"step"`
+				}
+				if json.Unmarshal(body, &starting) == nil && starting.Step != "" {
+					step = starting.Step
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			break
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if step != "" {
+		return fmt.Errorf(
+			"binary did not become ready at %s: init step %s still running after %s",
+			baseURL, step, time.Since(start).Round(time.Millisecond),
+		)
 	}
 	return fmt.Errorf("binary did not become ready at %s", baseURL)
 }

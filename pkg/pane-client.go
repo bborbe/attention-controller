@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -72,6 +73,67 @@ func (c *PaneClient) List(ctx context.Context) (map[int]Pane, error) {
 		byID[pane.PaneID] = pane
 	}
 	return byID, nil
+}
+
+// SessionPaneResult is the wrapper's answer to "which pane holds this session's terminal".
+type SessionPaneResult struct {
+	PaneID int
+	Found  bool
+	Reason string
+}
+
+// SessionPane asks the wrapper which pane holds the session's terminal. The
+// wrapper resolves a dtach-wrapped session through its dtach attach client, which
+// the local tty-equality join cannot do.
+func (c *PaneClient) SessionPane(
+	ctx context.Context,
+	sessionID string,
+) (SessionPaneResult, error) {
+	if c.baseURL == "" {
+		return SessionPaneResult{}, errors.New(
+			ctx,
+			"no claude-wrapper configured (ATTENTION_WRAPPER_URL unset)",
+		)
+	}
+	path := "/api/1.0/sessions/" + url.PathEscape(sessionID) + "/pane"
+	status, body, err := c.get(ctx, path)
+	if err != nil {
+		return SessionPaneResult{}, errors.Wrapf(ctx, err, "session pane %s failed", sessionID)
+	}
+	if status == http.StatusNotFound {
+		var envelope struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(body, &envelope)
+		return SessionPaneResult{Found: false, Reason: envelope.Error.Message}, nil
+	}
+	if status != http.StatusOK {
+		return SessionPaneResult{}, errors.Errorf(
+			ctx,
+			"session pane %s answered %d",
+			sessionID,
+			status,
+		)
+	}
+	var envelope struct {
+		PaneID string `json:"pane_id"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return SessionPaneResult{}, errors.Wrapf(ctx, err, "parse session pane %s failed", sessionID)
+	}
+	paneID, err := strconv.Atoi(envelope.PaneID)
+	if err != nil {
+		return SessionPaneResult{}, errors.Wrapf(
+			ctx,
+			err,
+			"session pane %s returned non-numeric pane_id %q",
+			sessionID,
+			envelope.PaneID,
+		)
+	}
+	return SessionPaneResult{PaneID: paneID, Found: true}, nil
 }
 
 // Activate brings the pane forward through the wrapper's cross-window raise.

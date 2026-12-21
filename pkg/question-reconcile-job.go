@@ -18,6 +18,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/bborbe/errors"
 	"github.com/bborbe/run"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -235,6 +236,17 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		return true, true
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
+		// ⚠️ A tier-manager held card's close is DEFERRED until its answer grace
+		// window elapses, so the grace-window answer retry can land while the
+		// claim is live. Not an error: the next pass closes it if still
+		// unanswered.
+		if errors.Is(err, ErrManagerTierCloseDeferred) {
+			glog.V(2).Infof(
+				"job=%s action=close_deferred item=%s question=%s reason=%s",
+				questionReconcileJobName, item.ItemID, item.QuestionID, reason,
+			)
+			return true, false
+		}
 		glog.Errorf(
 			"job=%s action=close_error item=%s reason=%s error=%v",
 			questionReconcileJobName, item.ItemID, reason, err,
