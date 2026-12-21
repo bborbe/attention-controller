@@ -197,6 +197,12 @@ a question. The join is that exact identity, never a
 time window: a record that still shows an earlier question, or has moved on to a later one, carries
 a different id and lends nothing.
 
+Both creation-time joins are lag-tolerant. The wrapper probe is re-tried every 250 ms for up to 5 s
+while the ask is younger than `gateAskLag`, and the tab record is re-read on the same cadence and
+deadline until it names the event's item — a record that already shows a question opened after the
+ask is the record moving on, not lag, and stops the retry at once. One deadline bounds both binds,
+so the serial ingest pass is held at most once per event.
+
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the
