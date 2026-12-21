@@ -311,29 +311,50 @@ var _ = Describe("operator-tier message card", func() {
 	})
 
 	Describe("exclusions", func() {
-		It("does not govern a permission card", func() {
-			item, err := store.Push(ctx, pkg.PushRequest{
-				ProducerID:      "session-a",
-				ProducerKind:    pkg.SessionProducerKind,
-				LivenessRef:     pkg.LivenessRef("session:session-a"),
-				DedupKey:        "permission-gate",
-				InterruptClass:  pkg.ApproveInterruptClass,
-				Payload:         pkg.Payload("deploy prod?"),
-				AnswerMechanism: pkg.PermissionAnswerMechanism,
-			})
-			Expect(err).To(BeNil())
-			answered, err := store.Answer(
-				ctx,
-				item.ItemID,
-				"supervisor:gate-answerer",
-				"",
-				pkg.AllowDecision,
-				nil,
-				nil,
-				nil,
+		It(
+			"governs a permission card by its stored target: an operator target refuses a lower arm",
+			func() {
+				// No classifier attached → the store's fail-closed verdict keeps the
+				// card on the operator (Target = operator). The permission mechanism is
+				// not an exemption from the operator tier: a lower arm may not answer it.
+				// The manager-tier positive control (classifier verdict manager →
+				// Target = goal:Some Goal → the manager answer lands) lives in
+				// permission-operator-tier_test.go.
+				item, err := store.Push(ctx, pkg.PushRequest{
+					ProducerID:      "session-a",
+					ProducerKind:    pkg.SessionProducerKind,
+					LivenessRef:     pkg.LivenessRef("session:session-a"),
+					DedupKey:        "permission-gate",
+					InterruptClass:  pkg.ApproveInterruptClass,
+					Payload:         pkg.Payload("deploy prod?"),
+					AnswerMechanism: pkg.PermissionAnswerMechanism,
+				})
+				Expect(err).To(BeNil())
+				Expect(item.Target).To(Equal(pkg.OperatorTarget))
+				_, err = store.Answer(
+					ctx,
+					item.ItemID,
+					"supervisor:gate-answerer",
+					"",
+					pkg.AllowDecision,
+					nil,
+					nil,
+					nil,
+				)
+				Expect(errors.Is(err, pkg.ErrOperatorTierLowerArm)).To(BeTrue())
+			},
+		)
+
+		It("still does not govern an ack card", func() {
+			item := push(
+				pkg.AckInterruptClass,
+				pkg.SessionProducerKind,
+				"context at 500k tokens",
+				"ack-governed",
 			)
+			closed, err := store.Close(ctx, item.ItemID, "supervisor:goal-manager", nil)
 			Expect(err).To(BeNil())
-			Expect(answered.AnsweredBy).To(Equal("supervisor:gate-answerer"))
+			Expect(closed.State).To(Equal(pkg.ClosedState))
 		})
 	})
 })

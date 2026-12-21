@@ -331,9 +331,11 @@ var _ = Describe("the held answer", func() {
 
 		// Another arm answers it through the API while the board is holding. A
 		// permission card carries a verdict, not text: an answer without a
-		// decision cannot be delivered and would leave the item open.
+		// decision cannot be delivered and would leave the item open. The arm is
+		// the operator's: the fixture is OperatorOnly and an operator-target
+		// permission card refuses a lower arm (operator-tier gate).
 		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
-			"answered_by": "e2e",
+			"answered_by": "operator",
 			"decision":    "allow",
 		})
 

@@ -52,6 +52,7 @@ var _ = Describe("AttentionClaimHandler", func() {
 			liveness,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
+			managerTierStoreOptions()...,
 		)
 		claims = pkg.NewClaimStore(db, libtime.NewCurrentDateTime())
 		answerHandler = handler.NewAttentionAnswerHandler(store)

@@ -819,9 +819,11 @@ var _ = Describe("an answer given on the rendered board", func() {
 
 		// Another arm answers first. This is the lost race the ALREADY_ANSWERED
 		// classifier exists for, and it is driven through the API rather than
-		// fabricated, so the envelope is one the store really emits.
+		// fabricated, so the envelope is one the store really emits. The arm is
+		// the operator's: the fixture is OperatorOnly and an operator-target
+		// permission card refuses a lower arm (operator-tier gate).
 		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
-			"answered_by": "e2e-other-arm",
+			"answered_by": "operator",
 			"decision":    "allow",
 		})
 

@@ -49,6 +49,7 @@ var _ = Describe("Attention flag handlers", func() {
 			sessionLivenessChecker,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
+			managerTierStoreOptions()...,
 		)
 		flagHandler = handler.NewAttentionFlagHandler(store)
 		unflagHandler = handler.NewAttentionUnflagHandler(store)
