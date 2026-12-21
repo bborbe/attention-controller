@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -168,5 +169,58 @@ var _ = Describe("who-needs-me cached directory listing", func() {
 		Expect(reader.loadNeeds(ctx, now, nil, false)).To(BeEmpty())
 		Expect(reader.loadNeeds(ctx, now, nil, false)).To(HaveLen(1))
 		Expect(calls).To(Equal(2))
+	})
+
+	It("reuses the listing the event-ingest full pass took instead of scanning", func() {
+		stateDir := GinkgoT().TempDir()
+		writeLatencyFile(
+			filepath.Join(stateDir, "s1.events.jsonl"),
+			latencyEvent("s1", "a1", "", "gate", now.Unix())+"\n",
+		)
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		scans := 0
+		orig := reader.caches.scanDir
+		reader.caches.scanDir = func(ctx context.Context, dir string) ([]dirScanEntry, error) {
+			scans++
+			return orig(ctx, dir)
+		}
+
+		// The event-ingest full pass refreshes the shared listing.
+		_, _, err := sharedStateDirListing(stateDir).refresh(ctx, stateDir, now, nil)
+		Expect(err).To(BeNil())
+
+		Expect(reader.loadNeeds(ctx, now.Add(time.Second), nil, false)).To(HaveLen(1))
+		Expect(scans).To(Equal(0),
+			"a request inside the full-pass listing's age must not scan the directory")
+	})
+
+	It("sees an event log named in hot.jsonl created after the listing was taken", func() {
+		stateDir := GinkgoT().TempDir()
+		writeLatencyFile(
+			filepath.Join(stateDir, "s1.events.jsonl"),
+			latencyEvent("s1", "a1", "", "gate", now.Unix())+"\n",
+		)
+		reader := whoNeedsMeLatencyReader(stateDir, GinkgoT().TempDir(), now)
+		scans := 0
+		orig := reader.caches.scanDir
+		reader.caches.scanDir = func(ctx context.Context, dir string) ([]dirScanEntry, error) {
+			scans++
+			return orig(ctx, dir)
+		}
+		_, _, err := sharedStateDirListing(stateDir).refresh(ctx, stateDir, now, nil)
+		Expect(err).To(BeNil())
+
+		writeLatencyFile(
+			filepath.Join(stateDir, "s2.events.jsonl"),
+			latencyEvent("s2", "b1", "", "new gate", now.Unix())+"\n",
+		)
+		writeLatencyFile(
+			filepath.Join(stateDir, eventIngestHotIndexFile),
+			fmt.Sprintf(`{"session_id":"s2","ts":%d}`+"\n", now.Unix()),
+		)
+
+		Expect(reader.loadNeeds(ctx, now.Add(time.Second), nil, false)).To(HaveLen(2))
+		Expect(scans).To(Equal(0),
+			"the hot index merge must stat only the named log, not rescan the directory")
 	})
 })

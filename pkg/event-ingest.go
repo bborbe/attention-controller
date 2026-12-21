@@ -537,9 +537,22 @@ func (j *eventIngestJob) ingestAll(
 	if j.stateDir == "" {
 		return nil, nil, nil, nil
 	}
-	entries, err := scanEventLogEntries(ctx, j.stateDir)
+	// ⚠️ The full pass refreshes the shared state-dir listing rather than its
+	// own private scan: the who-needs-me read reuses this listing instead of
+	// paying a second getattrlistbulk over the same ~9k entries (0.16 s per
+	// request measured 2026-12-21).
+	all, _, err := sharedStateDirListing(j.stateDir).refresh(
+		ctx, j.stateDir, time.Now(), nil,
+	)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, nil, nil
+		}
 		return nil, nil, nil, errors.Wrap(ctx, err, "list event logs failed")
+	}
+	entries, err := filterEventLogEntries(ctx, all)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if len(entries) == 0 {
 		return nil, nil, nil, nil

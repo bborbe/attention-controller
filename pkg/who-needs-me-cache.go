@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,23 +32,18 @@ const (
 	// whoNeedsMeTaskCacheTTL bounds a cached vault-api task list (path -> status),
 	// so a burst of records does not list the vault once per record.
 	whoNeedsMeTaskCacheTTL = 30 * time.Second
-	// whoNeedsMeDirCacheTTL bounds how stale a cached directory listing may be.
-	// The listing is cached for the TTL alone (a directory-mtime move does not
-	// invalidate it) and the feed is memoised for whoNeedsMeFeedTTL, so a
-	// rebuild within 30 s reuses the ~9k-entry state-dir scan (0.15 s measured
-	// 2026-12-21).
-	whoNeedsMeDirCacheTTL = 30 * time.Second
+	// whoNeedsMeDirCacheTTL bounds how stale the shared state-dir listing may
+	// be. The listing is the one the event-ingest full pass refreshes every
+	// eventIngestFullPassInterval (300 s), so a who-needs-me read reuses it
+	// instead of paying a getattrlistbulk over ~9k entries (0.16 s measured
+	// 2026-12-21). A created, removed or renamed `.tool.json` / `.needs.json`
+	// marker is therefore visible within 300 s; a new event log is seen sooner
+	// because its session id lands in hot.jsonl and mergeHotEventLogs stats it.
+	whoNeedsMeDirCacheTTL = 300 * time.Second
 	// whoNeedsMeCacheMaxEntries bounds each per-key cache so a long-lived
 	// process cannot accumulate an entry per session ever seen.
 	whoNeedsMeCacheMaxEntries = 4096
 )
-
-// dirListCacheEntry is one cached bulk directory scan and the clock reading it
-// was taken at.
-type dirListCacheEntry struct {
-	entries []dirScanEntry
-	at      time.Time
-}
 
 // turnCacheEntry is one cached transcript-tail verdict.
 type turnCacheEntry struct {
@@ -122,7 +116,6 @@ type whoNeedsMeCaches struct {
 	posted     map[string]postedCacheEntry
 	fileEvents map[string]fileEventsCacheEntry
 	eventLogs  map[string]eventLogFoldEntry
-	dirLists   map[string]dirListCacheEntry
 	vaultTasks vaultTasksEntry
 	client     vaultapi.Client
 	vaultName  string
@@ -140,7 +133,6 @@ func newWhoNeedsMeCaches(client vaultapi.Client, vaultName string) *whoNeedsMeCa
 		posted:     map[string]postedCacheEntry{},
 		fileEvents: map[string]fileEventsCacheEntry{},
 		eventLogs:  map[string]eventLogFoldEntry{},
-		dirLists:   map[string]dirListCacheEntry{},
 		client:     client,
 		vaultName:  vaultName,
 		readTurn:   readCloserTurnTail,
@@ -177,24 +169,94 @@ func (c *whoNeedsMeCaches) cachedDirEntries(
 	if dir == "" {
 		return nil
 	}
-	c.mu.Lock()
-	entry, ok := c.dirLists[dir]
-	c.mu.Unlock()
-	if ok && now.Sub(entry.at) < whoNeedsMeDirCacheTTL {
-		return entry.entries
-	}
-	entries, err := c.scanDir(ctx, dir)
+	entries, at, err := sharedStateDirListing(dir).entries(
+		ctx, dir, now, whoNeedsMeDirCacheTTL, c.scanDir,
+	)
 	if err != nil {
 		return nil
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	c.mu.Lock()
-	c.dirLists[dir] = dirListCacheEntry{
-		entries: entries,
-		at:      now,
+	return c.mergeHotEventLogs(ctx, dir, entries, at)
+}
+
+// mergeHotEventLogs adds the event logs whose session ids the hook appended to
+// hot.jsonl since the shared listing was taken. The listing is refreshed by the
+// event-ingest full pass every eventIngestFullPassInterval (300 s), so without
+// this a brand-new session's log would be invisible to the who-needs-me read
+// until the next full pass. Each named log is stat-ed directly (a few files,
+// not a directory walk). The cached listing slice is never mutated: a change
+// returns a fresh copy.
+func (c *whoNeedsMeCaches) mergeHotEventLogs(
+	ctx context.Context,
+	dir string,
+	entries []dirScanEntry,
+	since time.Time,
+) []dirScanEntry {
+	path := filepath.Join(dir, eventIngestHotIndexFile)
+	fh, err := os.Open(path)
+	if err != nil {
+		return entries
 	}
-	c.mu.Unlock()
-	return entries
+	defer fh.Close()
+	scanner := newLineScanner(fh)
+	seen := map[string]struct{}{}
+	additions := make([]dirScanEntry, 0, 8)
+	for scanner.Scan() {
+		if err := checkCanceled(ctx); err != nil {
+			return entries
+		}
+		var record struct {
+			SessionID string  `json:"session_id"`
+			TS        float64 `json:"ts"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+			continue
+		}
+		if record.SessionID == "" || record.TS < float64(since.Unix()) {
+			continue
+		}
+		if _, ok := seen[record.SessionID]; ok {
+			continue
+		}
+		seen[record.SessionID] = struct{}{}
+		name := record.SessionID + ".events.jsonl"
+		info, err := c.stat(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		additions = append(additions, dirScanEntry{
+			Name:      name,
+			Size:      info.Size(),
+			ModTime:   info.ModTime(),
+			sizeKnown: true,
+		})
+	}
+	if len(additions) == 0 {
+		return entries
+	}
+	return mergeDirEntries(entries, additions)
+}
+
+// mergeDirEntries returns entries with additions replacing same-named entries
+// whose size or mtime differ, or appended when absent. entries is not mutated.
+func mergeDirEntries(entries []dirScanEntry, additions []dirScanEntry) []dirScanEntry {
+	out := make([]dirScanEntry, len(entries), len(entries)+len(additions))
+	copy(out, entries)
+	index := make(map[string]int, len(out))
+	for i, entry := range out {
+		index[entry.Name] = i
+	}
+	for _, addition := range additions {
+		if i, ok := index[addition.Name]; ok {
+			if out[i].Size == addition.Size && out[i].ModTime.Equal(addition.ModTime) {
+				continue
+			}
+			out[i] = addition
+			continue
+		}
+		index[addition.Name] = len(out)
+		out = append(out, addition)
+	}
+	return out
 }
 
 // turnAfterCloserCached answers turnAfterCloser for a session, reading the
