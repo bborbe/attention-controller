@@ -18,11 +18,10 @@ import (
 	"github.com/onsi/gomega"
 )
 
-// This file is the CI guard for the goal's three ownership-grep patterns:
+// This file is the CI guard for the three ownership-grep patterns:
 // PW (`wezterm cli`), PS (state-root writes) and PF (frontmatter parsing).
-// It fails the build when a non-exempt file matches a pattern, so the zero in
-// [[The Ownership Grep Returns Zero Hits in Every Repo]] cannot be reopened by
-// a new non-owner match.
+// It fails the build when a non-exempt file matches a pattern, so a new
+// non-owner match cannot reopen the zero.
 //
 // The guard lives in a *_test.go file on purpose: the canonical EX exclusion
 // set excludes *_test.go, so the guard's own pattern literals are never hits.
@@ -51,17 +50,9 @@ var ogPathspecs = []string{
 	":(exclude,glob)**/*.spec.ts",
 }
 
-// ogExemption is a permanent exemption named by the goal's SC3.
+// ogExemption is a permanent, path-keyed exemption.
 type ogExemption struct {
 	path string
-}
-
-// ogBaseline is a dated baseline entry: a non-exempt hit still present when the
-// guard lands, naming the task that owns its removal.
-type ogBaseline struct {
-	path       string
-	owner      string
-	removeWhen string
 }
 
 // ogGuard is one pattern guard.
@@ -72,7 +63,6 @@ type ogGuard struct {
 	// one of them is allowed by the PS write-primitive probe.
 	ownedFolders []string
 	exemptions   []ogExemption
-	baseline     []ogBaseline
 }
 
 var ogGuards = []ogGuard{
@@ -115,11 +105,6 @@ func ogGuardName(pattern string) string {
 func ogAllowed(guard ogGuard, path string) bool {
 	for _, exemption := range guard.exemptions {
 		if exemption.path == path {
-			return true
-		}
-	}
-	for _, entry := range guard.baseline {
-		if entry.path == path {
 			return true
 		}
 	}
@@ -234,10 +219,11 @@ var (
 	ogFolderInPath = regexp.MustCompile(`\.claude/state/([A-Za-z0-9_-]+)`)
 	ogFolderInJoin = regexp.MustCompile(`"\.claude"\s*,\s*"state"\s*,\s*"([A-Za-z0-9_-]+)"`)
 	ogStateRef     = regexp.MustCompile(ogPatternPS)
-	ogGoWriteCall  = regexp.MustCompile(`\bos\.(MkdirAll|CreateTemp|Rename|WriteFile)\(`)
+	ogGoWriteCall  = regexp.MustCompile(`\bos\.(MkdirAll|CreateTemp|Rename|WriteFile|Create)\(`)
 	ogGoOpenFile   = regexp.MustCompile(`\bos\.OpenFile\(`)
 	ogPyOpenCall   = regexp.MustCompile(`\bopen\(`)
 	ogPyWriteMode  = regexp.MustCompile(`['"](?:w|a|wb|ab|x|xb)['"]`)
+	ogTsWriteCall  = regexp.MustCompile(`\b(?:writeFileSync|writeFile|appendFileSync|appendFile)\(`)
 	ogDotWrite     = regexp.MustCompile(`\.(?:WriteString|Write|write_text|write)\(`)
 	ogIdentifier   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 )
@@ -261,62 +247,87 @@ func ogStateWriteFolders(dir, path, content string) []string {
 	ext := strings.ToLower(filepath.Ext(path))
 	var folders []string
 	seen := map[string]bool{}
-	for _, line := range strings.Split(content, "\n") {
-		for _, expr := range ogLineWriteExprs(ext, line) {
-			folder, ok := ogResolveFolder(expr, content, dir, 0, map[string]bool{})
-			if !ok || seen[folder] {
-				continue
-			}
-			seen[folder] = true
-			folders = append(folders, folder)
+	for _, expr := range ogWriteExprs(ext, content) {
+		folder, ok := ogResolveFolder(expr, content, dir, 0, map[string]bool{})
+		if !ok || seen[folder] {
+			continue
 		}
+		seen[folder] = true
+		folders = append(folders, folder)
 	}
 	return folders
 }
 
-// ogLineWriteExprs returns the path expressions of every write primitive on one
-// line, by file extension.
-func ogLineWriteExprs(ext, line string) []string {
+// ogWriteExprs returns the path expressions of every write primitive in the
+// file content, by extension. Calls are scanned over the whole content so a
+// multi-line call is classified like a single-line one.
+func ogWriteExprs(ext, content string) []string {
 	var exprs []string
 	switch ext {
 	case ".go":
-		exprs = append(exprs, ogFirstArgs(line, ogGoWriteCall)...)
-		if strings.Contains(line, "O_WRONLY") || strings.Contains(line, "O_CREATE") {
-			exprs = append(exprs, ogFirstArgs(line, ogGoOpenFile)...)
+		for _, loc := range ogGoWriteCall.FindAllStringSubmatchIndex(content, -1) {
+			name := content[loc[2]:loc[3]]
+			exprs = append(exprs, ogPathArgs(name, ogCallArgs(content, loc[1]))...)
+		}
+		for _, loc := range ogGoOpenFile.FindAllStringIndex(content, -1) {
+			args, call := ogCall(content, loc[1])
+			if strings.Contains(call, "O_WRONLY") || strings.Contains(call, "O_CREATE") {
+				exprs = append(exprs, ogPathArgs("OpenFile", args)...)
+			}
 		}
 	case ".py":
-		if ogPyWriteMode.MatchString(line) {
-			exprs = append(exprs, ogFirstArgs(line, ogPyOpenCall)...)
+		for _, loc := range ogPyOpenCall.FindAllStringIndex(content, -1) {
+			args, _ := ogCall(content, loc[1])
+			if len(args) > 1 && ogPyWriteMode.MatchString(args[1]) {
+				exprs = append(exprs, args[0])
+			}
+		}
+	case ".ts", ".tsx":
+		for _, loc := range ogTsWriteCall.FindAllStringIndex(content, -1) {
+			exprs = append(exprs, ogPathArgs("writeFile", ogCallArgs(content, loc[1]))...)
 		}
 	}
-	for _, loc := range ogDotWrite.FindAllStringIndex(line, -1) {
-		if receiver, ok := ogReceiver(line, loc[0]); ok {
-			exprs = append(exprs, receiver)
+	for _, line := range strings.Split(content, "\n") {
+		for _, loc := range ogDotWrite.FindAllStringIndex(line, -1) {
+			if receiver, ok := ogReceiver(line, loc[0]); ok {
+				exprs = append(exprs, receiver)
+			}
 		}
 	}
 	return exprs
 }
 
-func ogFirstArgs(line string, re *regexp.Regexp) []string {
-	var exprs []string
-	for _, loc := range re.FindAllStringIndex(line, -1) {
-		if expr, ok := ogFirstArg(line, loc[1]); ok {
-			exprs = append(exprs, expr)
-		}
+// ogPathArgs returns the path-bearing arguments of a write call: both
+// arguments of Rename, and only the path argument of every other primitive —
+// never the content argument.
+func ogPathArgs(name string, args []string) []string {
+	if len(args) == 0 {
+		return nil
 	}
-	return exprs
+	if name == "Rename" {
+		return args
+	}
+	return args[:1]
 }
 
-func ogFirstArg(line string, open int) (string, bool) {
-	if open > len(line) {
-		return "", false
+func ogCallArgs(content string, open int) []string {
+	args, _ := ogCall(content, open)
+	return args
+}
+
+// ogCall returns the top-level arguments of the call whose opening parenthesis
+// is at open, and the call's own text.
+func ogCall(content string, open int) ([]string, string) {
+	if open > len(content) {
+		return nil, ""
 	}
 	depth := 0
 	inString := false
 	var quote byte
 	start := open
-	for i := open; i < len(line); i++ {
-		c := line[i]
+	var args []string
+	for i := open; i < len(content); i++ {
+		c := content[i]
 		if inString {
 			if c == '\\' && quote != '`' {
 				i++
@@ -335,16 +346,21 @@ func ogFirstArg(line string, open int) (string, bool) {
 			depth++
 		case ')', ']', '}':
 			if depth == 0 {
-				return strings.TrimSpace(line[start:i]), true
+				arg := strings.TrimSpace(content[start:i])
+				if arg != "" {
+					args = append(args, arg)
+				}
+				return args, content[open-1 : i+1]
 			}
 			depth--
 		case ',':
 			if depth == 0 {
-				return strings.TrimSpace(line[start:i]), true
+				args = append(args, strings.TrimSpace(content[start:i]))
+				start = i + 1
 			}
 		}
 	}
-	return "", false
+	return args, ""
 }
 
 func ogReceiver(line string, dot int) (string, bool) {

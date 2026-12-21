@@ -8,10 +8,13 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- test: **ownership grep CI guard for PW, PS and PF.** `ownership_grep_guard_test.go` fails `make precommit` / CI when a non-exempt tracked file matches the canonical `wezterm cli` (PW), the shared state root (PS, write-primitive probe with attention-controller's owned `state/attention` and `state/command-approval` folders allowed) or frontmatter (PF) pattern; `Makefile.precommit` adds a `test-ownership-guard` target with `-count=1` because the guard shells out to `git grep`, which Go's test cache cannot see. Change set: `ownership_grep_guard_test.go`, `Makefile.precommit`, `CHANGELOG.md`. Task: a2615f02-52fa-42ab-bd72-802ca0d7d02a
+
 ## v0.170.5
 
 - chore: **reword the two comment lines in `pkg/provenance.go` and `pkg/sweep-gate-owner.go` that named the fixture's frontmatter helpers, so the canonical frontmatter grep returns zero files in attention-controller — no behavior change.** The comments now say "the fixture's frontmatter list reader" and "the fixture's scalar reader" and keep the same explanation (goals key read as quoted Obsidian wikilinks; raw scalar passed through so an explicit YAML null reads as `null` and a tilde as `~`). Change set: `pkg/provenance.go`, `pkg/sweep-gate-owner.go`, `CHANGELOG.md`. Task: f0c048c7-079f-4f49-8077-ec0248473477
-- test: **ownership grep CI guard for PW, PS and PF.** `ownership_grep_guard_test.go` fails `make precommit` / CI when a non-exempt tracked file matches the canonical `wezterm cli` (PW), the shared state root (PS, write-primitive probe with attention-controller's owned `state/attention` and `state/command-approval` folders allowed) or frontmatter (PF) pattern; `Makefile.precommit` adds a `test-ownership-guard` target with `-count=1` because the guard shells out to `git grep`, which Go's test cache cannot see. Change set: `ownership_grep_guard_test.go`, `Makefile.precommit`, `CHANGELOG.md`. Task: a2615f02-52fa-42ab-bd72-802ca0d7d02a
 
 ## v0.170.4
 
