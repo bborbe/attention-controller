@@ -65,13 +65,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	berrors "github.com/bborbe/errors"
@@ -112,7 +111,7 @@ const (
 	// declineCooldown is how long a declined command is not re-offered.
 	declineCooldown = 2 * time.Hour
 	// approveLabel is the only answer label that releases execution.
-	approveLabel = "run it"
+	approveLabel = pkg.CommandApprovalApproveLabel
 	// declineLabel is the label that declines.
 	declineLabel = "no"
 	// storeItemIDLen is the hex length of a store item id (128-bit, hex).
@@ -158,7 +157,7 @@ vanished citation is never re-posted automatically.
 	// operator's next click into the session. Measured 2026-12-04 on card
 	// 2eda8418: answered and run at 13:07, reopened at 13:12 and 13:22, then
 	// delivered as "run it" at 13:28 for a command that had already run.
-	consumedCarrier = "approve-run:client"
+	consumedCarrier = pkg.CommandApprovalHelperCarrier
 )
 
 // Exit codes, read by callers and by the specs.
@@ -214,6 +213,13 @@ type parsedPayload struct {
 type storeClient interface {
 	Post(ctx context.Context, request pkg.PushRequest) (pkg.Item, error)
 	Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error)
+	// List returns every open item the store holds; a held card (open with an
+	// answer, not yet settled) is included, which is how the executor sees
+	// approve-run cards the operator answered after the helper's wait elapsed.
+	// A settled card leaves the open set and is not returned.
+	List(ctx context.Context) ([]pkg.Item, error)
+	// Delivery reads the card's derived delivery report (the attempt route).
+	Delivery(ctx context.Context, itemID pkg.ItemID) (*pkg.DeliveryReport, error)
 	// RecordAttempt writes this client's own delivery observation. It is how a
 	// run that happened in the session's process is recorded as the answer
 	// having arrived, so the controller neither re-delivers it into a pane nor
@@ -234,194 +240,6 @@ type storeClient interface {
 		executedBy string,
 		expectedAnsweredAt *libtime.DateTime,
 	) error
-}
-
-// httpStoreClient is the loopback HTTP implementation of storeClient.
-type httpStoreClient struct {
-	baseURL string
-	token   string
-	client  *http.Client
-}
-
-// newHTTPStoreClient creates the store client. timeout is a parameter rather
-// than the package constant so a spec can drive the cap instead of sleeping past
-// the real one.
-func newHTTPStoreClient(baseURL, token string, timeout time.Duration) storeClient {
-	return &httpStoreClient{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		token:   strings.TrimSpace(token),
-		client:  &http.Client{Timeout: timeout},
-	}
-}
-
-// headers returns the request headers, adding the bearer token when set.
-func (c *httpStoreClient) headers() map[string]string {
-	headers := map[string]string{"Accept": "application/json"}
-	if c.token != "" {
-		headers["Authorization"] = "Bearer " + c.token
-	}
-	return headers
-}
-
-// Post pushes one card and returns the stored item.
-func (c *httpStoreClient) Post(ctx context.Context, request pkg.PushRequest) (pkg.Item, error) {
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return pkg.Item{}, berrors.Wrap(ctx, err, "encode push request failed")
-	}
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		c.baseURL+"/api/1.0/attention",
-		strings.NewReader(string(payload)),
-	)
-	if err != nil {
-		return pkg.Item{}, berrors.Wrap(ctx, err, "build push request failed")
-	}
-	for key, value := range c.headers() {
-		req.Header.Set(key, value)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.client.Do(req)
-	if err != nil {
-		glog.V(2).Infof("attention store POST failed: %v", err)
-		return pkg.Item{}, berrors.Wrap(ctx, err, "push to attention store failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return pkg.Item{}, berrors.Wrapf(
-			ctx,
-			errors.New("unexpected status"),
-			"push returned %d",
-			resp.StatusCode,
-		)
-	}
-	var item pkg.Item
-	if err := decode(ctx, resp.Body, &item); err != nil {
-		return pkg.Item{}, berrors.Wrap(ctx, err, "decode pushed item failed")
-	}
-	return item, nil
-}
-
-// Get reads one item by id. A 404 returns pkg.ErrItemNotFound unwrapped, so a
-// caller's errors.Is is exact.
-func (c *httpStoreClient) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		c.baseURL+"/api/1.0/attention/"+url.PathEscape(itemID.String()),
-		nil,
-	)
-	if err != nil {
-		return nil, berrors.Wrap(ctx, err, "build get request failed")
-	}
-	for key, value := range c.headers() {
-		req.Header.Set(key, value)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		glog.V(2).Infof("attention store GET failed: %v", err)
-		return nil, berrors.Wrap(ctx, err, "get from attention store failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, pkg.ErrItemNotFound
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, berrors.Wrapf(
-			ctx,
-			errors.New("unexpected status"),
-			"get returned %d",
-			resp.StatusCode,
-		)
-	}
-	var item pkg.Item
-	if err := decode(ctx, resp.Body, &item); err != nil {
-		return nil, berrors.Wrap(ctx, err, "decode item failed")
-	}
-	return &item, nil
-}
-
-// RecordAttempt posts this client's delivery observation to the attempt route.
-//
-// ⚠️ The route rejects an empty carrier and an unknown outcome, so a caller
-// learns its write was refused from the response rather than from a record it
-// cannot read back. A non-2xx is returned as an error so the caller can log it
-// and continue: the command has already been committed to, and a missing
-// record only costs the duplicate-delivery guard, never the run itself.
-func (c *httpStoreClient) RecordAttempt(
-	ctx context.Context,
-	itemID pkg.ItemID,
-	carrier string,
-	outcome pkg.DeliveryOutcome,
-	reason string,
-	targetSession string,
-	executedBy string,
-	expectedAnsweredAt *libtime.DateTime,
-) error {
-	payload, err := json.Marshal(struct {
-		Carrier            string              `json:"carrier"`
-		Outcome            pkg.DeliveryOutcome `json:"outcome"`
-		Reason             string              `json:"reason"`
-		TargetSession      string              `json:"target_session"`
-		ExecutedBy         string              `json:"executed_by"`
-		ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
-	}{carrier, outcome, reason, targetSession, executedBy, expectedAnsweredAt})
-	if err != nil {
-		return berrors.Wrap(ctx, err, "encode attempt request failed")
-	}
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		c.baseURL+"/api/1.0/attention/"+url.PathEscape(itemID.String())+"/attempt",
-		strings.NewReader(string(payload)),
-	)
-	if err != nil {
-		return berrors.Wrap(ctx, err, "build attempt request failed")
-	}
-	for key, value := range c.headers() {
-		req.Header.Set(key, value)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return berrors.Wrap(ctx, err, "record attempt failed")
-	}
-	defer resp.Body.Close()
-	// ⚠️ 409 is ErrAnswerSuperseded: the card was reopened since this approval was
-	// read, so the receipt must not settle it and the caller must not run the
-	// command. It is not a transient — retrying would post the same stale receipt.
-	if resp.StatusCode == http.StatusConflict {
-		return errAnswerSuperseded
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return berrors.Wrapf(
-			ctx,
-			errors.New("unexpected status"),
-			"attempt returned %d",
-			resp.StatusCode,
-		)
-	}
-	// ⚠️ A conditional receipt must be CONFIRMED by the board. An older board
-	// ignores expected_answered_at and returns a plain 200 without this header;
-	// treating that as success would let it settle a reopened card by item ID.
-	if expectedAnsweredAt != nil &&
-		resp.Header.Get(pkg.ConditionalReceiptHeader) != pkg.ConditionalReceiptHonored {
-		return errConditionalUnconfirmed
-	}
-	return nil
-}
-
-// decode reads a bounded response body into target.
-func decode(ctx context.Context, body io.Reader, target any) error {
-	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
-	if err != nil {
-		return berrors.Wrap(ctx, err, "read body failed")
-	}
-	if err := json.Unmarshal(raw, target); err != nil {
-		return berrors.Wrap(ctx, err, "unmarshal body failed")
-	}
-	return nil
 }
 
 // commandRunner executes the approved command as a child process.
@@ -493,6 +311,37 @@ type state struct {
 	UsedAt     string           `json:"used_at,omitempty"`
 	DeclinedAt string           `json:"declined_at,omitempty"`
 	Consumed   []consumedRecord `json:"consumed,omitempty"`
+	// HelperPID is the helper process currently waiting on this key's card; the
+	// executor leaves the card to the helper while the process is alive.
+	HelperPID int `json:"helper_pid,omitempty"`
+	// PendingSince is stamped when a helper wait ends PENDING (the operator did
+	// not answer inside the wait). It is the marker that lets the executor pick
+	// the card up when the answer arrives later.
+	PendingSince string `json:"pending_since,omitempty"`
+	// ExecStates maps a card's item id to the executor's lifecycle state for it:
+	// approved -> accepted -> executing -> completed (or expired / refused /
+	// interrupted). Keyed per item, never one slot per key: two answered cards
+	// for the same command would otherwise reset each other's state on every
+	// pass and neither would ever run.
+	ExecStates map[string]execState `json:"exec_states,omitempty"`
+	// ExecAnsweredAt maps a card's item id to the answered_at its ExecStates
+	// entry was recorded for. A re-answered card (a different answered_at)
+	// starts a fresh lifecycle instead of inheriting a terminal state from the
+	// old answer.
+	ExecAnsweredAt map[string]string `json:"exec_answered_at,omitempty"`
+	// PendingRecord maps a card's item id to a board outcome the store refused
+	// (a transient failure). The next executor pass retries it before advancing
+	// the card, so a transient board failure never leaves a card stuck on a
+	// non-terminal status.
+	PendingRecord map[string]pendingRecord `json:"pending_record,omitempty"`
+}
+
+// pendingRecord is one board outcome awaiting retry, bound to the answer it was
+// parked for: a retry must not land against a different (re-answered) answer.
+type pendingRecord struct {
+	Outcome            pkg.DeliveryOutcome `json:"outcome"`
+	Reason             string              `json:"reason,omitempty"`
+	ExpectedAnsweredAt *libtime.DateTime   `json:"expected_answered_at,omitempty"`
 }
 
 // stateKey is stable across invocations, so a retry resumes the same card.
@@ -527,7 +376,8 @@ func loadState(dir, key string) state {
 	return record
 }
 
-// saveState writes a key's record atomically.
+// saveState writes a key's record atomically, through a unique temp file so a
+// concurrent writer never renames a half-written sibling into place.
 func saveState(ctx context.Context, dir, key string, record state) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return berrors.Wrap(ctx, err, "create state dir failed")
@@ -536,14 +386,47 @@ func saveState(ctx context.Context, dir, key string, record state) error {
 	if err != nil {
 		return berrors.Wrap(ctx, err, "encode state failed")
 	}
-	tmp := statePath(dir, key) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, key+".tmp-*")
+	if err != nil {
+		return berrors.Wrap(ctx, err, "create state temp failed")
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
 		return berrors.Wrap(ctx, err, "write state temp failed")
 	}
-	if err := os.Rename(tmp, statePath(dir, key)); err != nil {
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return berrors.Wrap(ctx, err, "close state temp failed")
+	}
+	if err := os.Rename(tmpName, statePath(dir, key)); err != nil {
+		_ = os.Remove(tmpName)
 		return berrors.Wrap(ctx, err, "rename state failed")
 	}
 	return nil
+}
+
+// updateState runs a load-modify-save of the key's record under an exclusive
+// flock on <key>.lock, so the helper and the resident executor — two OS
+// processes writing the same record — never interleave a read and a write and
+// lose each other's fields (helper_pid, used_at, consumed, exec_state).
+func updateState(ctx context.Context, dir, key string, mutate func(*state)) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return berrors.Wrap(ctx, err, "create state dir failed")
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, key+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return berrors.Wrap(ctx, err, "open state lock failed")
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return berrors.Wrap(ctx, err, "lock state failed")
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	record := loadState(dir, key)
+	mutate(&record)
+	return saveState(ctx, dir, key, record)
 }
 
 // markUsed records that the approved command is starting, BEFORE it runs, so a
@@ -551,33 +434,39 @@ func saveState(ctx context.Context, dir, key string, record state) error {
 // ran is kept per key, so a re-run of an ALREADY-RUN payload is still refused
 // after a different reason has posted and run a later card.
 func markUsed(ctx context.Context, dir, key, itemID, payload string) {
-	record := loadState(dir, key)
-	record.ItemID = itemID
-	record.UsedAt = nowISO(time.Now())
-	if payload != "" {
-		entry := consumedRecord{
-			Payload: payloadFingerprint(payload),
-			ItemID:  itemID,
-			UsedAt:  record.UsedAt,
+	var entry consumedRecord
+	err := updateState(ctx, dir, key, func(record *state) {
+		record.ItemID = itemID
+		record.UsedAt = nowISO(time.Now())
+		if payload != "" {
+			entry = consumedRecord{
+				Payload: payloadFingerprint(payload),
+				ItemID:  itemID,
+				UsedAt:  record.UsedAt,
+			}
+			record.Consumed = appendConsumed(record.Consumed, entry)
 		}
-		record.Consumed = appendConsumed(record.Consumed, entry)
+	})
+	if err != nil {
+		glog.Warningf("approve-run: mark used for %s failed: %v", itemID, err)
+	}
+	if payload != "" {
 		// ⚠️ The evidence log is written OUTSIDE the record file on purpose, so a
 		// later clear of <key>.json cannot erase the proof that this payload ran.
 		if err := appendConsumedEvidence(ctx, dir, key, entry); err != nil {
 			glog.Warningf("approve-run: record consumed evidence for %s failed: %v", itemID, err)
 		}
 	}
-	if err := saveState(ctx, dir, key, record); err != nil {
-		glog.Warningf("approve-run: mark used for %s failed: %v", itemID, err)
-	}
 }
 
 // appendConsumed records one executed payload, replacing an earlier entry for the
-// same payload so the list stays one entry per payload.
+// same payload AND card so the list stays one entry per (payload, item). The card
+// id is part of the key because two separately approved cards for the same
+// command carry the same payload and each must keep its own consumed entry.
 func appendConsumed(list []consumedRecord, entry consumedRecord) []consumedRecord {
 	out := make([]consumedRecord, 0, len(list)+1)
 	for _, existing := range list {
-		if existing.Payload != entry.Payload {
+		if existing.Payload != entry.Payload || existing.ItemID != entry.ItemID {
 			out = append(out, existing)
 		}
 	}
@@ -718,7 +607,7 @@ func buildPushRequest(cmd, cwd, reason, key, producerID string, clock Clock) pkg
 		ProducerID:      pkg.ProducerID(producerID),
 		ProducerKind:    pkg.SessionProducerKind,
 		LivenessRef:     pkg.LivenessRef("owner:" + producerID),
-		DedupKey:        pkg.DedupKey("command-approval:" + key),
+		DedupKey:        pkg.DedupKey(pkg.CommandApprovalDedupPrefix + key),
 		InterruptClass:  pkg.InterruptClass("approve"),
 		Risk:            pkg.ElevatedRisk,
 		Payload:         pkg.Payload(renderPayload(cmd, cwd, reason)),
@@ -953,7 +842,7 @@ func waitAndRun(
 	wait, interval time.Duration,
 	sessionID string,
 	onApprove func(),
-) int {
+) (int, bool) {
 	deadline := opts.Clock.Now().Add(wait)
 	last := ""
 	for {
@@ -961,10 +850,10 @@ func waitAndRun(
 		if err != nil {
 			if errors.Is(err, pkg.ErrItemNotFound) {
 				fmt.Fprintf(opts.Stdout, "FAILED: no such item %s; nothing ran\n", itemID)
-				return exitStoreFailure
+				return exitStoreFailure, false
 			}
 			fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", err)
-			return exitStoreFailure
+			return exitStoreFailure, false
 		}
 
 		outcome, text := verdict(item)
@@ -973,7 +862,7 @@ func waitAndRun(
 		}
 		switch outcome {
 		case "approved":
-			return handleApproved(
+			rc := handleApproved(
 				ctx,
 				opts,
 				item,
@@ -984,6 +873,7 @@ func waitAndRun(
 				sessionID,
 				onApprove,
 			)
+			return rc, false
 		case "declined":
 			if managerDecline(item) {
 				fmt.Fprintf(
@@ -991,15 +881,15 @@ func waitAndRun(
 					"DECLINED (manager): %s -- nothing ran; no operator cooldown applied\n",
 					itemID,
 				)
-				return exitManagerDeclined
+				return exitManagerDeclined, false
 			}
 			fmt.Fprintf(opts.Stdout, "DECLINED: %s -- nothing ran\n", itemID)
-			return exitDeclined
+			return exitDeclined, false
 		case "hidden":
 			fmt.Fprintf(opts.Stdout, "HIDDEN: %s -- nothing ran\n", itemID)
-			return exitHidden
+			return exitHidden, false
 		case "mismatch":
-			return refuseCitation(opts, itemID, item, "mismatch", text)
+			return refuseCitation(opts, itemID, item, "mismatch", text), false
 		}
 
 		if outcome != last {
@@ -1013,14 +903,70 @@ func waitAndRun(
 				itemID,
 				wait.Seconds(),
 			)
-			return exitPending
+			return exitPending, true
 		}
 		select {
 		case <-opts.Clock.Timer(interval):
 		case <-ctx.Done():
-			return exitStoreFailure
+			return exitStoreFailure, false
 		}
 	}
+}
+
+// approveChecks validates an approved card and returns the command it carries.
+// Shared by the in-wait helper (handleApproved) and the resident executor, so
+// the two paths can never disagree on what a card releases.
+func approveChecks(
+	opts options,
+	item *pkg.Item,
+	itemID, expect string,
+	expectSet bool,
+	sessionID string,
+) (parsedPayload, int, bool) {
+	ok, why := attribution(item, sessionID)
+	if !ok {
+		fmt.Fprintf(opts.Stdout, "REFUSED: %s; nothing ran\n", why)
+		return parsedPayload{}, exitRefused, false
+	}
+	parsed, parsedOK := parsePayload(string(item.Payload))
+	if !parsedOK {
+		parsed, parsedOK = citedCommand(item, opts)
+	}
+	if !parsedOK {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: card %s carries no readable command; nothing ran\n",
+			itemID,
+		)
+		return parsedPayload{}, exitRefused, false
+	}
+	if expectSet && parsed.Cmd != expect {
+		fmt.Fprintln(
+			opts.Stdout,
+			"REFUSED: the card's command is not the command this invocation posted; nothing ran",
+		)
+		return parsedPayload{}, exitRefused, false
+	}
+	if parsed.Cwd == "" || !isDir(parsed.Cwd) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: card cwd is not a directory: %q; nothing ran\n",
+			parsed.Cwd,
+		)
+		return parsedPayload{}, exitRefused, false
+	}
+	// ⚠️ The secret-print guard is re-applied here, not only when the helper
+	// composes a command: a card posted by another producer under the
+	// command-approval prefix reaches this check without passing run()'s.
+	if secretLeakRe.MatchString(parsed.Cmd) {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: card %s carries a command that prints Secret/ConfigMap values; nothing ran\n",
+			itemID,
+		)
+		return parsedPayload{}, exitRefused, false
+	}
+	return parsed, 0, true
 }
 
 // handleApproved validates an approved card and runs the command it carries.
@@ -1038,47 +984,33 @@ func handleApproved(
 	sessionID string,
 	onApprove func(),
 ) int {
-	ok, why := attribution(item, sessionID)
+	parsed, rc, ok := approveChecks(opts, item, itemID, expect, expectSet, sessionID)
 	if !ok {
-		fmt.Fprintf(opts.Stdout, "REFUSED: %s; nothing ran\n", why)
-		return exitRefused
+		return rc
 	}
-	parsed, parsedOK := parsePayload(string(item.Payload))
-	if !parsedOK {
-		parsed, parsedOK = citedCommand(item, opts)
-	}
-	if !parsedOK {
+	// ⚠️ Never run a card another consumer already executed: the executor may
+	// have claimed and run it while this helper waited or was resumed. The
+	// consumed record is the shared proof, so a helper that finds it refuses
+	// instead of running the command a second time.
+	consumedKey := stateKey(parsed.Cmd, parsed.Cwd)
+	if consumedForItem(
+		opts.StateDir,
+		consumedKey,
+		loadState(opts.StateDir, consumedKey),
+		itemID,
+	) {
 		fmt.Fprintf(
 			opts.Stdout,
-			"REFUSED: card %s carries no readable command; nothing ran\n",
+			"REFUSED: %s was already consumed — the approved command ran, or its answer was consumed before it started; nothing ran\n",
 			itemID,
 		)
 		return exitRefused
 	}
-	if expectSet && parsed.Cmd != expect {
-		fmt.Fprintln(
-			opts.Stdout,
-			"REFUSED: the card's command is not the command this invocation posted; nothing ran",
-		)
-		return exitRefused
-	}
-	if parsed.Cwd == "" || !isDir(parsed.Cwd) {
-		fmt.Fprintf(
-			opts.Stdout,
-			"REFUSED: card cwd is not a directory: %q; nothing ran\n",
-			parsed.Cwd,
-		)
-		return exitRefused
-	}
-	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
-	if onApprove != nil {
-		onApprove()
-	}
-	// ⚠️ Record the answer as CONSUMED before the command runs, matching
-	// markUsed's "before it runs" semantics: the answer has reached the session's
-	// own process the moment this client commits to executing it, and a
-	// long-running command must never be mistaken for an unconsumed card. See
-	// consumedCarrier for the duplicate delivery this record prevents.
+	// ⚠️ Record the answer as CONSUMED on the board BEFORE the local consumed
+	// proof (onApprove → markUsed) is written: a failed or superseded receipt
+	// must leave the card unconsumed, or the local consumed proof would block
+	// every later run, re-answer and -resume and leave the card held forever.
+	// The receipt is still written before the command runs.
 	if err := recordConsumed(ctx, opts, item, itemID, sessionID); err != nil {
 		if errors.Is(err, errAnswerSuperseded) {
 			fmt.Fprintf(
@@ -1096,6 +1028,10 @@ func handleApproved(
 			err,
 		)
 		return exitStoreFailure
+	}
+	fmt.Fprintf(opts.Stdout, "APPROVED: %s -- %s\n", itemID, text)
+	if onApprove != nil {
+		onApprove()
 	}
 	rc, runErr := opts.Runner.Run(ctx, parsed.Cmd, parsed.Cwd)
 	if runErr != nil {
@@ -1262,37 +1198,61 @@ func runCommand(
 		return exitRefused
 	}
 
+	// ⚠️ Record the waiting helper BEFORE posting the card: an operator answer can
+	// land the instant the store accepts the post, and a helper_pid written after
+	// Post leaves a window where the executor sees the answered card and runs it
+	// while this helper also does. Fails closed: a helper that cannot take the
+	// lock refuses to post rather than run unguarded.
+	if err := markHelperWaiting(ctx, opts, key, ""); err != nil {
+		fmt.Fprintf(opts.Stdout, "REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n", err)
+		return exitRefused
+	}
 	item, err := opts.Store.Post(
 		ctx,
 		buildPushRequest(cmd, cwd, opts.Reason, key, producerID, opts.Clock),
 	)
 	if err != nil {
+		markHelperDone(ctx, opts, key, "", false)
 		fmt.Fprintf(opts.Stdout, "FAILED: attention store unreachable (%v); nothing ran\n", err)
 		return exitStoreFailure
 	}
 	itemID := item.ItemID.String()
 	if itemID == "" {
+		markHelperDone(ctx, opts, key, "", false)
 		fmt.Fprintf(opts.Stdout, "FAILED: store returned no item id: %+v; nothing ran\n", item)
 		return exitStoreFailure
 	}
 	payload := renderPayload(cmd, cwd, opts.Reason)
 	// ⚠️ Load-modify-save, not a fresh struct: the consumed list must survive a
 	// new post, or a re-run of an earlier payload would post a redundant twin.
-	next := loadState(opts.StateDir, key)
-	next.ItemID = itemID
-	next.Cmd = cmd
-	next.Cwd = cwd
-	next.Payload = payload
-	next.UsedAt = ""
-	next.DeclinedAt = ""
-	if err := saveState(ctx, opts.StateDir, key, next); err != nil {
+	err = updateState(ctx, opts.StateDir, key, func(next *state) {
+		next.ItemID = itemID
+		next.Cmd = cmd
+		next.Cwd = cwd
+		next.Payload = payload
+		next.UsedAt = ""
+		next.DeclinedAt = ""
+	})
+	if err != nil {
 		glog.Warningf("approve-run: save state for %s failed: %v", itemID, err)
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s\n", itemID)
 
-	rc := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+	return waitPostedCard(ctx, opts, key, itemID, cmd, payload, wait, interval)
+}
+
+// waitPostedCard waits on the posted card, runs the approved command, and
+// records an operator decline's cooldown.
+func waitPostedCard(
+	ctx context.Context,
+	opts options,
+	key, itemID, cmd, payload string,
+	wait, interval time.Duration,
+) int {
+	rc, pending := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, payload)
 	})
+	markHelperDone(ctx, opts, key, itemID, pending)
 	// Only an OPERATOR decline starts the cooldown. A manager decline returns
 	// exitManagerDeclined, so the worker's re-post to the operator is not
 	// suppressed by a cooldown meant for the operator (SC4's decline split).
@@ -1411,9 +1371,19 @@ func resumeCitedCard(
 	if resumedPayload == "" {
 		resumedPayload = renderPayload(cmd, cwd, opts.Reason)
 	}
-	return waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
+	if err := markHelperWaiting(ctx, opts, key, itemID); err != nil {
+		fmt.Fprintf(
+			opts.Stdout,
+			"REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n",
+			err,
+		)
+		return exitRefused
+	}
+	rc, pending := waitAndRun(ctx, opts, itemID, cmd, true, wait, interval, opts.SessionID, func() {
 		markUsed(ctx, opts.StateDir, key, itemID, resumedPayload)
 	})
+	markHelperDone(ctx, opts, key, itemID, pending)
+	return rc
 }
 
 // refuseVanishedCitation prints the refusal for a state record citing a card the
@@ -1475,10 +1445,11 @@ func withinDeclineCooldown(record state) (string, bool) {
 
 // recordDecline records that the operator declined this exact command.
 func recordDecline(ctx context.Context, dir, key, itemID string) {
-	updated := loadState(dir, key)
-	updated.ItemID = itemID
-	updated.DeclinedAt = nowISO(time.Now())
-	if err := saveState(ctx, dir, key, updated); err != nil {
+	err := updateState(ctx, dir, key, func(record *state) {
+		record.ItemID = itemID
+		record.DeclinedAt = nowISO(time.Now())
+	})
+	if err != nil {
 		glog.Warningf("approve-run: record decline for %s failed: %v", itemID, err)
 	}
 }
@@ -1524,13 +1495,21 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		}
 	}
 	fmt.Fprintf(opts.Stdout, "CARD: %s (resumed)\n", itemID)
-	key := stateKeyForItem(opts.StateDir, itemID)
+	key := resumeKeyForCitation(opts, itemID, cited)
 	var onApprove func()
 	if key != "" {
 		onApprove = func() { markUsed(ctx, opts.StateDir, key, itemID, string(cited.Payload)) }
+		if err := markHelperWaiting(ctx, opts, key, itemID); err != nil {
+			fmt.Fprintf(
+				opts.Stdout,
+				"REFUSED: another helper is already waiting on this command's card (%v); nothing ran\n",
+				err,
+			)
+			return exitRefused
+		}
 	}
 	expect := strings.TrimSpace(opts.Cmd)
-	return waitAndRun(
+	rc, pending := waitAndRun(
 		ctx,
 		opts,
 		itemID,
@@ -1541,6 +1520,48 @@ func runResume(ctx context.Context, opts options, wait, interval time.Duration) 
 		opts.SessionID,
 		onApprove,
 	)
+	if key != "" {
+		markHelperDone(ctx, opts, key, itemID, pending)
+	}
+	return rc
+}
+
+// resumeKeyForCitation resolves the key whose state record belongs to the cited
+// card: the record citing it, the key derived from the card's payload, or — for
+// a prose payload (not the helper's fenced block) — the key derived from the
+// invocation's own -cmd / -cwd, the same command citedCommand will run. Without
+// it a `-resume` of such a card would wait with no helper lock, and the executor
+// would not see that a helper is waiting.
+func resumeKeyForCitation(opts options, itemID string, cited *pkg.Item) string {
+	if key := resumeStateKey(opts.StateDir, itemID, cited); key != "" {
+		return key
+	}
+	cmd := strings.TrimSpace(opts.Cmd)
+	if cmd == "" {
+		return ""
+	}
+	cwd, err := filepath.Abs(opts.Cwd)
+	if err != nil || !isDir(cwd) {
+		return ""
+	}
+	return stateKey(cmd, cwd)
+}
+
+// resumeStateKey resolves the key whose state record belongs to the cited card:
+// the record already citing it, or — when no record exists yet — the key
+// derived from the card's own payload. Without the derived key a `-resume` of a
+// card the helper did not post (or whose record was cleared) would wait with no
+// helper_pid on record, and the executor would not see that a helper is
+// waiting.
+func resumeStateKey(dir, itemID string, cited *pkg.Item) string {
+	if key := stateKeyForItem(dir, itemID); key != "" {
+		return key
+	}
+	parsed, ok := parsePayload(string(cited.Payload))
+	if !ok || parsed.Cmd == "" || parsed.Cwd == "" {
+		return ""
+	}
+	return stateKey(parsed.Cmd, parsed.Cwd)
 }
 
 // declinedExit reports a cited card the operator answered with a decline — the
@@ -1697,6 +1718,11 @@ func main() {
 		"",
 		"the option the cited card must already have been answered with (-resume only)",
 	)
+	executor := flags.Bool(
+		"executor",
+		false,
+		"run as the resident executor: scan the store for approve-run cards answered after the helper's wait elapsed and run them",
+	)
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(exitRefused)
 	}
@@ -1723,6 +1749,9 @@ func main() {
 		),
 		Runner: execRunner{stdout: os.Stdout, stderr: os.Stderr},
 		Clock:  realClock{},
+	}
+	if *executor {
+		os.Exit(runExecutor(context.Background(), opts, *interval))
 	}
 	os.Exit(run(context.Background(), opts))
 }

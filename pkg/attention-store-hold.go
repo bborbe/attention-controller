@@ -521,7 +521,13 @@ func (a *attentionStore) SettleAnswer(
 		// `delivered` would claim a delivery that never happened. It settles with
 		// `answer_delivery` left empty (the schema's "unknown"), and the board's
 		// derived status reads `not_deliverable` from the producer kind and target.
-		if !itemHasNoDeliverableSession(*item) {
+		//
+		// ⚠️ A command-approval card is the same case: its answer is consumed by
+		// the approve-run helper or executor (or declined, so nothing runs) and
+		// never delivered into a session, so stamping `delivered` here would
+		// claim a delivery that never happened. Its delivery trail carries the
+		// consumer's own outcome instead.
+		if !itemHasNoDeliverableSession(*item) && !IsCommandApprovalCard(*item) {
 			item.AnswerDelivery = DeliveredAnswerDelivery
 		}
 		if err := a.putItem(ctx, tx, *item); err != nil {

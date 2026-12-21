@@ -330,13 +330,7 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		if item.State != OpenState || item.AnsweredAt == nil {
 			continue
 		}
-		// ⚠️ A live hook invocation owns this answer's delivery. The bound below
-		// measures THIS arm's attempts, and this arm never attempts a permission
-		// card — so age alone is not evidence that the answer went nowhere.
-		if j.claimHeld(ctx, item) {
-			continue
-		}
-		if j.settleNonDeliverableHeld(ctx, item) {
+		if j.heldCardHandledEarly(ctx, item) {
 			continue
 		}
 		if j.currentDateTimeGetter.Now().Time().Before(
@@ -392,6 +386,26 @@ func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item)
 	}
 }
 
+// heldCardHandledEarly reports whether a held card is owned elsewhere and so
+// must not reach the bound's mark-undeliverable/reopen path:
+//   - a live hook invocation owns a permission card's delivery (the bound
+//     measures THIS arm's attempts, and this arm never attempts a permission
+//     card — age alone is not evidence that the answer went nowhere);
+//   - a command-approval card's answer is consumed by the approve-run helper or
+//     its executor, never delivered by an arm, so "no attempt = failed delivery"
+//     does not apply — handleCommandApprovalHeld settles it when terminal and
+//     leaves an approved answer held for the executor;
+//   - a card with no deliverable session (a producer label) is settled at once.
+func (j *attentionWatcherJob) heldCardHandledEarly(ctx context.Context, item Item) bool {
+	if j.claimHeld(ctx, item) {
+		return true
+	}
+	if j.handleCommandApprovalHeld(ctx, item) {
+		return true
+	}
+	return j.settleNonDeliverableHeld(ctx, item)
+}
+
 // settleDeliveredHeld settles a held card whose delivery report says delivered
 // but which is still OPEN: the arm recorded delivery and died before settling.
 func (j *attentionWatcherJob) settleDeliveredHeld(
@@ -402,6 +416,102 @@ func (j *attentionWatcherJob) settleDeliveredHeld(
 	}
 	j.settleAnswer(ctx, item)
 	return true
+}
+
+// handleCommandApprovalHeld owns the held-card sweep for a command-approval
+// card and reports whether it handled the card (so the bound's
+// mark-undeliverable/reopen path must not run for it).
+//
+// ⚠️ The answer to a command-approval card is consumed by the approve-run
+// helper or its resident executor — it runs the command the card carries —
+// never typed into a pane, so `deliverable` skips it and no delivery arm ever
+// records an attempt. Without this branch the hold's bound reads that silence
+// as a failed delivery and reopens the card, clearing the operator's answer:
+// a declined/hidden/skipped answer, which no consumer runs, would reopen
+// forever, and an approved answer not yet picked up by the executor would lose
+// the operator's `run it`.
+//
+// Settling rules:
+//   - a terminal report settles the card: the helper recorded delivery, or the
+//     executor recorded completed / failed / expired (the answer reached its
+//     consumer and the command's outcome is known);
+//   - an answer that is not the approve label (declined, hidden, skipped)
+//     settles at once: nothing will ever run, so the answer is terminal;
+//   - an approved answer no consumer has recorded yet stays HELD — the answer
+//     is stored on the board for the helper or executor to pick up later, and
+//     is never marked undeliverable and never reopened.
+func (j *attentionWatcherJob) handleCommandApprovalHeld(ctx context.Context, item Item) bool {
+	if !IsCommandApprovalCard(item) {
+		return false
+	}
+	report, err := j.store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=command_approval_read_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return true
+	}
+	if commandApprovalTerminal(report) {
+		j.settleAnswer(ctx, item)
+		return true
+	}
+	if !commandApprovalAnswerApproved(item) {
+		// Declined / hidden / skipped: nothing runs. Record the declined outcome
+		// BEFORE settling so the card does not read never_attempted (no arm ever
+		// looked) and the lost-answer metric does not count a deliberately
+		// declined answer as lost.
+		if _, err := j.store.RecordAttemptWithReason(
+			ctx,
+			item.ItemID,
+			CommandApprovalWatcherCarrier,
+			DeclinedOutcome,
+			"operator answered something other than run it; the command does not run",
+			strings.TrimSpace(item.ProducerID.String()),
+		); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=command_approval_declined_record_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return true
+		}
+		j.settleAnswer(ctx, item)
+	}
+	return true
+}
+
+// commandApprovalTerminal reports whether the delivery report shows the
+// command-approval card's answer reached its consumer and reached an end: the
+// helper's delivered record, or the executor's completed / failed / expired
+// outcome.
+//
+// ⚠️ Scoped to the CONSUMER's own carrier and its EFFECTIVE OUTCOME, never the
+// derived Status. Status can be overridden from the item's shape (a
+// `not_deliverable` card reads not_deliverable whatever its outcome), so a
+// status read would settle an approved card on the executor's first `approved`
+// attempt — clearing it out of the open set the executor reads before the
+// command ever runs. An unscoped read would also settle on an attempt no
+// consumer wrote (a legacy watcher-arm `failed` record from the old pane
+// delivery). approved, accepted and executing are in-flight: the card stays
+// held while the executor advances it.
+func commandApprovalTerminal(report *DeliveryReport) bool {
+	if report == nil {
+		return false
+	}
+	switch report.Carrier {
+	case CommandApprovalHelperCarrier:
+		return report.Outcome == DeliveredOutcome
+	case CommandApprovalExecutorCarrier:
+		switch report.Outcome {
+		case CompletedOutcome, FailedOutcome, ExpiredOutcome:
+			return true
+		}
+	case CommandApprovalWatcherCarrier:
+		return report.Outcome == DeclinedOutcome
+	}
+	return false
 }
 
 // settleNonDeliverableHeld settles a held card that no delivery arm can ever
@@ -566,6 +676,14 @@ func (j *attentionWatcherJob) deliverable(
 		// ⚠️ The HOLD: an answered card stays OPEN until an arm observes delivery,
 		// so this arm must carry an OpenState item that carries an answer. An
 		// OpenState item with no answer is still not ours.
+		return false
+	}
+	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
+	// or its executor — it runs the command the card carries — and is never
+	// typed into a pane as prose. Carrying it here would race the executor and
+	// write failed attempts against a session that is waiting on the helper.
+	// handleCommandApprovalHeld owns its settling and hold bound.
+	if IsCommandApprovalCard(item) {
 		return false
 	}
 	// ⚠️ A card with no deliverable session has nothing for an arm to type into:
