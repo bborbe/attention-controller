@@ -143,6 +143,38 @@ var _ = Describe("eventIngestJob cursor cache", func() {
 		Expect(job.IngestOnce(ctx)).To(Succeed())
 		Expect(sink.openedItems()).To(HaveLen(1))
 	})
+
+	It("saves the cursor file at most once per save interval", func() {
+		line := `{"item_id":"i1","session_id":"s1","type":"open","kind":"permission","ts":100}` + "\n"
+		write("s1.events.jsonl", line)
+		readOffsets := func() int64 {
+			content, err := os.ReadFile(filepath.Join(stateDir, eventIngestCursorFile))
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			var cursors eventIngestCursors
+			ExpectWithOffset(1, json.Unmarshal(content, &cursors)).To(Succeed())
+			return cursors.Offsets["s1.events.jsonl"]
+		}
+
+		job, ok := NewEventIngestJob(stateDir, sink, nil, stdtime.Hour).(*eventIngestJob)
+		Expect(ok).To(BeTrue())
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(readOffsets()).To(Equal(int64(len(line))), "the first advance writes at once")
+
+		// A second advance inside the interval stays in memory: the file keeps
+		// the earlier cursor.
+		line2 := `{"item_id":"i2","session_id":"s1","type":"open","kind":"permission","ts":101}` + "\n"
+		write("s1.events.jsonl", line+line2)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(sink.openedItems()).To(Equal([]string{"i1", "i2"}))
+		Expect(readOffsets()).To(Equal(int64(len(line))))
+
+		// Once the interval has passed, the next pass writes the full set.
+		job.saveMu.Lock()
+		job.cursorsSavedAt = stdtime.Now().Add(-eventIngestCursorSaveInterval - stdtime.Second)
+		job.saveMu.Unlock()
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+		Expect(readOffsets()).To(Equal(int64(len(line) + len(line2))))
+	})
 })
 
 // isPermanentIngestError is the gate that decides whether the cursor may move

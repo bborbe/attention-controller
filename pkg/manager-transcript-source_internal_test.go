@@ -426,7 +426,7 @@ var _ = Describe("manager transcript source", func() {
 		Expect(states[0].Reason).To(Equal("registry:waiting"),
 			"the cached statuses were re-read inside the TTL")
 
-		now = now.Add(3 * time.Second)
+		now = now.Add(managerSessionStatusesTTL + time.Second)
 		states, err = source.GateStates(context.Background(), []string{"s"}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(states[0].Decision).To(Equal(ManagerGateCleared))
