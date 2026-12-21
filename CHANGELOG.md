@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.169.3
 
 - fix: **a failed e2e readiness wait names the init step still running and its elapsed duration.** `waitReady` (`e2e/board_test.go`) read `/readiness` only for its status code, discarded the body and returned the bare `binary did not become ready at <url>`, so a red `make e2e` on a loaded machine read as a defect in the branch under test. It now parses the startup gate's 503 body (`{"status":"starting","step":"…"}`) and reports the pending step and how long the wait ran; a new spec (`e2e/readiness_test.go`) drives it against the real `StartupGate` for two distinct steps and two distinct waits, so a hardcoded step name or constant duration fails. Change set: `e2e/board_test.go`, `e2e/readiness_test.go`, `CHANGELOG.md`. Task: 7d2e5b41-6c9a-4f38-b0e7-1a3c8f5d2b96
 
