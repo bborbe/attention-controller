@@ -330,35 +330,53 @@ func (a *attentionStore) ReconcileBacklog(
 		if err := ctx.Err(); err != nil {
 			return reconciled, err
 		}
-		report, err := a.Delivery(ctx, item.ItemID)
+		counted, err := a.reconcileBacklogItem(ctx, item, now, w)
 		if err != nil {
-			if errors.Is(err, ErrItemNotFound) {
-				continue
-			}
-			return 0, errors.Wrapf(ctx, err, "read delivery for %s failed", item.ItemID)
+			return reconciled, err
 		}
-		if report == nil || report.Status != FailedStatus {
-			continue
-		}
-		consumed := report.Outcome == DeliveredOutcome ||
-			item.AnswerDelivery == DeliveredAnswerDelivery ||
-			item.State == ClosedState
-		disposition := "redeliver"
-		if consumed {
-			disposition = "skip"
-		}
-		if _, err := fmt.Fprintf(w, "item=%s disposition=%s\n", item.ItemID, disposition); err != nil {
-			return 0, errors.Wrap(ctx, err, "write reconciliation line failed")
-		}
-		reconciled++
-		if consumed {
-			continue
-		}
-		if err := a.rearmPendingDelivery(ctx, item, now); err != nil {
-			return 0, err
+		if counted {
+			reconciled++
 		}
 	}
 	return reconciled, nil
+}
+
+// reconcileBacklogItem reconciles one failed-backlog item: it reports the
+// item's disposition and re-arms the pending-delivery entry of an unconsumed
+// item. It reports whether the item belonged to the backlog.
+func (a *attentionStore) reconcileBacklogItem(
+	ctx context.Context,
+	item Item,
+	now libtime.DateTime,
+	w io.Writer,
+) (bool, error) {
+	report, err := a.Delivery(ctx, item.ItemID)
+	if err != nil {
+		if errors.Is(err, ErrItemNotFound) {
+			return false, nil
+		}
+		return false, errors.Wrapf(ctx, err, "read delivery for %s failed", item.ItemID)
+	}
+	if report == nil || report.Status != FailedStatus {
+		return false, nil
+	}
+	consumed := report.Outcome == DeliveredOutcome ||
+		item.AnswerDelivery == DeliveredAnswerDelivery ||
+		item.State == ClosedState
+	disposition := "redeliver"
+	if consumed {
+		disposition = "skip"
+	}
+	if _, err := fmt.Fprintf(w, "item=%s disposition=%s\n", item.ItemID, disposition); err != nil {
+		return false, errors.Wrap(ctx, err, "write reconciliation line failed")
+	}
+	if consumed {
+		return true, nil
+	}
+	if err := a.rearmPendingDelivery(ctx, item, now); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // rearmPendingDelivery re-arms an unconsumed backlog item's pending-delivery
