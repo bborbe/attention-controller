@@ -332,6 +332,16 @@ var _ = Describe("questionReconcileJob", func() {
 		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
 		Expect(store.closed).To(BeEmpty())
 	})
+
+	It("treats a deferred manager-tier close as not closed, without failing", func() {
+		writeRecord(permissionRecord("tu-2"))
+		store.board = Items{openCard("tu-1")}
+		store.closeErr = ErrManagerTierCloseDeferred
+
+		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
+		Expect(store.closed).To(BeEmpty(),
+			"a deferred close is retried on the next pass, not recorded as closed")
+	})
 })
 
 // tempRecordDir makes a throwaway directory for one record store. Ginkgo specs

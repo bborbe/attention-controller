@@ -291,6 +291,25 @@ var (
 		"manager-tier gate closed before dispatch",
 	)
 
+	// ErrManagerTierCloseDeferred is returned when a REASON-BEARING close
+	// (question-reconcile, expiry) is attempted on an open, UNANSWERED
+	// `permission` card held for a manager (`rule=tier-manager`) while its
+	// manager-tier answer grace window is still open.
+	//
+	// ⚠️ A DEFERRAL, not a refusal: the question reconciler retries on its next
+	// pass and the card closes normally once `ManagerTierAnswerGrace` has
+	// elapsed. The manager answers a held gate in-memory
+	// (`mcp__supervisor__answer_permission`), which ends the question, while the
+	// supervisor server's store write waits out the same grace window
+	// (`MANAGER_TIER_ANSWER_GRACE`) and reposts naming the live invocation claim.
+	// Closing the card inside that window leaves the refused answer landing on a
+	// closed card (`ITEM_CLOSED`) and the gate recorded `closed` with
+	// `answered_at: null` — measured 2026-12-21 on items `c88d4b33…`,
+	// `deb076…`, `4d8a8009…`.
+	ErrManagerTierCloseDeferred = stderrors.New(
+		"manager-tier close deferred until the answer grace window elapses",
+	)
+
 	// ErrUnansweredQuestionClose is returned when a close naming a NON-OPERATOR
 	// arm is attempted on an open, UNANSWERED card that carries `options`.
 	//
