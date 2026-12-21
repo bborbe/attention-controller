@@ -18,8 +18,8 @@ import (
 // ⚠️ The wake pass rebuilt both maps (owners by session id and children by
 // spawner) on EVERY pass: ledgerBySession 0.12 s + childrenBySpawner 0.09 s in
 // the after7 profile (2026-12-17, 68 passes). The ledger changes on spawn, and
-// a 2 s reuse is far inside the 10 s wake tick.
-const managerWakeLedgerTTL = 2 * time.Second
+// a 30 s reuse covers three 10 s wake ticks.
+const managerWakeLedgerTTL = 30 * time.Second
 
 // wakeLedgerCache holds the ledger-derived maps for managerWakeLedgerTTL. A
 // clock rollback (negative age) refreshes, like the other TTL caches.
