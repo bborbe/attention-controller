@@ -248,12 +248,10 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 		Expect(getErr).To(BeNil())
 		Expect(got.State).To(Equal(pkg.OpenState))
 
-		// The deadline arm: past expires_at an arm-less close is still refused,
-		// and only a reason-bearing close retires the gate.
+		// The deadline arm: still open at its deadline, and only a reason-bearing
+		// close retires the gate.
 		Expect(got.ExpiresAt).NotTo(BeNil())
 		now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
-		_, err = store.Close(ctx, item.ItemID, "", nil)
-		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
 		still, stillErr := store.Get(ctx, item.ItemID)
 		Expect(stillErr).To(BeNil())
 		Expect(still.State).To(Equal(pkg.OpenState))
@@ -261,5 +259,32 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 		Expect(closeErr).To(BeNil())
 		Expect(closed.State).To(Equal(pkg.ClosedState))
 		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
+	})
+
+	// The narrowing control: a hook-provenance approve permission gate with no
+	// attempt record that is past the routine settle window never received a
+	// manager hold (an interactive/tab gate answered in the pane) and stays
+	// closeable arm-less.
+	It("leaves a pre-hold gate closeable after the routine settle window", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "close-interactive-gate",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+
+		now = libtime.DateTime(time.Time(item.CreatedAt).Add(time.Minute))
+
+		_, err = store.Close(ctx, item.ItemID, "", nil)
+		Expect(err).To(BeNil())
+
+		got, getErr := store.Get(ctx, item.ItemID)
+		Expect(getErr).To(BeNil())
+		Expect(got.State).To(Equal(pkg.ClosedState))
 	})
 })

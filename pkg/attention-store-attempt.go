@@ -835,12 +835,11 @@ func carryHold(existing *DeliveryAttempt, attempt *DeliveryAttempt, outcome Deli
 		// fail open — measured 2026-12-21: 12 of 15 premature closes. A legacy
 		// record carries the hold only in its top-level outcome/carrier.
 		previousCarrier := ""
-		if existing != nil {
-			if existing.Held != nil {
-				previousCarrier = existing.Held.Carrier
-			} else if existing.Outcome == HeldOutcome {
-				previousCarrier = existing.Carrier
-			}
+		if existing != nil && existing.Held != nil {
+			previousCarrier = existing.Held.Carrier
+		}
+		if existing != nil && existing.Held == nil && existing.Outcome == HeldOutcome {
+			previousCarrier = existing.Carrier
 		}
 		if previousCarrier == routineBashRuleTierManager &&
 			attempt.Carrier != routineBashRuleTierManager {

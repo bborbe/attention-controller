@@ -1,12 +1,8 @@
 // answerFailureMessage decides how the board reacts to a failed answer: re-read
 // the queue for a stale card, reload the document for a stale board token.
 import { describe, expect, it } from "vitest";
-import {
-  JUST_ANSWERED_MS,
-  answerFailureMessage,
-  hiddenByHideLevel,
-  isJustAnswered,
-} from "./itemView";
+import { answerFailureMessage, hiddenByHideLevel } from "./itemView";
+import type { HideLevel } from "./itemView";
 import type { Item } from "./types";
 
 describe("answerFailureMessage", () => {
@@ -56,44 +52,30 @@ describe("answerFailureMessage", () => {
   });
 });
 
-// The scoped "just-answered card stays visible" exception under the default hide
-// level: a card the operator just answered whose answer has not been delivered
-// yet stays on the board with its reason; a stale held card stays hidden.
-describe("hiddenByHideLevel just-answered exception", () => {
-  const NOW = new Date("2026-12-20T22:00:00Z").getTime();
-  const held = (answeredAt: string): Item =>
-    ({ state: "open", answered_at: answeredAt }) as Item;
+// The answered filter's three levels, per population. `all` (the default) hides
+// EVERY answered card whatever its age: the operator's queue shows only cards
+// they can answer (2026-12-21). A card answered seconds ago is the regression
+// case — a grace window kept it visible for ten minutes; do not reintroduce one
+// without breaking this table on purpose.
+describe("hiddenByHideLevel", () => {
+  const levels: HideLevel[] = ["none", "pending", "all"];
+  const secondsAgo = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const cases: [string, Item, boolean[]][] = [
+    ["an open unanswered card", { state: "open" } as Item, [false, false, false]],
+    [
+      "a store-held card answered seconds ago",
+      { state: "open", answered_at: secondsAgo(5) } as Item,
+      [false, true, true],
+    ],
+    [
+      "a store-held card answered days ago",
+      { state: "open", answered_at: "2026-12-12T11:00:00Z" } as Item,
+      [false, true, true],
+    ],
+    ["a submitted record", { state: "answered" } as Item, [false, false, true]],
+  ];
 
-  it("keeps a just-answered store-held card visible under the default level", () => {
-    const item = held(new Date(NOW - 2 * 60 * 1000).toISOString());
-    expect(isJustAnswered(item, NOW)).toBe(true);
-    expect(hiddenByHideLevel(item, "all", NOW)).toBe(false);
-  });
-
-  it("hides a stale store-held card again under the default level", () => {
-    const item = held(new Date(NOW - JUST_ANSWERED_MS - 1000).toISOString());
-    expect(isJustAnswered(item, NOW)).toBe(false);
-    expect(hiddenByHideLevel(item, "all", NOW)).toBe(true);
-  });
-
-  it("still hides the just-answered card under the pending level", () => {
-    const item = held(new Date(NOW - 2 * 60 * 1000).toISOString());
-    expect(hiddenByHideLevel(item, "pending", NOW)).toBe(true);
-  });
-
-  it("shows the just-answered card under none", () => {
-    const item = held(new Date(NOW - 2 * 60 * 1000).toISOString());
-    expect(hiddenByHideLevel(item, "none", NOW)).toBe(false);
-  });
-
-  it("hides a just-answered submitted record (state answered)", () => {
-    const item = { state: "answered", answered_at: new Date(NOW - 60 * 1000).toISOString() } as Item;
-    expect(isJustAnswered(item, NOW)).toBe(false);
-    expect(hiddenByHideLevel(item, "all", NOW)).toBe(true);
-  });
-
-  it("treats a future answered_at as not just-answered", () => {
-    const item = held(new Date(NOW + 60 * 1000).toISOString());
-    expect(isJustAnswered(item, NOW)).toBe(false);
+  it.each(cases)("filters %s by hide level", (_name, item, expected) => {
+    expect(levels.map((level) => hiddenByHideLevel(item, level))).toEqual(expected);
   });
 });
