@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.169.2
 
 - fix: **a board answer reaches a dtach-held tab session.** Delivery resolved the pane from the claude process's tty (the dtach pty), which matches no WezTerm pane — the pane's tty is the dtach attach client's — so 44 of 67 answered cards on 2026-12-20 read `no pane on /dev/ttysNNN`. `resolveDeliveryPane` now asks the wrapper's dtach-aware `GET /api/1.0/sessions/<sid>/pane` (`PaneClient.SessionPane` → `PaneTextWriter.SessionPane`) before the tty fallback; a just-answered card whose delivery failed stays visible in the board's default view for 10 minutes with its reason (`isJustAnswered`, `hiddenByHideLevel`) while stale held cards stay hidden; an answer to a temporarily unreachable session (detached dtach, exited, busy) stays the active answer past the delivery bound instead of being reopened (`recoverableBlocker`), and delivery parking keys on the blocker (a `no pane on` park releases only when the session's pane resolves again) rather than on session liveness. Change set: `pkg/pane-client.go`, `pkg/pane-text-writer.go`, `pkg/pane-carrier.go`, `pkg/attention-watcher-job.go`, `frontend/src/itemView.ts`, `docs/attention-item-flagging.md`, tests. Task: 676b8d11-a000-4c7f-81cc-0cbaedcba42c
 
