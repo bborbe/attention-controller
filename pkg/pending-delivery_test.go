@@ -606,6 +606,88 @@ var _ = Describe("PendingDelivery answer wiring", func() {
 		Expect(bberrors.Is(err, pkg.ErrPendingDeliveryNotWaiting)).To(BeTrue())
 	})
 
+	It("redelivers a decision-only permission item and skips a parked answer", func() {
+		gate, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(pendingSession),
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+			DedupKey:        "reconcile-decision-only",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		answeredGate, err := store.Answer(
+			ctx, gate.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+			pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+			answeredGate.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		// Mark it waiting so the test drives the decision-only classification,
+		// not the terminal-pending rule.
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, gate.ItemID, "", "no pane on /dev/ttys096", answeredGate.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		// Re-answer with a decision-only answer: no Answer object, Decision set.
+		reanswered, err := store.Answer(
+			ctx, gate.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+			pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+			reanswered.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		parked, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(pendingSession),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+			DedupKey:        "reconcile-parked-answer",
+			InterruptClass:  "pick",
+			Payload:         "did you finish?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "done — https://github.com/bborbe/attention-controller/pull/719"},
+			},
+		})
+		Expect(err).To(BeNil())
+		answeredParked, err := store.Answer(
+			ctx, parked.ItemID, "attention-board", "", "",
+			&pkg.Answer{
+				Kind:  pkg.OptionAnswerKind,
+				Value: "done — https://github.com/bborbe/attention-controller/pull/719",
+			},
+			nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttemptForAnswer(
+			ctx, parked.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+			pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+			answeredParked.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		var report bytes.Buffer
+		_, err = store.ReconcileBacklog(ctx, &report)
+		Expect(err).To(BeNil())
+		Expect(report.String()).To(ContainSubstring(
+			"item=" + gate.ItemID.String() + " disposition=redeliver",
+		))
+		Expect(report.String()).To(ContainSubstring(
+			"item=" + parked.ItemID.String() + " disposition=skip",
+		))
+		pendingParked, err := store.PendingDeliveryFor(ctx, parked.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pendingParked).To(BeNil())
+	})
+
 	It("skips a reopened backlog item that carries no current answer", func() {
 		pushed, err := store.Push(ctx, pkg.PushRequest{
 			ProducerID:      pkg.ProducerID(pendingSession),

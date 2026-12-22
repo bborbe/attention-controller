@@ -260,10 +260,10 @@ func PendingReasonForReport(report *DeliveryReport) PendingReasonCode {
 func pendingReasonForText(text string) PendingReasonCode {
 	reason := strings.ToLower(text)
 	switch {
-	case IsOperatorHoldReason(reason):
-		return PendingReasonOperatorHold
 	case IsUnverifiableHoldReason(reason):
 		return PendingReasonHoldUnverifiable
+	case IsOperatorHoldReason(reason):
+		return PendingReasonOperatorHold
 	case IsAmbiguousTTYReason(reason):
 		return PendingReasonTTYAmbiguous
 	case strings.Contains(reason, "composer"):

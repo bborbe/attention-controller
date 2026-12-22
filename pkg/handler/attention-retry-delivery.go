@@ -101,6 +101,21 @@ func handleAttentionRetryDelivery(
 	return nil
 }
 
+// reportForCurrentGeneration returns the delivery report only when it belongs
+// to the item's CURRENT answer generation. A report attempted before the
+// current answered_at (a reopen followed by a re-answer) describes an earlier
+// answer and must not refuse a retry of this one.
+func reportForCurrentGeneration(item *pkg.Item, report *pkg.DeliveryReport) *pkg.DeliveryReport {
+	if report == nil {
+		return nil
+	}
+	if item.AnsweredAt != nil && report.AttemptedAt != nil &&
+		report.AttemptedAt.Time().Before(item.AnsweredAt.Time()) {
+		return nil
+	}
+	return report
+}
+
 // retryRefusalReason returns a refusal reason when the item's delivery report
 // shows a receipt, an uncertain submission, or a non-recoverable blocker.
 func retryRefusalReason(item *pkg.Item, report *pkg.DeliveryReport) string {
@@ -108,6 +123,7 @@ func retryRefusalReason(item *pkg.Item, report *pkg.DeliveryReport) string {
 		item.AnswerDelivery == pkg.SentUnrecordedAnswerDelivery {
 		return "answer already delivered or uncertain"
 	}
+	report = reportForCurrentGeneration(item, report)
 	if report == nil {
 		return ""
 	}
@@ -146,9 +162,10 @@ func pendingRetryRefusalReason(
 		!now.Time().Before(item.ExpiresAt.Time()) {
 		return "answer expired"
 	}
+	currentReport := reportForCurrentGeneration(item, report)
 	if pending.ReasonCode == pkg.PendingReasonOperatorHold ||
 		pending.ReasonCode == pkg.PendingReasonHoldUnverifiable ||
-		(report != nil && report.Status == pkg.HeldStatus) {
+		(currentReport != nil && currentReport.Status == pkg.HeldStatus) {
 		return "operator hold active"
 	}
 	if pending.AnsweredAt != nil && item.AnsweredAt != nil &&

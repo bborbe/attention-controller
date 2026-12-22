@@ -303,6 +303,34 @@ var _ = Describe("Attention retry-delivery handler", func() {
 		}
 	})
 
+	It("retries after a re-answer despite an earlier generation's failed report", func() {
+		fake := &mocks.AttentionStore{}
+		oldAttempt := clock.Now()
+		current := libtime.DateTime(oldAttempt.Time().Add(time.Minute))
+		fake.GetReturns(&pkg.Item{ItemID: item.ItemID, AnsweredAt: &current}, nil)
+		fake.DeliveryReturns(&pkg.DeliveryReport{
+			ItemID:      item.ItemID,
+			Status:      pkg.FailedStatus,
+			Reason:      "a non-recoverable reason",
+			AttemptedAt: &oldAttempt,
+		}, nil)
+		fake.PendingDeliveryForReturns(&pkg.PendingDelivery{
+			ItemID:        item.ItemID,
+			TargetSession: "5537e816-a008-4c6a-896e-fb2b3a8d11ea",
+			Status:        pkg.PendingWaiting,
+			ReasonCode:    pkg.PendingReasonDelivering,
+			AnsweredAt:    &current,
+		}, nil)
+		fake.SetPendingDeliveryWaitingReturns(nil)
+		h := handler.NewAttentionRetryDeliveryHandler(fake, nil, clock)
+		req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/retry-delivery", nil)
+		req = mux.SetURLVars(req, map[string]string{"itemID": string(item.ItemID)})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(fake.SetPendingDeliveryWaitingCallCount()).To(Equal(1))
+	})
+
 	It("refuses with 409 when the pending entry leaves the waiting set mid-request", func() {
 		fake := &mocks.AttentionStore{}
 		answered := clock.Now()

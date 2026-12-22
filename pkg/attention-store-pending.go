@@ -351,12 +351,18 @@ func (a *attentionStore) ExpirePendingDeliveries(ctx context.Context) (int, erro
 		// ⚠️ Second pass: bbolt does not permit writing or removing a key from
 		// inside the iterator that is walking its bucket.
 		for i, key := range expireKeys {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := a.pendingDeliveries.Add(ctx, tx, key, expireRecords[i]); err != nil {
 				return errors.Wrap(ctx, err, "expire pending delivery failed")
 			}
 			expired++
 		}
 		for _, key := range pruneKeys {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := a.pendingDeliveries.Remove(ctx, tx, key); err != nil {
 				return errors.Wrap(ctx, err, "prune pending delivery failed")
 			}
@@ -471,11 +477,17 @@ func (a *attentionStore) reconcileBacklogItem(
 	}
 	// A card with no current answer, or one no arm can deliver to, is not
 	// re-armed: a waiting entry for it could never be delivered or expired.
+	// A decision-only permission/approve answer carries its verdict in Decision,
+	// so answerCarriesDelivery (not an Answer-presence check) is what decides
+	// whether the item has an answer to deliver. A parked, hidden, sent_unrecorded
+	// or undeliverable answer is never re-armed.
 	consumed := report.Outcome == DeliveredOutcome ||
 		item.AnswerDelivery == DeliveredAnswerDelivery ||
+		item.AnswerDelivery == SentUnrecordedAnswerDelivery ||
 		item.State == ClosedState ||
 		item.AnsweredAt == nil ||
-		(item.Answer == nil && len(item.Answers) == 0) ||
+		item.State == AwaitingEvidenceState ||
+		!answerCarriesDelivery(item) ||
 		itemHasNoDeliverableSession(item)
 	pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID)
 	if pendingErr != nil {

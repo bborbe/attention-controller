@@ -321,8 +321,11 @@ func (j *attentionWatcherJob) DeliverOnce(ctx context.Context) error {
 // deliverOnce is DeliverOnce with the wake flag: force skips the waiting
 // backoff gate, because an event-driven wake means the blocker's state changed.
 func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error {
+	// ⚠️ Fail CLOSED: if the expiry sweep fails, this cycle delivers nothing —
+	// an expired time-sensitive answer must never be sent because the sweep
+	// could not mark it expired.
 	if _, err := j.store.ExpirePendingDeliveries(ctx); err != nil {
-		glog.Warningf("job=attention-watcher action=expire_pending_error error=%v", err)
+		return errors.Wrap(ctx, err, "expire pending deliveries failed")
 	}
 	counts, err := j.store.DeliveryAttemptCounts(ctx)
 	if err != nil {
@@ -353,12 +356,7 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 			)
 			continue
 		}
-		if pending != nil && pending.Status == PendingExpiredBeforeDelivery {
-			continue
-		}
-		if !force && pending != nil && pending.Status == PendingWaiting &&
-			pending.NextAttemptAt != nil &&
-			now.Time().Before(pending.NextAttemptAt.Time()) {
+		if pendingBlocksDelivery(pending, now, force) {
 			continue
 		}
 		if !j.deliverable(ctx, item, reports) {
@@ -372,6 +370,32 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 	j.closeOverdueHeld(ctx, items)
 	j.prunePending(items)
 	return nil
+}
+
+// pendingBlocksDelivery reports whether the pending-delivery entry stops this
+// cycle from delivering the item: expired, past its delivery deadline, or still
+// inside its waiting backoff (a forced wake skips only the backoff gate).
+func pendingBlocksDelivery(
+	pending *PendingDelivery,
+	now libtime.DateTime,
+	force bool,
+) bool {
+	if pending == nil {
+		return false
+	}
+	if pending.Status == PendingExpiredBeforeDelivery {
+		return true
+	}
+	if pending.Status != PendingWaiting {
+		return false
+	}
+	// A deadline that passed after the sweep (or without it) also stops the
+	// send: never deliver a time-sensitive answer past its validity deadline.
+	if pending.ExpiresAt != nil && !now.Time().Before(pending.ExpiresAt.Time()) {
+		return true
+	}
+	return !force && pending.NextAttemptAt != nil &&
+		now.Time().Before(pending.NextAttemptAt.Time())
 }
 
 // prunePending drops entries for cards the board no longer carries.
@@ -1268,16 +1292,15 @@ func (j *attentionWatcherJob) clearPark(ctx context.Context, item Item) {
 // observed, logging rather than failing: the answer has already reached the
 // session, and a failed settle only leaves the card on the board one more tick.
 func (j *attentionWatcherJob) settleAnswer(ctx context.Context, item Item) {
-	if item.State != OpenState {
-		return
-	}
-	if _, err := j.store.SettleAnswer(ctx, item.ItemID); err != nil {
-		glog.Warningf(
-			"job=attention-watcher action=settle_error item=%s error=%v",
-			item.ItemID,
-			err,
-		)
-		return
+	if item.State == OpenState {
+		if _, err := j.store.SettleAnswer(ctx, item.ItemID); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=settle_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return
+		}
 	}
 	if err := j.store.MarkPendingDeliveryDelivered(ctx, item.ItemID); err != nil {
 		glog.Warningf(
