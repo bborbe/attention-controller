@@ -290,14 +290,17 @@ func PendingReasonForVerdict(verdict DeliveryVerdict, reason string) PendingReas
 // without spending the failure-attempt budget.
 func IsWaitingReason(reason string) bool {
 	lower := strings.ToLower(reason)
-	if strings.Contains(lower, "wrapper unreachable") {
-		return true
-	}
 	for _, blocker := range []string{
+		"wrapper unreachable",
 		noPaneReasonPrefix,
 		"has no live process with a tty",
 		"ended its turn and its process exited",
 		"is pane-less and its process exited",
+		"composer",
+		"session busy",
+		"headless busy",
+		"operator hold",
+		"held",
 	} {
 		if strings.Contains(lower, blocker) {
 			return true

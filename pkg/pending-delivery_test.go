@@ -271,6 +271,33 @@ var _ = Describe("PendingDelivery", func() {
 			Expect(counts[item.ItemID].Count).To(Equal(0))
 		})
 
+		It("delivers when the wake channel drives the Run loop (Wakeup loop)", func() {
+			carrier.verdict = pkg.DeliveryRetry
+			carrier.reason = composerHoldsText
+			answerReview()
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				_ = job.Run(runCtx)
+			}()
+			carrier.verdict = pkg.DeliveryOK
+			carrier.reason = ""
+			clock.SetNow(libtime.DateTime(clock.Now().Time().Add(10 * time.Minute)))
+			waker, ok := job.(interface{ Wake() })
+			Expect(ok).To(BeTrue())
+			waker.Wake()
+
+			Eventually(func() pkg.DeliveryOutcome {
+				attempt, err := store.Delivery(ctx, item.ItemID)
+				if err != nil || attempt == nil {
+					return ""
+				}
+				return attempt.Outcome
+			}, 5*time.Second, 50*time.Millisecond).Should(Equal(pkg.DeliveredOutcome))
+		})
+
 		It("delivers when woken after the blocker clears", func() {
 			carrier.verdict = pkg.DeliveryRetry
 			carrier.reason = composerHoldsText

@@ -15,7 +15,7 @@ export interface DeliverySectionProps {
 
 function awaitingDelivery(item: BoardItem): boolean {
   const pending = item.board?.pending_delivery_status ?? "";
-  if (pending === "waiting") return true;
+  if (pending !== "") return pending === "waiting";
   const status = item.board?.delivery_status ?? "";
   return status === "retrying" || status === "failed";
 }
@@ -36,8 +36,12 @@ export default function DeliverySection({ items, onChanged }: DeliverySectionPro
   async function retry(itemID: string) {
     setBusy(itemID);
     try {
-      await retryDelivery(itemID);
-      onChanged();
+      const response = await retryDelivery(itemID);
+      if (response.ok) {
+        onChanged();
+      }
+    } catch {
+      // Keep the section as it stands; the next board read shows the store.
     } finally {
       setBusy("");
     }

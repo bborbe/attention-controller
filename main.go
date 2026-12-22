@@ -56,6 +56,11 @@ type application struct {
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
 	ProbeMode bool `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	// ReconcileBacklog runs the failed-backlog reconciliation once at startup:
+	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
+	// on stdout, re-arming the pending-delivery entries of the unconsumed ones.
+	// Off by default; the operator runs it once before bulk redelivery.
+	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"             env:"RECONCILE_BACKLOG"             usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones" default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -460,10 +465,8 @@ func (a *application) createStoreDeps(
 	db libkv.DB,
 	tasks pkg.TaskIndex,
 ) (storeDeps, error) {
-	// ⚠️ One liveness checker, two consumers: the store prunes items whose
-	// producer it reads as gone, and the provenance resolver counts the live
-	// managers that cover a worker. Two checkers would be two caches that could
-	// disagree about whether the same manager is alive.
+	// ⚠️ One liveness checker, two consumers: the store prunes items whose producer
+	// it reads as gone, and the provenance resolver counts live managers.
 	livenessChecker, err := a.sessionLivenessChecker(ctx)
 	if err != nil {
 		return storeDeps{}, err
@@ -480,10 +483,7 @@ func (a *application) createStoreDeps(
 	// default registry — the one /metrics serves — exactly once. A second
 	// registration of the same collector panics. It is built BEFORE the store so
 	// the store can count a lost answer on its close transition.
-	boardMetrics := boardmetrics.NewMetrics(
-		prometheus.DefaultRegisterer,
-		initialLostAnswersTotal,
-	)
+	boardMetrics := boardmetrics.NewMetrics(prometheus.DefaultRegisterer, initialLostAnswersTotal)
 
 	// The record comparison's counters, on the same default registry and built
 	// once per process for the same reason: a second registration of the same
@@ -515,8 +515,6 @@ func (a *application) createStoreDeps(
 	// subscribe to it. Two instances would be a channel nothing writes to.
 	notifier := pkg.NewAttentionChangeNotifier()
 
-	// The notifier sits inside the store so a successful write signals it, and
-	// the board's live channel subscribes to the same instance.
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
 	// The drain emits too: without this the emission log records only the typed
 	// half of delivery, and 83% of deferred cards are delivered by the drain.
@@ -527,9 +525,11 @@ func (a *application) createStoreDeps(
 		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
 	)
 
-	// A sustained vault-read denial exits the process so launchd's successor is
-	// evaluated against the grant afresh; three exits inside ten minutes stop the
-	// loop and post one card naming the unreadable path.
+	if err := a.reconcileBacklogIfRequested(ctx, store); err != nil {
+		return storeDeps{}, err
+	}
+
+	// A sustained vault-read denial exits the process so launchd's successor gets a fresh grant.
 	a.initVaultDeniedWatch(ctx, store)
 
 	// The stage-delta histogram is registered on the same default registry, and
@@ -1906,3 +1906,22 @@ func (a *application) createAttentionStoreAPIHandler(
 
 // addAttentionStoreAPIListener lives in vault_api_wiring.go, beside vaultName:
 // main.go is held to a 2000-line revive limit, and both are self-contained.
+
+// reconcileBacklogIfRequested runs the failed-backlog reconciliation once at
+// startup when -reconcile-backlog is set: one disposition line per failed
+// backlog item on stdout, re-arming the pending-delivery entries of the
+// unconsumed ones.
+func (a *application) reconcileBacklogIfRequested(
+	ctx context.Context,
+	store pkg.AttentionStore,
+) error {
+	if !a.ReconcileBacklog {
+		return nil
+	}
+	reconciled, err := store.ReconcileBacklog(ctx, os.Stdout)
+	if err != nil {
+		return errors.Wrap(ctx, err, "reconcile backlog failed")
+	}
+	glog.Infof("job=reconcile-backlog action=done items=%d", reconciled)
+	return nil
+}

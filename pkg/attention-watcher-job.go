@@ -294,7 +294,10 @@ func (j *attentionWatcherJob) Run(ctx context.Context) error {
 			if j.notifier != nil && j.notifier.Generation() <= j.lastGen {
 				continue
 			}
-			j.runCycle(ctx, true)
+			// A store change wakes the arm without bypassing the waiting backoff
+			// gate: the arm's own pending writes also notify, and a forced cycle
+			// per write would defeat the bounded backoff.
+			j.runCycle(ctx, false)
 		}
 	}
 }

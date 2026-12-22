@@ -363,6 +363,13 @@ func (a *attentionStore) reconcileBacklogItem(
 	consumed := report.Outcome == DeliveredOutcome ||
 		item.AnswerDelivery == DeliveredAnswerDelivery ||
 		item.State == ClosedState
+	if pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID); pendingErr == nil &&
+		pending != nil && pending.Status != PendingWaiting {
+		// A delivered, cancelled or expired pending entry is not re-armed: the
+		// backlog report never resurrects an entry that already left the waiting
+		// set.
+		consumed = true
+	}
 	disposition := "redeliver"
 	if consumed {
 		disposition = "skip"
@@ -404,6 +411,10 @@ func (a *attentionStore) rearmPendingDelivery(
 		return errors.Wrap(ctx, err, "validate pending delivery failed")
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		existing, getErr := a.pendingDeliveries.Get(ctx, tx, item.ItemID.String())
+		if getErr == nil && existing != nil && existing.Status != PendingWaiting {
+			return nil
+		}
 		return a.pendingDeliveries.Add(ctx, tx, item.ItemID.String(), pending)
 	})
 	if err != nil {
