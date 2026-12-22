@@ -649,10 +649,9 @@ func fleetState() string {
 
 // runCommand runs a binary under ctx and returns its stdout.
 func runCommand(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(
-		ctx,
-		name,
-		args...) // #nosec G204 -- fixed binary names and literal argv
+	// #nosec G204 G702 -- resolved binary, literal argv, no shell: the payload is
+	// one argv element and never interpreted.
+	cmd := exec.CommandContext(ctx, name, args...)
 	var outBuf strings.Builder
 	cmd.Stdout = &outBuf
 	err := cmd.Run()
@@ -676,20 +675,19 @@ func exitCode(err error) int {
 }
 
 // operatorOnlyByForm is condition (a): a --closer beginning `approve:`, or
-// permission-tier.py's `tier == "operator"` with a concrete form.
-func operatorOnlyByForm(pa postArgs, payload, scriptsDir string) bool {
+// claude-wrapper permission-tier's `tier == "operator"` with a concrete form.
+func operatorOnlyByForm(pa postArgs, payload string) bool {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pa.closer)), "approve:") {
 		return true
 	}
-	if scriptsDir == "" {
-		return false
-	}
-	script := filepath.Join(scriptsDir, "permission-tier.py")
-	if _, err := os.Stat(script); err != nil {
-		return false
-	}
-	stdout, ok := runPythonScript(script, "--payload", payload)
+	binary, ok := managerGuardBinary()
 	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stdout, err := runCommand(ctx, binary, "permission-tier", "--payload", payload)
+	if err != nil {
 		return false
 	}
 	var verdict struct {
@@ -907,7 +905,7 @@ func applyManagerFirstGate(
 		body.ProducerID,
 		pa.dedupKey,
 		pa.vault,
-		operatorOnlyByForm(pa, body.Payload, scriptsDir),
+		operatorOnlyByForm(pa, body.Payload),
 		managerDeclined,
 		scriptsDir,
 	)

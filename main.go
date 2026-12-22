@@ -135,7 +135,7 @@ type application struct {
 	RetiredWatchers string `required:"false" arg:"retired-watchers" env:"RETIRED_WATCHERS" usage:"comma-separated claude-supervisor script names whose running copies the reaper stops (empty disables the reaper, the default; list only scripts no plugin version still arms or runs as a hook)"`
 
 	// AttentionRoutineBashClassifier is the settle arm's Bash classifier; `off` or a missing path is the rollback.
-	AttentionRoutineBashClassifier string `required:"false" arg:"attention-routine-bash-classifier" env:"ATTENTION_ROUTINE_BASH_CLASSIFIER" usage:"permission-tier.py the routine-gate settle arm rates Bash gates with ('off' disables the Bash rule; empty resolves to ~/.claude/plugins/marketplaces/claude-supervisor/scripts/permission-tier.py)"`
+	AttentionRoutineBashClassifier string `required:"false" arg:"attention-routine-bash-classifier" env:"ATTENTION_ROUTINE_BASH_CLASSIFIER" usage:"claude-wrapper binary the routine-gate settle arm rates Bash gates with through its permission-tier subcommand ('off' disables the Bash rule; empty resolves to /opt/homebrew/bin/claude-wrapper)"`
 
 	// AttentionContextDir is the statusline context-state directory the crossing
 	// job reads. It is a separate setting from AttentionStateDir for the same
@@ -490,6 +490,7 @@ func (a *application) createStoreDeps(
 	// collector panics, and a second instance would serve two counters that
 	// disagree about the same fleet.
 	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(prometheus.DefaultRegisterer)
+	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
 
 	// ⚠️ The ONE session-ledger store for this process, built here so the
 	// attention store and the HTTP server share it. A second instance would
