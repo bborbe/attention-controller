@@ -11,6 +11,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - feat: **first-target routing and closer-card producer kind read role and owner from the session record.** `pkg/owner-tier.go` `OwnerTierReason` resolves the target from the session record (`owner: goal:<title>`, `topic:<title>`, `fleet`, `operator`); a record missing `role` or `owner` targets the operator and writes one `action=owner_tier_record_incomplete` line naming the session and the missing field (complete record writes none; the ledger read error keeps `action=owner_tier_ledger_unreadable`), and `NextTier` lifts on the record's `manager` role; `pkg/session-producer-kind-resolver.go` and `factory.CreateEventIngestSink` read the record's role (manager -> `manager`, worker/absent -> `session`) instead of the ledger; the record store is built before the attention store and shared (`main.go` `createStoreLedgerAndRecords`, `session_record_wiring.go`). Tests: `pkg/owner-tier_test.go` (record owner wins over a disagreeing ledger; missing role / missing owner route to operator with exactly one line; complete-record control zero lines; ledger error line), `pkg/event-ingest-store-sink_test.go` (record manager with no ledger row -> manager; record worker over manager ledger row -> session). Change set: `pkg/owner-tier.go`, `pkg/session-producer-kind-resolver.go`, `pkg/factory/factory.go`, `main.go`, `manager_wake_wiring.go`, `owner_tier_wiring.go`, `session_record_wiring.go`, tests, `CHANGELOG.md`. Task: 0b79c313-4e22-414e-bd56-c4198dde350a
+
+## v0.173.2
+
+- fix: the SC1 measurement script reads the vault from `~/vaults`, where it now lives
 - fix: **undelivered answers are ordinary board cards again, and the separate "Answers awaiting delivery" section is removed.** The section covered the cards and blocked every click, because it shared the `delivery-list` class with the header badge's absolutely positioned dropdown, and it ignored the answered filter. "Hide none" now shows undelivered cards, "Hide undelivered" and "Hide all answered" hide them, and the waiting reason and Retry control sit on the card. The badge dropdown is height-bounded.
 
 ## v0.173.1

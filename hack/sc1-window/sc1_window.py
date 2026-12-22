@@ -29,7 +29,7 @@ import urllib.request
 BASE = os.path.expanduser(os.environ.get("SC1_WINDOW_DIR", "~/.cache/sc1-window"))
 STATE = os.path.join(BASE, "window.json")
 RESULT = os.path.join(BASE, "result.json")
-VAULT = os.path.expanduser(os.environ.get("SC1_VAULT", "~/Documents/Obsidian/private-personal"))
+VAULT = os.path.expanduser(os.environ.get("SC1_VAULT", "~/vaults/private-personal"))
 EMIS = os.path.expanduser(
     os.environ.get(
         "SC1_EMISSIONS",
