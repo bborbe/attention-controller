@@ -4,6 +4,7 @@ import { answer, boardClient, close, flag, hide, jump, rate, speak, speakMessage
 import { updateCardState, useCardState } from "./cardState";
 import type { CardState, Note } from "./cardState";
 import { renderCardText } from "./cardText";
+import DeliveryRetry from "./DeliveryRetry";
 import {
   answerFailureMessage,
   boardViewOf,
@@ -742,6 +743,8 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
           👎
         </button>
       </div>
+
+      <DeliveryRetry item={item} onChanged={onChanged} />
 
       {view.undeliverable ? (
         <div className="delivery-undeliverable">

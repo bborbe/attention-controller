@@ -345,7 +345,8 @@ li.item.risk-risk { border-left: 4px solid var(--risk-risk); }
 .delivery-badge.level-ok .delivery-badge-count { color: var(--muted); }
 .delivery-badge.level-slow .delivery-badge-summary { border-color: var(--warn); color: var(--warn); }
 .delivery-badge.level-failed .delivery-badge-summary { border-color: var(--err); color: var(--err); }
-.delivery-list {
+/* The badge's dropdown. It floats over the page, so only the badge may use it. */
+.delivery-badge .delivery-list {
   position: absolute;
   z-index: 20;
   margin: 6px 0 0;
@@ -356,6 +357,8 @@ li.item.risk-risk { border-left: 4px solid var(--risk-risk); }
   border-radius: 9px;
   min-width: 340px;
   max-width: 560px;
+  max-height: 60vh;
+  overflow-y: auto;
   box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
 }
 .delivery-entry {
@@ -379,3 +382,27 @@ li.item.risk-risk { border-left: 4px solid var(--risk-risk); }
 .delivery-entry[data-status="retrying"] .delivery-entry-status { color: var(--warn); }
 .delivery-entry-reason { color: var(--muted); flex: 1 1 auto; }
 .delivery-entry-age { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* An undelivered card's reason and Retry control. */
+.delivery-wait {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.delivery-reason { overflow-wrap: anywhere; }
+.delivery-retry {
+  font-family: inherit;
+  font-size: 12px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.delivery-retry:hover { border-color: var(--muted); }
+.delivery-retry:disabled { cursor: default; opacity: .4; }
+.delivery-refusal { flex: 1 1 100%; color: var(--err); }
