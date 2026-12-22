@@ -765,11 +765,15 @@ const gateBindRetryInterval = 250 * time.Millisecond
 // measured from the START of the bind, never from the ask. The wrapper registers
 // a park right after the ask, so a park that has not appeared within this window
 // is not this ask's. It is a wait from now because the event ingest can consume
-// a permission event 2–3 s after the ask: measured 2026-12-21, every one of the
-// 9 headless permission cards that carried an empty `question_id` was created
-// 2.1–3.2 s after its ask, and the wrapper's park followed the ask by up to
-// ~6.6 s (the routine-gate probe first saw it 3.5–6.6 s after the ask).
-const gateBindRetryBound = 5 * time.Second
+// a permission event 1–3 s after the ask, while the wrapper's park can trail
+// the ask by far more: measured 2026-12-22 (v0.170.9, 24 h SC5 reading), 18 of
+// 20 empty-`question_id` cards were headless permission cards whose ingest ran
+// ~1 s after the ask and whose park became visible ~9.4 s after the ask — the
+// 5 s bound expired ~3.5 s before the park appeared (e.g. card a4b93b17: ask
+// 21:13:30.094Z, bind 21:13:31 → 21:13:35.97Z, park seen 21:13:39.53Z). 15 s
+// covers that lag while the ask-age bound (gateAskLag, 30 s) still refuses a
+// park that belongs to a later gate.
+const gateBindRetryBound = 15 * time.Second
 
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
