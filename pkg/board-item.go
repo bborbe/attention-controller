@@ -53,6 +53,16 @@ type BoardView struct {
 	// FailedReason is why a reopened card's answer failed to reach its session.
 	// Empty unless the card was reopened, so the renderer shows nothing.
 	FailedReason string `json:"failed_reason"`
+	// PendingDeliveryStatus is the durable pending-delivery state of this card's
+	// answer: waiting, delivered, cancelled or expired_before_delivery. Empty
+	// when no pending-delivery record exists.
+	PendingDeliveryStatus string `json:"pending_delivery_status,omitempty"`
+	// PendingDeliveryReason is the board presentation text for the waiting
+	// reason, e.g. "Waiting for session to become idle".
+	PendingDeliveryReason string `json:"pending_delivery_reason,omitempty"`
+	// PendingDeliveryReasonCode is the machine reason code behind
+	// PendingDeliveryReason.
+	PendingDeliveryReasonCode string `json:"pending_delivery_reason_code,omitempty"`
 	// SpeakEnabled reports whether a tts server is configured.
 	SpeakEnabled bool `json:"speak_enabled"`
 	// VaultStale reports that the vault picture this row was derived from could

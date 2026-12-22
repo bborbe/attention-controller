@@ -157,7 +157,7 @@ var _ = Describe("an answer whose pane composer holds foreign text", func() {
 		Expect(counter.LostAnswersTotalCounterIncCallCount()).To(Equal(0))
 	})
 
-	It("keeps the active answer past the bound for a busy composer, then delivers once it clears (SC5)", func() {
+	It("keeps the active answer past the bound for a busy composer, then delivers once it clears", func() {
 		answered := answerReview()
 		Expect(job.DeliverOnce(ctx)).To(Succeed())
 

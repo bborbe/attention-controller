@@ -86,63 +86,47 @@ var _ = Describe("a live-but-detached dtach session park on a real store", func(
 		job = pkg.NewAttentionWatcherJob(store, carrier, nopHeadless{}, time.Hour, clock)
 	})
 
-	It("keeps the park and its reason across ticks, then delivers once the pane resolves", func() {
-		for i := 0; i < pkg.DeliveryAttemptParkThreshold; i++ {
-			if i > 0 {
-				clock.SetNow(libtime.DateTime(
-					clock.Now().Time().Add(pkg.DeliveryAttemptBackoff + time.Second),
-				))
+	It(
+		"keeps a detached no-pane answer waiting without parking, then delivers once the pane resolves",
+		func() {
+			// The waiting backoff escalates to its 5-minute cap plus up to half
+			// its value in jitter, so each tick jumps past the worst-case gate.
+			waitGate := 2*pkg.AttentionDeliveryRetryBackoff + time.Second
+			for i := 0; i < pkg.DeliveryAttemptParkThreshold; i++ {
+				if i > 0 {
+					clock.SetNow(libtime.DateTime(clock.Now().Time().Add(waitGate)))
+				}
+				Expect(job.DeliverOnce(ctx)).To(Succeed())
 			}
+			Expect(carrier.calls).To(HaveLen(pkg.DeliveryAttemptParkThreshold))
+
+			// A waiting state does not spend the failure-attempt budget and does not
+			// park: the answer stays pending on the blocker's own reason.
+			parks, err := store.DeliveryParks(ctx)
+			Expect(err).To(BeNil())
+			Expect(parks).NotTo(HaveKey(item.ItemID), "a waiting blocker does not park")
+			counts, err := store.DeliveryAttemptCounts(ctx)
+			Expect(err).To(BeNil())
+			Expect(counts[item.ItemID].Count).To(Equal(0))
+			pending, err := store.PendingDeliveryFor(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(pending).NotTo(BeNil())
+			Expect(pending.Status).To(Equal(pkg.PendingWaiting))
+			Expect(pending.ReasonCode).To(Equal(pkg.PendingReasonDetached))
+			Expect(pending.Reason).To(ContainSubstring("no pane on "))
+
+			// The wrapper resolves the session's pane again: release and deliver.
+			carrier.sessionPane = pkg.SessionPaneResult{PaneID: 5, Found: true}
+			carrier.verdict = pkg.DeliveryOK
+			carrier.reason = "typed into pane 5 and submitted (Enter attempt 1)"
+			clock.SetNow(libtime.DateTime(clock.Now().Time().Add(waitGate)))
 			Expect(job.DeliverOnce(ctx)).To(Succeed())
-		}
-		Expect(carrier.calls).To(HaveLen(pkg.DeliveryAttemptParkThreshold))
 
-		parks, err := store.DeliveryParks(ctx)
-		Expect(err).To(BeNil())
-		park, parked := parks[item.ItemID]
-		Expect(parked).To(BeTrue(), "the threshold parks the item")
-		Expect(park.Verdict).To(Equal(pkg.DeliveryRefuse))
-		Expect(park.Reason).To(ContainSubstring("no pane on "),
-			"the park keeps the blocker's own reason verbatim")
-		Expect(park.Attempts).To(Equal(pkg.DeliveryAttemptParkThreshold))
-
-		counts, err := store.DeliveryAttemptCounts(ctx)
-		Expect(err).To(BeNil())
-		Expect(counts[item.ItemID].Count).To(Equal(pkg.DeliveryAttemptParkThreshold))
-
-		// Further ticks with the session still live and the pane still unresolved:
-		// the park holds, the count does not grow, and nothing is attempted.
-		for i := 0; i < 2; i++ {
-			clock.SetNow(libtime.DateTime(
-				clock.Now().Time().Add(pkg.DeliveryAttemptBackoff + time.Second),
-			))
-			Expect(job.DeliverOnce(ctx)).To(Succeed())
-		}
-		Expect(carrier.calls).To(HaveLen(pkg.DeliveryAttemptParkThreshold))
-		parks, err = store.DeliveryParks(ctx)
-		Expect(err).To(BeNil())
-		park, parked = parks[item.ItemID]
-		Expect(parked).To(BeTrue(), "the park record stays while the pane does not resolve")
-		Expect(park.Verdict).To(Equal(pkg.DeliveryRefuse))
-		Expect(park.Reason).To(ContainSubstring("no pane on "))
-		counts, err = store.DeliveryAttemptCounts(ctx)
-		Expect(err).To(BeNil())
-		Expect(counts[item.ItemID].Count).To(Equal(pkg.DeliveryAttemptParkThreshold),
-			"no attempt count growth while parked")
-
-		// The wrapper resolves the session's pane again: release and deliver.
-		carrier.sessionPane = pkg.SessionPaneResult{PaneID: 5, Found: true}
-		carrier.verdict = pkg.DeliveryOK
-		carrier.reason = "typed into pane 5 and submitted (Enter attempt 1)"
-		Expect(job.DeliverOnce(ctx)).To(Succeed())
-
-		Expect(carrier.calls).To(HaveLen(pkg.DeliveryAttemptParkThreshold + 1))
-		settled, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(settled.State).To(Equal(pkg.AnsweredState))
-		Expect(settled.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
-		parks, err = store.DeliveryParks(ctx)
-		Expect(err).To(BeNil())
-		Expect(parks).NotTo(HaveKey(item.ItemID), "the park is cleared on release")
-	})
+			Expect(carrier.calls).To(HaveLen(pkg.DeliveryAttemptParkThreshold + 1))
+			settled, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(settled.State).To(Equal(pkg.AnsweredState))
+			Expect(settled.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
+		},
+	)
 })

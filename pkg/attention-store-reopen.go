@@ -75,6 +75,10 @@ func (a *attentionStore) ReopenAfterFailedDelivery(
 		if err := a.putItem(ctx, tx, *reopened); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
+		// The answer was cleared, so its pending-delivery entry goes with it.
+		if err := a.pendingDeliveries.Remove(ctx, tx, itemID.String()); err != nil {
+			return errors.Wrap(ctx, err, "remove pending delivery failed")
+		}
 		// ⚠️ The card's own answered-index entry must go, or the board refuses to
 		// render the reopened card as a redundant re-raise of its OWN stale
 		// answered record (suppressAnsweredTwins drops an open, unanswered item

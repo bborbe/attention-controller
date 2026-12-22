@@ -138,6 +138,12 @@ export function close(itemID: string): Promise<Response> {
   return postJSON(itemURL(itemID, "close"), boardClient());
 }
 
+// retryDelivery re-evaluates the session and resets the retry schedule for the
+// current answer generation; it never re-posts the answer.
+export function retryDelivery(itemID: string): Promise<Response> {
+  return postJSON(itemURL(itemID, "retry-delivery"), {});
+}
+
 export function jump(url: string): Promise<Response> {
   return fetch(url, { method: "GET" });
 }

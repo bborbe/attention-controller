@@ -280,6 +280,17 @@ func CreateAttentionFlagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionFlagHandler(store)
 }
 
+// CreateAttentionRetryDeliveryHandler creates the handler that re-evaluates
+// delivery and resets the retry schedule for the current answer generation; it
+// never re-posts the answer.
+func CreateAttentionRetryDeliveryHandler(
+	store pkg.AttentionStore,
+	wake func(),
+	now libtime.CurrentDateTimeGetter,
+) http.Handler {
+	return handler.NewAttentionRetryDeliveryHandler(store, wake, now)
+}
+
 // CreateAttentionUnflagHandler creates the handler that clears an item's flag.
 func CreateAttentionUnflagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionUnflagHandler(store)

@@ -160,6 +160,16 @@ func WithAttentionWatcherSignaller(signaller AnsweredSignaller) AttentionWatcher
 	}
 }
 
+// WithAttentionWatcherNotifier makes the delivery arm wake on store changes
+// (an answer committed, a retry requested, a hold released) instead of waiting
+// for the next ticker interval. The arm's own writes do not re-wake it: a
+// notification whose generation is not newer than the last cycle's is ignored.
+func WithAttentionWatcherNotifier(notifier AttentionChangeNotifier) AttentionWatcherOption {
+	return func(job *attentionWatcherJob) {
+		job.notifier = notifier
+	}
+}
+
 // WithAttentionWatcherClaims sets the live-invocation store.
 //
 // ⚠️ It is an option rather than a constructor parameter so a spec that does not
@@ -195,6 +205,7 @@ func NewAttentionWatcherJob(
 		headless:              headless,
 		interval:              interval,
 		currentDateTimeGetter: currentDateTimeGetter,
+		wake:                  make(chan struct{}, 1),
 	}
 	for _, option := range options {
 		option(job)
@@ -213,6 +224,14 @@ type attentionWatcherJob struct {
 	// awareness. It is consulted by the held-card sweep only: a permission card
 	// whose hook is still waiting is not overdue, whatever its answer's age.
 	claims ClaimStore
+	// wake is the event-driven wakeup channel: a blocker's state change (or a
+	// retry request) asks the arm to run a cycle now.
+	wake chan struct{}
+	// notifier, when set, wakes the arm on every store change. lastGen is the
+	// notifier generation after the last cycle, so the arm's own writes do not
+	// re-wake it.
+	notifier AttentionChangeNotifier
+	lastGen  uint64
 
 	mu sync.Mutex
 	// pending keeps each card's in-flight delivery across cycles.
@@ -234,29 +253,80 @@ type attentionWatcherJob struct {
 	pending map[ItemID]*PaneDelivery
 }
 
+// Wake asks the delivery arm to run a cycle now. It is the event-driven wakeup
+// for a blocker's state change and for an operator retry; it never blocks.
+func (j *attentionWatcherJob) Wake() {
+	select {
+	case j.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Run delivers answered cards until the context is cancelled.
+//
+// The ticker is the durable recovery sweep; the wake channel and the store
+// notifier are the event-driven wakeups that accelerate delivery on a state
+// change (answer committed, session idle, resume/register, dtach attach, hold
+// release, retry, wrapper recovery).
 func (j *attentionWatcherJob) Run(ctx context.Context) error {
 	if j.interval <= 0 {
 		return errors.Errorf(ctx, "attention watcher interval must be positive")
 	}
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
+	var notifierCh <-chan struct{}
+	if j.notifier != nil {
+		ch, unsub := j.notifier.Subscribe()
+		defer unsub()
+		notifierCh = ch
+		j.lastGen = j.notifier.Generation()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			glog.V(2).Infof("attention watcher delivery stopped")
 			return nil
 		case <-ticker.C:
-			if err := j.DeliverOnce(ctx); err != nil {
-				// Logged and continued: one failed cycle costs one interval.
-				glog.Warningf("job=attention-watcher action=cycle_error error=%v", err)
+			j.runCycle(ctx, false)
+		case <-j.wake:
+			j.runCycle(ctx, true)
+		case <-notifierCh:
+			if j.notifier != nil && j.notifier.Generation() <= j.lastGen {
+				continue
 			}
+			// A store change wakes the arm without bypassing the waiting backoff
+			// gate: the arm's own pending writes also notify, and a forced cycle
+			// per write would defeat the bounded backoff.
+			j.runCycle(ctx, false)
 		}
+	}
+}
+
+// runCycle runs one delivery cycle and logs-and-continues on failure: one failed
+// cycle costs one interval.
+func (j *attentionWatcherJob) runCycle(ctx context.Context, force bool) {
+	if err := j.deliverOnce(ctx, force); err != nil {
+		glog.Warningf("job=attention-watcher action=cycle_error error=%v", err)
+	}
+	if j.notifier != nil {
+		j.lastGen = j.notifier.Generation()
 	}
 }
 
 // DeliverOnce delivers every answered card that has not yet been delivered.
 func (j *attentionWatcherJob) DeliverOnce(ctx context.Context) error {
+	return j.deliverOnce(ctx, false)
+}
+
+// deliverOnce is DeliverOnce with the wake flag: force skips the waiting
+// backoff gate, because an event-driven wake means the blocker's state changed.
+func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error {
+	// ⚠️ Fail CLOSED: if the expiry sweep fails, this cycle delivers nothing —
+	// an expired time-sensitive answer must never be sent because the sweep
+	// could not mark it expired.
+	if _, err := j.store.ExpirePendingDeliveries(ctx); err != nil {
+		return errors.Wrap(ctx, err, "expire pending deliveries failed")
+	}
 	counts, err := j.store.DeliveryAttemptCounts(ctx)
 	if err != nil {
 		return errors.Wrap(ctx, err, "read delivery attempt counts failed")
@@ -269,9 +339,21 @@ func (j *attentionWatcherJob) DeliverOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// ⚠️ One bulk read for the whole board, not one read transaction per row.
+	// ⚠️ Fail CLOSED: a failed pending read is not "no pending entry" — it must
+	// not bypass the delivery deadline or the waiting backoff gate.
+	pendingByItem, err := j.store.PendingDeliveriesFor(ctx, items)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read pending deliveries failed")
+	}
+	now := j.currentDateTimeGetter.Now()
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil
+		}
+		pending := pendingByItem[item.ItemID]
+		if pendingBlocksDelivery(pending, now, force) {
+			continue
 		}
 		if !j.deliverable(ctx, item, reports) {
 			continue
@@ -279,11 +361,37 @@ func (j *attentionWatcherJob) DeliverOnce(ctx context.Context) error {
 		if !j.eligible(ctx, item, counts, parks) {
 			continue
 		}
-		j.deliver(ctx, item, reports[item.ItemID])
+		j.deliver(ctx, item, reports[item.ItemID], counts[item.ItemID].Count)
 	}
 	j.closeOverdueHeld(ctx, items)
 	j.prunePending(items)
 	return nil
+}
+
+// pendingBlocksDelivery reports whether the pending-delivery entry stops this
+// cycle from delivering the item: expired, past its delivery deadline, or still
+// inside its waiting backoff (a forced wake skips only the backoff gate).
+func pendingBlocksDelivery(
+	pending *PendingDelivery,
+	now libtime.DateTime,
+	force bool,
+) bool {
+	if pending == nil {
+		return false
+	}
+	if pending.Status == PendingExpiredBeforeDelivery {
+		return true
+	}
+	if pending.Status != PendingWaiting {
+		return false
+	}
+	// A deadline that passed after the sweep (or without it) also stops the
+	// send: never deliver a time-sensitive answer past its validity deadline.
+	if pending.ExpiresAt != nil && !now.Time().Before(pending.ExpiresAt.Time()) {
+		return true
+	}
+	return !force && pending.NextAttemptAt != nil &&
+		now.Time().Before(pending.NextAttemptAt.Time())
 }
 
 // prunePending drops entries for cards the board no longer carries.
@@ -357,7 +465,30 @@ func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item)
 		)
 		return
 	}
+	// ⚠️ A CONFIRMED delivery settles the card before the pending guard: a card
+	// whose delivered record exists but whose settle was missed (crash, or a
+	// failed SettleAnswer) must not stay open forever behind a waiting entry.
+	// settleAnswer marks the pending record delivered too.
 	if j.settleDeliveredHeld(ctx, item, report) {
+		return
+	}
+	// The durable pending-delivery entry owns this answer: a waiting answer
+	// stays pending for its session, and an expired time-sensitive decision
+	// stays preserved for audit — neither is reopened and cleared at the bound.
+	pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID)
+	if pendingErr != nil {
+		// ⚠️ Fail CLOSED: an unreadable pending record is not "no pending
+		// record". Falling through would let the legacy reopen/close path clear
+		// an answer that may be waiting.
+		glog.Warningf(
+			"job=attention-watcher action=bound_pending_read_error item=%s error=%v",
+			item.ItemID,
+			pendingErr,
+		)
+		return
+	}
+	if pending != nil &&
+		(pending.Status == PendingWaiting || pending.Status == PendingExpiredBeforeDelivery) {
 		return
 	}
 	// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have
@@ -678,6 +809,11 @@ func (j *attentionWatcherJob) deliverable(
 		// OpenState item with no answer is still not ours.
 		return false
 	}
+	// ⚠️ A `sent_unrecorded` answer may already be inside the session: nothing
+	// resends it before reconciliation, whatever the pending backoff says.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return false
+	}
 	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
 	// or its executor — it runs the command the card carries — and is never
 	// typed into a pane as prose. Carrying it here would race the executor and
@@ -834,6 +970,7 @@ func (j *attentionWatcherJob) deliver(
 	ctx context.Context,
 	item Item,
 	report *DeliveryReport,
+	existingCount int,
 ) {
 	// ⚠️ A `permission` card's answer is released through the asking session's
 	// own hook — the claim, then the store read — and NEVER typed into a pane.
@@ -861,12 +998,25 @@ func (j *attentionWatcherJob) deliver(
 		verdict,
 		reason,
 	)
-	// ⚠️ Counted BEFORE the verdict switch, and for EVERY verdict. The
-	// `no-pane` and `retry` arms write no attempt record — they are the
-	// population that loops forever, because no carrier can reach them — so a
-	// counter that incremented only on an observed outcome would read ~1 per
-	// window while the loop it exists to bound ran untouched.
-	count := j.recordAttemptCount(ctx, item, verdict, reason)
+	// Zero-send conditions: an ambiguous or reused TTY, or an unreadable hold
+	// state, sends nothing and records no attempt — the decision is preserved
+	// with its named reason code.
+	if code, zeroSend := zeroSendReasonCode(reason); zeroSend {
+		j.setPendingWaiting(ctx, item, code, reason)
+		return
+	}
+	// ⚠️ A waiting state does not spend the failure-attempt budget: the attempt
+	// counter is not incremented while the blocker holds.
+	waiting := isWaitingVerdict(verdict, reason)
+	count := existingCount
+	if !waiting {
+		// ⚠️ Counted BEFORE the verdict switch, and for EVERY non-waiting verdict.
+		// The `no-pane` and `retry` arms write no attempt record — they are the
+		// population that loops forever, because no carrier can reach them — so a
+		// counter that incremented only on an observed outcome would read ~1 per
+		// window while the loop it exists to bound ran untouched.
+		count = j.recordAttemptCount(ctx, item, verdict, reason)
+	}
 	switch verdict {
 	case DeliveryOK:
 		j.recordAttempt(ctx, item, DeliveredOutcome, "", sessionID)
@@ -885,6 +1035,15 @@ func (j *attentionWatcherJob) deliver(
 		j.forget(item.ItemID)
 	case DeliveryRefuse:
 		j.refuse(ctx, item, sessionID, count, reason)
+		if waiting {
+			j.setPendingWaiting(ctx, item, PendingReasonForVerdict(verdict, reason), reason)
+		} else if err := j.store.MarkPendingDeliveryCancelled(ctx, item.ItemID); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=pending_cancel_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+		}
 	case DeliveryNoPane:
 		// ⚠️ A pane-less session is not a failing carrier — it is the normal
 		// shape for every headless `sdk-cli` worker, which has no pane by
@@ -896,28 +1055,11 @@ func (j *attentionWatcherJob) deliver(
 			// that reaches a pane-less worker. Without this the held card would stay
 			// open forever after the wrapper delivered it.
 			j.settleAnswer(ctx, item)
+		} else {
+			j.setPendingWaiting(ctx, item, PendingReasonForVerdict(verdict, reason), reason)
 		}
 	case DeliveryRetry:
-		// A busy or unreadable composer has not failed yet, so it is not marked
-		// as a failure — but it must not retry UNRECORDED either. Past
-		// AttentionDeliveryBound the operator is told: the failed marker is
-		// written, and a genuine non-delivery is additionally returned to the
-		// answerable set rather than being settled.
-		j.recordRetry(ctx, item, report, reason)
-		// ⚠️ An UNCERTAIN delivery (typed, may have submitted, no proof) is
-		// ambiguous, not failed: mark it `sent_unrecorded` and never reopen it as
-		// failed. The answer may have arrived, so nothing resends it before
-		// reconciliation. See isUncertainDelivery and SC2.
-		if isUncertainDelivery(reason) {
-			j.markSentUnrecorded(ctx, item, reason)
-			j.maybePark(ctx, item, count, verdict, reason)
-			return
-		}
-		if j.reopenIfOverdue(ctx, item, report, reason) {
-			return
-		}
-		j.markUndeliverableIfOverdue(ctx, item, report, reason)
-		j.maybePark(ctx, item, count, verdict, reason)
+		j.handleDeliveryRetry(ctx, item, report, reason, waiting, count)
 	default:
 		// `resolved`: the gate was already gone — nothing left to deliver. It is
 		// still counted and still parked at the threshold, because a verdict that
@@ -933,8 +1075,77 @@ func (j *attentionWatcherJob) deliver(
 		// closes, 3a5a4ab9… and f3a96f81….
 		j.recordAttempt(ctx, item, HeldOutcome, "", sessionID)
 		j.maybePark(ctx, item, count, verdict, reason)
+		if err := j.store.MarkPendingDeliveryCancelled(ctx, item.ItemID); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=pending_cancel_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+		}
 		// The gate is gone: there is nothing left for this entry to guard.
 		j.forget(item.ItemID)
+	}
+}
+
+// isWaitingVerdict reports whether a delivery verdict names a waiting state: a
+// recoverable blocker the session can come back from. A waiting state does not
+// spend the failure-attempt budget and keeps the active answer pending.
+func isWaitingVerdict(verdict DeliveryVerdict, reason string) bool {
+	if isUncertainDelivery(reason) {
+		return false
+	}
+	switch verdict {
+	case DeliveryRetry, DeliveryNoPane:
+		return true
+	case DeliveryRefuse:
+		return IsWaitingReason(reason)
+	default:
+		return false
+	}
+}
+
+// pendingBackoff returns the bounded exponential backoff with jitter for a
+// waiting answer: base 2 s, doubled per consecutive failure up to a 5-minute
+// cap, with jitter in [0, base/2]. now is the injected clock's instant, never
+// time.Now — the jitter is derived from it so a spec can move the clock.
+func pendingBackoff(consecutive int, now time.Time) time.Duration {
+	const base = 2 * time.Second
+	backoff := base
+	for i := 0; i < consecutive && backoff < AttentionDeliveryRetryBackoff; i++ {
+		backoff *= 2
+	}
+	if backoff > AttentionDeliveryRetryBackoff {
+		backoff = AttentionDeliveryRetryBackoff
+	}
+	jitter := time.Duration(now.UnixNano() % int64(backoff/2+1))
+	return backoff + jitter
+}
+
+// setPendingWaiting records that the item's answer is still waiting on the
+// named blocker, with the next attempt time.
+//
+// ⚠️ The backoff exponent is the pending entry's own WaitingCount, NOT the
+// failure-attempt counter: a waiting verdict deliberately does not increment
+// the attempt counter, so reading it here left the backoff frozen at its 2 s
+// base forever.
+func (j *attentionWatcherJob) setPendingWaiting(
+	ctx context.Context,
+	item Item,
+	code PendingReasonCode,
+	reason string,
+) {
+	consecutive := 0
+	if pending, err := j.store.PendingDeliveryFor(ctx, item.ItemID); err == nil && pending != nil {
+		consecutive = pending.WaitingCount
+	}
+	now := j.currentDateTimeGetter.Now().Time()
+	next := libtime.DateTime(now.Add(pendingBackoff(consecutive, now)))
+	if err := j.store.SetPendingDeliveryWaiting(ctx, item.ItemID, code, reason, &next); err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=pending_waiting_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
 	}
 }
 
@@ -1081,16 +1292,22 @@ func (j *attentionWatcherJob) clearPark(ctx context.Context, item Item) {
 // observed, logging rather than failing: the answer has already reached the
 // session, and a failed settle only leaves the card on the board one more tick.
 func (j *attentionWatcherJob) settleAnswer(ctx context.Context, item Item) {
-	if item.State != OpenState {
-		return
+	if item.State == OpenState {
+		if _, err := j.store.SettleAnswer(ctx, item.ItemID); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=settle_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return
+		}
 	}
-	if _, err := j.store.SettleAnswer(ctx, item.ItemID); err != nil {
+	if err := j.store.MarkPendingDeliveryDelivered(ctx, item.ItemID); err != nil {
 		glog.Warningf(
-			"job=attention-watcher action=settle_error item=%s error=%v",
+			"job=attention-watcher action=pending_delivered_error item=%s error=%v",
 			item.ItemID,
 			err,
 		)
-		return
 	}
 	glog.V(2).Infof("job=attention-watcher action=settled item=%s", item.ItemID)
 }
@@ -1209,24 +1426,14 @@ func recoverableBlocker(report *DeliveryReport) bool {
 	if report == nil {
 		return false
 	}
-	if report.Status == RetryingStatus {
+	if report.Status == RetryingStatus || report.Status == HeldStatus {
+		// busy / wrapper unreachable (retrying) and operator-held (held).
 		return true
 	}
 	if report.Status != FailedStatus {
 		return false
 	}
-	reason := strings.ToLower(report.Reason)
-	for _, blocker := range []string{
-		noPaneReasonPrefix,
-		"has no live process with a tty",
-		"ended its turn and its process exited",
-		"is pane-less and its process exited",
-	} {
-		if strings.Contains(reason, blocker) {
-			return true
-		}
-	}
-	return false
+	return IsWaitingReason(report.Reason)
 }
 
 // markUndeliverableIfOverdue records the terminal `failed` marker for an answer
@@ -1338,6 +1545,22 @@ func (j *attentionWatcherJob) reopenIfOverdue(
 	// session exists and may come back, so the reopen would clear an answer it
 	// still needs.
 	if !reopenableReport(report) || recoverableBlocker(report) {
+		return false
+	}
+	// ⚠️ The durable pending-delivery entry is the authority on whether the
+	// answer is waiting: never reopen and clear an answer whose entry is waiting
+	// or expired, and fail closed when the entry cannot be read.
+	pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID)
+	if pendingErr != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reopen_pending_read_error item=%s error=%v",
+			item.ItemID,
+			pendingErr,
+		)
+		return false
+	}
+	if pending != nil &&
+		(pending.Status == PendingWaiting || pending.Status == PendingExpiredBeforeDelivery) {
 		return false
 	}
 	j.markUndeliverableIfOverdue(ctx, item, report, reason)
@@ -1541,3 +1764,53 @@ func deliveryText(item Item) (string, bool) {
 
 // Compile-time guard: the job must satisfy its own interface.
 var _ AttentionWatcherJob = (*attentionWatcherJob)(nil)
+
+// zeroSendReasonCode returns the pending-delivery reason code for a delivery
+// reason that must send nothing, or ok=false for an ordinary verdict.
+func zeroSendReasonCode(reason string) (PendingReasonCode, bool) {
+	if IsAmbiguousTTYReason(reason) {
+		return PendingReasonTTYAmbiguous, true
+	}
+	if IsUnverifiableHoldReason(reason) {
+		return PendingReasonHoldUnverifiable, true
+	}
+	return "", false
+}
+
+// handleDeliveryRetry applies the DeliveryRetry verdict: an uncertain delivery
+// is marked sent_unrecorded, a recoverable (waiting) blocker keeps the pending
+// entry without spending the attempt budget, and a non-recoverable failure
+// follows the existing reopen contract.
+func (j *attentionWatcherJob) handleDeliveryRetry(
+	ctx context.Context,
+	item Item,
+	report *DeliveryReport,
+	reason string,
+	waiting bool,
+	count int,
+) {
+	// A busy or unreadable composer has not failed yet, so it is not marked
+	// as a failure — but it must not retry UNRECORDED either.
+	j.recordRetry(ctx, item, report, reason)
+	// ⚠️ An UNCERTAIN delivery (typed, may have submitted, no proof) is
+	// ambiguous, not failed: mark it `sent_unrecorded` and never reopen it as
+	// failed. The answer may have arrived, so nothing resends it before
+	// reconciliation. See isUncertainDelivery.
+	if isUncertainDelivery(reason) {
+		j.markSentUnrecorded(ctx, item, reason)
+		j.setPendingWaiting(ctx, item, PendingReasonSubmissionUncertain, reason)
+		if !waiting {
+			j.maybePark(ctx, item, count, DeliveryRetry, reason)
+		}
+		return
+	}
+	if j.reopenIfOverdue(ctx, item, report, reason) {
+		return
+	}
+	j.markUndeliverableIfOverdue(ctx, item, report, reason)
+	if waiting {
+		j.setPendingWaiting(ctx, item, PendingReasonForVerdict(DeliveryRetry, reason), reason)
+		return
+	}
+	j.maybePark(ctx, item, count, DeliveryRetry, reason)
+}

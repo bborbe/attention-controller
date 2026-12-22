@@ -56,6 +56,11 @@ type application struct {
 	// ProbeMode skips every job that reads host state or acts on the host. See
 	// probe_mode_wiring.go for why it is a flag and what it keeps running.
 	ProbeMode bool `required:"false" arg:"probe-mode"                  env:"PROBE_MODE"                  usage:"skip every job that reads host state or acts on the host; the store, board and vault reads still run — for an isolated probe"                    default:"false"`
+	// ReconcileBacklog runs the failed-backlog reconciliation once at startup:
+	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
+	// on stdout, re-arming the pending-delivery entries of the unconsumed ones.
+	// Off by default; the operator runs it once before bulk redelivery.
+	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"             env:"RECONCILE_BACKLOG"             usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones" default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -64,6 +69,9 @@ type application struct {
 	// still fully inert. See probe_mode_wiring.go.
 	ProbeDeliveryURL string               `required:"false" arg:"probe-delivery-url"          env:"PROBE_DELIVERY_URL"          usage:"with -probe-mode, register the real answer-delivery arm against this claude-wrapper URL (empty keeps the arm skipped)"                           default:""`
 	deniedWatch      pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	// deliveryWaker is the one hub the retry route and the delivery job share:
+	// the route is registered before the job starts, so the job fills it in.
+	deliveryWaker *pkg.AttentionDeliveryWaker
 	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
 	// vaultPages() so it can carry the denial handler that start-up installs.
 	vaultPagesValue *vaultapi.Pages
@@ -428,6 +436,7 @@ func (a *application) initAndServe(
 type storeDeps struct {
 	store           pkg.AttentionStore
 	notifier        pkg.AttentionChangeNotifier
+	deliveryWaker   *pkg.AttentionDeliveryWaker
 	boardMetrics    boardmetrics.Metrics
 	livenessChecker pkg.SessionLivenessChecker
 	// boardToken is the per-process token the page carries; minted once so page
@@ -460,10 +469,8 @@ func (a *application) createStoreDeps(
 	db libkv.DB,
 	tasks pkg.TaskIndex,
 ) (storeDeps, error) {
-	// ⚠️ One liveness checker, two consumers: the store prunes items whose
-	// producer it reads as gone, and the provenance resolver counts the live
-	// managers that cover a worker. Two checkers would be two caches that could
-	// disagree about whether the same manager is alive.
+	// ⚠️ One liveness checker, two consumers: the store prunes items whose producer
+	// it reads as gone, and the provenance resolver counts live managers.
 	livenessChecker, err := a.sessionLivenessChecker(ctx)
 	if err != nil {
 		return storeDeps{}, err
@@ -480,10 +487,7 @@ func (a *application) createStoreDeps(
 	// default registry — the one /metrics serves — exactly once. A second
 	// registration of the same collector panics. It is built BEFORE the store so
 	// the store can count a lost answer on its close transition.
-	boardMetrics := boardmetrics.NewMetrics(
-		prometheus.DefaultRegisterer,
-		initialLostAnswersTotal,
-	)
+	boardMetrics := boardmetrics.NewMetrics(prometheus.DefaultRegisterer, initialLostAnswersTotal)
 
 	// The record comparison's counters, on the same default registry and built
 	// once per process for the same reason: a second registration of the same
@@ -500,24 +504,18 @@ func (a *application) createStoreDeps(
 	if err != nil {
 		return storeDeps{}, err
 	}
-	sessionLedger := pkg.NewSessionLedgerStoreWithRetention(
-		db, nil, time.Duration(*ledgerRetention),
-	)
-
+	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
 	rawStore, err := a.createAttentionStore(
-		ctx, db, livenessChecker, boardMetrics, sessionLedger, tasks,
+		ctx, db, livenessChecker, boardMetrics, ledger, tasks,
 	)
 	if err != nil {
 		return storeDeps{}, err
 	}
 
-	// One notifier, passed both ways: wrapped into the store so a successful
-	// write signals it, and into the server so the board's live channel can
-	// subscribe to it. Two instances would be a channel nothing writes to.
+	// One notifier, passed both ways: wrapped into the store and into the server.
 	notifier := pkg.NewAttentionChangeNotifier()
+	a.deliveryWaker = pkg.NewAttentionDeliveryWaker()
 
-	// The notifier sits inside the store so a successful write signals it, and
-	// the board's live channel subscribes to the same instance.
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
 	// The drain emits too: without this the emission log records only the typed
 	// half of delivery, and 83% of deferred cards are delivered by the drain.
@@ -528,9 +526,11 @@ func (a *application) createStoreDeps(
 		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
 	)
 
-	// A sustained vault-read denial exits the process so launchd's successor is
-	// evaluated against the grant afresh; three exits inside ten minutes stop the
-	// loop and post one card naming the unreadable path.
+	if err := a.reconcileBacklogIfRequested(ctx, store); err != nil {
+		return storeDeps{}, err
+	}
+
+	// A sustained vault-read denial exits the process so launchd's successor gets a fresh grant.
 	a.initVaultDeniedWatch(ctx, store)
 
 	// The stage-delta histogram is registered on the same default registry, and
@@ -541,8 +541,7 @@ func (a *application) createStoreDeps(
 		store,
 		libtime.NewCurrentDateTime(),
 	)
-	// The fold runs on its own loop, never inside a scrape. main is the one
-	// place a goroutine is permitted (go-concurrency/no-raw-go-func).
+	// The fold runs on its own loop, never inside a scrape (go-concurrency/no-raw-go-func).
 	stageDeltaRunner, ok := stageDelta.(interface{ Run() })
 	if !ok {
 		return storeDeps{}, errors.New(ctx, "stage-delta collector does not expose Run")
@@ -562,6 +561,7 @@ func (a *application) createStoreDeps(
 		spawnerToken:    os.Getenv("ATTENTION_SPAWNER_TOKEN"),
 		store:           store,
 		notifier:        notifier,
+		deliveryWaker:   a.deliveryWaker,
 		boardMetrics:    boardMetrics,
 		livenessChecker: livenessChecker,
 		// ⚠️ The notifier is wired in: a claim changes what the board serves for
@@ -580,7 +580,7 @@ func (a *application) createStoreDeps(
 		tasks: tasks,
 		// The ledger store rides in the deps so the HTTP server shares the one
 		// instance rather than building a second cache.
-		sessionLedger: sessionLedger,
+		sessionLedger: ledger,
 		// The comparison's counters ride in the deps so the job writes the same
 		// collectors /metrics serves.
 		sessionRecordComparison: sessionRecordComparison,
@@ -1138,9 +1138,7 @@ func (a *application) createHTTPServer(
 		// indexes would be two independent maps that could disagree about the
 		// same session.
 		tasks := deps.tasks
-		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s
-		// delta with a 5 min complete resync, so there is no directory to watch and
-		// nothing to rebuild from a filesystem event.
+		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s delta with a 5 min resync.
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
 		// decide a session's headless / interactive mode. It is the SAME instance
@@ -1208,7 +1206,7 @@ func (a *application) createHTTPServer(
 			deps.boardToken,
 			deps.childTokens,
 			deps.spawnerToken,
-			deps.boardMetrics,
+			deps.boardMetrics, deps.deliveryWaker.Wake,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1578,7 +1576,7 @@ func (a *application) addAttentionWatcherJobs(
 	// the menu arm; the helper builds them, registers the delivery job, and hands
 	// both back so the menu arm wires the same instances.
 	signaller, headless := addAnswerDeliveryArms(
-		ctx, runner, store, wrapper, provenance, carrier, claims,
+		ctx, runner, store, wrapper, provenance, carrier, claims, notifier, a.deliveryWaker,
 	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
@@ -1901,9 +1899,28 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "", nil)
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "", nil, nil)
 	return router
 }
 
 // addAttentionStoreAPIListener lives in vault_api_wiring.go, beside vaultName:
 // main.go is held to a 2000-line revive limit, and both are self-contained.
+
+// reconcileBacklogIfRequested runs the failed-backlog reconciliation once at
+// startup when -reconcile-backlog is set: one disposition line per failed
+// backlog item on stdout, re-arming the pending-delivery entries of the
+// unconsumed ones.
+func (a *application) reconcileBacklogIfRequested(
+	ctx context.Context,
+	store pkg.AttentionStore,
+) error {
+	if !a.ReconcileBacklog {
+		return nil
+	}
+	reconciled, err := store.ReconcileBacklog(ctx, os.Stdout)
+	if err != nil {
+		return errors.Wrap(ctx, err, "reconcile backlog failed")
+	}
+	glog.Infof("job=reconcile-backlog action=done items=%d", reconciled)
+	return nil
+}

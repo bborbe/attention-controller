@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"io"
 	"regexp"
 
 	"github.com/bborbe/errors"
@@ -859,6 +860,52 @@ type AttentionStore interface {
 		ctx context.Context,
 		onBatch func(StageDeltaBackfillResult) error,
 	) (StageDeltaBackfillResult, error)
+
+	// ListPendingBySession returns the pending-delivery entries waiting for the
+	// given producer session, in item-id order. Phase C's drain hook reads this.
+	ListPendingBySession(ctx context.Context, targetSession string) (PendingDeliveries, error)
+
+	// PendingDeliveryFor returns the pending-delivery record for one item, or
+	// nil when none exists.
+	PendingDeliveryFor(ctx context.Context, itemID ItemID) (*PendingDelivery, error)
+
+	// PendingDeliveriesFor returns the pending-delivery records for the given
+	// items in ONE read transaction; items without an entry are absent.
+	PendingDeliveriesFor(
+		ctx context.Context,
+		items Items,
+	) (map[ItemID]*PendingDelivery, error)
+
+	// SetPendingDeliveryWaiting records that the answer is still waiting on the
+	// named blocker, with the next attempt time.
+	SetPendingDeliveryWaiting(
+		ctx context.Context,
+		itemID ItemID,
+		reasonCode PendingReasonCode,
+		reason string,
+		nextAttemptAt *libtime.DateTime,
+	) error
+
+	// MarkPendingDeliveryDelivered records that the pending answer reached its
+	// producer session.
+	MarkPendingDeliveryDelivered(ctx context.Context, itemID ItemID) error
+
+	// MarkPendingDeliveryCancelled records that the operator closed the card.
+	MarkPendingDeliveryCancelled(ctx context.Context, itemID ItemID) error
+
+	// MarkPendingDeliveryExpired records that a time-sensitive answer's
+	// validity deadline passed before delivery.
+	MarkPendingDeliveryExpired(ctx context.Context, itemID ItemID) error
+
+	// ExpirePendingDeliveries moves every waiting pending-delivery entry whose
+	// delivery deadline has passed to expired_before_delivery.
+	ExpirePendingDeliveries(ctx context.Context) (int, error)
+
+	// ReconcileBacklog walks the failed-delivery backlog, re-arms the
+	// pending-delivery entry of every unconsumed item (waiting, next attempt
+	// now), and writes one `item=<id> disposition=<redeliver|skip>` line per
+	// backlog item to w. It returns how many backlog items it reported.
+	ReconcileBacklog(ctx context.Context, w io.Writer) (int, error)
 }
 
 // Items is a collection of Item.

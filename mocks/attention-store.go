@@ -3,6 +3,7 @@ package mocks
 
 import (
 	"context"
+	"io"
 	"sync"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -306,6 +307,19 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	ExpirePendingDeliveriesStub        func(context.Context) (int, error)
+	expirePendingDeliveriesMutex       sync.RWMutex
+	expirePendingDeliveriesArgsForCall []struct {
+		arg1 context.Context
+	}
+	expirePendingDeliveriesReturns struct {
+		result1 int
+		result2 error
+	}
+	expirePendingDeliveriesReturnsOnCall map[int]struct {
+		result1 int
+		result2 error
+	}
 	FlagStub        func(context.Context, pkg.ItemID, string) (*pkg.Item, error)
 	flagMutex       sync.RWMutex
 	flagArgsForCall []struct {
@@ -419,6 +433,56 @@ type AttentionStore struct {
 	isSessionLiveReturnsOnCall map[int]struct {
 		result1 bool
 	}
+	ListPendingBySessionStub        func(context.Context, string) (pkg.PendingDeliveries, error)
+	listPendingBySessionMutex       sync.RWMutex
+	listPendingBySessionArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	listPendingBySessionReturns struct {
+		result1 pkg.PendingDeliveries
+		result2 error
+	}
+	listPendingBySessionReturnsOnCall map[int]struct {
+		result1 pkg.PendingDeliveries
+		result2 error
+	}
+	MarkPendingDeliveryCancelledStub        func(context.Context, pkg.ItemID) error
+	markPendingDeliveryCancelledMutex       sync.RWMutex
+	markPendingDeliveryCancelledArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	markPendingDeliveryCancelledReturns struct {
+		result1 error
+	}
+	markPendingDeliveryCancelledReturnsOnCall map[int]struct {
+		result1 error
+	}
+	MarkPendingDeliveryDeliveredStub        func(context.Context, pkg.ItemID) error
+	markPendingDeliveryDeliveredMutex       sync.RWMutex
+	markPendingDeliveryDeliveredArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	markPendingDeliveryDeliveredReturns struct {
+		result1 error
+	}
+	markPendingDeliveryDeliveredReturnsOnCall map[int]struct {
+		result1 error
+	}
+	MarkPendingDeliveryExpiredStub        func(context.Context, pkg.ItemID) error
+	markPendingDeliveryExpiredMutex       sync.RWMutex
+	markPendingDeliveryExpiredArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	markPendingDeliveryExpiredReturns struct {
+		result1 error
+	}
+	markPendingDeliveryExpiredReturnsOnCall map[int]struct {
+		result1 error
+	}
 	MarkSeenStub        func(context.Context, pkg.ItemID) (*pkg.Item, error)
 	markSeenMutex       sync.RWMutex
 	markSeenArgsForCall []struct {
@@ -472,6 +536,34 @@ type AttentionStore struct {
 	}
 	parkDeliveryReturnsOnCall map[int]struct {
 		result1 error
+	}
+	PendingDeliveriesForStub        func(context.Context, pkg.Items) (map[pkg.ItemID]*pkg.PendingDelivery, error)
+	pendingDeliveriesForMutex       sync.RWMutex
+	pendingDeliveriesForArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.Items
+	}
+	pendingDeliveriesForReturns struct {
+		result1 map[pkg.ItemID]*pkg.PendingDelivery
+		result2 error
+	}
+	pendingDeliveriesForReturnsOnCall map[int]struct {
+		result1 map[pkg.ItemID]*pkg.PendingDelivery
+		result2 error
+	}
+	PendingDeliveryForStub        func(context.Context, pkg.ItemID) (*pkg.PendingDelivery, error)
+	pendingDeliveryForMutex       sync.RWMutex
+	pendingDeliveryForArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	pendingDeliveryForReturns struct {
+		result1 *pkg.PendingDelivery
+		result2 error
+	}
+	pendingDeliveryForReturnsOnCall map[int]struct {
+		result1 *pkg.PendingDelivery
+		result2 error
 	}
 	PendingWakesStub        func(context.Context, string) (pkg.Items, error)
 	pendingWakesMutex       sync.RWMutex
@@ -568,6 +660,20 @@ type AttentionStore struct {
 	}
 	readBoardReturnsOnCall map[int]struct {
 		result1 pkg.Items
+		result2 error
+	}
+	ReconcileBacklogStub        func(context.Context, io.Writer) (int, error)
+	reconcileBacklogMutex       sync.RWMutex
+	reconcileBacklogArgsForCall []struct {
+		arg1 context.Context
+		arg2 io.Writer
+	}
+	reconcileBacklogReturns struct {
+		result1 int
+		result2 error
+	}
+	reconcileBacklogReturnsOnCall map[int]struct {
+		result1 int
 		result2 error
 	}
 	RecordAcceptanceStub        func(context.Context, pkg.ItemID, string, string, string, string) (*pkg.DeliveryAttempt, error)
@@ -753,6 +859,21 @@ type AttentionStore struct {
 	reserveWakeReturnsOnCall map[int]struct {
 		result1 bool
 		result2 error
+	}
+	SetPendingDeliveryWaitingStub        func(context.Context, pkg.ItemID, pkg.PendingReasonCode, string, *time.DateTime) error
+	setPendingDeliveryWaitingMutex       sync.RWMutex
+	setPendingDeliveryWaitingArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.PendingReasonCode
+		arg4 string
+		arg5 *time.DateTime
+	}
+	setPendingDeliveryWaitingReturns struct {
+		result1 error
+	}
+	setPendingDeliveryWaitingReturnsOnCall map[int]struct {
+		result1 error
 	}
 	SettleAnswerStub        func(context.Context, pkg.ItemID) (*pkg.Item, error)
 	settleAnswerMutex       sync.RWMutex
@@ -2271,6 +2392,70 @@ func (fake *AttentionStore) EscalateReturnsOnCall(i int, result1 *pkg.Item, resu
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) ExpirePendingDeliveries(arg1 context.Context) (int, error) {
+	fake.expirePendingDeliveriesMutex.Lock()
+	ret, specificReturn := fake.expirePendingDeliveriesReturnsOnCall[len(fake.expirePendingDeliveriesArgsForCall)]
+	fake.expirePendingDeliveriesArgsForCall = append(fake.expirePendingDeliveriesArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.ExpirePendingDeliveriesStub
+	fakeReturns := fake.expirePendingDeliveriesReturns
+	fake.recordInvocation("ExpirePendingDeliveries", []interface{}{arg1})
+	fake.expirePendingDeliveriesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ExpirePendingDeliveriesCallCount() int {
+	fake.expirePendingDeliveriesMutex.RLock()
+	defer fake.expirePendingDeliveriesMutex.RUnlock()
+	return len(fake.expirePendingDeliveriesArgsForCall)
+}
+
+func (fake *AttentionStore) ExpirePendingDeliveriesCalls(stub func(context.Context) (int, error)) {
+	fake.expirePendingDeliveriesMutex.Lock()
+	defer fake.expirePendingDeliveriesMutex.Unlock()
+	fake.ExpirePendingDeliveriesStub = stub
+}
+
+func (fake *AttentionStore) ExpirePendingDeliveriesArgsForCall(i int) context.Context {
+	fake.expirePendingDeliveriesMutex.RLock()
+	defer fake.expirePendingDeliveriesMutex.RUnlock()
+	argsForCall := fake.expirePendingDeliveriesArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *AttentionStore) ExpirePendingDeliveriesReturns(result1 int, result2 error) {
+	fake.expirePendingDeliveriesMutex.Lock()
+	defer fake.expirePendingDeliveriesMutex.Unlock()
+	fake.ExpirePendingDeliveriesStub = nil
+	fake.expirePendingDeliveriesReturns = struct {
+		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ExpirePendingDeliveriesReturnsOnCall(i int, result1 int, result2 error) {
+	fake.expirePendingDeliveriesMutex.Lock()
+	defer fake.expirePendingDeliveriesMutex.Unlock()
+	fake.ExpirePendingDeliveriesStub = nil
+	if fake.expirePendingDeliveriesReturnsOnCall == nil {
+		fake.expirePendingDeliveriesReturnsOnCall = make(map[int]struct {
+			result1 int
+			result2 error
+		})
+	}
+	fake.expirePendingDeliveriesReturnsOnCall[i] = struct {
+		result1 int
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) Flag(arg1 context.Context, arg2 pkg.ItemID, arg3 string) (*pkg.Item, error) {
 	fake.flagMutex.Lock()
 	ret, specificReturn := fake.flagReturnsOnCall[len(fake.flagArgsForCall)]
@@ -2790,6 +2975,257 @@ func (fake *AttentionStore) IsSessionLiveReturnsOnCall(i int, result1 bool) {
 	}{result1}
 }
 
+func (fake *AttentionStore) ListPendingBySession(arg1 context.Context, arg2 string) (pkg.PendingDeliveries, error) {
+	fake.listPendingBySessionMutex.Lock()
+	ret, specificReturn := fake.listPendingBySessionReturnsOnCall[len(fake.listPendingBySessionArgsForCall)]
+	fake.listPendingBySessionArgsForCall = append(fake.listPendingBySessionArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.ListPendingBySessionStub
+	fakeReturns := fake.listPendingBySessionReturns
+	fake.recordInvocation("ListPendingBySession", []interface{}{arg1, arg2})
+	fake.listPendingBySessionMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ListPendingBySessionCallCount() int {
+	fake.listPendingBySessionMutex.RLock()
+	defer fake.listPendingBySessionMutex.RUnlock()
+	return len(fake.listPendingBySessionArgsForCall)
+}
+
+func (fake *AttentionStore) ListPendingBySessionCalls(stub func(context.Context, string) (pkg.PendingDeliveries, error)) {
+	fake.listPendingBySessionMutex.Lock()
+	defer fake.listPendingBySessionMutex.Unlock()
+	fake.ListPendingBySessionStub = stub
+}
+
+func (fake *AttentionStore) ListPendingBySessionArgsForCall(i int) (context.Context, string) {
+	fake.listPendingBySessionMutex.RLock()
+	defer fake.listPendingBySessionMutex.RUnlock()
+	argsForCall := fake.listPendingBySessionArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) ListPendingBySessionReturns(result1 pkg.PendingDeliveries, result2 error) {
+	fake.listPendingBySessionMutex.Lock()
+	defer fake.listPendingBySessionMutex.Unlock()
+	fake.ListPendingBySessionStub = nil
+	fake.listPendingBySessionReturns = struct {
+		result1 pkg.PendingDeliveries
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ListPendingBySessionReturnsOnCall(i int, result1 pkg.PendingDeliveries, result2 error) {
+	fake.listPendingBySessionMutex.Lock()
+	defer fake.listPendingBySessionMutex.Unlock()
+	fake.ListPendingBySessionStub = nil
+	if fake.listPendingBySessionReturnsOnCall == nil {
+		fake.listPendingBySessionReturnsOnCall = make(map[int]struct {
+			result1 pkg.PendingDeliveries
+			result2 error
+		})
+	}
+	fake.listPendingBySessionReturnsOnCall[i] = struct {
+		result1 pkg.PendingDeliveries
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryCancelled(arg1 context.Context, arg2 pkg.ItemID) error {
+	fake.markPendingDeliveryCancelledMutex.Lock()
+	ret, specificReturn := fake.markPendingDeliveryCancelledReturnsOnCall[len(fake.markPendingDeliveryCancelledArgsForCall)]
+	fake.markPendingDeliveryCancelledArgsForCall = append(fake.markPendingDeliveryCancelledArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.MarkPendingDeliveryCancelledStub
+	fakeReturns := fake.markPendingDeliveryCancelledReturns
+	fake.recordInvocation("MarkPendingDeliveryCancelled", []interface{}{arg1, arg2})
+	fake.markPendingDeliveryCancelledMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryCancelledCallCount() int {
+	fake.markPendingDeliveryCancelledMutex.RLock()
+	defer fake.markPendingDeliveryCancelledMutex.RUnlock()
+	return len(fake.markPendingDeliveryCancelledArgsForCall)
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryCancelledCalls(stub func(context.Context, pkg.ItemID) error) {
+	fake.markPendingDeliveryCancelledMutex.Lock()
+	defer fake.markPendingDeliveryCancelledMutex.Unlock()
+	fake.MarkPendingDeliveryCancelledStub = stub
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryCancelledArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.markPendingDeliveryCancelledMutex.RLock()
+	defer fake.markPendingDeliveryCancelledMutex.RUnlock()
+	argsForCall := fake.markPendingDeliveryCancelledArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryCancelledReturns(result1 error) {
+	fake.markPendingDeliveryCancelledMutex.Lock()
+	defer fake.markPendingDeliveryCancelledMutex.Unlock()
+	fake.MarkPendingDeliveryCancelledStub = nil
+	fake.markPendingDeliveryCancelledReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryCancelledReturnsOnCall(i int, result1 error) {
+	fake.markPendingDeliveryCancelledMutex.Lock()
+	defer fake.markPendingDeliveryCancelledMutex.Unlock()
+	fake.MarkPendingDeliveryCancelledStub = nil
+	if fake.markPendingDeliveryCancelledReturnsOnCall == nil {
+		fake.markPendingDeliveryCancelledReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.markPendingDeliveryCancelledReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryDelivered(arg1 context.Context, arg2 pkg.ItemID) error {
+	fake.markPendingDeliveryDeliveredMutex.Lock()
+	ret, specificReturn := fake.markPendingDeliveryDeliveredReturnsOnCall[len(fake.markPendingDeliveryDeliveredArgsForCall)]
+	fake.markPendingDeliveryDeliveredArgsForCall = append(fake.markPendingDeliveryDeliveredArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.MarkPendingDeliveryDeliveredStub
+	fakeReturns := fake.markPendingDeliveryDeliveredReturns
+	fake.recordInvocation("MarkPendingDeliveryDelivered", []interface{}{arg1, arg2})
+	fake.markPendingDeliveryDeliveredMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryDeliveredCallCount() int {
+	fake.markPendingDeliveryDeliveredMutex.RLock()
+	defer fake.markPendingDeliveryDeliveredMutex.RUnlock()
+	return len(fake.markPendingDeliveryDeliveredArgsForCall)
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryDeliveredCalls(stub func(context.Context, pkg.ItemID) error) {
+	fake.markPendingDeliveryDeliveredMutex.Lock()
+	defer fake.markPendingDeliveryDeliveredMutex.Unlock()
+	fake.MarkPendingDeliveryDeliveredStub = stub
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryDeliveredArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.markPendingDeliveryDeliveredMutex.RLock()
+	defer fake.markPendingDeliveryDeliveredMutex.RUnlock()
+	argsForCall := fake.markPendingDeliveryDeliveredArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryDeliveredReturns(result1 error) {
+	fake.markPendingDeliveryDeliveredMutex.Lock()
+	defer fake.markPendingDeliveryDeliveredMutex.Unlock()
+	fake.MarkPendingDeliveryDeliveredStub = nil
+	fake.markPendingDeliveryDeliveredReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryDeliveredReturnsOnCall(i int, result1 error) {
+	fake.markPendingDeliveryDeliveredMutex.Lock()
+	defer fake.markPendingDeliveryDeliveredMutex.Unlock()
+	fake.MarkPendingDeliveryDeliveredStub = nil
+	if fake.markPendingDeliveryDeliveredReturnsOnCall == nil {
+		fake.markPendingDeliveryDeliveredReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.markPendingDeliveryDeliveredReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryExpired(arg1 context.Context, arg2 pkg.ItemID) error {
+	fake.markPendingDeliveryExpiredMutex.Lock()
+	ret, specificReturn := fake.markPendingDeliveryExpiredReturnsOnCall[len(fake.markPendingDeliveryExpiredArgsForCall)]
+	fake.markPendingDeliveryExpiredArgsForCall = append(fake.markPendingDeliveryExpiredArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.MarkPendingDeliveryExpiredStub
+	fakeReturns := fake.markPendingDeliveryExpiredReturns
+	fake.recordInvocation("MarkPendingDeliveryExpired", []interface{}{arg1, arg2})
+	fake.markPendingDeliveryExpiredMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryExpiredCallCount() int {
+	fake.markPendingDeliveryExpiredMutex.RLock()
+	defer fake.markPendingDeliveryExpiredMutex.RUnlock()
+	return len(fake.markPendingDeliveryExpiredArgsForCall)
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryExpiredCalls(stub func(context.Context, pkg.ItemID) error) {
+	fake.markPendingDeliveryExpiredMutex.Lock()
+	defer fake.markPendingDeliveryExpiredMutex.Unlock()
+	fake.MarkPendingDeliveryExpiredStub = stub
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryExpiredArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.markPendingDeliveryExpiredMutex.RLock()
+	defer fake.markPendingDeliveryExpiredMutex.RUnlock()
+	argsForCall := fake.markPendingDeliveryExpiredArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryExpiredReturns(result1 error) {
+	fake.markPendingDeliveryExpiredMutex.Lock()
+	defer fake.markPendingDeliveryExpiredMutex.Unlock()
+	fake.MarkPendingDeliveryExpiredStub = nil
+	fake.markPendingDeliveryExpiredReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) MarkPendingDeliveryExpiredReturnsOnCall(i int, result1 error) {
+	fake.markPendingDeliveryExpiredMutex.Lock()
+	defer fake.markPendingDeliveryExpiredMutex.Unlock()
+	fake.MarkPendingDeliveryExpiredStub = nil
+	if fake.markPendingDeliveryExpiredReturnsOnCall == nil {
+		fake.markPendingDeliveryExpiredReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.markPendingDeliveryExpiredReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *AttentionStore) MarkSeen(arg1 context.Context, arg2 pkg.ItemID) (*pkg.Item, error) {
 	fake.markSeenMutex.Lock()
 	ret, specificReturn := fake.markSeenReturnsOnCall[len(fake.markSeenArgsForCall)]
@@ -3044,6 +3480,136 @@ func (fake *AttentionStore) ParkDeliveryReturnsOnCall(i int, result1 error) {
 	fake.parkDeliveryReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *AttentionStore) PendingDeliveriesFor(arg1 context.Context, arg2 pkg.Items) (map[pkg.ItemID]*pkg.PendingDelivery, error) {
+	fake.pendingDeliveriesForMutex.Lock()
+	ret, specificReturn := fake.pendingDeliveriesForReturnsOnCall[len(fake.pendingDeliveriesForArgsForCall)]
+	fake.pendingDeliveriesForArgsForCall = append(fake.pendingDeliveriesForArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.Items
+	}{arg1, arg2})
+	stub := fake.PendingDeliveriesForStub
+	fakeReturns := fake.pendingDeliveriesForReturns
+	fake.recordInvocation("PendingDeliveriesFor", []interface{}{arg1, arg2})
+	fake.pendingDeliveriesForMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) PendingDeliveriesForCallCount() int {
+	fake.pendingDeliveriesForMutex.RLock()
+	defer fake.pendingDeliveriesForMutex.RUnlock()
+	return len(fake.pendingDeliveriesForArgsForCall)
+}
+
+func (fake *AttentionStore) PendingDeliveriesForCalls(stub func(context.Context, pkg.Items) (map[pkg.ItemID]*pkg.PendingDelivery, error)) {
+	fake.pendingDeliveriesForMutex.Lock()
+	defer fake.pendingDeliveriesForMutex.Unlock()
+	fake.PendingDeliveriesForStub = stub
+}
+
+func (fake *AttentionStore) PendingDeliveriesForArgsForCall(i int) (context.Context, pkg.Items) {
+	fake.pendingDeliveriesForMutex.RLock()
+	defer fake.pendingDeliveriesForMutex.RUnlock()
+	argsForCall := fake.pendingDeliveriesForArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) PendingDeliveriesForReturns(result1 map[pkg.ItemID]*pkg.PendingDelivery, result2 error) {
+	fake.pendingDeliveriesForMutex.Lock()
+	defer fake.pendingDeliveriesForMutex.Unlock()
+	fake.PendingDeliveriesForStub = nil
+	fake.pendingDeliveriesForReturns = struct {
+		result1 map[pkg.ItemID]*pkg.PendingDelivery
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PendingDeliveriesForReturnsOnCall(i int, result1 map[pkg.ItemID]*pkg.PendingDelivery, result2 error) {
+	fake.pendingDeliveriesForMutex.Lock()
+	defer fake.pendingDeliveriesForMutex.Unlock()
+	fake.PendingDeliveriesForStub = nil
+	if fake.pendingDeliveriesForReturnsOnCall == nil {
+		fake.pendingDeliveriesForReturnsOnCall = make(map[int]struct {
+			result1 map[pkg.ItemID]*pkg.PendingDelivery
+			result2 error
+		})
+	}
+	fake.pendingDeliveriesForReturnsOnCall[i] = struct {
+		result1 map[pkg.ItemID]*pkg.PendingDelivery
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PendingDeliveryFor(arg1 context.Context, arg2 pkg.ItemID) (*pkg.PendingDelivery, error) {
+	fake.pendingDeliveryForMutex.Lock()
+	ret, specificReturn := fake.pendingDeliveryForReturnsOnCall[len(fake.pendingDeliveryForArgsForCall)]
+	fake.pendingDeliveryForArgsForCall = append(fake.pendingDeliveryForArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.PendingDeliveryForStub
+	fakeReturns := fake.pendingDeliveryForReturns
+	fake.recordInvocation("PendingDeliveryFor", []interface{}{arg1, arg2})
+	fake.pendingDeliveryForMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) PendingDeliveryForCallCount() int {
+	fake.pendingDeliveryForMutex.RLock()
+	defer fake.pendingDeliveryForMutex.RUnlock()
+	return len(fake.pendingDeliveryForArgsForCall)
+}
+
+func (fake *AttentionStore) PendingDeliveryForCalls(stub func(context.Context, pkg.ItemID) (*pkg.PendingDelivery, error)) {
+	fake.pendingDeliveryForMutex.Lock()
+	defer fake.pendingDeliveryForMutex.Unlock()
+	fake.PendingDeliveryForStub = stub
+}
+
+func (fake *AttentionStore) PendingDeliveryForArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.pendingDeliveryForMutex.RLock()
+	defer fake.pendingDeliveryForMutex.RUnlock()
+	argsForCall := fake.pendingDeliveryForArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) PendingDeliveryForReturns(result1 *pkg.PendingDelivery, result2 error) {
+	fake.pendingDeliveryForMutex.Lock()
+	defer fake.pendingDeliveryForMutex.Unlock()
+	fake.PendingDeliveryForStub = nil
+	fake.pendingDeliveryForReturns = struct {
+		result1 *pkg.PendingDelivery
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PendingDeliveryForReturnsOnCall(i int, result1 *pkg.PendingDelivery, result2 error) {
+	fake.pendingDeliveryForMutex.Lock()
+	defer fake.pendingDeliveryForMutex.Unlock()
+	fake.PendingDeliveryForStub = nil
+	if fake.pendingDeliveryForReturnsOnCall == nil {
+		fake.pendingDeliveryForReturnsOnCall = make(map[int]struct {
+			result1 *pkg.PendingDelivery
+			result2 error
+		})
+	}
+	fake.pendingDeliveryForReturnsOnCall[i] = struct {
+		result1 *pkg.PendingDelivery
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *AttentionStore) PendingWakes(arg1 context.Context, arg2 string) (pkg.Items, error) {
@@ -3495,6 +4061,71 @@ func (fake *AttentionStore) ReadBoardReturnsOnCall(i int, result1 pkg.Items, res
 	}
 	fake.readBoardReturnsOnCall[i] = struct {
 		result1 pkg.Items
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ReconcileBacklog(arg1 context.Context, arg2 io.Writer) (int, error) {
+	fake.reconcileBacklogMutex.Lock()
+	ret, specificReturn := fake.reconcileBacklogReturnsOnCall[len(fake.reconcileBacklogArgsForCall)]
+	fake.reconcileBacklogArgsForCall = append(fake.reconcileBacklogArgsForCall, struct {
+		arg1 context.Context
+		arg2 io.Writer
+	}{arg1, arg2})
+	stub := fake.ReconcileBacklogStub
+	fakeReturns := fake.reconcileBacklogReturns
+	fake.recordInvocation("ReconcileBacklog", []interface{}{arg1, arg2})
+	fake.reconcileBacklogMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ReconcileBacklogCallCount() int {
+	fake.reconcileBacklogMutex.RLock()
+	defer fake.reconcileBacklogMutex.RUnlock()
+	return len(fake.reconcileBacklogArgsForCall)
+}
+
+func (fake *AttentionStore) ReconcileBacklogCalls(stub func(context.Context, io.Writer) (int, error)) {
+	fake.reconcileBacklogMutex.Lock()
+	defer fake.reconcileBacklogMutex.Unlock()
+	fake.ReconcileBacklogStub = stub
+}
+
+func (fake *AttentionStore) ReconcileBacklogArgsForCall(i int) (context.Context, io.Writer) {
+	fake.reconcileBacklogMutex.RLock()
+	defer fake.reconcileBacklogMutex.RUnlock()
+	argsForCall := fake.reconcileBacklogArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) ReconcileBacklogReturns(result1 int, result2 error) {
+	fake.reconcileBacklogMutex.Lock()
+	defer fake.reconcileBacklogMutex.Unlock()
+	fake.ReconcileBacklogStub = nil
+	fake.reconcileBacklogReturns = struct {
+		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ReconcileBacklogReturnsOnCall(i int, result1 int, result2 error) {
+	fake.reconcileBacklogMutex.Lock()
+	defer fake.reconcileBacklogMutex.Unlock()
+	fake.ReconcileBacklogStub = nil
+	if fake.reconcileBacklogReturnsOnCall == nil {
+		fake.reconcileBacklogReturnsOnCall = make(map[int]struct {
+			result1 int
+			result2 error
+		})
+	}
+	fake.reconcileBacklogReturnsOnCall[i] = struct {
+		result1 int
 		result2 error
 	}{result1, result2}
 }
@@ -4240,6 +4871,71 @@ func (fake *AttentionStore) ReserveWakeReturnsOnCall(i int, result1 bool, result
 		result1 bool
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *AttentionStore) SetPendingDeliveryWaiting(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.PendingReasonCode, arg4 string, arg5 *time.DateTime) error {
+	fake.setPendingDeliveryWaitingMutex.Lock()
+	ret, specificReturn := fake.setPendingDeliveryWaitingReturnsOnCall[len(fake.setPendingDeliveryWaitingArgsForCall)]
+	fake.setPendingDeliveryWaitingArgsForCall = append(fake.setPendingDeliveryWaitingArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.PendingReasonCode
+		arg4 string
+		arg5 *time.DateTime
+	}{arg1, arg2, arg3, arg4, arg5})
+	stub := fake.SetPendingDeliveryWaitingStub
+	fakeReturns := fake.setPendingDeliveryWaitingReturns
+	fake.recordInvocation("SetPendingDeliveryWaiting", []interface{}{arg1, arg2, arg3, arg4, arg5})
+	fake.setPendingDeliveryWaitingMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4, arg5)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *AttentionStore) SetPendingDeliveryWaitingCallCount() int {
+	fake.setPendingDeliveryWaitingMutex.RLock()
+	defer fake.setPendingDeliveryWaitingMutex.RUnlock()
+	return len(fake.setPendingDeliveryWaitingArgsForCall)
+}
+
+func (fake *AttentionStore) SetPendingDeliveryWaitingCalls(stub func(context.Context, pkg.ItemID, pkg.PendingReasonCode, string, *time.DateTime) error) {
+	fake.setPendingDeliveryWaitingMutex.Lock()
+	defer fake.setPendingDeliveryWaitingMutex.Unlock()
+	fake.SetPendingDeliveryWaitingStub = stub
+}
+
+func (fake *AttentionStore) SetPendingDeliveryWaitingArgsForCall(i int) (context.Context, pkg.ItemID, pkg.PendingReasonCode, string, *time.DateTime) {
+	fake.setPendingDeliveryWaitingMutex.RLock()
+	defer fake.setPendingDeliveryWaitingMutex.RUnlock()
+	argsForCall := fake.setPendingDeliveryWaitingArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5
+}
+
+func (fake *AttentionStore) SetPendingDeliveryWaitingReturns(result1 error) {
+	fake.setPendingDeliveryWaitingMutex.Lock()
+	defer fake.setPendingDeliveryWaitingMutex.Unlock()
+	fake.SetPendingDeliveryWaitingStub = nil
+	fake.setPendingDeliveryWaitingReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *AttentionStore) SetPendingDeliveryWaitingReturnsOnCall(i int, result1 error) {
+	fake.setPendingDeliveryWaitingMutex.Lock()
+	defer fake.setPendingDeliveryWaitingMutex.Unlock()
+	fake.SetPendingDeliveryWaitingStub = nil
+	if fake.setPendingDeliveryWaitingReturnsOnCall == nil {
+		fake.setPendingDeliveryWaitingReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.setPendingDeliveryWaitingReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
 }
 
 func (fake *AttentionStore) SettleAnswer(arg1 context.Context, arg2 pkg.ItemID) (*pkg.Item, error) {

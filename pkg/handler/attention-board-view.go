@@ -82,6 +82,7 @@ func boardItemsOf(
 	sortBoardItems(items)
 	provenances := provenance.Resolve(ctx, items)
 	reports := deliveryReportsOf(ctx, store, items)
+	pendingByItem := pendingDeliveriesOf(ctx, store, items)
 	claimsByItem := liveClaimsOf(ctx, claims, items)
 	result := make([]pkg.BoardItem, 0, len(items))
 	for _, item := range items {
@@ -90,6 +91,7 @@ func boardItemsOf(
 			item,
 			provenances[item.ItemID],
 			reports[item.ItemID],
+			pendingByItem[item.ItemID],
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
@@ -178,22 +180,25 @@ func newBoardView(row boardRow) pkg.BoardView {
 		invocationID = row.Claim.InvocationID
 	}
 	return pkg.BoardView{
-		JumpURL:         row.JumpURL,
-		JumpCommand:     row.Jump,
-		NoJump:          row.NoJump,
-		Uncovered:       row.Provenance.Uncovered,
-		Provenance:      newBoardProvenance(row),
-		Timeline:        row.Timeline(),
-		DeliveryStatus:  string(row.DeliveryStatus),
-		DeliveryOutcome: row.DeliveryOutcome(),
-		Undeliverable:   row.Undeliverable(),
-		DeliveryReason:  row.DeliveryReason,
-		FailedReason:    row.FailedReason,
-		SpeakEnabled:    row.Speak,
-		Risk:            row.Risk,
-		BlastRadius:     row.BlastRadius,
-		CanRelease:      row.CanRelease(),
-		InvocationID:    invocationID,
+		JumpURL:                   row.JumpURL,
+		JumpCommand:               row.Jump,
+		NoJump:                    row.NoJump,
+		Uncovered:                 row.Provenance.Uncovered,
+		Provenance:                newBoardProvenance(row),
+		Timeline:                  row.Timeline(),
+		DeliveryStatus:            string(row.DeliveryStatus),
+		DeliveryOutcome:           row.DeliveryOutcome(),
+		Undeliverable:             row.Undeliverable(),
+		DeliveryReason:            row.DeliveryReason,
+		FailedReason:              row.FailedReason,
+		PendingDeliveryStatus:     row.PendingDeliveryStatus,
+		PendingDeliveryReason:     row.PendingDeliveryReason,
+		PendingDeliveryReasonCode: row.PendingDeliveryReasonCode,
+		SpeakEnabled:              row.Speak,
+		Risk:                      row.Risk,
+		BlastRadius:               row.BlastRadius,
+		CanRelease:                row.CanRelease(),
+		InvocationID:              invocationID,
 	}
 }
 

@@ -195,6 +195,43 @@ var _ = Describe("AttentionStreamHandler", func() {
 		Expect(event["item_id"]).Should(Equal(item.ItemID.String()))
 	})
 
+	// A pending-delivery state change alone (the item itself is untouched) changes
+	// what the row renders in ANSWERS AWAITING DELIVERY, so it must signal an
+	// upsert rather than carry the previous row over.
+	It("signals an upsert when only the pending-delivery state changes", func() {
+		reader, cancel := connect()
+		defer cancel()
+
+		sessionID := "5537e816-a008-4c6a-896e-fb2b3a8d11ea"
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(sessionID),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			DedupKey:        "stream-pending-change",
+			InterruptClass:  "pick",
+			Payload:         "waiting for delivery?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options:         pkg.AnswerOptions{{Label: "yes"}},
+		})
+		Expect(err).Should(BeNil())
+		Expect(readEvent(reader)["type"]).Should(Equal("upsert"))
+
+		answer := pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "yes"}
+		_, err = store.Answer(ctx, item.ItemID, "attention-board", "", "", &answer, nil, nil)
+		Expect(err).Should(BeNil())
+		Expect(readEvent(reader)["type"]).Should(Equal("upsert"))
+
+		next := libtime.NewCurrentDateTime().Now()
+		err = store.SetPendingDeliveryWaiting(
+			ctx, item.ItemID, pkg.PendingReasonComposerBusy, "composer holds text", &next,
+		)
+		Expect(err).Should(BeNil())
+
+		event := readEvent(reader)
+		Expect(event["type"]).Should(Equal("upsert"))
+		Expect(event["item_id"]).Should(Equal(item.ItemID.String()))
+	})
+
 	// A flag changes what the board serves for the row, so it must signal an
 	// upsert, or the client would keep a stale flag mark and park the wrong cards.
 	It("signals an upsert when a row is flagged", func() {
