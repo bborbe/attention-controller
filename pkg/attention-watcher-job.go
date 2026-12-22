@@ -339,23 +339,19 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 	if err != nil {
 		return err
 	}
+	// ⚠️ One bulk read for the whole board, not one read transaction per row.
+	// ⚠️ Fail CLOSED: a failed pending read is not "no pending entry" — it must
+	// not bypass the delivery deadline or the waiting backoff gate.
+	pendingByItem, err := j.store.PendingDeliveriesFor(ctx, items)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read pending deliveries failed")
+	}
 	now := j.currentDateTimeGetter.Now()
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID)
-		if pendingErr != nil {
-			// ⚠️ Fail CLOSED: a failed pending read must not be read as "no
-			// pending entry" — that would bypass the delivery deadline and the
-			// waiting backoff gate and deliver an answer that may be expired.
-			glog.Warningf(
-				"job=attention-watcher action=pending_read_error item=%s error=%v",
-				item.ItemID,
-				pendingErr,
-			)
-			continue
-		}
+		pending := pendingByItem[item.ItemID]
 		if pendingBlocksDelivery(pending, now, force) {
 			continue
 		}
@@ -460,6 +456,22 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 // Extracted from closeOverdueHeld to keep that function inside the gocognit
 // ceiling; the decision logic is unchanged.
 func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item) {
+	report, err := j.store.Delivery(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=attention-watcher action=bound_read_error item=%s error=%v",
+			item.ItemID,
+			err,
+		)
+		return
+	}
+	// ⚠️ A CONFIRMED delivery settles the card before the pending guard: a card
+	// whose delivered record exists but whose settle was missed (crash, or a
+	// failed SettleAnswer) must not stay open forever behind a waiting entry.
+	// settleAnswer marks the pending record delivered too.
+	if j.settleDeliveredHeld(ctx, item, report) {
+		return
+	}
 	// The durable pending-delivery entry owns this answer: a waiting answer
 	// stays pending for its session, and an expired time-sensitive decision
 	// stays preserved for audit — neither is reopened and cleared at the bound.
@@ -477,18 +489,6 @@ func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item)
 	}
 	if pending != nil &&
 		(pending.Status == PendingWaiting || pending.Status == PendingExpiredBeforeDelivery) {
-		return
-	}
-	report, err := j.store.Delivery(ctx, item.ItemID)
-	if err != nil {
-		glog.Warningf(
-			"job=attention-watcher action=bound_read_error item=%s error=%v",
-			item.ItemID,
-			err,
-		)
-		return
-	}
-	if j.settleDeliveredHeld(ctx, item, report) {
 		return
 	}
 	// ⚠️ A `sent_unrecorded` card is AMBIGUOUS, not failed: the answer may have

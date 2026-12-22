@@ -688,6 +688,45 @@ var _ = Describe("PendingDelivery answer wiring", func() {
 		Expect(pendingParked).To(BeNil())
 	})
 
+	It("settles a delivered-but-unsettled card past the bound and marks pending delivered", func() {
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(pendingSession),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+			DedupKey:        pkg.DedupKey("delivered-unsettled-dedup"),
+			InterruptClass:  "pick",
+			Payload:         "review?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options:         pkg.AnswerOptions{{Label: "review", Recommended: true}},
+		})
+		Expect(err).To(BeNil())
+		answered, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "review"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttemptForAnswer(
+			ctx, pushed.ItemID, pkg.AttentionWatcherCarrier, pkg.DeliveredOutcome,
+			"", pendingSession, answered.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		clock.SetNow(libtime.DateTime(
+			answered.AnsweredAt.Time().Add(pkg.AttentionDeliveryBound + time.Second),
+		))
+		carrier := &recordingCarrier{verdict: pkg.DeliveryOK}
+		job := pkg.NewAttentionWatcherJob(store, carrier, nopHeadless{}, time.Hour, clock)
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		got, err := store.Get(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.AnsweredState),
+			"a delivered record settles the card even with a waiting pending entry")
+		pending, err := store.PendingDeliveryFor(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingDelivered))
+	})
+
 	It("skips a reopened backlog item that carries no current answer", func() {
 		pushed, err := store.Push(ctx, pkg.PushRequest{
 			ProducerID:      pkg.ProducerID(pendingSession),
