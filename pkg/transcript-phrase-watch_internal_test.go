@@ -14,6 +14,15 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// confirmCacheOffset returns the byte offset the tailer's confirm cache holds
+// for path, or 0 when it holds no entry.
+func confirmCacheOffset(tailer TranscriptPhraseTailer, path string) int64 {
+	inner := tailer.(*transcriptPhraseTailer)
+	inner.confirmMu.Lock()
+	defer inner.confirmMu.Unlock()
+	return inner.confirmCache[path].offset
+}
+
 // transcriptHandoverRecord is the assistant turn that makes a later refusal
 // meaningful: its own `👤 You:` value starts with an operator-action verb.
 const transcriptHandoverRecord = `{"type":"assistant","timestamp":"2026-10-05T10:00:00Z",` +
@@ -160,6 +169,96 @@ var _ = Describe("transcript phrase tailer", func() {
 		hits, err := tailer.Scan(ctx)
 		Expect(err).To(BeNil())
 		Expect(hits).To(BeEmpty())
+	})
+
+	It("resumes the confirm walk at the offset the previous confirm left", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		writeTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		first, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(first).To(HaveLen(1))
+
+		path := filepath.Join(root, "session-a", "session-a.jsonl")
+		info, err := os.Stat(path)
+		Expect(err).To(BeNil())
+		Expect(confirmCacheOffset(tailer, path)).To(Equal(info.Size()))
+
+		// A later trigger split across two scans: the handover and the bare
+		// affirmative land in one scan, the refusal in the next. The cached
+		// two-turn window must carry over for the hit to be confirmed.
+		writeTranscript("session-a", transcriptHandoverRecord+transcriptAffirmativeRecord)
+		quiet, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(quiet).To(BeEmpty())
+
+		writeTranscript("session-a", transcriptRefusalRecord("2026-10-05T10:01:05Z",
+			"That is not an answer"))
+		second, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(second).To(HaveLen(1))
+		Expect(second[0].Timestamp).To(Equal("2026-10-05T10:01:05Z"))
+		info, err = os.Stat(path)
+		Expect(err).To(BeNil())
+		Expect(confirmCacheOffset(tailer, path)).To(Equal(info.Size()))
+	})
+
+	It("does not advance the cached offset past a trailing partial line", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		writeTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		first, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(first).To(HaveLen(1))
+
+		// A complete trigger followed by the start of a line whose newline has not
+		// landed yet: the confirm walk reaches EOF on that partial line and must
+		// stop its cached offset at the line's start.
+		path := filepath.Join(root, "session-a", "session-a.jsonl")
+		partial := `{"type":"user","message":{"content":"please check the file"}}`
+		writeTranscript("session-a",
+			transcriptTrigger("2026-10-05T10:00:15Z", "That is not an answer")+partial)
+		second, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(second).To(HaveLen(1))
+		Expect(second[0].Timestamp).To(Equal("2026-10-05T10:00:15Z"))
+		withPartial, err := os.Stat(path)
+		Expect(err).To(BeNil())
+		Expect(confirmCacheOffset(tailer, path)).To(
+			Equal(withPartial.Size() - int64(len(partial))))
+
+		// The line completes and another trigger lands: the confirm resumes at the
+		// partial line's start, walks it whole, and reports only the new trigger.
+		writeTranscript("session-a", "\n"+transcriptTrigger("2026-10-05T10:02:05Z",
+			classDRefusalWatchPhraseKeystroke))
+		third, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(third).To(HaveLen(1))
+		Expect(third[0].Timestamp).To(Equal("2026-10-05T10:02:05Z"))
+		Expect(confirmCacheOffset(tailer, path)).To(BeNumerically(">", withPartial.Size()))
+	})
+
+	It("drops a cached transcript once it is no longer a target", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		writeTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		_, err = tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		path := filepath.Join(root, "session-a", "session-a.jsonl")
+		Expect(confirmCacheOffset(tailer, path)).To(BeNumerically(">", 0))
+		Expect(os.RemoveAll(filepath.Join(root, "session-a"))).To(Succeed())
+		_, err = tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(confirmCacheOffset(tailer, path)).To(Equal(int64(0)))
 	})
 
 	It("renders the Python engine's HIT line", func() {
