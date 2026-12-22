@@ -147,18 +147,6 @@ func ParseSessionLedgerProjection(
 	return SessionLedgerProjectionNone, unsupportedProjection(ctx, raw)
 }
 
-// ParseSessionLedgerProjectionFields decides whether a `?fields=` value asks for
-// the identity projection. It is kept for callers that only know the identity
-// set; a value naming the tick set is refused here rather than read as the
-// whole array.
-func ParseSessionLedgerProjectionFields(ctx context.Context, raw string) (bool, error) {
-	projection, err := ParseSessionLedgerProjection(ctx, raw)
-	if err != nil {
-		return false, err
-	}
-	return projection == SessionLedgerProjectionIdentity, nil
-}
-
 // isProjectionFieldSet reports whether requested names exactly the fields set.
 func isProjectionFieldSet(requested map[string]bool, fields []string) bool {
 	if len(requested) != len(fields) {
