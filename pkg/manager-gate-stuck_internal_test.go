@@ -430,7 +430,7 @@ func expectStuckTailReadAllocatesOncePerChunk() {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	tail, _, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
+	tail, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
 	runtime.ReadMemStats(&after)
 	Expect(ok).To(BeTrue())
 	Expect(len(tail)).To(BeNumerically(">", 7<<20))
@@ -443,6 +443,52 @@ func expectStuckTailReadAllocatesOncePerChunk() {
 	)
 }
 
+// expectStuckChannelAbortFactsReadAllocatesOneBuffer pins the channel-abort full
+// scan to ONE buffer: the facts read holds the tail in a single allocation (no
+// per-chunk slice, no join copy) and answers the same facts as the
+// tail-then-scan pair it replaces.
+func expectStuckChannelAbortFactsReadAllocatesOneBuffer() {
+	By("reading the channel-abort facts in one buffer with no join copy")
+	path := filepath.Join(GinkgoT().TempDir(), "facts.jsonl")
+	fh, err := os.Create(path)
+	Expect(err).NotTo(HaveOccurred())
+	payload := strings.Repeat("x", 1024)
+	stamp := managerStuckStamp(0)
+	for written := 0; written < 8<<20; {
+		line := managerStuckToolResult(stamp, payload, false)
+		_, err := fh.WriteString(line)
+		Expect(err).NotTo(HaveOccurred())
+		written += len(line)
+	}
+	Expect(fh.Close()).To(Succeed())
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	facts, carry, info, ok := readRecentChannelAbortFacts(path, managerStuckPermChannelWindow)
+	runtime.ReadMemStats(&after)
+	Expect(ok).To(BeTrue())
+	Expect(info).NotTo(BeNil())
+	Expect(carry).To(BeNil())
+
+	tail, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
+	Expect(ok).To(BeTrue())
+	expected, expectedCarry := managerScanChannelAborts(
+		managerChannelAbortFacts{}, tail, managerStuckPermChannelWindow,
+	)
+	Expect(facts).To(Equal(expected))
+	Expect(carry).To(Equal(expectedCarry))
+
+	// The old pair allocated one slice per chunk plus the join copy (~16 MB for
+	// this 8 MB tail); one buffer is ≤ maxBytes + one chunk (≈ 8.8 MB).
+	const bar = 24 << 20
+	Expect(after.TotalAlloc-before.TotalAlloc).To(
+		BeNumerically("<", uint64(bar)),
+		"one 8 MB facts read allocated %d bytes; it must hold the tail in one buffer",
+		after.TotalAlloc-before.TotalAlloc,
+	)
+}
+
 var _ = Describe("manager gate stuck", func() {
 	It("StuckDecodeCost", func() {
 		expectStuckAnchorMovesOnPlainRecords()
@@ -450,6 +496,7 @@ var _ = Describe("manager gate stuck", func() {
 		expectStuckOutcomesSkipPlainResults()
 		expectStuckPlainPathAgreesWithDecode()
 		expectStuckTailReadAllocatesOncePerChunk()
+		expectStuckChannelAbortFactsReadAllocatesOneBuffer()
 	})
 	It("StuckReasonCauses", func() {
 		expectStuckCausePerFixture()

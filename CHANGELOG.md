@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the channel-abort full scan reads a transcript tail into one buffer and folds stamps and aborts in one pass.** `readRecentChannelAbortFacts` replaces the `readRecentTailWithInfo` + `managerScanChannelAborts` pair on the full-scan path of `recentChannelAborts`: the tail is read backward into a single buffer sized to the bytes actually read (no per-chunk slice and no `managerJoinChunks` copy) and each line is stamped and tested for an abort once instead of twice, while keeping the same read bound (maxBytes + one chunk) and the same facts, carry and chunk-boundary skipping as before. In a 20 s heap delta of the v0.172.0 daemon the old pair was 267 MB of the 1123 MB allocated (`managerJoinChunks` 132.83 MB flat) and 7.33 s of the 30 s CPU profile's `whoNeedsMeReader.Read` path (`recentChannelAborts`). Change set: `pkg/manager-gate-stuck.go`, `pkg/transcript-reader.go`, `pkg/manager-gate-stuck_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
+
 ## v0.173.0
 
 - fix: **`attention-ask` delivers a refused worker question through `claude-wrapper deliver-message` instead of the deleted `deliver-message.py`.** claude-supervisor `b47077cc4` (2026-12-18) deleted `scripts/deliver-message.py` in the Go port, so `deliverToManager`'s `os.Stat(script)` failed and returned `unknown` on every fleet-rung refusal, falling through to post the card (53 of 72 residual fleet-rung cards over the 2026-12-15→2026-12-22 window). `deliverToManager` now resolves `claude-wrapper` (`managerGuardBinary()`) and runs `deliver-message --session-id <address> --text <text>` with the same exit-code contract (0 delivered, 2 unknown, other refused). Change set: `cmd/attention-ask/post_manager_first.go`, `cmd/attention-ask/post_manager_first_test.go`, `CHANGELOG.md`. Task: c1213e47-0537-44f1-b779-c4a2ed965871
