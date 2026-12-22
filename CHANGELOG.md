@@ -11,6 +11,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - perf: **who-needs-me reads the vault task list as a `fields=path,status` projection instead of full rows.** `whoNeedsMeCaches.taskStatuses` only keeps each task's `path` and `status`, yet listed every field of every task row in the vault (the unfiltered task list is ~20 MB). `TaskFilter` gains `Fields []string`, `ListTasks` sends it as the `fields` query parameter (comma-joined, omitted when empty), and who-needs-me asks for `path,status` — the same list, a fraction of the payload and decode. Tests: `pkg/vaultapi/client_test.go`, `pkg/who-needs-me-latency_internal_test.go`. Change set: `pkg/vaultapi/client.go`, `pkg/vaultapi/client_test.go`, `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
+
+## v0.173.2
+
+- fix: the SC1 measurement script reads the vault from `~/vaults`, where it now lives
 - fix: **undelivered answers are ordinary board cards again, and the separate "Answers awaiting delivery" section is removed.** The section covered the cards and blocked every click, because it shared the `delivery-list` class with the header badge's absolutely positioned dropdown, and it ignored the answered filter. "Hide none" now shows undelivered cards, "Hide undelivered" and "Hide all answered" hide them, and the waiting reason and Retry control sit on the card. The badge dropdown is height-bounded.
 
 ## v0.173.1
