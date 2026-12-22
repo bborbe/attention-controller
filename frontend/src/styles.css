@@ -383,45 +383,16 @@ li.item.risk-risk { border-left: 4px solid var(--risk-risk); }
 .delivery-entry-reason { color: var(--muted); flex: 1 1 auto; }
 .delivery-entry-age { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-/* The "answers awaiting delivery" section. In normal flow, so it never covers a
-   card, and bounded in height, so a long backlog never pushes the cards away. */
-.delivery-section { margin: 0 0 20px; }
-.delivery-section-title {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: .04em;
-  margin: 0 0 8px;
-}
-.delivery-section-list {
-  list-style: none;
-  margin: 0;
-  padding: 0 12px;
-  max-height: 220px;
-  overflow-y: auto;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
-.delivery-item {
+/* An undelivered card's reason and Retry control. */
+.delivery-wait {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
-  align-items: baseline;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
+  gap: 6px 10px;
+  align-items: center;
+  margin: 8px 0;
   font-size: 13px;
 }
-.delivery-item:last-child { border-bottom: none; }
-.delivery-saved { color: var(--green); font-weight: 600; }
-.delivery-reason { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
-.delivery-session {
-  flex: 1 1 auto;
-  color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
+.delivery-reason { overflow-wrap: anywhere; }
 .delivery-retry {
   font-family: inherit;
   font-size: 12px;
