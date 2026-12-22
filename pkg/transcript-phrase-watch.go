@@ -39,6 +39,21 @@ const (
 	// does not fit stays unread: the offset advances only to the last COMPLETE
 	// line, and the next cycle continues from there.
 	transcriptPhraseReadLimit = 8 << 20
+
+	// transcriptPhraseLineBufferSize is the confirm walk's read buffer. A line
+	// shorter than this is visited in place, with no per-line allocation; a
+	// longer one is accumulated in one reusable buffer.
+	transcriptPhraseLineBufferSize = 64 * 1024
+
+	// transcriptPhraseAssistantTypeMarker, transcriptPhraseUserTypeMarker,
+	// transcriptPhraseToolResultMarker and transcriptPhraseTextBlockMarker are
+	// the compact JSON tokens the confirm prefilter tests before decoding a
+	// line. Transcripts are written as one compact JSON object per line, so a
+	// top-level record type is always spelled without whitespace.
+	transcriptPhraseAssistantTypeMarker = `"type":"assistant"`
+	transcriptPhraseUserTypeMarker      = `"type":"user"`
+	transcriptPhraseToolResultMarker    = `"type":"tool_result"`
+	transcriptPhraseTextBlockMarker     = `"type":"text"`
 )
 
 // transcriptPhraseHandoverPattern matches the closer line that makes a later
@@ -112,20 +127,26 @@ func NewTranscriptPhraseTailer(
 	phrases []string,
 	now libtime.CurrentDateTimeGetter,
 ) TranscriptPhraseTailer {
+	phraseBytes := make([][]byte, len(phrases))
+	for index, phrase := range phrases {
+		phraseBytes[index] = []byte(phrase)
+	}
 	return &transcriptPhraseTailer{
 		root:         root,
 		statePath:    statePath,
 		phrases:      phrases,
+		phraseBytes:  phraseBytes,
 		now:          now,
 		confirmCache: map[string]transcriptConfirmCacheEntry{},
 	}
 }
 
 type transcriptPhraseTailer struct {
-	root      string
-	statePath string
-	phrases   []string
-	now       libtime.CurrentDateTimeGetter
+	root        string
+	statePath   string
+	phrases     []string
+	phraseBytes [][]byte
+	now         libtime.CurrentDateTimeGetter
 
 	// confirmMu guards confirmCache. The cache is per-process and survives
 	// across scans: an appended window is confirmed by walking only the bytes
@@ -230,7 +251,7 @@ func (t *transcriptPhraseTailer) scanFile(
 		}
 	}
 	state.Offsets[path] = effectiveStart + int64(len(raw))
-	if !transcriptContainsPhrase(raw, t.phrases) {
+	if !t.containsPhrase(raw) {
 		return nil, nil
 	}
 	hits, err := t.confirm(ctx, path, effectiveStart, state)
@@ -281,11 +302,16 @@ func (t *transcriptPhraseTailer) confirm(
 	lastComplete := startOffset
 	hits := TranscriptPhraseHits{}
 	err := forEachTranscriptLine(ctx, path, startOffset, func(start int64, raw []byte) {
-		if record, ok := decodeTranscriptRecord(raw); ok {
-			hits = append(
-				hits,
-				t.confirmRecord(path, session, start, minOffset, record, progress, state)...,
-			)
+		// Only a line that can carry a watched phrase or change the two-turn
+		// window is decoded: the bulk of a transcript is hook and API-request
+		// records and tool-result payloads that no discriminator reads.
+		if t.confirmLineNeedsDecode(raw) {
+			if record, ok := decodeTranscriptRecord(raw); ok {
+				hits = append(
+					hits,
+					t.confirmRecord(path, session, start, minOffset, record, progress, state)...,
+				)
+			}
 		}
 		// A trailing partial line is left for the next confirm: the cached
 		// offset stops at the last complete line so the completed line is
@@ -438,6 +464,12 @@ func (t *transcriptPhraseTailer) matchingHits(
 
 // forEachTranscriptLine visits every line of a transcript starting at offset
 // with its absolute byte offset.
+//
+// ⚠️ The reader's buffer is reused across lines: a line that fits in it is
+// visited in place and costs no allocation, and only a line longer than the
+// buffer is accumulated in one buffer that is reused for the next long line.
+// The callback must not retain raw beyond the call — the next read overwrites
+// it.
 func forEachTranscriptLine(
 	ctx context.Context,
 	path string,
@@ -454,13 +486,27 @@ func forEachTranscriptLine(
 			return errors.Wrapf(ctx, err, "seek transcript '%s' failed", path)
 		}
 	}
-	reader := bufio.NewReaderSize(file, 64*1024)
+	reader := bufio.NewReaderSize(file, transcriptPhraseLineBufferSize)
 	position := offset
+	var pending []byte
 	for {
-		raw, readErr := reader.ReadBytes('\n')
+		raw, readErr := reader.ReadSlice('\n')
+		if readErr == bufio.ErrBufferFull {
+			// A line longer than the reader's buffer: accumulate its fragments
+			// until the newline (or EOF) arrives.
+			pending = append(pending, raw...)
+			continue
+		}
+		if len(pending) > 0 {
+			pending = append(pending, raw...)
+			raw = pending
+		}
 		if len(raw) > 0 {
 			visit(position, raw)
 			position += int64(len(raw))
+		}
+		if len(pending) > 0 {
+			pending = pending[:0]
 		}
 		if readErr == nil {
 			continue
@@ -583,13 +629,38 @@ func transcriptIsBareAffirmative(text string) bool {
 }
 
 // transcriptContainsPhrase reports whether any line of raw carries a phrase.
-func transcriptContainsPhrase(raw []byte, phrases []string) bool {
-	for _, line := range bytes.Split(raw, []byte("\n")) {
-		if transcriptTextContainsPhrase(string(line), phrases) {
+func (t *transcriptPhraseTailer) containsPhrase(raw []byte) bool {
+	for _, phrase := range t.phraseBytes {
+		if bytes.Contains(raw, phrase) {
 			return true
 		}
 	}
 	return false
+}
+
+// confirmLineNeedsDecode reports whether raw can carry a watched phrase or
+// change the two-turn window confirm tracks, so the walk decodes only the
+// lines that can matter.
+//
+// An assistant record is always decoded: an assistant turn with text blocks
+// clears the handover flag even when it carries neither a phrase nor a handover
+// line. A user record is skipped when it is a tool_result payload, because
+// transcriptOperatorText yields no operator text for one and neither branch of
+// confirmRecord touches the window. Every other record type — hook records,
+// API-request blobs, attachments — decodes to neither an assistant nor a user
+// turn, so it is skipped unless it carries a phrase.
+func (t *transcriptPhraseTailer) confirmLineNeedsDecode(raw []byte) bool {
+	if t.containsPhrase(raw) {
+		return true
+	}
+	if bytes.Contains(raw, []byte(transcriptPhraseAssistantTypeMarker)) {
+		return true
+	}
+	if !bytes.Contains(raw, []byte(transcriptPhraseUserTypeMarker)) {
+		return false
+	}
+	return !bytes.Contains(raw, []byte(transcriptPhraseToolResultMarker)) ||
+		bytes.Contains(raw, []byte(transcriptPhraseTextBlockMarker))
 }
 
 // transcriptTextContainsPhrase reports whether text carries any phrase.
