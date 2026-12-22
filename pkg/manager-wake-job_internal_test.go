@@ -110,6 +110,10 @@ func (f *fakeLedger) ListJSONIdentity(ctx context.Context, w io.Writer, join Ses
 	return nil
 }
 
+func (f *fakeLedger) ListJSONTick(ctx context.Context, w io.Writer, join SessionIDSet) error {
+	return nil
+}
+
 // fakeDelivery is one call the fake carrier received: the line it was asked to
 // type and the pending marker the delivery arrived carrying.
 type fakeDelivery struct {
