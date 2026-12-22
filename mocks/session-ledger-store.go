@@ -79,6 +79,19 @@ type SessionLedgerStore struct {
 	listJSONIdentityReturnsOnCall map[int]struct {
 		result1 error
 	}
+	ListJSONTickStub        func(context.Context, io.Writer, pkg.SessionIDSet) error
+	listJSONTickMutex       sync.RWMutex
+	listJSONTickArgsForCall []struct {
+		arg1 context.Context
+		arg2 io.Writer
+		arg3 pkg.SessionIDSet
+	}
+	listJSONTickReturns struct {
+		result1 error
+	}
+	listJSONTickReturnsOnCall map[int]struct {
+		result1 error
+	}
 	PatchStub        func(context.Context, string, pkg.SessionLedgerPatch) (pkg.SessionLedgerEntry, bool, error)
 	patchMutex       sync.RWMutex
 	patchArgsForCall []struct {
@@ -562,6 +575,69 @@ func (fake *SessionLedgerStore) PostReturnsOnCall(i int, result1 error) {
 		})
 	}
 	fake.postReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *SessionLedgerStore) ListJSONTick(arg1 context.Context, arg2 io.Writer, arg3 pkg.SessionIDSet) error {
+	fake.listJSONTickMutex.Lock()
+	ret, specificReturn := fake.listJSONTickReturnsOnCall[len(fake.listJSONTickArgsForCall)]
+	fake.listJSONTickArgsForCall = append(fake.listJSONTickArgsForCall, struct {
+		arg1 context.Context
+		arg2 io.Writer
+		arg3 pkg.SessionIDSet
+	}{arg1, arg2, arg3})
+	stub := fake.ListJSONTickStub
+	fakeReturns := fake.listJSONTickReturns
+	fake.recordInvocation("ListJSONTick", []interface{}{arg1, arg2, arg3})
+	fake.listJSONTickMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *SessionLedgerStore) ListJSONTickCallCount() int {
+	fake.listJSONTickMutex.RLock()
+	defer fake.listJSONTickMutex.RUnlock()
+	return len(fake.listJSONTickArgsForCall)
+}
+
+func (fake *SessionLedgerStore) ListJSONTickCalls(stub func(context.Context, io.Writer, pkg.SessionIDSet) error) {
+	fake.listJSONTickMutex.Lock()
+	defer fake.listJSONTickMutex.Unlock()
+	fake.ListJSONTickStub = stub
+}
+
+func (fake *SessionLedgerStore) ListJSONTickArgsForCall(i int) (context.Context, io.Writer, pkg.SessionIDSet) {
+	fake.listJSONTickMutex.RLock()
+	defer fake.listJSONTickMutex.RUnlock()
+	argsForCall := fake.listJSONTickArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *SessionLedgerStore) ListJSONTickReturns(result1 error) {
+	fake.listJSONTickMutex.Lock()
+	defer fake.listJSONTickMutex.Unlock()
+	fake.ListJSONTickStub = nil
+	fake.listJSONTickReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *SessionLedgerStore) ListJSONTickReturnsOnCall(i int, result1 error) {
+	fake.listJSONTickMutex.Lock()
+	defer fake.listJSONTickMutex.Unlock()
+	fake.ListJSONTickStub = nil
+	if fake.listJSONTickReturnsOnCall == nil {
+		fake.listJSONTickReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.listJSONTickReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
 }
