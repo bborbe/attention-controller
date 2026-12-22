@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -262,6 +263,69 @@ var _ = Describe("transcript phrase tailer", func() {
 		_, err = tailer.Scan(ctx)
 		Expect(err).To(BeNil())
 		Expect(confirmCacheOffset(tailer, path)).To(Equal(int64(0)))
+	})
+
+	It("clears the handover window when an assistant text turn intervenes", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		// handover -> bare affirmative -> plain assistant turn -> bare affirmative
+		// again -> refusal. The plain assistant turn clears the handover flag, so the
+		// second affirmative cannot arm the refusal.
+		writeTranscript("session-a",
+			transcriptHandoverRecord+
+				transcriptAffirmativeRecord+
+				transcriptRefusalRecord("2026-10-05T10:00:04Z", "plain reply")+
+				transcriptAffirmativeRecord+
+				transcriptRefusalRecord("2026-10-05T10:00:05Z",
+					"Refused: "+classDRefusalWatchPhraseRefusal+"."))
+
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(BeEmpty())
+	})
+
+	It("keeps the window across a tool_result user record", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		// The tool_result record is a user record carrying no operator text, so it
+		// must not clear the pending affirmative the refusal needs.
+		writeTranscript("session-a",
+			transcriptHandoverRecord+
+				transcriptAffirmativeRecord+
+				`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"file body"}]}}`+
+				"\n"+
+				transcriptRefusalRecord("2026-10-05T10:00:05Z",
+					"Refused: "+classDRefusalWatchPhraseRefusal+"."))
+
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(HaveLen(1))
+		Expect(hits[0].Timestamp).To(Equal("2026-10-05T10:00:05Z"))
+	})
+
+	It("visits a line longer than the read buffer whole", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		// The phrase sits at the end of a 200 KB line, well past the 64 KB reader
+		// buffer, so the line is assembled from several fragments.
+		padding := strings.Repeat("x", 200*1024)
+		longLine := `{"type":"assistant","timestamp":"2026-10-05T10:00:05Z",` +
+			`"message":{"content":[{"type":"text","text":"` + padding +
+			` Refused: ` + classDRefusalWatchPhraseRefusal + `."}]}}` + "\n"
+		writeTranscript("session-a",
+			transcriptHandoverRecord+transcriptAffirmativeRecord+longLine)
+
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(HaveLen(1))
+		Expect(hits[0].Timestamp).To(Equal("2026-10-05T10:00:05Z"))
+		Expect(hits[0].Excerpt).NotTo(BeEmpty())
 	})
 
 	It("renders the Python engine's HIT line", func() {
