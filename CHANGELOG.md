@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.170.13
 
 - perf: **the class-D refusal watch confirms an appended transcript window by walking only the bytes added since its last confirm instead of re-decoding the whole transcript.** In the 2026-12-21 23:16 30 s profile of v0.170.12 `classDRefusalWatchJob.cycle` → `transcriptPhraseTailer.Scan` was 0.74 s (25.96%) → `confirm` → `forEachTranscriptLine` 0.74 s (`json.Unmarshal` 20.35%): every 60 s cycle whose appended window contained a watched phrase re-read and JSON-decoded the entire transcript from byte zero to rebuild the two-turn window. `transcriptPhraseTailer` now caches, per transcript, the byte offset after the last complete line walked and the two-turn progress as of that offset (`transcriptConfirmCacheEntry`), so a confirm resumes from there (`confirmStart`), stops its cached offset at a trailing partial line, rebuilds from zero when the window starts before the cached offset, and prunes entries for transcripts no longer targeted (`pruneConfirmCache`). Change set: `pkg/transcript-phrase-watch.go`, `pkg/transcript-phrase-watch_internal_test.go`, `CHANGELOG.md`. Task: 459f629c-92a1-4eba-a2d0-284ec1a24387
 
