@@ -168,6 +168,12 @@ func pendingRetryRefusalReason(
 		(currentReport != nil && currentReport.Status == pkg.HeldStatus) {
 		return "operator hold active"
 	}
+	// ⚠️ The durable reason code is checked too: a submission-uncertain entry
+	// must be reconciled before any resend, even when the item's
+	// answer_delivery marker is not set yet.
+	if pending.ReasonCode == pkg.PendingReasonSubmissionUncertain {
+		return "delivery confirmation pending — reconcile before resend"
+	}
 	if pending.AnsweredAt != nil && item.AnsweredAt != nil &&
 		!pending.AnsweredAt.Time().Equal(item.AnsweredAt.Time()) {
 		return "answer generation superseded"

@@ -303,6 +303,27 @@ var _ = Describe("Attention retry-delivery handler", func() {
 		}
 	})
 
+	It("refuses a waiting entry whose durable reason is submission_uncertain", func() {
+		fake := &mocks.AttentionStore{}
+		answered := clock.Now()
+		fake.GetReturns(&pkg.Item{ItemID: item.ItemID, AnsweredAt: &answered}, nil)
+		fake.DeliveryReturns(nil, pkg.ErrItemNotFound)
+		fake.PendingDeliveryForReturns(&pkg.PendingDelivery{
+			ItemID:        item.ItemID,
+			TargetSession: "5537e816-a008-4c6a-896e-fb2b3a8d11ea",
+			Status:        pkg.PendingWaiting,
+			ReasonCode:    pkg.PendingReasonSubmissionUncertain,
+			AnsweredAt:    &answered,
+		}, nil)
+		h := handler.NewAttentionRetryDeliveryHandler(fake, nil, clock)
+		req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/retry-delivery", nil)
+		req = mux.SetURLVars(req, map[string]string{"itemID": string(item.ItemID)})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+		Expect(fake.SetPendingDeliveryWaitingCallCount()).To(Equal(0))
+	})
+
 	It("retries after a re-answer despite an earlier generation's failed report", func() {
 		fake := &mocks.AttentionStore{}
 		oldAttempt := clock.Now()
