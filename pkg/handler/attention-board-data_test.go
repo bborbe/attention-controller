@@ -243,7 +243,7 @@ var _ = Describe("the board JSON's per-card data", func() {
 			provenance.ResolveReturns(pkg.Provenances{
 				item.ItemID: pkg.Provenance{
 					Host:         "burn",
-					Cwd:          "/Users/bborbe/Documents/workspaces/attention-controller",
+					Cwd:          "/Users/bborbe/code/attention-controller",
 					Tool:         "AskUserQuestion",
 					Pane:         "1140",
 					PaneRecorded: true,
@@ -254,7 +254,7 @@ var _ = Describe("the board JSON's per-card data", func() {
 			prov := viewOf(item.ItemID).Provenance
 
 			Expect(prov.Host).To(Equal("burn"))
-			Expect(prov.Cwd).To(Equal("/Users/bborbe/Documents/workspaces/attention-controller"))
+			Expect(prov.Cwd).To(Equal("/Users/bborbe/code/attention-controller"))
 			Expect(prov.Tool).To(Equal("AskUserQuestion"))
 			Expect(prov.Pane).To(Equal("1140"))
 			Expect(prov.Unroutable).To(BeFalse())

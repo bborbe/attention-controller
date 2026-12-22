@@ -559,10 +559,10 @@ var _ = Describe("manager wake job", func() {
 			live["mgr-1"] = true
 			ledger.ListReturns(pkg.SessionLedgerEntries{
 				ledgerRowInVault(
-					"mgr-1", "manager", "", "/Users/x/Documents/Obsidian/seibert-brogrammers",
+					"mgr-1", "manager", "", "/Users/x/vaults/seibert-brogrammers",
 				),
 				ledgerRowInVault(
-					"w-1", "agent", "mgr-1", "/Users/x/Documents/Obsidian/private-personal",
+					"w-1", "agent", "mgr-1", "/Users/x/vaults/private-personal",
 				),
 			}, nil)
 			store.ReadReturns(pkg.Items{wakeItem("item-cross", "w-1")}, nil)
@@ -579,10 +579,10 @@ var _ = Describe("manager wake job", func() {
 			carrier = newWakeRecordingCarrier()
 			ledger.ListReturns(pkg.SessionLedgerEntries{
 				ledgerRowInVault(
-					"mgr-1", "manager", "", "/Users/x/Documents/Obsidian/private-personal",
+					"mgr-1", "manager", "", "/Users/x/vaults/private-personal",
 				),
 				ledgerRowInVault(
-					"w-1", "agent", "mgr-1", "/Users/x/Documents/Obsidian/private-personal",
+					"w-1", "agent", "mgr-1", "/Users/x/vaults/private-personal",
 				),
 			}, nil)
 			flushBatch(newJob())
@@ -1058,10 +1058,10 @@ var _ = Describe("manager wake job", func() {
 			live["fleet-1"] = true
 			ledger.ListReturns(pkg.SessionLedgerEntries{
 				ledgerRowInVault(
-					"mgr-1", "manager", "", "/Users/x/Documents/Obsidian/private-personal",
+					"mgr-1", "manager", "", "/Users/x/vaults/private-personal",
 				),
 				ledgerRowInVault(
-					"w-cross", "agent", "mgr-1", "/Users/x/Documents/Obsidian/seibert-brogrammers",
+					"w-cross", "agent", "mgr-1", "/Users/x/vaults/seibert-brogrammers",
 				),
 			}, nil)
 			store.ReadReturns(pkg.Items{wakeItem("item-cross", "w-cross")}, nil)

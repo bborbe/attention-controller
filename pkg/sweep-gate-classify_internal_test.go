@@ -184,7 +184,7 @@ var _ = Describe("sweep gate classifier", func() {
 
 			// A DISTINCT error text notifies again. Captured from the script on
 			// 2026-12-13 (a surviving copy at
-			// ~/Documents/workspaces/claude-sweep-gate-classify/scripts/): run1 rc=10
+			// ~/code/claude-sweep-gate-classify/scripts/): run1 rc=10
 			// printed, run2/run3 rc=0 silent, then a different subject rc=10 printed.
 			// The marker compares the whole line, so the suppression is per distinct
 			// text and not a latch.
