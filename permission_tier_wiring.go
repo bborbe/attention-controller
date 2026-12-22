@@ -5,6 +5,8 @@
 package main
 
 import (
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/bborbe/attention-controller/pkg"
 )
 
@@ -21,4 +23,12 @@ import (
 // operator-tier card — the defect this row exists to close.
 func permissionTierStoreOption(setting string) pkg.AttentionStoreOption {
 	return pkg.WithPermissionTier(pkg.NewDefaultPermissionTierer(setting))
+}
+
+// registerPermissionClassifierMetrics registers the permission classifier's
+// availability gauge on the default registry — the one /metrics serves and the
+// push job forwards. It lives here rather than in main.go because
+// createStoreDeps sits at the funlen limit.
+func registerPermissionClassifierMetrics(setting string) {
+	pkg.RegisterRoutineBashClassifierMetrics(prometheus.DefaultRegisterer, setting)
 }

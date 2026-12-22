@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -146,20 +147,39 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 
 	Describe("operatorOnlyByForm", func() {
 		It("matches an approve: closer without the classifier", func() {
-			Expect(operatorOnlyByForm(postArgs{closer: "approve: deploy prod"}, "hi", "")).
+			Expect(operatorOnlyByForm(postArgs{closer: "approve: deploy prod"}, "hi")).
 				To(BeTrue())
 		})
 
-		It("uses permission-tier.py for a concrete operator form", func() {
-			scripts := GinkgoT().TempDir()
-			writePy(scripts, "permission-tier.py",
-				`print('{"tier":"operator","form":"prod"}')`)
-			Expect(operatorOnlyByForm(postArgs{}, "Tool: make apply", scripts)).To(BeTrue())
+		It("fails open when claude-wrapper is missing", func() {
+			Expect(operatorOnlyByForm(postArgs{}, "Tool: make apply")).To(BeFalse())
+		})
 
-			scripts2 := GinkgoT().TempDir()
-			writePy(scripts2, "permission-tier.py",
-				`print('{"tier":"operator","form":"unverifiable"}')`)
-			Expect(operatorOnlyByForm(postArgs{}, "hello", scripts2)).To(BeFalse())
+		It("uses claude-wrapper permission-tier for a concrete operator form", func() {
+			wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
+			argvFile := filepath.Join(GinkgoT().TempDir(), "argv")
+			body := fmt.Sprintf(
+				"#!/bin/sh\nprintf '%%s\\n' \"$0\" \"$@\" > '%s'\n"+
+					"case \"$3\" in\n"+
+					"  *make*) echo '{\"tier\":\"operator\",\"form\":\"prod\"}' ;;\n"+
+					"  *) echo '{\"tier\":\"operator\",\"form\":\"unverifiable\"}' ;;\n"+
+					"esac\n",
+				argvFile,
+			)
+			Expect(os.WriteFile(wrapper, []byte(body), 0o755)).To(Succeed())
+			setEnv("CLAUDE_WRAPPER_BIN", wrapper)
+
+			Expect(operatorOnlyByForm(postArgs{}, "Tool: make apply")).To(BeTrue())
+			argv, err := os.ReadFile(argvFile)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.Split(strings.TrimSpace(string(argv)), "\n")).To(Equal([]string{
+				wrapper,
+				"permission-tier",
+				"--payload",
+				"Tool: make apply",
+			}))
+
+			Expect(operatorOnlyByForm(postArgs{}, "hello")).To(BeFalse())
 		})
 	})
 

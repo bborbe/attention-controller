@@ -36,15 +36,17 @@ var _ = Describe("permission tierer bridge", func() {
 		timeout = 5 * time.Second
 	})
 
-	// newTierer builds the real exec client against a /bin/sh fake that records
-	// its argv and answers tier.
+	// newTierer builds the real exec client against a fake claude-wrapper that
+	// records its argv and answers tier.
 	newTierer := func(tier string) pkg.PermissionTierer {
 		script := writeFakeClassifier(dir, filepath.Join(dir, "runs"), fmt.Sprintf(
 			`printf '%%s\n' "$0" "$@" > '%s'; echo '{"tier":"%s"}'`,
 			argv,
 			tier,
 		))
-		return pkg.NewPermissionTierer("/bin/sh", nil, script, timeout)
+		return pkg.NewPermissionTierer(
+			script, []string{pkg.RoutineBashClassifierSubcommand}, timeout,
+		)
 	}
 
 	argvLines := func() []string {
@@ -62,12 +64,15 @@ var _ = Describe("permission tierer bridge", func() {
 			Expect(tier).To(Equal(pkg.RoutineBashTierManager))
 
 			lines := argvLines()
-			Expect(lines).To(HaveLen(3), "script, --payload, and the payload — nothing else")
-			Expect(lines[1]).To(Equal("--payload"))
+			Expect(
+				lines,
+			).To(HaveLen(4), "binary, subcommand, --payload, and the payload — nothing else")
+			Expect(lines[1]).To(Equal(pkg.RoutineBashClassifierSubcommand))
+			Expect(lines[2]).To(Equal("--payload"))
 			// ⚠️ The exact payload, prefix included: a bridge that rewrote it to
 			// `Bash: <text>` would still be Bash-only and would pass a
 			// contains-the-command assertion.
-			Expect(lines[2]).To(Equal(payload))
+			Expect(lines[3]).To(Equal(payload))
 		},
 		Entry("Bash", "Bash: ls -la && rm -rf build"),
 		Entry("Edit", "Edit: /Users/example/workspace/settings.json"),
@@ -89,7 +94,9 @@ var _ = Describe("permission tierer bridge", func() {
 	DescribeTable("reports an unreadable classifier as an error, never a tier",
 		func(body string) {
 			script := writeFakeClassifier(dir, filepath.Join(dir, "runs"), body)
-			tierer := pkg.NewPermissionTierer("/bin/sh", nil, script, timeout)
+			tierer := pkg.NewPermissionTierer(
+				script, []string{pkg.RoutineBashClassifierSubcommand}, timeout,
+			)
 
 			tier, err := tierer.ClassifyPayload(ctx, "Edit: /Users/example/workspace/a.go")
 			Expect(err).NotTo(BeNil())
@@ -101,9 +108,11 @@ var _ = Describe("permission tierer bridge", func() {
 		Entry("unknown tier", `echo '{"tier":"allow"}'`),
 	)
 
-	It("reports a missing script as an error", func() {
+	It("reports a missing classifier binary as an error", func() {
 		tierer := pkg.NewPermissionTierer(
-			"/bin/sh", nil, filepath.Join(dir, "absent", "permission-tier.py"), timeout,
+			filepath.Join(dir, "absent", "claude-wrapper"),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
 		)
 		tier, err := tierer.ClassifyPayload(ctx, "Edit: /Users/example/workspace/a.go")
 		Expect(err).NotTo(BeNil())
@@ -113,7 +122,9 @@ var _ = Describe("permission tierer bridge", func() {
 	It("reports a timeout as an error", func() {
 		script := writeFakeClassifier(dir, filepath.Join(dir, "runs"),
 			`sleep 10; echo '{"tier":"manager"}'`)
-		tierer := pkg.NewPermissionTierer("/bin/sh", nil, script, 200*time.Millisecond)
+		tierer := pkg.NewPermissionTierer(
+			script, []string{pkg.RoutineBashClassifierSubcommand}, 200*time.Millisecond,
+		)
 
 		tier, err := tierer.ClassifyPayload(ctx, "Edit: /Users/example/workspace/a.go")
 		Expect(err).NotTo(BeNil())
