@@ -90,6 +90,16 @@ type SessionLedgerStore interface {
 	// keeps the projected bytes beside the whole-row ones, so a read allocates
 	// nothing and a write re-encodes only the row it changed.
 	ListJSONIdentity(ctx context.Context, w io.Writer, join SessionIDSet) error
+	// ListJSONTick writes the tick projection of every row to w: the same
+	// population as ListJSON, each row reduced to the five fields
+	// SessionLedgerTickProjection declares.
+	//
+	// ⚠️ It exists because claude-supervisor's flagged tick reads five fields of
+	// every row once a minute and nothing else — the ~8.6 MB body is almost all
+	// `result` payloads the tick never decodes. The cache keeps the projected
+	// bytes beside the identity and whole-row ones, so a read allocates nothing
+	// and a write re-encodes only the row it changed.
+	ListJSONTick(ctx context.Context, w io.Writer, join SessionIDSet) error
 	// Import adds the rows that are not already present and returns how many it
 	// added. See the implementation for why it is idempotent.
 	Import(ctx context.Context, entries SessionLedgerEntries) (int, error)
@@ -174,6 +184,11 @@ type ledgerListCache struct {
 	// and one extra map, not a cache keyed by requested field lists.
 	identityFrags     [][]byte          // entries[i]'s marshaled projection
 	identityFragments map[string][]byte // session_id -> marshaled projection
+	// tickFrags and tickFragments hold the same rows reduced to the five tick
+	// fields, beside the identity and whole-row bytes for the same reason: the
+	// tick projection is a different body, not a filtered view of this one.
+	tickFrags     [][]byte          // entries[i]'s marshaled tick projection
+	tickFragments map[string][]byte // session_id -> marshaled tick projection
 }
 
 // cacheEntry returns the row as the cache keeps it: the two raw JSON payloads
@@ -217,6 +232,8 @@ func (c *ledgerListCache) storeEntries(
 	frags := make([][]byte, len(entries))
 	identityFragments := make(map[string][]byte, len(entries))
 	identityFrags := make([][]byte, len(entries))
+	tickFragments := make(map[string][]byte, len(entries))
+	tickFrags := make([][]byte, len(entries))
 	for i, entry := range entries {
 		select {
 		case <-ctx.Done():
@@ -243,6 +260,15 @@ func (c *ledgerListCache) storeEntries(
 		}
 		identityFragments[entry.SessionID] = projected
 		identityFrags[i] = projected
+		tickProjected, terr := json.Marshal(entry.TickProjection())
+		if terr != nil {
+			// Same all-or-nothing rule as the whole-row and identity encodes
+			// above: hand back the rows the caller already had and leave the
+			// cache untouched rather than publish a projection with holes.
+			return entries
+		}
+		tickFragments[entry.SessionID] = tickProjected
+		tickFrags[i] = tickProjected
 		stripped[i] = cacheEntry(entry)
 	}
 	c.mu.Lock()
@@ -256,6 +282,8 @@ func (c *ledgerListCache) storeEntries(
 	c.fragments = fragments
 	c.identityFrags = identityFrags
 	c.identityFragments = identityFragments
+	c.tickFrags = tickFrags
+	c.tickFragments = tickFragments
 	return stripped
 }
 
@@ -348,19 +376,73 @@ func (c *ledgerListCache) fragsLocked(ctx context.Context) ([][]byte, bool, erro
 // for a NEWER snapshot, leaving the window to pair old entries with new
 // fragments and filter the wrong rows. One critical section makes the pair
 // consistent by construction.
+// snapshotIdentityFrags returns the ordered marshaled identity projections,
+// building and caching them on first use.
 func (c *ledgerListCache) snapshotIdentityFrags(
 	ctx context.Context,
 ) (SessionLedgerEntries, [][]byte, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.snapshotProjectedFragsLocked(
+		ctx,
+		"identity",
+		&c.identityFrags,
+		&c.identityFragments,
+		func(entry SessionLedgerEntry) ([]byte, error) {
+			return json.Marshal(entry.IdentityProjection())
+		},
+	)
+}
+
+// snapshotTickFrags returns the ordered marshaled tick projections, building
+// and caching them on first use.
+func (c *ledgerListCache) snapshotTickFrags(
+	ctx context.Context,
+) (SessionLedgerEntries, [][]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotProjectedFragsLocked(
+		ctx,
+		"tick",
+		&c.tickFrags,
+		&c.tickFragments,
+		func(entry SessionLedgerEntry) ([]byte, error) {
+			return json.Marshal(entry.TickProjection())
+		},
+	)
+}
+
+// snapshotProjectedFragsLocked returns the ordered marshaled projections for
+// one closed projection, building and caching them on first use. The caller
+// holds c.mu.
+//
+// ⚠️ **A miss here is encodable, unlike a miss in snapshotFrags.** The
+// whole-row body must not be rebuilt from `c.entries` because that snapshot is
+// payload-stripped, so a rebuild would silently drop `Result`. A projection
+// carries no payload field by construction, so the same snapshot is a sound
+// source and a miss costs one encode rather than a full re-list.
+// ⚠️ **It returns the entries it built the fragments from, and that is the fix
+// for a real race.** The caller used to take `entries` from
+// snapshotEntriesAndFrags and the bytes from this method — two locks — so an
+// `upsert` landing between them kept `loaded` true and rebuilt `identityFrags`
+// for a NEWER snapshot, leaving the window to pair old entries with new
+// fragments and filter the wrong rows. One critical section makes the pair
+// consistent by construction.
+func (c *ledgerListCache) snapshotProjectedFragsLocked(
+	ctx context.Context,
+	name string,
+	fragsSlot *[][]byte,
+	fragmentsSlot *map[string][]byte,
+	project func(SessionLedgerEntry) ([]byte, error),
+) (SessionLedgerEntries, [][]byte, bool, error) {
 	if !c.loaded {
 		return nil, nil, false, nil
 	}
-	if c.identityFrags != nil {
-		return c.entries, c.identityFrags, true, nil
+	if *fragsSlot != nil {
+		return c.entries, *fragsSlot, true, nil
 	}
-	if len(c.entries) > 0 && c.identityFragments == nil {
-		c.identityFragments = make(map[string][]byte, len(c.entries))
+	if len(c.entries) > 0 && *fragmentsSlot == nil {
+		*fragmentsSlot = make(map[string][]byte, len(c.entries))
 	}
 	frags := make([][]byte, len(c.entries))
 	for i, entry := range c.entries {
@@ -369,26 +451,26 @@ func (c *ledgerListCache) snapshotIdentityFrags(
 			return nil, nil, false, errors.Wrap(
 				ctx,
 				ctx.Err(),
-				"build session ledger identity body cancelled",
+				"build session ledger "+name+" body cancelled",
 			)
 		default:
 		}
-		frag, ok := c.identityFragments[entry.SessionID]
+		frag, ok := (*fragmentsSlot)[entry.SessionID]
 		if !ok {
-			encoded, err := json.Marshal(entry.IdentityProjection())
+			encoded, err := project(entry)
 			if err != nil {
 				return nil, nil, false, errors.Wrap(
 					ctx,
 					err,
-					"encode session ledger identity row failed",
+					"encode session ledger "+name+" row failed",
 				)
 			}
-			c.identityFragments[entry.SessionID] = encoded
+			(*fragmentsSlot)[entry.SessionID] = encoded
 			frag = encoded
 		}
 		frags[i] = frag
 	}
-	c.identityFrags = frags
+	*fragsSlot = frags
 	return c.entries, frags, true, nil
 }
 
@@ -406,6 +488,7 @@ func (c *ledgerListCache) upsert(entry SessionLedgerEntry) {
 	c.gen++
 	c.frags = nil
 	c.identityFrags = nil
+	c.tickFrags = nil
 	if !c.loaded {
 		return
 	}
@@ -423,6 +506,7 @@ func (c *ledgerListCache) replace(sessionID string, entry SessionLedgerEntry) {
 	c.gen++
 	c.frags = nil
 	c.identityFrags = nil
+	c.tickFrags = nil
 	if !c.loaded {
 		return
 	}
@@ -455,8 +539,8 @@ func (c *ledgerListCache) setFragmentLocked(entry SessionLedgerEntry) {
 		return
 	}
 	c.fragments[entry.SessionID] = encoded
-	// The projection is updated in the same breath, so a write never leaves the
-	// two caches disagreeing about which row is current.
+	// The projections are updated in the same breath, so a write never leaves the
+	// caches disagreeing about which row is current.
 	if c.identityFragments == nil {
 		return
 	}
@@ -466,6 +550,15 @@ func (c *ledgerListCache) setFragmentLocked(entry SessionLedgerEntry) {
 		return
 	}
 	c.identityFragments[entry.SessionID] = projected
+	if c.tickFragments == nil {
+		return
+	}
+	tickProjected, terr := json.Marshal(entry.TickProjection())
+	if terr != nil {
+		c.tickFragments = nil
+		return
+	}
+	c.tickFragments[entry.SessionID] = tickProjected
 }
 
 // invalidate drops the whole cache and bumps the generation. Used by the rare
@@ -481,6 +574,8 @@ func (c *ledgerListCache) invalidate() {
 	c.fragments = nil
 	c.identityFrags = nil
 	c.identityFragments = nil
+	c.tickFrags = nil
+	c.tickFragments = nil
 }
 
 // upsertSorted returns a copy of entries with entry inserted or replaced,
@@ -806,6 +901,23 @@ func (s *sessionLedgerStore) ListJSONIdentity(
 	return writeLedgerFragments(ctx, w, frags)
 }
 
+// ListJSONTick writes the tick projection of every row to w, streaming the
+// cached projected bytes so a read allocates nothing and a write re-encodes only
+// the row it changed. The framing is writeLedgerFragments' — a compact array of
+// the same rows, so a caller's `jq 'length'` answers the same question on every
+// URL.
+func (s *sessionLedgerStore) ListJSONTick(
+	ctx context.Context,
+	w io.Writer,
+	join SessionIDSet,
+) error {
+	frags, err := s.listTickFragments(ctx, join)
+	if err != nil {
+		return err
+	}
+	return writeLedgerFragments(ctx, w, frags)
+}
+
 // writeLedgerFragments writes the encoded rows to w as the list endpoint's body:
 // a compact array with the trailing newline `json.NewEncoder.Encode` adds.
 //
@@ -901,6 +1013,32 @@ func (s *sessionLedgerStore) listIdentityFragments(
 		return s.windowedFragments(entries, frags, join), nil
 	}
 	return nil, errors.Errorf(ctx, "session ledger identity cache did not load")
+}
+
+// listTickFragments returns the ordered marshaled tick projections, listing once
+// on a cold cache. The retry has the same shape as listFragments and for the
+// same reason: a write that lands mid-list bumps the generation and discards the
+// list it interrupted, and retrying turns that race into a cache miss.
+func (s *sessionLedgerStore) listTickFragments(
+	ctx context.Context,
+	join SessionIDSet,
+) ([][]byte, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		entries, frags, ok, err := s.cache.snapshotTickFrags(ctx)
+		if err != nil {
+			return nil, errors.Wrap(ctx, err, "build session ledger tick body failed")
+		}
+		if !ok {
+			if _, err := s.List(ctx); err != nil {
+				return nil, errors.Wrap(ctx, err, "build session ledger tick body failed")
+			}
+			continue
+		}
+		// The SAME retention window the whole-array body applies, so the
+		// projection's population stays a subset of the array's.
+		return s.windowedFragments(entries, frags, join), nil
+	}
+	return nil, errors.Errorf(ctx, "session ledger tick cache did not load")
 }
 
 // windowedFragments keeps the fragments whose row is inside the window, in the
