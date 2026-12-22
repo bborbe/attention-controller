@@ -74,7 +74,7 @@ func handleSessionLedgerList(
 	counter pkg.LedgerProjectionCounter,
 	liveIDs pkg.LiveSessionIDProvider,
 ) error {
-	projected, err := pkg.ParseSessionLedgerProjectionFields(ctx, req.URL.Query().Get("fields"))
+	projection, err := pkg.ParseSessionLedgerProjection(ctx, req.URL.Query().Get("fields"))
 	if err != nil {
 		return libhttp.WrapWithCode(err, libhttp.ErrorCodeValidation, http.StatusBadRequest)
 	}
@@ -102,13 +102,20 @@ func handleSessionLedgerList(
 	// store failure still reaches the error handler as a 500 rather than a
 	// truncated 200.
 	resp.Header().Set(libhttp.ContentTypeHeaderName, libhttp.ApplicationJSONContentType)
-	if projected {
+	if projection != pkg.SessionLedgerProjectionNone {
 		// Counted before the body is written: the counter answers "was the route
 		// asked for", and a request that fails mid-stream was still a request.
 		counter.LedgerProjectionRequestsTotalCounterInc()
-		if err := store.ListJSONIdentity(ctx, resp, join); err != nil {
+		var listErr error
+		switch projection {
+		case pkg.SessionLedgerProjectionTick:
+			listErr = store.ListJSONTick(ctx, resp, join)
+		default:
+			listErr = store.ListJSONIdentity(ctx, resp, join)
+		}
+		if listErr != nil {
 			return libhttp.WrapWithCode(
-				errors.Wrap(ctx, err, "list session ledger identity entries failed"),
+				errors.Wrap(ctx, listErr, "list session ledger projected entries failed"),
 				libhttp.ErrorCodeInternal,
 				http.StatusInternalServerError,
 			)
