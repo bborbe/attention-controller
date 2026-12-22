@@ -15,6 +15,13 @@ var (
 	// ErrItemNotFound is returned when no item carries the requested id.
 	ErrItemNotFound = stderrors.New("item not found")
 
+	// ErrPendingDeliveryNotWaiting is returned when a pending-delivery write
+	// names an entry that is absent or has already left the waiting set
+	// (delivered, cancelled, expired). The write is refused rather than
+	// silently ignored, so a caller resetting the schedule cannot report success
+	// for a reset that never happened.
+	ErrPendingDeliveryNotWaiting = stderrors.New("pending delivery not waiting")
+
 	// ErrAnswerSuperseded is returned when a delivery receipt names an answer the
 	// item no longer carries — the card was reopened (its answer cleared) between
 	// the receipt's reader observing the answer and the receipt committing.

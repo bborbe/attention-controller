@@ -202,11 +202,22 @@ var _ = Describe("AttentionStreamHandler", func() {
 		reader, cancel := connect()
 		defer cancel()
 
-		item := push("waiting for delivery?")
+		sessionID := "5537e816-a008-4c6a-896e-fb2b3a8d11ea"
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(sessionID),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			DedupKey:        "stream-pending-change",
+			InterruptClass:  "pick",
+			Payload:         "waiting for delivery?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options:         pkg.AnswerOptions{{Label: "yes"}},
+		})
+		Expect(err).Should(BeNil())
 		Expect(readEvent(reader)["type"]).Should(Equal("upsert"))
 
-		answer := pkg.Answer{Kind: pkg.TextAnswerKind, Value: "yes"}
-		_, err := store.Answer(ctx, item.ItemID, "attention-board", "", "", &answer, nil, nil)
+		answer := pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "yes"}
+		_, err = store.Answer(ctx, item.ItemID, "attention-board", "", "", &answer, nil, nil)
 		Expect(err).Should(BeNil())
 		Expect(readEvent(reader)["type"]).Should(Equal("upsert"))
 

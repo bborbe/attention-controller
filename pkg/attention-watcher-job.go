@@ -439,8 +439,19 @@ func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item)
 	// The durable pending-delivery entry owns this answer: a waiting answer
 	// stays pending for its session, and an expired time-sensitive decision
 	// stays preserved for audit — neither is reopened and cleared at the bound.
-	if pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID); pendingErr == nil &&
-		pending != nil &&
+	pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID)
+	if pendingErr != nil {
+		// ⚠️ Fail CLOSED: an unreadable pending record is not "no pending
+		// record". Falling through would let the legacy reopen/close path clear
+		// an answer that may be waiting.
+		glog.Warningf(
+			"job=attention-watcher action=bound_pending_read_error item=%s error=%v",
+			item.ItemID,
+			pendingErr,
+		)
+		return
+	}
+	if pending != nil &&
 		(pending.Status == PendingWaiting || pending.Status == PendingExpiredBeforeDelivery) {
 		return
 	}
@@ -772,6 +783,11 @@ func (j *attentionWatcherJob) deliverable(
 		// ⚠️ The HOLD: an answered card stays OPEN until an arm observes delivery,
 		// so this arm must carry an OpenState item that carries an answer. An
 		// OpenState item with no answer is still not ours.
+		return false
+	}
+	// ⚠️ A `sent_unrecorded` answer may already be inside the session: nothing
+	// resends it before reconciliation, whatever the pending backoff says.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
 		return false
 	}
 	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
@@ -1506,6 +1522,22 @@ func (j *attentionWatcherJob) reopenIfOverdue(
 	// session exists and may come back, so the reopen would clear an answer it
 	// still needs.
 	if !reopenableReport(report) || recoverableBlocker(report) {
+		return false
+	}
+	// ⚠️ The durable pending-delivery entry is the authority on whether the
+	// answer is waiting: never reopen and clear an answer whose entry is waiting
+	// or expired, and fail closed when the entry cannot be read.
+	pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID)
+	if pendingErr != nil {
+		glog.Warningf(
+			"job=attention-watcher action=reopen_pending_read_error item=%s error=%v",
+			item.ItemID,
+			pendingErr,
+		)
+		return false
+	}
+	if pending != nil &&
+		(pending.Status == PendingWaiting || pending.Status == PendingExpiredBeforeDelivery) {
 		return false
 	}
 	j.markUndeliverableIfOverdue(ctx, item, report, reason)

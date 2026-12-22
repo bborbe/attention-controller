@@ -239,6 +239,9 @@ var _ = Describe("PendingDelivery", func() {
 				answered.AnsweredAt,
 			)
 			Expect(err).To(BeNil())
+			// A card whose pending entry has left the waiting set (cancelled) is
+			// the one the legacy reopen contract still governs.
+			Expect(store.MarkPendingDeliveryCancelled(ctx, item.ItemID)).To(BeNil())
 			carrier.verdict = pkg.DeliveryRetry
 			carrier.reason = composerHoldsText
 
@@ -422,9 +425,9 @@ var _ = Describe("PendingDelivery", func() {
 		It("expires a time-sensitive approval at its validity deadline", func() {
 			expiry := clock.Now().Time().Add(time.Hour)
 			gate, err := store.Push(ctx, pkg.PushRequest{
-				ProducerID:      "session-a",
+				ProducerID:      pkg.ProducerID(pendingSession),
 				ProducerKind:    pkg.SessionProducerKind,
-				LivenessRef:     pkg.LivenessRef("session:session-a"),
+				LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
 				DedupKey:        "pending-delivery-expiry-gate",
 				InterruptClass:  "approve",
 				Payload:         "deploy prod?",
@@ -504,6 +507,145 @@ var _ = Describe("PendingDelivery", func() {
 	})
 })
 
+var _ = Describe("PendingDelivery answer wiring", func() {
+	var (
+		ctx   context.Context
+		clock libtime.CurrentDateTime
+		store pkg.AttentionStore
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		clock = libtime.NewCurrentDateTime()
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		store = pkg.NewAttentionStore(
+			db, pkg.NewItemIDGenerator(), liveness, clock, libtime.Duration(15*60*1e9),
+		)
+	})
+
+	It("writes no pending entry for a parked answer and a new generation on re-answer", func() {
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(pendingSession),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+			DedupKey:        pkg.DedupKey("parked-answer-dedup"),
+			InterruptClass:  "pick",
+			Payload:         "did you finish?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "done — https://github.com/bborbe/attention-controller/pull/719"},
+			},
+		})
+		Expect(err).To(BeNil())
+		parked, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", "",
+			&pkg.Answer{
+				Kind:  pkg.OptionAnswerKind,
+				Value: "done — https://github.com/bborbe/attention-controller/pull/719",
+			},
+			nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(parked.State).To(Equal(pkg.AwaitingEvidenceState))
+		pending, err := store.PendingDeliveryFor(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).To(BeNil(), "a parked answer is not deliverable and writes no entry")
+
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Minute)))
+		reanswered, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "not yet"},
+			nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(reanswered.AnsweredAt.Time().After(parked.AnsweredAt.Time())).To(BeTrue(),
+			"a re-answer of a parked card is a fresh generation")
+		pending, err = store.PendingDeliveryFor(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting))
+		Expect(pending.AnsweredAt.Time().Equal(reanswered.AnsweredAt.Time())).To(BeTrue())
+	})
+
+	It("does not resend a sent_unrecorded answer on the next tick", func() {
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(pendingSession),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+			DedupKey:        pkg.DedupKey("sent-unrecorded-dedup"),
+			InterruptClass:  "pick",
+			Payload:         "review?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options:         pkg.AnswerOptions{{Label: "review", Recommended: true}},
+		})
+		Expect(err).To(BeNil())
+		answered, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "review"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.MarkSentUnrecorded(ctx, pushed.ItemID, answered.AnsweredAt)
+		Expect(err).To(BeNil())
+		carrier := &recordingCarrier{verdict: pkg.DeliveryOK}
+		job := pkg.NewAttentionWatcherJob(store, carrier, nopHeadless{}, time.Hour, clock)
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		Expect(carrier.calls).To(BeEmpty(), "a sent_unrecorded answer is never resent")
+	})
+
+	It("returns ErrPendingDeliveryNotWaiting for a missing or terminal entry", func() {
+		now := clock.Now()
+		err := store.SetPendingDeliveryWaiting(
+			ctx, pkg.ItemID("absent-item"), pkg.PendingReasonSessionBusy, "busy", &now,
+		)
+		Expect(bberrors.Is(err, pkg.ErrPendingDeliveryNotWaiting)).To(BeTrue())
+	})
+
+	It("skips a reopened backlog item that carries no current answer", func() {
+		pushed, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(pendingSession),
+			ProducerKind:    pkg.ManagerProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+			DedupKey:        pkg.DedupKey("reopened-backlog-dedup"),
+			InterruptClass:  "pick",
+			Payload:         "review?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options:         pkg.AnswerOptions{{Label: "review", Recommended: true}},
+		})
+		Expect(err).To(BeNil())
+		answered, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "review"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttemptForAnswer(
+			ctx, pushed.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+			pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+			answered.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, pushed.ItemID, "", "no pane on /dev/ttys096", answered.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		var report bytes.Buffer
+		_, err = store.ReconcileBacklog(ctx, &report)
+		Expect(err).To(BeNil())
+		Expect(report.String()).To(ContainSubstring(
+			"item=" + pushed.ItemID.String() + " disposition=skip",
+		))
+		pending, err := store.PendingDeliveryFor(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).To(BeNil(), "no phantom waiting entry for an answer-less item")
+	})
+})
+
 var _ = Describe("PendingReasonForVerdict", func() {
 	It("maps a pane-less resumable session to session_resuming, not detached", func() {
 		Expect(pkg.PendingReasonForVerdict(
@@ -517,6 +659,13 @@ var _ = Describe("PendingReasonForVerdict", func() {
 			pkg.DeliveryNoPane,
 			"session abc12345 is pane-less — no pane by construction",
 		)).To(Equal(pkg.PendingReasonHeadlessBusy))
+	})
+
+	It("maps an ambiguous TTY reason to tty_ambiguous, not session_busy", func() {
+		Expect(pkg.PendingReasonForVerdict(
+			pkg.DeliveryRefuse,
+			"ambiguous or reused tty for session abc12345",
+		)).To(Equal(pkg.PendingReasonTTYAmbiguous))
 	})
 
 	It("maps a no-pane refusal to detached", func() {

@@ -69,6 +69,9 @@ type application struct {
 	// still fully inert. See probe_mode_wiring.go.
 	ProbeDeliveryURL string               `required:"false" arg:"probe-delivery-url"          env:"PROBE_DELIVERY_URL"          usage:"with -probe-mode, register the real answer-delivery arm against this claude-wrapper URL (empty keeps the arm skipped)"                           default:""`
 	deniedWatch      pkg.VaultDeniedWatch // one per process; see initVaultDeniedWatch
+	// deliveryWaker is the one hub the retry route and the delivery job share:
+	// the route is registered before the job starts, so the job fills it in.
+	deliveryWaker *pkg.AttentionDeliveryWaker
 	// vaultPagesValue is the process's one goal/topic snapshot, built lazily by
 	// vaultPages() so it can carry the denial handler that start-up installs.
 	vaultPagesValue *vaultapi.Pages
@@ -433,6 +436,7 @@ func (a *application) initAndServe(
 type storeDeps struct {
 	store           pkg.AttentionStore
 	notifier        pkg.AttentionChangeNotifier
+	deliveryWaker   *pkg.AttentionDeliveryWaker
 	boardMetrics    boardmetrics.Metrics
 	livenessChecker pkg.SessionLivenessChecker
 	// boardToken is the per-process token the page carries; minted once so page
@@ -508,10 +512,9 @@ func (a *application) createStoreDeps(
 		return storeDeps{}, err
 	}
 
-	// One notifier, passed both ways: wrapped into the store so a successful
-	// write signals it, and into the server so the board's live channel can
-	// subscribe to it. Two instances would be a channel nothing writes to.
+	// One notifier, passed both ways: wrapped into the store and into the server.
 	notifier := pkg.NewAttentionChangeNotifier()
+	a.deliveryWaker = pkg.NewAttentionDeliveryWaker()
 
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
 	// The drain emits too: without this the emission log records only the typed
@@ -538,8 +541,7 @@ func (a *application) createStoreDeps(
 		store,
 		libtime.NewCurrentDateTime(),
 	)
-	// The fold runs on its own loop, never inside a scrape. main is the one
-	// place a goroutine is permitted (go-concurrency/no-raw-go-func).
+	// The fold runs on its own loop, never inside a scrape (go-concurrency/no-raw-go-func).
 	stageDeltaRunner, ok := stageDelta.(interface{ Run() })
 	if !ok {
 		return storeDeps{}, errors.New(ctx, "stage-delta collector does not expose Run")
@@ -559,6 +561,7 @@ func (a *application) createStoreDeps(
 		spawnerToken:    os.Getenv("ATTENTION_SPAWNER_TOKEN"),
 		store:           store,
 		notifier:        notifier,
+		deliveryWaker:   a.deliveryWaker,
 		boardMetrics:    boardMetrics,
 		livenessChecker: livenessChecker,
 		// ⚠️ The notifier is wired in: a claim changes what the board serves for
@@ -1135,9 +1138,7 @@ func (a *application) createHTTPServer(
 		// indexes would be two independent maps that could disagree about the
 		// same session.
 		tasks := deps.tasks
-		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s
-		// delta with a 5 min complete resync, so there is no directory to watch and
-		// nothing to rebuild from a filesystem event.
+		// ⚠️ No watcher: the vault-api-backed index refreshes itself on a 30 s delta with a 5 min resync.
 		// ⚠️ One ledger store, two consumers: the /api/1.0/session-ledger
 		// endpoints read and write it, and the provenance resolver reads it to
 		// decide a session's headless / interactive mode. It is the SAME instance
@@ -1205,7 +1206,7 @@ func (a *application) createHTTPServer(
 			deps.boardToken,
 			deps.childTokens,
 			deps.spawnerToken,
-			deps.boardMetrics,
+			deps.boardMetrics, deps.deliveryWaker.Wake,
 		)
 		a.registerWhoNeedsMeRoute(ctx, router, store, provenance, panes)
 
@@ -1575,7 +1576,7 @@ func (a *application) addAttentionWatcherJobs(
 	// the menu arm; the helper builds them, registers the delivery job, and hands
 	// both back so the menu arm wires the same instances.
 	signaller, headless := addAnswerDeliveryArms(
-		ctx, runner, store, wrapper, provenance, carrier, claims, notifier,
+		ctx, runner, store, wrapper, provenance, carrier, claims, notifier, a.deliveryWaker,
 	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
@@ -1898,7 +1899,7 @@ func (a *application) createAttentionStoreAPIHandler(
 	// The second listener is already behind a bearer token, so the answerer
 	// derivation has nothing to add here; nil keeps that explicit rather than
 	// silently applying the board listener's rules to a gated surface.
-	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "", nil)
+	registerAttentionAPIRoutes(router, store, claims, a.TTSURL, nil, "", nil, "", nil, nil)
 	return router
 }
 

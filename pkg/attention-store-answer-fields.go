@@ -25,11 +25,15 @@ func stampAnswerFields(
 	priorState State,
 	now libtime.DateTime,
 ) bool {
-	firstWrite := item.AnsweredAt == nil
+	// A re-answer of a parked awaiting_evidence card is a FRESH answer
+	// generation: it gets a new answered_at and a new pending-delivery entry,
+	// like a first answer. The delivery arm's release write on an answered
+	// permission card is not — it keeps the stored generation.
+	firstWrite := item.AnsweredAt == nil || priorState == AwaitingEvidenceState
 	if firstWrite {
 		item.AnsweredAt = &now
 	}
-	if firstWrite || priorState == AwaitingEvidenceState {
+	if firstWrite {
 		item.AnsweredBy = answeredBy
 	}
 	// ⚠️ A fresh answer CLEARS the reopen's failure record. The card is being

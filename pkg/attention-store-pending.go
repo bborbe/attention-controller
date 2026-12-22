@@ -67,9 +67,20 @@ func (a *attentionStore) writePendingDeliveryForAnswer(
 	if !firstWrite {
 		return nil
 	}
-	if !answerCarriesDelivery(item) {
-		// Nothing to deliver: the existing `watcher:nothing-to-deliver` shapes
-		// write no pending-delivery entry.
+	// Nothing an arm can deliver — no answer content, a card parked for
+	// evidence, a producer with no deliverable session, or a target that is not
+	// a session id — writes no pending-delivery entry. A parked or label-target
+	// entry would wait forever: the delivery arm never carries those cards.
+	if !answerCarriesDelivery(item) ||
+		item.State == AwaitingEvidenceState ||
+		itemHasNoDeliverableSession(item) {
+		if err := a.pendingDeliveries.Remove(ctx, tx, item.ItemID.String()); err != nil {
+			return errors.Wrap(ctx, err, "remove pending delivery failed")
+		}
+		return nil
+	}
+	targetSession, ok := itemSessionID(ctx, item)
+	if !ok || SessionID(targetSession).Validate(ctx) != nil {
 		if err := a.pendingDeliveries.Remove(ctx, tx, item.ItemID.String()); err != nil {
 			return errors.Wrap(ctx, err, "remove pending delivery failed")
 		}
@@ -79,10 +90,6 @@ func (a *attentionStore) writePendingDeliveryForAnswer(
 		if err := a.pendingDeliveryWriteHook(); err != nil {
 			return errors.Wrap(ctx, err, "pending delivery write hook failed")
 		}
-	}
-	targetSession, ok := itemSessionID(ctx, item)
-	if !ok {
-		targetSession = string(item.ProducerID)
 	}
 	pending := PendingDelivery{
 		ItemID:        item.ItemID,
@@ -191,6 +198,10 @@ func (a *attentionStore) PendingDeliveryFor(
 
 // SetPendingDeliveryWaiting records that the answer is still waiting on the
 // named blocker, with the next attempt time.
+//
+// ⚠️ A missing entry or an entry that already left the waiting set is
+// ErrPendingDeliveryNotWaiting, never a silent no-op: a caller resetting the
+// schedule must not report success for a reset that never happened.
 func (a *attentionStore) SetPendingDeliveryWaiting(
 	ctx context.Context,
 	itemID ItemID,
@@ -203,12 +214,18 @@ func (a *attentionStore) SetPendingDeliveryWaiting(
 		pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
 		if err != nil {
 			if isNotFound(err) {
-				return nil
+				return errors.Wrapf(
+					ctx, ErrPendingDeliveryNotWaiting,
+					"item %s has no pending delivery", itemID,
+				)
 			}
 			return errors.Wrap(ctx, err, "get pending delivery failed")
 		}
 		if pending.Status != PendingWaiting {
-			return nil
+			return errors.Wrapf(
+				ctx, ErrPendingDeliveryNotWaiting,
+				"item %s pending delivery is %s", itemID, pending.Status,
+			)
 		}
 		pending.ReasonCode = reasonCode
 		pending.Reason = reason
@@ -452,9 +469,14 @@ func (a *attentionStore) reconcileBacklogItem(
 	if report == nil || report.Status != FailedStatus {
 		return false, nil
 	}
+	// A card with no current answer, or one no arm can deliver to, is not
+	// re-armed: a waiting entry for it could never be delivered or expired.
 	consumed := report.Outcome == DeliveredOutcome ||
 		item.AnswerDelivery == DeliveredAnswerDelivery ||
-		item.State == ClosedState
+		item.State == ClosedState ||
+		item.AnsweredAt == nil ||
+		(item.Answer == nil && len(item.Answers) == 0) ||
+		itemHasNoDeliverableSession(item)
 	pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID)
 	if pendingErr != nil {
 		return false, errors.Wrapf(
@@ -494,8 +516,9 @@ func (a *attentionStore) rearmPendingDelivery(
 	now libtime.DateTime,
 ) error {
 	targetSession, ok := itemSessionID(ctx, item)
-	if !ok {
-		targetSession = string(item.ProducerID)
+	if !ok || SessionID(targetSession).Validate(ctx) != nil {
+		// Nothing deliverable to arm: never write a phantom waiting entry.
+		return nil
 	}
 	pending := PendingDelivery{
 		ItemID:        item.ItemID,

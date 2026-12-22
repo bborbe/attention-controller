@@ -11,6 +11,7 @@ import (
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
+	bberrors "github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
 	. "github.com/onsi/ginkgo/v2"
@@ -276,5 +277,52 @@ var _ = Describe("Attention retry-delivery handler", func() {
 		h.ServeHTTP(rec, req)
 		Expect(rec.Code).To(Equal(http.StatusConflict))
 		Expect(fake.SetPendingDeliveryWaitingCallCount()).To(Equal(0))
+	})
+
+	It("refuses a pending record that is cancelled or already delivered", func() {
+		for _, status := range []pkg.PendingDeliveryStatus{
+			pkg.PendingCancelled, pkg.PendingDelivered,
+		} {
+			fake := &mocks.AttentionStore{}
+			answered := clock.Now()
+			fake.GetReturns(&pkg.Item{ItemID: item.ItemID, AnsweredAt: &answered}, nil)
+			fake.DeliveryReturns(nil, pkg.ErrItemNotFound)
+			fake.PendingDeliveryForReturns(&pkg.PendingDelivery{
+				ItemID:        item.ItemID,
+				TargetSession: "5537e816-a008-4c6a-896e-fb2b3a8d11ea",
+				Status:        status,
+				AnsweredAt:    &answered,
+			}, nil)
+			h := handler.NewAttentionRetryDeliveryHandler(fake, nil, clock)
+			req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/retry-delivery", nil)
+			req = mux.SetURLVars(req, map[string]string{"itemID": string(item.ItemID)})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			Expect(rec.Code).To(Equal(http.StatusConflict), "status %s", status)
+			Expect(fake.SetPendingDeliveryWaitingCallCount()).To(Equal(0))
+		}
+	})
+
+	It("refuses with 409 when the pending entry leaves the waiting set mid-request", func() {
+		fake := &mocks.AttentionStore{}
+		answered := clock.Now()
+		fake.GetReturns(&pkg.Item{ItemID: item.ItemID, AnsweredAt: &answered}, nil)
+		fake.DeliveryReturns(nil, pkg.ErrItemNotFound)
+		fake.PendingDeliveryForReturns(&pkg.PendingDelivery{
+			ItemID:        item.ItemID,
+			TargetSession: "5537e816-a008-4c6a-896e-fb2b3a8d11ea",
+			Status:        pkg.PendingWaiting,
+			ReasonCode:    pkg.PendingReasonSessionBusy,
+			AnsweredAt:    &answered,
+		}, nil)
+		fake.SetPendingDeliveryWaitingReturns(
+			bberrors.Wrap(ctx, pkg.ErrPendingDeliveryNotWaiting, "raced"),
+		)
+		h := handler.NewAttentionRetryDeliveryHandler(fake, nil, clock)
+		req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/retry-delivery", nil)
+		req = mux.SetURLVars(req, map[string]string{"itemID": string(item.ItemID)})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
 	})
 })

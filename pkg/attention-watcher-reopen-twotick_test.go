@@ -53,10 +53,11 @@ var _ = Describe("reopen across two ticks on a real store", func() {
 	// heldCard pushes a permission card and answers it on the board, leaving it
 	// HELD (open + answered_at) — the shape the bound acts on.
 	heldCard := func(dedup string) *pkg.Item {
+		const sessionID = "5537e816-a008-4c6a-896e-fb2b3a8d11ea"
 		item, err := store.Push(ctx, pkg.PushRequest{
-			ProducerID:      "session-a",
+			ProducerID:      pkg.ProducerID(sessionID),
 			ProducerKind:    pkg.SessionProducerKind,
-			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
 			DedupKey:        pkg.DedupKey(dedup),
 			InterruptClass:  "approve",
 			Payload:         "deploy prod?",

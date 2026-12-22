@@ -208,6 +208,7 @@ type PendingDelivery struct {
 func (p PendingDelivery) Validate(ctx context.Context) error {
 	return validation.All{
 		validation.Name("ItemID", validation.NotEmptyString(p.ItemID)),
+		validation.Name("TargetSession", SessionID(p.TargetSession)),
 		validation.Name("Status", p.Status),
 		validation.Name("ReasonCode", p.ReasonCode),
 	}.Validate(ctx)
@@ -263,6 +264,8 @@ func pendingReasonForText(text string) PendingReasonCode {
 		return PendingReasonOperatorHold
 	case IsUnverifiableHoldReason(reason):
 		return PendingReasonHoldUnverifiable
+	case IsAmbiguousTTYReason(reason):
+		return PendingReasonTTYAmbiguous
 	case strings.Contains(reason, "composer"):
 		return PendingReasonComposerBusy
 	case strings.Contains(reason, "wrapper unreachable"):

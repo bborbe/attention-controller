@@ -65,7 +65,16 @@ describe("DeliverySection", () => {
   it("shows the refusal reason and does not refresh on a non-200", async () => {
     retryMock.mockReset();
     retryMock.mockResolvedValue(
-      new Response(JSON.stringify({ reason: "answer expired" }), { status: 409 }),
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "answer expired",
+            details: { reason: "answer expired" },
+          },
+        }),
+        { status: 409 },
+      ),
     );
     const onChanged = vi.fn();
     const { container } = render(
@@ -94,5 +103,60 @@ describe("DeliverySection", () => {
       ),
     );
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("offers no Retry for a pre-existing backlog card with no pending entry", () => {
+    const { container } = render(
+      <DeliverySection
+        items={[
+          item({
+            board: { delivery_status: "failed", delivery_reason: "session exited" },
+          }),
+        ]}
+        onChanged={() => undefined}
+      />,
+    );
+    expect(container.querySelector("[data-delivery-item]")).not.toBeNull();
+    expect(container.querySelector("[data-delivery-retry]")).toBeNull();
+  });
+
+  it("offers no Retry for an operator-held waiting card", () => {
+    const { container } = render(
+      <DeliverySection
+        items={[
+          item({
+            board: {
+              delivery_status: "retrying",
+              pending_delivery_status: "waiting",
+              pending_delivery_reason: "Operator hold",
+              pending_delivery_reason_code: "operator_hold",
+            },
+          }),
+        ]}
+        onChanged={() => undefined}
+      />,
+    );
+    expect(container.querySelector("[data-delivery-item]")).not.toBeNull();
+    expect(container.querySelector("[data-delivery-retry]")).toBeNull();
+  });
+
+  it("offers no Retry for a sent_unrecorded answer", () => {
+    const { container } = render(
+      <DeliverySection
+        items={[
+          item({
+            answer_delivery: "sent_unrecorded",
+            board: {
+              delivery_status: "retrying",
+              pending_delivery_status: "waiting",
+              pending_delivery_reason: "Delivery confirmation pending",
+              pending_delivery_reason_code: "submission_uncertain",
+            },
+          }),
+        ]}
+        onChanged={() => undefined}
+      />,
+    );
+    expect(container.querySelector("[data-delivery-retry]")).toBeNull();
   });
 });

@@ -302,6 +302,26 @@ var _ = Describe("AttentionBoardReadHandler", func() {
 		Expect(read()).To(BeEmpty())
 	})
 
+	It("carries the pending-delivery status, board text and reason code", func() {
+		answered := parse("2026-11-11T10:05:00Z")
+		boardItem := item("pending", pkg.MessageAnswerMechanism)
+		boardItem.AnsweredAt = ptr(answered)
+		store.ReadBoardReturns(pkg.Items{boardItem}, nil)
+		store.PendingDeliveriesForReturns(map[pkg.ItemID]*pkg.PendingDelivery{
+			boardItem.ItemID: {
+				ItemID:        boardItem.ItemID,
+				TargetSession: "5537e816-a008-4c6a-896e-fb2b3a8d11ea",
+				Status:        pkg.PendingWaiting,
+				ReasonCode:    pkg.PendingReasonComposerBusy,
+				AnsweredAt:    &answered,
+			},
+		}, nil)
+		view := rowOf(read(), boardItem.ItemID)
+		Expect(view.PendingDeliveryStatus).To(Equal("waiting"))
+		Expect(view.PendingDeliveryReason).To(Equal("Waiting for composer"))
+		Expect(view.PendingDeliveryReasonCode).To(Equal("composer_busy"))
+	})
+
 	It("answers 500 when the board read fails", func() {
 		store.ReadBoardReturns(nil, errors.New(context.Background(), "read failed"))
 		httpHandler := handler.NewAttentionBoardReadHandler(store, nil, provenance, false, vaultDir)

@@ -87,6 +87,9 @@ func handleAttentionRetryDelivery(
 	if err := store.SetPendingDeliveryWaiting(
 		ctx, itemID, pkg.PendingReasonDelivering, "", &now,
 	); err != nil {
+		if errors.Is(err, pkg.ErrPendingDeliveryNotWaiting) {
+			return retryRefusal(ctx, "pending delivery is no longer waiting")
+		}
 		return errors.Wrap(ctx, err, "reset pending delivery failed")
 	}
 	if wake != nil {
@@ -128,6 +131,9 @@ func pendingRetryRefusalReason(
 ) string {
 	if pending.Status == pkg.PendingExpiredBeforeDelivery {
 		return "answer expired"
+	}
+	if pending.Status != pkg.PendingWaiting {
+		return "pending delivery is not waiting"
 	}
 	// ⚠️ The deadline is checked directly, not only through the swept status:
 	// the expiry sweep runs on the watcher tick, so a deadline that passed
