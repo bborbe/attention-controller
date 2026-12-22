@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.171.0
 
 - perf: **the session-ledger list endpoint serves a second closed projection — the five fields claude-wrapper's flagged tick reads — so the tick's minute read stops downloading and scanning the `result` payloads it never decodes.** `?fields=session_id,label,status,spawned_at,ended_at` answers the whole ledger population reduced to `SessionLedgerTickProjection` (order and repetition ignored, any other set refused 400 as before), and the store caches the tick fragments beside the identity and whole-row ones (`ListJSONTick`), so a read allocates nothing and a write re-encodes only the row it changed; the retention window and framing match the whole-array body. Change set: `pkg/session-ledger-projection.go`, `pkg/session-ledger-store.go`, `pkg/handler/session-ledger-list.go`, `pkg/handler/session-ledger-list_test.go`, `pkg/manager-wake-job_internal_test.go`, `mocks/session-ledger-store.go`, `CHANGELOG.md`. Task: 1ef0c86b-081b-4c2b-acea-614fe12ea975
 
