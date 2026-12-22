@@ -197,8 +197,9 @@ a question. The join is that exact identity, never a
 time window: a record that still shows an earlier question, or has moved on to a later one, carries
 a different id and lends nothing.
 
-Both creation-time joins are lag-tolerant. The wrapper probe is re-tried every 250 ms for up to 5 s
-while the ask is younger than `gateAskLag`, and the tab record is re-read on the same cadence and
+Both creation-time joins are lag-tolerant. The wrapper probe is re-tried every 250 ms for up to
+15 s while the ask is younger than `gateAskLag` (the wrapper's park can register ~9 s after the
+ask), and the tab record is re-read on the same cadence and
 deadline until it names the event's item — a record that already shows a question opened after the
 ask is the record moving on, not lag, and stops the retry at once. One deadline bounds both binds,
 so the serial ingest pass is held at most once per event.
