@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: the SC1 measurement script reads the vault from `~/vaults`, where it now lives
+- fix: **undelivered answers are ordinary board cards again, and the separate "Answers awaiting delivery" section is removed.** The section covered the cards and blocked every click, because it shared the `delivery-list` class with the header badge's absolutely positioned dropdown, and it ignored the answered filter. "Hide none" now shows undelivered cards, "Hide undelivered" and "Hide all answered" hide them, and the waiting reason and Retry control sit on the card. The badge dropdown is height-bounded.
 
 ## v0.173.1
 
