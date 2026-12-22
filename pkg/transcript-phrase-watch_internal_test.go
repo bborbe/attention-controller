@@ -17,7 +17,10 @@ import (
 // confirmCacheOffset returns the byte offset the tailer's confirm cache holds
 // for path, or 0 when it holds no entry.
 func confirmCacheOffset(tailer TranscriptPhraseTailer, path string) int64 {
-	inner := tailer.(*transcriptPhraseTailer)
+	inner, ok := tailer.(*transcriptPhraseTailer)
+	if !ok {
+		GinkgoT().Fatalf("tailer is %T, want *transcriptPhraseTailer", tailer)
+	}
 	inner.confirmMu.Lock()
 	defer inner.confirmMu.Unlock()
 	return inner.confirmCache[path].offset
