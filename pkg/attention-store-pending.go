@@ -5,8 +5,7 @@
 package pkg
 
 // This file holds the PENDING-DELIVERY store: the durable per-producer-session
-// index written in the same transaction as the answer (see
-// [[Attention Item Schema]] § Pending delivery). It lives beside
+// index written in the same transaction as the answer. It lives beside
 // attention-store-impl.go rather than inside it because that file sits at the
 // repository's 2000-line ceiling.
 
@@ -15,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -25,6 +25,13 @@ import (
 // It is a STORAGE layout, not a schema: the schema names the record, this names
 // where it is kept.
 var pendingDeliveryBucketName = libkv.NewBucketName("attention-pending-deliveries")
+
+// pendingDeliveryRetention is how long a terminal pending-delivery record
+// (delivered, cancelled, expired_before_delivery) is kept after its last
+// change. Terminal records are audit, not inbox: without a retention the bucket
+// grows with every answer the store has ever taken, and the per-tick expiry
+// sweep would scan that unbounded set for the life of the process.
+const pendingDeliveryRetention = 7 * 24 * time.Hour
 
 // WithPendingDeliveryWriteHook installs a test seam that fails the
 // pending-delivery write inside the answer transaction. Nil in production.
@@ -122,6 +129,42 @@ func (a *attentionStore) ListPendingBySession(
 	return result, nil
 }
 
+// PendingDeliveriesFor returns the pending-delivery records for the given
+// items, read in ONE transaction. Items without an entry are absent from the
+// map.
+//
+// ⚠️ The board read uses this instead of one read transaction per row: the
+// per-row form measured ~2700 read transactions a second per board read.
+func (a *attentionStore) PendingDeliveriesFor(
+	ctx context.Context,
+	items Items,
+) (map[ItemID]*PendingDelivery, error) {
+	result := make(map[ItemID]*PendingDelivery, len(items))
+	if len(items) == 0 {
+		return result, nil
+	}
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		for _, item := range items {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			pending, err := a.pendingDeliveries.Get(ctx, tx, item.ItemID.String())
+			if err != nil {
+				if isNotFound(err) {
+					continue
+				}
+				return errors.Wrapf(ctx, err, "get pending delivery for %s failed", item.ItemID)
+			}
+			result[item.ItemID] = pending
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "pending deliveries read failed")
+	}
+	return result, nil
+}
+
 // PendingDeliveryFor returns the pending-delivery record for one item, or nil
 // when none exists.
 func (a *attentionStore) PendingDeliveryFor(
@@ -170,6 +213,13 @@ func (a *attentionStore) SetPendingDeliveryWaiting(
 		pending.ReasonCode = reasonCode
 		pending.Reason = reason
 		pending.NextAttemptAt = nextAttemptAt
+		// The waiting count is the backoff exponent. A delivering reset (the
+		// operator's retry) clears it; every waiting verdict escalates it.
+		if reasonCode == PendingReasonDelivering {
+			pending.WaitingCount = 0
+		} else {
+			pending.WaitingCount++
+		}
 		pending.UpdatedAt = &now
 		if err := pending.Validate(ctx); err != nil {
 			return errors.Wrap(ctx, err, "validate pending delivery failed")
@@ -277,35 +327,77 @@ func (a *attentionStore) ExpirePendingDeliveries(ctx context.Context) (int, erro
 	expired := 0
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		expired = 0
-		return a.pendingDeliveries.Map(
-			ctx,
-			tx,
-			func(ctx context.Context, key string, pending PendingDelivery) error {
-				if pending.Status != PendingWaiting || pending.ExpiresAt == nil {
-					return nil
-				}
-				if now.Time().Before(pending.ExpiresAt.Time()) {
-					return nil
-				}
-				pending.Status = PendingExpiredBeforeDelivery
-				pending.ReasonCode = PendingReasonAnswerExpired
-				pending.Reason = PendingReasonAnswerExpired.BoardText()
-				pending.UpdatedAt = &now
-				if err := pending.Validate(ctx); err != nil {
-					return errors.Wrap(ctx, err, "validate pending delivery failed")
-				}
-				if err := a.pendingDeliveries.Add(ctx, tx, key, pending); err != nil {
-					return errors.Wrap(ctx, err, "expire pending delivery failed")
-				}
-				expired++
-				return nil
-			},
-		)
+		expireKeys, expireRecords, pruneKeys, err := a.pendingExpiryPlan(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		// ⚠️ Second pass: bbolt does not permit writing or removing a key from
+		// inside the iterator that is walking its bucket.
+		for i, key := range expireKeys {
+			if err := a.pendingDeliveries.Add(ctx, tx, key, expireRecords[i]); err != nil {
+				return errors.Wrap(ctx, err, "expire pending delivery failed")
+			}
+			expired++
+		}
+		for _, key := range pruneKeys {
+			if err := a.pendingDeliveries.Remove(ctx, tx, key); err != nil {
+				return errors.Wrap(ctx, err, "prune pending delivery failed")
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, errors.Wrap(ctx, err, "expire pending deliveries failed")
 	}
 	return expired, nil
+}
+
+// pendingExpiryPlan collects what one expiry pass must write and prune without
+// touching the bucket it is walking: the waiting entries whose deadline passed
+// (already mutated to expired_before_delivery) and the terminal entries past
+// their retention.
+func (a *attentionStore) pendingExpiryPlan(
+	ctx context.Context,
+	tx libkv.Tx,
+	now libtime.DateTime,
+) ([]string, []PendingDelivery, []string, error) {
+	var (
+		expireKeys    []string
+		expireRecords []PendingDelivery
+		pruneKeys     []string
+	)
+	err := a.pendingDeliveries.Map(
+		ctx,
+		tx,
+		func(ctx context.Context, key string, pending PendingDelivery) error {
+			if pending.Status != PendingWaiting {
+				// A terminal record is audit: kept for its retention, then
+				// pruned so the bucket stays bounded by the waiting set.
+				if pending.UpdatedAt != nil &&
+					now.Time().After(pending.UpdatedAt.Time().Add(pendingDeliveryRetention)) {
+					pruneKeys = append(pruneKeys, key)
+				}
+				return nil
+			}
+			if pending.ExpiresAt == nil || now.Time().Before(pending.ExpiresAt.Time()) {
+				return nil
+			}
+			pending.Status = PendingExpiredBeforeDelivery
+			pending.ReasonCode = PendingReasonAnswerExpired
+			pending.Reason = PendingReasonAnswerExpired.BoardText()
+			pending.UpdatedAt = &now
+			if err := pending.Validate(ctx); err != nil {
+				return errors.Wrap(ctx, err, "validate pending delivery failed")
+			}
+			expireKeys = append(expireKeys, key)
+			expireRecords = append(expireRecords, pending)
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, nil, nil, errors.Wrap(ctx, err, "map pending deliveries failed")
+	}
+	return expireKeys, expireRecords, pruneKeys, nil
 }
 
 // ReconcileBacklog walks the existing failed-delivery backlog and reports one
@@ -363,8 +455,16 @@ func (a *attentionStore) reconcileBacklogItem(
 	consumed := report.Outcome == DeliveredOutcome ||
 		item.AnswerDelivery == DeliveredAnswerDelivery ||
 		item.State == ClosedState
-	if pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID); pendingErr == nil &&
-		pending != nil && pending.Status != PendingWaiting {
+	pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID)
+	if pendingErr != nil {
+		return false, errors.Wrapf(
+			ctx,
+			pendingErr,
+			"read pending delivery for %s failed",
+			item.ItemID,
+		)
+	}
+	if pending != nil && pending.Status != PendingWaiting {
 		// A delivered, cancelled or expired pending entry is not re-armed: the
 		// backlog report never resurrects an entry that already left the waiting
 		// set.
@@ -412,6 +512,9 @@ func (a *attentionStore) rearmPendingDelivery(
 	}
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		existing, getErr := a.pendingDeliveries.Get(ctx, tx, item.ItemID.String())
+		if getErr != nil && !isNotFound(getErr) {
+			return errors.Wrap(ctx, getErr, "get pending delivery failed")
+		}
 		if getErr == nil && existing != nil && existing.Status != PendingWaiting {
 			return nil
 		}

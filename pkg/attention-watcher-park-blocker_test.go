@@ -89,11 +89,12 @@ var _ = Describe("a live-but-detached dtach session park on a real store", func(
 	It(
 		"keeps a detached no-pane answer waiting without parking, then delivers once the pane resolves",
 		func() {
+			// The waiting backoff escalates to its 5-minute cap plus up to half
+			// its value in jitter, so each tick jumps past the worst-case gate.
+			waitGate := 2*pkg.AttentionDeliveryRetryBackoff + time.Second
 			for i := 0; i < pkg.DeliveryAttemptParkThreshold; i++ {
 				if i > 0 {
-					clock.SetNow(libtime.DateTime(
-						clock.Now().Time().Add(pkg.DeliveryAttemptBackoff + time.Second),
-					))
+					clock.SetNow(libtime.DateTime(clock.Now().Time().Add(waitGate)))
 				}
 				Expect(job.DeliverOnce(ctx)).To(Succeed())
 			}
@@ -118,9 +119,7 @@ var _ = Describe("a live-but-detached dtach session park on a real store", func(
 			carrier.sessionPane = pkg.SessionPaneResult{PaneID: 5, Found: true}
 			carrier.verdict = pkg.DeliveryOK
 			carrier.reason = "typed into pane 5 and submitted (Enter attempt 1)"
-			clock.SetNow(libtime.DateTime(
-				clock.Now().Time().Add(pkg.DeliveryAttemptBackoff + time.Second),
-			))
+			clock.SetNow(libtime.DateTime(clock.Now().Time().Add(waitGate)))
 			Expect(job.DeliverOnce(ctx)).To(Succeed())
 
 			Expect(carrier.calls).To(HaveLen(pkg.DeliveryAttemptParkThreshold + 1))

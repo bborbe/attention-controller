@@ -146,7 +146,7 @@ var _ = Describe("reopen across two ticks on a real store", func() {
 	})
 
 	// A retrying answer is a recoverable blocker: past the bound it keeps the
-	// active answer instead of reopening the card (SC1 — Phase B).
+	// active answer instead of reopening the card.
 	It("keeps the active answer for a retrying answer past the bound", func() {
 		item := heldCard("retry-gate")
 		job := jobAt(pastBound(item))

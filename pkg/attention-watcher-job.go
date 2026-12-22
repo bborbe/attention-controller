@@ -343,12 +343,15 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 		}
 		pending, pendingErr := j.store.PendingDeliveryFor(ctx, item.ItemID)
 		if pendingErr != nil {
+			// ⚠️ Fail CLOSED: a failed pending read must not be read as "no
+			// pending entry" — that would bypass the delivery deadline and the
+			// waiting backoff gate and deliver an answer that may be expired.
 			glog.Warningf(
 				"job=attention-watcher action=pending_read_error item=%s error=%v",
 				item.ItemID,
 				pendingErr,
 			)
-			pending = nil
+			continue
 		}
 		if pending != nil && pending.Status == PendingExpiredBeforeDelivery {
 			continue
@@ -959,7 +962,7 @@ func (j *attentionWatcherJob) deliver(
 	// state, sends nothing and records no attempt — the decision is preserved
 	// with its named reason code.
 	if code, zeroSend := zeroSendReasonCode(reason); zeroSend {
-		j.setPendingWaiting(ctx, item, code, reason, existingCount)
+		j.setPendingWaiting(ctx, item, code, reason)
 		return
 	}
 	// ⚠️ A waiting state does not spend the failure-attempt budget: the attempt
@@ -993,9 +996,7 @@ func (j *attentionWatcherJob) deliver(
 	case DeliveryRefuse:
 		j.refuse(ctx, item, sessionID, count, reason)
 		if waiting {
-			j.setPendingWaiting(
-				ctx, item, PendingReasonForVerdict(verdict, reason), reason, existingCount,
-			)
+			j.setPendingWaiting(ctx, item, PendingReasonForVerdict(verdict, reason), reason)
 		} else if err := j.store.MarkPendingDeliveryCancelled(ctx, item.ItemID); err != nil {
 			glog.Warningf(
 				"job=attention-watcher action=pending_cancel_error item=%s error=%v",
@@ -1015,12 +1016,10 @@ func (j *attentionWatcherJob) deliver(
 			// open forever after the wrapper delivered it.
 			j.settleAnswer(ctx, item)
 		} else {
-			j.setPendingWaiting(
-				ctx, item, PendingReasonForVerdict(verdict, reason), reason, existingCount,
-			)
+			j.setPendingWaiting(ctx, item, PendingReasonForVerdict(verdict, reason), reason)
 		}
 	case DeliveryRetry:
-		j.handleDeliveryRetry(ctx, item, report, reason, waiting, count, existingCount)
+		j.handleDeliveryRetry(ctx, item, report, reason, waiting, count)
 	default:
 		// `resolved`: the gate was already gone — nothing left to deliver. It is
 		// still counted and still parked at the threshold, because a verdict that
@@ -1084,13 +1083,21 @@ func pendingBackoff(consecutive int, now time.Time) time.Duration {
 
 // setPendingWaiting records that the item's answer is still waiting on the
 // named blocker, with the next attempt time.
+//
+// ⚠️ The backoff exponent is the pending entry's own WaitingCount, NOT the
+// failure-attempt counter: a waiting verdict deliberately does not increment
+// the attempt counter, so reading it here left the backoff frozen at its 2 s
+// base forever.
 func (j *attentionWatcherJob) setPendingWaiting(
 	ctx context.Context,
 	item Item,
 	code PendingReasonCode,
 	reason string,
-	consecutive int,
 ) {
+	consecutive := 0
+	if pending, err := j.store.PendingDeliveryFor(ctx, item.ItemID); err == nil && pending != nil {
+		consecutive = pending.WaitingCount
+	}
 	now := j.currentDateTimeGetter.Now().Time()
 	next := libtime.DateTime(now.Add(pendingBackoff(consecutive, now)))
 	if err := j.store.SetPendingDeliveryWaiting(ctx, item.ItemID, code, reason, &next); err != nil {
@@ -1726,7 +1733,6 @@ func (j *attentionWatcherJob) handleDeliveryRetry(
 	reason string,
 	waiting bool,
 	count int,
-	existingCount int,
 ) {
 	// A busy or unreadable composer has not failed yet, so it is not marked
 	// as a failure — but it must not retry UNRECORDED either.
@@ -1734,12 +1740,10 @@ func (j *attentionWatcherJob) handleDeliveryRetry(
 	// ⚠️ An UNCERTAIN delivery (typed, may have submitted, no proof) is
 	// ambiguous, not failed: mark it `sent_unrecorded` and never reopen it as
 	// failed. The answer may have arrived, so nothing resends it before
-	// reconciliation. See isUncertainDelivery and SC2.
+	// reconciliation. See isUncertainDelivery.
 	if isUncertainDelivery(reason) {
 		j.markSentUnrecorded(ctx, item, reason)
-		j.setPendingWaiting(
-			ctx, item, PendingReasonSubmissionUncertain, reason, existingCount,
-		)
+		j.setPendingWaiting(ctx, item, PendingReasonSubmissionUncertain, reason)
 		if !waiting {
 			j.maybePark(ctx, item, count, DeliveryRetry, reason)
 		}
@@ -1750,9 +1754,7 @@ func (j *attentionWatcherJob) handleDeliveryRetry(
 	}
 	j.markUndeliverableIfOverdue(ctx, item, report, reason)
 	if waiting {
-		j.setPendingWaiting(
-			ctx, item, PendingReasonForVerdict(DeliveryRetry, reason), reason, existingCount,
-		)
+		j.setPendingWaiting(ctx, item, PendingReasonForVerdict(DeliveryRetry, reason), reason)
 		return
 	}
 	j.maybePark(ctx, item, count, DeliveryRetry, reason)

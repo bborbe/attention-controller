@@ -500,12 +500,9 @@ func (a *application) createStoreDeps(
 	if err != nil {
 		return storeDeps{}, err
 	}
-	sessionLedger := pkg.NewSessionLedgerStoreWithRetention(
-		db, nil, time.Duration(*ledgerRetention),
-	)
-
+	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
 	rawStore, err := a.createAttentionStore(
-		ctx, db, livenessChecker, boardMetrics, sessionLedger, tasks,
+		ctx, db, livenessChecker, boardMetrics, ledger, tasks,
 	)
 	if err != nil {
 		return storeDeps{}, err
@@ -580,7 +577,7 @@ func (a *application) createStoreDeps(
 		tasks: tasks,
 		// The ledger store rides in the deps so the HTTP server shares the one
 		// instance rather than building a second cache.
-		sessionLedger: sessionLedger,
+		sessionLedger: ledger,
 		// The comparison's counters ride in the deps so the job writes the same
 		// collectors /metrics serves.
 		sessionRecordComparison: sessionRecordComparison,

@@ -6,8 +6,7 @@ package pkg
 
 // This file holds the PENDING-DELIVERY record: the durable inbox entry that
 // keeps an accepted answer pending per producer session until it is delivered,
-// explicitly expires, or the operator closes the card. It is the Phase B
-// schema amendment recorded on [[Attention Item Schema]] § Pending delivery.
+// explicitly expires, or the operator closes the card.
 
 import (
 	"context"
@@ -196,6 +195,11 @@ type PendingDelivery struct {
 	ExpiresAt *libtime.DateTime `json:"expires_at,omitempty"`
 	// AnsweredAt is the answer generation this entry belongs to.
 	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+	// WaitingCount is how many consecutive waiting verdicts this entry has
+	// recorded. It is the exponent of the delivery backoff: a waiting verdict
+	// does not spend the failure-attempt counter, so the backoff must not read
+	// that frozen counter or it would never escalate past its base.
+	WaitingCount int `json:"waiting_count,omitempty"`
 	// UpdatedAt is when the record last changed.
 	UpdatedAt *libtime.DateTime `json:"updated_at,omitempty"`
 }
@@ -239,50 +243,69 @@ func PendingReasonForReport(report *DeliveryReport) PendingReasonCode {
 	if report == nil {
 		return PendingReasonDelivering
 	}
-	reason := strings.ToLower(report.Reason)
 	if report.Status == HeldStatus {
 		return PendingReasonOperatorHold
 	}
-	if strings.Contains(reason, "composer") {
+	return pendingReasonForText(report.Reason)
+}
+
+// pendingReasonForText maps a carrier's own reason words to the reason code.
+//
+// ⚠️ Order matters. A resumable pane-less session's reason names BOTH its exit
+// and its resumability ("is pane-less and its process exited — resumable"), and
+// the resumable class is the one the table names; the no-pane prefix is checked
+// AFTER the exit classes so a pane-less exit is not mislabelled as a detached
+// interactive pane.
+func pendingReasonForText(text string) PendingReasonCode {
+	reason := strings.ToLower(text)
+	switch {
+	case IsOperatorHoldReason(reason):
+		return PendingReasonOperatorHold
+	case IsUnverifiableHoldReason(reason):
+		return PendingReasonHoldUnverifiable
+	case strings.Contains(reason, "composer"):
 		return PendingReasonComposerBusy
-	}
-	if strings.Contains(reason, "wrapper unreachable") {
+	case strings.Contains(reason, "wrapper unreachable"):
 		return PendingReasonWrapperUnavailable
-	}
-	if strings.Contains(reason, noPaneReasonPrefix) {
-		return PendingReasonDetached
-	}
-	for _, exited := range []string{
-		"has no live process with a tty",
-		"ended its turn and its process exited",
-		"is pane-less and its process exited",
-	} {
-		if strings.Contains(reason, exited) {
-			return PendingReasonSessionExited
-		}
-	}
-	if strings.Contains(reason, "headless") {
-		return PendingReasonHeadlessBusy
-	}
-	if strings.Contains(reason, "resum") {
+	case strings.Contains(reason, "resum"):
 		return PendingReasonSessionResuming
+	case strings.Contains(reason, "has no live process with a tty"),
+		strings.Contains(reason, "ended its turn and its process exited"),
+		strings.Contains(reason, "is pane-less and its process exited"):
+		return PendingReasonSessionExited
+	case strings.Contains(reason, noPaneReasonPrefix):
+		return PendingReasonDetached
+	case strings.Contains(reason, "headless"), strings.Contains(reason, "pane-less"):
+		return PendingReasonHeadlessBusy
+	default:
+		return PendingReasonSessionBusy
 	}
-	return PendingReasonSessionBusy
 }
 
 // PendingReasonForVerdict maps a delivery verdict and its reason to the
 // pending-delivery reason code.
 func PendingReasonForVerdict(verdict DeliveryVerdict, reason string) PendingReasonCode {
-	report := &DeliveryReport{Status: RetryingStatus, Reason: reason}
 	switch verdict {
 	case DeliveryOK:
 		return PendingReasonDelivering
-	case DeliveryNoPane:
-		report.Reason = noPaneReasonPrefix + reason
-	case DeliveryRefuse:
-		report.Status = FailedStatus
+	case DeliveryNoPane, DeliveryRefuse, DeliveryRetry:
+		// The reason is passed through as the carrier wrote it: prefixing it
+		// with the no-pane marker would force every pane-less reason into the
+		// detached class before its own words could be read.
+		return pendingReasonForText(reason)
+	default:
+		return PendingReasonSessionBusy
 	}
-	return PendingReasonForReport(report)
+}
+
+// IsOperatorHoldReason reports whether a delivery reason names a deliberate
+// operator hold.
+func IsOperatorHoldReason(reason string) bool {
+	lower := strings.ToLower(reason)
+	return strings.Contains(lower, "operator hold") ||
+		strings.Contains(lower, "held for manager") ||
+		strings.Contains(lower, "held for operator") ||
+		strings.HasPrefix(strings.TrimSpace(lower), "held")
 }
 
 // IsWaitingReason reports whether a delivery reason names a recoverable

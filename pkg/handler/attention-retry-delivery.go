@@ -27,11 +27,12 @@ import (
 func NewAttentionRetryDeliveryHandler(
 	store pkg.AttentionStore,
 	wake func(),
+	now libtime.CurrentDateTimeGetter,
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				return handleAttentionRetryDelivery(ctx, resp, req, store, wake)
+				return handleAttentionRetryDelivery(ctx, resp, req, store, wake, now)
 			},
 		),
 	)
@@ -43,6 +44,7 @@ func handleAttentionRetryDelivery(
 	req *http.Request,
 	store pkg.AttentionStore,
 	wake func(),
+	nowGetter libtime.CurrentDateTimeGetter,
 ) error {
 	itemID := pkg.ItemID(mux.Vars(req)["itemID"])
 	if itemID == "" {
@@ -78,10 +80,10 @@ func handleAttentionRetryDelivery(
 	if pending == nil {
 		return retryRefusal(ctx, "no pending delivery for this item")
 	}
-	if refusal := pendingRetryRefusalReason(item, pending, report); refusal != "" {
+	now := nowGetter.Now()
+	if refusal := pendingRetryRefusalReason(item, pending, report, now); refusal != "" {
 		return retryRefusal(ctx, refusal)
 	}
-	now := libtime.NewCurrentDateTime().Now()
 	if err := store.SetPendingDeliveryWaiting(
 		ctx, itemID, pkg.PendingReasonDelivering, "", &now,
 	); err != nil {
@@ -122,8 +124,20 @@ func pendingRetryRefusalReason(
 	item *pkg.Item,
 	pending *pkg.PendingDelivery,
 	report *pkg.DeliveryReport,
+	now libtime.DateTime,
 ) string {
 	if pending.Status == pkg.PendingExpiredBeforeDelivery {
+		return "answer expired"
+	}
+	// ⚠️ The deadline is checked directly, not only through the swept status:
+	// the expiry sweep runs on the watcher tick, so a deadline that passed
+	// between two ticks would otherwise get a 200 and a reset schedule for an
+	// answer that can never be delivered.
+	if pending.ExpiresAt != nil && !now.Time().Before(pending.ExpiresAt.Time()) {
+		return "answer expired"
+	}
+	if pkg.TimeSensitiveAnswer(*item) && item.ExpiresAt != nil &&
+		!now.Time().Before(item.ExpiresAt.Time()) {
 		return "answer expired"
 	}
 	if pending.ReasonCode == pkg.PendingReasonOperatorHold ||

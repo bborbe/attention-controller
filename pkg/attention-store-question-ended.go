@@ -144,6 +144,13 @@ func (a *attentionStore) applyQuestionEndedClose(
 	if err := a.putItem(ctx, tx, *item); err != nil {
 		return errors.Wrap(ctx, err, "update item failed")
 	}
+	// ⚠️ This close path bypasses closeItem, so it must cancel the
+	// pending-delivery entry itself: a closed card's answer can never be
+	// delivered, and a waiting entry would keep it on the board's awaiting
+	// section and keep the delivery arm trying.
+	if err := a.cancelPendingDelivery(ctx, tx, item.ItemID); err != nil {
+		return err
+	}
 	if err := a.countLostAnswer(ctx, tx, item); err != nil {
 		return err
 	}

@@ -4,12 +4,11 @@
 
 package pkg_test
 
-// Phase B of the reliable answer-delivery design: the durable pending-delivery
-// inbox. These specs pin the task's SC1–SC3 and SC6–SC7: the pending entry
-// commits with the answer, a recoverable blocker keeps the active answer past
-// the bound, delivery is re-attempted on the blocker's own state change without
-// spending the attempt budget, delivery expiry is separate from answer expiry,
-// and the failed backlog is reconciled before redelivery.
+// Specs for the durable pending-delivery inbox: the pending entry commits with
+// the answer, a recoverable blocker keeps the active answer past the bound,
+// delivery is re-attempted on the blocker's own state change without spending
+// the attempt budget, delivery expiry is separate from answer expiry, and the
+// failed backlog is reconciled before redelivery.
 
 import (
 	"bytes"
@@ -252,6 +251,22 @@ var _ = Describe("PendingDelivery", func() {
 			Expect(err).To(BeNil())
 			Expect(reopened.State).To(Equal(pkg.OpenState))
 			Expect(reopened.Answer).To(BeNil())
+			pending, err := store.PendingDeliveryFor(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(pending).To(BeNil(), "the reopen removes the pending-delivery entry")
+		})
+
+		It("cancels the pending entry when the question-ended close closes the card", func() {
+			answered := answerReview()
+			closed, err := store.CloseUndeliveredQuestionEnded(
+				ctx, item.ItemID, pkg.QuestionClosedCloseReason, answered.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			Expect(closed.State).To(Equal(pkg.ClosedState))
+			pending, err := store.PendingDeliveryFor(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(pending).NotTo(BeNil())
+			Expect(pending.Status).To(Equal(pkg.PendingCancelled))
 		})
 	})
 
@@ -298,32 +313,26 @@ var _ = Describe("PendingDelivery", func() {
 			}, 5*time.Second, 50*time.Millisecond).Should(Equal(pkg.DeliveredOutcome))
 		})
 
-		It("delivers when woken after the blocker clears", func() {
+		It("escalates the waiting backoff across consecutive waiting verdicts", func() {
 			carrier.verdict = pkg.DeliveryRetry
-			carrier.reason = composerHoldsText
+			carrier.reason = "wrapper unreachable for session " + pendingSession
 			answerReview()
 			Expect(job.DeliverOnce(ctx)).To(Succeed())
-
-			waker, ok := job.(interface{ Wake() })
-			Expect(ok).To(BeTrue())
-			carrier.verdict = pkg.DeliveryOK
-			carrier.reason = ""
-			go func() {
-				time.Sleep(50 * time.Millisecond)
-				waker.Wake()
-			}()
-
-			ctx2, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			_ = ctx2
-			// A direct wake cycle: DeliverOnce reads the pending backoff gate,
-			// so drive the event-driven path with a fresh force cycle.
-			clock.SetNow(libtime.DateTime(clock.Now().Time().Add(10 * time.Minute)))
-			Expect(job.DeliverOnce(ctx)).To(Succeed())
-
-			attempt, err := store.Delivery(ctx, item.ItemID)
+			first, err := store.PendingDeliveryFor(ctx, item.ItemID)
 			Expect(err).To(BeNil())
-			Expect(attempt.Outcome).To(Equal(pkg.DeliveredOutcome))
+			Expect(first).NotTo(BeNil())
+			firstDelay := first.NextAttemptAt.Time().Sub(clock.Now().Time())
+
+			// Drive past the first gate so a second waiting verdict is recorded.
+			clock.SetNow(libtime.DateTime(clock.Now().Time().Add(firstDelay + time.Second)))
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+			second, err := store.PendingDeliveryFor(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(second).NotTo(BeNil())
+			secondDelay := second.NextAttemptAt.Time().Sub(clock.Now().Time())
+
+			Expect(secondDelay).To(BeNumerically(">", firstDelay),
+				"a waiting verdict must escalate the backoff, not stay at the base")
 		})
 	})
 
@@ -493,6 +502,63 @@ var _ = Describe("PendingDelivery", func() {
 				To(BeTrue(), "unconsumed item redelivered: %s", report.String())
 		})
 	})
+})
+
+var _ = Describe("PendingReasonForVerdict", func() {
+	It("maps a pane-less resumable session to session_resuming, not detached", func() {
+		Expect(pkg.PendingReasonForVerdict(
+			pkg.DeliveryNoPane,
+			"session abc12345 is pane-less and its process exited — resumable",
+		)).To(Equal(pkg.PendingReasonSessionResuming))
+	})
+
+	It("maps a live pane-less session to headless_busy, not detached", func() {
+		Expect(pkg.PendingReasonForVerdict(
+			pkg.DeliveryNoPane,
+			"session abc12345 is pane-less — no pane by construction",
+		)).To(Equal(pkg.PendingReasonHeadlessBusy))
+	})
+
+	It("maps a no-pane refusal to detached", func() {
+		Expect(pkg.PendingReasonForVerdict(
+			pkg.DeliveryRefuse,
+			"no pane on WezTerm pane for session abc12345",
+		)).To(Equal(pkg.PendingReasonDetached))
+	})
+
+	It("maps an operator hold reason to operator_hold", func() {
+		Expect(pkg.PendingReasonForVerdict(
+			pkg.DeliveryRefuse,
+			"operator hold: held for manager (rule=tier-manager)",
+		)).To(Equal(pkg.PendingReasonOperatorHold))
+	})
+
+	It("maps an exited interactive session to session_exited", func() {
+		Expect(pkg.PendingReasonForVerdict(
+			pkg.DeliveryRefuse,
+			"session abc12345 ended its turn and its process exited — answer not delivered",
+		)).To(Equal(pkg.PendingReasonSessionExited))
+	})
+
+	It("maps a held report to operator_hold", func() {
+		Expect(pkg.PendingReasonForReport(
+			&pkg.DeliveryReport{Status: pkg.HeldStatus},
+		)).To(Equal(pkg.PendingReasonOperatorHold))
+	})
+
+	It(
+		"maps a composer draft to composer_busy and an unreachable wrapper to wrapper_unavailable",
+		func() {
+			Expect(pkg.PendingReasonForReport(&pkg.DeliveryReport{
+				Status: pkg.RetryingStatus,
+				Reason: "composer holds other text",
+			})).To(Equal(pkg.PendingReasonComposerBusy))
+			Expect(pkg.PendingReasonForReport(&pkg.DeliveryReport{
+				Status: pkg.RetryingStatus,
+				Reason: "wrapper unreachable for session abc12345",
+			})).To(Equal(pkg.PendingReasonWrapperUnavailable))
+		},
+	)
 })
 
 func mustTempDB(ctx context.Context) libboltkv.DB {

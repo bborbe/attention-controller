@@ -87,7 +87,7 @@ var _ = Describe("Attention retry-delivery handler", func() {
 		})
 		Expect(err).To(BeNil())
 		item = *pushed
-		retryHandler = handler.NewAttentionRetryDeliveryHandler(store, nil)
+		retryHandler = handler.NewAttentionRetryDeliveryHandler(store, nil, clock)
 	})
 
 	answer := func() pkg.Item {
@@ -183,5 +183,98 @@ var _ = Describe("Attention retry-delivery handler", func() {
 		Expect(err).To(BeNil())
 		rec := post(gate.ItemID)
 		Expect(rec.Code).To(Equal(http.StatusConflict))
+	})
+
+	It("refuses when the deadline passed before the expiry sweep ran", func() {
+		expiry := clock.Now().Time().Add(time.Hour)
+		gate, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "retry-delivery-unswept-expiry",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			ExpiresAt:       (*libtime.DateTime)(&expiry),
+		})
+		Expect(err).To(BeNil())
+		_, err = store.Answer(
+			ctx, gate.ItemID, "attention-board", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		clock.SetNow(libtime.DateTime(expiry.Add(time.Second)))
+		// No ExpirePendingDeliveries call: the status is still waiting, the
+		// deadline is what refuses.
+		rec := post(gate.ItemID)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+	})
+
+	It("refuses a sent_unrecorded answer and leaves the generation unchanged", func() {
+		answered := answer()
+		_, err := store.MarkSentUnrecorded(ctx, item.ItemID, answered.AnsweredAt)
+		Expect(err).To(BeNil())
+		rec := post(item.ItemID)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+		stored, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.AnsweredAt.Time().Equal(answered.AnsweredAt.Time())).To(BeTrue())
+	})
+
+	It("refuses a non-recoverable blocker and leaves the schedule unchanged", func() {
+		answered := answer()
+		_, err := store.RecordAttemptForAnswer(
+			ctx, item.ItemID, "watcher:attention-watcher", pkg.FailedOutcome,
+			"target \"not-a-session\" is not a session id — no pane to deliver to",
+			"5537e816-a008-4c6a-896e-fb2b3a8d11ea", answered.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		rec := post(item.ItemID)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+	})
+
+	It("refuses an unknown item with 404", func() {
+		rec := post(pkg.ItemID("does-not-exist"))
+		Expect(rec.Code).To(Equal(http.StatusNotFound))
+	})
+
+	It("refuses an unanswered item with 409", func() {
+		rec := post(item.ItemID)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+	})
+
+	It("refuses a superseded answer generation", func() {
+		fake := &mocks.AttentionStore{}
+		stale := clock.Now()
+		current := libtime.DateTime(stale.Time().Add(time.Minute))
+		fake.GetReturns(&pkg.Item{ItemID: item.ItemID, AnsweredAt: &current}, nil)
+		fake.DeliveryReturns(nil, pkg.ErrItemNotFound)
+		fake.PendingDeliveryForReturns(&pkg.PendingDelivery{
+			ItemID:     item.ItemID,
+			Status:     pkg.PendingWaiting,
+			ReasonCode: pkg.PendingReasonSessionBusy,
+			AnsweredAt: &stale,
+		}, nil)
+		h := handler.NewAttentionRetryDeliveryHandler(fake, nil, clock)
+		req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/retry-delivery", nil)
+		req = mux.SetURLVars(req, map[string]string{"itemID": string(item.ItemID)})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+		Expect(fake.SetPendingDeliveryWaitingCallCount()).To(Equal(0))
+	})
+
+	It("refuses when no pending-delivery entry exists", func() {
+		fake := &mocks.AttentionStore{}
+		answered := clock.Now()
+		fake.GetReturns(&pkg.Item{ItemID: item.ItemID, AnsweredAt: &answered}, nil)
+		fake.DeliveryReturns(nil, pkg.ErrItemNotFound)
+		fake.PendingDeliveryForReturns(nil, nil)
+		h := handler.NewAttentionRetryDeliveryHandler(fake, nil, clock)
+		req := httptest.NewRequest(http.MethodPost, "/api/1.0/attention/x/retry-delivery", nil)
+		req = mux.SetURLVars(req, map[string]string{"itemID": string(item.ItemID)})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+		Expect(fake.SetPendingDeliveryWaitingCallCount()).To(Equal(0))
 	})
 })

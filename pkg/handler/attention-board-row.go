@@ -184,6 +184,7 @@ func newBoardRow(
 	item pkg.Item,
 	provenance pkg.Provenance,
 	delivery *pkg.DeliveryReport,
+	pending *pkg.PendingDelivery,
 	claim *pkg.Claim,
 	speak bool,
 	vaultName string,
@@ -230,6 +231,11 @@ func newBoardRow(
 		row.DeliveryStatus = delivery.Status
 		row.DeliveryAttemptedAt = delivery.AttemptedAt
 		row.DeliveryReason = delivery.Reason
+	}
+	if pending != nil {
+		row.PendingDeliveryStatus = string(pending.Status)
+		row.PendingDeliveryReason = pending.ReasonCode.BoardText()
+		row.PendingDeliveryReasonCode = string(pending.ReasonCode)
 	}
 	if item.FailedAnswer != nil {
 		row.FailedReason = item.FailedAnswer.Reason
@@ -457,4 +463,22 @@ func deliveryReportsOf(
 		return map[pkg.ItemID]*pkg.DeliveryReport{}
 	}
 	return reports
+}
+
+// pendingDeliveriesOf reads every card's pending-delivery record in ONE
+// transaction, and answers an empty map when the read fails.
+//
+// ⚠️ One read for the whole board, never one read per row (the per-row form
+// measured ~2700 read transactions a second per board read). A failed read
+// degrades the pending fields to absent rather than failing the board.
+func pendingDeliveriesOf(
+	ctx context.Context,
+	store pkg.AttentionStore,
+	items pkg.Items,
+) map[pkg.ItemID]*pkg.PendingDelivery {
+	pending, err := store.PendingDeliveriesFor(ctx, items)
+	if err != nil || pending == nil {
+		return map[pkg.ItemID]*pkg.PendingDelivery{}
+	}
+	return pending
 }

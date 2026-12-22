@@ -869,6 +869,13 @@ type AttentionStore interface {
 	// nil when none exists.
 	PendingDeliveryFor(ctx context.Context, itemID ItemID) (*PendingDelivery, error)
 
+	// PendingDeliveriesFor returns the pending-delivery records for the given
+	// items in ONE read transaction; items without an entry are absent.
+	PendingDeliveriesFor(
+		ctx context.Context,
+		items Items,
+	) (map[ItemID]*PendingDelivery, error)
+
 	// SetPendingDeliveryWaiting records that the answer is still waiting on the
 	// named blocker, with the next attempt time.
 	SetPendingDeliveryWaiting(
@@ -894,8 +901,10 @@ type AttentionStore interface {
 	// delivery deadline has passed to expired_before_delivery.
 	ExpirePendingDeliveries(ctx context.Context) (int, error)
 
-	// ReconcileBacklog walks the failed-delivery backlog and writes one
-	// `item=<id> disposition=<redeliver|skip>` line per item to w.
+	// ReconcileBacklog walks the failed-delivery backlog, re-arms the
+	// pending-delivery entry of every unconsumed item (waiting, next attempt
+	// now), and writes one `item=<id> disposition=<redeliver|skip>` line per
+	// backlog item to w. It returns how many backlog items it reported.
 	ReconcileBacklog(ctx context.Context, w io.Writer) (int, error)
 }
 

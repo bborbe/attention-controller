@@ -30,18 +30,25 @@ function waitingReason(item: BoardItem): string {
 
 export default function DeliverySection({ items, onChanged }: DeliverySectionProps) {
   const [busy, setBusy] = useState<string>("");
+  const [refusal, setRefusal] = useState<{ itemID: string; message: string } | null>(null);
   const awaiting = items.filter(awaitingDelivery);
   if (awaiting.length === 0) return null;
 
   async function retry(itemID: string) {
     setBusy(itemID);
+    setRefusal(null);
     try {
       const response = await retryDelivery(itemID);
       if (response.ok) {
         onChanged();
+        return;
       }
-    } catch {
-      // Keep the section as it stands; the next board read shows the store.
+      setRefusal({ itemID, message: await refusalMessage(response) });
+    } catch (err) {
+      setRefusal({
+        itemID,
+        message: err instanceof Error && err.message ? err.message : "Retry failed",
+      });
     } finally {
       setBusy("");
     }
@@ -65,9 +72,25 @@ export default function DeliverySection({ items, onChanged }: DeliverySectionPro
             >
               Retry
             </button>
+            {refusal && refusal.itemID === item.item_id ? (
+              <span className="delivery-refusal" data-delivery-refusal role="alert">
+                {refusal.message}
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>
     </section>
   );
+}
+
+async function refusalMessage(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { reason?: string; error?: string };
+    const reason = body?.reason || body?.error;
+    if (reason) return reason;
+  } catch {
+    // Non-JSON refusal body: fall through to the status text.
+  }
+  return response.statusText || `Retry refused (${response.status})`;
 }

@@ -82,6 +82,7 @@ func boardItemsOf(
 	sortBoardItems(items)
 	provenances := provenance.Resolve(ctx, items)
 	reports := deliveryReportsOf(ctx, store, items)
+	pendingByItem := pendingDeliveriesOf(ctx, store, items)
 	claimsByItem := liveClaimsOf(ctx, claims, items)
 	result := make([]pkg.BoardItem, 0, len(items))
 	for _, item := range items {
@@ -90,18 +91,13 @@ func boardItemsOf(
 			item,
 			provenances[item.ItemID],
 			reports[item.ItemID],
+			pendingByItem[item.ItemID],
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
 			lookup,
 			pages,
 		)
-		if pending, pendingErr := store.PendingDeliveryFor(ctx, item.ItemID); pendingErr == nil &&
-			pending != nil {
-			row.PendingDeliveryStatus = string(pending.Status)
-			row.PendingDeliveryReason = pending.ReasonCode.BoardText()
-			row.PendingDeliveryReasonCode = string(pending.ReasonCode)
-		}
 		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
 	}
 	return result

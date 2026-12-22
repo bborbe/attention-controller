@@ -286,8 +286,9 @@ func CreateAttentionFlagHandler(store pkg.AttentionStore) http.Handler {
 func CreateAttentionRetryDeliveryHandler(
 	store pkg.AttentionStore,
 	wake func(),
+	now libtime.CurrentDateTimeGetter,
 ) http.Handler {
-	return handler.NewAttentionRetryDeliveryHandler(store, wake)
+	return handler.NewAttentionRetryDeliveryHandler(store, wake, now)
 }
 
 // CreateAttentionUnflagHandler creates the handler that clears an item's flag.

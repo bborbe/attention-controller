@@ -780,6 +780,14 @@ func (n *notifyingAttentionStore) ListPendingBySession(
 	return n.store.ListPendingBySession(ctx, targetSession)
 }
 
+// PendingDeliveriesFor delegates and never signals: it is a read.
+func (n *notifyingAttentionStore) PendingDeliveriesFor(
+	ctx context.Context,
+	items Items,
+) (map[ItemID]*PendingDelivery, error) {
+	return n.store.PendingDeliveriesFor(ctx, items)
+}
+
 // PendingDeliveryFor delegates and never signals: it is a read.
 func (n *notifyingAttentionStore) PendingDeliveryFor(
 	ctx context.Context,

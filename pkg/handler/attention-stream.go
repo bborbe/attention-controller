@@ -160,6 +160,11 @@ type rowInput struct {
 	item       pkg.Item
 	provenance pkg.Provenance
 	report     *pkg.DeliveryReport
+	// pending is the item's pending-delivery record. It is an input because
+	// the pending-delivery fields derive from it: a waiting entry changing
+	// reason or status changes the row's fingerprint, so the stream pushes that
+	// change instead of carrying the previous row over.
+	pending *pkg.PendingDelivery
 	// claim is the item's live hook invocation. It is an input because
 	// `can_release` and `invocation_id` derive from it: a claim appearing or
 	// ending changes the row's fingerprint, so the stream pushes that change
@@ -175,6 +180,7 @@ type rowInput struct {
 func (r rowInput) equal(other rowInput) bool {
 	return r.provenance == other.provenance &&
 		reflect.DeepEqual(r.report, other.report) &&
+		reflect.DeepEqual(r.pending, other.pending) &&
 		reflect.DeepEqual(r.item, other.item) &&
 		reflect.DeepEqual(r.claim, other.claim)
 }
@@ -499,6 +505,7 @@ func (a *attentionStreamHandler) render(
 	// Derived for the whole board in one read, not one read per row: this
 	// render runs several times a second over every item the board holds.
 	reports := deliveryReportsOf(ctx, a.store, items)
+	pendingByItem := pendingDeliveriesOf(ctx, a.store, items)
 	claimsByItem := liveClaimsOf(ctx, a.claims, items)
 	// ⚠️ Only the rows whose INPUTS changed are re-derived. Every other row is
 	// carried over verbatim from the previous snapshot. Measured 2026-11-16: the
@@ -516,6 +523,7 @@ func (a *attentionStreamHandler) render(
 			item:       item,
 			provenance: provenances[item.ItemID],
 			report:     reports[item.ItemID],
+			pending:    pendingByItem[item.ItemID],
 			claim:      claimsByItem[item.ItemID],
 		}
 		board.inputs[key] = input
@@ -530,6 +538,7 @@ func (a *attentionStreamHandler) render(
 			item,
 			input.provenance,
 			input.report,
+			input.pending,
 			input.claim,
 			a.speakEnabled,
 			a.vaultName,
