@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.172.0
 
 - feat: **`SessionLedgerEntry` carries `spawner_less`, so a spawner-less row stays distinct from a spawner-unknown one.** The flagged tick has no caller session to record, so its rows have an empty `spawner_session_id`; the new `spawner_less` boolean (`omitempty`, absent on every pre-existing row) lets the ownership check tell "no spawner" from "spawner unknown" instead of failing both closed as `names no spawner`. Change set: `pkg/session-ledger.go`, `pkg/session-ledger-fields_test.go`, `pkg/session-ledger-store_test.go`, `docs/session-ledger.md`, `CHANGELOG.md`. Task: 89dbc512-3513-4115-916d-da0e1c29b905
 
