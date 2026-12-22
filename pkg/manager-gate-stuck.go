@@ -246,20 +246,7 @@ func managerScanChannelAborts(
 			facts.Aborts = append(facts.Aborts, stamp)
 		}
 	}
-	if facts.AnchorFound {
-		earliest := facts.Anchor.Add(-window)
-		// ⚠️ A FRESH slice, never `facts.Aborts[:0]`: the cache hands facts values
-		// out by value and the array is shared, so an in-place compaction would
-		// rewrite a slice another reader still holds.
-		kept := make([]time.Time, 0, len(facts.Aborts))
-		for _, abort := range facts.Aborts {
-			if !abort.Before(earliest) {
-				kept = append(kept, abort)
-			}
-		}
-		facts.Aborts = kept
-	}
-	return facts, managerBoundCarry(carry)
+	return managerFilterChannelAborts(facts, window), managerBoundCarry(carry)
 }
 
 // managerBoundCarry caps the retained partial record. A record longer than the
@@ -493,25 +480,24 @@ func managerStuckGateReason(cause string, registered bool) string {
 // TranscriptReader method: the reader's interface must not grow a third read for
 // this.
 func readRecentTail(path string, window time.Duration) ([]byte, bool) {
-	tail, _, ok := readRecentTailWithInfo(path, window)
+	tail, ok := readRecentTailWithInfo(path, window)
 	return tail, ok
 }
 
-// readRecentTailWithInfo is readRecentTail plus the FileInfo the read was based
-// on, so a caller caching the returned bytes can record the size they actually
-// cover — a stat taken before the read may describe a smaller file.
+// readRecentTailWithInfo reads a transcript's tail spanning at least `window`
+// of its own record time, walking backward in chunks.
 func readRecentTailWithInfo(
 	path string,
 	window time.Duration,
-) ([]byte, os.FileInfo, bool) {
+) ([]byte, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, nil, false
+		return nil, false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, nil, false
+		return nil, false
 	}
 	size := info.Size()
 	chunks := make([][]byte, 0)
@@ -523,12 +509,12 @@ func readRecentTailWithInfo(
 			start = 0
 		}
 		if _, err := file.Seek(start, 0); err != nil {
-			return nil, nil, false
+			return nil, false
 		}
 		buffer := make([]byte, end-start)
 		read, err := file.Read(buffer)
 		if err != nil && read == 0 {
-			return nil, nil, false
+			return nil, false
 		}
 		chunks = append(chunks, buffer[:read])
 		end = start
@@ -537,7 +523,7 @@ func readRecentTailWithInfo(
 			break
 		}
 	}
-	return managerJoinChunks(chunks), info, true
+	return managerJoinChunks(chunks), true
 }
 
 // readRecentChannelAbortFacts reads a transcript's tail spanning at least
@@ -547,7 +533,8 @@ func readRecentTailWithInfo(
 //
 // It answers the same facts as readRecentTailWithInfo followed by
 // managerScanChannelAborts: a record split at a chunk boundary is malformed in
-// both and is skipped. The full-scan path of recentChannelAborts uses it; the
+// both and is skipped, and an unterminated trailing line at EOF is the carry,
+// not a counted record. The full-scan path of recentChannelAborts uses it; the
 // tail bytes are never returned because no caller of that path keeps them.
 func readRecentChannelAbortFacts(
 	path string,
@@ -562,16 +549,31 @@ func readRecentChannelAbortFacts(
 	if err != nil {
 		return managerChannelAbortFacts{}, nil, nil, false
 	}
-	size := info.Size()
-	// ⚠️ The read bound is checked BEFORE each chunk, exactly as
-	// readRecentTailWithInfo checks it, so the chunk that crosses the bound is
-	// read whole: the buffer holds up to maxBytes + one chunk.
+	tail, facts, ok := readBackwardChannelAbortTail(file, info.Size(), window)
+	if !ok {
+		return managerChannelAbortFacts{}, nil, nil, false
+	}
+	return managerFilterChannelAborts(facts, window), channelAbortCarry(tail), info, true
+}
+
+// readBackwardChannelAbortTail reads the transcript tail spanning at least
+// `window` of its own record time into ONE buffer, folding the stamp range and
+// the closed-channel facts as each backward chunk arrives.
+//
+// ⚠️ The read bound is checked BEFORE each chunk, exactly as
+// readRecentTailWithInfo checks it, so the chunk that crosses the bound is read
+// whole: the buffer holds up to maxBytes + one chunk.
+func readBackwardChannelAbortTail(
+	file *os.File,
+	size int64,
+	window time.Duration,
+) ([]byte, managerChannelAbortFacts, bool) {
+	if size <= 0 {
+		return nil, managerChannelAbortFacts{}, true
+	}
 	limit := size
 	if limit > managerStuckReadMaxBytes+managerStuckReadChunkBytes {
 		limit = managerStuckReadMaxBytes + managerStuckReadChunkBytes
-	}
-	if limit <= 0 {
-		return managerChannelAbortFacts{}, nil, info, true
 	}
 	buf := make([]byte, limit)
 	abortMark := []byte(managerStuckStreamClosedMark)
@@ -590,37 +592,45 @@ func readRecentChannelAbortFacts(
 		n := int(end - start)
 		offset -= n
 		if _, err := file.ReadAt(buf[offset:offset+n], start); err != nil {
-			return managerChannelAbortFacts{}, nil, nil, false
+			return nil, managerChannelAbortFacts{}, false
 		}
-		chunk := buf[offset : offset+n]
-		stamps, facts = managerFoldChannelAbortChunk(stamps, facts, chunk, abortMark)
+		stamps, facts = managerFoldChannelAbortChunk(
+			stamps, facts, buf[offset:offset+n], abortMark, end == size,
+		)
 		end = start
 		if stamps.spans(window) {
 			break
 		}
 	}
-	tail := buf[offset:]
-	carryStart := bytes.LastIndexByte(tail, '\n')
-	var carry []byte
-	if carryStart >= 0 {
-		carry = managerBoundCarry(tail[carryStart+1:])
-	} else {
-		carry = managerBoundCarry(tail)
+	return buf[offset:], facts, true
+}
+
+// channelAbortCarry returns the bytes after the tail's last complete line,
+// copied so a cached carry never pins the read buffer.
+func channelAbortCarry(tail []byte) []byte {
+	return managerBoundCarry(tail[bytes.LastIndexByte(tail, '\n')+1:])
+}
+
+// managerFilterChannelAborts drops aborts older than the window behind the
+// anchor. A fresh slice, never `facts.Aborts[:0]`: the cache hands facts values
+// out by value and the array is shared, so an in-place compaction would rewrite
+// a slice another reader still holds.
+func managerFilterChannelAborts(
+	facts managerChannelAbortFacts,
+	window time.Duration,
+) managerChannelAbortFacts {
+	if !facts.AnchorFound {
+		return facts
 	}
-	if facts.AnchorFound {
-		earliest := facts.Anchor.Add(-window)
-		// ⚠️ A FRESH slice, never `facts.Aborts[:0]`: the cache hands facts values
-		// out by value and the array is shared, so an in-place compaction would
-		// rewrite a slice another reader still holds.
-		kept := make([]time.Time, 0, len(facts.Aborts))
-		for _, abort := range facts.Aborts {
-			if !abort.Before(earliest) {
-				kept = append(kept, abort)
-			}
+	earliest := facts.Anchor.Add(-window)
+	kept := make([]time.Time, 0, len(facts.Aborts))
+	for _, abort := range facts.Aborts {
+		if !abort.Before(earliest) {
+			kept = append(kept, abort)
 		}
-		facts.Aborts = kept
 	}
-	return facts, carry, info, true
+	facts.Aborts = kept
+	return facts
 }
 
 // managerFoldChannelAbortChunk folds one chunk of transcript bytes into the
@@ -634,11 +644,14 @@ func managerFoldChannelAbortChunk(
 	facts managerChannelAbortFacts,
 	chunk []byte,
 	abortMark []byte,
+	eofChunk bool,
 ) (managerStampRange, managerChannelAbortFacts) {
 	for len(chunk) > 0 {
 		line := chunk
+		terminated := false
 		if index := bytes.IndexByte(chunk, '\n'); index >= 0 {
 			line, chunk = chunk[:index], chunk[index+1:]
+			terminated = true
 		} else {
 			chunk = nil
 		}
@@ -653,6 +666,13 @@ func managerFoldChannelAbortChunk(
 			stamps.latest = stamp
 		}
 		stamps.found = true
+		// ⚠️ An unterminated trailing line at EOF is the carry, not a counted
+		// record: the tail-then-scan pair left it unscanned, so the next delta
+		// fold (which prepends the carry) counts it once instead of this scan
+		// counting it and the fold counting it again.
+		if !terminated && eofChunk {
+			continue
+		}
 		if !facts.AnchorFound || stamp.After(facts.Anchor) {
 			facts.Anchor, facts.AnchorFound = stamp, true
 		}

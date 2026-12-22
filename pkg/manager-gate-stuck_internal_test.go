@@ -430,7 +430,7 @@ func expectStuckTailReadAllocatesOncePerChunk() {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	tail, _, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
+	tail, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
 	runtime.ReadMemStats(&after)
 	Expect(ok).To(BeTrue())
 	Expect(len(tail)).To(BeNumerically(">", 7<<20))
@@ -471,7 +471,7 @@ func expectStuckChannelAbortFactsReadAllocatesOneBuffer() {
 	Expect(info).NotTo(BeNil())
 	Expect(carry).To(BeNil())
 
-	tail, _, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
+	tail, ok := readRecentTailWithInfo(path, managerStuckPermChannelWindow)
 	Expect(ok).To(BeTrue())
 	expected, expectedCarry := managerScanChannelAborts(
 		managerChannelAbortFacts{}, tail, managerStuckPermChannelWindow,

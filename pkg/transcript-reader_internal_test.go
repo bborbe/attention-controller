@@ -1148,6 +1148,23 @@ var _ = Describe("channel abort facts cache", func() {
 		Expect(facts.Aborts).To(HaveLen(1))
 	})
 
+	It("counts an unterminated trailing record once, after its newline lands", func() {
+		// ⚠️ A complete record at EOF with no newline is the carry: the full scan
+		// must not count it, or the next delta fold (which prepends the carry) would
+		// count it a second time.
+		line := strings.TrimSuffix(channelAbortLine("2026-11-19T12:00:00Z"), "\n")
+		path := writeTranscript(root, cacheSessionID, line)
+
+		first, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(first.Aborts).To(BeEmpty())
+
+		Expect(os.WriteFile(path, []byte(line+"\n"), 0o600)).To(Succeed())
+		second, ok := concrete.recentChannelAborts(path)
+		Expect(ok).To(BeTrue())
+		Expect(second.Aborts).To(HaveLen(1))
+	})
+
 	It("drops aborts that fall out of the window as the anchor advances", func() {
 		first := channelAbortLine("2026-11-19T12:00:00Z")
 		path := writeTranscript(root, cacheSessionID, first)
