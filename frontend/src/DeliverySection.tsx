@@ -82,7 +82,7 @@ export default function DeliverySection({ items, onChanged }: DeliverySectionPro
   return (
     <section className="delivery-section" data-delivery-section>
       <h2 className="delivery-section-title">ANSWERS AWAITING DELIVERY</h2>
-      <ul className="delivery-list">
+      <ul className="delivery-section-list">
         {awaiting.map((item) => (
           <li key={item.item_id} className="delivery-item" data-delivery-item={item.item_id}>
             <span className="delivery-saved">Answer saved</span>
