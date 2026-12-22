@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.173.1
 
 - perf: **the channel-abort full scan reads a transcript tail into one buffer and folds stamps and aborts in one pass.** `readRecentChannelAbortFacts` replaces the `readRecentTailWithInfo` + `managerScanChannelAborts` pair on the full-scan path of `recentChannelAborts`: the tail is read backward into a single buffer sized to the bytes actually read (no per-chunk slice and no `managerJoinChunks` copy) and each line is stamped and tested for an abort once instead of twice, while keeping the same read bound (maxBytes + one chunk) and the same facts, carry and chunk-boundary skipping as before. In a 20 s heap delta of the v0.172.0 daemon the old pair was 267 MB of the 1123 MB allocated (`managerJoinChunks` 132.83 MB flat) and 7.33 s of the 30 s CPU profile's `whoNeedsMeReader.Read` path (`recentChannelAborts`). Change set: `pkg/manager-gate-stuck.go`, `pkg/transcript-reader.go`, `pkg/manager-gate-stuck_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 
