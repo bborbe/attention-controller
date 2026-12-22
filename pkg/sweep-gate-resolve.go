@@ -22,7 +22,7 @@ import (
 //
 // ⚠️ vault-api keys vaults by NAME (`private-personal`) while the subject
 // enumerator reports the vault PATH
-// (`…/Documents/Obsidian/private-personal`, stamped on
+// (`…/vaults/private-personal`, stamped on
 // SweepGateSubject.Vault by the daemon subject lister). The classifier passes
 // the subject's vault straight through, so comparing `goal.Vault != vault`
 // against the path matched no goal and no topic and every change-wake failed

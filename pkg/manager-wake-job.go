@@ -1593,18 +1593,24 @@ func sameVaultDir(a, b string) bool {
 }
 
 // vaultNameOf returns the vault directory name a cwd sits in, or "".
+//
+// The vaults live in ~/vaults since the 2026-12-22 move; /documents/obsidian/
+// stays because ledger rows for sessions started before the move keep their
+// old cwd.
 func vaultNameOf(cwd string) string {
-	const marker = "/documents/obsidian/"
 	lower := strings.ToLower(cwd)
-	i := strings.Index(lower, marker)
-	if i < 0 {
-		return ""
+	for _, marker := range []string{"/documents/obsidian/", "/vaults/"} {
+		i := strings.Index(lower, marker)
+		if i < 0 {
+			continue
+		}
+		rest := cwd[i+len(marker):]
+		if j := strings.Index(rest, "/"); j >= 0 {
+			rest = rest[:j]
+		}
+		return rest
 	}
-	rest := cwd[i+len(marker):]
-	if j := strings.Index(rest, "/"); j >= 0 {
-		rest = rest[:j]
-	}
-	return rest
+	return ""
 }
 
 // typeBatch types one producer session's batch as one line and records one

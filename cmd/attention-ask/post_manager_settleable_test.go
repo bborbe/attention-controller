@@ -289,8 +289,8 @@ else:
 			home, err := os.UserHomeDir()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(
-				expandHome("~/Documents/Obsidian"),
-			).To(Equal(filepath.Join(home, "Documents", "Obsidian")))
+				expandHome("~/vaults"),
+			).To(Equal(filepath.Join(home, "vaults")))
 			Expect(expandHome("/tmp/x")).To(Equal("/tmp/x"))
 			Expect(expandHome("~user/x")).To(Equal("~user/x"))
 		})
