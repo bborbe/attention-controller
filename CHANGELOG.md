@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.173.3
 
 - perf: **the production-touching marker check skips the regexp on bodies that never mention the phrase.** `hasProductionTouchingMarker` runs over every task page body in the wake pass's task-index build; on a 17k-page corpus its regexp walk was 1.39 s in the 2026-12-22 20:13 CET 180 s profile of v0.173.2 (`managerWakeJob.runPass` 3.03 s → `taskIndex.readTasksFromAPI` 2.07 s → `productionTouching` 1.99 s). The marker phrase is a required literal of the pattern, so a body without `production-touching` can never match; a `bytes.Contains` prefilter now returns false before the regexp. Tests: `pkg/provenance_test.go` (marker and prose-only cases). Change set: `pkg/provenance.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
 - fix: **a permission card whose wrapper park registers more than 5 s after the ask now gets its `question_id` at creation.** The 2026-12-22 24 h SC5 reading (v0.170.9 window) compared 44 cards and found 20 mismatches (all empty `question_id`): 18 headless permission `Bash` cards and 2 tab `AskUserQuestion` cards. The bind re-probe bound (`gateBindRetryBound`) was 5 s from bind start; a card consumed ~1 s after its ask had its 5 s window expire ~3.5 s before the wrapper park became visible (e.g. card `a4b93b17`: ask 21:13:30.094Z, bind 21:13:31 → 21:13:35.97Z, park seen 21:13:39.53Z). The bound is now 15 s; the ask-age bound stays `gateAskLag` (30 s). Change set: `pkg/event-ingest-store-sink.go`, `docs/session-record.md`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
