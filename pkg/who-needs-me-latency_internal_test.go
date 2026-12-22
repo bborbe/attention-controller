@@ -34,6 +34,21 @@ func (c *countingVaultClient) ListTasks(
 	return c.Client.ListTasks(ctx, filter)
 }
 
+// filterCapturingClient records every TaskFilter it receives and returns one
+// task row.
+type filterCapturingClient struct {
+	vaultapi.Client
+	filters []vaultapi.TaskFilter
+}
+
+func (c *filterCapturingClient) ListTasks(
+	_ context.Context,
+	filter vaultapi.TaskFilter,
+) ([]vaultapi.TaskItem, error) {
+	c.filters = append(c.filters, filter)
+	return []vaultapi.TaskItem{{Path: "25 Tasks/A.md", Status: "in_progress"}}, nil
+}
+
 // failingListClient answers every ListTasks call with err and counts the calls.
 type failingListClient struct {
 	vaultapi.Client
@@ -545,5 +560,17 @@ var _ = Describe("who-needs-me open/recent window and caches", func() {
 		Expect(seventh).To(HaveLen(2))
 		Expect(seventh[0].ItemID).To(Equal("d1"))
 		Expect(seventh[1].ItemID).To(Equal("d2"))
+	})
+
+	It("projects the who-needs-me task list to path and status", func() {
+		client := &filterCapturingClient{}
+		caches := newWhoNeedsMeCaches(client, "private-personal")
+
+		statuses, ok := caches.taskStatuses(ctx, now)
+		Expect(ok).To(BeTrue())
+		Expect(statuses).To(Equal(map[string]string{"25 Tasks/A.md": "in_progress"}))
+		Expect(client.filters).To(HaveLen(1))
+		Expect(client.filters[0].Vault).To(Equal("private-personal"))
+		Expect(client.filters[0].Fields).To(Equal([]string{"path", "status"}))
 	})
 })
