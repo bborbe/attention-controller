@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 
@@ -175,5 +176,66 @@ var _ = Describe("sweepGateDaemonChecker", func() {
 		second, err := checker.Check(context.Background(), "Topic A", "/vault", stateDir)
 		Expect(err).To(BeNil())
 		Expect(second.ExitCode).To(Equal(sweepGateTickChangeWakeCode))
+	})
+})
+
+var _ = Describe("sweepGateDaemonWaker", func() {
+	// The wake posts subject and vault to the daemon's wake route and returns the
+	// wake's own one-line result — the line the ledger's wake column records.
+	It("posts the subject and vault and returns the daemon's wake line", func() {
+		var gotMethod, gotPath, gotType, gotBody string
+		server := httptest.NewServer(
+			http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
+				gotMethod = req.Method
+				gotPath = req.URL.Path
+				gotType = req.Header.Get("Content-Type")
+				raw, _ := io.ReadAll(req.Body)
+				gotBody = string(raw)
+				resp.Header().Set("Content-Type", "application/json")
+				_, _ = resp.Write(
+					[]byte(
+						`{"line":"WOKEN pane=55 prompt='/supervisor:goal-drive --interval 15m' session=d8f4586e live=yes"}`,
+					),
+				)
+			}),
+		)
+		defer server.Close()
+
+		line, err := NewSweepGateDaemonWaker(server.URL).Wake(
+			context.Background(), "My Goal", "/Users/bborbe/Documents/Obsidian/private-personal",
+		)
+
+		Expect(err).To(BeNil())
+		Expect(
+			line,
+		).To(Equal("WOKEN pane=55 prompt='/supervisor:goal-drive --interval 15m' session=d8f4586e live=yes"))
+		Expect(gotMethod).To(Equal(http.MethodPost))
+		Expect(gotPath).To(Equal("/api/1.0/sweep/wake"))
+		Expect(gotType).To(Equal("application/json"))
+		Expect(
+			gotBody,
+		).To(MatchJSON(`{"subject":"My Goal","vault":"/Users/bborbe/Documents/Obsidian/private-personal"}`))
+	})
+
+	// A daemon that cannot answer is an ERROR, never an empty wake line: an empty
+	// line would be recorded as `wake=UNKNOWN` and hide that the wake never ran.
+	It("returns an error when the daemon refuses the wake", func() {
+		server := httptest.NewServer(
+			http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
+				resp.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = resp.Write(
+					[]byte(`{"error":{"message":"no wake is configured on this daemon"}}`),
+				)
+			}),
+		)
+		defer server.Close()
+
+		line, err := NewSweepGateDaemonWaker(server.URL).Wake(
+			context.Background(), "My Goal", "/vault",
+		)
+
+		Expect(err).NotTo(BeNil())
+		Expect(err.Error()).To(ContainSubstring("503"))
+		Expect(line).To(BeEmpty())
 	})
 })

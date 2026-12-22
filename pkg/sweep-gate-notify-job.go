@@ -139,9 +139,9 @@ const (
 	sweepGatePublishTimeout  = 60 * time.Second
 	sweepGateCardTimeout     = 60 * time.Second
 
-	// sweepGateWakeTimeout bounds one manager-wake.py run. The wake types one prompt
-	// into a pane and returns in a few seconds; the bound exists so a hung pane
-	// cannot wedge the pass.
+	// sweepGateWakeTimeout bounds one daemon wake call (`POST /api/1.0/sweep/wake`).
+	// The wake types one prompt into a pane and returns in a few seconds; the bound
+	// exists so a hung pane cannot wedge the pass.
 	sweepGateWakeTimeout = 60 * time.Second
 
 	// sweepGateMissGuardFileName is the opt-in marker for the miss-rate guard,
@@ -329,15 +329,16 @@ type SweepGateCardPoster interface {
 
 // SweepGateWaker wakes the subject's manager pane on an actionable tick.
 //
-// ⚠️ This is the emitter the shell job called and the in-process port dropped:
-// `manager-wake.py` resolves the manager session and its pane, gates the wake
-// through `pane-wake-guard.py`, types the drive prompt, and emits the
-// `wake <Subject>: … WOKEN` line the soak probe reads. Reimplementing the pane
-// check here would be a second copy of that decision, so the script stays the
-// owner and this job only invokes it.
+// ⚠️ This is the emitter the shell job called and the in-process port dropped: the
+// wake resolves the manager session and its pane, gates the wake through the
+// pane-wake guard, types the drive prompt, and emits the `WOKEN pane=… session=…
+// live=yes` line the ledger's wake column and `claude-wrapper wake-misses` read.
+// Reimplementing the pane check here would be a second copy of that decision, so
+// the wake stays in claude-wrapper (`pkg.RunWake`, reachable through the daemon's
+// `POST /api/1.0/sweep/wake` route) and this job only invokes it.
 //
 // It is an interface for the same reason the notifier and the poster are: a spec
-// that ran the real script would type into a live manager pane.
+// that ran the real wake would type into a live manager pane.
 type SweepGateWaker interface {
 	Wake(ctx context.Context, subject string, vault string) (string, error)
 }
@@ -662,14 +663,14 @@ func (j *sweepGateNotifyJob) wake(ctx context.Context, subject SweepGateSubject)
 	return sweepGateWakeField(output)
 }
 
-// sweepGateWakeField renders manager-wake.py's result line as the ledger's wake
+// sweepGateWakeField renders the wake's result line as the ledger's wake
 // column: `wake=<result> session=<sid8> live=<yes|no|unknown>`.
 //
 // The result is the line's first word — `WOKEN`, `NO-PANE`, `NO-MANAGER`,
 // `HEADLESS`, `UNVERIFIED`, `FAILED`, `WAKE-FAILED` — and a guard refusal
 // `SKIP skip:<reason>` folds to `SKIP:<reason>`, so the column stays one
 // space-separated field per key. `session=` and `live=` are copied from the line
-// (the script ends every result with them); a line without them — an older script,
+// (the wake ends every result with them); a line without them — an older wake,
 // or a wake that could not run — reads `session=-` and `live=unknown`, never a
 // guess, because `live=yes` is what separates a missed live manager from a dead
 // registration.
@@ -1526,47 +1527,6 @@ func (p *sweepGateCommandCardPoster) Post(
 	return output.String(), nil
 }
 
-// NewSweepGateCommandWaker builds the manager-wake emitter over its script.
-func NewSweepGateCommandWaker(python, script string) SweepGateWaker {
-	return &sweepGateCommandWaker{python: python, script: script}
-}
-
-type sweepGateCommandWaker struct {
-	python string
-	script string
-}
-
-// Wake runs manager-wake.py for one subject and returns its output.
-//
-// ⚠️ The subject and vault are argv words, never shell words, and the child gets
-// an allowlisted environment: the script resolves its own manager state and
-// WezTerm access, and this service's tokens have no business in it.
-func (w *sweepGateCommandWaker) Wake(
-	ctx context.Context,
-	subject string,
-	vault string,
-) (string, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, sweepGateWakeTimeout)
-	defer cancel()
-	// #nosec G204 -- the interpreter and the script are compile-time constants;
-	// the subject and vault are passed as argv words, never through a shell.
-	cmd := exec.CommandContext(
-		commandCtx,
-		w.python,
-		w.script,
-		"--vault", vault,
-		"--subject", subject,
-	)
-	cmd.Env = childEnv()
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	if err := cmd.Run(); err != nil {
-		return output.String(), errors.Wrapf(ctx, err, "run manager-wake '%s' failed", w.script)
-	}
-	return output.String(), nil
-}
-
 // sweepGateStateRoot resolves the root the notify job writes its per-vault state
 // under. An explicit override wins; otherwise it is the service's own
 // Application Support tree.
@@ -1662,18 +1622,11 @@ func NewDefaultSweepGateNotifyJob(
 				"attention-ask.py",
 			),
 		),
-		NewSweepGateCommandWaker(
-			sweepGatePythonBinary,
-			filepath.Join(
-				home,
-				".claude",
-				"plugins",
-				"marketplaces",
-				"claude-supervisor",
-				"scripts",
-				"manager-wake.py",
-			),
-		),
+		// ⚠️ The wake runs through the daemon's Go wake (`POST /api/1.0/sweep/wake`
+		// → `sweepgate.Config.Wake` → `pkg.RunWake`), not `python3
+		// scripts/manager-wake.py`: that script was deleted on 2026-12-12
+		// (claude-supervisor v0.474.0) and every wake since failed with exit status 2.
+		NewSweepGateDaemonWaker(sweepGateDaemonBaseURL),
 		filepath.Join(stateRoot, "sweep-gate-loop"),
 		vaultPages,
 		vaultName,
