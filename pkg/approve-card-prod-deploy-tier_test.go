@@ -88,7 +88,7 @@ var _ = Describe("an approve card carrying an operator-word command", func() {
 			subjects: map[string]stubSubject{
 				approveWorkerSession: {goal: "Some Goal", ok: true},
 			},
-		})
+		}, sessionRecordStoreWith(sessionRecord(approveWorkerSession, pkg.WorkerSessionRecordRole, "goal:Some Goal")))
 	}
 
 	buildStore := func(tierer pkg.PermissionTierer) pkg.AttentionStore {

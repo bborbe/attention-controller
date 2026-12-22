@@ -112,7 +112,7 @@ var _ = Describe("approve card tiering by its fenced command", func() {
 			subjects: map[string]stubSubject{
 				approveWorkerSession: {goal: "Some Goal", ok: true},
 			},
-		})
+		}, sessionRecordStoreWith(sessionRecord(approveWorkerSession, pkg.WorkerSessionRecordRole, "goal:Some Goal")))
 	}
 
 	// noLiveOwner is the store-side resolver that cannot name a tier for the

@@ -74,6 +74,8 @@ func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
 	tokens *handler.ChildTokenRegistry,
+	recordStore pkg.SessionRecordService,
+	recordNotifier pkg.AttentionChangeNotifier,
 ) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
 	if err != nil {
@@ -83,12 +85,14 @@ func (a *application) addSessionSurfaces(
 
 	// One sampler set for this process: the refusal line is capped per session,
 	// so a writer retrying forever cannot fill the service log.
-	recordStore, err := a.createSessionRecordStore(
-		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router,
+	registerSessionRecordRoutes(
+		router,
+		recordStore,
+		recordNotifier,
+		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
+		tokens,
+		handler.NewSessionRefusalSamplers(nil),
 	)
-	if err != nil {
-		return nil, nil, libtime.Duration(0), err
-	}
 	return heartbeatStore, recordStore, window, nil
 }
 
@@ -105,18 +109,16 @@ func newChildTokenRegistry(
 	return registry, nil
 }
 
-// createSessionRecordStore builds the session-record store and registers its
-// endpoints.
-func (a *application) createSessionRecordStore(
+// createSessionRecordStoreOnly builds the session-record store before the
+// attention store, so first-target routing and producer-kind resolution read
+// the record rather than the ledger or vault pages. Its routes are registered
+// later by addSessionSurfaces on the board router.
+func (a *application) createSessionRecordStoreOnly(
 	ctx context.Context,
-	window libtime.Duration,
-	tokens *handler.ChildTokenRegistry,
-	samplers *handler.SessionRefusalSamplers,
-	router *mux.Router,
-) (pkg.SessionRecordService, error) {
+) (pkg.SessionRecordService, pkg.AttentionChangeNotifier, error) {
 	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	notifier := pkg.NewAttentionChangeNotifier()
 	store := pkg.NewSessionRecordStore(
@@ -125,15 +127,7 @@ func (a *application) createSessionRecordStore(
 		*retention,
 		notifier,
 	)
-	registerSessionRecordRoutes(
-		router,
-		store,
-		notifier,
-		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
-		tokens,
-		samplers,
-	)
-	return store, nil
+	return store, notifier, nil
 }
 
 // addSessionRecordJobs registers the record store's own jobs: its watcher, and

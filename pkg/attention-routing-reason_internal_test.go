@@ -135,11 +135,11 @@ var _ = Describe("RoutingReason", func() {
 	}
 	// noScopeOwner is the real resolver with no vault wired: the walk has no
 	// structural fact to stand on.
-	noScopeOwner := func() OwnerTier { return NewOwnerTier(nil, nil) }
+	noScopeOwner := func() OwnerTier { return NewOwnerTier(nil, nil, nil) }
 	// ledgerErrorOwner is the real resolver whose ledger cannot be read. The
 	// ledger is consulted before the scope, so a nil scope never masks the error.
 	ledgerErrorOwner := func() OwnerTier {
-		return NewOwnerTier(failingLedger{}, nil)
+		return NewOwnerTier(failingLedger{}, nil, nil)
 	}
 
 	// routineRequest is a card that reaches ownership: no operator-only flag, a

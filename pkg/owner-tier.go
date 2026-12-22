@@ -87,23 +87,23 @@ type OwnershipReasoner interface {
 // than any real spawn chain (operator → fleet → topic → goal → worker).
 const ownerTierMaxDepth = 8
 
-// NewOwnerTier returns an OwnerTier backed by the process's session ledger and
-// the vault's goal scope.
+// NewOwnerTier returns an OwnerTier backed by the session record store.
 //
-// ⚠️ It reads the ledger per call rather than holding a snapshot. The store
-// calls it once per push, which is exactly when the freshest spawn edge
-// matters; a cached copy would resolve a card against the ledger as it stood
-// when the process booted.
+// ⚠️ The session record is the authority for a session's role and owner. A
+// record saying `owner: goal:X` wins over a ledger that says otherwise; a
+// record missing `role` or `owner` routes the card to the operator and writes
+// one log line naming the session id and the missing field.
 func NewOwnerTier(
 	ledger SessionLedgerStore,
 	scope GoalScope,
+	records SessionRecordStore,
 	fleets ...FleetManagerRegistry,
 ) OwnerTier {
 	var fleet FleetManagerRegistry
 	if len(fleets) > 0 {
 		fleet = fleets[0]
 	}
-	return &ownerTier{ledger: ledger, scope: scope, fleet: fleet}
+	return &ownerTier{ledger: ledger, scope: scope, records: records, fleet: fleet}
 }
 
 // TierManager answers whether a session is ITSELF the manager of a target tier,
@@ -127,9 +127,10 @@ type TierManager interface {
 }
 
 type ownerTier struct {
-	ledger SessionLedgerStore
-	scope  GoalScope
-	fleet  FleetManagerRegistry
+	ledger  SessionLedgerStore
+	scope   GoalScope
+	records SessionRecordStore
+	fleet   FleetManagerRegistry
 }
 
 // NextTier returns the rung above target when sessionID is itself the manager
@@ -151,6 +152,15 @@ type ownerTier struct {
 func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Target) (Target, bool) {
 	if sessionID == "" || target.IsOperator() {
 		return "", false
+	}
+	if o.records != nil {
+		record, found, err := o.records.Get(ctx, sessionID)
+		if err == nil && found && record.Role != "" {
+			if record.Role != ManagerSessionRecordRole {
+				return "", false
+			}
+			return nextTarget(target, o.scope)
+		}
 	}
 	if target == FleetTarget {
 		if !o.isFleetManager(ctx, sessionID) {
@@ -229,21 +239,109 @@ func (o *ownerTier) OwnerTierReason(
 	sessionID string,
 	producerID string,
 ) (Target, bool, RoutingReason) {
-	if o.ledger == nil {
-		return ownerTierOf(sessionID, producerID, nil, o.scope)
+	ledgerErr := false
+	if o.ledger != nil {
+		if _, err := o.ledger.List(ctx); err != nil {
+			glog.Warningf(
+				"action=owner_tier_ledger_unreadable session=%q producer=%q error=%v",
+				sessionID,
+				producerID,
+				err,
+			)
+			ledgerErr = true
+		}
 	}
-	entries, err := o.ledger.List(ctx)
+	if o.scope == nil {
+		if ledgerErr {
+			return OperatorTarget, false, RoutingReasonOwnershipLedgerError
+		}
+		return OperatorTarget, false, RoutingReasonOwnershipNoScope
+	}
+	if sessionID == "" {
+		return FleetTarget, true, RoutingReasonResolved
+	}
+	target := o.ownerFromRecord(ctx, sessionID)
+	if ledgerErr && target.IsOperator() {
+		return target, true, RoutingReasonOwnershipLedgerError
+	}
+	return target, true, RoutingReasonResolved
+}
+
+// ownerFromRecord resolves the session's structural owner from its session
+// record.
+//
+// ⚠️ A record missing either field is a writer defect, not a silent misroute:
+// the card goes to the operator and exactly one log line names the session and
+// the missing field. A complete record writes no such line.
+func (o *ownerTier) ownerFromRecord(
+	ctx context.Context,
+	sessionID string,
+) Target {
+	if o.records == nil {
+		logOwnerTierMissingFields(sessionID, []string{"role", "owner"})
+		return OperatorTarget
+	}
+	record, found, err := o.records.Get(ctx, sessionID)
 	if err != nil {
 		glog.Warningf(
-			"action=owner_tier_ledger_unreadable session=%q producer=%q error=%v",
+			"action=owner_tier_record_unreadable session=%q error=%v",
 			sessionID,
-			producerID,
 			err,
 		)
-		target, ok, _ := ownerTierOf(sessionID, producerID, nil, o.scope)
-		return target, ok, RoutingReasonOwnershipLedgerError
+		return OperatorTarget
 	}
-	return ownerTierOf(sessionID, producerID, ledgerBySession(entries), o.scope)
+	if !found {
+		logOwnerTierMissingFields(sessionID, []string{"role", "owner"})
+		return OperatorTarget
+	}
+	var missing []string
+	if record.Role == "" {
+		missing = append(missing, "role")
+	}
+	if record.Owner == "" {
+		missing = append(missing, "owner")
+	}
+	if len(missing) > 0 {
+		logOwnerTierMissingFields(sessionID, missing)
+		return OperatorTarget
+	}
+	target, ok := targetForSessionRecordOwner(record.Owner)
+	if !ok {
+		glog.Warningf(
+			"action=owner_tier_record_invalid_owner session=%q owner=%q",
+			sessionID,
+			record.Owner,
+		)
+		return OperatorTarget
+	}
+	return target
+}
+
+// logOwnerTierMissingFields writes the one line a record missing role or owner
+// produces.
+func logOwnerTierMissingFields(sessionID string, fields []string) {
+	glog.Warningf(
+		"action=owner_tier_record_incomplete session=%q missing=%s",
+		sessionID,
+		strings.Join(fields, ","),
+	)
+}
+
+// targetForSessionRecordOwner maps a record's owner onto the target tier.
+func targetForSessionRecordOwner(owner string) (Target, bool) {
+	switch owner {
+	case "fleet":
+		return FleetTarget, true
+	case "operator":
+		return OperatorTarget, true
+	}
+	if title, ok := strings.CutPrefix(owner, "goal:"); ok && title != "" {
+		return Target(GoalTargetPrefix + title), true
+	}
+	if title, ok := strings.CutPrefix(owner, "topic:"); ok && title != "" {
+		return Target(TopicTargetPrefix + title), true
+	}
+	return "", false
 }
 
 // ownerTierOf is the one implementation of the chain, shared by the store's

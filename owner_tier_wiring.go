@@ -24,11 +24,13 @@ func ownerTierStoreOption(
 	sessionLedger pkg.SessionLedgerStore,
 	pages *vaultapi.Pages,
 	tasks pkg.TaskIndex,
+	sessionRecords pkg.SessionRecordStore,
 ) pkg.AttentionStoreOption {
 	return pkg.WithOwnerTier(
 		pkg.NewOwnerTier(
 			sessionLedger,
 			pkg.NewGoalScope(ctx, pages, tasks),
+			sessionRecords,
 			ownerTierFleetRegistry(),
 		),
 	)

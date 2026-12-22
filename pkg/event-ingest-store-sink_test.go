@@ -1522,6 +1522,7 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 		ctx      context.Context
 		db       libkv.DB
 		ledger   pkg.SessionLedgerStore
+		records  pkg.SessionRecordStore
 		store    pkg.AttentionStore
 		sink     pkg.EventIngestSink
 		stateDir string
@@ -1547,6 +1548,11 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 		// secondManager is a different manager whose work sits on the SAME goal as
 		// the worker: it must still route to the operator, never to the goal.
 		secondManager = "abcdef08-8888-4888-8888-888888888888"
+		// recordManagerNoRow has record role manager and NO ledger row.
+		recordManagerNoRow = "abcdef09-9999-4999-8999-999999999999"
+		// recordWorker is a worker whose ledger row reads manager; the record's
+		// worker role must win.
+		recordWorker = "abcdef10-0000-4000-8000-000000000010"
 	)
 
 	BeforeEach(func() {
@@ -1592,9 +1598,36 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 				SessionID: secondManager, Role: "manager", PaneID: "607",
 				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
 			},
+			{
+				SessionID: recordWorker, Role: "manager", PaneID: "608",
+				Location: pkg.LocalSessionHeartbeatLocation, SpawnedAt: spawnedAt,
+			},
 		} {
 			Expect(ledger.Post(ctx, row)).To(Succeed())
 		}
+
+		recordStore := pkg.NewSessionRecordStore(
+			GinkgoT().TempDir(),
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(24*time.Hour),
+			pkg.NewAttentionChangeNotifier(),
+		)
+		for _, record := range []pkg.SessionRecord{
+			{SessionID: goalManager, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: topicManager, Role: pkg.ManagerSessionRecordRole, Owner: "topic:Some Topic"},
+			{SessionID: fleetManager, Role: pkg.ManagerSessionRecordRole, Owner: "fleet"},
+			{SessionID: worker, Role: pkg.WorkerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: prefixWorker, Role: pkg.WorkerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: endedManager, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: secondManager, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: plainFleetManager, Role: pkg.ManagerSessionRecordRole, Owner: "fleet"},
+			{SessionID: recordManagerNoRow, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: recordWorker, Role: pkg.WorkerSessionRecordRole, Owner: "goal:Some Goal"},
+		} {
+			_, writeErr := recordStore.WriteObserved(ctx, record)
+			Expect(writeErr).To(BeNil())
+		}
+		records = recordStore
 
 		checker := &mocks.SessionLivenessChecker{}
 		checker.IsLiveReturns(true)
@@ -1610,13 +1643,9 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 					prefixWorker:  {goal: "Some Goal", ok: true},
 					secondManager: {goal: "Some Goal", ok: true},
 				},
-			})),
+			}, records)),
 		)
-		sink = factory.CreateEventIngestSink(store, ledger, stateDir, &stubFleetRegistry{
-			registrations: []pkg.FleetManagerRegistration{
-				{SessionID: plainFleetManager},
-			},
-		})
+		sink = factory.CreateEventIngestSink(store, ledger, stateDir, records)
 	})
 
 	AfterEach(func() {
@@ -1699,16 +1728,41 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")))
 	})
 
-	It("keeps a missing ledger row and a stale one at session kind", func() {
-		Expect(
-			sink.Open(ctx, closer(missingRowSID, "missing-row", "Which task should I pick up?")),
-		).
-			To(Succeed())
-		Expect(stored("missing-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
+	It(
+		"keeps a session with no record at session kind and reads a manager from its record",
+		func() {
+			Expect(
+				sink.Open(
+					ctx,
+					closer(missingRowSID, "missing-row", "Which task should I pick up?"),
+				),
+			).
+				To(Succeed())
+			Expect(stored("missing-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
 
-		Expect(sink.Open(ctx, closer(endedManager, "stale-row", "Approve the follow-up task?"))).
-			To(Succeed())
-		Expect(stored("stale-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
+			Expect(
+				sink.Open(ctx, closer(endedManager, "stale-row", "Approve the follow-up task?")),
+			).
+				To(Succeed())
+			Expect(stored("stale-row").ProducerKind).To(Equal(pkg.ManagerProducerKind))
+		},
+	)
+
+	It("reads a closer's producer kind from the record over the ledger", func() {
+		// Manager case: record role manager, no ledger row -> manager.
+		Expect(
+			sink.Open(
+				ctx,
+				closer(recordManagerNoRow, "record-manager", "Approve the follow-up task?"),
+			),
+		).To(Succeed())
+		Expect(stored("record-manager").ProducerKind).To(Equal(pkg.ManagerProducerKind))
+
+		// Control: record role worker, ledger row manager -> session (worker kind).
+		Expect(
+			sink.Open(ctx, closer(recordWorker, "record-worker", "Which task should I pick up?")),
+		).To(Succeed())
+		Expect(stored("record-worker").ProducerKind).To(Equal(pkg.SessionProducerKind))
 	})
 
 	It("files a plain-tab Fleet Manager with no ledger row as a manager", func() {

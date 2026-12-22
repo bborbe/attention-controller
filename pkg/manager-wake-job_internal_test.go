@@ -171,7 +171,18 @@ var _ = Describe("manager wake job pending record", func() {
 		store := NewAttentionStore(
 			db, NewItemIDGenerator(), fakeLiveness{},
 			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
-			WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{})),
+			WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{}, sessionRecordsFrom(
+				SessionRecord{
+					SessionID: "mgr-1",
+					Role:      ManagerSessionRecordRole,
+					Owner:     "goal:Goal mgr-1",
+				},
+				SessionRecord{
+					SessionID: "w-1",
+					Role:      WorkerSessionRecordRole,
+					Owner:     "goal:Goal mgr-1",
+				},
+			))),
 			WithPermissionTier(managerTierInternal()),
 		)
 		item, err := store.Push(ctx, PushRequest{
@@ -265,7 +276,18 @@ func newWakeSpecStore(ctx context.Context) (AttentionStore, SessionLedgerStore) 
 	store := NewAttentionStore(
 		db, NewItemIDGenerator(), fakeLiveness{},
 		libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
-		WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{})),
+		WithOwnerTier(NewOwnerTier(ledger, fakeSubjectScope{}, sessionRecordsFrom(
+			SessionRecord{
+				SessionID: "mgr-1",
+				Role:      ManagerSessionRecordRole,
+				Owner:     "goal:Goal mgr-1",
+			},
+			SessionRecord{
+				SessionID: "w-1",
+				Role:      WorkerSessionRecordRole,
+				Owner:     "goal:Goal mgr-1",
+			},
+		))),
 		WithPermissionTier(managerTierInternal()),
 	)
 	return store, ledger
@@ -480,7 +502,18 @@ var _ = Describe("manager wake pass and the own-tier lift", func() {
 		store := NewAttentionStore(
 			db, NewItemIDGenerator(), fakeLiveness{},
 			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
-			WithOwnerTier(NewOwnerTier(ledger, managerAwareScope{})),
+			WithOwnerTier(NewOwnerTier(ledger, managerAwareScope{}, sessionRecordsFrom(
+				SessionRecord{
+					SessionID: "mgr-1",
+					Role:      ManagerSessionRecordRole,
+					Owner:     "goal:Goal mgr-1",
+				},
+				SessionRecord{
+					SessionID: "w-1",
+					Role:      WorkerSessionRecordRole,
+					Owner:     "goal:Goal mgr-1",
+				},
+			))),
 			WithPermissionTier(managerTierInternal()),
 		)
 		item, err := store.Push(ctx, PushRequest{
@@ -526,7 +559,18 @@ var _ = Describe("manager wake pass and the own-tier lift", func() {
 		store := NewAttentionStore(
 			db, NewItemIDGenerator(), fakeLiveness{},
 			libtime.NewCurrentDateTime(), libtime.Duration(15*60*1e9),
-			WithOwnerTier(NewOwnerTier(ledger, managerAwareScope{})),
+			WithOwnerTier(NewOwnerTier(ledger, managerAwareScope{}, sessionRecordsFrom(
+				SessionRecord{
+					SessionID: "mgr-1",
+					Role:      ManagerSessionRecordRole,
+					Owner:     "goal:Goal mgr-1",
+				},
+				SessionRecord{
+					SessionID: "w-1",
+					Role:      WorkerSessionRecordRole,
+					Owner:     "goal:Goal mgr-1",
+				},
+			))),
 			WithPermissionTier(managerTierInternal()),
 		)
 		item, err := store.Push(ctx, PushRequest{

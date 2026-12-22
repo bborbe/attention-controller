@@ -58,9 +58,12 @@ var _ = Describe("OwnerTier cold/stale task index", func() {
 
 			// POSITIVE CONTROL: over the same vault with a warm index the producer's
 			// task resolves its goal and the walk settles on the goal tier.
+			records := sessionRecordStoreWith(
+				sessionRecord("walk-session", pkg.WorkerSessionRecordRole, "goal:Cold Stale Goal"),
+			)
 			warmAware, warmAwareOK := pkg.NewOwnerTier(ledger, pkg.NewGoalScope(
 				scopeCtx, pagesOfVault(vault), fixtureTaskIndex(vault, clock),
-			)).(pkg.ProducerAwareOwnerTier)
+			), records).(pkg.ProducerAwareOwnerTier)
 			Expect(
 				warmAwareOK,
 			).To(BeTrue(), "the concrete owner tier must implement ProducerAwareOwnerTier")
@@ -83,7 +86,7 @@ var _ = Describe("OwnerTier cold/stale task index", func() {
 
 			coldAware, coldAwareOK := pkg.NewOwnerTier(ledger, pkg.NewGoalScope(
 				scopeCtx, pagesOfVault(vault), coldIndex,
-			)).(pkg.ProducerAwareOwnerTier)
+			), records).(pkg.ProducerAwareOwnerTier)
 			Expect(
 				coldAwareOK,
 			).To(BeTrue(), "the concrete owner tier must implement ProducerAwareOwnerTier")

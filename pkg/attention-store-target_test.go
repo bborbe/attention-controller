@@ -88,6 +88,9 @@ var _ = Describe("AttentionStore target routing", func() {
 			pkg.NewOwnerTier(
 				pkg.NewSessionLedgerStore(db),
 				ownerScope(),
+				sessionRecordStoreWith(
+					sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+				),
 			),
 		))
 
@@ -117,7 +120,17 @@ var _ = Describe("AttentionStore target routing", func() {
 				libtime.NewCurrentDateTime(),
 				libtime.Duration(15*60*1e9),
 				pkg.WithOwnerTier(
-					pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+					pkg.NewOwnerTier(
+						pkg.NewSessionLedgerStore(db),
+						ownerScope(),
+						sessionRecordStoreWith(
+							sessionRecord(
+								"worker-1",
+								pkg.WorkerSessionRecordRole,
+								"goal:Some Goal",
+							),
+						),
+					),
 				),
 				pkg.WithPermissionTier(&stubPermissionTier{tier: pkg.RoutineBashTierOperator}),
 			)
@@ -160,7 +173,13 @@ var _ = Describe("AttentionStore target routing", func() {
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
 			pkg.WithOwnerTier(
-				pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+				pkg.NewOwnerTier(
+					pkg.NewSessionLedgerStore(db),
+					ownerScope(),
+					sessionRecordStoreWith(
+						sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+					),
+				),
 			),
 			pkg.WithPermissionTier(&stubPermissionTier{tier: pkg.RoutineBashTierOperator}),
 		)
@@ -196,7 +215,17 @@ var _ = Describe("AttentionStore target routing", func() {
 				libtime.NewCurrentDateTime(),
 				libtime.Duration(15*60*1e9),
 				pkg.WithOwnerTier(
-					pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+					pkg.NewOwnerTier(
+						pkg.NewSessionLedgerStore(db),
+						ownerScope(),
+						sessionRecordStoreWith(
+							sessionRecord(
+								"worker-1",
+								pkg.WorkerSessionRecordRole,
+								"goal:Some Goal",
+							),
+						),
+					),
 				),
 				pkg.WithPermissionTier(&stubPermissionTier{tier: pkg.RoutineBashTierOperator}),
 			)
@@ -229,7 +258,13 @@ var _ = Describe("AttentionStore target routing", func() {
 		Expect(err).To(BeNil())
 		defer func() { Expect(db.Close()).To(BeNil()) }()
 		store := newStore(db, pkg.WithOwnerTier(
-			pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+			pkg.NewOwnerTier(
+				pkg.NewSessionLedgerStore(db),
+				ownerScope(),
+				sessionRecordStoreWith(
+					sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+				),
+			),
 		))
 
 		first, err := store.Push(ctx, push("worker-1", "dedup-1"))
@@ -261,6 +296,9 @@ var _ = Describe("AttentionStore target routing", func() {
 			pkg.NewOwnerTier(
 				pkg.NewSessionLedgerStore(db),
 				ownerScope(),
+				sessionRecordStoreWith(
+					sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+				),
 			),
 		))
 
@@ -291,7 +329,13 @@ var _ = Describe("AttentionStore target routing", func() {
 		Expect(err).To(BeNil())
 		defer func() { Expect(db.Close()).To(BeNil()) }()
 		store := newStore(db, pkg.WithOwnerTier(
-			pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), ownerScope()),
+			pkg.NewOwnerTier(
+				pkg.NewSessionLedgerStore(db),
+				ownerScope(),
+				sessionRecordStoreWith(
+					sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+				),
+			),
 		))
 
 		first, err := store.Push(ctx, push("worker-1", "dedup-1"))

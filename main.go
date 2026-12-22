@@ -461,6 +461,12 @@ type storeDeps struct {
 	// writes. It is built here rather than in the job so the registration
 	// happens exactly once, on the same default registry /metrics serves.
 	sessionRecordComparison pkg.SessionRecordComparisonMetrics
+	// sessionRecords is the ONE session-record store this process hands to the
+	// owner-tier resolver, the producer-kind resolver, the ingest sink and the
+	// HTTP routes.
+	sessionRecords pkg.SessionRecordService
+	// sessionRecordNotifier signals the record change stream.
+	sessionRecordNotifier pkg.AttentionChangeNotifier
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -494,19 +500,13 @@ func (a *application) createStoreDeps(
 	// collector panics, and a second instance would serve two counters that
 	// disagree about the same fleet.
 	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(prometheus.DefaultRegisterer)
-	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
 
-	// ⚠️ The ONE session-ledger store for this process, built here so the
-	// attention store and the HTTP server share it. A second instance would
-	// carry a second ledgerListCache — a second retained copy of every encoded
-	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
-	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreLedgerAndRecords(ctx, db)
 	if err != nil {
 		return storeDeps{}, err
 	}
-	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
 	rawStore, err := a.createAttentionStore(
-		ctx, db, livenessChecker, boardMetrics, ledger, tasks,
+		ctx, db, livenessChecker, boardMetrics, ledger, tasks, sessionRecords,
 	)
 	if err != nil {
 		return storeDeps{}, err
@@ -584,7 +584,37 @@ func (a *application) createStoreDeps(
 		// The comparison's counters ride in the deps so the job writes the same
 		// collectors /metrics serves.
 		sessionRecordComparison: sessionRecordComparison,
+		// The session-record store and its notifier ride in the deps so the
+		// routes, the ingest sink and the resolvers share one instance.
+		sessionRecords:        sessionRecords,
+		sessionRecordNotifier: sessionRecordNotifier,
 	}, nil
+}
+
+// createStoreLedgerAndRecords builds the ONE session-ledger store and the
+// session-record store the attention store reads.
+//
+// ⚠️ The ledger store is built here so the attention store and the HTTP server
+// share it: a second instance would carry a second ledgerListCache — a second
+// retained copy of every encoded row (measured 2026-12-11: `bytes.Clone` 42.79
+// MB across two caches). The session-record store is built BEFORE the attention
+// store because the owner-tier resolver the store carries reads role and owner
+// from the record.
+func (a *application) createStoreLedgerAndRecords(
+	ctx context.Context,
+	db libkv.DB,
+) (pkg.SessionLedgerStore, pkg.SessionRecordService, pkg.AttentionChangeNotifier, error) {
+	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
+	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
+	sessionRecords, sessionRecordNotifier, err := a.createSessionRecordStoreOnly(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return ledger, sessionRecords, sessionRecordNotifier, nil
 }
 
 // createAttentionStore builds the attention store.
@@ -602,6 +632,7 @@ func (a *application) createAttentionStore(
 	lostAnswers pkg.LostAnswerCounter,
 	sessionLedger pkg.SessionLedgerStore,
 	tasks pkg.TaskIndex,
+	sessionRecords pkg.SessionRecordStore,
 ) (pkg.AttentionStore, error) {
 	heartbeatWindow, err := libtime.ParseDuration(ctx, a.HeartbeatWindow)
 	if err != nil {
@@ -662,7 +693,10 @@ func (a *application) createAttentionStore(
 	// decides owns it cannot disagree. A vault-less host still gets the seam:
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
-	options = append(options, ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks))
+	options = append(
+		options,
+		ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks, sessionRecords),
+	)
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
 	return pkg.NewAttentionStore(
 		db,
@@ -1222,7 +1256,7 @@ func (a *application) createHTTPServer(
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
 
-		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
+		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps.childTokens, deps.sessionRecords, deps.sessionRecordNotifier)
 		if err != nil {
 			return err
 		}
