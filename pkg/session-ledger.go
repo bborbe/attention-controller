@@ -114,6 +114,12 @@ type SessionLedgerEntry struct {
 	// makes a row attributable: a manager reads the rows it spawned, and an
 	// orphan is a row whose spawner is gone.
 	SpawnerSessionID string `json:"spawner_session_id"`
+	// SpawnerLess marks a row spawned by a caller that HAS no session to record
+	// (the daemon's flagged tick). It is what lets an ownership check tell
+	// "no spawner" from "spawner unknown": an empty SpawnerSessionID without
+	// this marker is unattributed, not spawner-less. `omitempty` keeps every
+	// pre-existing row's wire shape byte-identical.
+	SpawnerLess bool `json:"spawner_less,omitempty"`
 	// Role is the role the spawn declared (`agent`, `manager`, `human`), empty
 	// for a row written before the field existed.
 	Role string `json:"role"`
