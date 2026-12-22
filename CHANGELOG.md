@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.173.0
 
 - feat: **an accepted board answer is now kept pending per producer session in the attention store and delivered when the session becomes reachable.** The answer and a durable pending-delivery record commit in one store transaction (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`); a recoverable blocker (busy, detached, exited, operator-held, wrapper unreachable) keeps the active answer past the delivery bound instead of reopening the card; delivery is re-attempted on the blocker's own state change (store notifier + wake channel) with the periodic sweep as recovery and a bounded exponential backoff; delivery expiry is separate from answer expiry (time-sensitive `permission`/`approve` answers expire at their validity deadline, ordinary messages stay pending); the failed backlog is reconciled before redelivery (`ReconcileBacklog`); the board exposes `pending_delivery_status` / `pending_delivery_reason`, renders an "ANSWERS AWAITING DELIVERY" section with the reason, session id and Retry, and adds `POST /api/1.0/attention/<item-id>/retry-delivery` (`pkg/handler/attention-retry-delivery.go`), which resets the schedule without re-posting the answer. Specs `030-pending-answer-delivery` and `031-board-answer-delivery-retry`. Task: 3592bbed-8ea4-4408-aab5-ac25ff78cc66
 
