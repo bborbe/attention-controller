@@ -202,7 +202,7 @@ var _ = Describe("sweepGateDaemonWaker", func() {
 		defer server.Close()
 
 		line, err := NewSweepGateDaemonWaker(server.URL).Wake(
-			context.Background(), "My Goal", "/Users/bborbe/Documents/Obsidian/private-personal",
+			context.Background(), "My Goal", "/vaults/private-personal",
 		)
 
 		Expect(err).To(BeNil())
@@ -214,7 +214,7 @@ var _ = Describe("sweepGateDaemonWaker", func() {
 		Expect(gotType).To(Equal("application/json"))
 		Expect(
 			gotBody,
-		).To(MatchJSON(`{"subject":"My Goal","vault":"/Users/bborbe/Documents/Obsidian/private-personal"}`))
+		).To(MatchJSON(`{"subject":"My Goal","vault":"/vaults/private-personal"}`))
 	})
 
 	// A daemon that cannot answer is an ERROR, never an empty wake line: an empty
