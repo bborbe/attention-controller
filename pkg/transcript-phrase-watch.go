@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -112,10 +113,11 @@ func NewTranscriptPhraseTailer(
 	now libtime.CurrentDateTimeGetter,
 ) TranscriptPhraseTailer {
 	return &transcriptPhraseTailer{
-		root:      root,
-		statePath: statePath,
-		phrases:   phrases,
-		now:       now,
+		root:         root,
+		statePath:    statePath,
+		phrases:      phrases,
+		now:          now,
+		confirmCache: map[string]transcriptConfirmCacheEntry{},
 	}
 }
 
@@ -124,6 +126,25 @@ type transcriptPhraseTailer struct {
 	statePath string
 	phrases   []string
 	now       libtime.CurrentDateTimeGetter
+
+	// confirmMu guards confirmCache. The cache is per-process and survives
+	// across scans: an appended window is confirmed by walking only the bytes
+	// added since the last confirm, not the whole transcript from zero.
+	confirmMu    sync.Mutex
+	confirmCache map[string]transcriptConfirmCacheEntry
+}
+
+// transcriptConfirmCacheEntry is where the last confirm left one transcript:
+// the byte offset after the last complete line it walked, and the two-turn
+// window as of that offset.
+//
+// ⚠️ It is valid only while the bytes before offset are unchanged. Transcripts
+// are append-only and the stored offsets already rest on that assumption (a
+// file shorter than its stored offset is re-read from zero), so an entry is
+// discarded whenever the next window starts before its offset.
+type transcriptConfirmCacheEntry struct {
+	offset   int64
+	progress transcriptConfirmProgress
 }
 
 // Scan is one pass over every transcript under the root.
@@ -161,6 +182,7 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 		}
 		hits = append(hits, fileHits...)
 	}
+	t.pruneConfirmCache(targets)
 
 	if err := saveTranscriptPhraseWatchState(ctx, t.statePath, state); err != nil {
 		return nil, errors.Wrap(ctx, err, "save transcript watch state failed")
@@ -226,14 +248,20 @@ func (t *transcriptPhraseTailer) scanFile(
 	return hits, nil
 }
 
-// confirm re-reads the whole transcript and returns the occurrences that carry
-// all four discriminators, newest last.
+// confirm walks the transcript and returns the occurrences that carry all four
+// discriminators, newest last.
 //
 // ⚠️ `minOffset` is load-bearing. The scan above only decides whether to look;
-// this function then walks the WHOLE file, so without the bound it would also
+// this function then walks the file, so without the bound it would also
 // re-report every occurrence that predates this run — the false positive the
 // Python engine measured on its first armed run, from a session that merely
 // quoted the phrase.
+//
+// The walk resumes from the offset and two-turn window the previous confirm
+// left for this transcript, so an appended window costs only the bytes added
+// since then. The first confirm for a transcript, and any confirm after the
+// file shrank or the window starts before the cached offset, still walks from
+// byte zero to rebuild the window.
 //
 // The four discriminators, all required:
 //
@@ -249,22 +277,79 @@ func (t *transcriptPhraseTailer) confirm(
 	state *transcriptPhraseWatchState,
 ) (TranscriptPhraseHits, error) {
 	session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	progress := &transcriptConfirmProgress{}
+	startOffset, progress := t.confirmStart(path, minOffset)
+	lastComplete := startOffset
 	hits := TranscriptPhraseHits{}
-	err := forEachTranscriptLine(ctx, path, func(start int64, raw []byte) {
-		record, ok := decodeTranscriptRecord(raw)
-		if !ok {
-			return
+	err := forEachTranscriptLine(ctx, path, startOffset, func(start int64, raw []byte) {
+		if record, ok := decodeTranscriptRecord(raw); ok {
+			hits = append(
+				hits,
+				t.confirmRecord(path, session, start, minOffset, record, progress, state)...,
+			)
 		}
-		hits = append(
-			hits,
-			t.confirmRecord(path, session, start, minOffset, record, progress, state)...,
-		)
+		// A trailing partial line is left for the next confirm: the cached
+		// offset stops at the last complete line so the completed line is
+		// walked whole rather than from its middle.
+		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+			lastComplete = start + int64(len(raw))
+		}
 	})
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "confirm transcript '%s' failed", path)
 	}
+	t.storeConfirmProgress(path, lastComplete, *progress)
 	return hits, nil
+}
+
+// confirmStart returns the offset and two-turn window a confirm resumes from:
+// the cached position when the new window starts at or after it, otherwise the
+// start of the file with an empty window.
+func (t *transcriptPhraseTailer) confirmStart(
+	path string,
+	minOffset int64,
+) (int64, *transcriptConfirmProgress) {
+	progress := &transcriptConfirmProgress{}
+	t.confirmMu.Lock()
+	entry, found := t.confirmCache[path]
+	t.confirmMu.Unlock()
+	if !found || entry.offset <= 0 || entry.offset > minOffset {
+		return 0, progress
+	}
+	resumed := entry.progress
+	return entry.offset, &resumed
+}
+
+// storeConfirmProgress records where this confirm stopped walking.
+func (t *transcriptPhraseTailer) storeConfirmProgress(
+	path string,
+	offset int64,
+	progress transcriptConfirmProgress,
+) {
+	t.confirmMu.Lock()
+	defer t.confirmMu.Unlock()
+	if t.confirmCache == nil {
+		t.confirmCache = map[string]transcriptConfirmCacheEntry{}
+	}
+	t.confirmCache[path] = transcriptConfirmCacheEntry{offset: offset, progress: progress}
+}
+
+// pruneConfirmCache drops entries for transcripts that are no longer targets,
+// so a deleted session does not stay in the map for the process's lifetime.
+func (t *transcriptPhraseTailer) pruneConfirmCache(targets []string) {
+	t.confirmMu.Lock()
+	defer t.confirmMu.Unlock()
+	if len(t.confirmCache) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(targets))
+	for _, path := range targets {
+		live[path] = struct{}{}
+	}
+	for path := range t.confirmCache {
+		if _, ok := live[path]; !ok {
+			delete(t.confirmCache, path)
+		}
+	}
 }
 
 // transcriptConfirmProgress is the two-turn window the discriminators need: did
@@ -351,10 +436,12 @@ func (t *transcriptPhraseTailer) matchingHits(
 	return hits
 }
 
-// forEachTranscriptLine visits every line of a transcript with its byte offset.
+// forEachTranscriptLine visits every line of a transcript starting at offset
+// with its absolute byte offset.
 func forEachTranscriptLine(
 	ctx context.Context,
 	path string,
+	offset int64,
 	visit func(start int64, raw []byte),
 ) error {
 	file, err := os.Open(path)
@@ -362,8 +449,13 @@ func forEachTranscriptLine(
 		return errors.Wrapf(ctx, err, "open transcript '%s' failed", path)
 	}
 	defer file.Close()
+	if offset > 0 {
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return errors.Wrapf(ctx, err, "seek transcript '%s' failed", path)
+		}
+	}
 	reader := bufio.NewReaderSize(file, 64*1024)
-	var position int64
+	position := offset
 	for {
 		raw, readErr := reader.ReadBytes('\n')
 		if len(raw) > 0 {
