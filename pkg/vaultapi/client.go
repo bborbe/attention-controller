@@ -100,6 +100,11 @@ type TaskFilter struct {
 	// A caller that cannot tolerate a cached set asks for it; the cost is a
 	// full rebuild, so it is not the default.
 	Fresh bool
+	// Fields projects each row to the named JSON fields vault-api serves,
+	// cutting the payload and decode to what the caller reads. Every name must
+	// be a served TaskItem JSON field: vault-api refuses an unknown name with
+	// 400 unknown_field. Empty sends no projection and receives every field.
+	Fields []string
 }
 
 // TaskItem is one task page as vault-api's list endpoint reports it.
@@ -444,6 +449,9 @@ func (c *client) ListTasks(ctx context.Context, filter TaskFilter) ([]TaskItem, 
 	}
 	if filter.Fresh {
 		query.Set("fresh", "1")
+	}
+	if len(filter.Fields) > 0 {
+		query.Set("fields", strings.Join(filter.Fields, ","))
 	}
 	response, err := getJSON[listResponse[TaskItem]](ctx, c, "/api/v1/tasks", query)
 	if err != nil {

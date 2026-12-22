@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **who-needs-me reads the vault task list as a `fields=path,status` projection instead of full rows.** `whoNeedsMeCaches.taskStatuses` only keeps each task's `path` and `status`, yet listed every field of every task row in the vault (the unfiltered task list is ~20 MB). `TaskFilter` gains `Fields []string`, `ListTasks` sends it as the `fields` query parameter (comma-joined, omitted when empty), and who-needs-me asks for `path,status` — the same list, a fraction of the payload and decode. Tests: `pkg/vaultapi/client_test.go`, `pkg/who-needs-me-latency_internal_test.go`. Change set: `pkg/vaultapi/client.go`, `pkg/vaultapi/client_test.go`, `pkg/who-needs-me-cache.go`, `pkg/who-needs-me-latency_internal_test.go`, `CHANGELOG.md`. Task: f72b4082-8992-4c53-8f50-2a8fe14991b7
+
 ## v0.173.2
 
 - fix: the SC1 measurement script reads the vault from `~/vaults`, where it now lives
