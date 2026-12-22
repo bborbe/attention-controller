@@ -266,8 +266,10 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 			writePy(scripts, "session-scope.py", `print('{"self_goals":["GoalA"]}')`)
 			writePy(scripts, "owner.py",
 				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
-			writePy(scripts, "deliver-message.py",
-				"import sys\nopen('"+delivered+"','a').write(' '.join(sys.argv[1:])+'\\n')\n")
+			wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
+			Expect(os.WriteFile(wrapper,
+				[]byte("#!/bin/sh\necho \"$@\" >> '"+delivered+"'\n"), 0o755)).To(Succeed())
+			setEnv("CLAUDE_WRAPPER_BIN", wrapper)
 			store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
 			setEnv("ATTENTION_STORE_URL", store.URL)
 
@@ -311,7 +313,9 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 			writePy(scripts, "session-scope.py", `print('{"self_goals":["GoalA"]}')`)
 			writePy(scripts, "owner.py",
 				"print('goal')\nprint('\\t'.join(('goal','owner','manager','mgr1','loop')))\n")
-			writePy(scripts, "deliver-message.py", "import sys\nsys.exit(1)\n")
+			wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
+			Expect(os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 1\n"), 0o755)).To(Succeed())
+			setEnv("CLAUDE_WRAPPER_BIN", wrapper)
 			store := startStore(http.StatusCreated, fmt.Sprintf(`{"item_id":%q}`, itemID))
 			setEnv("ATTENTION_STORE_URL", store.URL)
 

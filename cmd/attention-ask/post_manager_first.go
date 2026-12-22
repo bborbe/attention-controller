@@ -794,10 +794,11 @@ func fleetManagerSID() string {
 	return bestSID
 }
 
-// deliverToManager delivers a refused question via deliver-message.py,
-// returning "delivered" / "refused" / "unknown" / "no-address".
+// deliverToManager delivers a refused question via claude-wrapper
+// deliver-message, returning "delivered" / "refused" / "unknown" /
+// "no-address".
 func deliverToManager(
-	managerSID, payload, reason, tag, worker, dedupKey, scriptsDir string,
+	managerSID, payload, reason, tag, worker, dedupKey string,
 ) string {
 	address := managerSID
 	if address == "" {
@@ -817,19 +818,18 @@ func deliverToManager(
 			worker, dedupKey, worker, dedupKey,
 		)
 	}
-	if scriptsDir == "" {
-		return "unknown"
-	}
-	script := filepath.Join(scriptsDir, "deliver-message.py")
-	if _, err := os.Stat(script); err != nil {
+	binary, ok := managerGuardBinary()
+	if !ok {
 		return "unknown"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext( // #nosec G204 G702 -- fixed binary name, script path and literal flags
+	// #nosec G204 G702 -- resolved binary, literal argv, no shell: the payload is
+	// one argv element and never interpreted.
+	cmd := exec.CommandContext(
 		ctx,
-		"python3",
-		script,
+		binary,
+		"deliver-message",
 		"--session-id",
 		address,
 		"--text",
@@ -857,16 +857,15 @@ func refuseAndRoute(
 	roundSeconds int,
 	payload, tag string,
 	out io.Writer,
-	scriptsDir string,
 ) int {
 	delivery := deliverToManager(
-		managerSID, payload, reason, tag, producerID, dedupKey, scriptsDir,
+		managerSID, payload, reason, tag, producerID, dedupKey,
 	)
 	if delivery != "delivered" {
 		fleet := fleetManagerSID()
 		if fleet != "" && fleet != managerSID {
 			delivery = deliverToManager(
-				fleet, payload, reason, tag, producerID, dedupKey, scriptsDir,
+				fleet, payload, reason, tag, producerID, dedupKey,
 			)
 		}
 	}
@@ -919,7 +918,6 @@ func applyManagerFirstGate(
 			body.Payload,
 			tag,
 			out,
-			scriptsDir,
 		); code != 0 {
 			return code
 		}
