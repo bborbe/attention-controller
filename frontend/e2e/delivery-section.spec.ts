@@ -49,6 +49,4 @@ test("a long undelivered backlog never covers a card", async ({ page, request, s
   const saved = (await first.locator(".delivery-saved").boundingBox())!;
   const reason = (await first.locator(".delivery-reason").boundingBox())!;
   expect(reason.x).toBeGreaterThan(saved.x + saved.width);
-
-  if (process.env.E2E_SCREENSHOT) await page.screenshot({ path: process.env.E2E_SCREENSHOT });
 });
