@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -329,4 +330,86 @@ func sweepGateDigestSlug(subject string) string {
 		return "subject"
 	}
 	return slug
+}
+
+// NewSweepGateDaemonWaker builds the manager-wake emitter over the daemon's wake
+// route.
+//
+// ⚠️ It replaces the exec of `python3 scripts/manager-wake.py` — a script
+// claude-supervisor deleted on 2026-12-12 (v0.474.0) — with the daemon's own Go
+// wake (`sweepgate.Config.Wake` → `pkg.NewWakeFunc` → `pkg.RunWake`), the same
+// function the daemon's sweep gate tick runs. The daemon owns the WezTerm panes
+// and the wake wiring, so the wake decision stays in one place, and the caller
+// only records the wake's one-line result.
+func NewSweepGateDaemonWaker(baseURL string) SweepGateWaker {
+	return &sweepGateDaemonWaker{baseURL: baseURL}
+}
+
+type sweepGateDaemonWaker struct {
+	baseURL string
+}
+
+// Wake runs the daemon's wake for one subject and returns its one-line result.
+//
+// The bound is the wake's own (60 s): a pane wake types one prompt and returns,
+// and the daemon's route clears the server write deadline for it.
+func (w *sweepGateDaemonWaker) Wake(
+	ctx context.Context,
+	subject string,
+	vault string,
+) (string, error) {
+	callCtx, cancel := context.WithTimeout(ctx, sweepGateWakeTimeout)
+	defer cancel()
+	payload, err := json.Marshal(struct {
+		Subject string `json:"subject"`
+		Vault   string `json:"vault"`
+	}{Subject: subject, Vault: vault})
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "encode wake request failed")
+	}
+	const path = "/api/1.0/sweep/wake"
+	req, err := http.NewRequestWithContext(
+		callCtx,
+		http.MethodPost,
+		strings.TrimRight(w.baseURL, "/")+path,
+		bytes.NewReader(payload),
+	)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "build wake request failed")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "call daemon %s failed", path)
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, sweepGateDaemonBodyLimit))
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "read daemon response %s failed", path)
+	}
+	sweepGateNotifyInfof(
+		"job=%s action=daemon_call path=%s status=%d bytes=%d",
+		sweepGateNotifyJobName,
+		path,
+		resp.StatusCode,
+		len(body),
+	)
+	if resp.StatusCode != http.StatusOK {
+		return "", errors.Errorf(
+			ctx,
+			"daemon answered %d for %s: %s",
+			resp.StatusCode,
+			path,
+			sweepGateCollapse(string(body), ";", sweepGateNotifyOutputLimit),
+		)
+	}
+	var answer struct {
+		Line string `json:"line"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return "", errors.Wrapf(ctx, err, "decode daemon response %s failed", path)
+	}
+	return answer.Line, nil
 }
