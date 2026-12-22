@@ -162,6 +162,73 @@ var _ = Describe("SessionLedgerListHandler", func() {
 		}
 	})
 
+	// ⚠️ The tick projection is the second closed set: the five fields
+	// claude-supervisor's FlaggedTick decodes, and nothing else. It must return
+	// the whole population, with `ended_at` present only on rows that have one
+	// (it is `omitempty`, so an open row carries four keys, not five).
+	It("returns the whole population reduced to the five tick fields", func() {
+		open := storedLedgerRow(handlerLedgerSessionID)
+		open.Status = "running"
+		Expect(store.Post(ctx, open)).To(BeNil())
+		ended := storedLedgerRow(handlerLedgerSecondSessionID)
+		ended.Status = "done"
+		endedAt := mustParseLedgerTime("2026-10-13T11:00:00Z")
+		ended.EndedAt = &endedAt
+		Expect(store.Post(ctx, ended)).To(BeNil())
+
+		rec := listURL(
+			handler.NewSessionLedgerListHandler(store, counter),
+			"/api/1.0/session-ledger?fields=session_id,label,status,spawned_at,ended_at",
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+
+		var rows []map[string]json.RawMessage
+		Expect(json.Unmarshal(rec.Body.Bytes(), &rows)).To(BeNil())
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			Expect(row).To(HaveKey("session_id"))
+			Expect(row).To(HaveKey("label"))
+			Expect(row).To(HaveKey("status"))
+			Expect(row).To(HaveKey("spawned_at"))
+			for key := range row {
+				Expect(pkg.SessionLedgerTickProjectionFields).To(ContainElement(key))
+			}
+			Expect(row).NotTo(HaveKey("result"))
+			Expect(row).NotTo(HaveKey("agent_id"))
+		}
+		withEnd := 0
+		for _, row := range rows {
+			if _, ok := row["ended_at"]; ok {
+				withEnd++
+			}
+		}
+		Expect(withEnd).To(Equal(1))
+	})
+
+	It("accepts the tick fields in any order and counts the projection", func() {
+		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
+		target := handler.NewSessionLedgerListHandler(store, counter)
+
+		rec := listURL(
+			target,
+			"/api/1.0/session-ledger?fields=ended_at,spawned_at,status,label,session_id",
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Body.String()).To(ContainSubstring(handlerLedgerSessionID))
+		Expect(counter.LedgerProjectionRequestsTotalCounterIncCallCount()).To(Equal(1))
+	})
+
+	It("refuses a fields value that is neither closed set", func() {
+		for _, value := range []string{"session_id,label,status", "session_id,label,status,spawned_at", "session_id,agent_id,status,spawned_at,ended_at"} {
+			rec := listURL(
+				handler.NewSessionLedgerListHandler(store, counter),
+				"/api/1.0/session-ledger?fields="+value,
+			)
+			Expect(rec.Code).To(Equal(http.StatusBadRequest), value)
+			Expect(rec.Body.String()).To(ContainSubstring("session_id,label,status,spawned_at,ended_at"))
+		}
+	})
+
 	It("accepts the six fields in any order and with repetition", func() {
 		Expect(store.Post(ctx, storedLedgerRow(handlerLedgerSessionID))).To(BeNil())
 
