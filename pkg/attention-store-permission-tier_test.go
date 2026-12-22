@@ -95,8 +95,11 @@ var _ = Describe("AttentionStore permission-tier routing", func() {
 	// SC1 — a manager-tier permission gate consults the classifier and keeps its
 	// structural owner.
 	It("keeps a manager-tier permission gate on its goal and consults the classifier", func() {
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`), timeout))
+		store := newStore(pkg.NewPermissionTierer(
+			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
+		))
 
 		item := push(store, "Bash: ls -la")
 
@@ -112,8 +115,11 @@ var _ = Describe("AttentionStore permission-tier routing", func() {
 	// (`Bash` → ownership, `Edit`/`Write` → operator) passes every probe above;
 	// this one fails it, because a manager-tier `Edit` must stay on the goal.
 	It("keeps a manager-tier Edit gate on its goal, not on the operator", func() {
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`), timeout))
+		store := newStore(pkg.NewPermissionTierer(
+			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
+		))
 
 		item := push(store, "Edit: /Users/example/workspace/settings.json")
 
@@ -131,13 +137,15 @@ var _ = Describe("AttentionStore permission-tier routing", func() {
 			argvFile := filepath.Join(dir, "argv")
 			script := writeFakeClassifier(dir, marker, fmt.Sprintf(
 				`printf '%%s\n' "$0" "$@" > '%s'
-case "$2" in
+case "$3" in
   Edit:*) echo '{"tier":"operator"}' ;;
   *) echo '{"tier":"manager"}' ;;
 esac`,
 				argvFile,
 			))
-			store := newStore(pkg.NewPermissionTierer("/bin/sh", nil, script, timeout))
+			store := newStore(pkg.NewPermissionTierer(
+				script, []string{pkg.RoutineBashClassifierSubcommand}, timeout,
+			))
 			payload := "Edit: /Users/example/workspace/settings.json"
 
 			item := push(store, payload)
@@ -150,6 +158,7 @@ esac`,
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.Split(strings.TrimSpace(string(argv)), "\n")).To(Equal([]string{
 				script,
+				pkg.RoutineBashClassifierSubcommand,
 				"--payload",
 				payload,
 			}), "the bridge must pass the card's own payload, not a hardcoded `--tool Bash`")
@@ -163,8 +172,11 @@ esac`,
 	// command — raised from a goal-owned session must reach the operator, and a
 	// tool-name-switching build would leave it on the manager.
 	It("sends an operator-tier Bash gate to the operator despite the goal owner", func() {
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`), timeout))
+		store := newStore(pkg.NewPermissionTierer(
+			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
+		))
 
 		item := push(store, "Bash: cat ~/.claude/.credentials.json")
 
@@ -175,8 +187,11 @@ esac`,
 	})
 
 	It("sends an operator-tier Write gate to the operator", func() {
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`), timeout))
+		store := newStore(pkg.NewPermissionTierer(
+			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
+		))
 
 		item := push(store, "Write: /Users/example/workspace/notes.md")
 
@@ -188,8 +203,11 @@ esac`,
 	// SC3 — undetermined is the operator, and the classifier was consulted.
 	DescribeTable("sends an undetermined verdict to the operator after consulting the classifier",
 		func(body string) {
-			store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-				writeFakeClassifier(dir, marker, body), timeout))
+			store := newStore(pkg.NewPermissionTierer(
+				writeFakeClassifier(dir, marker, body),
+				[]string{pkg.RoutineBashClassifierSubcommand},
+				timeout,
+			))
 
 			item := push(store, "Edit: /Users/example/workspace/settings.json")
 
@@ -204,9 +222,13 @@ esac`,
 	)
 
 	It("sends a timed-out classifier to the operator after consulting it", func() {
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
+		// 1 s rather than a few hundred ms: the fake writes its marker first, and a
+		// loaded suite can delay the child's start past a tighter deadline.
+		store := newStore(pkg.NewPermissionTierer(
 			writeFakeClassifier(dir, marker, `sleep 10; echo '{"tier":"manager"}'`),
-			200*time.Millisecond))
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			time.Second,
+		))
 
 		item := push(store, "Bash: ls -la")
 
@@ -215,9 +237,12 @@ esac`,
 		Expect(markerLines(marker)).To(Equal(1))
 	})
 
-	It("sends a missing classifier script to the operator", func() {
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			filepath.Join(dir, "absent", "permission-tier.py"), timeout))
+	It("sends a missing classifier binary to the operator", func() {
+		store := newStore(pkg.NewPermissionTierer(
+			filepath.Join(dir, "absent", "claude-wrapper"),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
+		))
 
 		item := push(store, "Bash: ls -la")
 
@@ -229,17 +254,11 @@ esac`,
 	It(
 		"sends a permission gate to the operator with the classifier off, spawning no subprocess",
 		func() {
-			home := GinkgoT().TempDir()
-			GinkgoT().Setenv("HOME", home)
-			// A classifier IS installed at the default path; only the setting keeps it
-			// from running, so an off switch that silently built the client would show
-			// up as a marker.
-			installed := filepath.Join(home, ".claude", "plugins", "marketplaces",
-				"claude-supervisor", "scripts", "permission-tier.py")
-			Expect(os.MkdirAll(filepath.Dir(installed), 0o700)).To(Succeed())
-			Expect(os.WriteFile(installed, []byte(fmt.Sprintf(
-				"#!/bin/sh\necho run >> '%s'\necho '{\"tier\":\"manager\"}'\n", marker,
-			)), 0o600)).To(Succeed())
+			// A fake classifier sits at a path the resolver would accept; only the
+			// setting keeps it from running, so an off switch that silently built the
+			// client would show up as a marker.
+			installed := writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`)
+			Expect(installed).To(BeAnExistingFile())
 
 			tierer := pkg.NewDefaultPermissionTierer(pkg.RoutineBashClassifierOff)
 			Expect(tierer).To(BeNil(), "off must resolve to no tierer, not a typed-nil one")
@@ -256,8 +275,11 @@ esac`,
 	It("leaves every other interrupt class untouched", func() {
 		// A non-permission card must not consult the classifier at all: the
 		// injection is scoped to the permission class.
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`), timeout))
+		store := newStore(pkg.NewPermissionTierer(
+			writeFakeClassifier(dir, marker, `echo '{"tier":"operator"}'`),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			timeout,
+		))
 
 		item, err := store.Push(ctx, pkg.PushRequest{
 			ProducerID:      worker,

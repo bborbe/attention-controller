@@ -133,8 +133,11 @@ var _ = Describe("operator-tier permission card", func() {
 	It("still answers the same gate at manager tier (positive control)", func() {
 		dir := GinkgoT().TempDir()
 		marker := filepath.Join(dir, "runs")
-		store := newStore(pkg.NewPermissionTierer("/bin/sh", nil,
-			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`), 5*time.Second))
+		store := newStore(pkg.NewPermissionTierer(
+			writeFakeClassifier(dir, marker, `echo '{"tier":"manager"}'`),
+			[]string{pkg.RoutineBashClassifierSubcommand},
+			5*time.Second,
+		))
 		item := pushPermission(store, "Bash: ls -la", "perm-manager")
 		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")),
 			"a manager-tier verdict falls through to the structural owner")

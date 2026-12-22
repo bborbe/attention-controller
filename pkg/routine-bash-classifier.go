@@ -22,22 +22,20 @@ import (
 
 const (
 	// RoutineBashClassifierDefault is the classifier the Bash rule runs when the
-	// setting is empty: claude-supervisor's own permission classifier in the
-	// marketplace clone. ⚠️ The clone, not the versioned plugin cache: a fixed
-	// cache path pins the release it was written against, and the clone moves
-	// the script and the allowlist it loads together.
-	RoutineBashClassifierDefault = "~/.claude/plugins/marketplaces/claude-supervisor/scripts/permission-tier.py"
+	// setting is empty: claude-wrapper's permission-tier subcommand. The
+	// marketplace clone's scripts/permission-tier.py was deleted
+	// (claude-supervisor e0f2dbecb, 2026-12-21) and replaced by this Go
+	// subcommand, so the default is the stable Homebrew cask symlink the
+	// launchd job's PATH already resolves.
+	RoutineBashClassifierDefault = "/opt/homebrew/bin/claude-wrapper"
+
+	// RoutineBashClassifierSubcommand is the claude-wrapper subcommand that
+	// rates a tool call: `--payload <Tool: text>` for a stored card, or
+	// `--tool Bash --input -` with the command on stdin.
+	RoutineBashClassifierSubcommand = "permission-tier"
 
 	// RoutineBashClassifierOff disables the Bash rule — the rollback.
 	RoutineBashClassifierOff = "off"
-
-	// RoutineBashClassifierInterpreter runs the classifier. The script is not
-	// executable, so it is run through the interpreter the sibling jobs use.
-	RoutineBashClassifierInterpreter = "/usr/bin/python3"
-
-	// routineBashClassifierIsolated runs python in isolated mode: no PYTHON*
-	// environment, no user site-packages, and no script directory on sys.path.
-	routineBashClassifierIsolated = "-I"
 
 	// RoutineBashClassifierTimeout is the most one gate can delay a settle cycle.
 	RoutineBashClassifierTimeout = 5 * time.Second
@@ -88,50 +86,46 @@ type PermissionTierer interface {
 
 // NewRoutineBashClassifier creates the exec client.
 //
-// The interpreter, its own flags and the script are injected so a spec can
-// drive the real exec path against a fake classifier.
+// The binary and its fixed leading arguments (the `permission-tier` subcommand)
+// are injected so a spec can drive the real exec path against a fake classifier.
 func NewRoutineBashClassifier(
-	interpreter string,
-	interpreterArgs []string,
-	script string,
+	binary string,
+	binaryArgs []string,
 	timeout time.Duration,
 ) RoutineBashClassifier {
-	return newRoutineBashClassifier(interpreter, interpreterArgs, script, timeout)
+	return newRoutineBashClassifier(binary, binaryArgs, timeout)
 }
 
 // newRoutineBashClassifier builds the concrete client, so one construction can
 // serve both interfaces the type implements.
 func newRoutineBashClassifier(
-	interpreter string,
-	interpreterArgs []string,
-	script string,
+	binary string,
+	binaryArgs []string,
 	timeout time.Duration,
 ) *routineBashClassifier {
 	return &routineBashClassifier{
-		interpreter:     interpreter,
-		interpreterArgs: append([]string(nil), interpreterArgs...),
-		script:          script,
-		timeout:         timeout,
+		binary:     binary,
+		binaryArgs: append([]string(nil), binaryArgs...),
+		timeout:    timeout,
 	}
 }
 
 type routineBashClassifier struct {
-	interpreter     string
-	interpreterArgs []string
-	script          string
-	timeout         time.Duration
+	binary     string
+	binaryArgs []string
+	timeout    time.Duration
 }
 
-// Classify runs `<interpreter> <script> --tool Bash --input -` with the command
+// Classify runs `<binary> <binaryArgs…> --tool Bash --input -` with the command
 // on stdin.
 //
 // ⚠️ The command is a headless child's text, so it reaches the classifier only
 // on stdin — never in argv, never through a shell.
 func (c *routineBashClassifier) Classify(ctx context.Context, command string) (string, error) {
-	return c.run(ctx, []string{c.script, "--tool", "Bash", "--input", "-"}, command)
+	return c.run(ctx, []string{"--tool", "Bash", "--input", "-"}, command)
 }
 
-// ClassifyPayload runs `<interpreter> <script> --payload <payload>`.
+// ClassifyPayload runs `<binary> <binaryArgs…> --payload <payload>`.
 //
 // ⚠️ The payload goes on argv, unlike a Bash command: `--payload` has no stdin
 // form, and a card payload is bounded — the classifier itself rates a payload
@@ -142,11 +136,11 @@ func (c *routineBashClassifier) ClassifyPayload(
 	ctx context.Context,
 	payload string,
 ) (string, error) {
-	return c.run(ctx, []string{c.script, "--payload", payload}, "")
+	return c.run(ctx, []string{"--payload", payload}, "")
 }
 
-// run executes the classifier with argv after the interpreter and its flags,
-// feeding stdin, and reads the one JSON verdict it prints.
+// run executes the classifier with argv after the binary and its fixed leading
+// arguments, feeding stdin, and reads the one JSON verdict it prints.
 func (c *routineBashClassifier) run(
 	ctx context.Context,
 	argv []string,
@@ -154,12 +148,12 @@ func (c *routineBashClassifier) run(
 ) (string, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	full := make([]string, 0, len(c.interpreterArgs)+len(argv))
-	full = append(full, c.interpreterArgs...)
+	full := make([]string, 0, len(c.binaryArgs)+len(argv))
+	full = append(full, c.binaryArgs...)
 	full = append(full, argv...)
-	// #nosec G204 -- the interpreter and the script are operator configuration;
+	// #nosec G204 -- the binary and its subcommand are operator configuration;
 	// the gate-supplied command is stdin and the payload is stored card text.
-	cmd := exec.CommandContext(commandCtx, c.interpreter, full...)
+	cmd := exec.CommandContext(commandCtx, c.binary, full...)
 	cmd.Env = childEnv()
 	cmd.Stdin = strings.NewReader(stdin)
 	stdout := &cappedBuffer{limit: routineBashClassifierOutputCap}
@@ -246,36 +240,48 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ResolveRoutineBashClassifier turns the setting into the classifier path, or ""
-// when the Bash rule is disabled.
-//
-// Empty is the default (the marketplace clone); `off` disables the rule; a path
-// that does not exist disables it too and logs one startup warning, because a
-// host without claude-supervisor installed has nothing to classify with and
-// refusing to boot over it would take the board down.
-func ResolveRoutineBashClassifier(setting string) string {
+// routineBashClassifierPath resolves setting to the classifier path, or "" with
+// the reason it is disabled ("off", "not-absolute" or "missing"). It logs
+// nothing, so the availability metric can resolve on every scrape.
+func routineBashClassifierPath(setting string) (string, string) {
 	if setting == RoutineBashClassifierOff {
-		return ""
+		return "", "off"
 	}
 	if setting == "" {
 		setting = RoutineBashClassifierDefault
 	}
 	path := expandHome(setting)
 	if !filepath.IsAbs(path) {
-		glog.Warningf(
-			"job=attention-watcher action=routine_bash_classifier_disabled reason=not-absolute path=%q",
-			path,
-		)
-		return ""
+		return "", "not-absolute"
 	}
 	if _, err := os.Stat(path); err != nil {
-		glog.Warningf(
-			"job=attention-watcher action=routine_bash_classifier_disabled reason=missing path=%q",
-			path,
-		)
-		return ""
+		return "", "missing"
 	}
-	return path
+	return path, ""
+}
+
+// ResolveRoutineBashClassifier turns the setting into the classifier path, or ""
+// when the Bash rule is disabled.
+//
+// Empty is the default (claude-wrapper); `off` disables the rule; a path that
+// does not exist disables it too and logs one startup warning, because a host
+// without claude-wrapper installed has nothing to classify with and refusing to
+// boot over it would take the board down.
+func ResolveRoutineBashClassifier(setting string) string {
+	path, reason := routineBashClassifierPath(setting)
+	if path != "" || reason == "off" {
+		return path
+	}
+	logPath := setting
+	if logPath == "" {
+		logPath = RoutineBashClassifierDefault
+	}
+	glog.Warningf(
+		"job=attention-watcher action=routine_bash_classifier_disabled reason=%s path=%q",
+		reason,
+		expandHome(logPath),
+	)
+	return ""
 }
 
 // NewDefaultRoutinePolicy builds the settle arm's production policy from the
@@ -291,9 +297,8 @@ func NewDefaultRoutinePolicy(setting string) RoutinePolicy {
 		nil,
 		WithRoutineBashClassifier(
 			NewRoutineBashClassifier(
-				RoutineBashClassifierInterpreter,
-				[]string{routineBashClassifierIsolated},
 				path,
+				[]string{RoutineBashClassifierSubcommand},
 				RoutineBashClassifierTimeout,
 			),
 			libtime.NewCurrentDateTime(),
@@ -303,15 +308,14 @@ func NewDefaultRoutinePolicy(setting string) RoutinePolicy {
 
 // NewPermissionTierer creates the payload-classifying client.
 //
-// The interpreter, its own flags and the script are injected so a spec can
-// drive the real exec path — argv included — against a fake classifier.
+// The binary and its fixed leading arguments are injected so a spec can drive
+// the real exec path — argv included — against a fake classifier.
 func NewPermissionTierer(
-	interpreter string,
-	interpreterArgs []string,
-	script string,
+	binary string,
+	binaryArgs []string,
 	timeout time.Duration,
 ) PermissionTierer {
-	return newRoutineBashClassifier(interpreter, interpreterArgs, script, timeout)
+	return newRoutineBashClassifier(binary, binaryArgs, timeout)
 }
 
 // NewDefaultPermissionTierer builds the store's permission tierer from the same
@@ -328,9 +332,8 @@ func NewDefaultPermissionTierer(setting string) PermissionTierer {
 		return nil
 	}
 	return newRoutineBashClassifier(
-		RoutineBashClassifierInterpreter,
-		[]string{routineBashClassifierIsolated},
 		path,
+		[]string{RoutineBashClassifierSubcommand},
 		RoutineBashClassifierTimeout,
 	)
 }

@@ -41,12 +41,13 @@ func bashQuestion(requestID string, command string) []byte {
 	return raw
 }
 
-// writeFakeClassifier writes a /bin/sh fake classifier that appends one line to
-// marker per run, then runs body.
+// writeFakeClassifier writes an executable /bin/sh fake classifier that appends
+// one line to marker per run, then runs body. It stands in for the
+// claude-wrapper binary and is invoked with the permission-tier subcommand.
 func writeFakeClassifier(dir string, marker string, body string) string {
-	script := filepath.Join(dir, "permission-tier.sh")
+	script := filepath.Join(dir, "claude-wrapper")
 	content := fmt.Sprintf("#!/bin/sh\necho run >> '%s'\n%s\n", marker, body)
-	Expect(os.WriteFile(script, []byte(content), 0o600)).To(Succeed())
+	Expect(os.WriteFile(script, []byte(content), 0o755)).To(Succeed())
 	return script
 }
 
@@ -111,7 +112,9 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 
 	newJob := func(script string) pkg.RoutineGateSettleJob {
 		policy := pkg.NewRoutinePolicy(nil, pkg.WithRoutineBashClassifier(
-			pkg.NewRoutineBashClassifier("/bin/sh", nil, script, timeout),
+			pkg.NewRoutineBashClassifier(
+				script, []string{pkg.RoutineBashClassifierSubcommand}, timeout,
+			),
 			clock,
 		))
 		return pkg.NewRoutineGateSettleJob(store, wrapper, policy, sessions, time.Hour, clock)
@@ -321,13 +324,18 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 			GinkgoT().Setenv("ATTENTION_STORE_TOKEN", "store-token-marker")
 		})
 
-		It("passes the script and fixed flags in argv, never the command", func() {
-			Expect(job.SettleOnce(ctx)).To(Succeed())
-			argv, err := os.ReadFile(argvFile)
-			Expect(err).NotTo(HaveOccurred())
-			script := filepath.Join(dir, "permission-tier.sh")
-			Expect(string(argv)).To(Equal(script + "\n--tool\nBash\n--input\n-\n"))
-		})
+		It(
+			"passes the binary, permission-tier subcommand and fixed flags in argv, never the command",
+			func() {
+				Expect(job.SettleOnce(ctx)).To(Succeed())
+				argv, err := os.ReadFile(argvFile)
+				Expect(err).NotTo(HaveOccurred())
+				script := filepath.Join(dir, "claude-wrapper")
+				Expect(string(argv)).To(Equal(
+					script + "\npermission-tier\n--tool\nBash\n--input\n-\n",
+				))
+			},
+		)
 
 		DescribeTable("passes the command byte-identical on stdin",
 			func(command func() string) {
@@ -627,39 +635,27 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 var _ = Describe("default routine policy", func() {
 	var (
 		ctx       context.Context
-		home      string
+		dir       string
 		workspace string
 		marker    string
+		argvFile  string
 		store     *mocks.AttentionStore
 		wrapper   *fakeWrapper
 		sessions  *fakeSessions
 		clock     libtime.CurrentDateTime
 	)
 
-	isolatedFile := func() string { return marker + ".isolated" }
-	defaultPath := func() string {
-		return filepath.Join(
-			home,
-			".claude",
-			"plugins",
-			"marketplaces",
-			"claude-supervisor",
-			"scripts",
-			"permission-tier.py",
-		)
-	}
-	// writeDefaultClassifier installs a python fake at the default path, because
-	// the production factory runs the classifier through /usr/bin/python3.
-	writeDefaultClassifier := func(tier string) {
-		Expect(os.MkdirAll(filepath.Dir(defaultPath()), 0o700)).To(Succeed())
+	// writeDefaultClassifier installs a fake claude-wrapper at path: it records
+	// its argv, drains stdin, appends one line to marker and answers tier.
+	writeDefaultClassifier := func(tier string) string {
+		path := filepath.Join(dir, "claude-wrapper")
 		content := fmt.Sprintf(
-			"import sys\nsys.stdin.read()\nopen(%q, 'a').write('run\\n')\n"+
-				"open(%q, 'w').write(str(sys.flags.isolated))\nprint('{\"tier\":\"%s\"}')\n",
-			marker,
-			isolatedFile(),
-			tier,
+			"#!/bin/sh\nprintf '%%s\\n' \"$0\" \"$@\" > '%s'\ncat >/dev/null\n"+
+				"echo run >> '%s'\necho '{\"tier\":\"%s\"}'\n",
+			argvFile, marker, tier,
 		)
-		Expect(os.WriteFile(defaultPath(), []byte(content), 0o600)).To(Succeed())
+		Expect(os.WriteFile(path, []byte(content), 0o755)).To(Succeed())
+		return path
 	}
 	settle := func(policy pkg.RoutinePolicy) {
 		job := pkg.NewRoutineGateSettleJob(store, wrapper, policy, sessions, time.Hour, clock)
@@ -668,10 +664,10 @@ var _ = Describe("default routine policy", func() {
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		home = GinkgoT().TempDir()
+		dir = GinkgoT().TempDir()
 		workspace = GinkgoT().TempDir()
 		marker = filepath.Join(GinkgoT().TempDir(), "runs")
-		GinkgoT().Setenv("HOME", home)
+		argvFile = filepath.Join(dir, "argv")
 		store = &mocks.AttentionStore{}
 		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
 		store.ReadReturns(pkg.Items{permissionItem("item-1")}, nil)
@@ -691,15 +687,19 @@ var _ = Describe("default routine policy", func() {
 	})
 
 	// AC9
-	It("resolves an empty setting to the marketplace clone under HOME", func() {
-		writeDefaultClassifier("allowlist")
-		Expect(pkg.ResolveRoutineBashClassifier("")).To(Equal(defaultPath()))
+	It("resolves an empty setting to the claude-wrapper binary", func() {
+		if _, err := os.Stat(pkg.RoutineBashClassifierDefault); err != nil {
+			Skip("claude-wrapper is not installed at " + pkg.RoutineBashClassifierDefault)
+		}
+		Expect(pkg.ResolveRoutineBashClassifier("")).To(Equal(pkg.RoutineBashClassifierDefault))
 	})
 
-	It("disables the Bash rule with one startup warning when the default is missing", func() {
+	It("disables the Bash rule with one startup warning when the classifier is missing", func() {
 		var policy pkg.RoutinePolicy
 		output := captureGlog(func() {
-			policy = pkg.NewDefaultRoutinePolicy("")
+			policy = pkg.NewDefaultRoutinePolicy(
+				filepath.Join(dir, "missing", "claude-wrapper"),
+			)
 		})
 		Expect(strings.Count(output, "action=routine_bash_classifier_disabled")).To(Equal(1))
 		settle(policy)
@@ -718,17 +718,22 @@ var _ = Describe("default routine policy", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		wrapper.session.Question.Raw = raw
-		settle(pkg.NewDefaultRoutinePolicy(""))
+		settle(pkg.NewDefaultRoutinePolicy(filepath.Join(dir, "missing", "claude-wrapper")))
 		Expect(wrapper.answered).To(Equal([]string{bashSessionID + ":allow"}))
 	})
 
-	It("answers an allowlist Bash gate through the default path", func() {
-		writeDefaultClassifier("allowlist")
-		settle(pkg.NewDefaultRoutinePolicy(""))
+	It("answers an allowlist Bash gate through claude-wrapper permission-tier", func() {
+		classifier := writeDefaultClassifier("allowlist")
+		settle(pkg.NewDefaultRoutinePolicy(classifier))
 		Expect(markerLines(marker)).To(Equal(1))
 		Expect(wrapper.answered).To(Equal([]string{bashSessionID + ":allow"}))
 		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+		argv, err := os.ReadFile(argvFile)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(argv)).To(Equal(
+			classifier + "\npermission-tier\n--tool\nBash\n--input\n-\n",
+		))
 	})
 
 	// SC4 regression guard: an item-carrying gate in the wrapper's own FLAT
@@ -737,8 +742,8 @@ var _ = Describe("default routine policy", func() {
 	// parsed an `input.arguments` nesting no producer sends — the classifier
 	// was never consulted, so the item-aware path was unreachable.
 	It("decides an item-carrying Bash gate by its tier, never as no-routine-rule", func() {
-		writeDefaultClassifier("allowlist")
-		settle(pkg.NewDefaultRoutinePolicy(""))
+		classifier := writeDefaultClassifier("allowlist")
+		settle(pkg.NewDefaultRoutinePolicy(classifier))
 		// A delivered gate records the watcher carrier; a fall-through records
 		// `no-routine-rule` and holds. Only the tier path can answer `allow`.
 		_, _, carrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
@@ -754,19 +759,13 @@ var _ = Describe("default routine policy", func() {
 	// and a non-allowlist tier is still held — so the assertion cannot pass by
 	// the rule being renamed, nor by the policy allowing everything.
 	It("returns a tier for a routine Bash call and holds a non-allowlist one", func() {
-		writeDefaultClassifier("manager")
-		settle(pkg.NewDefaultRoutinePolicy(""))
+		classifier := writeDefaultClassifier("manager")
+		settle(pkg.NewDefaultRoutinePolicy(classifier))
 		Expect(markerLines(marker)).To(Equal(1))
 		Expect(wrapper.answered).To(BeEmpty())
 		_, _, carrier, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(carrier).To(Equal("tier-manager"))
 		Expect(outcome).To(Equal(pkg.HeldOutcome))
-	})
-
-	It("runs the classifier with python's isolated mode", func() {
-		writeDefaultClassifier("allowlist")
-		settle(pkg.NewDefaultRoutinePolicy(""))
-		Expect(os.ReadFile(isolatedFile())).To(Equal([]byte("1")))
 	})
 
 	// AC5
@@ -783,7 +782,7 @@ var _ = Describe("default routine policy", func() {
 		},
 		Entry("off", func() string { return pkg.RoutineBashClassifierOff }),
 		Entry("a path that does not exist", func() string {
-			return filepath.Join(home, "missing", "permission-tier.py")
+			return filepath.Join(dir, "missing", "claude-wrapper")
 		}),
 	)
 })

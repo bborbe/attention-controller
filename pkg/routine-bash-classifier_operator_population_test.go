@@ -313,9 +313,8 @@ var _ = Describe("operator-tier payload replay through the settle arm", func() {
 		Expect(payloads).NotTo(BeEmpty(), "the row file named no rows of the requested kind")
 
 		classifier := pkg.NewRoutineBashClassifier(
-			pkg.RoutineBashClassifierInterpreter,
-			[]string{"-I"},
 			classifierPath,
+			[]string{pkg.RoutineBashClassifierSubcommand},
 			pkg.RoutineBashClassifierTimeout,
 		)
 
