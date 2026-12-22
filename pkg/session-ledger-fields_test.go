@@ -127,4 +127,28 @@ var _ = Describe("SessionLedgerEntry carried fields", func() {
 		Expect(found).To(BeTrue())
 		Expect(got.ParkedPermission).To(BeNil())
 	})
+
+	It("round-trips spawner_less so no-spawner stays distinct from spawner-unknown", func() {
+		// ⚠️ An empty spawner_session_id on a row WITHOUT this marker must read back
+		// as spawner-unknown (fail closed), so the marker has to survive storage —
+		// a dropped field would silently reclassify every tick spawn as unknown.
+		entry := ledgerEntry(ledgerSessionD, "2026-10-13T20:00:00Z")
+		entry.SpawnerSessionID = ""
+		entry.SpawnerLess = true
+		Expect(store.Post(ctx, entry)).To(BeNil())
+
+		got, found, err := store.Get(ctx, ledgerSessionD)
+		Expect(err).To(BeNil())
+		Expect(found).To(BeTrue())
+		Expect(got.SpawnerLess).To(BeTrue())
+		Expect(got.SpawnerSessionID).To(BeEmpty())
+
+		plain := ledgerEntry(ledgerSessionE, "2026-10-13T20:00:00Z")
+		plain.SpawnerSessionID = ""
+		Expect(store.Post(ctx, plain)).To(BeNil())
+		gotPlain, found, err := store.Get(ctx, ledgerSessionE)
+		Expect(err).To(BeNil())
+		Expect(found).To(BeTrue())
+		Expect(gotPlain.SpawnerLess).To(BeFalse())
+	})
 })

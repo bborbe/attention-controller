@@ -31,6 +31,7 @@ Wire shape (snake_case), as served by the read routes:
 | `resumed_from` | The session this worker was resumed from, empty for a fresh spawn. |
 | `policy` | The approval-policy file the worker ran under, empty when it inherited the server's own. |
 | `spawner_session_id` | The session that requested the spawn. This is what makes a row attributable; an orphan is a row whose spawner is gone. ⚠️ The file ledger called this `parent_session` — one name for one thing on the wire. |
+| `spawner_less` | `true` when the row was spawned by a caller that **has no session to record** — the daemon's flagged tick. It is what lets an ownership check tell "no spawner" from "spawner unknown": an empty `spawner_session_id` without this marker is unattributed, not spawner-less. `omitempty` — absent on every pre-existing row. |
 | `role` | `agent`, `manager` or `human`, empty for a row written before the field existed. |
 | `task` / `vault` | The vault task the session is anchored to. **Paired** — see the errors below. |
 | `worker_id` | The A2A controller's id for a container or pod worker, empty for local and cluster modes. ⚠️ **Nothing else maps a controller worker back to its session**, so dropping it makes every A2A worker read dead after a supervisor restart. |
