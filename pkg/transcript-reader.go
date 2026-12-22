@@ -467,8 +467,7 @@ func (r *transcriptReader) recentChannelAborts(
 	info, err := os.Stat(path)
 	if err != nil {
 		channelAbortCacheFulls.Add(1)
-		tail, ok := readRecentTail(path, window)
-		facts, _ := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
+		facts, _, _, ok := readRecentChannelAbortFacts(path, window)
 		return facts, ok
 	}
 	r.mu.Lock()
@@ -540,8 +539,7 @@ func (r *transcriptReader) recentChannelAborts(
 			hit && tailBoundaryByteMatches(path, cached.size, cached.carry),
 		)
 	}
-	tail, tailInfo, ok := readRecentTailWithInfo(path, window)
-	facts, carry := managerScanChannelAborts(managerChannelAbortFacts{}, tail, window)
+	facts, carry, tailInfo, ok := readRecentChannelAbortFacts(path, window)
 	entry := transcriptChannelAborts{window: window, info: tailInfo, facts: facts, carry: carry}
 	if tailInfo != nil {
 		entry.size = tailInfo.Size()

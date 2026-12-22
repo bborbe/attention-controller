@@ -540,6 +540,129 @@ func readRecentTailWithInfo(
 	return managerJoinChunks(chunks), info, true
 }
 
+// readRecentChannelAbortFacts reads a transcript's tail spanning at least
+// `window` of its own record time and folds it into the closed-channel facts
+// in ONE pass: a single buffer holds the tail (no per-chunk slice, no join
+// copy), and each line is stamped and tested for an abort once.
+//
+// It answers the same facts as readRecentTailWithInfo followed by
+// managerScanChannelAborts: a record split at a chunk boundary is malformed in
+// both and is skipped. The full-scan path of recentChannelAborts uses it; the
+// tail bytes are never returned because no caller of that path keeps them.
+func readRecentChannelAbortFacts(
+	path string,
+	window time.Duration,
+) (managerChannelAbortFacts, []byte, os.FileInfo, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return managerChannelAbortFacts{}, nil, nil, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return managerChannelAbortFacts{}, nil, nil, false
+	}
+	size := info.Size()
+	// ⚠️ The read bound is checked BEFORE each chunk, exactly as
+	// readRecentTailWithInfo checks it, so the chunk that crosses the bound is
+	// read whole: the buffer holds up to maxBytes + one chunk.
+	limit := size
+	if limit > managerStuckReadMaxBytes+managerStuckReadChunkBytes {
+		limit = managerStuckReadMaxBytes + managerStuckReadChunkBytes
+	}
+	if limit <= 0 {
+		return managerChannelAbortFacts{}, nil, info, true
+	}
+	buf := make([]byte, limit)
+	abortMark := []byte(managerStuckStreamClosedMark)
+	stamps := managerStampRange{}
+	facts := managerChannelAbortFacts{}
+	end := size
+	offset := len(buf)
+	for end > 0 && size-end < managerStuckReadMaxBytes && offset > 0 {
+		start := end - managerStuckReadChunkBytes
+		if start < 0 {
+			start = 0
+		}
+		if end-start > int64(offset) {
+			start = end - int64(offset)
+		}
+		n := int(end - start)
+		offset -= n
+		if _, err := file.ReadAt(buf[offset:offset+n], start); err != nil {
+			return managerChannelAbortFacts{}, nil, nil, false
+		}
+		chunk := buf[offset : offset+n]
+		stamps, facts = managerFoldChannelAbortChunk(stamps, facts, chunk, abortMark)
+		end = start
+		if stamps.spans(window) {
+			break
+		}
+	}
+	tail := buf[offset:]
+	carryStart := bytes.LastIndexByte(tail, '\n')
+	var carry []byte
+	if carryStart >= 0 {
+		carry = managerBoundCarry(tail[carryStart+1:])
+	} else {
+		carry = managerBoundCarry(tail)
+	}
+	if facts.AnchorFound {
+		earliest := facts.Anchor.Add(-window)
+		// ⚠️ A FRESH slice, never `facts.Aborts[:0]`: the cache hands facts values
+		// out by value and the array is shared, so an in-place compaction would
+		// rewrite a slice another reader still holds.
+		kept := make([]time.Time, 0, len(facts.Aborts))
+		for _, abort := range facts.Aborts {
+			if !abort.Before(earliest) {
+				kept = append(kept, abort)
+			}
+		}
+		facts.Aborts = kept
+	}
+	return facts, carry, info, true
+}
+
+// managerFoldChannelAbortChunk folds one chunk of transcript bytes into the
+// stamp range and the closed-channel facts in one walk: the chunk-local half
+// of managerScanChannelAborts, without the whole-tail split. A line that ends
+// at the chunk's last newline or at the chunk's end is the same line
+// managerScanChannelAborts sees after managerJoinChunks inserts the boundary
+// newline, so a record split at a chunk boundary is skipped by both.
+func managerFoldChannelAbortChunk(
+	stamps managerStampRange,
+	facts managerChannelAbortFacts,
+	chunk []byte,
+	abortMark []byte,
+) (managerStampRange, managerChannelAbortFacts) {
+	for len(chunk) > 0 {
+		line := chunk
+		if index := bytes.IndexByte(chunk, '\n'); index >= 0 {
+			line, chunk = chunk[:index], chunk[index+1:]
+		} else {
+			chunk = nil
+		}
+		stamp, dated, abort := managerLineChannelAbort(line, abortMark)
+		if !dated {
+			continue
+		}
+		if !stamps.found || stamp.Before(stamps.earliest) {
+			stamps.earliest = stamp
+		}
+		if !stamps.found || stamp.After(stamps.latest) {
+			stamps.latest = stamp
+		}
+		stamps.found = true
+		if !facts.AnchorFound || stamp.After(facts.Anchor) {
+			facts.Anchor, facts.AnchorFound = stamp, true
+		}
+		if abort {
+			facts.Aborts = append(facts.Aborts, stamp)
+		}
+	}
+	return stamps, facts
+}
+
 // managerJoinChunks joins backward-read chunks in file order with one newline
 // between them, so both halves of a record split at a chunk boundary fail to
 // parse rather than one being miscounted.
