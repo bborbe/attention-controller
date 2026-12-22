@@ -1280,8 +1280,21 @@ var productionTouchingMarker = regexp.MustCompile(
 // reached it because the file read failed — resolves to false, the fail-open
 // direction.
 func hasProductionTouchingMarker(content []byte) bool {
+	// The regexp runs on every task page body in the wake pass's task-index
+	// build, and on a 17k-page corpus its NFA walk cost 1.39 s in a 180 s
+	// profile (2026-12-22 20:13 CET, v0.173.2). The marker's phrase is a
+	// required literal of the pattern, so a body without it can never match:
+	// the bytes.Contains prefilter skips the regexp for every page that does
+	// not discuss the marker at all.
+	if !bytes.Contains(content, productionTouchingMarkerPhrase) {
+		return false
+	}
 	return productionTouchingMarker.Match(content)
 }
+
+// productionTouchingMarkerPhrase is the literal every match of
+// productionTouchingMarker contains.
+var productionTouchingMarkerPhrase = []byte("production-touching")
 
 // uncoveredItems asks the coverage seam once per resolve, for the sessions of
 // this page's session-kind items, against the host snapshot's registry, and
