@@ -30,6 +30,14 @@ export interface CardState {
   optimisticRating: string | null;
   // The stored rating the optimistic click was made against.
   optimisticBase: string | null;
+  // answered is the local answer lock: the answer text this page's POST
+  // recorded (or "already answered" when the store refused with
+  // ALREADY_ANSWERED), shown as a locked record until the next board read
+  // carries the server's own record. Null when the card is not locked.
+  answered: string | null;
+  // answeredSeq is when the lock was set, on the same clock as board reads
+  // (beginBoardRead): only a read begun later can prove the card reopened.
+  answeredSeq: number;
 }
 
 function fresh(signature: string): CardState {
@@ -45,6 +53,8 @@ function fresh(signature: string): CardState {
     infoOpen: false,
     optimisticRating: null,
     optimisticBase: null,
+    answered: null,
+    answeredSeq: 0,
   };
 }
 
@@ -107,4 +117,43 @@ export function updateCardState(
 
 export function useCardState(itemID: string, signature: string): CardState {
   return useSyncExternalStore(subscribe, () => getCardState(itemID, signature));
+}
+
+// One logical clock orders answer locks against board reads. Wall time would
+// tie: a lock and the re-read it triggers land in the same millisecond.
+let clock = 0;
+
+// beginBoardRead stamps the start of a board read.
+export function beginBoardRead(): number {
+  clock += 1;
+  return clock;
+}
+
+// lockAnswered locks a card the moment its answer is known to be recorded, so
+// neither the card nor the answered filter waits for the next board read.
+export function lockAnswered(itemID: string, text: string): void {
+  clock += 1;
+  updateCardState(itemID, { answered: text, answeredSeq: clock });
+}
+
+// settleAnsweredLock drops a lock the board read has overtaken: the read either
+// carries the server's own record, or began after the lock and still shows the
+// card unanswered, which means it was reopened. A read already in flight when
+// the answer landed is older than the lock and proves nothing.
+export function settleAnsweredLock(itemID: string, recorded: boolean, readSeq: number): void {
+  const current = states.get(itemID);
+  if (!current || current.answered === null) return;
+  if (!recorded && readSeq <= current.answeredSeq) return;
+  updateCardState(itemID, { answered: null });
+}
+
+export function isAnswerLocked(itemID: string): boolean {
+  return (states.get(itemID)?.answered ?? null) !== null;
+}
+
+// useAnswerLocks re-renders its caller whenever the set of locked cards changes.
+export function useAnswerLocks(): void {
+  useSyncExternalStore(subscribe, () =>
+    [...states].filter(([, state]) => state.answered !== null).map(([id]) => id).join(" "),
+  );
 }

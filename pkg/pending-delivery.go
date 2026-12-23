@@ -195,6 +195,11 @@ type PendingDelivery struct {
 	ExpiresAt *libtime.DateTime `json:"expires_at,omitempty"`
 	// AnsweredAt is the answer generation this entry belongs to.
 	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+	// AnswerID is the immutable identity of the answer generation this entry
+	// belongs to, copied from the item when the entry is written. It is carried
+	// unchanged across retries and waiting updates so a consumption receipt can
+	// name exactly one decision.
+	AnswerID AnswerID `json:"answer_id,omitempty"`
 	// WaitingCount is how many consecutive waiting verdicts this entry has
 	// recorded. It is the exponent of the delivery backoff: a waiting verdict
 	// does not spend the failure-attempt counter, so the backoff must not read

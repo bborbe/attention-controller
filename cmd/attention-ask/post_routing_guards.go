@@ -87,7 +87,7 @@ func obsidianRoot() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, "Documents", "Obsidian")
+	return filepath.Join(home, "vaults")
 }
 
 // namesReloadRoute reports whether an option offers /reload-plugins, or the

@@ -99,6 +99,7 @@ func (a *attentionStore) writePendingDeliveryForAnswer(
 		NextAttemptAt: &now,
 		ExpiresAt:     PendingDeliveryExpiryFor(item),
 		AnsweredAt:    item.AnsweredAt,
+		AnswerID:      item.AnswerID,
 		UpdatedAt:     &now,
 	}
 	if err := pending.Validate(ctx); err != nil {
@@ -540,6 +541,7 @@ func (a *attentionStore) rearmPendingDelivery(
 		NextAttemptAt: &now,
 		ExpiresAt:     PendingDeliveryExpiryFor(item),
 		AnsweredAt:    item.AnsweredAt,
+		AnswerID:      item.AnswerID,
 		UpdatedAt:     &now,
 	}
 	if err := pending.Validate(ctx); err != nil {

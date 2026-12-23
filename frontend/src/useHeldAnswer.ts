@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { answer, answerKeepalive, boardClient } from "./api";
+import { lockAnswered } from "./cardState";
+import { answerFailureMessage } from "./itemView";
 import type { Item } from "./types";
 
 export interface HeldAnswer {
@@ -58,8 +60,15 @@ export function useHeldAnswer(
         invocation_id: pending.invocationID,
       })
         .then(async (response) => {
-          if (!response.ok) {
-            onFailed(pending.itemID, response.status, await response.text());
+          if (response.ok) {
+            // Lock the card on the POST itself: the board read may be seconds away.
+            lockAnswered(pending.itemID, `decision: ${pending.decision}`);
+          } else {
+            const body = await response.text();
+            if (answerFailureMessage(response.status, body).answered) {
+              lockAnswered(pending.itemID, "already answered");
+            }
+            onFailed(pending.itemID, response.status, body);
           }
           onChanged();
         })
