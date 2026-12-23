@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.173.6
 
 - fix: **the sweep-gate notify job and the fleet-digest notify job resolve the vault write script from the configured vault directory instead of a home-relative Documents/Obsidian literal, so both publish paths work after the vault moved out of Documents.** `NewDefaultSweepGateNotifyJob` and `NewDefaultFleetDigestNotifyJob` take the vault directory (`-vault-dir`), stamp it on the daemon's subjects and build `trading-api-write.sh` under it; both jobs register only when a vault directory is configured. Tests: `pkg/sweep-gate-notify-job_internal_test.go`, `pkg/fleet-digest-staleness_internal_test.go`. Change set: `main.go`, `pkg/sweep-gate-notify-job.go`, `pkg/fleet-digest-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `pkg/fleet-digest-staleness_internal_test.go`, `CHANGELOG.md`. Task: e6605a79-2e88-4371-b732-5edc2eb5cac4
 - fix: default the Obsidian root to `~/vaults` (was the old `~/Documents/Obsidian` folder); the worker-coverage parity default vault path follows
