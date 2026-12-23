@@ -23,6 +23,7 @@ packages:
       - answer-option.go
       - answer-cardinality.go
       - answer.go
+      - answer-id.go
       - answers.go
       - answerer.go
       - answered-client.go
