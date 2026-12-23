@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	bberrors "github.com/bborbe/errors"
 	"github.com/golang/glog"
 )
 
@@ -792,8 +793,9 @@ func readSessionProcessRecordErr(
 	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
-		glog.V(2).Infof("read session registry %s failed: %v", sessionsDir, err)
-		return sessionProcessRecord{}, false, err
+		return sessionProcessRecord{}, false, bberrors.Wrapf(
+			ctx, err, "read session registry %s failed", sessionsDir,
+		)
 	}
 	for _, entry := range entries {
 		select {
@@ -806,17 +808,20 @@ func readSessionProcessRecordErr(
 		}
 		raw, err := os.ReadFile(filepath.Join(sessionsDir, entry.Name()))
 		if err != nil {
-			glog.V(2).Infof(
-				"read session registry entry %s failed: %v", entry.Name(), err,
+			// An entry removed between ReadDir and ReadFile is gone, not
+			// unreadable; only a real read failure means the lookup could not run.
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return sessionProcessRecord{}, false, bberrors.Wrapf(
+				ctx, err, "read session registry entry %s failed", entry.Name(),
 			)
-			return sessionProcessRecord{}, false, err
 		}
 		var record sessionProcessRecord
 		if err := json.Unmarshal(raw, &record); err != nil {
-			glog.V(2).Infof(
-				"parse session registry entry %s failed: %v", entry.Name(), err,
+			return sessionProcessRecord{}, false, bberrors.Wrapf(
+				ctx, err, "parse session registry entry %s failed", entry.Name(),
 			)
-			return sessionProcessRecord{}, false, err
 		}
 		if record.SessionID == sessionID {
 			return record, true, nil

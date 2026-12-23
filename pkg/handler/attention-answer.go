@@ -443,9 +443,9 @@ func wrapGateHeldError(ctx context.Context, err error, itemID pkg.ItemID) error 
 	)
 }
 
-// wrapAnswerError maps the store's four distinct answer failures onto four
-// distinct responses, so a caller can tell a lost race from an item that left
-// the queue from a missing item from a request the store refused.
+// wrapAnswerError maps the store's distinct answer failures onto distinct
+// responses, so a caller can tell a lost race from an item that left the queue
+// from a missing item from a request the store refused.
 func wrapAnswerError(
 	ctx context.Context,
 	err error,

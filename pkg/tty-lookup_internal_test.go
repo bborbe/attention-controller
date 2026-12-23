@@ -48,18 +48,19 @@ var _ = Describe("SessionTTYLookup", func() {
 
 	It("reports a failed lookup when a slow ps times out", func() {
 		writeSessionRegistry(sessionID, os.Getpid())
+		var psErr error
 		writer := &wrapperPaneTextWriter{
 			psTimeout: 50 * time.Millisecond,
 			psFunc: func(ctx context.Context, _ int) (string, error) {
 				<-ctx.Done()
-				return "", ctx.Err()
+				psErr = ctx.Err()
+				return "", psErr
 			},
 		}
-		start := time.Now()
 		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
 		Expect(state).To(Equal(SessionTTYLookupFailed))
 		Expect(tty).To(BeEmpty())
-		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		Expect(psErr).To(MatchError(context.DeadlineExceeded))
 	})
 
 	It("reports a found tty when ps answers", func() {
@@ -135,10 +136,9 @@ var _ = Describe("SessionTTYLookup", func() {
 		GinkgoT().Setenv("HOME", home)
 		dir := filepath.Join(home, ".claude", "sessions")
 		Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
-		Expect(os.Symlink(
-			filepath.Join(dir, "does-not-exist.json"),
-			filepath.Join(dir, "4242.json"),
-		)).To(Succeed())
+		entry := filepath.Join(dir, "4242.json")
+		Expect(os.WriteFile(entry, []byte(`{"sessionId":"`+sessionID+`"}`), 0o600)).To(Succeed())
+		Expect(os.Chmod(entry, 0o000)).To(Succeed())
 		writer := &wrapperPaneTextWriter{psTimeout: 50 * time.Millisecond}
 		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
 		Expect(state).To(Equal(SessionTTYLookupFailed))
@@ -203,14 +203,17 @@ var _ = Describe("terminal lookup retry in the pane carrier", func() {
 	})
 
 	It("retries and delivers once the lookup succeeds", func() {
+		release := make(chan struct{})
 		writer.sessionTTYLookupFn = func(_ string, call int) (string, SessionTTYState) {
 			if call == 1 {
 				return "", SessionTTYLookupFailed
 			}
+			<-release
 			return tty, SessionTTYFound
 		}
-		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
-		Expect(verdict).To(BeElementOf(DeliveryOK, DeliveryRetry))
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry), "reason: "+reason)
+		close(release)
 		Eventually(func() DeliveryVerdict {
 			v, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			return v

@@ -18,8 +18,9 @@ import (
 //
 // ⚠️ First-write-wins and narrow on purpose: only an open, unanswered, held
 // permission card with no request id is touched. A card that already carries an
-// id, has been answered, or is closed is returned unchanged — a late or
-// duplicate bind can never re-point a card at another gate.
+// id, has been answered, or is closed is a no-op that returns (nil, nil) — a
+// late or duplicate bind can never re-point a card at another gate, and the nil
+// result tells the caller the write changed nothing.
 func (a *attentionStore) BindGate(
 	ctx context.Context,
 	itemID ItemID,

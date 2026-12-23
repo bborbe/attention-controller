@@ -510,9 +510,10 @@ type AttentionStore interface {
 	//
 	// ⚠️ It is first-write-wins and only touches an open, unanswered, held
 	// permission card: a card that already carries a request id, has been
-	// answered, or is closed is returned unchanged. The caller has already
-	// proved the park is this card's by the exact tool_use_id and the full input,
-	// so this write only records the id — it never picks a park.
+	// answered, or is closed is a no-op and returns (nil, nil), so a caller can
+	// tell a bind that landed from one that changed nothing. The caller has
+	// already proved the park is this card's by the exact tool_use_id and the
+	// full input, so this write only records the id — it never picks a park.
 	BindGate(ctx context.Context, itemID ItemID, requestID string) (*Item, error)
 
 	// CloseUndeliveredQuestionEnded closes a HELD card (open with answered_at

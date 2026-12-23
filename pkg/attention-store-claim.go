@@ -43,6 +43,18 @@ func (a *attentionStore) permissionClaimResolver(
 	resolvedBy string,
 	now libtime.DateTime,
 ) (string, error) {
+	// ⚠️ A HELD permission card is refused for EVERY answer — board-shaped, arm
+	// or manager, claimed or not: its gate has not registered, so no answer can
+	// be bound to it. The refusal runs BEFORE the claim lookup so a live claim
+	// cannot bypass it.
+	if item.GateWaiting() {
+		return "", errors.Wrapf(
+			ctx,
+			ErrGateHeld,
+			"item %s is waiting behind another permission prompt of its session — not answerable yet",
+			item.ItemID,
+		)
+	}
 	if item.AnswerMechanism != PermissionAnswerMechanism {
 		return resolvedBy, nil
 	}
@@ -108,18 +120,6 @@ func (a *attentionStore) claimlessResolver(
 	item *Item,
 	resolvedBy string,
 ) (string, error) {
-	// ⚠️ A HELD permission card is refused for EVERY answer — board-shaped, arm
-	// or manager alike: its gate has not registered, so no answer can be bound
-	// to it. Recording one would hand the caller a verdict that can only be
-	// refused later, which is the loss this hold removes.
-	if item.GateWaiting() {
-		return "", errors.Wrapf(
-			ctx,
-			ErrGateHeld,
-			"item %s is waiting behind another permission prompt of its session — not answerable yet",
-			item.ItemID,
-		)
-	}
 	if strings.HasPrefix(resolvedBy, InvocationResolverPrefix) {
 		return "", errors.Wrapf(
 			ctx,

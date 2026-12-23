@@ -101,14 +101,18 @@ func (j *gateBindJob) cycle(ctx context.Context) {
 		// (ask + Default.HeadlessPark()). The earlier park always ends before
 		// that (its timeout is 17 m from its own registration, which predates
 		// this ask), so a park not registered by the bound never will be.
-		if !now.Before(effectiveExpiresAt(&item).Time()) {
+		// Bind BEFORE closing at the bound: the park may have registered inside
+		// the last poll interval, and a final bind attempt must win over the
+		// never-registered close.
+		expired := !now.Before(effectiveExpiresAt(&item).Time())
+		if j.bindHeld(ctx, item, probes) {
+			bound++
+			continue
+		}
+		if expired {
 			if j.closeExpired(ctx, item) {
 				closed++
 			}
-			continue
-		}
-		if j.bindHeld(ctx, item, probes) {
-			bound++
 		}
 	}
 	glog.V(2).Infof(

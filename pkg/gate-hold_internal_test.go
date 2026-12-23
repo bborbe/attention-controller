@@ -621,6 +621,45 @@ var _ = Describe("held permission cards", func() {
 		Expect(bound.GateWaiting()).To(BeTrue())
 	})
 
+	It("binds an expired held card whose park registered inside the last poll interval", func() {
+		store, clock, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{mode: "headless"}
+		sink := NewStoreEventSink(
+			store,
+			nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestToolUseIDResolver(
+				func(context.Context, EventIngestRecord) (string, bool) {
+					return "tu-1", true
+				},
+			),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, detail, `{}`))).To(Succeed())
+		items, _ := store.ReadBoard(ctx)
+		item := items[0]
+
+		// The park registered after the previous poll, right at the card's bound.
+		prober.set(&WrapperQuestion{
+			RequestID:   "req-late",
+			Kind:        "permission",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-1",
+			Input:       json.RawMessage(`{"command":"ls -la"}`),
+			RequestedAt: time.Now(),
+		})
+		clock.SetNow(item.ExpiresAt.Add(libtime.Duration(time.Second)))
+		job := &gateBindJob{store: store, prober: prober, clock: clock}
+		job.cycle(ctx)
+
+		bound, err := store.Get(ctx, item.ItemID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(bound.RequestID).To(Equal("req-late"))
+		Expect(bound.State).To(Equal(OpenState))
+		Expect(bound.CloseReason).To(BeEmpty())
+	})
+
 	It("closes a held card with a reason when its park never appears within the bound", func() {
 		store, clock, cleanup := gateTestStore()
 		defer cleanup()

@@ -179,6 +179,24 @@ var _ = Describe("AttentionClaimHandler", func() {
 		return rec
 	}
 
+	It("refuses an answer on a held permission card even while a claim is live", func() {
+		item := pushHeldGate()
+		Expect(claim(item.ItemID, `{"invocation_id":"abc123"}`).Code).To(Equal(http.StatusOK))
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		var errorResponse libhttp.ErrorResponse
+		Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+		Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeGateHeld))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.ResolvedBy).To(BeEmpty())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
 	// ⚠️ KNOWN RESIDUAL, stated rather than hidden: with no live claim the answer
 	// is admitted exactly as before. The store cannot tell a headless card from a
 	// tab card — no field records the worker mode — so refusing here would break

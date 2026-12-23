@@ -941,7 +941,9 @@ func (c *paneCarrier) lookupSessionTTY(
 		// outside a main entry point is barred by go-concurrency/no-raw-go-func.
 		// A fresh runner per lookup keeps its parallel-skipper scoped to this
 		// one session, so a slow lookup never suppresses another session's.
-		runner := run.NewBackgroundRunner(context.Background())
+		// The runner gets a non-cancelling context: the retry must outlive the
+		// delivery attempt that started it, and runTTYLookup bounds it itself.
+		runner := run.NewBackgroundRunner(context.WithoutCancel(ctx))
 		if err := runner.Run(func(context.Context) error {
 			c.runTTYLookup(ctx, sessionID, lookupRun)
 			return nil
@@ -998,6 +1000,9 @@ func (c *paneCarrier) runTTYLookup(
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
 	for attempt := 1; attempt <= ttyLookupAttempts; attempt++ {
+		if bgCtx.Err() != nil {
+			break
+		}
 		tty, state := c.writer.SessionTTYLookup(bgCtx, sessionID)
 		result := ttyLookupResult{tty: tty, state: state}
 		if state != SessionTTYLookupFailed {
