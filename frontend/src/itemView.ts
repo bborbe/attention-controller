@@ -196,6 +196,7 @@ export function answerFailureMessage(
       return {
         stale: true,
         reload: false,
+        answered: false,
         text: reason
           ? `This question is already over (${reason}) - your answer was not delivered. Returning to the queue.`
           : "This question is already over - your answer was not delivered. Returning to the queue.",

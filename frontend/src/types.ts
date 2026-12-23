@@ -116,6 +116,22 @@ export interface FailedAnswer {
 }
 
 //////////
+// source: answer-id.go
+
+/**
+ * AnswerID is the immutable identity of one answer generation.
+ * It is generated when the operator's decision is first committed — the same
+ * write that stamps AnsweredAt — and is carried unchanged through every
+ * delivery retry, resume and transport change. A genuinely revised answer (a
+ * fresh answer generation after a reopen or a parked re-answer) receives a new
+ * id, so a consumption receipt naming an answer id names exactly one decision
+ * and can never settle a superseded answer.
+ * Absent on answers recorded before this field existed; a reader treats an
+ * empty id as a pre-change answer rather than as an error.
+ */
+export type AnswerID = string;
+
+//////////
 // source: answer-kind.go
 
 /**
