@@ -850,21 +850,88 @@ func (d *menuSocketDeliverer) deliverMulti(
 	wanted []string,
 	itemID string,
 ) (bool, DeliveryVerdict, string) {
+	after, done, verdict, reason := d.applyMultiToggles(
+		ctx, sessionID, socket, tty, screen, question, wanted, itemID,
+	)
+	if done {
+		return true, verdict, reason
+	}
+	if reason := verifyTicks(after, question, wanted); reason != "" {
+		return true, DeliveryRefuse, reason
+	}
+	verdict, reason = d.moveToSubmitAndEnter(
+		ctx, sessionID, socket, tty, after, wanted, itemID,
+	)
+	return true, verdict, reason
+}
+
+// applyMultiToggles sends the toggles for wanted boxes that are not ticked yet,
+// captures the menu again, and reports a terminal outcome when the menu closed.
+func (d *menuSocketDeliverer) applyMultiToggles(
+	ctx context.Context,
+	sessionID, socket, tty string,
+	screen MenuScreen,
+	question MenuQuestion,
+	wanted []string,
+	itemID string,
+) (MenuScreen, bool, DeliveryVerdict, string) {
+	missing, refuse := missingToggleDigits(screen, question, wanted)
+	if refuse != "" {
+		return screen, true, DeliveryRefuse, refuse
+	}
+	sentNow, err := d.sendToggles(ctx, sessionID, socket, itemID, missing)
+	if err != nil {
+		return screen, true, DeliveryRetry, "send toggle into dtach socket failed: " + err.Error()
+	}
+	after := screen
+	if sentNow != "" {
+		after, err = d.capturer.Capture(ctx, sessionID, socket, tty)
+		if err != nil {
+			return screen, true, DeliveryRetry,
+				"menu capture after toggles failed: " + err.Error()
+		}
+	}
+	if after.Open {
+		return after, false, "", ""
+	}
+	if sentNow == "" {
+		return after, true, DeliveryRefuse, "menu closed before Submit; nothing submitted"
+	}
+	return after, true, DeliveryRefuse, d.refuseStray(
+		ctx, sessionID, socket, tty, after, sentNow, itemID,
+	)
+}
+
+// missingToggleDigits returns the digits for wanted rows not yet ticked.
+func missingToggleDigits(
+	screen MenuScreen,
+	question MenuQuestion,
+	wanted []string,
+) ([]string, string) {
 	missing := make([]string, 0, len(wanted))
 	for _, label := range wanted {
 		digit, ok := digitFor(screen, question, label)
 		if !ok {
-			return true, DeliveryRefuse, "menu row for " + strconv.Quote(label) + " not found"
+			return nil, "menu row for " + strconv.Quote(label) + " not found"
 		}
 		if menuRowTicked(screen, question, label) {
 			continue
 		}
 		missing = append(missing, strconv.Itoa(digit))
 	}
+	return missing, ""
+}
+
+// sendToggles sends the digits and records them as the card's in-flight text.
+func (d *menuSocketDeliverer) sendToggles(
+	ctx context.Context,
+	sessionID, socket, itemID string,
+	digits []string,
+) (string, error) {
 	sentNow := ""
-	for _, digit := range missing {
+	for _, digit := range digits {
 		if err := d.send(ctx, socket, digit); err != nil {
-			return true, DeliveryRetry, "send toggle into dtach socket failed: " + err.Error()
+			return sentNow, err
 		}
 		sentNow += digit
 		d.updateInFlight(sessionID, itemID, true, func(s *menuInFlight) {
@@ -872,65 +939,55 @@ func (d *menuSocketDeliverer) deliverMulti(
 			s.sentText = sentNow
 		})
 	}
-	after := screen
-	if sentNow != "" {
-		var err error
-		after, err = d.capturer.Capture(ctx, sessionID, socket, tty)
-		if err != nil {
-			return true, DeliveryRetry, "menu capture after toggles failed: " + err.Error()
-		}
-	}
-	if !after.Open {
-		if sentNow == "" {
-			return true, DeliveryRefuse,
-				"menu closed before Submit; nothing submitted"
-		}
-		return true, DeliveryRefuse, d.refuseStray(
-			ctx, sessionID, socket, tty, after, sentNow, itemID,
-		)
-	}
-	if reason := verifyTicks(after, question, wanted); reason != "" {
-		return true, DeliveryRefuse, reason
-	}
+	return sentNow, nil
+}
+
+// moveToSubmitAndEnter moves the cursor from where the menu has it to Submit,
+// verifies the Submit row, sends Enter and confirms the menu closed.
+func (d *menuSocketDeliverer) moveToSubmitAndEnter(
+	ctx context.Context,
+	sessionID, socket, tty string,
+	after MenuScreen,
+	wanted []string,
+	itemID string,
+) (DeliveryVerdict, string) {
 	currentRow, ok := menuCursorRow(after)
 	if !ok {
-		return true, DeliveryRefuse,
-			"menu cursor is unreadable; nothing submitted"
+		return DeliveryRefuse, "menu cursor is unreadable; nothing submitted"
 	}
 	targetRow := len(after.Options)
 	if currentRow > targetRow {
-		return true, DeliveryRefuse,
-			"menu cursor is past Submit; nothing submitted"
+		return DeliveryRefuse, "menu cursor is past Submit; nothing submitted"
 	}
 	for row := currentRow; row < targetRow; row++ {
 		if err := d.send(ctx, socket, "\x1b[B"); err != nil {
-			return true, DeliveryRetry, "send down-arrow into dtach socket failed: " + err.Error()
+			return DeliveryRetry, "send down-arrow into dtach socket failed: " + err.Error()
 		}
 	}
 	submit, err := d.capturer.Capture(ctx, sessionID, socket, tty)
 	if err != nil {
-		return true, DeliveryRetry, "menu capture before submit failed: " + err.Error()
+		return DeliveryRetry, "menu capture before submit failed: " + err.Error()
 	}
 	if !submit.Open || !submit.OnSubmit || !strings.Contains(submit.Footer, "enter to confirm") {
-		return true, DeliveryRefuse, "Submit row not verified (onSubmit=" +
+		return DeliveryRefuse, "Submit row not verified (onSubmit=" +
 			strconv.FormatBool(submit.OnSubmit) + ", footer=" + strconv.Quote(submit.Footer) +
 			"); nothing submitted"
 	}
 	if err := d.send(ctx, socket, "\r"); err != nil {
-		return true, DeliveryRetry, "send Enter into dtach socket failed: " + err.Error()
+		return DeliveryRetry, "send Enter into dtach socket failed: " + err.Error()
 	}
 	d.updateInFlight(sessionID, itemID, true, func(s *menuInFlight) {
 		s.sentEnter = true
 	})
 	final, err := d.capturer.Capture(ctx, sessionID, socket, tty)
 	if err != nil {
-		return true, DeliveryRetry, "menu capture after submit failed: " + err.Error()
+		return DeliveryRetry, "menu capture after submit failed: " + err.Error()
 	}
 	if final.Open {
-		return true, DeliveryRetry, "picked " + strings.Join(wanted, ", ") +
+		return DeliveryRetry, "picked " + strings.Join(wanted, ", ") +
 			" in dtach session " + shortID(sessionID) + ", but the menu is still open"
 	}
-	return true, DeliveryOK, "picked " + strings.Join(wanted, ", ") +
+	return DeliveryOK, "picked " + strings.Join(wanted, ", ") +
 		" in dtach session " + shortID(sessionID) + "; menu closed"
 }
 

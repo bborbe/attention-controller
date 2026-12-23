@@ -153,6 +153,13 @@ func newSocketDeliverer(
 	}
 }
 
+// capturerOf returns the deliverer's fake capturer.
+func capturerOf(d *menuSocketDeliverer) *fakeMenuCapturer {
+	capturer, ok := d.capturer.(*fakeMenuCapturer)
+	Expect(ok).To(BeTrue())
+	return capturer
+}
+
 func menuQuestionOf(card Item) MenuQuestion {
 	questions, ok := MenuQuestionsOf(context.Background(), card)
 	Expect(ok).To(BeTrue())
@@ -357,7 +364,7 @@ var _ = Describe("menuSocketDeliverer", func() {
 		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
 		sent := []string{}
 		deliverer := newSocketDeliverer([]MenuScreen{ParseMenuScreen(singleMenuLines)}, &sent, true)
-		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer := capturerOf(deliverer)
 		capturer.errOnCall = 1
 		capturer.err = errors.New("no repaint data within 2s")
 
@@ -374,7 +381,7 @@ var _ = Describe("menuSocketDeliverer", func() {
 		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
 		sent := []string{}
 		deliverer := newSocketDeliverer([]MenuScreen{ParseMenuScreen(singleMenuLines)}, &sent, true)
-		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer := capturerOf(deliverer)
 		capturer.errOnCall = 1
 		capturer.err = errors.New("repaint did not settle within 2s")
 
@@ -394,7 +401,7 @@ var _ = Describe("menuSocketDeliverer", func() {
 		}
 		sent := []string{}
 		deliverer := newSocketDeliverer(screens, &sent, true)
-		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer := capturerOf(deliverer)
 		capturer.errOnCall = 2
 		capturer.err = errors.New("capture after key failed")
 
@@ -420,7 +427,7 @@ var _ = Describe("menuSocketDeliverer", func() {
 		screens := []MenuScreen{ParseMenuScreen(singleMenuLines), stray, stray, clean}
 		sent := []string{}
 		deliverer := newSocketDeliverer(screens, &sent, true)
-		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer := capturerOf(deliverer)
 		capturer.errOnCall = 2
 		capturer.err = errors.New("capture after key failed")
 
@@ -477,7 +484,7 @@ var _ = Describe("menuSocketDeliverer", func() {
 		}
 		sent := []string{}
 		deliverer := newSocketDeliverer(screens, &sent, true)
-		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer := capturerOf(deliverer)
 		capturer.errOnCall = 2
 		capturer.err = errors.New("capture after toggles failed")
 
@@ -610,7 +617,7 @@ var _ = Describe("menuSocketDeliverer", func() {
 		}
 		sent := []string{}
 		deliverer := newSocketDeliverer(screens, &sent, true)
-		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer := capturerOf(deliverer)
 		capturer.errOnCall = 4
 		capturer.err = errors.New("capture after submit failed")
 

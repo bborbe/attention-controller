@@ -569,18 +569,15 @@ func waitForAnswer(
 		// closed, answered and hidden cards, so a vanished card would read as
 		// "still waiting" and hide the menu for the whole hook deadline.
 		fresh, err := readCard(ctx, opts, item.ItemID)
-		if err != nil {
-			if errors.Is(err, pkg.ErrItemNotFound) {
-				return answerResult{kind: resultAbandon}
-			}
-			if opts.Now().Sub(lastGood) > opts.BoardFailLimit {
-				return answerResult{kind: resultAbandon}
-			}
-		} else {
+		if err == nil {
 			lastGood = opts.Now()
 			if result, done := cardOutcome(fresh, input); done {
 				return result
 			}
+		} else if errors.Is(err, pkg.ErrItemNotFound) {
+			return answerResult{kind: resultAbandon}
+		} else if opts.Now().Sub(lastGood) > opts.BoardFailLimit {
+			return answerResult{kind: resultAbandon}
 		}
 		if !opts.Now().Before(deadline) || !sleep(ctx, opts.PollInterval) {
 			return answerResult{kind: resultAbandon}
