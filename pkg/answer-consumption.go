@@ -39,14 +39,51 @@ var answerConsumptionBucketName = libkv.NewBucketName("attention-answer-consumpt
 // after it.
 const AnswerClaimLeaseTTL = 2 * time.Minute
 
-// Carrier names recorded on a consumption receipt: which path consumed the
-// answer.
+// AnswerConsumptionCarrier names the path that recorded a consumption receipt.
+type AnswerConsumptionCarrier string
+
 const (
 	// AnswerConsumedByClaim is a consume through the claim/consume endpoints.
-	AnswerConsumedByClaim = "claim-consume"
+	AnswerConsumedByClaim AnswerConsumptionCarrier = "claim-consume"
 	// AnswerConsumedByDelivery is a pane delivery settled by the watcher arm.
-	AnswerConsumedByDelivery = "pane-delivery"
+	AnswerConsumedByDelivery AnswerConsumptionCarrier = "pane-delivery"
 )
+
+// AnswerConsumptionCarriers is a collection of AnswerConsumptionCarrier.
+type AnswerConsumptionCarriers []AnswerConsumptionCarrier
+
+// AvailableAnswerConsumptionCarriers holds every legal carrier.
+var AvailableAnswerConsumptionCarriers = AnswerConsumptionCarriers{
+	AnswerConsumedByClaim,
+	AnswerConsumedByDelivery,
+}
+
+// String returns the carrier as a string.
+func (c AnswerConsumptionCarrier) String() string {
+	return string(c)
+}
+
+// Validate returns an error when the carrier is not one of the legal values.
+// An empty value validates: it is absent rather than unknown.
+func (c AnswerConsumptionCarrier) Validate(ctx context.Context) error {
+	if c == "" {
+		return nil
+	}
+	if !AvailableAnswerConsumptionCarriers.Contains(c) {
+		return errors.Wrapf(ctx, validation.Error, "unknown answer consumption carrier '%s'", c)
+	}
+	return nil
+}
+
+// Contains reports whether the collection holds the given carrier.
+func (c AnswerConsumptionCarriers) Contains(carrier AnswerConsumptionCarrier) bool {
+	for _, item := range c {
+		if item == carrier {
+			return true
+		}
+	}
+	return false
+}
 
 // ErrAnswerNotFound refuses a claim or consume on an item that carries no
 // answer.
@@ -116,7 +153,7 @@ type AnswerConsumption struct {
 	// claim/consume.
 	ClaimToken string `json:"claim_token,omitempty"`
 	// Carrier names the path that recorded the receipt.
-	Carrier string `json:"carrier,omitempty"`
+	Carrier AnswerConsumptionCarrier `json:"carrier,omitempty"`
 	// ConsumedAt is when the receipt was recorded.
 	ConsumedAt libtime.DateTime `json:"consumed_at"`
 }
@@ -126,6 +163,7 @@ func (c AnswerConsumption) Validate(ctx context.Context) error {
 	return validation.All{
 		validation.Name("ItemID", validation.NotEmptyString(c.ItemID)),
 		validation.Name("AnswerID", c.AnswerID),
+		validation.Name("Carrier", c.Carrier),
 	}.Validate(ctx)
 }
 

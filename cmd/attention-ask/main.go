@@ -313,6 +313,7 @@ func postJSON(cfg config, endpoint string, body []byte) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	glog.V(2).Infof("job=attention-ask action=post status=%d", resp.StatusCode)
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, resp.StatusCode, err
