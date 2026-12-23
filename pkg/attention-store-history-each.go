@@ -28,7 +28,14 @@ func (a *attentionStore) HistoryEach(ctx context.Context, visit func(Item) error
 		return errors.Wrap(ctx, err, "ensure history index failed")
 	}
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		_, walkErr := a.walkHistoryPage(ctx, tx, 0, 0, newHistoryMatcher(nil), visit)
+		_, walkErr := a.walkHistoryPage(
+			ctx,
+			tx,
+			0,
+			0,
+			historyPageFullRow,
+			func(item Item, _ []byte) error { return visit(item) },
+		)
 		return walkErr
 	})
 	if err != nil {
