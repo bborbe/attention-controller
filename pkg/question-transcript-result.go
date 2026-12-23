@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -78,7 +79,10 @@ type questionTranscriptChecker struct {
 }
 
 // QuestionEnded implements QuestionEndedChecker.
-func (c *questionTranscriptChecker) QuestionEnded(ctx context.Context, item Item) (CloseReason, bool) {
+func (c *questionTranscriptChecker) QuestionEnded(
+	ctx context.Context,
+	item Item,
+) (CloseReason, bool) {
 	if item.AskTool != AskUserQuestionTool {
 		return "", false
 	}
@@ -89,29 +93,8 @@ func (c *questionTranscriptChecker) QuestionEnded(ctx context.Context, item Item
 	if sessionID == "" {
 		return "", false
 	}
-	if c.transcripts != nil {
-		path := c.transcripts.Paths()[sessionID]
-		if path == "" {
-			glog.V(2).Infof(
-				"question-transcript: no transcript for session %s item %s (keeping open)",
-				sessionID,
-				item.ItemID,
-			)
-		} else {
-			entry, err := c.scanner.read(path)
-			if err != nil {
-				// An unreadable transcript proves nothing: keep the card open and
-				// say so, never treat the read failure as "no result".
-				glog.Warningf(
-					"question-transcript: read %s failed for item %s: %v (keeping open)",
-					path,
-					item.ItemID,
-					err,
-				)
-			} else if result, ok := entry.lookup(item); ok {
-				return questionResultReason(result), true
-			}
-		}
+	if reason, ended := c.transcriptResult(item, sessionID); ended {
+		return reason, true
 	}
 	// A session positively gone (SessionEnd, or a hard kill that wrote none)
 	// closes its question cards. IsLive fails open on an unreadable registry, so
@@ -120,6 +103,43 @@ func (c *questionTranscriptChecker) QuestionEnded(ctx context.Context, item Item
 		return QuestionSessionEndedCloseReason, true
 	}
 	return "", false
+}
+
+// transcriptResult reads the session's transcript and returns the reason when
+// it holds a tool_result for the card's AskUserQuestion call. A missing or
+// unreadable transcript proves nothing: it logs and returns false so the card
+// stays open.
+func (c *questionTranscriptChecker) transcriptResult(
+	item Item,
+	sessionID string,
+) (CloseReason, bool) {
+	if c.transcripts == nil {
+		return "", false
+	}
+	path := c.transcripts.Paths()[sessionID]
+	if path == "" {
+		glog.V(2).Infof(
+			"question-transcript: no transcript for session %s item %s (keeping open)",
+			sessionID,
+			item.ItemID,
+		)
+		return "", false
+	}
+	entry, err := c.scanner.read(path)
+	if err != nil {
+		glog.Warningf(
+			"question-transcript: read %s failed for item %s: %v (keeping open)",
+			path,
+			item.ItemID,
+			err,
+		)
+		return "", false
+	}
+	result, ok := entry.lookup(item)
+	if !ok {
+		return "", false
+	}
+	return questionResultReason(result), true
 }
 
 // questionResultReason names the close reason from a tool_result's text. The
@@ -198,53 +218,75 @@ func (s *questionTranscriptScanner) read(path string) (*questionTranscriptEntry,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	entry := s.entryFor(path, info.Size())
+	if entry.isFresh(info.Size(), info.ModTime()) {
+		return entry, nil
+	}
+	if err := entry.readMore(path); err != nil {
+		return nil, err
+	}
+	entry.statSize = info.Size()
+	entry.mtime = info.ModTime()
+	return entry, nil
+}
+
+// entryFor returns the cached entry for path, creating it and evicting an
+// unrelated entry when the cap is reached, or resetting it when the transcript
+// shrank (rewritten or compacted). Caller holds s.mu.
+func (s *questionTranscriptScanner) entryFor(path string, size int64) *questionTranscriptEntry {
 	entry := s.entries[path]
 	if entry == nil {
 		entry = newQuestionTranscriptEntry()
 		if len(s.entries) >= questionTranscriptMaxEntries {
-			for existing := range s.entries {
-				if existing != path {
-					delete(s.entries, existing)
-					break
-				}
-			}
+			s.evictOne(path)
 		}
 		s.entries[path] = entry
 	}
-	if info.Size() < entry.offset {
-		// The transcript shrank (rewritten or compacted): start over.
+	if size < entry.offset {
 		*entry = *newQuestionTranscriptEntry()
 	}
-	if info.Size() == entry.statSize &&
-		info.ModTime().Equal(entry.mtime) &&
-		entry.offset >= entry.statSize {
-		return entry, nil
+	return entry
+}
+
+// evictOne drops one cached entry other than keep. Caller holds s.mu.
+func (s *questionTranscriptScanner) evictOne(keep string) {
+	for existing := range s.entries {
+		if existing != keep {
+			delete(s.entries, existing)
+			return
+		}
 	}
+}
+
+// isFresh reports whether the entry already covers this file state.
+func (e *questionTranscriptEntry) isFresh(size int64, mtime time.Time) bool {
+	return size == e.statSize && mtime.Equal(e.mtime) && e.offset >= e.statSize
+}
+
+// readMore consumes the complete lines appended since the last read.
+func (e *questionTranscriptEntry) readMore(path string) error {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = file.Close() }()
-	if _, err := file.Seek(entry.offset, io.SeekStart); err != nil {
-		return nil, err
+	if _, err := file.Seek(e.offset, io.SeekStart); err != nil {
+		return err
 	}
 	reader := bufio.NewReaderSize(file, 256*1024)
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 && line[len(line)-1] == '\n' {
-			entry.consumeLine(line)
-			entry.offset += int64(len(line))
+			e.consumeLine(line)
+			e.offset += int64(len(line))
 		}
 		if readErr == io.EOF {
-			break
+			return nil
 		}
 		if readErr != nil {
-			return nil, readErr
+			return readErr
 		}
 	}
-	entry.statSize = info.Size()
-	entry.mtime = info.ModTime()
-	return entry, nil
 }
 
 // consumeLine parses one transcript JSON line, keeping only AskUserQuestion
@@ -271,31 +313,39 @@ func (e *questionTranscriptEntry) consumeLine(line []byte) {
 	for _, block := range blocks {
 		switch block.Type {
 		case "tool_use":
-			if block.Name != AskUserQuestionTool || block.ID == "" {
-				continue
-			}
-			use := &questionTranscriptToolUse{
-				ID:        block.ID,
-				Questions: transcriptToolUseQuestions(block.Input),
-				Timestamp: ts,
-			}
-			if _, exists := e.uses[use.ID]; !exists {
-				e.order = append(e.order, use.ID)
-			}
-			e.uses[use.ID] = use
+			e.recordToolUse(block, ts)
 		case "tool_result":
-			if block.ToolUseID == "" {
-				continue
-			}
-			if _, ok := e.uses[block.ToolUseID]; !ok {
-				continue
-			}
-			e.results[block.ToolUseID] = questionTranscriptResult{
-				Text:      transcriptToolResultText(block.Content),
-				IsError:   block.IsError,
-				Timestamp: ts,
-			}
+			e.recordToolResult(block, ts)
 		}
+	}
+}
+
+func (e *questionTranscriptEntry) recordToolUse(block transcriptJSONBlock, ts time.Time) {
+	if block.Name != AskUserQuestionTool || block.ID == "" {
+		return
+	}
+	use := &questionTranscriptToolUse{
+		ID:        block.ID,
+		Questions: transcriptToolUseQuestions(block.Input),
+		Timestamp: ts,
+	}
+	if _, exists := e.uses[use.ID]; !exists {
+		e.order = append(e.order, use.ID)
+	}
+	e.uses[use.ID] = use
+}
+
+func (e *questionTranscriptEntry) recordToolResult(block transcriptJSONBlock, ts time.Time) {
+	if block.ToolUseID == "" {
+		return
+	}
+	if _, ok := e.uses[block.ToolUseID]; !ok {
+		return
+	}
+	e.results[block.ToolUseID] = questionTranscriptResult{
+		Text:      transcriptToolResultText(block.Content),
+		IsError:   block.IsError,
+		Timestamp: ts,
 	}
 }
 
@@ -362,42 +412,14 @@ func transcriptToolResultText(content json.RawMessage) string {
 // whose question_id is the hook open-line id matches by question text and the
 // ask timestamp.
 func (e *questionTranscriptEntry) lookup(item Item) (questionTranscriptResult, bool) {
-	if item.QuestionID != "" {
-		if result, ok := e.results[item.QuestionID]; ok {
-			return result, true
-		}
-		if _, ok := e.uses[item.QuestionID]; ok {
-			// The call is recorded and has no result yet: the menu is still open.
-			return questionTranscriptResult{}, false
-		}
+	if result, decided, ok := e.directLookup(item.QuestionID); decided {
+		return result, ok
 	}
 	texts := questionTextsForItem(item)
 	if len(texts) == 0 {
 		return questionTranscriptResult{}, false
 	}
-	var chosen *questionTranscriptToolUse
-	matches := 0
-	for _, id := range e.order {
-		use := e.uses[id]
-		if !useMatchesQuestionTexts(use, texts) {
-			continue
-		}
-		matches++
-		if item.AskedAt != nil {
-			asked := item.AskedAt.Time()
-			if use.Timestamp.Before(asked.Add(-questionMatchBefore)) ||
-				use.Timestamp.After(asked.Add(questionMatchAfter)) {
-				continue
-			}
-			if chosen == nil || use.Timestamp.After(chosen.Timestamp) {
-				chosen = use
-			}
-			continue
-		}
-		if chosen == nil {
-			chosen = use
-		}
-	}
+	chosen, matches := e.chooseUse(item, texts)
 	if chosen == nil {
 		return questionTranscriptResult{}, false
 	}
@@ -407,6 +429,61 @@ func (e *questionTranscriptEntry) lookup(item Item) (questionTranscriptResult, b
 	}
 	result, ok := e.results[chosen.ID]
 	return result, ok
+}
+
+// directLookup resolves a card that carries its own tool_use_id. decided
+// reports whether the id was seen in the transcript at all; ok whether it has a
+// result yet.
+func (e *questionTranscriptEntry) directLookup(
+	questionID string,
+) (questionTranscriptResult, bool, bool) {
+	if questionID == "" {
+		return questionTranscriptResult{}, false, false
+	}
+	if result, ok := e.results[questionID]; ok {
+		return result, true, true
+	}
+	if _, ok := e.uses[questionID]; ok {
+		return questionTranscriptResult{}, true, false
+	}
+	return questionTranscriptResult{}, false, false
+}
+
+// chooseUse picks the AskUserQuestion call matching the card's question texts,
+// preferring the one closest before the card's ask time. It also reports how
+// many calls matched the texts.
+func (e *questionTranscriptEntry) chooseUse(
+	item Item,
+	texts []string,
+) (*questionTranscriptToolUse, int) {
+	var chosen *questionTranscriptToolUse
+	matches := 0
+	for _, id := range e.order {
+		use := e.uses[id]
+		if !useMatchesQuestionTexts(use, texts) {
+			continue
+		}
+		matches++
+		if !useMatchesAskTime(use, item.AskedAt) {
+			continue
+		}
+		if chosen == nil || use.Timestamp.After(chosen.Timestamp) {
+			chosen = use
+		}
+	}
+	return chosen, matches
+}
+
+// useMatchesAskTime reports whether the call sits inside the ask-time window.
+// A card with no ask time accepts any call (the caller then requires a unique
+// text match).
+func useMatchesAskTime(use *questionTranscriptToolUse, askedAt *libtime.DateTime) bool {
+	if askedAt == nil {
+		return true
+	}
+	asked := askedAt.Time()
+	return !use.Timestamp.Before(asked.Add(-questionMatchBefore)) &&
+		!use.Timestamp.After(asked.Add(questionMatchAfter))
 }
 
 func questionTextsForItem(item Item) []string {

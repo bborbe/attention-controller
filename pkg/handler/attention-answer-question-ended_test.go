@@ -81,7 +81,9 @@ var _ = Describe("AttentionAnswerHandler on an already-ended question", func() {
 		req := httptest.NewRequest(
 			http.MethodPost,
 			"/api/1.0/attention/"+item.ItemID.String()+"/answer",
-			strings.NewReader(`{"answered_by":"attention-board","answer":{"kind":"option","value":"Red"}}`),
+			strings.NewReader(
+				`{"answered_by":"attention-board","answer":{"kind":"option","value":"Red"}}`,
+			),
 		)
 		req = mux.SetURLVars(req, map[string]string{"itemID": item.ItemID.String()})
 		rec := httptest.NewRecorder()

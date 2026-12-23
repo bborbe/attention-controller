@@ -670,7 +670,10 @@ func (a *application) createAttentionStore(
 	if !a.ProbeMode {
 		transcriptRoot, resolveErr := defaultTranscriptRoot(ctx)
 		if resolveErr != nil {
-			glog.Warningf("resolve transcript root for question-ended checker failed: %v", resolveErr)
+			glog.Warningf(
+				"resolve transcript root for question-ended checker failed: %v",
+				resolveErr,
+			)
 		} else {
 			options = append(options, pkg.WithQuestionEndedChecker(
 				pkg.NewQuestionTranscriptChecker(

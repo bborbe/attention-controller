@@ -142,24 +142,6 @@ func (o expiryCloseOption) applyAttentionStoreOption(store *attentionStore) {
 	}
 }
 
-// WithQuestionEndedChecker attaches the transcript evidence the store consults
-// at answer time: when the question is already over, the answer is not
-// delivered, the card closes failed_closed, and the attempt record carries the
-// refusal.
-func WithQuestionEndedChecker(checker QuestionEndedChecker) AttentionStoreOption {
-	return questionEndedCheckerOption{checker: checker}
-}
-
-type questionEndedCheckerOption struct {
-	checker QuestionEndedChecker
-}
-
-func (o questionEndedCheckerOption) applyAttentionStoreOption(store *attentionStore) {
-	if store.questionEndedChecker == nil {
-		store.questionEndedChecker = o.checker
-	}
-}
-
 // WithPaneLister attaches the pane listing the evidence sweep reads before it
 // reopens a card whose target may be gone.
 func WithPaneLister(lister PaneLister) AttentionStoreOption {
@@ -1400,16 +1382,7 @@ func (a *attentionStore) Answer(
 	// exactly one. More than one is a caller bug, not a merge, so the first wins
 	// rather than being concatenated.
 	answerRoute := firstRoute(route)
-	var questionEndedReason CloseReason
-	if a.questionEndedChecker != nil {
-		if existing, getErr := a.Get(ctx, itemID); getErr == nil &&
-			existing.State == OpenState && existing.AnsweredAt == nil &&
-			existing.AskTool == AskUserQuestionTool {
-			if reason, ended := a.questionEndedChecker.QuestionEnded(ctx, *existing); ended {
-				questionEndedReason = reason
-			}
-		}
-	}
+	questionEndedReason := a.questionEndedReasonAtAnswer(ctx, itemID)
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// The item, the clock and the claim binding, resolved together: the claim

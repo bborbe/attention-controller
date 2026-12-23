@@ -430,6 +430,28 @@ func validateAnswerRequest(
 	return nil
 }
 
+// wrapQuestionEndedAnswerError maps an answer refused because its question
+// already ended. The store closed the card failed_closed and recorded the
+// refused attempt; the response names the close reason so the board can tell
+// the operator the click was not delivered.
+func wrapQuestionEndedAnswerError(ctx context.Context, err error, itemID pkg.ItemID) error {
+	reason := ""
+	var endedErr *pkg.QuestionEndedError
+	if stderrors.As(err, &endedErr) {
+		reason = endedErr.Reason.String()
+	}
+	return libhttp.WrapWithDetails(
+		errors.Wrap(ctx, err, "answer failed"),
+		pkg.ErrorCodeQuestionEnded,
+		http.StatusConflict,
+		map[string]any{
+			"item_id":      itemID.String(),
+			"reason":       reason,
+			"close_reason": reason,
+		},
+	)
+}
+
 // wrapAnswerError maps the store's four distinct answer failures onto four
 // distinct responses, so a caller can tell a lost race from an item that left
 // the queue from a missing item from a request the store refused.
@@ -455,25 +477,7 @@ func wrapAnswerError(
 			map[string]any{"item_id": itemID.String()},
 		)
 	case errors.Is(err, pkg.ErrQuestionEnded):
-		// The question was already over when the answer arrived. The store
-		// closed the card failed_closed and recorded the refused attempt; the
-		// response names the close reason so the board can tell the operator the
-		// click was not delivered.
-		reason := ""
-		var endedErr *pkg.QuestionEndedError
-		if stderrors.As(err, &endedErr) {
-			reason = endedErr.Reason.String()
-		}
-		return libhttp.WrapWithDetails(
-			errors.Wrap(ctx, err, "answer failed"),
-			pkg.ErrorCodeQuestionEnded,
-			http.StatusConflict,
-			map[string]any{
-				"item_id":      itemID.String(),
-				"reason":       reason,
-				"close_reason": reason,
-			},
-		)
+		return wrapQuestionEndedAnswerError(ctx, err, itemID)
 	case errors.Is(err, pkg.ErrClaimMismatch):
 		// The card is held by a different invocation than the resolver names. A
 		// retry with the same body cannot succeed, and recording it would rebind

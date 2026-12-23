@@ -76,7 +76,14 @@ var _ = Describe("Answer on a question that already ended", func() {
 		item := pushQuestion()
 
 		answered, err := store.Answer(
-			ctx, item.ItemID, "attention-board", "", "", &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Red"}, nil, nil,
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Red"},
+			nil,
+			nil,
 		)
 		Expect(stderrors.Is(err, pkg.ErrQuestionEnded)).To(BeTrue())
 		var endedErr *pkg.QuestionEndedError
@@ -124,10 +131,19 @@ var _ = Describe("Answer on a question that already ended", func() {
 		Expect(err).To(BeNil())
 
 		answered, err := openStore.Answer(
-			ctx, item.ItemID, "attention-board", "", "", &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Red"}, nil, nil,
+			ctx,
+			item.ItemID,
+			"attention-board",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Red"},
+			nil,
+			nil,
 		)
 		Expect(err).To(BeNil())
-		Expect(answered.State).To(Equal(pkg.OpenState), "a live question holds the answer for delivery")
+		Expect(
+			answered.State,
+		).To(Equal(pkg.OpenState), "a live question holds the answer for delivery")
 		Expect(answered.AnsweredAt).NotTo(BeNil())
 	})
 })

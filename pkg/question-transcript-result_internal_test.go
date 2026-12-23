@@ -173,17 +173,31 @@ var _ = Describe("questionTranscriptChecker", func() {
 	})
 
 	It("names a supervisor-delivered answer as answered elsewhere", func() {
-		checker := installSynthetic(sessionID, `{"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-sup","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n"+
-			`{"type":"user","timestamp":"2026-12-23T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-sup","is_error":true,"content":"Operator answer, via supervisor: option 1"}]}}`+"\n", true)
-		reason, ended := checker.QuestionEnded(ctx, syntheticCard("tu-sup", "Which one?", "2026-12-23T12:00:00Z"))
+		checker := installSynthetic(
+			sessionID,
+			`{"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-sup","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n"+
+				`{"type":"user","timestamp":"2026-12-23T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-sup","is_error":true,"content":"Operator answer, via supervisor: option 1"}]}}`+"\n",
+			true,
+		)
+		reason, ended := checker.QuestionEnded(
+			ctx,
+			syntheticCard("tu-sup", "Which one?", "2026-12-23T12:00:00Z"),
+		)
 		Expect(ended).To(BeTrue())
 		Expect(reason).To(Equal(QuestionAnsweredElsewhereCloseReason))
 	})
 
 	It("uses the neutral reason for an unknown tool_result text", func() {
-		checker := installSynthetic(sessionID, `{"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-u","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n"+
-			`{"type":"user","timestamp":"2026-12-23T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-u","is_error":true,"content":"some new wording"}]}}`+"\n", true)
-		reason, ended := checker.QuestionEnded(ctx, syntheticCard("tu-u", "Which one?", "2026-12-23T12:00:00Z"))
+		checker := installSynthetic(
+			sessionID,
+			`{"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-u","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n"+
+				`{"type":"user","timestamp":"2026-12-23T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-u","is_error":true,"content":"some new wording"}]}}`+"\n",
+			true,
+		)
+		reason, ended := checker.QuestionEnded(
+			ctx,
+			syntheticCard("tu-u", "Which one?", "2026-12-23T12:00:00Z"),
+		)
 		Expect(ended).To(BeTrue())
 		Expect(reason).To(Equal(QuestionEndedCloseReason))
 	})
@@ -219,11 +233,17 @@ var _ = Describe("questionTranscriptChecker", func() {
 	})
 
 	It("does not close a live ask when an earlier identical ask has a result", func() {
-		checker := installSynthetic(sessionID,
+		checker := installSynthetic(
+			sessionID,
 			`{"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-old","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n"+
 				`{"type":"user","timestamp":"2026-12-23T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-old","is_error":true,"content":"The user doesn't want to proceed with this tool use."}]}}`+"\n"+
-				`{"type":"assistant","timestamp":"2026-12-23T12:05:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-new","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n", true)
-		_, ended := checker.QuestionEnded(ctx, syntheticCard("", "Which one?", "2026-12-23T12:05:00Z"))
+				`{"type":"assistant","timestamp":"2026-12-23T12:05:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-new","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n",
+			true,
+		)
+		_, ended := checker.QuestionEnded(
+			ctx,
+			syntheticCard("", "Which one?", "2026-12-23T12:05:00Z"),
+		)
 		Expect(ended).To(BeFalse())
 	})
 })
