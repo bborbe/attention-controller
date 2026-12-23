@@ -191,12 +191,48 @@ func newBoardRow(
 	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) boardRow {
+	subjectName, subjectPath := resolveSubject(ctx, vaultName, lookup, item)
+	return newBoardRowWithSubject(
+		ctx,
+		item,
+		provenance,
+		delivery,
+		pending,
+		claim,
+		speak,
+		vaultName,
+		subjectName,
+		subjectPath,
+		pages,
+	)
+}
+
+// newBoardRowWithSubject is newBoardRow with the subject page already resolved.
+//
+// ⚠️ The board read cache resolves the subject once to build the row's input
+// and hands the SAME answer here on a miss, so the row a read renders and the
+// input it is cached under always come from one lookup. Calling newBoardRow
+// from that path instead would look the subject up twice and could cache a row
+// under a different answer than it rendered with if the lookup flipped between
+// the two calls.
+func newBoardRowWithSubject(
+	ctx context.Context,
+	item pkg.Item,
+	provenance pkg.Provenance,
+	delivery *pkg.DeliveryReport,
+	pending *pkg.PendingDelivery,
+	claim *pkg.Claim,
+	speak bool,
+	vaultName string,
+	subjectName string,
+	subjectPath string,
+	pages *pkg.SessionPageIndex,
+) boardRow {
 	// A session that anchors no task may still manage a goal or topic page, and
 	// that page is the only body of work its card can name. The task lookup
 	// missed, so the join is made here instead — once per row, against an index
 	// the caller built once per request.
 	provenance = withManagerPage(provenance, item, pages)
-	subjectName, subjectPath := resolveSubject(ctx, vaultName, lookup, item)
 	// Each distinct navigation value renders once: a subject already on the
 	// About line is dropped from the provenance line rather than repeated.
 	if subjectPath != "" {

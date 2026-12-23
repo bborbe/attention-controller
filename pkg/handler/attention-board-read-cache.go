@@ -177,16 +177,17 @@ func (c *boardRowCache) itemsOf(
 			next[item.ItemID] = cachedBoardRow{input: input, row: cached}
 			continue
 		}
-		row := newBoardRow(
+		row := newBoardRowWithSubject(
 			ctx,
 			item,
-			input.provenance,
+			provenances[item.ItemID],
 			reports[item.ItemID],
 			pendingByItem[item.ItemID],
 			claimsByItem[item.ItemID],
 			speakEnabled,
 			vaultName,
-			lookup,
+			input.subjectName,
+			input.subjectPath,
 			pages,
 		)
 		entry := pkg.BoardItem{Item: item, Board: newBoardView(row)}
