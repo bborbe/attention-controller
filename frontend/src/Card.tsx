@@ -837,7 +837,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
           control below carries the link. */}
       {!dimmed && permission && !view.can_release ? (
         <div className="pane-answer" data-pane-answer>
-          This prompt can only be answered in the pane.
+          {view.gate_hold_reason || "This prompt can only be answered in the pane."}
         </div>
       ) : null}
 

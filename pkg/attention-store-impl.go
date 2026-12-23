@@ -551,6 +551,13 @@ func classifyForRead(
 	if item.AnsweredAt != nil {
 		return readDisposition{keep: true}
 	}
+	// A HELD permission card (GateWaiting) is kept past expires_at so the
+	// gate-bind job can close it with GateNeverRegisteredCloseReason. Pruning it
+	// here would drop the card silently with no reason, which is the lost-answer
+	// shape this hold exists to remove.
+	if item.GateWaiting() {
+		return readDisposition{keep: true}
+	}
 	if isExpired(&item, now) {
 		glog.V(2).
 			Infof("removing item %s: expires_at %s has passed", item.ItemID, effectiveExpiresAt(&item).Time())

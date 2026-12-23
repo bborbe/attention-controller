@@ -44,6 +44,14 @@ func (s *toolUseIDStore) CloseUndeliveredQuestionEnded(
 	return &Item{ItemID: itemID}, nil
 }
 
+func (s *toolUseIDStore) CloseWithReason(
+	_ context.Context,
+	itemID ItemID,
+	_ CloseReason,
+) (*Item, error) {
+	return &Item{ItemID: itemID}, nil
+}
+
 // toolUseIDProber reports a scripted wrapper session.
 type toolUseIDProber struct {
 	session *WrapperSession

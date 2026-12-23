@@ -186,6 +186,7 @@ func newBoardView(row boardRow) pkg.BoardView {
 		Risk:                      row.Risk,
 		BlastRadius:               row.BlastRadius,
 		CanRelease:                row.CanRelease(),
+		GateHoldReason:            row.Item.GateHoldReason(),
 		InvocationID:              invocationID,
 	}
 }

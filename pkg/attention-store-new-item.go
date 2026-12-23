@@ -447,6 +447,7 @@ func (a *attentionStore) newItem(
 		AskTool:           request.AskTool,
 		RequestID:         request.RequestID,
 		QuestionID:        request.QuestionID,
+		GateHeld:          request.GateHeld,
 		WorkerMode:        request.WorkerMode,
 		State:             OpenState,
 		CreatedAt:         createdAt,
