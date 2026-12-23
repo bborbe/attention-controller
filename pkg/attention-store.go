@@ -255,6 +255,37 @@ type AttentionStore interface {
 	// evidence; this method does not re-check the attempt trail.
 	SettleAnswer(ctx context.Context, itemID ItemID) (*Item, error)
 
+	// ClaimAnswer grants sessionID a lease on the item's current answer
+	// generation identified by answerID and returns the claim token. The check
+	// and the write are one transaction, so concurrent claims yield exactly one
+	// lease; a repeated claim by the same session for the same generation
+	// returns the live lease. A claim whose answer id is not the item's current
+	// generation is refused (ErrAnswerSuperseded), as is one from a session
+	// other than the answer's target (ErrAnswerClaimSession).
+	ClaimAnswer(
+		ctx context.Context,
+		itemID ItemID,
+		answerID AnswerID,
+		sessionID string,
+	) (*AnswerClaim, error)
+
+	// ConsumeAnswer records the durable consumption receipt for the claimed
+	// answer and settles the card — the item's open→answered transition and the
+	// pending-delivery entry's delivered state — in ONE transaction, so
+	// consumption and settlement can never diverge. Repeating a successful
+	// consume returns the previous receipt; a stale token, an expired lease, a
+	// missing claim or a superseded answer id is refused.
+	ConsumeAnswer(
+		ctx context.Context,
+		itemID ItemID,
+		answerID AnswerID,
+		claimToken string,
+	) (*AnswerConsumption, error)
+
+	// AnswerConsumptionFor returns the item's consumption receipt, or nil when
+	// the item has none. It is a read-only lookup.
+	AnswerConsumptionFor(ctx context.Context, itemID ItemID) (*AnswerConsumption, error)
+
 	// ReopenAfterFailedDelivery returns a card to the answerable set when its
 	// delivery ended undelivered while the question was still open.
 	//

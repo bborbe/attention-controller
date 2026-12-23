@@ -593,6 +593,41 @@ func (n *notifyingAttentionStore) SettleAnswer(ctx context.Context, itemID ItemI
 	return item, nil
 }
 
+// ClaimAnswer delegates and never signals: a claim changes no item state, so
+// no live view renders a difference.
+func (n *notifyingAttentionStore) ClaimAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	answerID AnswerID,
+	sessionID string,
+) (*AnswerClaim, error) {
+	return n.store.ClaimAnswer(ctx, itemID, answerID, sessionID)
+}
+
+// ConsumeAnswer delegates and signals on success: the consumption receipt and
+// the card's settlement are a board-visible change.
+func (n *notifyingAttentionStore) ConsumeAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	answerID AnswerID,
+	claimToken string,
+) (*AnswerConsumption, error) {
+	receipt, err := n.store.ConsumeAnswer(ctx, itemID, answerID, claimToken)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return receipt, nil
+}
+
+// AnswerConsumptionFor delegates: a read-only lookup.
+func (n *notifyingAttentionStore) AnswerConsumptionFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*AnswerConsumption, error) {
+	return n.store.AnswerConsumptionFor(ctx, itemID)
+}
+
 // ReopenAfterFailedDelivery delegates and signals on success: a card returning
 // to the answerable set is a board-visible change.
 func (n *notifyingAttentionStore) ReopenAfterFailedDelivery(

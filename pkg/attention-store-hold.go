@@ -589,40 +589,8 @@ func (a *attentionStore) SettleAnswer(
 			}
 			return errors.Wrap(ctx, err, "get item failed")
 		}
-		if item.State == AnsweredState {
-			result = item
-			return nil
-		}
-		if item.State != OpenState || item.AnsweredAt == nil {
-			// Nothing to settle: the item is not a held answer.
-			result = item
-			return nil
-		}
-		if err := ValidateTransition(ctx, OpenState, AnsweredState); err != nil {
+		if err := a.settleAnswerItem(ctx, tx, item); err != nil {
 			return err
-		}
-		item.State = AnsweredState
-		// ⚠️ A settle only ever happens on a CONFIRMED delivery (the caller passes
-		// a `delivered` attempt), so this is the one production writer of
-		// `delivered`. Without it `answer_delivery` would only ever read
-		// `failed_returned` and a reader could not tell the good case apart.
-		//
-		// ⚠️ A card with NO deliverable session is the exception: its answer is
-		// drained by the producer's poll, never delivered by an arm, so stamping
-		// `delivered` would claim a delivery that never happened. It settles with
-		// `answer_delivery` left empty (the schema's "unknown"), and the board's
-		// derived status reads `not_deliverable` from the producer kind and target.
-		//
-		// ⚠️ A command-approval card is the same case: its answer is consumed by
-		// the approve-run helper or executor (or declined, so nothing runs) and
-		// never delivered into a session, so stamping `delivered` here would
-		// claim a delivery that never happened. Its delivery trail carries the
-		// consumer's own outcome instead.
-		if !itemHasNoDeliverableSession(*item) && !IsCommandApprovalCard(*item) {
-			item.AnswerDelivery = DeliveredAnswerDelivery
-		}
-		if err := a.putItem(ctx, tx, *item); err != nil {
-			return errors.Wrap(ctx, err, "update item failed")
 		}
 		result = item
 		return nil
@@ -631,4 +599,52 @@ func (a *attentionStore) SettleAnswer(
 		return nil, errors.Wrap(ctx, err, "settle answer failed")
 	}
 	return result, nil
+}
+
+// settleAnswerItem performs the settle transition on item inside tx.
+//
+// Extracted from SettleAnswer to keep that function inside the gocognit
+// ceiling. It also records the consumption receipt for the item's current
+// answer generation, in the same transaction: a pane delivery and a
+// claim/consume converge on ONE receipt keyed on the answer id.
+func (a *attentionStore) settleAnswerItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+) error {
+	now := a.currentDateTimeGetter.Now()
+	if item.State == AnsweredState {
+		return a.recordDeliveryConsumption(ctx, tx, *item, now)
+	}
+	if item.State != OpenState || item.AnsweredAt == nil {
+		// Nothing to settle: the item is not a held answer.
+		return nil
+	}
+	if err := ValidateTransition(ctx, OpenState, AnsweredState); err != nil {
+		return err
+	}
+	item.State = AnsweredState
+	// ⚠️ A settle only ever happens on a CONFIRMED delivery (the caller passes
+	// a `delivered` attempt), so this is the one production writer of
+	// `delivered`. Without it `answer_delivery` would only ever read
+	// `failed_returned` and a reader could not tell the good case apart.
+	//
+	// ⚠️ A card with NO deliverable session is the exception: its answer is
+	// drained by the producer's poll, never delivered by an arm, so stamping
+	// `delivered` would claim a delivery that never happened. It settles with
+	// `answer_delivery` left empty (the schema's "unknown"), and the board's
+	// derived status reads `not_deliverable` from the producer kind and target.
+	//
+	// ⚠️ A command-approval card is the same case: its answer is consumed by
+	// the approve-run helper or executor (or declined, so nothing runs) and
+	// never delivered into a session, so stamping `delivered` here would
+	// claim a delivery that never happened. Its delivery trail carries the
+	// consumer's own outcome instead.
+	if !itemHasNoDeliverableSession(*item) && !IsCommandApprovalCard(*item) {
+		item.AnswerDelivery = DeliveredAnswerDelivery
+	}
+	if err := a.putItem(ctx, tx, *item); err != nil {
+		return errors.Wrap(ctx, err, "update item failed")
+	}
+	return a.recordDeliveryConsumption(ctx, tx, *item, now)
 }
