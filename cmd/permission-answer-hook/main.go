@@ -420,6 +420,8 @@ func decodeResponse(
 type hookInput struct {
 	// SessionID is the producer whose card this hook answers.
 	SessionID string
+	// ToolName is the harness tool the event is about (stdin only).
+	ToolName string
 	// Expect is the "<tool>: <detail>" prefix the card's payload must start
 	// with, or "" when no stdin payload carried a tool name.
 	Expect string
@@ -469,6 +471,7 @@ func parseStdinPayload(stdin io.Reader) (hookInput, bool, string) {
 	}
 	return hookInput{
 		SessionID: payload.SessionID,
+		ToolName:  payload.ToolName,
 		Expect:    expectPrefix(payload.ToolName, payload.ToolInput),
 	}, true, ""
 }
@@ -1087,6 +1090,12 @@ func run(ctx context.Context, opts hookOptions) error {
 	input, ok, reason := parseHookInput(opts.Stdin, opts.Args)
 	if !ok || input.SessionID == "" {
 		fmt.Fprintln(opts.Stderr, "permission-answer-hook: "+reason)
+		return nil
+	}
+	// ⚠️ AskUserQuestion is the menu hook's business (cmd/menu-answer-hook), and
+	// this hook would otherwise wait its whole resolve grace for a permission
+	// card that does not exist, delaying every menu by that grace.
+	if input.ToolName == pkg.AskUserQuestionTool {
 		return nil
 	}
 	started := opts.Clock.Now()

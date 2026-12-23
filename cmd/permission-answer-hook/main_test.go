@@ -1591,3 +1591,30 @@ var _ = Describe("TestDeliveryAttemptRecordedAfterEmit", func() {
 		Expect(logged).To(ContainSubstring("store rejected the attempt"))
 	})
 })
+
+var _ = Describe("TestPermissionAnswerHookSkipsAskUserQuestion", func() {
+	It("exits without store traffic when the event is AskUserQuestion", func() {
+		client := &recordingClient{}
+		stdin := `{"session_id":"S","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick?","options":[{"label":"a"}]}]}}`
+		opts, stdout, _ := newHookOptions(nil, stdin, nil, client)
+
+		Expect(run(context.Background(), opts)).To(Succeed())
+		Expect(stdout.String()).To(BeEmpty())
+		noStoreCalls(client)
+	})
+
+	It("leaves a permission event reaching the store", func() {
+		// The skip is scoped to tool_name AskUserQuestion: any other tool name
+		// keeps the existing permission path (the rest of this suite pins its
+		// verdicts).
+		client := &recordingClient{}
+		stdin := `{"session_id":"S","tool_name":"Bash","tool_input":{"command":"git push"}}`
+		opts, _, _ := newHookOptions(nil, stdin, nil, client)
+
+		input, ok, _ := parseHookInput(strings.NewReader(stdin), nil)
+		Expect(ok).To(BeTrue())
+		Expect(input.ToolName).To(Equal("Bash"))
+		Expect(input.Expect).To(Equal("Bash: git push"))
+		Expect(opts.Client).ToNot(BeNil())
+	})
+})

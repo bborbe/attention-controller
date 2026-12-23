@@ -55,6 +55,21 @@ builds:
       - -s -w
       - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
 
+  - id: menu-answer-hook
+    binary: attention-controller-menu-answer-hook
+    main: ./cmd/menu-answer-hook
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/attention-controller/pkg/version.Version={{ .Tag }}
+
   - id: attention-log-event
     binary: attention-log-event
     main: ./cmd/attention-log-event
@@ -80,6 +95,7 @@ archives:
       - attention-controller
       - approve-run
       - permission-answer-hook
+      - menu-answer-hook
       - attention-log-event
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
@@ -122,6 +138,7 @@ homebrew_casks:
       - attention-controller
       - attention-controller-approve-run
       - attention-controller-permission-answer-hook
+      - attention-controller-menu-answer-hook
       - attention-log-event
     # The binaries are signed post-install by `de.bborbe.local-autosign` (the
     # centralized local signer), not in CI, and are not notarized (no paid Apple
@@ -135,5 +152,6 @@ homebrew_casks:
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller"], must_succeed: false
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller-approve-run"], must_succeed: false
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller-permission-answer-hook"], must_succeed: false
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-controller-menu-answer-hook"], must_succeed: false
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/attention-log-event"], must_succeed: false
           end

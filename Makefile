@@ -94,6 +94,9 @@ INSTALL_BIN ?= $(HOME)/.local/bin/attention-controller
 # not the launchd service, so it carries no .prev rollback: a failed hook start
 # cannot take the board down.
 INSTALL_HOOK_BIN ?= $(HOME)/.local/bin/attention-controller-permission-answer-hook
+# The menu-answer hook carries a board pick into a pane-less dtach session's
+# AskUserQuestion menu. Like the permission hook it is not the launchd service.
+INSTALL_MENU_HOOK_BIN ?= $(HOME)/.local/bin/attention-controller-menu-answer-hook
 # The approve-run helper is a third binary installed from this repo: the client
 # that posts a command-approval card and runs the approved command as a child of
 # the agent's own Bash call. It has its own target (install-approve-run) so a
@@ -325,6 +328,30 @@ install-bin: frontend launchd-migrate-legacy
 		codesign --verify --strict "$$stage"; \
 		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-permission-answer-hook" and certificate leaf = H"'; \
 		mv -f "$$stage" "$(INSTALL_HOOK_BIN)"
+	@set -e; \
+		stage="$(INSTALL_MENU_HOOK_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/menu-answer-hook; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-menu-answer-hook "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-menu-answer-hook" and certificate leaf = H"'; \
+		mv -f "$$stage" "$(INSTALL_MENU_HOOK_BIN)"
+
+# Builds, signs and installs ONLY the menu-answer hook, so installing it never
+# swaps the daemon binary. Mirrors the permission hook's staging block.
+.PHONY: install-menu-answer-hook
+install-menu-answer-hook:
+	@security find-identity -p codesigning | grep -qF '"$(CODESIGN_IDENTITY)"' \
+		|| { echo "codesign identity '$(CODESIGN_IDENTITY)' not in keychain; check: security find-identity -p codesigning" >&2; exit 1; }
+	@mkdir -p "$(dir $(INSTALL_MENU_HOOK_BIN))"
+	@set -e; \
+		stage="$(INSTALL_MENU_HOOK_BIN).new.$$$$"; \
+		trap 'rm -f "$$stage"' EXIT INT TERM; \
+		go build -o "$$stage" ./cmd/menu-answer-hook; \
+		codesign -f -s "$(CODESIGN_IDENTITY)" -i de.bborbe.attention-controller-menu-answer-hook "$$stage"; \
+		codesign --verify --strict "$$stage"; \
+		codesign -d -r- "$$stage" 2>&1 | grep -q 'identifier "de.bborbe.attention-controller-menu-answer-hook" and certificate leaf = H"'; \
+		mv -f "$$stage" "$(INSTALL_MENU_HOOK_BIN)"
 
 # Builds, signs and installs ONLY the approve-run client, so installing it never
 # swaps the daemon binary. Mirrors the permission-answer hook's staging block.

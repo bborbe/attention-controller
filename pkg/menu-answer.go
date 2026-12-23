@@ -485,6 +485,14 @@ func WithMenuAnswerHeadlessDelivery(headless HeadlessAnswerDeliverer) MenuAnswer
 	}
 }
 
+// WithMenuAnswerSocketDelivery sets the arm that carries an answer into a
+// dtach-attached session with no WezTerm pane.
+func WithMenuAnswerSocketDelivery(socket MenuSocketDeliverer) MenuAnswerOption {
+	return func(job *menuAnswerJob) {
+		job.socket = socket
+	}
+}
+
 // WithMenuAnswerSignaller sets the helper that emits the ANSWERED signal after
 // a card is delivered.
 func WithMenuAnswerSignaller(signaller AnsweredSignaller) MenuAnswerOption {
@@ -527,6 +535,7 @@ type menuAnswerJob struct {
 	locator     PaneLocator
 	writer      PaneTextWriter
 	headless    HeadlessAnswerDeliverer
+	socket      MenuSocketDeliverer
 	signaller   AnsweredSignaller
 	interval    time.Duration
 	keySettle   time.Duration
@@ -702,6 +711,26 @@ func (j *menuAnswerJob) deliver(
 			// delivered nothing: the operator's answer was dropped and the worker
 			// re-asked the identical question. The wrapper owns that child's stdin,
 			// so the answer goes there instead.
+			//
+			// A dtach-attached session with no WezTerm pane is the other shape:
+			// the menu is visible in the attached terminal, so the socket arm
+			// types the pick through the dtach socket after a winch verified-view
+			// capture. Only when the socket arm does not handle the session (not
+			// dtach-attached) does the headless arm run.
+			if j.socket != nil {
+				handled, verdict, socketReason := j.socket.Deliver(ctx, item, questions)
+				if handled {
+					switch verdict {
+					case DeliveryOK:
+						j.settle(ctx, item, progress, DeliveredOutcome, socketReason, sessionID)
+					case DeliveryRefuse:
+						j.settle(ctx, item, progress, FailedOutcome, socketReason, sessionID)
+					default:
+						j.retry(ctx, item, progress, socketReason, sessionID)
+					}
+					return
+				}
+			}
 			j.deliverHeadless(ctx, item, progress, reason)
 		case DeliveryResolved:
 			// The gate was already gone when the arm looked. It DID pick the answer
