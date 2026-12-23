@@ -248,13 +248,26 @@ type whoNeedsMeReader struct {
 	now         libtime.CurrentDateTimeGetter
 	caches      *whoNeedsMeCaches
 
-	// feedMu guards the memoised feed. The feed is a read-only view built from
-	// the store, the state dir and the transcript tree; building it measured
-	// 0.28 s per request on 2026-12-21 (0.15 s of it the state-dir listing
-	// scan), so a repeat request inside whoNeedsMeFeedTTL returns the last feed.
-	feedMu sync.Mutex
-	feed   *WhoNeedsMeFeed
-	feedAt time.Time
+	// feedMu guards the memoised feed and the one in-flight build. The feed is a
+	// read-only view built from the store, the state dir and the transcript
+	// tree; building it measured 0.28 s per request on 2026-12-21 (0.15 s of it
+	// the state-dir listing scan), so a repeat request inside whoNeedsMeFeedTTL
+	// returns the last feed.
+	feedMu   sync.Mutex
+	feed     *WhoNeedsMeFeed
+	feedAt   time.Time
+	inflight *feedBuild
+}
+
+// feedBuild is one in-flight feed build shared by every concurrent reader.
+// The build runs on its own context so the first caller's disconnect does not
+// fail the others; it is cancelled once the last waiter has gone.
+type feedBuild struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	feed    WhoNeedsMeFeed
+	err     error
 }
 
 // whoNeedsMeFeedTTL bounds how stale a memoised feed may be.
@@ -274,17 +287,67 @@ func (r *whoNeedsMeReader) Read(ctx context.Context) (WhoNeedsMeFeed, error) {
 		}
 		r.feedMu.Unlock()
 	}
-	feed, err := r.build(ctx)
-	if err != nil {
-		return WhoNeedsMeFeed{}, err
+	return r.readShared(ctx)
+}
+
+// readShared joins the one in-flight build, or starts it when none runs.
+//
+// ⚠️ One build at a time. Before this every concurrent request ran its own
+// build (measured 2026-12-23: 6 to 14 `whoNeedsMeReader.Read` goroutines in
+// flight, 340 MB in `readTranscriptWindow` flat, heap 717 MB against a 512 MiB
+// GOMEMLIMIT), because the memo lock was released before build() and the 10 s
+// memo is shorter than a build. A caller that gives up stops counting as a
+// waiter; when the last one has gone the build is cancelled instead of running
+// to completion for nobody.
+func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, error) {
+	r.feedMu.Lock()
+	b := r.inflight
+	if b == nil {
+		buildCtx, cancel := context.WithCancel(context.Background())
+		b = &feedBuild{done: make(chan struct{}), cancel: cancel}
+		r.inflight = b
+		go r.runBuild(buildCtx, b)
 	}
-	if r.now != nil {
+	b.waiters++
+	r.feedMu.Unlock()
+
+	select {
+	case <-b.done:
+		return b.feed, b.err
+	case <-ctx.Done():
+		select {
+		case <-b.done:
+			return b.feed, b.err
+		default:
+		}
 		r.feedMu.Lock()
-		r.feed = &feed
-		r.feedAt = r.now.Now().Time()
+		b.waiters--
+		if b.waiters == 0 && r.inflight == b {
+			r.inflight = nil
+			b.cancel()
+		}
 		r.feedMu.Unlock()
+		return WhoNeedsMeFeed{}, errors.Wrap(ctx, ctx.Err(), "who-needs-me read cancelled")
 	}
-	return feed, nil
+}
+
+// runBuild runs one shared build and publishes its result to every waiter. The
+// feed is memoised only on success, so a failed build is retried by the next
+// caller rather than served for the TTL.
+func (r *whoNeedsMeReader) runBuild(ctx context.Context, b *feedBuild) {
+	feed, err := r.build(ctx)
+	b.feed, b.err = feed, err
+	r.feedMu.Lock()
+	if err == nil && r.now != nil {
+		f := feed
+		r.feed = &f
+		r.feedAt = r.now.Now().Time()
+	}
+	if r.inflight == b {
+		r.inflight = nil
+	}
+	r.feedMu.Unlock()
+	close(b.done)
 }
 
 // build builds the feed once: the store read, falling back to the event log
@@ -292,6 +355,11 @@ func (r *whoNeedsMeReader) Read(ctx context.Context) (WhoNeedsMeFeed, error) {
 func (r *whoNeedsMeReader) build(ctx context.Context) (WhoNeedsMeFeed, error) {
 	items, err := r.store.Read(ctx)
 	if err != nil {
+		// A cancelled build (nobody waits any more) is not a store outage: do
+		// not fall back to the event log for a caller that has already left.
+		if cancelErr := checkCanceled(ctx); cancelErr != nil {
+			return WhoNeedsMeFeed{}, cancelErr
+		}
 		// A stopped store must blind no manager. The source is named so a caller
 		// cannot mistake a replay for a live read.
 		glog.V(2).Infof("who-needs-me: store read failed, using event log: %v", err)
@@ -328,6 +396,11 @@ func (r *whoNeedsMeReader) fromStore(ctx context.Context, items Items) (WhoNeeds
 		liveSessionSet(sessions), sources.Registry == sourceOK,
 		panesByID, sessionPanesOf(sessions),
 	)
+	// A cancelled build returns an error rather than a partial feed, so the
+	// cancelled result is neither memoised nor served to a waiter.
+	if err := checkCanceled(ctx); err != nil {
+		return WhoNeedsMeFeed{}, err
+	}
 	return WhoNeedsMeFeed{
 		Source: "store",
 		Sources: WhoNeedsMeSources{
@@ -567,6 +640,9 @@ func (r *whoNeedsMeReader) fallback(ctx context.Context) (WhoNeedsMeFeed, error)
 		liveSessionSet(sessions), hostSources.Registry == sourceOK,
 		panesByID, sessionPanesOf(sessions),
 	)
+	if err := checkCanceled(ctx); err != nil {
+		return WhoNeedsMeFeed{}, err
+	}
 	return WhoNeedsMeFeed{
 		Source: "event-log",
 		Sources: WhoNeedsMeSources{

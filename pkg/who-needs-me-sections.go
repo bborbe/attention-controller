@@ -462,14 +462,25 @@ func (r *whoNeedsMeReader) enrichAll(
 			return cached
 		}
 		var ev TranscriptGateEvidence
-		if path := paths[sessionID]; path != "" {
+		if path := paths[sessionID]; path != "" && ctx.Err() == nil {
 			ev = r.transcripts.GateEvidence(path)
+			// ⚠️ The feed reads only the derived text fields; keeping the 256 KiB
+			// tail bytes in this per-session map held one transcript window per
+			// session for the whole build (measured 2026-12-23: ~58 MB per build,
+			// ~340 MB across the builds in flight). Clear it so the slice is
+			// garbage as soon as GateEvidence returns.
+			ev.CloserTail = nil
 		}
 		evidence[sessionID] = ev
 		return ev
 	}
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
+		if ctx.Err() != nil {
+			// A cancelled build (nobody waits any more) stops instead of reading
+			// the remaining transcripts for nobody.
+			return enriched
+		}
 		enriched = append(
 			enriched,
 			r.enrichNeed(ctx, ev, evFor(ev.SessionID), statuses, paths, now),
@@ -1000,6 +1011,9 @@ func (r *whoNeedsMeReader) loadNeeds(
 	}
 	entries := r.caches.cachedDirEntries(ctx, r.stateDir, now)
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return out
+		}
 		if entry.IsDir || !strings.HasSuffix(entry.Name, ".events.jsonl") {
 			continue
 		}
@@ -1013,6 +1027,9 @@ func (r *whoNeedsMeReader) loadNeeds(
 		}
 	}
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return out
+		}
 		if entry.IsDir || !strings.HasSuffix(entry.Name, ".needs.json") {
 			continue
 		}
