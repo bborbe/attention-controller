@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -122,6 +123,7 @@ type hookInput struct {
 // storeClient is the hook's view of the attention store.
 type storeClient interface {
 	List(ctx context.Context) (pkg.Items, error)
+	Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error)
 	RecordAttempt(
 		ctx context.Context,
 		itemID pkg.ItemID,
@@ -216,6 +218,10 @@ func run(ctx context.Context, opts hookOptions) error {
 		return nil
 	}
 	attached, dtach := opts.Attachment.Attached(ctx, input.SessionID)
+	glog.V(2).Infof(
+		"menu-answer-hook: session=%s dtach=%t attached=%t",
+		input.SessionID, dtach, attached,
+	)
 	if !dtach || attached {
 		// Not a dtach session (the pane route owns it), or a client is attached
 		// so the menu must stay visible and answerable in the terminal.
@@ -228,10 +234,21 @@ func run(ctx context.Context, opts hookOptions) error {
 	item, resolveReason := waitForCard(ctx, opts, input, started, watchdog)
 	if resolveReason != "" {
 		watchdog.stop()
+		glog.V(2).Infof(
+			"menu-answer-hook: session=%s card not resolved: %s",
+			input.SessionID, resolveReason,
+		)
 		fmt.Fprintln(opts.Stderr, "menu-answer-hook: "+resolveReason)
 		return nil
 	}
-	result := waitForAnswer(ctx, opts, input, item, watchdog)
+	glog.V(2).Infof(
+		"menu-answer-hook: session=%s card=%s resolved", input.SessionID, item.ItemID,
+	)
+	result := waitForAnswer(ctx, opts, input, item, started, watchdog)
+	glog.V(2).Infof(
+		"menu-answer-hook: session=%s card=%s result=%d reason=%q",
+		input.SessionID, item.ItemID, result.kind, result.reason,
+	)
 	switch result.kind {
 	case resultDeliver:
 		if err := recordAttempt(
@@ -535,9 +552,10 @@ func waitForAnswer(
 	opts hookOptions,
 	input hookInput,
 	item *pkg.Item,
+	started time.Time,
 	watchdog *stallWatchdog,
 ) answerResult {
-	deadline := opts.Now().Add(opts.Deadline)
+	deadline := started.Add(opts.Deadline)
 	if item.ExpiresAt != nil && item.ExpiresAt.Time().Before(deadline) {
 		deadline = item.ExpiresAt.Time()
 	}
@@ -547,17 +565,22 @@ func waitForAnswer(
 			return answerResult{kind: resultAbandon}
 		}
 		watchdog.beat()
-		// Re-read the card: it is the store's record, not this hook's snapshot.
-		fresh, ok, err := readCard(ctx, opts, item.ItemID)
+		// Re-read the card itself, whatever its state: the list endpoint omits
+		// closed, answered and hidden cards, so a vanished card would read as
+		// "still waiting" and hide the menu for the whole hook deadline.
+		fresh, err := readCard(ctx, opts, item.ItemID)
 		if err != nil {
+			if errors.Is(err, pkg.ErrItemNotFound) {
+				return answerResult{kind: resultAbandon}
+			}
 			if opts.Now().Sub(lastGood) > opts.BoardFailLimit {
 				return answerResult{kind: resultAbandon}
 			}
 		} else {
 			lastGood = opts.Now()
-		}
-		if result, done := cardOutcome(fresh, ok, input); done {
-			return result
+			if result, done := cardOutcome(fresh, input); done {
+				return result
+			}
 		}
 		if !opts.Now().Before(deadline) || !sleep(ctx, opts.PollInterval) {
 			return answerResult{kind: resultAbandon}
@@ -566,8 +589,8 @@ func waitForAnswer(
 }
 
 // cardOutcome maps one card read to a terminal result, when it is one.
-func cardOutcome(fresh *pkg.Item, ok bool, input hookInput) (answerResult, bool) {
-	if !ok {
+func cardOutcome(fresh *pkg.Item, input hookInput) (answerResult, bool) {
+	if fresh == nil {
 		return answerResult{}, false
 	}
 	if result, done := answerFromCard(fresh, input); done {
@@ -579,22 +602,19 @@ func cardOutcome(fresh *pkg.Item, ok bool, input hookInput) (answerResult, bool)
 	return answerResult{}, false
 }
 
-// readCard re-reads one item through the bounded list endpoint.
+// readCard re-reads one item by id, whatever its state.
 func readCard(
 	ctx context.Context,
 	opts hookOptions,
 	itemID pkg.ItemID,
-) (*pkg.Item, bool, error) {
-	items, err := listItems(ctx, opts)
-	if err != nil {
-		return nil, false, err
+) (*pkg.Item, error) {
+	timeout := opts.BoardCallTimeout
+	if timeout <= 0 {
+		timeout = boardCallTimeout
 	}
-	for i := range items {
-		if items[i].ItemID == itemID {
-			return &items[i], true, nil
-		}
-	}
-	return nil, false, nil
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return opts.Client.Get(callCtx, itemID)
 }
 
 // answerFromCard reports whether the card carries a terminal answer and what to
@@ -851,6 +871,16 @@ func (c *httpStoreClient) List(ctx context.Context) (pkg.Items, error) {
 	return items, nil
 }
 
+// Get reads one item by id, whatever its state (closed and answered included).
+func (c *httpStoreClient) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
+	var item pkg.Item
+	path := "/api/1.0/attention/" + url.PathEscape(itemID.String())
+	if err := c.do(ctx, http.MethodGet, path, nil, &item); err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
 // RecordAttempt writes the delivery-attempt record for one item.
 func (c *httpStoreClient) RecordAttempt(
 	ctx context.Context,
@@ -896,6 +926,9 @@ func (c *httpStoreClient) do(
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return pkg.ErrItemNotFound
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("%s %s returned %d", method, path, resp.StatusCode)
 	}

@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -234,6 +235,26 @@ var _ = Describe("winchCapturer live", func() {
 	})
 })
 
+var _ = Describe("repaintBytes", func() {
+	It("returns an error when no repaint data arrived", func() {
+		_, err := repaintBytes(context.Background(), "", false, 2*time.Second, 2*time.Second)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("no repaint data"))
+	})
+
+	It("returns an error when the repaint did not settle within the window", func() {
+		_, err := repaintBytes(context.Background(), "partial", true, 2*time.Second, 2*time.Second)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("did not settle"))
+	})
+
+	It("returns the bytes for a settled repaint", func() {
+		raw, err := repaintBytes(context.Background(), "screen", true, 200*time.Millisecond, 2*time.Second)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(raw)).To(Equal("screen"))
+	})
+})
+
 var _ = Describe("VTLines", func() {
 	It("reconstructs positioned text from a raw ANSI stream", func() {
 		raw := "\x1b[H\x1b[2J\x1b[3G\x1b[1mAsk\x1b[22m\x1b[9GColor\r\r\n\r\r\n\x1b[3GPick\x1b[8Ga\x1b[10Gcolor?\r\r\n"
@@ -330,6 +351,281 @@ var _ = Describe("menuSocketDeliverer", func() {
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("no open menu"))
 		Expect(sent).To(BeEmpty())
+	})
+
+	It("retries when a capture returns no data instead of refusing", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		sent := []string{}
+		deliverer := newSocketDeliverer([]MenuScreen{ParseMenuScreen(singleMenuLines)}, &sent, true)
+		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer.errOnCall = 1
+		capturer.err = errors.New("no repaint data within 2s")
+
+		handled, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(handled).To(BeTrue())
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("menu capture failed"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("retries when a capture times out without settling", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		sent := []string{}
+		deliverer := newSocketDeliverer([]MenuScreen{ParseMenuScreen(singleMenuLines)}, &sent, true)
+		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer.errOnCall = 1
+		capturer.err = errors.New("repaint did not settle within 2s")
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("menu capture failed"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("reports a single-select retry after a lost capture as delivered without a second key", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer.errOnCall = 2
+		capturer.err = errors.New("capture after key failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(Equal([]string{"2"}))
+
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(second).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("menu closed after key"))
+		Expect(sent).To(Equal([]string{"2"}))
+	})
+
+	It("cleans a stray digit on the retry after a lost post-key capture", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		stray := MenuScreen{Open: false, Lines: []string{"❯ 2"}}
+		clean := MenuScreen{Open: false, Lines: []string{"❯ "}}
+		screens := []MenuScreen{ParseMenuScreen(singleMenuLines), stray, stray, clean}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer.errOnCall = 2
+		capturer.err = errors.New("capture after key failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(second).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring(`stray "2" removed from the prompt`))
+		Expect(sent).To(Equal([]string{"2", "\x7f"}))
+	})
+
+	It("completes a multi-select retry without re-toggling boxes already ticked", func() {
+		card := socketTestItem(
+			"Pick colors?",
+			[]string{"red", "green", "blue"},
+			true,
+			"red",
+			"blue",
+		)
+		toggled := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"  ❯ 1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"       Submit",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		submit := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"    1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"  ❯    Submit",
+			"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiMenuLines),
+			ParseMenuScreen(toggled),
+			ParseMenuScreen(toggled),
+			ParseMenuScreen(submit),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer.errOnCall = 2
+		capturer.err = errors.New("capture after toggles failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(Equal([]string{"1", "3"}))
+
+		sent = sent[:0]
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(second).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("picked red, blue"))
+		Expect(sent).To(Equal([]string{"\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r"}))
+	})
+
+	It("finishes a half-toggled multi-select retry by toggling only the missing box", func() {
+		card := socketTestItem(
+			"Pick colors?",
+			[]string{"red", "green", "blue"},
+			true,
+			"red",
+			"blue",
+		)
+		redOnly := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"  ❯ 1. [✔] red",
+			"    2. [ ] green",
+			"    3. [ ] blue",
+			"    4. [ ] Type something else",
+			"       Submit",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		toggled := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"  ❯ 1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"       Submit",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		submit := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"    1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"  ❯    Submit",
+			"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiMenuLines),
+			ParseMenuScreen(redOnly),
+			ParseMenuScreen(toggled),
+			ParseMenuScreen(submit),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		origSend := deliverer.send
+		sendCalls := 0
+		deliverer.send = func(ctx context.Context, socket, text string) error {
+			sendCalls++
+			if sendCalls == 2 {
+				return errors.New("send failed")
+			}
+			return origSend(ctx, socket, text)
+		}
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(Equal([]string{"1"}))
+
+		sent = sent[:0]
+		deliverer.pause = 0
+		_, second, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(second).To(Equal(DeliveryOK))
+		Expect(sent).To(Equal([]string{"3", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r"}))
+	})
+
+	It("reports a multi-select retry after a lost submit capture as delivered", func() {
+		card := socketTestItem(
+			"Pick colors?",
+			[]string{"red", "green", "blue"},
+			true,
+			"red",
+			"blue",
+		)
+		toggled := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"  ❯ 1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"       Submit",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		submit := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"    1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"  ❯    Submit",
+			"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiMenuLines),
+			ParseMenuScreen(toggled),
+			ParseMenuScreen(submit),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := deliverer.capturer.(*fakeMenuCapturer)
+		capturer.errOnCall = 4
+		capturer.err = errors.New("capture after submit failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(HaveLen(7))
+
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(second).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("menu closed after key"))
 	})
 
 	It("refuses a menu showing a different question and sends zero keys", func() {

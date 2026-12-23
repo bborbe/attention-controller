@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bborbe/errors"
 	"golang.org/x/sys/unix"
 )
 
@@ -353,7 +354,64 @@ type menuSocketDeliverer struct {
 
 	mu          sync.Mutex
 	lastAttempt map[string]time.Time
+	inFlight    map[string]*menuInFlight
 	now         func() time.Time
+}
+
+// menuInFlight remembers the keys an earlier attempt already sent into a
+// session's menu, so a retry after a partial attempt reconciles with the menu
+// instead of refusing it or sending a key twice.
+type menuInFlight struct {
+	itemID      string
+	multi       bool
+	sentSingle  bool
+	sentToggles bool
+	sentEnter   bool
+	// sentText is the printable text the attempts sent for this card (digits
+	// only), used to recognise and clean a stray left in the composer.
+	sentText string
+}
+
+// inFlightState returns the recorded in-flight state for a card, when one
+// exists for this session and item.
+func (d *menuSocketDeliverer) inFlightState(sessionID, itemID string) (menuInFlight, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	state, ok := d.inFlight[sessionID]
+	if !ok || state.itemID != itemID {
+		return menuInFlight{}, false
+	}
+	return *state, true
+}
+
+// updateInFlight mutates the session's in-flight state for a card, creating it
+// when absent or when another card's state was left behind.
+func (d *menuSocketDeliverer) updateInFlight(
+	sessionID, itemID string,
+	multi bool,
+	update func(*menuInFlight),
+) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.inFlight == nil {
+		d.inFlight = map[string]*menuInFlight{}
+	}
+	state, ok := d.inFlight[sessionID]
+	if !ok || state.itemID != itemID {
+		state = &menuInFlight{itemID: itemID, multi: multi}
+		d.inFlight[sessionID] = state
+	}
+	update(state)
+}
+
+// clearInFlight drops the session's in-flight state once the card reaches a
+// terminal verdict.
+func (d *menuSocketDeliverer) clearInFlight(sessionID, itemID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if state, ok := d.inFlight[sessionID]; ok && state.itemID == itemID {
+		delete(d.inFlight, sessionID)
+	}
 }
 
 // NewMenuSocketDeliverer creates the socket menu deliverer. stateDir is where
@@ -426,7 +484,7 @@ func (d *menuSocketDeliverer) Deliver(
 	ctx context.Context,
 	item Item,
 	questions []MenuQuestion,
-) (bool, DeliveryVerdict, string) {
+) (handled bool, verdict DeliveryVerdict, reason string) {
 	if item.AnswerMechanism != MessageAnswerMechanism {
 		// A permission card is a verdict prompt, never a menu: the menu route
 		// sends zero keys and records no delivery for it.
@@ -436,6 +494,12 @@ func (d *menuSocketDeliverer) Deliver(
 	if !ok {
 		return false, DeliveryRetry, "no session id"
 	}
+	itemID := item.ItemID.String()
+	defer func() {
+		if verdict != DeliveryRetry {
+			d.clearInFlight(sessionID, itemID)
+		}
+	}()
 	socket, attached, dtach := d.resolveSocket(ctx, sessionID)
 	if !dtach || !attached {
 		return false, DeliveryRetry, "not a dtach-attached session"
@@ -462,13 +526,14 @@ func (d *menuSocketDeliverer) Deliver(
 	if err != nil {
 		return true, DeliveryRetry, "menu capture failed: " + err.Error()
 	}
+	st, hasInFlight := d.inFlightState(sessionID, itemID)
 	if !screen.Open {
-		return true, DeliveryRefuse,
-			"session " + shortID(
-				sessionID,
-			) + " shows no open menu — answered in the terminal or closed"
+		return d.closedMenuOutcome(
+			ctx, sessionID, socket, tty, screen, st, hasInFlight, itemID,
+		)
 	}
-	if reason := verifyMenuScreen(screen, item, question, wanted); reason != "" {
+	allowProgress := question.Multi && hasInFlight && (st.sentToggles || st.sentEnter)
+	if reason := verifyMenuScreen(screen, item, question, wanted, allowProgress); reason != "" {
 		return true, DeliveryRefuse, reason
 	}
 	if question.Multi {
@@ -480,7 +545,7 @@ func (d *menuSocketDeliverer) Deliver(
 			screen,
 			question,
 			wanted,
-			item.ItemID.String(),
+			itemID,
 		)
 	}
 	return d.deliverSingle(
@@ -491,8 +556,39 @@ func (d *menuSocketDeliverer) Deliver(
 		screen,
 		question,
 		wanted,
-		item.ItemID.String(),
+		itemID,
 	)
+}
+
+// closedMenuOutcome classifies a capture that shows no open menu. A menu that
+// closed after this route already sent its confirming key is the delivered
+// outcome (a retry after a failed post-key capture), not a refusal; stray
+// printable keys left in the composer are cleaned or reported as usual.
+func (d *menuSocketDeliverer) closedMenuOutcome(
+	ctx context.Context,
+	sessionID, socket, tty string,
+	screen MenuScreen,
+	st menuInFlight,
+	hasInFlight bool,
+	itemID string,
+) (bool, DeliveryVerdict, string) {
+	composer := ComposerText(screen.Lines)
+	if hasInFlight && (st.sentSingle || st.sentEnter) {
+		if composer == "" {
+			return true, DeliveryOK,
+				"menu closed after key in dtach session " + shortID(sessionID)
+		}
+		return true, DeliveryRefuse,
+			d.refuseStray(ctx, sessionID, socket, tty, screen, st.sentText, itemID)
+	}
+	if hasInFlight && st.sentToggles && st.sentText != "" && composer != "" {
+		return true, DeliveryRefuse,
+			d.refuseStray(ctx, sessionID, socket, tty, screen, st.sentText, itemID)
+	}
+	return true, DeliveryRefuse,
+		"session " + shortID(
+			sessionID,
+		) + " shows no open menu — answered in the terminal or closed"
 }
 
 // beginAttempt enforces one attempt at a time per session with a pause between
@@ -562,17 +658,23 @@ func normalizeMenuLabel(label string) string {
 	return strings.Join(strings.Fields(cleaned), " ")
 }
 
-// verifyMenuScreen checks the captured menu is the card's own, open, untouched
-// menu: same question, same option set, cursor on the first option row, no
-// ticked boxes, no Other text.
-func verifyMenuScreen(screen MenuScreen, item Item, question MenuQuestion, _ []string) string {
+// verifyMenuScreen checks the captured menu is the card's own, open menu: same
+// question, same option set, no Other text, and no ticked box or moved cursor
+// except the progress an earlier attempt of this route already made.
+func verifyMenuScreen(
+	screen MenuScreen,
+	item Item,
+	question MenuQuestion,
+	wanted []string,
+	allowProgress bool,
+) string {
 	if reason := verifyMenuHeading(screen, item, question); reason != "" {
 		return reason
 	}
 	if reason := verifyMenuOptions(screen, question); reason != "" {
 		return reason
 	}
-	if reason := verifyMenuUntouched(screen); reason != "" {
+	if reason := verifyMenuUntouched(screen, question, wanted, allowProgress); reason != "" {
 		return reason
 	}
 	return verifyMenuFooter(screen, question)
@@ -619,17 +721,55 @@ func verifyMenuOptions(screen MenuScreen, question MenuQuestion) string {
 	return ""
 }
 
-// verifyMenuUntouched checks no ticked box and the cursor on its first option.
-func verifyMenuUntouched(screen MenuScreen) string {
-	for _, row := range screen.Options {
-		if row.Ticked {
+// verifyMenuUntouched checks no operator tick and the cursor on its first
+// option. When allowProgress is set, ticks that are all wanted options are this
+// route's own earlier toggles: a subset is accepted while the cursor is still on
+// the first option, and the full wanted set accepts any cursor position because
+// the route itself has begun moving to Submit.
+func verifyMenuUntouched(
+	screen MenuScreen,
+	question MenuQuestion,
+	wanted []string,
+	allowProgress bool,
+) string {
+	wantedSet := map[string]bool{}
+	for _, label := range wanted {
+		wantedSet[normalizeMenuLabel(label)] = true
+	}
+	for i, row := range screen.Options {
+		if !row.Ticked {
+			continue
+		}
+		if !allowProgress || i >= len(question.Labels) ||
+			!wantedSet[normalizeMenuLabel(row.Label)] {
 			return "menu already has a ticked option — the operator is using the menu"
 		}
+	}
+	if allowProgress && allWantedTicked(screen, question, wanted) {
+		return ""
 	}
 	if screen.OnSubmit || screen.Cursor != 0 {
 		return "menu cursor is not on its first option — the operator is using the menu"
 	}
 	return ""
+}
+
+// allWantedTicked reports every wanted option row carries a tick.
+func allWantedTicked(screen MenuScreen, question MenuQuestion, wanted []string) bool {
+	for _, label := range wanted {
+		found := false
+		for i, row := range screen.Options {
+			if i < len(question.Labels) && row.Ticked &&
+				normalizeMenuLabel(row.Label) == normalizeMenuLabel(label) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyMenuFooter checks the menu footer is the expected one.
@@ -670,9 +810,14 @@ func (d *menuSocketDeliverer) deliverSingle(
 	if !ok {
 		return true, DeliveryRefuse, "menu row for " + strconv.Quote(wanted[0]) + " not found"
 	}
-	if err := d.send(ctx, socket, strconv.Itoa(digit)); err != nil {
+	digitText := strconv.Itoa(digit)
+	if err := d.send(ctx, socket, digitText); err != nil {
 		return true, DeliveryRetry, "send digit into dtach socket failed: " + err.Error()
 	}
+	d.updateInFlight(sessionID, itemID, false, func(s *menuInFlight) {
+		s.sentSingle = true
+		s.sentText = digitText
+	})
 	after, err := d.capturer.Capture(ctx, sessionID, socket, tty)
 	if err != nil {
 		return true, DeliveryRetry, "menu capture after key failed: " + err.Error()
@@ -683,7 +828,7 @@ func (d *menuSocketDeliverer) deliverSingle(
 	}
 	if composer := ComposerText(after.Lines); composer != "" {
 		return true, DeliveryRefuse, d.refuseStray(
-			ctx, sessionID, socket, tty, after, strconv.Itoa(digit), itemID,
+			ctx, sessionID, socket, tty, after, digitText, itemID,
 		)
 	}
 	return true, DeliveryOK, "picked " + strconv.Quote(wanted[0]) +
@@ -692,6 +837,11 @@ func (d *menuSocketDeliverer) deliverSingle(
 
 // deliverMulti toggles the wanted boxes, verifies exactly those are ticked,
 // moves to Submit, verifies the cursor is there, and only then presses Enter.
+//
+// A retry reconciles with the menu it finds: boxes already ticked by an earlier
+// attempt are not toggled again (a second toggle would untick them), the cursor
+// is moved from wherever the earlier attempt left it, and an Enter already sent
+// is not treated as a refusal when the menu has since closed.
 func (d *menuSocketDeliverer) deliverMulti(
 	ctx context.Context,
 	sessionID, socket, tty string,
@@ -700,35 +850,59 @@ func (d *menuSocketDeliverer) deliverMulti(
 	wanted []string,
 	itemID string,
 ) (bool, DeliveryVerdict, string) {
-	digits := make([]string, 0, len(wanted))
+	missing := make([]string, 0, len(wanted))
 	for _, label := range wanted {
 		digit, ok := digitFor(screen, question, label)
 		if !ok {
 			return true, DeliveryRefuse, "menu row for " + strconv.Quote(label) + " not found"
 		}
-		digits = append(digits, strconv.Itoa(digit))
+		if menuRowTicked(screen, question, label) {
+			continue
+		}
+		missing = append(missing, strconv.Itoa(digit))
 	}
-	for _, digit := range digits {
+	sentNow := ""
+	for _, digit := range missing {
 		if err := d.send(ctx, socket, digit); err != nil {
 			return true, DeliveryRetry, "send toggle into dtach socket failed: " + err.Error()
 		}
+		sentNow += digit
+		d.updateInFlight(sessionID, itemID, true, func(s *menuInFlight) {
+			s.sentToggles = true
+			s.sentText = sentNow
+		})
 	}
-	after, err := d.capturer.Capture(ctx, sessionID, socket, tty)
-	if err != nil {
-		return true, DeliveryRetry, "menu capture after toggles failed: " + err.Error()
+	after := screen
+	if sentNow != "" {
+		var err error
+		after, err = d.capturer.Capture(ctx, sessionID, socket, tty)
+		if err != nil {
+			return true, DeliveryRetry, "menu capture after toggles failed: " + err.Error()
+		}
 	}
 	if !after.Open {
+		if sentNow == "" {
+			return true, DeliveryRefuse,
+				"menu closed before Submit; nothing submitted"
+		}
 		return true, DeliveryRefuse, d.refuseStray(
-			ctx, sessionID, socket, tty, after, strings.Join(digits, ""), itemID,
+			ctx, sessionID, socket, tty, after, sentNow, itemID,
 		)
 	}
 	if reason := verifyTicks(after, question, wanted); reason != "" {
 		return true, DeliveryRefuse, reason
 	}
-	// Move the cursor down to the Submit row: one row per option row (including
-	// the Other row).
-	downs := len(after.Options)
-	for i := 0; i < downs; i++ {
+	currentRow, ok := menuCursorRow(after)
+	if !ok {
+		return true, DeliveryRefuse,
+			"menu cursor is unreadable; nothing submitted"
+	}
+	targetRow := len(after.Options)
+	if currentRow > targetRow {
+		return true, DeliveryRefuse,
+			"menu cursor is past Submit; nothing submitted"
+	}
+	for row := currentRow; row < targetRow; row++ {
 		if err := d.send(ctx, socket, "\x1b[B"); err != nil {
 			return true, DeliveryRetry, "send down-arrow into dtach socket failed: " + err.Error()
 		}
@@ -745,6 +919,9 @@ func (d *menuSocketDeliverer) deliverMulti(
 	if err := d.send(ctx, socket, "\r"); err != nil {
 		return true, DeliveryRetry, "send Enter into dtach socket failed: " + err.Error()
 	}
+	d.updateInFlight(sessionID, itemID, true, func(s *menuInFlight) {
+		s.sentEnter = true
+	})
 	final, err := d.capturer.Capture(ctx, sessionID, socket, tty)
 	if err != nil {
 		return true, DeliveryRetry, "menu capture after submit failed: " + err.Error()
@@ -755,6 +932,29 @@ func (d *menuSocketDeliverer) deliverMulti(
 	}
 	return true, DeliveryOK, "picked " + strings.Join(wanted, ", ") +
 		" in dtach session " + shortID(sessionID) + "; menu closed"
+}
+
+// menuRowTicked reports the option row for label currently carries a tick.
+func menuRowTicked(screen MenuScreen, question MenuQuestion, label string) bool {
+	for i, row := range screen.Options {
+		if i < len(question.Labels) && row.Ticked &&
+			normalizeMenuLabel(row.Label) == normalizeMenuLabel(label) {
+			return true
+		}
+	}
+	return false
+}
+
+// menuCursorRow returns the cursor's row index, with the Submit row at
+// len(Options).
+func menuCursorRow(screen MenuScreen) (int, bool) {
+	if screen.OnSubmit {
+		return len(screen.Options), true
+	}
+	if screen.Cursor >= 0 && screen.Cursor < len(screen.Options) {
+		return screen.Cursor, true
+	}
+	return 0, false
 }
 
 // strayRecord is the persisted note that our printable keys landed in the
@@ -917,11 +1117,9 @@ func (d *menuSocketDeliverer) cleanStrayBeforeDelivery(
 	return false, DeliveryRetry, ""
 }
 
-// verifyTicks requires exactly the wanted boxes ticked and the cursor unchanged.
+// verifyTicks requires exactly the wanted boxes ticked and the Other row
+// untouched; the cursor position is reconciled by the caller.
 func verifyTicks(screen MenuScreen, question MenuQuestion, wanted []string) string {
-	if screen.OnSubmit || screen.Cursor != 0 {
-		return "menu cursor moved off its first option — the operator is using the menu"
-	}
 	wantSet := map[string]bool{}
 	for _, label := range wanted {
 		wantSet[normalizeMenuLabel(label)] = true
@@ -1044,9 +1242,25 @@ func (c *winchCapturer) attach(
 	defer func() {
 		restoreAndDetach(ctx, master, cmd, rows, restoreCols)
 	}()
+	start := time.Now()
 	raw, ok := ReadPTYUntilQuiet(master, window, menuRepaintQuiet)
-	if !ok {
-		return nil, nil
+	return repaintBytes(ctx, raw, ok, time.Since(start), window)
+}
+
+// repaintBytes turns one winch capture into bytes. A capture with no data, or
+// one that ran out the window without settling, is an error so the caller
+// retries; it is never evidence that the menu closed.
+func repaintBytes(
+	ctx context.Context,
+	raw string,
+	ok bool,
+	elapsed, window time.Duration,
+) ([]byte, error) {
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil, errors.New(ctx, "no repaint data within "+window.String())
+	}
+	if elapsed >= window {
+		return nil, errors.New(ctx, "repaint did not settle within "+window.String())
 	}
 	return []byte(raw), nil
 }

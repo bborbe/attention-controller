@@ -31,13 +31,17 @@ type recordedAttempt struct {
 	targetSession string
 }
 
-// fakeClient serves items from a per-call function and records attempts.
+// fakeClient serves items from per-call functions and records attempts.
 type fakeClient struct {
-	mu       sync.Mutex
-	listFn   func(call int) pkg.Items
-	listErr  error
-	attempts []recordedAttempt
-	calls    int
+	mu        sync.Mutex
+	listFn    func(call int) pkg.Items
+	listErr   error
+	getFn     func(call int, itemID pkg.ItemID) (*pkg.Item, error)
+	getErr    error
+	lastItems pkg.Items
+	attempts  []recordedAttempt
+	calls     int
+	getCalls  int
 }
 
 func (c *fakeClient) List(_ context.Context) (pkg.Items, error) {
@@ -50,7 +54,27 @@ func (c *fakeClient) List(_ context.Context) (pkg.Items, error) {
 	if c.listFn == nil {
 		return nil, nil
 	}
-	return c.listFn(c.calls), nil
+	c.lastItems = c.listFn(c.calls)
+	return c.lastItems, nil
+}
+
+func (c *fakeClient) Get(_ context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.getCalls++
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	if c.getFn != nil {
+		return c.getFn(c.getCalls, itemID)
+	}
+	for i := range c.lastItems {
+		if c.lastItems[i].ItemID == itemID {
+			item := c.lastItems[i]
+			return &item, nil
+		}
+	}
+	return nil, pkg.ErrItemNotFound
 }
 
 func (c *fakeClient) RecordAttempt(
@@ -222,12 +246,15 @@ var _ = Describe("menu-answer-hook", func() {
 	It("delivers a single-select board pick through updatedInput", func() {
 		open := card("Pick a color?", []string{"red", "green"}, false)
 		answered := answeredOption(open, "green")
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{answered}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return pkg.Items{answered}
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		out, attempts := runHook(opts)
 
@@ -260,12 +287,15 @@ var _ = Describe("menu-answer-hook", func() {
 		payload := questionPayload(pkg.AskUserQuestionTool, "Pick colors?", []string{"red", "green", "blue"}, true)
 		open := card("Pick colors?", []string{"red", "green", "blue"}, true)
 		answered := answeredOption(open, "red", "blue")
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{answered}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return pkg.Items{answered}
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		opts.Stdin = strings.NewReader(payload)
 		out, attempts := runHook(opts)
@@ -279,12 +309,15 @@ var _ = Describe("menu-answer-hook", func() {
 		payload := questionPayload(pkg.AskUserQuestionTool, "Which?", []string{"Defer (Recommended)", "Now"}, false)
 		open := card("Which?", []string{"Defer", "Now"}, false)
 		answered := answeredOption(open, "Defer")
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{answered}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return pkg.Items{answered}
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		opts.Stdin = strings.NewReader(payload)
 		out, _ := runHook(opts)
@@ -452,12 +485,15 @@ var _ = Describe("menu-answer-hook", func() {
 	It("records a refusal when the answer names no option of the question", func() {
 		open := card("Pick a color?", []string{"red", "green"}, false)
 		answered := answeredOption(open, "purple")
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{answered}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return pkg.Items{answered}
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		out, attempts := runHook(opts)
 
@@ -468,21 +504,105 @@ var _ = Describe("menu-answer-hook", func() {
 		Expect(attempts[0].targetSession).To(Equal(testSessionID))
 	})
 
-	It("exits 0 without output when the card closes unanswered", func() {
+	It("ends the wait at once when the card closes and leaves the list", func() {
 		open := card("Pick a color?", []string{"red", "green"}, false)
 		closed := open
 		closed.State = pkg.ClosedState
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{closed}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return nil
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &closed, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
+		opts.Deadline = 5 * time.Second
+		start := time.Now()
 		out, attempts := runHook(opts)
 
 		Expect(out).To(BeEmpty())
 		Expect(attempts).To(BeEmpty())
+		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		Expect(client.getCalls).To(BeNumerically("<", 10))
+	})
+
+	It("ends the wait at once when a hidden answer vanishes from the list", func() {
+		open := card("Pick a color?", []string{"red", "green"}, false)
+		hidden := open
+		at := libtime.DateTime(time.Now())
+		hidden.AnsweredAt = &at
+		hidden.State = pkg.AnsweredState
+		hidden.Answer = &pkg.Answer{Kind: pkg.HiddenAnswerKind}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return nil
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &hidden, nil },
+		}
+		opts := baseOpts(client, attachment, liveness)
+		opts.Deadline = 5 * time.Second
+		start := time.Now()
+		out, attempts := runHook(opts)
+
+		Expect(out).To(BeEmpty())
+		Expect(attempts).To(BeEmpty())
+		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		Expect(client.getCalls).To(BeNumerically("<", 10))
+	})
+
+	It("ends the wait at once when the card is gone from the store", func() {
+		open := card("Pick a color?", []string{"red", "green"}, false)
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return nil
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return nil, pkg.ErrItemNotFound },
+		}
+		opts := baseOpts(client, attachment, liveness)
+		opts.Deadline = 5 * time.Second
+		start := time.Now()
+		out, attempts := runHook(opts)
+
+		Expect(out).To(BeEmpty())
+		Expect(attempts).To(BeEmpty())
+		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+	})
+
+	It("bounds the wait deadline from the invocation start, not from card resolution", func() {
+		open := card("Pick a color?", []string{"red", "green"}, false)
+		client := &fakeClient{
+			listFn: func(int) pkg.Items { return pkg.Items{open} },
+			getFn:  func(int, pkg.ItemID) (*pkg.Item, error) { return &open, nil },
+		}
+		opts := baseOpts(client, attachment, liveness)
+		opts.Deadline = 50 * time.Millisecond
+		opts.ResolveGrace = 2 * time.Second
+		watchdog := newStallWatchdog(opts.StallLimit, opts.Exit)
+		watchdog.start()
+		defer watchdog.stop()
+		start := time.Now()
+		result := waitForAnswer(
+			context.Background(),
+			opts,
+			hookInput{SessionID: testSessionID, Questions: []hookQuestion{{
+				Question: "Pick a color?",
+				Options:  []hookOption{{Label: "red"}, {Label: "green"}},
+			}}},
+			&open,
+			start.Add(-opts.Deadline),
+			watchdog,
+		)
+
+		Expect(result.kind).To(Equal(resultAbandon))
+		Expect(time.Since(start)).To(BeNumerically("<", 500*time.Millisecond))
 	})
 
 	It("exits 0 without output when the wait bound expires", func() {
@@ -502,12 +622,15 @@ var _ = Describe("menu-answer-hook", func() {
 		at := libtime.DateTime(time.Now())
 		answered.AnsweredAt = &at
 		answered.Answer = &pkg.Answer{Kind: pkg.SkipAnswerKind}
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{answered}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return pkg.Items{answered}
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		out, attempts := runHook(opts)
 
@@ -521,12 +644,15 @@ var _ = Describe("menu-answer-hook", func() {
 		at := libtime.DateTime(time.Now())
 		answered.AnsweredAt = &at
 		answered.Answer = &pkg.Answer{Kind: pkg.TextAnswerKind, Value: "teal"}
-		client := &fakeClient{listFn: func(call int) pkg.Items {
-			if call <= 1 {
-				return pkg.Items{open}
-			}
-			return pkg.Items{answered}
-		}}
+		client := &fakeClient{
+			listFn: func(call int) pkg.Items {
+				if call <= 1 {
+					return pkg.Items{open}
+				}
+				return pkg.Items{answered}
+			},
+			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		out, _ := runHook(opts)
 

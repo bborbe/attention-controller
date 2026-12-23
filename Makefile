@@ -97,16 +97,16 @@ INSTALL_HOOK_BIN ?= $(HOME)/.local/bin/attention-controller-permission-answer-ho
 # The menu-answer hook carries a board pick into a pane-less dtach session's
 # AskUserQuestion menu. Like the permission hook it is not the launchd service.
 INSTALL_MENU_HOOK_BIN ?= $(HOME)/.local/bin/attention-controller-menu-answer-hook
-# The approve-run helper is a third binary installed from this repo: the client
+# The approve-run helper is another binary installed from this repo: the client
 # that posts a command-approval card and runs the approved command as a child of
 # the agent's own Bash call. It has its own target (install-approve-run) so a
 # client install never swaps the daemon binary.
 INSTALL_APPROVE_RUN_BIN ?= $(HOME)/.local/bin/attention-controller-approve-run
-# The attention-ask client is a fourth binary installed from this repo: the Go
+# The attention-ask client is another binary installed from this repo: the Go
 # replacement for claude-supervisor's attention-ask.py. It has its own target
 # (install-attention-ask) so installing it never swaps the daemon binary.
 INSTALL_ATTENTION_ASK_BIN ?= $(HOME)/.local/bin/attention-ask
-# The board-count helper is a fourth binary installed from this repo: the Go port
+# The board-count helper is another binary installed from this repo: the Go port
 # of claude-supervisor's scripts/attention-board.py, printing the board's own
 # undimmed-card count. It has its own target (install-board-count) so a client
 # install never swaps the daemon binary.
@@ -126,12 +126,12 @@ INSTALL_PLUGIN_CENSUS_BIN ?= $(HOME)/.local/bin/attention-controller-plugin-vers
 # open-item count and per-producer split. It has its own target
 # (install-attention-store) so a client install never swaps the daemon binary.
 INSTALL_ATTENTION_STORE_BIN ?= $(HOME)/.local/bin/attention-controller-store
-# The card-lookup helper is a fifth binary installed from this repo: the Go port
+# The card-lookup helper is another binary installed from this repo: the Go port
 # of claude-supervisor's scripts/attention-card-lookup.py, resolving a dedup key
 # to its latest-answered attention card. Its own target (install-card-lookup) so
 # a client install never swaps the daemon binary.
 INSTALL_CARD_LOOKUP_BIN ?= $(HOME)/.local/bin/attention-controller-card-lookup
-# The operator-ask-card helper is a sixth binary installed from this repo: the Go
+# The operator-ask-card helper is another binary installed from this repo: the Go
 # port of claude-supervisor's scripts/operator-ask-card.py, answering whether a
 # session's parked operator ask has a live card. Its own target so a client
 # install never swaps the daemon binary.
