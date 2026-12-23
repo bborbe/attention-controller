@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a permission card of an exited worker closes instead of being refused 409 by the tier-manager close guard.** The close route accepts an optional `reason` (routed through `CloseWithReason`; an empty body keeps the old `Close`), and a new legal reason `worker_exited` lets the wrapper's arm-less close through `managerTierCloseAllowed`'s reason exemption. The reason is accepted only on an open, unanswered `permission` card, and the store refuses it while the card's `session:` liveness ref still reads live; other card types and answered cards stay out of its reach. Tests: `pkg/worker-exited-close_test.go`, `pkg/handler/worker_exited_close_test.go`. Task: c3e09fcb-fb00-4fa2-b9b1-d9ff013ec9f2
+
 ## v0.174.0
 
 - feat: **every answer carries an immutable `answer_id`, generated when the decision is committed and kept through retries and transports; a revised answer gets a new id.** `Item.AnswerID` is set in the same transaction that stamps `AnsweredAt` for a fresh answer generation (`item.AnsweredAt == nil || priorState == AwaitingEvidenceState`) and kept on the delivery arm's non-first write; `FailedAnswer.AnswerID` preserves the failed generation's id, `reopenItem` clears the live id, `PendingDelivery.AnswerID` is copied at write and survives retry/rearm, and `PaneDelivery.AnswerID` carries it to the transport. Tests: `pkg/answer-id_test.go`. Task: 4f738530-d2bf-4f27-bc78-bb61c7571e04

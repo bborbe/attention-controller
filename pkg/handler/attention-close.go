@@ -57,6 +57,11 @@ func NewAttentionCloseHandler(store pkg.AttentionStore) http.Handler {
 					// positive claim that the client was not automated. Optional,
 					// exactly as AnsweredBy is.
 					Automation *bool `json:"automation"`
+					// Reason names the close path (e.g. `worker_exited`). When
+					// present the route calls CloseWithReason, which validates
+					// it against the legal reasons; when absent the route keeps
+					// its original arm-less Close, so an old caller is unchanged.
+					Reason string `json:"reason"`
 				}
 				if err := json.NewDecoder(req.Body).Decode(&request); err != nil &&
 					!errors.Is(err, io.EOF) {
@@ -67,16 +72,31 @@ func NewAttentionCloseHandler(store pkg.AttentionStore) http.Handler {
 						map[string]any{"reason": "request body is not valid JSON"},
 					)
 				}
-				// Composed here rather than accepted from the body, for the same
-				// reason the answer route composes it: the two derived members
-				// come from the request itself. The store writes it on the
-				// arm-caused open -> closed row only.
-				item, err := store.Close(
-					ctx,
-					itemID,
-					request.AnsweredBy,
-					answeredClientFromRequest(req, request.Automation),
-				)
+				// A reason-bearing close goes through CloseWithReason (idempotent,
+				// arm-less, validated); an empty body keeps the original Close
+				// shape every caller used before the field existed.
+				var item *pkg.Item
+				var err error
+				if request.Reason != "" {
+					item, err = store.CloseWithReason(ctx, itemID, pkg.CloseReason(request.Reason))
+					if err == nil && item == nil {
+						// CloseWithReason is idempotent: an already-closed card
+						// returns no item. Answer with the stored record so the
+						// caller reads the closed card rather than null.
+						item, err = store.Get(ctx, itemID)
+					}
+				} else {
+					// Composed here rather than accepted from the body, for the
+					// same reason the answer route composes it: the two derived
+					// members come from the request itself. The store writes it on
+					// the arm-caused open -> closed row only.
+					item, err = store.Close(
+						ctx,
+						itemID,
+						request.AnsweredBy,
+						answeredClientFromRequest(req, request.Automation),
+					)
+				}
 				if err != nil {
 					return wrapItemError(ctx, err, itemID, "close failed")
 				}
