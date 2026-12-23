@@ -84,7 +84,6 @@ test("the badge splits lost from retrying, and clears only what is clicked", asy
   await expect(lostGroup).toContainText("you answered: stop it");
   await expect(retryingGroup.locator("[data-delivery-entry]")).toHaveCount(1);
   await expect(retryingGroup).toContainText("you answered: alpha");
-  if (process.env.E2E_SHOT) await page.screenshot({ path: process.env.E2E_SHOT });
 
   await page.locator("[data-delivery-clear-old]").click();
   await expect(lostGroup.locator("[data-delivery-entry]")).toHaveCount(1);
