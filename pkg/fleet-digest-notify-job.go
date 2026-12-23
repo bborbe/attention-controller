@@ -576,6 +576,17 @@ func (n *fleetDigestCommandNotifier) Publish(ctx context.Context, message string
 	return nil
 }
 
+// fleetDigestWriteScript resolves the vault's authenticated write path from the
+// configured vault directory. The script lives inside the vault, so a
+// home-relative literal breaks the moment the vault moves; an empty vault
+// directory yields an empty path rather than a guess.
+func fleetDigestWriteScript(vaultDir string) string {
+	if strings.TrimSpace(vaultDir) == "" {
+		return ""
+	}
+	return filepath.Join(vaultDir, ".claude", "scripts", "trading-api-write.sh")
+}
+
 // NewDefaultFleetDigestNotifyJob builds the job against the paths the launchd
 // job used: the in-process staleness engine over the digest and state
 // directories, the write script in the vault, and the state directory.
@@ -584,7 +595,7 @@ func (n *fleetDigestCommandNotifier) Publish(ctx context.Context, message string
 // job's semantics, and returns an error instead of a job with an unresolvable
 // home directory — a job armed on a guessed path would check nothing and look
 // exactly like a healthy fleet.
-func NewDefaultFleetDigestNotifyJob(ctx context.Context) (run.Func, error) {
+func NewDefaultFleetDigestNotifyJob(ctx context.Context, vaultDir string) (run.Func, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
@@ -596,17 +607,7 @@ func NewDefaultFleetDigestNotifyJob(ctx context.Context) (run.Func, error) {
 	)
 	return NewFleetDigestNotifyJob(
 		NewFleetDigestStalenessCheckerFromEnv(home, stateDir, now),
-		NewFleetDigestCommandNotifier(
-			filepath.Join(
-				home,
-				"Documents",
-				"Obsidian",
-				"private-personal",
-				".claude",
-				"scripts",
-				"trading-api-write.sh",
-			),
-		),
+		NewFleetDigestCommandNotifier(fleetDigestWriteScript(vaultDir)),
 		stateDir,
 		FleetDigestNotifyDefaultInterval,
 		now,

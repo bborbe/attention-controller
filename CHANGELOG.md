@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the sweep-gate notify job and the fleet-digest notify job resolve the vault write script from the configured vault directory instead of a home-relative `~/Documents/Obsidian/private-personal` literal, so both publish paths work after the vault moved to `~/vaults/private-personal`.** `NewDefaultSweepGateNotifyJob` and `NewDefaultFleetDigestNotifyJob` take the vault directory (`-vault-dir`), stamp it on the daemon's subjects and build `trading-api-write.sh` under it; both jobs register only when a vault directory is configured. Tests: `pkg/sweep-gate-notify-job_internal_test.go`, `pkg/fleet-digest-staleness_internal_test.go`. Change set: `main.go`, `pkg/sweep-gate-notify-job.go`, `pkg/fleet-digest-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `pkg/fleet-digest-staleness_internal_test.go`, `CHANGELOG.md`. Task: e6605a79-2e88-4371-b732-5edc2eb5cac4
+
 ## v0.173.5
 
 - fix: **the permission-tier classifier gets a 20 s deadline instead of the settle arm's 5 s, so a loaded host does not route manager-rated permission cards to the operator.** On 2026-12-22 the 24 h post-deploy replay of v0.170.14 found 10 of 380 permission cards rated `manager` but routed to the operator (`routing_reason=permission-tier-not-manager`), every one coinciding with `permission_tier_unresolved error=classifier class=timeout did not complete` while host load averaged 47–77 (`claude-wrapper permission-tier` is ~13 ms normally). `NewDefaultPermissionTierer` now passes `PermissionTierTimeout` (20 s, matching `attention-ask`'s 20 s for the same subcommand) while the settle arm keeps `RoutineBashClassifierTimeout` (5 s). Tests: `pkg/routine-bash-classifier-deadline_internal_test.go` (permission tierer gets the longer deadline; settle arm keeps the short one). Change set: `pkg/routine-bash-classifier.go`, `pkg/routine-bash-classifier-deadline_internal_test.go`, `CHANGELOG.md`. Task: 6f18c1af-e6c4-4a89-813b-48749b30be87
