@@ -1487,6 +1487,13 @@ export const GateNeverRegisteredCloseReason: CloseReason = "gate_never_registere
  */
 export const GateEndedCloseReason: CloseReason = "gate_ended";
 /**
+ * WorkerExitedCloseReason is a permission card closed by the wrapper
+ * because the worker that raised it exited with the park unanswered.
+ * Accepted only on an open, unanswered permission card whose declared
+ * session does not read live — see workerExitedCloseAllowed.
+ */
+export const WorkerExitedCloseReason: CloseReason = "worker_exited";
+/**
  * CloseReasons is a collection of CloseReason.
  */
 export type CloseReasons = CloseReason[];
