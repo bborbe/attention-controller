@@ -349,14 +349,18 @@ type menuSocketDeliverer struct {
 	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
 	send     func(ctx context.Context, socket, text string) error
 	pause    time.Duration
+	stateDir string
 
 	mu          sync.Mutex
 	lastAttempt map[string]time.Time
 	now         func() time.Time
 }
 
-// NewMenuSocketDeliverer creates the socket menu deliverer.
-func NewMenuSocketDeliverer(writer PaneTextWriter) MenuSocketDeliverer {
+// NewMenuSocketDeliverer creates the socket menu deliverer. stateDir is where
+// the width marker and stray records live; it is required (no default) so a
+// caller, and a spec in particular, cannot silently write into the real state
+// folder.
+func NewMenuSocketDeliverer(writer PaneTextWriter, stateDir string) MenuSocketDeliverer {
 	return &menuSocketDeliverer{
 		writer:   writer,
 		capturer: newWinchCapturer(),
@@ -373,6 +377,7 @@ func NewMenuSocketDeliverer(writer PaneTextWriter) MenuSocketDeliverer {
 			return cmd.Run()
 		},
 		pause:       defaultMenuSocketPause,
+		stateDir:    stateDir,
 		lastAttempt: map[string]time.Time{},
 		now:         time.Now,
 	}
@@ -418,6 +423,11 @@ func (d *menuSocketDeliverer) Deliver(
 	item Item,
 	questions []MenuQuestion,
 ) (bool, DeliveryVerdict, string) {
+	if item.AnswerMechanism != MessageAnswerMechanism {
+		// A permission card is a verdict prompt, never a menu: the menu route
+		// sends zero keys and records no delivery for it.
+		return true, DeliveryRefuse, "permission card is not answered by the menu route"
+	}
 	sessionID, ok := itemSessionID(ctx, item)
 	if !ok {
 		return false, DeliveryRetry, "no session id"
@@ -439,6 +449,11 @@ func (d *menuSocketDeliverer) Deliver(
 		return true, DeliveryRefuse, reason
 	}
 	tty := d.writer.SessionTTY(ctx, sessionID)
+	if handled, verdict, strayReason := d.cleanStrayBeforeDelivery(
+		ctx, sessionID, socket, tty,
+	); handled {
+		return true, verdict, strayReason
+	}
 	screen, err := d.capturer.Capture(ctx, sessionID, socket, tty)
 	if err != nil {
 		return true, DeliveryRetry, "menu capture failed: " + err.Error()
@@ -451,9 +466,9 @@ func (d *menuSocketDeliverer) Deliver(
 		return true, DeliveryRefuse, reason
 	}
 	if question.Multi {
-		return d.deliverMulti(ctx, sessionID, socket, tty, screen, question, wanted)
+		return d.deliverMulti(ctx, sessionID, socket, tty, screen, question, wanted, item.ItemID.String())
 	}
-	return d.deliverSingle(ctx, sessionID, socket, tty, screen, question, wanted)
+	return d.deliverSingle(ctx, sessionID, socket, tty, screen, question, wanted, item.ItemID.String())
 }
 
 // beginAttempt enforces one attempt at a time per session with a pause between
@@ -625,6 +640,7 @@ func (d *menuSocketDeliverer) deliverSingle(
 	screen MenuScreen,
 	question MenuQuestion,
 	wanted []string,
+	itemID string,
 ) (bool, DeliveryVerdict, string) {
 	digit, ok := digitFor(screen, question, wanted[0])
 	if !ok {
@@ -641,10 +657,10 @@ func (d *menuSocketDeliverer) deliverSingle(
 		return true, DeliveryRetry, "picked " + strconv.Quote(wanted[0]) +
 			" in dtach session " + shortID(sessionID) + ", but the menu is still open"
 	}
-	if composer := ComposerText(after.Lines); composer != "" &&
-		strings.Contains(composer, strconv.Itoa(digit)) {
-		return true, DeliveryRefuse, "menu closed before the key; digit " +
-			strconv.Itoa(digit) + " left in the prompt (not submitted)"
+	if composer := ComposerText(after.Lines); composer != "" {
+		return true, DeliveryRefuse, d.refuseStray(
+			ctx, sessionID, socket, tty, after, strconv.Itoa(digit), itemID,
+		)
 	}
 	return true, DeliveryOK, "picked " + strconv.Quote(wanted[0]) +
 		" in dtach session " + shortID(sessionID) + "; menu closed"
@@ -658,6 +674,7 @@ func (d *menuSocketDeliverer) deliverMulti(
 	screen MenuScreen,
 	question MenuQuestion,
 	wanted []string,
+	itemID string,
 ) (bool, DeliveryVerdict, string) {
 	digits := make([]string, 0, len(wanted))
 	for _, label := range wanted {
@@ -677,9 +694,9 @@ func (d *menuSocketDeliverer) deliverMulti(
 		return true, DeliveryRetry, "menu capture after toggles failed: " + err.Error()
 	}
 	if !after.Open {
-		composer := ComposerText(after.Lines)
-		return true, DeliveryRefuse, "menu closed before the toggles; prompt holds " +
-			strconv.Quote(composer) + " (not submitted)"
+		return true, DeliveryRefuse, d.refuseStray(
+			ctx, sessionID, socket, tty, after, strings.Join(digits, ""), itemID,
+		)
 	}
 	if reason := verifyTicks(after, question, wanted); reason != "" {
 		return true, DeliveryRefuse, reason
@@ -714,6 +731,163 @@ func (d *menuSocketDeliverer) deliverMulti(
 	}
 	return true, DeliveryOK, "picked " + strings.Join(wanted, ", ") +
 		" in dtach session " + shortID(sessionID) + "; menu closed"
+}
+
+// strayRecord is the persisted note that our printable keys landed in the
+// composer after the menu closed before them. It is only ever removed when the
+// composer holds exactly this text and nothing else, and only for the session
+// the record names.
+type strayRecord struct {
+	SessionID string `json:"session_id"`
+	Text      string `json:"text"`
+	ItemID    string `json:"item_id,omitempty"`
+}
+
+// DefaultMenuSocketStateDir is where production keeps the menu-socket markers.
+func DefaultMenuSocketStateDir() string {
+	return menuSocketStateDir()
+}
+
+// strayPath returns the record path for a session, or false when the deliverer
+// has no state folder (a spec must pass its own temporary one).
+func (d *menuSocketDeliverer) strayPath(sessionID string) (string, bool) {
+	if d.stateDir == "" {
+		return "", false
+	}
+	return filepath.Join(d.stateDir, safeSessionFile(sessionID)+".stray"), true //nolint:gosec // session id restricted to [A-Za-z0-9-]
+}
+
+// readStrayRecord returns the session's stray record, when one exists and
+// belongs to this session.
+func (d *menuSocketDeliverer) readStrayRecord(sessionID string) (strayRecord, bool) {
+	path, ok := d.strayPath(sessionID)
+	if !ok {
+		return strayRecord{}, false
+	}
+	raw, err := os.ReadFile(path) //nolint:gosec // confined to the state dir
+	if err != nil {
+		return strayRecord{}, false
+	}
+	var record strayRecord
+	if err := json.Unmarshal(raw, &record); err != nil || record.Text == "" {
+		return strayRecord{}, false
+	}
+	// ⚠️ A record naming another session (or none at all) is never acted on: a
+	// leftover file must not let the deliverer type or clear anything in a
+	// session it does not belong to.
+	if record.SessionID != sessionID {
+		return strayRecord{}, false
+	}
+	return record, true
+}
+
+// writeStrayRecord persists the stray text. It is a no-op without a state
+// folder, so no spec can write into the real one by accident.
+func (d *menuSocketDeliverer) writeStrayRecord(sessionID, text, itemID string) {
+	path, ok := d.strayPath(sessionID)
+	if !ok {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o750)
+	raw, err := json.Marshal(strayRecord{SessionID: sessionID, Text: text, ItemID: itemID})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, raw, 0o600) //nolint:gosec // confined to the state dir
+}
+
+// removeStrayRecord deletes the session's stray record.
+func (d *menuSocketDeliverer) removeStrayRecord(sessionID string) {
+	if path, ok := d.strayPath(sessionID); ok {
+		_ = os.Remove(path) //nolint:gosec // confined to the state dir
+	}
+}
+
+// refuseStray ends a delivery whose keys landed in the composer after the menu
+// closed. It removes the stray text only when the composer holds exactly that
+// text; anything else is left untouched and recorded so the next attempt can
+// recognise it.
+func (d *menuSocketDeliverer) refuseStray(
+	ctx context.Context,
+	sessionID, socket, tty string,
+	screen MenuScreen,
+	strayText, itemID string,
+) string {
+	composer := ComposerText(screen.Lines)
+	if composer == "" {
+		return "menu closed before the key; prompt is empty (not submitted)"
+	}
+	if composer != strayText {
+		d.writeStrayRecord(sessionID, strayText, itemID)
+		return "menu closed before the key; prompt holds " +
+			strconv.Quote(composer) + " — not ours to delete (not submitted)"
+	}
+	cleaned, err := d.removeStray(ctx, sessionID, socket, tty, strayText)
+	if err != nil || !cleaned {
+		d.writeStrayRecord(sessionID, strayText, itemID)
+		return "menu closed before the key; stray " +
+			strconv.Quote(strayText) + " not removed from the prompt (not submitted)"
+	}
+	return "menu closed before the key; stray " +
+		strconv.Quote(strayText) + " removed from the prompt (not submitted)"
+}
+
+// removeStray deletes exactly the stray runes with backspaces and verifies the
+// composer is empty afterwards.
+func (d *menuSocketDeliverer) removeStray(
+	ctx context.Context,
+	sessionID, socket, tty, strayText string,
+) (bool, error) {
+	backspaces := strings.Repeat("\x7f", utf8.RuneCountInString(strayText))
+	if err := d.send(ctx, socket, backspaces); err != nil {
+		return false, err
+	}
+	after, err := d.capturer.Capture(ctx, sessionID, socket, tty)
+	if err != nil {
+		return false, err
+	}
+	if after.Open {
+		return false, nil
+	}
+	return ComposerText(after.Lines) == "", nil
+}
+
+// cleanStrayBeforeDelivery handles a persisted stray record before a new
+// delivery: it cleans it only when the composer holds exactly the recorded
+// text, and refuses otherwise without sending a key.
+func (d *menuSocketDeliverer) cleanStrayBeforeDelivery(
+	ctx context.Context,
+	sessionID, socket, tty string,
+) (bool, DeliveryVerdict, string) {
+	record, ok := d.readStrayRecord(sessionID)
+	if !ok {
+		return false, DeliveryRetry, ""
+	}
+	screen, err := d.capturer.Capture(ctx, sessionID, socket, tty)
+	if err != nil {
+		return true, DeliveryRetry, "stray cleanup capture failed: " + err.Error()
+	}
+	if screen.Open {
+		return true, DeliveryRefuse, "stray " + strconv.Quote(record.Text) +
+			" pending in the prompt; menu is open — not touched"
+	}
+	composer := ComposerText(screen.Lines)
+	if composer == "" {
+		d.removeStrayRecord(sessionID)
+		return false, DeliveryRetry, ""
+	}
+	if composer != record.Text {
+		return true, DeliveryRefuse, "stray " + strconv.Quote(record.Text) +
+			" pending but the prompt holds " + strconv.Quote(composer) +
+			" — not ours to delete"
+	}
+	cleaned, err := d.removeStray(ctx, sessionID, socket, tty, record.Text)
+	if err != nil || !cleaned {
+		return true, DeliveryRefuse, "stray " + strconv.Quote(record.Text) +
+			" not removed from the prompt"
+	}
+	d.removeStrayRecord(sessionID)
+	return false, DeliveryRetry, ""
 }
 
 // verifyTicks requires exactly the wanted boxes ticked and the cursor unchanged.

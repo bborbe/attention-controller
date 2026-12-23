@@ -37,19 +37,24 @@ func (f *fakeMenuSessions) SessionTTY(_ context.Context, _ string) string { retu
 
 // fakeMenuCapturer returns scripted screens and records captures.
 type fakeMenuCapturer struct {
-	screens []MenuScreen
-	calls   int
+	screens   []MenuScreen
+	errOnCall int
+	err       error
+	calls     int
 }
 
 func (f *fakeMenuCapturer) Capture(
 	_ context.Context,
 	_, _, _ string,
 ) (MenuScreen, error) {
-	idx := f.calls
+	f.calls++
+	if f.errOnCall > 0 && f.calls == f.errOnCall {
+		return MenuScreen{}, f.err
+	}
+	idx := f.calls - 1
 	if idx >= len(f.screens) {
 		idx = len(f.screens) - 1
 	}
-	f.calls++
 	return f.screens[idx], nil
 }
 
@@ -142,6 +147,7 @@ func newSocketDeliverer(
 			return nil
 		},
 		pause:       time.Second,
+		stateDir:    GinkgoT().TempDir(),
 		lastAttempt: map[string]time.Time{},
 		now:         time.Now,
 	}
@@ -506,46 +512,244 @@ var _ = Describe("menuSocketDeliverer", func() {
 		Expect(sent).ToNot(ContainElement("\r"))
 	})
 
-	It("records a refusal and never submits when the menu closed between capture and key", func() {
+	It("removes exactly the stray digit when the menu closed between capture and key", func() {
 		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
 		screens := []MenuScreen{
 			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2"}},
+			{Open: false, Lines: []string{"  hello", "❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		handled, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(handled).To(BeTrue())
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring(`stray "2" removed from the prompt`))
+		Expect(sent).To(Equal([]string{"2", "\x7f"}))
+		_, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeFalse())
+	})
+
+	It("removes exactly the stray toggle digits when a multi-select menu closes before them", func() {
+		card := socketTestItem("Pick colors?", []string{"red", "green", "blue"}, true, "red", "blue")
+		screens := []MenuScreen{
+			ParseMenuScreen(multiMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 13"}},
+			{Open: false, Lines: []string{"  hello", "❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		handled, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(handled).To(BeTrue())
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring(`stray "13" removed from the prompt`))
+		Expect(sent).To(Equal([]string{"1", "3", "\x7f\x7f"}))
+		_, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeFalse())
+	})
+
+	It("never deletes an operator draft that shares the composer with the stray digit", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2x"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		handled, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(handled).To(BeTrue())
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("not ours to delete"))
+		Expect(sent).To(Equal([]string{"2"}))
+		record, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeTrue())
+		Expect(record.Text).To(Equal("2"))
+		Expect(record.SessionID).To(Equal("sid-1"))
+	})
+
+	It("refuses when the prompt holds unrelated text after the key", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ hello"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("not ours to delete"))
+		Expect(sent).To(Equal([]string{"2"}))
+	})
+
+	It("records the stray text when cleanup cannot confirm an empty prompt", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2"}},
 			{Open: false, Lines: []string{"  hello", "❯ 2"}},
 		}
 		sent := []string{}
 		deliverer := newSocketDeliverer(screens, &sent, true)
 
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("not removed"))
+		Expect(sent).To(Equal([]string{"2", "\x7f"}))
+		record, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeTrue())
+		Expect(record.Text).To(Equal("2"))
+	})
+
+	It("cleans a recorded stray on the next attempt when the composer holds exactly it", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2"}},
+			{Open: false, Lines: []string{"  hello", "❯ 2"}},
+			{Open: false, Lines: []string{"  hello", "❯ 2"}},
+			{Open: false, Lines: []string{"  hello", "❯ "}},
+			{Open: false, Lines: []string{"  hello", "❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		deliverer.pause = 0
+
+		_, _, _ = deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		_, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeTrue())
+
+		sent = sent[:0]
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("no open menu"))
+		Expect(sent).To(Equal([]string{"\x7f"}))
+		_, ok = deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeFalse())
+	})
+
+	It("never touches a recorded stray when the prompt holds other text", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2x"}},
+			{Open: false, Lines: []string{"  hello", "❯ 2x"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		deliverer.pause = 0
+
+		_, _, _ = deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		sent = sent[:0]
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("not ours to delete"))
+		Expect(sent).To(BeEmpty())
+		_, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeTrue())
+	})
+
+	It("never touches a recorded stray while a menu is open", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2x"}},
+			ParseMenuScreen(singleMenuLines),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		deliverer.pause = 0
+
+		_, _, _ = deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		sent = sent[:0]
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is open — not touched"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("ignores a stray record naming another session", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		screens := []MenuScreen{
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		path, ok := deliverer.strayPath("sid-1")
+		Expect(ok).To(BeTrue())
+		Expect(os.WriteFile(
+			path,
+			[]byte(`{"session_id":"other-session","text":"2","item_id":"item-x"}`),
+			0o600,
+		)).To(Succeed())
+
 		handled, verdict, reason := deliverer.Deliver(
 			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
 		)
 		Expect(handled).To(BeTrue())
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("left in the prompt"))
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring(`picked "green"`))
 		Expect(sent).To(Equal([]string{"2"}))
-		// The stray digit stays in the composer after the refusal: the prose
-		// route's typed-line memory never saw it, so it reads as an operator
-		// draft and refuses every later answer until it is cleaned (the dead end
-		// this spec pins before the cleanup design lands).
-		Expect(ComposerText(screens[1].Lines)).To(Equal("2"))
 	})
 
-	It("pins the stray toggle digits left in the composer when a multi-select menu closes before them", func() {
-		card := socketTestItem("Pick colors?", []string{"red", "green", "blue"}, true, "red", "blue")
+	It("writes no stray record when built without a state folder", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
 		screens := []MenuScreen{
-			ParseMenuScreen(multiMenuLines),
-			{Open: false, Lines: []string{"  hello", "❯ 13"}},
+			ParseMenuScreen(singleMenuLines),
+			{Open: false, Lines: []string{"  hello", "❯ 2x"}},
 		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		deliverer.stateDir = ""
+		_, verdict, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		_, ok := deliverer.readStrayRecord("sid-1")
+		Expect(ok).To(BeFalse())
+	})
+
+	It("refuses a permission card with zero keys", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		card.AnswerMechanism = PermissionAnswerMechanism
+		screens := []MenuScreen{ParseMenuScreen(singleMenuLines)}
 		sent := []string{}
 		deliverer := newSocketDeliverer(screens, &sent, true)
 
 		handled, verdict, reason := deliverer.Deliver(
-			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+			context.Background(), card,
+			[]MenuQuestion{{Labels: []string{"red", "green"}}},
 		)
 		Expect(handled).To(BeTrue())
 		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring("not submitted"))
-		Expect(sent).To(Equal([]string{"1", "3"}))
-		Expect(ComposerText(screens[1].Lines)).To(Equal("13"))
+		Expect(reason).To(ContainSubstring("permission card"))
+		Expect(sent).To(BeEmpty())
 	})
 
 	It("handles nothing when the session is not dtach-attached", func() {
