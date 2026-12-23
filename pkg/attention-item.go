@@ -249,6 +249,12 @@ type Item struct {
 
 	// AnsweredAt is when an answer arrived. Absent while unanswered.
 	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+	// AnswerID is the immutable identity of the item's current answer
+	// generation. It is generated in the same write that stamps AnsweredAt and
+	// is kept unchanged through every delivery retry and transport; a revised
+	// answer (a fresh generation after a reopen or a parked re-answer) gets a
+	// new id. Absent on answers recorded before this field existed.
+	AnswerID AnswerID `json:"answer_id,omitempty"`
 	// AnsweredBy is which arm supplied the answer. Recorded so the
 	// one-item-many-arms property is auditable rather than merely asserted.
 	//

@@ -228,6 +228,7 @@ func (a *attentionStore) applyEvidenceVerdict(
 	item.State = OpenState
 	item.EvidenceDeadline = nil
 	item.AnsweredAt = nil
+	item.AnswerID = ""
 	item.AnsweredBy = ""
 	item.AnsweredClient = nil
 	item.ResolvedBy = ""

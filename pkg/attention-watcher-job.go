@@ -950,6 +950,7 @@ func (j *attentionWatcherJob) deliveryFor(
 	if item.AnsweredAt != nil {
 		delivery.AnswerStamp = item.AnsweredAt.Time().UTC().Format(time.RFC3339)
 	}
+	delivery.AnswerID = item.AnswerID
 	delivery.PriorAttempt = report != nil && report.Status != "" &&
 		report.Status != NeverAttemptedStatus && report.Status != PreTrailUnknownStatus
 	return delivery
