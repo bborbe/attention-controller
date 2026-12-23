@@ -10,7 +10,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- fix: default the Obsidian root to `~/vaults` (was the old `~/Documents/Obsidian` folder)
+- fix: default the Obsidian root to `~/vaults` (was the old `~/Documents/Obsidian` folder); the worker-coverage parity default vault path follows
 
 ## v0.173.5
 
