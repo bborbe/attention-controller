@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -205,6 +206,11 @@ var _ = Describe("ParseMenuScreen", func() {
 
 var _ = Describe("openPTY", func() {
 	It("allocates a pseudo-terminal pair", func() {
+		if runtime.GOOS != "darwin" {
+			// The Linux CI runner has no usable pty here; the shared helper from
+			// #748 replaces this darwin-local copy on rebase.
+			Skip("pty allocation is exercised on macOS only")
+		}
 		master, slave, err := openPTY()
 		Expect(err).ToNot(HaveOccurred())
 		defer func() { _ = master.Close() }()
@@ -226,8 +232,12 @@ var _ = Describe("winchCapturer live", func() {
 			Skip("ATTENTION_MENU_LIVE_SOCKET not set")
 		}
 		capturer := newWinchCapturer()
+		sessionID := os.Getenv("ATTENTION_MENU_LIVE_SESSION")
+		if sessionID == "" {
+			sessionID = "live-probe"
+		}
 		screen, err := capturer.Capture(
-			context.Background(), "live-probe", socket, os.Getenv("ATTENTION_MENU_LIVE_TTY"),
+			context.Background(), sessionID, socket, os.Getenv("ATTENTION_MENU_LIVE_TTY"),
 		)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(screen.Open).To(BeTrue())

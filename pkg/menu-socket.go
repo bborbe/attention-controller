@@ -687,22 +687,14 @@ func verifyTicks(screen MenuScreen, question MenuQuestion, wanted []string) stri
 // -r winch at one column less than the session's own width.
 type winchCapturer struct {
 	stateDir string
-	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
 	openPTY  func() (*os.File, *os.File, error)
-	now      func() time.Time
 }
 
 // newWinchCapturer creates the production winch capturer.
 func newWinchCapturer() MenuCapturer {
 	return &winchCapturer{
 		stateDir: menuSocketStateDir(),
-		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return exec.CommandContext(runCtx, name, args...).Output()
-		},
-		openPTY: openPTY,
-		now:     time.Now,
+		openPTY:  openPTY,
 	}
 }
 
@@ -729,7 +721,7 @@ func (c *winchCapturer) Capture(
 			// Heal a width left shrunk by a killed probe: attach at the original
 			// size (a different size from the shrunk one), which redraws and sets
 			// it back.
-			c.attach(ctx, socket, r, k, 400*time.Millisecond)
+			c.attach(ctx, socket, r, k, k, 400*time.Millisecond)
 			rows, cols = r, k
 		}
 		_ = os.Remove(marker)
@@ -741,7 +733,7 @@ func (c *winchCapturer) Capture(
 		// restores the size it was given.
 		_ = os.Remove(marker)
 	}()
-	raw, err := c.attach(ctx, socket, rows, cols-1, 2*time.Second)
+	raw, err := c.attach(ctx, socket, rows, cols-1, cols, 2*time.Second)
 	if err != nil {
 		return MenuScreen{}, err
 	}
@@ -753,16 +745,14 @@ func (c *winchCapturer) Capture(
 	return screen, nil
 }
 
-// attach opens a second dtach client at the given size with -r winch, captures
-// its repaint for the window, restores the size to originalCols, and detaches.
+// attach opens a second dtach client at rows x cols with -r winch, captures its
+// repaint for the window, restores the size to rows x restoreCols, and detaches.
 func (c *winchCapturer) attach(
 	ctx context.Context,
 	socket string,
-	rows, cols int,
+	rows, cols, restoreCols int,
 	window time.Duration,
 ) ([]byte, error) {
-	// The attach size is cols-1; the restore size is the original cols.
-	restoreCols := cols + 1
 	master, slave, err := c.openPTY()
 	if err != nil {
 		return nil, err
@@ -845,19 +835,21 @@ func (c *winchCapturer) attach(
 	return out, nil
 }
 
-// sessionSize reads the session tty's size, defaulting to 40x100.
-func (c *winchCapturer) sessionSize(ctx context.Context, tty string) (int, int) {
+// sessionSize reads the session tty's size with TIOCGWINSZ, defaulting to 40x100.
+func (c *winchCapturer) sessionSize(_ context.Context, tty string) (int, int) {
 	if tty == "" {
 		return 40, 100
 	}
-	raw, err := c.run(ctx, "stty", "-f", tty, "size")
+	file, err := os.OpenFile(tty, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
 		return 40, 100
 	}
-	if rows, cols, ok := parseSize(string(raw)); ok {
-		return rows, cols
+	defer func() { _ = file.Close() }()
+	ws, err := unix.IoctlGetWinsize(int(file.Fd()), unix.TIOCGWINSZ)
+	if err != nil || ws.Row == 0 || ws.Col <= 1 {
+		return 40, 100
 	}
-	return 40, 100
+	return int(ws.Row), int(ws.Col)
 }
 
 // parseSize parses "rows cols".
