@@ -35,7 +35,7 @@ func (r *recordingFullPayloadTierer) ClassifyFullPayload(
 	return r.tier, nil
 }
 
-var _ FullPayloadPermissionTierer = (*recordingFullPayloadTierer)(nil)
+var _ fullPayloadPermissionTierer = (*recordingFullPayloadTierer)(nil)
 
 var _ = Describe("permission-tier full-text payload selection", func() {
 	cutPayload := func() Payload {

@@ -94,10 +94,11 @@ type PermissionTierer interface {
 	ClassifyPayload(ctx context.Context, payload string) (string, error)
 }
 
-// FullPayloadPermissionTierer rates a permission payload the caller holds in
-// full, not cut at the store cap. It is optional so a tierer that implements only
-// PermissionTierer keeps the capped call and fails closed on a cut payload.
-type FullPayloadPermissionTierer interface {
+// fullPayloadPermissionTierer rates a permission payload the caller holds in
+// full, not cut at the store cap. It is optional and unexported so a tierer that
+// implements only PermissionTierer keeps the capped call and fails closed on a
+// cut payload.
+type fullPayloadPermissionTierer interface {
 	// ClassifyFullPayload returns the tier the classifier assigned to the full
 	// payload. The payload goes on stdin, never argv, so it does not appear in
 	// the process list.
@@ -377,4 +378,4 @@ var _ RoutineBashClassifier = (*routineBashClassifier)(nil)
 
 var _ PermissionTierer = (*routineBashClassifier)(nil)
 
-var _ FullPayloadPermissionTierer = (*routineBashClassifier)(nil)
+var _ fullPayloadPermissionTierer = (*routineBashClassifier)(nil)

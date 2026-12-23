@@ -361,7 +361,7 @@ func (a *attentionStore) permissionTierManagerVerdict(
 	var tier string
 	var err error
 	if full {
-		fullTierer, supported := a.permissionTier.(FullPayloadPermissionTierer)
+		fullTierer, supported := a.permissionTier.(fullPayloadPermissionTierer)
 		if !supported {
 			glog.Warningf(
 				"action=permission_tier_unresolved error=classifier class=full_unsupported",
