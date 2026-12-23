@@ -47,6 +47,21 @@ var _ = Describe("attention-ask post routing guards", func() {
 		})
 	}
 
+	Describe("obsidianRoot", func() {
+		It("defaults to the vaults folder when OBSIDIAN_DIR is unset", func() {
+			prior, had := os.LookupEnv("OBSIDIAN_DIR")
+			Expect(os.Unsetenv("OBSIDIAN_DIR")).To(Succeed())
+			DeferCleanup(func() {
+				if had {
+					_ = os.Setenv("OBSIDIAN_DIR", prior)
+				}
+			})
+			home, err := os.UserHomeDir()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(obsidianRoot()).To(Equal(filepath.Join(home, "vaults")))
+		})
+	})
+
 	Describe("vaultsUnderRoot", func() {
 		It("keeps a vault under root and drops a sibling sharing the root prefix", func() {
 			root := GinkgoT().TempDir()

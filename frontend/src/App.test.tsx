@@ -218,3 +218,162 @@ describe("App answered hide levels", () => {
     expect(after.get("producer_kind")).toBe("all");
   });
 });
+
+// The delivery badge's Clear control closes the card in the store (the same
+// close the corner X sends) and the closed card stays gone after the reload.
+describe("App delivery badge Clear", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("closes a lost answer's card and it stays gone after the reload", async () => {
+    const oldAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    const lost = boardItem("lost-1", {
+      state: "open",
+      answer_delivery: "failed_returned",
+      failed_answer: { value: "stop it", reason: "session exited", answered_at: oldAt },
+      board: {
+        ...boardViewOf({ item_id: "lost-1" } as BoardItem),
+        delivery_status: "never_attempted",
+        failed_reason: "session exited",
+      },
+    });
+    const open = boardItem("open-1");
+    let items: BoardItem[] = [lost, open];
+    const closed: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/board")) return new Response(JSON.stringify(items), { status: 200 });
+        if (u.endsWith("/close")) {
+          closed.push(u);
+          const id = u.split("/").slice(-2)[0];
+          items = items.filter((it) => it.item_id !== id);
+          return new Response("{}", { status: 200 });
+        }
+        return new Response(null, { status: 204 });
+      }),
+    );
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("[data-delivery-entry]")).not.toBeNull());
+
+    // The lost entry shows the recorded answer from failed_answer.value.
+    expect(
+      container.querySelector('[data-delivery-group="lost"] [data-delivery-answer]')?.textContent,
+    ).toContain("stop it");
+    expect(container.querySelector('li.item[data-item-id="lost-1"]')).not.toBeNull();
+
+    fireEvent.click(container.querySelector("[data-delivery-clear]")!);
+    await waitFor(() => expect(container.querySelector("[data-delivery-entry]")).toBeNull());
+    expect(closed).toEqual(["/api/1.0/attention/lost-1/close"]);
+    // The reloaded board no longer carries the card.
+    expect(container.querySelector('li.item[data-item-id="lost-1"]')).toBeNull();
+    expect(container.querySelector('li.item[data-item-id="open-1"]')).not.toBeNull();
+  });
+});
+
+// An answer recorded by this page must take effect before the next board read
+// lands, whatever that read's age, and a genuine reopen must undo it.
+describe("App local answer lock", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const runIt = [{ label: "run it", recommended: false, exclusive: false }];
+  const failedBefore = (at: string) => ({
+    answer_delivery: "failed_returned" as const,
+    failed_answer: { value: "run it", reason: "pane gone", answered_at: at },
+  });
+
+  // stubSlowBoard answers the first board read at once and holds every later one
+  // until released, each with the items current at its release.
+  function stubSlowBoard(first: BoardItem[]) {
+    const pending: ((items: BoardItem[]) => void)[] = [];
+    const answers: string[] = [];
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith("/board")) {
+          reads += 1;
+          if (reads === 1) return new Response(JSON.stringify(first), { status: 200 });
+          const items = await new Promise<BoardItem[]>((resolve) => pending.push(resolve));
+          return new Response(JSON.stringify(items), { status: 200 });
+        }
+        if (u.endsWith("/answer")) answers.push(u);
+        return new Response("{}", { status: 200 });
+      }),
+    );
+    return { pending, answers };
+  }
+
+  function answerCard(container: HTMLElement) {
+    fireEvent.click(container.querySelector('[data-option="run it"]')!);
+    fireEvent.click(container.querySelector('button[value="send"]')!);
+  }
+
+  it("hides an answered card under Hide all answered before the board re-read lands", async () => {
+    const { pending, answers } = stubSlowBoard([boardItem("hide-now", { options: runIt })]);
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("form.answer")).not.toBeNull());
+    answerCard(container);
+
+    await waitFor(() => expect(container.querySelector("li.item")).toBeNull());
+    // The re-read is still outstanding, and the operator still sees the outcome.
+    await waitFor(() => expect(pending).toHaveLength(1));
+    expect(container.textContent).toContain("Answer sent.");
+    expect(answers).toHaveLength(1);
+  });
+
+  it("shows the answered card locked under Hide none", async () => {
+    window.history.replaceState(null, "", "/?hide=none");
+    stubSlowBoard([boardItem("lock-shown", { options: runIt })]);
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("form.answer")).not.toBeNull());
+    answerCard(container);
+
+    await waitFor(() =>
+      expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBe("true"),
+    );
+    expect(container.querySelector("form.answer")).toBeNull();
+  });
+
+  it("offers the card again when a later board read shows it reopened", async () => {
+    const { pending } = stubSlowBoard([boardItem("reopen-1", { options: runIt })]);
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("form.answer")).not.toBeNull());
+    answerCard(container);
+    await waitFor(() => expect(container.querySelector("li.item")).toBeNull());
+
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]([
+      boardItem("reopen-1", { options: runIt, ...failedBefore(new Date().toISOString()) }),
+    ]);
+    await waitFor(() => expect(container.querySelector("form.answer")).not.toBeNull());
+  });
+
+  it("stays answered when a read begun before the answer lands after it, even on a card that failed before", async () => {
+    const card = boardItem("again-1", { options: runIt, ...failedBefore("2026-12-23T09:00:00Z") });
+    // Clearing the other lost card starts a board read before the answer.
+    const other = boardItem("other-1", { ...failedBefore("2026-12-23T09:00:00Z") });
+    const { pending } = stubSlowBoard([card, other]);
+    const { container } = render(<App />);
+    await waitFor(() => expect(container.querySelector("form.answer")).not.toBeNull());
+    fireEvent.click(container.querySelectorAll("[data-delivery-clear]")[1]);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    answerCard(container);
+    await waitFor(() =>
+      expect(container.querySelector('li.item[data-item-id="again-1"]')).toBeNull(),
+    );
+
+    pending[0]([card]);
+    // The trailing read starts once the old one has been applied.
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(container.querySelector('li.item[data-item-id="other-1"]')).toBeNull();
+    expect(container.querySelector('li.item[data-item-id="again-1"]')).toBeNull();
+  });
+});

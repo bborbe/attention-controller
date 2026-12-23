@@ -44,7 +44,7 @@ var _ = Describe("worker coverage parity with fleet-board.py", func() {
 		home, err := os.UserHomeDir()
 		Expect(err).NotTo(HaveOccurred())
 		vaultDir := envOr("ATTENTION_COVERAGE_VAULT",
-			filepath.Join(home, "Documents", "Obsidian", "private-personal"))
+			filepath.Join(home, "vaults", "private-personal"))
 		script := envOr(
 			"ATTENTION_COVERAGE_FLEET_BOARD",
 			filepath.Join(

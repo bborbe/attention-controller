@@ -169,7 +169,9 @@ Each fails if either endpoint starts returning the other's population.
 
 ## Undelivered answers
 
-An answered-but-undelivered card is an ordinary board card. The answered filter alone decides whether it shows: `hide=none` shows it, `hide=pending` and the default `hide=all` hide it (see `attention-item-flagging.md` § Two filters). The card carries the named waiting reason (`board.pending_delivery_reason`, falling back to `board.delivery_reason`) and, when the endpoint below accepts one, a Retry control. The header's delivery badge counts undelivered answers at every filter level.
+An answered-but-undelivered card is an ordinary board card. The answered filter alone decides whether it shows: `hide=none` shows it, `hide=pending` and the default `hide=all` hide it (see `attention-item-flagging.md` § Two filters). The card carries the named waiting reason (`board.pending_delivery_reason`, falling back to `board.delivery_reason`) and, when the endpoint below accepts one, a Retry control. The header's delivery badge counts undelivered answers at every filter level. It lists answers still queued for another attempt (`retrying`) apart from those that are not (`lost`), each with the recorded answer. **Clear** closes one card as the corner X does; **Clear all older than 24 h** closes only lost cards. Nothing is cleared without a click.
+
+The page treats a card as answered from the moment the answer request succeeds or returns `ALREADY_ANSWERED`, before any board read shows it (`frontend/src/cardState.ts`). A board read that began after that and still shows the card unanswered means it was reopened, and it becomes answerable again.
 
 ⚠️ 2026-12-22: a separate "ANSWERS AWAITING DELIVERY" section, shown at every filter level, was removed on the operator's decision: it repeated cards the filter already covers and took the space above the queue.
 

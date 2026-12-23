@@ -110,9 +110,14 @@ function answerText(answer: Answer): string {
   }
 }
 
-export function recordAnswer(item: Item): string {
+// recordedAnswer is the answer the operator gave, as text — "" when the item
+// carries none. A reopened card's live answer fields are cleared and the
+// preserved answer lives in failed_answer.value (types.ts FailedAnswer), so
+// that is read first.
+export function recordedAnswer(item: Item): string {
+  if (item.failed_answer?.value) return item.failed_answer.value;
   if (item.answer_mechanism === "permission") {
-    return item.decision ? `decision: ${item.decision}` : "no decision recorded";
+    return item.decision ? `decision: ${item.decision}` : "";
   }
   if (item.answers && item.answers.length > 0) {
     // QuestionAnswer embeds Answer, so on the wire its fields sit flat beside
@@ -122,6 +127,13 @@ export function recordAnswer(item: Item): string {
       .join(" · ");
   }
   if (item.answer) return answerText(item.answer);
+  return "";
+}
+
+export function recordAnswer(item: Item): string {
+  const text = recordedAnswer(item);
+  if (text) return text;
+  if (item.answer_mechanism === "permission") return "no decision recorded";
   return "no answer recorded";
 }
 
@@ -149,10 +161,12 @@ export function recordClient(item: Item): string {
 // that means its board token is stale or absent — a tab loaded before the
 // process's token, which a page reload replaces with the current one. A stale
 // card is re-read in place; a stale token needs the document reloaded.
+// `answered` is set only on ALREADY_ANSWERED: the answer IS recorded, so the
+// card locks at once instead of staying answerable until the board re-reads.
 export function answerFailureMessage(
   status: number,
   body: string,
-): { text: string; stale: boolean; reload: boolean } {
+): { text: string; stale: boolean; reload: boolean; answered: boolean } {
   try {
     const envelope = JSON.parse(body) as {
       error?: { code?: string; details?: { closed_at?: string; reason?: string } };
@@ -163,6 +177,7 @@ export function answerFailureMessage(
       return {
         stale: true,
         reload: false,
+        answered: false,
         text: closedAt
           ? `This item was already closed at ${closedAt} - it left the queue before this answer arrived. Returning to the queue.`
           : "This item had already left the queue before this answer arrived. Returning to the queue.",
@@ -172,6 +187,7 @@ export function answerFailureMessage(
       return {
         stale: true,
         reload: false,
+        answered: true,
         text: "This item was already answered. Returning to the queue to show what was recorded.",
       };
     }
@@ -192,8 +208,14 @@ export function answerFailureMessage(
     return {
       stale: false,
       reload: true,
+      answered: false,
       text: "Your board session is out of date - reloading to reconnect.",
     };
   }
-  return { stale: false, reload: false, text: `Answer failed - HTTP ${status} - ${body}` };
+  return {
+    stale: false,
+    reload: false,
+    answered: false,
+    text: `Answer failed - HTTP ${status} - ${body}`,
+  };
 }

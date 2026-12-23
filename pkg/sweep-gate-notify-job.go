@@ -1541,6 +1541,13 @@ func sweepGateStateRoot(home, override string) string {
 	return DefaultStateRoot(home)
 }
 
+// sweepGateNotifierForVault resolves the sweep-gate notifier's write script
+// from the configured vault directory — the script lives inside the vault, so
+// the vault's location is the only source for it.
+func sweepGateNotifierForVault(vaultDir string) SweepGateNotifier {
+	return NewFleetDigestCommandNotifier(fleetDigestWriteScript(vaultDir))
+}
+
 // NewDefaultSweepGateNotifyJob builds the job against the paths the launchd job
 // used: the three scripts, the write script, the poster, and the state directory.
 //
@@ -1552,6 +1559,7 @@ func NewDefaultSweepGateNotifyJob(
 	ctx context.Context,
 	vaultPages *vaultapi.Pages,
 	vaultName string,
+	vaultDir string,
 	vaultClient vaultapi.Client,
 	store AttentionStore,
 	stateDirOverride string,
@@ -1560,7 +1568,6 @@ func NewDefaultSweepGateNotifyJob(
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "resolve home dir failed")
 	}
-	personal := filepath.Join(home, "Documents", "Obsidian", "private-personal")
 	// ⚠️ stateDirOverride exists for the e2e harness, and only for it. Left
 	// empty, this job writes its per-vault ledger rows, snapshots and digests
 	// into the deployed board's own store under DefaultStateRoot(home) — where a
@@ -1569,9 +1576,9 @@ func NewDefaultSweepGateNotifyJob(
 	// temp root instead.
 	//
 	// It is a flag rather than a HOME override on purpose: moving HOME would also
-	// move `personal` above and the manager-wake script path below, so the job
-	// would enumerate no subjects and write no row at all — which would make the
-	// harness's own positive evidence disappear along with the leak.
+	// move the manager-wake script path below, so the job would enumerate no
+	// subjects and write no row at all — which would make the harness's own
+	// positive evidence disappear along with the leak.
 	stateRoot := sweepGateStateRoot(home, stateDirOverride)
 	return NewSweepGateNotifyJob(
 		// ⚠️ Subjects, gate and checker all read the DAEMON, not a subprocess.
@@ -1579,7 +1586,7 @@ func NewDefaultSweepGateNotifyJob(
 		// enumerating and classifying them here again was the duplicate work:
 		// measured 2026-12-11, this job walked 169 subjects per pass against the
 		// daemon's 7, one full-core child process at a time.
-		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, personal),
+		NewSweepGateDaemonSubjectLister(sweepGateDaemonBaseURL, vaultDir),
 		NewSweepGateDaemonGate(sweepGateDaemonBaseURL),
 		NewSweepGateDaemonChecker(sweepGateDaemonBaseURL),
 		// ⚠️ The classifier runs IN-PROCESS. It was the last caller spawning a
@@ -1607,9 +1614,7 @@ func NewDefaultSweepGateNotifyJob(
 		// script, the environment and the notification path are the same
 		// constants, and a second copy would be a second place to update when the
 		// write path changes.
-		NewFleetDigestCommandNotifier(
-			filepath.Join(personal, ".claude", "scripts", "trading-api-write.sh"),
-		),
+		sweepGateNotifierForVault(vaultDir),
 		NewSweepGateCommandCardPoster(
 			sweepGatePythonBinary,
 			filepath.Join(
