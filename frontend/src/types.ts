@@ -1431,36 +1431,6 @@ export const QuestionClosedCloseReason: CloseReason = "question_closed";
  */
 export const NotOpenQuestionCloseReason: CloseReason = "not_open_question";
 /**
- * QuestionRefusedCloseReason is a question card whose AskUserQuestion call
- * was refused before display — a PreToolUse hook denied the menu.
- */
-export const QuestionRefusedCloseReason: CloseReason = "question_refused";
-/**
- * QuestionCancelledCloseReason is a question card whose AskUserQuestion menu
- * was interrupted or cancelled (Esc, Ctrl+C) before it was answered.
- */
-export const QuestionCancelledCloseReason: CloseReason = "question_cancelled";
-/**
- * QuestionTimedOutCloseReason is a question card whose gate timed out without
- * an answer.
- */
-export const QuestionTimedOutCloseReason: CloseReason = "question_timed_out";
-/**
- * QuestionAnsweredElsewhereCloseReason is a question card answered through
- * another channel (a manager or operator answer delivered via supervisor).
- */
-export const QuestionAnsweredElsewhereCloseReason: CloseReason = "question_answered_elsewhere";
-/**
- * QuestionSessionEndedCloseReason is a question card whose asking session is
- * positively gone (SessionEnd or a hard kill with no SessionEnd hook).
- */
-export const QuestionSessionEndedCloseReason: CloseReason = "question_session_ended";
-/**
- * QuestionEndedCloseReason is a question card whose question provably ended
- * without a recognisable outcome text.
- */
-export const QuestionEndedCloseReason: CloseReason = "question_ended";
-/**
  * CloseReasons is a collection of CloseReason.
  */
 export type CloseReasons = CloseReason[];

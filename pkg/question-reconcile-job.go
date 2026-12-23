@@ -142,6 +142,12 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if item.State == OpenState && j.questionEnded != nil &&
+			j.reconcileTranscriptEnded(ctx, item) {
+			checked++
+			closed++
+			continue
+		}
 		candidate, didClose := j.reconcile(ctx, item)
 		if candidate {
 			checked++
@@ -171,9 +177,6 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// reopened (see CloseUndeliveredQuestionEnded).
 	if item.State != OpenState {
 		return false, false
-	}
-	if j.questionEnded != nil && j.reconcileTranscriptEnded(ctx, item) {
-		return true, true
 	}
 	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and
 	// the record are written by two producers whose order is not guaranteed: the
