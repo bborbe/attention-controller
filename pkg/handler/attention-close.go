@@ -57,10 +57,13 @@ func NewAttentionCloseHandler(store pkg.AttentionStore) http.Handler {
 					// positive claim that the client was not automated. Optional,
 					// exactly as AnsweredBy is.
 					Automation *bool `json:"automation"`
-					// Reason names the close path (e.g. `worker_exited`). When
-					// present the route calls CloseWithReason, which validates
-					// it against the legal reasons; when absent the route keeps
-					// its original arm-less Close, so an old caller is unchanged.
+					// Reason names the close path. The route accepts ONLY the
+					// fixed wrapper reason `worker_exited`; every other value
+					// (unknown or another legal reason) is refused, so an HTTP
+					// caller cannot bypass the manager-tier or liveness guards
+					// by naming e.g. `question_closed`. When absent the route
+					// keeps its original arm-less Close, so an old caller is
+					// unchanged.
 					Reason string `json:"reason"`
 				}
 				if err := json.NewDecoder(req.Body).Decode(&request); err != nil &&
@@ -78,6 +81,18 @@ func NewAttentionCloseHandler(store pkg.AttentionStore) http.Handler {
 				var item *pkg.Item
 				var err error
 				if request.Reason != "" {
+					if pkg.CloseReason(request.Reason) != pkg.WorkerExitedCloseReason {
+						return libhttp.WrapWithDetails(
+							errors.Errorf(
+								ctx,
+								"close reason %q is not accepted by the close route",
+								request.Reason,
+							),
+							libhttp.ErrorCodeValidation,
+							http.StatusConflict,
+							map[string]any{"item_id": itemID.String()},
+						)
+					}
 					item, err = store.CloseWithReason(ctx, itemID, pkg.CloseReason(request.Reason))
 					if err == nil && item == nil {
 						// CloseWithReason is idempotent: an already-closed card

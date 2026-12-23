@@ -154,6 +154,21 @@ var _ = Describe("worker_exited close route", func() {
 		Expect(got.State).To(Equal(pkg.OpenState))
 	})
 
+	// The route accepts only the fixed wrapper reason: another legal CloseReason
+	// must not become an HTTP bypass of the manager-tier or liveness guards.
+	It("refuses another legal close reason such as question_closed", func() {
+		item := pushPermission("route-worker-exited-other-legal-reason")
+		holdForManager(item)
+		advancePastGrace()
+
+		resp := postClose(item.ItemID, `{"reason":"question_closed"}`)
+		Expect(resp.Code).To(Equal(http.StatusConflict))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
 	It("refuses worker_exited while the declared session reads live", func() {
 		item := pushPermission("route-worker-exited-live")
 		holdForManager(item)
