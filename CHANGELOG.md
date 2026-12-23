@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- perf: **the board read serves unchanged rows from a cache instead of rebuilding every row on every read.** `boardItemsOf` ran `newBoardRow` (including the regex consequence classification in `ItemConsequence`) for every row on every board read — measured 2.15 s of board-read CPU over 185 s on v0.173.5 (`boardItemsOf` 2.00 s, `newBoardRow` 1.21 s, `ItemConsequence` 1.10 s). The board read handler now holds a `boardRowCache` (`pkg/handler/attention-board-read-cache.go`) that carries a row over when its input — item, resolved provenance, delivery report, pending delivery, live claim, resolved subject page — is unchanged, and rebuilds only the rows whose input differs. Tests: `pkg/handler/attention-board-read-cache_internal_test.go`, `pkg/handler/attention-board-read-cache_test.go`. Task: 084bcf77-54e7-41ce-81dc-cac7155854b9
+
 ## v0.174.0
 
 - feat: **every answer carries an immutable `answer_id`, generated when the decision is committed and kept through retries and transports; a revised answer gets a new id.** `Item.AnswerID` is set in the same transaction that stamps `AnsweredAt` for a fresh answer generation (`item.AnsweredAt == nil || priorState == AwaitingEvidenceState`) and kept on the delivery arm's non-first write; `FailedAnswer.AnswerID` preserves the failed generation's id, `reopenItem` clears the live id, `PendingDelivery.AnswerID` is copied at write and survives retry/rearm, and `PaneDelivery.AnswerID` carries it to the transport. Tests: `pkg/answer-id_test.go`. Task: 4f738530-d2bf-4f27-bc78-bb61c7571e04
