@@ -100,6 +100,11 @@ export interface FailedAnswer {
    */
   answered_at?: any /* libtime.DateTime */;
   /**
+   * AnswerID is the identity of the failed answer generation, so a receipt
+   * naming it can still be matched after the live answer is cleared.
+   */
+  answer_id?: AnswerID;
+  /**
    * AttemptID names the delivery attempt that failed. ⚠️ Empty when the
    * attempt id could not be determined; it is recorded, never invented.
    */
@@ -686,6 +691,14 @@ export interface Item {
    * AnsweredAt is when an answer arrived. Absent while unanswered.
    */
   answered_at?: any /* libtime.DateTime */;
+  /**
+   * AnswerID is the immutable identity of the item's current answer
+   * generation. It is generated in the same write that stamps AnsweredAt and
+   * is kept unchanged through every delivery retry and transport; a revised
+   * answer (a fresh generation after a reopen or a parked re-answer) gets a
+   * new id. Absent on answers recorded before this field existed.
+   */
+  answer_id?: AnswerID;
   /**
    * AnsweredBy is which arm supplied the answer. Recorded so the
    * one-item-many-arms property is auditable rather than merely asserted.
