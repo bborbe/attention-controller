@@ -60,7 +60,7 @@ type application struct {
 	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
 	// on stdout, re-arming the pending-delivery entries of the unconsumed ones.
 	// Off by default; the operator runs it once before bulk redelivery.
-	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"             env:"RECONCILE_BACKLOG"             usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones" default:"false"`
+	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"           env:"RECONCILE_BACKLOG"           usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones"                                 default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -1315,7 +1315,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(26)
+		runner := run.NewConcurrentRunner(27)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1597,7 +1597,16 @@ func (a *application) addAttentionWatcherJobs(
 	)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
-		sessionRecords,
+		sessionRecords, pkg.NewTranscriptReader(transcriptRoot),
+	)
+	// The gate-bind job binds a HELD permission card once its own park
+	// registers, and closes it with a reason when the park never appears within
+	// the card's bound.
+	runner.Add(
+		ctx,
+		pkg.NewGateBindJob(
+			store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval,
+		),
 	)
 
 	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)

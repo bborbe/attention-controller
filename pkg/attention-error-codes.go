@@ -172,6 +172,17 @@ const (
 	// ITEM_CLOSED either — the card is still open and no answer was routed.
 	ErrorCodeNoLiveClaim = "NO_LIVE_CLAIM"
 
+	// ErrorCodeGateHeld is the code a caller receives when it answers a HELD
+	// permission card — a prompt queued behind another permission prompt of its
+	// session whose park has not registered yet. No answer can be bound to a
+	// gate that does not exist, so the answer is refused before it is recorded.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed
+	// and named a real, open item, so the caller's fix is to wait until the card
+	// is bound, not to correct a body. It is deliberately not ITEM_CLOSED or
+	// ALREADY_ANSWERED either — the card is still open and no answer was routed.
+	ErrorCodeGateHeld = "GATE_HELD"
+
 	// ErrorCodeManagerTierAnswerGrace is the code a caller receives when an
 	// automated arm answers a `permission` card the routine policy held for a
 	// manager (`rule=tier-manager`) inside ManagerTierAnswerGrace.

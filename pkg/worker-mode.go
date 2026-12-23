@@ -85,6 +85,37 @@ func (i Item) IsLegacyWorkerMode() bool {
 	return i.WorkerMode == ""
 }
 
+// GateWaiting reports whether this card is a headless permission card with no
+// bound gate request id — a prompt queued behind another permission prompt of
+// its session, waiting for its own park to register.
+//
+// ⚠️ It is derived rather than only read from GateHeld so a card created before
+// the field existed (empty RequestID, headless) is held too: an unbound
+// headless card can never be delivered by the wrapper's answer route, and
+// offering it as answerable is the refusal the operator was handed after the
+// click.
+func (i Item) GateWaiting() bool {
+	if i.AnswerMechanism != PermissionAnswerMechanism ||
+		i.State != OpenState ||
+		i.AnsweredAt != nil ||
+		i.RequestID != "" {
+		return false
+	}
+	return i.GateHeld || i.WorkerMode == HeadlessWorkerMode
+}
+
+// GateHoldReason is the plain text the board shows on a held permission card
+// in place of answer controls. Empty when the card is not held.
+func (i Item) GateHoldReason() string {
+	if !i.GateWaiting() {
+		return ""
+	}
+	if i.QuestionID == "" {
+		return "waiting for its permission prompt to be matched — not answerable yet"
+	}
+	return "waiting behind another permission prompt of this session"
+}
+
 // AnswerDeliverableByBoard reports whether the board may offer an answer for
 // this card — the condition the board row renders `can_release` from.
 //
@@ -94,8 +125,13 @@ func (i Item) IsLegacyWorkerMode() bool {
 // resolved pane, which the store cannot see.
 //
 //   - A live hook invocation can release a tab prompt, so `liveClaim` admits it.
+//   - A HELD card is refused EVEN with a live claim: its gate has not
+//     registered, so the store refuses every answer (`ErrGateHeld`) and the
+//     board must not offer one.
 //   - A headless card has no pane and no keystroke channel; its wrapper owns its
-//     stdin, so a claimless answer is its only channel — admit it.
+//     stdin, so a claimless answer is its only channel — admit it — unless it is
+//     HELD waiting for its gate to bind, in which case no answer can be delivered
+//     until the bind lands.
 //   - A LEGACY card (created before `worker_mode` existed) is admitted and
 //     counted rather than stranded: refusing it would dead-end every pre-existing
 //     card at deploy time. The board row narrows this to cards with no resolved
@@ -107,6 +143,9 @@ func (i Item) AnswerDeliverableByBoard(liveClaim bool) bool {
 	if i.AnswerMechanism != PermissionAnswerMechanism ||
 		i.State != OpenState ||
 		i.AnsweredAt != nil {
+		return false
+	}
+	if i.GateWaiting() {
 		return false
 	}
 	return liveClaim || i.AdmitsClaimlessAnswer()

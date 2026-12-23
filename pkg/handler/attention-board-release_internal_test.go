@@ -57,7 +57,27 @@ var _ = Describe("board can_release", func() {
 			InterruptClass:  "approve",
 			Payload:         "deploy prod?",
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       "req-1",
 			WorkerMode:      mode,
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	// pushHeldGate is a headless permission card whose park has not registered
+	// yet: no request id, so the board must offer no decision and say why.
+	pushHeldGate := func() *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "gate-held-1",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			GateHeld:        true,
+			QuestionID:      "tu-1",
+			WorkerMode:      pkg.HeadlessWorkerMode,
 		})
 		Expect(err).To(BeNil())
 		return item
@@ -92,6 +112,13 @@ var _ = Describe("board can_release", func() {
 	viewOf := func(item *pkg.Item) pkg.BoardView {
 		return viewWith(item, staticProvenance{})
 	}
+
+	It("offers no decision for a held headless card and names why", func() {
+		item := pushHeldGate()
+		view := viewOf(item)
+		Expect(view.CanRelease).To(BeFalse())
+		Expect(view.GateHoldReason).To(ContainSubstring("waiting behind another permission prompt"))
+	})
 
 	It("offers the decision only while a live invocation holds the card", func() {
 		item := pushGate(pkg.InteractiveWorkerMode)
