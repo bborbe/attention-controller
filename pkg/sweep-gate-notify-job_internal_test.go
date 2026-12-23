@@ -1074,3 +1074,27 @@ var _ = DescribeTable("sweepGateWakeField",
 		"",
 		"wake=UNKNOWN session=- live=unknown"),
 )
+
+var _ = Describe("sweep gate notify default wiring", func() {
+	It("builds the job against the vault directory it is given", func() {
+		job, err := NewDefaultSweepGateNotifyJob(
+			context.Background(),
+			nil,
+			"private-personal",
+			"/vaults/private-personal",
+			nil,
+			nil,
+			GinkgoT().TempDir(),
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(job).NotTo(BeNil())
+	})
+
+	It("resolves the notifier's write script from the vault directory", func() {
+		notifier, ok := sweepGateNotifierForVault("/vaults/private-personal").(*fleetDigestCommandNotifier)
+		Expect(ok).To(BeTrue())
+		Expect(
+			notifier.script,
+		).To(Equal("/vaults/private-personal/.claude/scripts/trading-api-write.sh"))
+	})
+})
