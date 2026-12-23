@@ -198,8 +198,10 @@ time window: a record that still shows an earlier question, or has moved on to a
 a different id and lends nothing.
 
 Both creation-time joins are lag-tolerant. The wrapper probe is re-tried every 250 ms for up to
-15 s while the ask is younger than `gateAskLag` (the wrapper's park can register ~9 s after the
-ask), and the tab record is re-read on the same cadence and
+30 s while the ask is younger than `gateAskLag` (60 s) — the ingest can consume the open line
+15–30 s after the ask, and the wrapper's park (or its own session record) can register later still —
+and a 404 for a headless session is retried too, because the wrapper may not hold a record for that
+session yet. The tab record is re-read on the same cadence and
 deadline until it names the event's item — a record that already shows a question opened after the
 ask is the record moving on, not lag, and stops the retry at once. One deadline bounds both binds,
 so the serial ingest pass is held at most once per event.

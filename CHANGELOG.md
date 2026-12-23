@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **a permission card created 15–30 s after its ask, or before the wrapper holds the session, now gets its `question_id` at creation.** The 2026-12-23 24 h SC5 reading (v0.173.3 window) compared 11 cards and found 41 mismatches (all empty `question_id`): every one was created 15–135 s after its ask (median 21.7 s) against 1.3 s for matched cards. `gateAskLag` is now 60 s (was 30 s) and `gateBindRetryBound` 30 s (was 15 s), and the wrapper probe re-tries a 404 for a headless session (the wrapper can hold no record for a session it did not spawn; card ce23dbe4: ask 00:11:20Z, card 00:11:35Z, wrapper posted no session-record until 00:32Z, gate open until 00:12:12Z). Change set: `pkg/event-ingest-store-sink.go`, `pkg/event-ingest-store-sink_test.go`, `docs/session-record.md`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
+
 ## v0.175.2
 
 - fix: **a permission card of an exited worker closes instead of being refused 409 by the tier-manager close guard.** The close route accepts an optional `reason` (routed through `CloseWithReason`; an empty body keeps the old `Close`), and a new legal reason `worker_exited` lets the wrapper's arm-less close through `managerTierCloseAllowed`'s reason exemption. The reason is accepted only on an open, unanswered `permission` card, and the store refuses it while the card's `session:` liveness ref still reads live; other card types and answered cards stay out of its reach. Tests: `pkg/worker-exited-close_test.go`, `pkg/handler/worker_exited_close_test.go`. Task: c3e09fcb-fb00-4fa2-b9b1-d9ff013ec9f2

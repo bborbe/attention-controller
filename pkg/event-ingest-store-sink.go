@@ -391,6 +391,24 @@ func (s *StoreEventSink) paneLessQuestion(
 	return entry.PaneID == ""
 }
 
+// paneLessSession reports whether the session ledger positively says the session
+// has no pane — a headless, wrapper-managed child.
+//
+// ⚠️ Like paneLessQuestion it answers true only on POSITIVE evidence: a ledger
+// row that exists and carries an empty `pane_id`. A missing row or an unreadable
+// ledger is not evidence, so the bind keeps its previous terminal 404 behaviour
+// rather than waiting on a session it cannot classify.
+func (s *StoreEventSink) paneLessSession(ctx context.Context, record EventIngestRecord) bool {
+	if s.ledger == nil || record.SessionID == "" {
+		return false
+	}
+	entry, found, err := s.ledger.Get(ctx, record.SessionID)
+	if err != nil || !found {
+		return false
+	}
+	return entry.PaneID == ""
+}
+
 // recordPaneLessSuppression appends the suppression to the state directory's
 // `suppressed.jsonl` — the same file the Stop branch writes — so the
 // unforwarded-closer diagnostic can see a deliberate non-publication.
@@ -601,14 +619,22 @@ const gateAskSkew = 5 * time.Second
 // gateAskLag is how long after its ask a park may still be registered and still
 // be that ask.
 //
-// ⚠️ This is the half that closes the binding race. The child calls the
-// wrapper's permission tool only after the harness has emitted the event, so a
-// legitimate park trails its ask by milliseconds — the wrapper's own register
-// retry tops out at 2 s. A park trailing by more than this belongs to a LATER
-// gate, and copying its request id onto an earlier event's card is exactly the
-// mis-delivery this join prevents: the card would display ask A while
-// `/answer` released park B.
-const gateAskLag = 30 * time.Second
+// ⚠️ This is the half that closes the binding race. A park trailing by more
+// than this belongs to a LATER gate, and copying its request id onto an earlier
+// event's card is exactly the mis-delivery this join prevents: the card would
+// display ask A while `/answer` released park B.
+//
+// ⚠️ 30 s was too short for the observed registration lag. Measured 2026-12-23
+// (v0.173.3, 24 h SC5 reading): 41 empty-`question_id` cards, every one created
+// 15–135 s after its ask (median 21.7 s) against 1.3 s for matched cards. The
+// ingest tick can consume an open line when the ask is already 15–30 s old, so
+// the ask-age bound left no retry budget at all, and a park the wrapper
+// registers more than 30 s after the ask was refused by gateAskTimeMatches even
+// when it was present (e.g. card ce23dbe4: ask 00:11:20Z, card 00:11:35Z, gate
+// open until 00:12:12Z, answered 00:12:10Z; card 1ae5d217: ask 21:48:59Z, card
+// 21:49:29Z). The exact tool-name + command join still separates two gates; the
+// window is the backstop for a park registered long after the ask.
+const gateAskLag = 60 * time.Second
 
 // bindGateRequestID stamps the wrapper's pending-request id on a permission
 // card at creation.
@@ -762,18 +788,17 @@ func (s *StoreEventSink) tryBindQuestionIDFromRecord(
 const gateBindRetryInterval = 250 * time.Millisecond
 
 // gateBindRetryBound bounds the re-probe wait (and the tab record re-read wait)
-// measured from the START of the bind, never from the ask. The wrapper registers
-// a park right after the ask, so a park that has not appeared within this window
-// is not this ask's. It is a wait from now because the event ingest can consume
-// a permission event 1–3 s after the ask, while the wrapper's park can trail
-// the ask by far more: measured 2026-12-22 (v0.170.9, 24 h SC5 reading), 18 of
-// 20 empty-`question_id` cards were headless permission cards whose ingest ran
-// ~1 s after the ask and whose park became visible ~9.4 s after the ask — the
-// 5 s bound expired ~3.5 s before the park appeared (e.g. card a4b93b17: ask
-// 21:13:30.094Z, bind 21:13:31 → 21:13:35.97Z, park seen 21:13:39.53Z). 15 s
-// covers that lag while the ask-age bound (gateAskLag, 30 s) still refuses a
-// park that belongs to a later gate.
-const gateBindRetryBound = 15 * time.Second
+// measured from the START of the bind, never from the ask.
+//
+// ⚠️ 15 s was sized for an ingest that consumed a permission event ~1 s after
+// the ask (2026-12-22 reading: park visible ~9.4 s after the ask). Measured
+// 2026-12-23 (v0.173.3, 24 h SC5 reading): the ingest consumed the open line
+// 15–30 s after the ask (median 21.7 s), so the retry started with the ask-age
+// bound (gateAskLag) nearly exhausted and the park — or the wrapper's own
+// session record — appeared after the bind had already given up. 30 s gives a
+// card consumed at ask+29 s a full window to see the park, and the ask-age
+// bound (gateAskLag, 60 s) still refuses a park that belongs to a later gate.
+const gateBindRetryBound = 30 * time.Second
 
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
@@ -801,15 +826,27 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	}
 	for {
 		state, session := s.prober.Probe(ctx, record.SessionID)
-		if state != WrapperProbeOK || session == nil {
-			return
-		}
-		// The wrapper's own statement about the session is a declaration, not a
-		// guess: stamp it whenever the wrapper knows the session at all, so the
-		// claimless-answer predicate has a value to read even for a card that
-		// cannot be bound.
-		s.stampWorkerMode(session, request)
-		if bindQuestionFromPark(record, request, session.Question) {
+		if state == WrapperProbeOK && session != nil {
+			// The wrapper's own statement about the session is a declaration, not a
+			// guess: stamp it whenever the wrapper knows the session at all, so the
+			// claimless-answer predicate has a value to read even for a card that
+			// cannot be bound.
+			s.stampWorkerMode(session, request)
+			if bindQuestionFromPark(record, request, session.Question) {
+				return
+			}
+		} else if state != WrapperProbeNone || !s.paneLessSession(ctx, record) {
+			// ⚠️ A 404 for a headless session is NOT terminal at creation time: the
+			// wrapper can hold no record for a session it did not spawn in this
+			// process. Measured 2026-12-23 (v0.173.3, 24 h SC5 reading), card
+			// ce23dbe4: ask 00:11:20Z, card 00:11:35Z, the wrapper posted no
+			// session-record for the session until 00:32Z, and the probe's 404 made
+			// the bind return in ~20 ms with the whole retry budget unspent — the
+			// gate then stayed open until 00:12:12Z and was answered at 00:12:10Z.
+			// The park can appear as the wrapper adopts the session, so it is
+			// re-probed below. An unreachable wrapper (an outage) and a 404 for a
+			// session with a pane (a tab session the wrapper never manages) have
+			// nothing to wait for and return here.
 			return
 		}
 		// The park may still be registering — the wrapper's permission tool

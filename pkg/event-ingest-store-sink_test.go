@@ -105,6 +105,32 @@ func (p *scriptedGateProber) Probe(
 	return pkg.WrapperProbeOK, p.sessions[i]
 }
 
+// probeStep is one scripted answer of scriptedStateProber.
+type probeStep struct {
+	state   pkg.WrapperProbeState
+	session *pkg.WrapperSession
+}
+
+// scriptedStateProber answers each Probe with the next scripted state and
+// session, then repeats the last one — the shape a wrapper that holds no record
+// for the session yet takes: the first probe is a 404, a later one sees the park.
+type scriptedStateProber struct {
+	steps []probeStep
+	calls int
+}
+
+func (p *scriptedStateProber) Probe(
+	_ context.Context,
+	_ string,
+) (pkg.WrapperProbeState, *pkg.WrapperSession) {
+	i := p.calls
+	if i >= len(p.steps) {
+		i = len(p.steps) - 1
+	}
+	p.calls++
+	return p.steps[i].state, p.steps[i].session
+}
+
 // scriptedSessionRecordStore answers each Get with the next scripted record,
 // then repeats the last one — the shape a lagging tab writer takes: the first
 // read sees the record before it names the new question, a later one sees it.
@@ -1770,5 +1796,112 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 		item := stored("manager-repush")
 		Expect(item.ProducerKind).To(Equal(pkg.ManagerProducerKind))
 		Expect(item.Target).To(Equal(pkg.OperatorTarget))
+	})
+})
+
+var _ = Describe("StoreEventSink bind retries a wrapper 404 for a headless session", func() {
+	var ctx context.Context
+	var store *recordingIngestStore
+	var ledger *mocks.SessionLedgerStore
+	var stateDir string
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		store = &recordingIngestStore{}
+		ledger = &mocks.SessionLedgerStore{}
+		stateDir = GinkgoT().TempDir()
+	})
+
+	permissionNow := func() pkg.EventIngestRecord {
+		now := time.Now()
+		ts := float64(now.Unix())
+		return pkg.EventIngestRecord{
+			ItemID: "iid-1", SessionID: "sid-1", Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls", Raw: []byte(`{}`),
+		}
+	}
+
+	It("re-probes when the wrapper holds no record for a headless session yet", func() {
+		// Measured 2026-12-23 (v0.173.3, 24 h SC5 reading), card ce23dbe4: the
+		// wrapper held no record for the session when the card was created and the
+		// probe's 404 ended the bind with the whole retry budget unspent, while the
+		// gate stayed open until 00:12:12Z and was answered at 00:12:10Z.
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: ""}, true, nil)
+		now := time.Now()
+		park := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-new",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-new",
+			RequestedAt: now,
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		prober := &scriptedStateProber{steps: []probeStep{
+			{state: pkg.WrapperProbeNone},
+			{state: pkg.WrapperProbeOK, session: park},
+		}}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(prober),
+		)
+
+		Expect(sink.Open(ctx, permissionNow())).To(Succeed())
+
+		Expect(prober.calls).To(BeNumerically(">=", 2),
+			"a 404 for a headless session is not terminal at creation time: the wrapper may not hold the session yet")
+		Expect(store.requests[0].RequestID).To(Equal("req-new"))
+		Expect(store.requests[0].QuestionID).To(Equal("tu-new"))
+	})
+
+	It("does not re-probe a 404 for a session that has a pane", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{SessionID: "sid-1", PaneID: "42"}, true, nil)
+		park := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-new",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-new",
+			RequestedAt: time.Now(),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		prober := &scriptedStateProber{steps: []probeStep{
+			{state: pkg.WrapperProbeNone},
+			{state: pkg.WrapperProbeOK, session: park},
+		}}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(prober),
+		)
+
+		Expect(sink.Open(ctx, permissionNow())).To(Succeed())
+
+		Expect(prober.calls).To(Equal(1),
+			"a tab session the wrapper never manages has no park to wait for")
+		Expect(store.requests[0].QuestionID).To(BeEmpty())
+	})
+
+	It("does not re-probe a 404 when the ledger cannot classify the session", func() {
+		ledger.GetReturns(pkg.SessionLedgerEntry{}, false, nil)
+		park := &pkg.WrapperSession{Question: &pkg.WrapperQuestion{
+			RequestID:   "req-new",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-new",
+			RequestedAt: time.Now(),
+			Input:       json.RawMessage(`{"command":"ls"}`),
+		}}
+		prober := &scriptedStateProber{steps: []probeStep{
+			{state: pkg.WrapperProbeNone},
+			{state: pkg.WrapperProbeOK, session: park},
+		}}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionLedger(ledger, stateDir),
+			pkg.WithEventIngestGateProber(prober),
+		)
+
+		Expect(sink.Open(ctx, permissionNow())).To(Succeed())
+
+		Expect(prober.calls).To(Equal(1),
+			"a missing ledger row is not evidence the session is headless")
+		Expect(store.requests[0].QuestionID).To(BeEmpty())
 	})
 })
