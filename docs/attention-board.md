@@ -155,6 +155,23 @@ condition.
 nothing — the ordering is a property of this page's rendering, which is the
 boundary the schema page draws.
 
+## The row cache
+
+`GET /api/1.0/attention/board` carries each row's rendered `pkg.BoardItem`
+over from the previous read when everything the row derives from is unchanged
+(`pkg/handler/attention-board-read-cache.go`). The cache is held by the board
+read handler (one per process, like the stream's `boardRenderer`) and compares
+each row's input on every read — the item, its resolved provenance, the
+delivery report, the pending-delivery record, the live claim and the resolved
+subject page. An input that differs rebuilds that row; an unchanged board
+builds zero rows and serves the same response bytes an uncached build renders.
+The cache is pruned to the current board's items on every read.
+
+⚠️ Provenance and the store's delivery/pending reads still run on every read,
+because a changed session or provenance state, or a newly answered card, must
+appear on the next read exactly as it does without the cache; only the row
+building (`newBoardRow`, including its consequence regex) is skipped.
+
 ## How the split is pinned
 
 `pkg/handler/attention-board-vs-attention_test.go` asserts both directions
