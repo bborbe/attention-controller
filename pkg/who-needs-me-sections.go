@@ -462,14 +462,25 @@ func (r *whoNeedsMeReader) enrichAll(
 			return cached
 		}
 		var ev TranscriptGateEvidence
-		if path := paths[sessionID]; path != "" {
+		if path := paths[sessionID]; path != "" && ctx.Err() == nil {
 			ev = r.transcripts.GateEvidence(path)
+			// ⚠️ The feed reads only the derived text fields; keeping the 256 KiB
+			// tail bytes in this per-session map held one transcript window per
+			// session for the whole build (measured 2026-12-23: ~58 MB per build,
+			// ~340 MB across the builds in flight). Clear it so the slice is
+			// garbage as soon as GateEvidence returns.
+			ev.CloserTail = nil
 		}
 		evidence[sessionID] = ev
 		return ev
 	}
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
+		if ctx.Err() != nil {
+			// A build that hit its timeout stops instead of reading the remaining
+			// transcripts past the bound.
+			return enriched
+		}
 		enriched = append(
 			enriched,
 			r.enrichNeed(ctx, ev, evFor(ev.SessionID), statuses, paths, now),
@@ -999,7 +1010,25 @@ func (r *whoNeedsMeReader) loadNeeds(
 		return out
 	}
 	entries := r.caches.cachedDirEntries(ctx, r.stateDir, now)
+	out = r.appendEventLogNeeds(ctx, now, entries, liveSessions, livenessKnown, out, covered)
+	return r.appendLegacyNeeds(ctx, entries, covered, out)
+}
+
+// appendEventLogNeeds folds the in-window event logs into out and records each
+// session they covered.
+func (r *whoNeedsMeReader) appendEventLogNeeds(
+	ctx context.Context,
+	now time.Time,
+	entries []dirScanEntry,
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+	out []whoNeedsMeEvent,
+	covered map[string]struct{},
+) []whoNeedsMeEvent {
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return out
+		}
 		if entry.IsDir || !strings.HasSuffix(entry.Name, ".events.jsonl") {
 			continue
 		}
@@ -1012,7 +1041,21 @@ func (r *whoNeedsMeReader) loadNeeds(
 			out = append(out, ev)
 		}
 	}
+	return out
+}
+
+// appendLegacyNeeds adds the `.needs.json` snapshots the event logs did not
+// cover.
+func (r *whoNeedsMeReader) appendLegacyNeeds(
+	ctx context.Context,
+	entries []dirScanEntry,
+	covered map[string]struct{},
+	out []whoNeedsMeEvent,
+) []whoNeedsMeEvent {
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return out
+		}
 		if entry.IsDir || !strings.HasSuffix(entry.Name, ".needs.json") {
 			continue
 		}
