@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
 )
 
 // historyMatcher is a merged HistoryFilter, prepared for the walk. The zero
@@ -23,6 +24,8 @@ type historyMatcher struct {
 	ratedOnly       bool
 	requestID       string
 	requestIDNeedle []byte
+	answeredFrom    *libtime.DateTime
+	answeredTo      *libtime.DateTime
 }
 
 // newHistoryMatcher merges the filters and builds the raw-byte needles.
@@ -45,6 +48,12 @@ func newHistoryMatcher(filters []HistoryFilter) historyMatcher {
 		}
 		if f.RequestID != "" {
 			m.requestID = f.RequestID
+		}
+		if f.AnsweredFrom != nil {
+			m.answeredFrom = f.AnsweredFrom
+		}
+		if f.AnsweredTo != nil {
+			m.answeredTo = f.AnsweredTo
 		}
 	}
 	m.prefixNeedle = dedupKeyPrefixNeedle(m.prefix)
@@ -126,7 +135,15 @@ func (m historyMatcher) mayMatch(it libkv.Item) bool {
 // narrows reports whether any filter is set. A matcher with none matches every
 // row, so the walk skips the read entirely rather than testing each needle.
 func (m historyMatcher) narrows() bool {
-	return len(m.ids) > 0 || m.prefix != "" || m.ratedOnly || m.requestID != ""
+	return len(m.ids) > 0 || m.prefix != "" || m.ratedOnly || m.requestID != "" ||
+		m.hasAnsweredRange()
+}
+
+// hasAnsweredRange reports whether the matcher carries an answered_at bound.
+// HistoryJSON uses it to choose the answered-at-ordered index over the
+// creation-ordered history index.
+func (m historyMatcher) hasAnsweredRange() bool {
+	return m.answeredFrom != nil || m.answeredTo != nil
 }
 
 // mayMatchBytes is the raw-byte pre-check: every needle must appear in the entry
@@ -151,6 +168,13 @@ func (m historyMatcher) mayMatchBytes(v []byte) bool {
 	// entirely (`omitempty`), so this needle rules those rows out rather than
 	// matching an empty value — which is what a lookup for a real gate wants.
 	if m.requestIDNeedle != nil && !bytes.Contains(v, m.requestIDNeedle) {
+		return false
+	}
+	// ⚠️ An unanswered item omits `answered_at` entirely (`omitempty`), so the
+	// key-with-colon needle rules those rows out before the decode. A value that
+	// merely mentions the string inside its payload still decodes and is checked
+	// exactly by matches.
+	if m.hasAnsweredRange() && !bytes.Contains(v, []byte(`"answered_at":`)) {
 		return false
 	}
 	if len(m.producerNeedles) == 0 {
@@ -178,6 +202,25 @@ func (m historyMatcher) matches(item Item) bool {
 		return false
 	}
 	if m.requestID != "" && item.RequestID != m.requestID {
+		return false
+	}
+	return m.matchesAnsweredRange(item)
+}
+
+// matchesAnsweredRange checks the inclusive answered_at window. An unanswered
+// item never matches a time-narrowed read.
+func (m historyMatcher) matchesAnsweredRange(item Item) bool {
+	if !m.hasAnsweredRange() {
+		return true
+	}
+	if item.AnsweredAt == nil {
+		return false
+	}
+	answered := item.AnsweredAt.Time()
+	if m.answeredFrom != nil && answered.Before(m.answeredFrom.Time()) {
+		return false
+	}
+	if m.answeredTo != nil && answered.After(m.answeredTo.Time()) {
 		return false
 	}
 	return true
