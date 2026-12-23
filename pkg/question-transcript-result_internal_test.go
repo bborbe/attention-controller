@@ -282,14 +282,16 @@ var _ = Describe("questionTranscriptChecker", func() {
 			}
 			defer func() { _ = file.Close() }()
 			for i := 0; i < 200; i++ {
-				_, _ = file.WriteString(fmt.Sprintf(
+				_, _ = fmt.Fprintf(
+					file,
 					`{"type":"assistant","timestamp":"2026-11-03T14:40:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-race-%d","name":"AskUserQuestion","input":{"questions":[{"question":"Race question?"}]}}]}}`+"\n",
 					i,
-				))
-				_, _ = file.WriteString(fmt.Sprintf(
+				)
+				_, _ = fmt.Fprintf(
+					file,
 					`{"type":"user","timestamp":"2026-11-03T14:40:00.500Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-race-%d","is_error":true,"content":"some wording"}]}}`+"\n",
 					i,
-				))
+				)
 			}
 		}()
 		for r := 0; r < 4; r++ {

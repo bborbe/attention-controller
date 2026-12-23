@@ -1489,17 +1489,10 @@ func (a *attentionStore) Answer(
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
-		if questionEndedReason != "" {
-			// The question was already over when the answer arrived: do not
-			// queue delivery. Close failed_closed with the reason and record the
-			// refused attempt, preserving the answer fields on the closed card.
-			if err := a.applyQuestionEndedClose(
-				ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier,
-			); err != nil {
-				return errors.Wrap(ctx, err, "close question-ended answer failed")
-			}
-		} else if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
-			return errors.Wrap(ctx, err, "write pending delivery failed")
+		if err := a.finishAnsweredItem(
+			ctx, tx, item, now, firstWrite, questionEndedReason,
+		); err != nil {
+			return errors.Wrap(ctx, err, "finish answered item failed")
 		}
 		result = item
 		return nil

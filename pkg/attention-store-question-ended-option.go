@@ -4,7 +4,12 @@
 
 package pkg
 
-import "context"
+import (
+	"context"
+
+	libkv "github.com/bborbe/kv"
+	libtime "github.com/bborbe/time"
+)
 
 // WithQuestionEndedChecker attaches the transcript evidence the store consults
 // at answer time: when the question is already over, the answer is not
@@ -56,4 +61,23 @@ func (a *attentionStore) questionEndedReasonAtAnswer(
 		return ""
 	}
 	return reason
+}
+
+// finishAnsweredItem writes the post-answer delivery state: an already-ended
+// question closes failed_closed with the refused attempt instead of queueing
+// delivery.
+func (a *attentionStore) finishAnsweredItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	now libtime.DateTime,
+	firstWrite bool,
+	questionEndedReason CloseReason,
+) error {
+	if questionEndedReason == "" {
+		return a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite)
+	}
+	return a.applyQuestionEndedClose(
+		ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier,
+	)
 }
