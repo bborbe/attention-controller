@@ -290,7 +290,8 @@ func (r *whoNeedsMeReader) Read(ctx context.Context) (WhoNeedsMeFeed, error) {
 	return r.readShared(ctx)
 }
 
-// readShared joins the one in-flight build, or starts it when none runs.
+// readShared joins the one in-flight build, or starts it when none runs. The
+// first caller runs the build itself; the rest wait on its done channel.
 //
 // ⚠️ One build at a time. Before this every concurrent request ran its own
 // build (measured 2026-12-23: 6 to 14 `whoNeedsMeReader.Read` goroutines in
@@ -300,17 +301,42 @@ func (r *whoNeedsMeReader) Read(ctx context.Context) (WhoNeedsMeFeed, error) {
 // waiter; when the last one has gone the build is cancelled instead of running
 // to completion for nobody.
 func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, error) {
-	r.feedMu.Lock()
-	b := r.inflight
-	if b == nil {
-		buildCtx, cancel := context.WithCancel(context.Background())
-		b = &feedBuild{done: make(chan struct{}), cancel: cancel}
-		r.inflight = b
-		go r.runBuild(buildCtx, b)
+	if err := checkCanceled(ctx); err != nil {
+		return WhoNeedsMeFeed{}, err
 	}
-	b.waiters++
+	r.feedMu.Lock()
+	if b := r.inflight; b != nil {
+		b.waiters++
+		r.feedMu.Unlock()
+		return r.waitBuild(ctx, b)
+	}
+	// The build must outlive the first caller's disconnect (another waiter may
+	// still be reading) but not the caller's values, so it derives from the
+	// caller context with its cancellation detached and gets its own cancel.
+	buildCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	b := &feedBuild{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	r.inflight = b
 	r.feedMu.Unlock()
 
+	// The builder counts as a waiter: if its caller leaves while the build runs
+	// and nobody else waits, the build is cancelled.
+	stop := context.AfterFunc(ctx, func() { r.leaveBuild(b) })
+	defer stop()
+
+	feed, err := r.build(buildCtx)
+	r.publishBuild(b, feed, err)
+	if err == nil && ctx.Err() != nil {
+		return WhoNeedsMeFeed{}, errors.Wrap(ctx, ctx.Err(), "who-needs-me read cancelled")
+	}
+	return feed, err
+}
+
+// waitBuild blocks until the shared build finishes or the waiter's caller
+// leaves.
+func (r *whoNeedsMeReader) waitBuild(
+	ctx context.Context,
+	b *feedBuild,
+) (WhoNeedsMeFeed, error) {
 	select {
 	case <-b.done:
 		return b.feed, b.err
@@ -320,22 +346,27 @@ func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, erro
 			return b.feed, b.err
 		default:
 		}
-		r.feedMu.Lock()
-		b.waiters--
-		if b.waiters == 0 && r.inflight == b {
-			r.inflight = nil
-			b.cancel()
-		}
-		r.feedMu.Unlock()
+		r.leaveBuild(b)
 		return WhoNeedsMeFeed{}, errors.Wrap(ctx, ctx.Err(), "who-needs-me read cancelled")
 	}
 }
 
-// runBuild runs one shared build and publishes its result to every waiter. The
-// feed is memoised only on success, so a failed build is retried by the next
-// caller rather than served for the TTL.
-func (r *whoNeedsMeReader) runBuild(ctx context.Context, b *feedBuild) {
-	feed, err := r.build(ctx)
+// leaveBuild removes one waiter and cancels the build once the last waiter has
+// gone.
+func (r *whoNeedsMeReader) leaveBuild(b *feedBuild) {
+	r.feedMu.Lock()
+	b.waiters--
+	if b.waiters == 0 && r.inflight == b {
+		r.inflight = nil
+		b.cancel()
+	}
+	r.feedMu.Unlock()
+}
+
+// publishBuild publishes the build's result to every waiter and memoises the
+// feed on success only, so a failed build is retried by the next caller rather
+// than served for the TTL.
+func (r *whoNeedsMeReader) publishBuild(b *feedBuild, feed WhoNeedsMeFeed, err error) {
 	b.feed, b.err = feed, err
 	r.feedMu.Lock()
 	if err == nil && r.now != nil {

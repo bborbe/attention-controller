@@ -148,11 +148,15 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 	It("keeps the shared build running while one waiter remains", func() {
 		started := make(chan struct{})
 		release := make(chan struct{})
+		buildCtxCh := make(chan context.Context, 1)
 		var once sync.Once
 		var calls int32
 		store := &singleFlightStore{read: func(c context.Context) (Items, error) {
 			atomic.AddInt32(&calls, 1)
-			once.Do(func() { close(started) })
+			once.Do(func() {
+				buildCtxCh <- c
+				close(started)
+			})
 			select {
 			case <-c.Done():
 				return nil, c.Err()
@@ -169,6 +173,7 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 			errA <- err
 		}()
 		Eventually(started).Should(BeClosed())
+		buildCtx := <-buildCtxCh
 
 		errB := make(chan error, 1)
 		go func() {
@@ -178,12 +183,19 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(2))
 
 		cancelA()
-		Expect(<-errA).To(HaveOccurred())
 		// One waiter still waits, so the build is not cancelled.
-		Consistently(func() int { return inflightWaiters(reader) },
-			100*time.Millisecond, 10*time.Millisecond).Should(Equal(1))
+		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1))
+		Consistently(func() bool {
+			select {
+			case <-buildCtx.Done():
+				return true
+			default:
+				return false
+			}
+		}, 100*time.Millisecond, 10*time.Millisecond).Should(BeFalse())
 		close(release)
 
+		Expect(<-errA).To(HaveOccurred())
 		Expect(<-errB).To(BeNil())
 		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)),
 			"the surviving waiter receives the same build")
