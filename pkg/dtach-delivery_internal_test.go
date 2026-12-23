@@ -28,11 +28,16 @@ var _ = Describe("dtach delivery", func() {
 	})
 
 	Describe("dtachSocketFromArgs", func() {
-		DescribeTable("reads the socket after the mode flag",
+		DescribeTable(
+			"reads the socket after the mode flag",
 			func(args, want string) {
 				Expect(dtachSocketFromArgs(args)).To(Equal(want))
 			},
-			Entry("server -A", "dtach -A /tmp/a.sock -r winch -z env CC_DETACHED=1 claude", "/tmp/a.sock"),
+			Entry(
+				"server -A",
+				"dtach -A /tmp/a.sock -r winch -z env CC_DETACHED=1 claude",
+				"/tmp/a.sock",
+			),
 			Entry("server -n", "dtach -n /tmp/b.sock -r winch claude", "/tmp/b.sock"),
 			Entry("attach -a", "dtach -a /tmp/c.sock -r ctrl_l -E", "/tmp/c.sock"),
 			Entry("not dtach", "claude --model opus", ""),

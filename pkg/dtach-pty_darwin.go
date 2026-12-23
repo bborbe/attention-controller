@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openPTY opens a pty pair sized to rows×cols.
-func openPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
+// OpenPTY allocates a pseudo-terminal pair on macOS sized to rows×cols.
+func OpenPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
 	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
 		return nil, nil, errors.Wrap(ctx, err, "open /dev/ptmx failed")
@@ -47,20 +47,14 @@ func openPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
 		unix.Close(fd)
 		return nil, nil, errors.Wrapf(ctx, err, "open %s failed", slavePath)
 	}
-	if rows < 1 || rows > 65535 {
-		rows = dtachDefaultRows
+	master := os.NewFile(uintptr(fd), "/dev/ptmx")
+	slave := os.NewFile(uintptr(slaveFD), slavePath)
+	if err := SetPTYSize(ctx, master, rows, cols); err != nil {
+		_ = master.Close()
+		_ = slave.Close()
+		return nil, nil, err
 	}
-	if cols < 1 || cols > 65535 {
-		cols = dtachDefaultCols
-	}
-	//nolint:gosec // G115: rows and cols are clamped to 1..65535 above.
-	winsize := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
-	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, winsize); err != nil {
-		unix.Close(fd)
-		unix.Close(slaveFD)
-		return nil, nil, errors.Wrap(ctx, err, "set pty size failed")
-	}
-	return os.NewFile(uintptr(fd), "/dev/ptmx"), os.NewFile(uintptr(slaveFD), slavePath), nil
+	return master, slave, nil
 }
 
 // cString trims a NUL-terminated byte buffer.

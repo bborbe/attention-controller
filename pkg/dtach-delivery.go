@@ -303,7 +303,7 @@ func (w *wrapperPaneTextWriter) DtachScreen(
 		return "", false
 	}
 	rows, cols := w.dtachPTYSize(ctx, sessionID)
-	master, slave, err := openPTY(ctx, rows, cols)
+	master, slave, err := OpenPTY(ctx, rows, cols)
 	if err != nil {
 		glog.V(2).Infof("dtach screen for session %s: open pty: %v", shortID(sessionID), err)
 		return "", false
@@ -320,7 +320,7 @@ func (w *wrapperPaneTextWriter) DtachScreen(
 		glog.V(2).Infof("dtach screen for session %s: attach: %v", shortID(sessionID), err)
 		return "", false
 	}
-	screen, ok := readPTYUntilQuiet(master, dtachScreenTimeout, dtachScreenQuiet)
+	screen, ok := ReadPTYUntilQuiet(master, dtachScreenTimeout, dtachScreenQuiet)
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
 	if !ok || strings.TrimSpace(screen) == "" {
@@ -345,7 +345,13 @@ func (w *wrapperPaneTextWriter) DtachSendText(
 	cmd.Stdin = strings.NewReader(text)
 	cmd.WaitDelay = 500 * time.Millisecond
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return errors.Wrapf(ctx, err, "dtach -p %s failed: %s", socket, strings.TrimSpace(string(out)))
+		return errors.Wrapf(
+			ctx,
+			err,
+			"dtach -p %s failed: %s",
+			socket,
+			strings.TrimSpace(string(out)),
+		)
 	}
 	return nil
 }
@@ -401,9 +407,27 @@ func readTTYSize(tty string) (int, int, bool) {
 	return int(ws.Row), int(ws.Col), true
 }
 
-// readPTYUntilQuiet reads the pty until it has been quiet for quiet, or total
+// SetPTYSize sets a pty's window size, clamping out-of-range values to the
+// capture defaults. It is exported so the menu route can restore a session's
+// layout before detaching its own client.
+func SetPTYSize(ctx context.Context, file *os.File, rows, cols int) error {
+	if rows < 1 || rows > 65535 {
+		rows = dtachDefaultRows
+	}
+	if cols < 1 || cols > 65535 {
+		cols = dtachDefaultCols
+	}
+	//nolint:gosec // G115: rows and cols are clamped to 1..65535 above.
+	winsize := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
+	if err := unix.IoctlSetWinsize(int(file.Fd()), unix.TIOCSWINSZ, winsize); err != nil {
+		return errors.Wrap(ctx, err, "set pty size failed")
+	}
+	return nil
+}
+
+// ReadPTYUntilQuiet reads the pty until it has been quiet for quiet, or total
 // elapsed, and returns what was captured.
-func readPTYUntilQuiet(master *os.File, total, quiet time.Duration) (string, bool) {
+func ReadPTYUntilQuiet(master *os.File, total, quiet time.Duration) (string, bool) {
 	fd := int(master.Fd())
 	deadline := time.Now().Add(total)
 	buf := make([]byte, 0, 8192)
