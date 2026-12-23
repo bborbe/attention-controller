@@ -10,6 +10,9 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+- fix: **an answered card locks and leaves the board as soon as the store records the answer, instead of after the next board read.** On 2026-12-23 board reads took 5 to 24 s, so an answered card kept its controls, stayed under "Hide all answered" for 45 s, and a second click got `409 ALREADY_ANSWERED`.
+- feat: **the delivery badge separates lost answers from ones still retrying, shows the recorded answer on each, and offers Clear per entry plus "Clear all older than 24 h" for lost ones.** Clear closes the card as its corner X does; nothing is cleared automatically.
+- perf: **readers of the task index serve the published index while another caller refreshes it, instead of waiting for that vault read.** 53 of about 119 sampled board-read stacks were queued on that lock.
 - fix: default the Obsidian root to `~/vaults` (was the old `~/Documents/Obsidian` folder); the worker-coverage parity default vault path follows
 
 ## v0.173.6

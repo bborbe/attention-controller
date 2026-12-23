@@ -1,4 +1,4 @@
-import { deliveryEntries, deliveryLevel, SLOW_MS } from "./deliveryOutbox";
+import { deliveryEntries, deliveryLevel, oldLostEntries, OLDER_THAN_MS, SLOW_MS } from "./deliveryOutbox";
 import type { BoardItem } from "./types";
 
 const NOW = Date.parse("2026-12-06T12:00:00Z");
@@ -115,5 +115,82 @@ describe("deliveryBadge", () => {
       NOW,
     );
     expect(entries[0].ageMs).toBeNull();
+  });
+
+  it("carries the recorded answer from the live answer fields of a retrying card", () => {
+    const entries = deliveryEntries(
+      [
+        item({
+          state: "open",
+          answer: { kind: "option", value: "run it" },
+          board: { delivery_status: "retrying" },
+        }),
+      ],
+      NOW,
+    );
+    expect(entries[0].status).toBe("retrying");
+    expect(entries[0].answer).toBe("run it");
+  });
+
+  it("carries the recorded answer from failed_answer.value of a reopened (lost) card", () => {
+    // The real reopened shape: live answer fields cleared, answer preserved in
+    // failed_answer.value. A fixture seeding only `answer` would hide the bug
+    // this asserts against.
+    const reopened = item({
+      state: "open",
+      answered_at: undefined,
+      answer_delivery: "failed_returned",
+      failed_answer: { value: "stop it", reason: "session exited", answered_at: "2026-12-06T11:58:00Z" },
+      board: { delivery_status: "never_attempted", delivery_reason: "", failed_reason: "" },
+    });
+    const entries = deliveryEntries([reopened], NOW);
+    expect(entries[0].status).toBe("failed");
+    expect(entries[0].answer).toBe("stop it");
+  });
+
+  it("carries a permission card's recorded decision", () => {
+    const entries = deliveryEntries(
+      [
+        item({
+          answer_mechanism: "permission",
+          decision: "allow",
+          board: { delivery_status: "failed" },
+        }),
+      ],
+      NOW,
+    );
+    expect(entries[0].answer).toBe("decision: allow");
+  });
+
+  it("bulk-clears only lost entries older than 24 h — never retrying ones and never an unknown age", () => {
+    const old = new Date(NOW - OLDER_THAN_MS - 1000).toISOString();
+    const edge = new Date(NOW - OLDER_THAN_MS).toISOString();
+    const young = new Date(NOW - 1000).toISOString();
+    const entries = deliveryEntries(
+      [
+        item({ item_id: "old-lost", answered_at: old, board: { delivery_status: "failed" } }),
+        item({ item_id: "edge-lost", answered_at: edge, board: { delivery_status: "failed" } }),
+        item({ item_id: "young-lost", answered_at: young, board: { delivery_status: "failed" } }),
+        item({ item_id: "old-retrying", answered_at: old, board: { delivery_status: "retrying" } }),
+        item({ item_id: "unknown-age", answered_at: undefined, board: { delivery_status: "failed" } }),
+      ],
+      NOW,
+    );
+    expect(oldLostEntries(entries).map((e) => e.itemID)).toEqual(["old-lost"]);
+  });
+
+  it("counts a failed attempt that is still queued for another as retrying, never as lost", () => {
+    const old = new Date(NOW - OLDER_THAN_MS - 1000).toISOString();
+    const entries = deliveryEntries(
+      [
+        item({
+          answered_at: old,
+          board: { delivery_status: "failed", pending_delivery_status: "waiting" },
+        }),
+      ],
+      NOW,
+    );
+    expect(entries[0].status).toBe("retrying");
+    expect(oldLostEntries(entries)).toEqual([]);
   });
 });
