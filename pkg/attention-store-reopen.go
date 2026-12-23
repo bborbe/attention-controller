@@ -192,12 +192,14 @@ func reopenItem(
 		Value:      failedAnswerValue(*item),
 		AnsweredBy: item.AnsweredBy,
 		AnsweredAt: item.AnsweredAt,
+		AnswerID:   item.AnswerID,
 		AttemptID:  attemptID,
 		Reason:     reason,
 	}
 	// Clear the live answer so the card is answerable and does not render a
 	// stale answer. The failed answer is preserved in FailedAnswer.
 	item.AnsweredAt = nil
+	item.AnswerID = ""
 	item.AnsweredBy = ""
 	item.AnsweredClient = nil
 	item.Decision = ""

@@ -324,6 +324,35 @@ var _ = Describe("attention watcher delivery job", func() {
 		Expect(carrier.calls).To(BeEmpty())
 	})
 
+	It("never types a permission card for a detached dtach session", func() {
+		headless := &fakeHeadlessDeliverer{}
+		carrier.sessionPane = pkg.SessionPaneResult{Found: false}
+		job = pkg.NewAttentionWatcherJob(
+			store, carrier, headless, time.Hour, libtime.NewCurrentDateTime(),
+		)
+		gate := answeredItem("item-1", "attention-board", pkg.Decision("allow"))
+		gate.AnswerMechanism = pkg.PermissionAnswerMechanism
+		gate.State = pkg.OpenState
+		store.ReadBoardReturns(pkg.Items{gate}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(carrier.calls).To(BeEmpty(),
+			"a permission card never takes the typed socket path")
+	})
+
+	It("leaves a hook menu card for a detached dtach session to the menu arm", func() {
+		carrier.sessionPane = pkg.SessionPaneResult{Found: false}
+		item := answeredItem("item-1", "operator", pkg.Decision(""))
+		item.ProvenanceClass = pkg.HookProvenanceClass
+		item.AnswerMechanism = pkg.MessageAnswerMechanism
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Options = pkg.AnswerOptions{{Label: "Yes"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(carrier.calls).To(BeEmpty(),
+			"a menu card is answered by keystrokes, never a typed line")
+	})
+
 	It("delivers a skip answer as a decline, not silence", func() {
 		// The board's ✕ Dismiss writes `answer.kind: skip`. Reading it as no
 		// content left the card `answered` while the asking session was told

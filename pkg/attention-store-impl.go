@@ -1429,9 +1429,16 @@ func (a *attentionStore) Answer(
 		// write and on a fresh answer to a parked awaiting_evidence card, never by
 		// the delivery arm's release write (which relabelled the operator's board
 		// answer to supervisor — 40 of 74 rows, 2026-12-21).
+		// ⚠️ A fresh answer generation gets a new immutable answer id; the delivery
+		// arm's release write on an answered permission card is not a fresh
+		// generation and keeps the stored id (see stampAnswerFields).
+		answerID, err := a.answerIDFor(ctx, item, priorState)
+		if err != nil {
+			return err
+		}
 		firstWrite := stampAnswerFields(
 			item, answeredBy, resolvedBy, decision, answer, answers, answeredClient,
-			answerRoute, priorState, now,
+			answerRoute, priorState, answerID, now,
 		)
 		// ⚠️ Both answer validators are called here rather than only in
 		// Item.Validate, because this path does not call Item.Validate: it mutates

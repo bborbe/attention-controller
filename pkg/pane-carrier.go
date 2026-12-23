@@ -118,6 +118,10 @@ type PaneDelivery struct {
 	//
 	// Empty renders no stamp, as every delivery before this field did.
 	AnswerStamp string
+	// AnswerID is the immutable identity of the answer generation this delivery
+	// carries, so a transport or receipt can name the decision without relying
+	// on the rendered timestamp. Empty for a pre-change answer.
+	AnswerID AnswerID
 	// PriorAttempt reports whether a durable delivery record says an arm already
 	// looked at this answer (status retrying or failed — never
 	// never_attempted / pre_trail_unknown, which mean no arm has looked).
@@ -286,10 +290,11 @@ func (c *paneCarrier) TypeIntoPane(
 	// diagnosis, and reading the tty costs a `ps` exec.
 	if verdict != DeliveryOK && glog.V(2) {
 		entry, _ := c.writer.SessionEntry(ctx, delivery.SessionID)
+		dtach, terminal := c.DeliveryTarget(ctx, delivery.SessionID)
 		glog.V(2).Infof(
-			"carrier=type-into-pane item=%s session=%s entrypoint=%q tty=%q verdict=%s reason=%q",
+			"carrier=type-into-pane item=%s session=%s entrypoint=%q tty=%q dtach=%t terminal=%q verdict=%s reason=%q",
 			delivery.StoreItemID, shortID(delivery.SessionID), entry.Entrypoint,
-			c.writer.SessionTTY(ctx, delivery.SessionID), verdict, reason,
+			c.writer.SessionTTY(ctx, delivery.SessionID), dtach, terminal, verdict, reason,
 		)
 	}
 	return verdict, reason
@@ -313,6 +318,9 @@ func (c *paneCarrier) typeIntoPane(
 	c.restoreSubmitIntent(ctx, delivery)
 	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
 	if verdict != DeliveryOK {
+		if socket, ok := c.dtachFallbackSocket(ctx, verdict, why, delivery.SessionID); ok {
+			return c.typeIntoDtach(ctx, delivery, socket, text, bare)
+		}
 		return verdict, why
 	}
 	line := c.renderLine(delivery, text, bare)
