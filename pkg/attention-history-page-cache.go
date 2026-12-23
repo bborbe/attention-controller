@@ -9,6 +9,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -17,12 +18,14 @@ import (
 // historyPageKey identifies one page request. Every field is part of the answer,
 // so two requests with different keys must never share a cache entry.
 type historyPageKey struct {
-	limit       int
-	offset      int
-	producers   string
-	dedupPrefix string
-	ratedOnly   bool
-	requestID   string
+	limit        int
+	offset       int
+	producers    string
+	dedupPrefix  string
+	ratedOnly    bool
+	requestID    string
+	answeredFrom string
+	answeredTo   string
 }
 
 // newHistoryPageKey folds a History call's bounds and filters into the key.
@@ -35,6 +38,8 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 	var dedupPrefix string
 	var ratedOnly bool
 	var requestID string
+	var answeredFrom string
+	var answeredTo string
 	for _, filter := range filters {
 		for _, producer := range filter.Producers {
 			producers = append(producers, string(producer))
@@ -48,14 +53,22 @@ func newHistoryPageKey(limit int, offset int, filters []HistoryFilter) historyPa
 		if filter.RequestID != "" {
 			requestID = filter.RequestID
 		}
+		if filter.AnsweredFrom != nil {
+			answeredFrom = filter.AnsweredFrom.Time().UTC().Format(time.RFC3339Nano)
+		}
+		if filter.AnsweredTo != nil {
+			answeredTo = filter.AnsweredTo.Time().UTC().Format(time.RFC3339Nano)
+		}
 	}
 	return historyPageKey{
-		limit:       limit,
-		offset:      offset,
-		producers:   strings.Join(producers, "\x00"),
-		dedupPrefix: dedupPrefix,
-		ratedOnly:   ratedOnly,
-		requestID:   requestID,
+		limit:        limit,
+		offset:       offset,
+		producers:    strings.Join(producers, "\x00"),
+		dedupPrefix:  dedupPrefix,
+		ratedOnly:    ratedOnly,
+		requestID:    requestID,
+		answeredFrom: answeredFrom,
+		answeredTo:   answeredTo,
 	}
 }
 
