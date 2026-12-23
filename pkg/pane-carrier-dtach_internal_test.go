@@ -205,6 +205,17 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends).To(BeEmpty())
 	})
 
+	// While an AskUserQuestion menu is open a ctrl_l attach emits only the
+	// clear-screen and terminal-mode bytes (34 bytes, no frame). That is not a
+	// composer: it must read as unreadable and send nothing.
+	It("sends nothing when the capture carries no repaint", func() {
+		writer.screens = []string{"\x1b[H\x1b[J\x1b(B\x0f\x1b[?2004h\x1b[<u\x1b[>5u\x1b[>4;2m"}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("unreadable"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
 	It("refuses when the screen cannot be captured", func() {
 		writer.screenOK = false
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
