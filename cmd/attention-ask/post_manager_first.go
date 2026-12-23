@@ -762,14 +762,16 @@ func managerFirstInputs(
 	return accept, reason, managerSID, roundSeconds, keeperTag(tier, managerSID, state)
 }
 
-// fleetManagerSID is the registered Fleet Manager session id, or "".
-func fleetManagerSID() string {
+// fleetManagerCandidates returns the branch: fleet registration session ids,
+// newest resolved_at first.
+func fleetManagerCandidates() []string {
 	dir := workerManagerDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ""
+		return nil
 	}
-	bestSID, bestAt := "", ""
+	type candidate struct{ sid, at string }
+	var list []candidate
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -786,12 +788,58 @@ func fleetManagerSID() string {
 			continue
 		}
 		at, _ := rec["resolved_at"].(string)
-		if at >= bestAt {
-			bestSID = strings.TrimSuffix(entry.Name(), ".json")
-			bestAt = at
-		}
+		list = append(list, candidate{
+			sid: strings.TrimSuffix(entry.Name(), ".json"),
+			at:  at,
+		})
 	}
-	return bestSID
+	sort.SliceStable(list, func(i, j int) bool { return list[i].at > list[j].at })
+	out := make([]string, 0, len(list))
+	for _, c := range list {
+		out = append(out, c.sid)
+	}
+	return out
+}
+
+// fleetManagerSIDLive returns the newest branch: fleet registration whose
+// session the liveness oracle does not report ABSENT. UNKNOWN is never ABSENT,
+// so an unreadable oracle keeps the newest candidate.
+func fleetManagerSIDLive(ctx context.Context) string {
+	return fleetManagerSIDLiveWith(ctx, livenessOracleVerdict)
+}
+
+// fleetManagerSIDLiveWith is fleetManagerSIDLive with an injected probe.
+func fleetManagerSIDLiveWith(
+	ctx context.Context, verdict func(context.Context, string) string,
+) string {
+	for _, sid := range fleetManagerCandidates() {
+		if verdict(ctx, sid) == "absent" {
+			continue
+		}
+		return sid
+	}
+	return ""
+}
+
+// livenessOracleVerdict runs claude-wrapper liveness-oracle --check <sid>:
+// "live" (exit 0), "absent" (exit 1), "unknown" otherwise.
+func livenessOracleVerdict(ctx context.Context, sid string) string {
+	binary, ok := managerGuardBinary()
+	if !ok {
+		return "unknown"
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	// #nosec G204 G702 -- resolved binary, literal argv, no shell.
+	cmd := exec.CommandContext(runCtx, binary, "liveness-oracle", "--check", sid)
+	err := cmd.Run()
+	if err == nil {
+		return "live"
+	}
+	if exitCode(err) == 1 {
+		return "absent"
+	}
+	return "unknown"
 }
 
 // deliverToManager delivers a refused question via claude-wrapper
@@ -802,7 +850,7 @@ func deliverToManager(
 ) string {
 	address := managerSID
 	if address == "" {
-		address = fleetManagerSID()
+		address = fleetManagerSIDLive(context.Background())
 	}
 	if address == "" {
 		return "no-address"
@@ -862,7 +910,7 @@ func refuseAndRoute(
 		managerSID, payload, reason, tag, producerID, dedupKey,
 	)
 	if delivery != "delivered" {
-		fleet := fleetManagerSID()
+		fleet := fleetManagerSIDLive(context.Background())
 		if fleet != "" && fleet != managerSID {
 			delivery = deliverToManager(
 				fleet, payload, reason, tag, producerID, dedupKey,
@@ -880,7 +928,7 @@ func refuseAndRoute(
 	}
 	recipient := managerSID
 	if recipient == "" {
-		recipient = fleetManagerSID()
+		recipient = fleetManagerSIDLive(context.Background())
 	}
 	recordAsked(producerID, dedupKey, recipient, roundSeconds)
 	fmt.Fprintf(
