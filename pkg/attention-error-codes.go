@@ -193,4 +193,10 @@ const (
 	// ITEM_CLOSED or ALREADY_ANSWERED either — the card is still open and no
 	// answer was routed.
 	ErrorCodeManagerTierAnswerGrace = "MANAGER_TIER_ANSWER_GRACE"
+
+	// ErrorCodeUnavailable is the code a caller receives when a dependency the
+	// request needs is still being built and the identical request can be
+	// retried. The history endpoint's answered_at filter answers it with
+	// Retry-After while the answered-at index's one-time lazy build is running.
+	ErrorCodeUnavailable = "UNAVAILABLE"
 )
