@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -500,19 +501,101 @@ func ogResolveToken(token, content, dir string, depth int, seen map[string]bool)
 	return ogResolveFunction(token, content, dir, depth, seen)
 }
 
-func ogResolveAssignment(token, content, dir string, depth int, seen map[string]bool) (string, bool) {
-	quoted := regexp.QuoteMeta(token)
-	patterns := []string{
-		`(?m)^[ \t]*(?:var\s+|const\s+)?` + quoted + `\s*(?::=|=)\s*(.+)$`,
-		`(?m)^[ \t]*` + quoted + `:\s*(.+?),?$`,
+// The resolution below is pure: the same token, file text and directory
+// always resolve the same way. The caches keep the guard linear in the
+// number of tokens instead of recompiling a regex and re-reading every .go
+// file in the directory on every lookup (the guard took ~300 s in CI before
+// them).
+var (
+	ogAssignmentReCache sync.Map // token -> [2]*regexp.Regexp
+	ogFuncBodiesCache   sync.Map // content -> map[string]string
+	ogDirTextsCache     sync.Map // dir -> []ogFileText
+	ogAssignRhsCache    sync.Map // content -> *ogAssignRhs
+)
+
+type ogAssignRhs struct {
+	mu  sync.Mutex
+	rhs map[string][]string
+}
+
+type ogFileText struct {
+	text string
+}
+
+var ogFuncDeclRe = regexp.MustCompile(
+	`(?m)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`,
+)
+
+func ogAssignmentRes(token string) [2]*regexp.Regexp {
+	if cached, ok := ogAssignmentReCache.Load(token); ok {
+		if res, ok := cached.([2]*regexp.Regexp); ok {
+			return res
+		}
 	}
-	for _, pattern := range patterns {
-		re := regexp.MustCompile(pattern)
+	quoted := regexp.QuoteMeta(token)
+	res := [2]*regexp.Regexp{
+		regexp.MustCompile(`(?m)^[ \t]*(?:var\s+|const\s+)?` + quoted + `\s*(?::=|=)\s*(.+)$`),
+		regexp.MustCompile(`(?m)^[ \t]*` + quoted + `:\s*(.+?),?$`),
+	}
+	ogAssignmentReCache.Store(token, res)
+	return res
+}
+
+func ogDirTexts(dir string) []ogFileText {
+	if cached, ok := ogDirTextsCache.Load(dir); ok {
+		if texts, ok := cached.([]ogFileText); ok {
+			return texts
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		ogDirTextsCache.Store(dir, []ogFileText(nil))
+		return nil
+	}
+	texts := make([]ogFileText, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		texts = append(texts, ogFileText{text: string(raw)})
+	}
+	ogDirTextsCache.Store(dir, texts)
+	return texts
+}
+
+func ogAssignmentRhs(token, content string) []string {
+	cached, _ := ogAssignRhsCache.LoadOrStore(content, &ogAssignRhs{rhs: map[string][]string{}})
+	cache, ok := cached.(*ogAssignRhs)
+	if !ok {
+		return nil
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if rhs, ok := cache.rhs[token]; ok {
+		return rhs
+	}
+	var all []string
+	for _, re := range ogAssignmentRes(token) {
 		for _, match := range re.FindAllStringSubmatch(content, -1) {
-			rhs := strings.TrimSpace(match[1])
-			if folder, ok := ogResolveFolder(rhs, content, dir, depth+1, seen); ok {
-				return folder, true
-			}
+			all = append(all, strings.TrimSpace(match[1]))
+		}
+	}
+	cache.rhs[token] = all
+	return all
+}
+
+func ogResolveAssignment(
+	token, content, dir string,
+	depth int,
+	seen map[string]bool,
+) (string, bool) {
+	for _, rhs := range ogAssignmentRhs(token, content) {
+		if folder, ok := ogResolveFolder(rhs, content, dir, depth+1, seen); ok {
+			return folder, true
 		}
 	}
 	return "", false
@@ -524,19 +607,8 @@ func ogResolveFunction(token, content, dir string, depth int, seen map[string]bo
 			return folder, true
 		}
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", false
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		text := string(raw)
+	for _, entry := range ogDirTexts(dir) {
+		text := entry.text
 		if body, ok := ogFuncBody(text, token); ok {
 			if folder, ok := ogResolveFolder(body, text, dir, depth+1, seen); ok {
 				return folder, true
@@ -546,24 +618,36 @@ func ogResolveFunction(token, content, dir string, depth int, seen map[string]bo
 	return "", false
 }
 
+func ogFuncBodies(content string) map[string]string {
+	if cached, ok := ogFuncBodiesCache.Load(content); ok {
+		if bodies, ok := cached.(map[string]string); ok {
+			return bodies
+		}
+	}
+	bodies := map[string]string{}
+	for _, loc := range ogFuncDeclRe.FindAllStringSubmatchIndex(content, -1) {
+		name := content[loc[2]:loc[3]]
+		if _, seen := bodies[name]; seen {
+			continue
+		}
+		offset := strings.Index(content[loc[1]-1:], "{")
+		if offset < 0 {
+			continue
+		}
+		open := loc[1] - 1 + offset
+		end := ogBraceEnd(content, open)
+		if end < 0 {
+			continue
+		}
+		bodies[name] = content[loc[0] : end+1]
+	}
+	ogFuncBodiesCache.Store(content, bodies)
+	return bodies
+}
+
 func ogFuncBody(content, name string) (string, bool) {
-	re := regexp.MustCompile(
-		`(?m)^func\s+(?:\([^)]*\)\s*)?` + regexp.QuoteMeta(name) + `\s*\(`,
-	)
-	loc := re.FindStringIndex(content)
-	if loc == nil {
-		return "", false
-	}
-	offset := strings.Index(content[loc[1]-1:], "{")
-	if offset < 0 {
-		return "", false
-	}
-	open := loc[1] - 1 + offset
-	end := ogBraceEnd(content, open)
-	if end < 0 {
-		return "", false
-	}
-	return content[loc[0] : end+1], true
+	body, ok := ogFuncBodies(content)[name]
+	return body, ok
 }
 
 // ogBraceEnd returns the index of the closing brace matching the opening brace
@@ -663,7 +747,8 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 		}
 	})
 
-	ginkgo.DescribeTable("fails on a planted match",
+	ginkgo.DescribeTable(
+		"fails on a planted match",
 		func(guardIndex int, rel, content string) {
 			root := ogNewGitFixture()
 			ogWrite(root, rel, content)
@@ -680,14 +765,26 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 				"func plant(home string) error {\n"+
 				"\treturn os.WriteFile(filepath.Join(home, \".claude\", \"state\", "+
 				"\"worker-manager\", \"x.json\"), []byte(\"{}\"), 0o600)\n}\n"),
-		ginkgo.Entry("PS matches a Python write to a non-owned state folder", 1, "pkg/planted.py",
+		ginkgo.Entry(
+			"PS matches a Python write to a non-owned state folder",
+			1,
+			"pkg/planted.py",
 			"import os\n\nwith open(os.path.expanduser(\"~/.claude/state/worker-manager/x.json\"), "+
-				"\"w\") as f:\n    f.write(\"{}\")\n"),
-		ginkgo.Entry("PS matches a TypeScript write to a non-owned state folder", 1, "web/planted.ts",
+				"\"w\") as f:\n    f.write(\"{}\")\n",
+		),
+		ginkgo.Entry(
+			"PS matches a TypeScript write to a non-owned state folder",
+			1,
+			"web/planted.ts",
 			"import { writeFileSync } from \"fs\";\n"+
-				"writeFileSync(\"/home/u/.claude/state/worker-manager/x.json\", \"{}\");\n"),
-		ginkgo.Entry("PS matches a shell redirect to a non-owned state folder", 1, "scripts/planted.sh",
-			"#!/bin/sh\necho hi > ~/.claude/state/worker-manager/x.json\n"),
+				"writeFileSync(\"/home/u/.claude/state/worker-manager/x.json\", \"{}\");\n",
+		),
+		ginkgo.Entry(
+			"PS matches a shell redirect to a non-owned state folder",
+			1,
+			"scripts/planted.sh",
+			"#!/bin/sh\necho hi > ~/.claude/state/worker-manager/x.json\n",
+		),
 		ginkgo.Entry("PF matches frontmatter parsing", 2, "pkg/planted.go",
 			"package pkg\n\nfunc ParseFrontmatter(s string) {}\n"),
 	)
