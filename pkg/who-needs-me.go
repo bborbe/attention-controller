@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -268,6 +269,10 @@ type feedBuild struct {
 	done chan struct{}
 	feed WhoNeedsMeFeed
 	err  error
+	// waiters counts the callers blocked in waitBuild on this build, guarded by
+	// feedMu. A spec waits on it so it cancels or panics only once a waiter is
+	// really inside waitBuild.
+	waiters int
 }
 
 // whoNeedsMeFeedTTL bounds how stale a memoised feed may be.
@@ -319,6 +324,7 @@ func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, erro
 	}
 	r.feedMu.Lock()
 	if b := r.inflight; b != nil {
+		b.waiters++
 		r.feedMu.Unlock()
 		return r.waitBuild(ctx, b)
 	}
@@ -330,11 +336,34 @@ func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, erro
 	r.feedMu.Unlock()
 	defer cancel()
 
-	feed, err := r.build(buildCtx)
+	feed, err := r.buildRecovered(buildCtx)
 	r.publishBuild(b, feed, err)
 	if err == nil && ctx.Err() != nil {
 		return WhoNeedsMeFeed{}, errors.Wrap(ctx, ctx.Err(), "who-needs-me read cancelled")
 	}
+	return feed, err
+}
+
+// buildRecovered runs build and converts a panic into an error, so a panicking
+// build still publishes its outcome: inflight is cleared and done is closed,
+// and every waiter gets an error instead of waiting until the process
+// restarts. The panic is logged with its stack through glog, the repo's
+// non-fatal reporting path — never swallowed silently.
+func (r *whoNeedsMeReader) buildRecovered(ctx context.Context) (WhoNeedsMeFeed, error) {
+	var (
+		feed WhoNeedsMeFeed
+		err  error
+	)
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				glog.Errorf("who-needs-me: build panicked: %v\n%s", rec, debug.Stack())
+				feed = WhoNeedsMeFeed{}
+				err = errors.Errorf(ctx, "who-needs-me build panicked: %v", rec)
+			}
+		}()
+		feed, err = r.build(ctx)
+	}()
 	return feed, err
 }
 
@@ -345,6 +374,11 @@ func (r *whoNeedsMeReader) waitBuild(
 	ctx context.Context,
 	b *feedBuild,
 ) (WhoNeedsMeFeed, error) {
+	defer func() {
+		r.feedMu.Lock()
+		b.waiters--
+		r.feedMu.Unlock()
+	}()
 	select {
 	case <-b.done:
 		return b.feed, b.err

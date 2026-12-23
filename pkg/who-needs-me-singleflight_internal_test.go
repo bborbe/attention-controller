@@ -55,10 +55,15 @@ func newSingleFlightReader(store AttentionStore, now time.Time) *whoNeedsMeReade
 	}
 }
 
-func inflightPresent(r *whoNeedsMeReader) bool {
+// inflightWaiters reports how many callers are blocked in waitBuild on the
+// current in-flight build, or -1 when no build is in flight.
+func inflightWaiters(r *whoNeedsMeReader) int {
 	r.feedMu.Lock()
 	defer r.feedMu.Unlock()
-	return r.inflight != nil
+	if r.inflight == nil {
+		return -1
+	}
+	return r.inflight.waiters
 }
 
 var _ = Describe("whoNeedsMeReader shared build", func() {
@@ -184,13 +189,54 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 			_, err := reader.Read(ctxB)
 			errB <- err
 		}()
-		Eventually(func() bool { return inflightPresent(reader) }).Should(BeTrue())
-		time.Sleep(100 * time.Millisecond)
+		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1),
+			"the waiter is inside waitBuild before it cancels")
 		cancelB()
 		Expect(<-errB).To(HaveOccurred())
 
 		close(release)
 		Expect(<-errA).To(BeNil())
 		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+	})
+
+	It("recovers a panicking build so waiters get an error and the next call starts a fresh build", func() {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var calls int32
+		store := &singleFlightStore{read: func(_ context.Context) (Items, error) {
+			if atomic.AddInt32(&calls, 1) == 1 {
+				close(started)
+				<-release
+				panic("boom")
+			}
+			return Items{}, nil
+		}}
+		reader := newSingleFlightReader(store, now)
+
+		errA := make(chan error, 1)
+		go func() {
+			_, err := reader.Read(ctx)
+			errA <- err
+		}()
+		Eventually(started).Should(BeClosed())
+
+		errB := make(chan error, 1)
+		go func() {
+			_, err := reader.Read(ctx)
+			errB <- err
+		}()
+		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1),
+			"the waiter is inside waitBuild before the build panics")
+		close(release)
+
+		Expect(<-errA).To(HaveOccurred(), "the builder gets an error, not a hung call")
+		Expect(<-errB).To(HaveOccurred(), "the waiter gets an error, not a hung call")
+		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+
+		// The reader is not wedged: the next call starts a fresh build.
+		feed, err := reader.Read(ctx)
+		Expect(err).To(BeNil())
+		Expect(feed.Source).NotTo(BeEmpty())
+		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(2)))
 	})
 })
