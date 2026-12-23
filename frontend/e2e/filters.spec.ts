@@ -6,6 +6,7 @@
 
 import {
   FLEET_SESSION_ID,
+  allowAsOperator,
   answerViaAPI,
   boardEntry,
   captureItemRequests,
@@ -29,10 +30,7 @@ test("the three hide levels park the right populations and write only hide, with
   // because no delivery arm has read it), and a submitted record.
   const openID = await pushMessage(request, st, { payload: "e2e: open card" });
   const heldID = await pushPermission(request, st, "e2e: held card");
-  const answerRes = await request.post(`${st.baseURL}/api/1.0/attention/${heldID}/answer`, {
-    data: { answered_by: "e2e", decision: "allow" },
-  });
-  expect(answerRes.status(), `held answer failed: ${await answerRes.text()}`).toBeLessThan(300);
+  await allowAsOperator(request, st, heldID);
   const heldStored = await getItem(request, st, heldID);
   expect(heldStored.state).toBe("open");
   expect(heldStored.answered_at).toBeTruthy();
@@ -78,10 +76,7 @@ test("the three hide levels park the right populations and write only hide, with
 
 test("the selected hide level survives a reload", async ({ page, request, st }) => {
   const heldID = await pushPermission(request, st, "e2e: reload held card");
-  const answerRes = await request.post(`${st.baseURL}/api/1.0/attention/${heldID}/answer`, {
-    data: { answered_by: "e2e", decision: "allow" },
-  });
-  expect(answerRes.status(), `held answer failed: ${await answerRes.text()}`).toBeLessThan(300);
+  await allowAsOperator(request, st, heldID);
   const submittedID = await pushMessage(request, st, { payload: "e2e: reload submitted record" });
   await answerViaAPI(request, st, submittedID);
 

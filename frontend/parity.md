@@ -19,6 +19,12 @@ endpoints for agents/CLI. The board's own controls are listed below.
 - [x] **Multi-pick**: several checked options post `answer{values:[...]}`; the exclusive escape (`data-exclusive`) clears every other box, and any other box clears only the escape. — answer-form.spec.ts: "multi-pick: several picks post answer{values}, the exclusive escape clears them"
 - [x] **Empty submit**: submitting with no pick and no text shows the note "Pick an option or write an answer first." and posts nothing. — answer-form.spec.ts: "an empty submit shows the note and posts nothing"
 
+- [x] **Answered before the re-read**: once the answer is recorded the card leaves the default board, or shows locked at `hide=none`, without waiting for a board read. — answered-lock.spec.ts: "an answered card leaves the board while the board read is still running"
+
+## Delivery badge
+
+- [x] **Lost and retrying groups, Clear, Clear all older than 24 h**: each entry shows the recorded answer; Clear closes that card, the bulk control closes only lost cards older than 24 h. — answered-lock.spec.ts: "the badge splits lost from retrying, and clears only what is clicked"
+
 ## Permission cards → held client-side, then `POST /api/1.0/attention/<id>/answer`
 
 - [x] **Allow**: click hides the card while the answer is held client-side, shows the undo bar (no countdown), and delivers `answer{decision:allow}` when the hold expires; the item then returns as a dimmed store-held record (`data-held`, see Card states). — permission.spec.ts: "Allow is held, then posts answer{decision:allow}"
