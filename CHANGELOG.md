@@ -8,10 +8,13 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: default the Obsidian root to `~/vaults` (was the old `~/Documents/Obsidian` folder); the worker-coverage parity default vault path follows
+
 ## v0.173.6
 
 - fix: **the sweep-gate notify job and the fleet-digest notify job resolve the vault write script from the configured vault directory instead of a home-relative Documents/Obsidian literal, so both publish paths work after the vault moved out of Documents.** `NewDefaultSweepGateNotifyJob` and `NewDefaultFleetDigestNotifyJob` take the vault directory (`-vault-dir`), stamp it on the daemon's subjects and build `trading-api-write.sh` under it; both jobs register only when a vault directory is configured. Tests: `pkg/sweep-gate-notify-job_internal_test.go`, `pkg/fleet-digest-staleness_internal_test.go`. Change set: `main.go`, `pkg/sweep-gate-notify-job.go`, `pkg/fleet-digest-notify-job.go`, `pkg/sweep-gate-notify-job_internal_test.go`, `pkg/fleet-digest-staleness_internal_test.go`, `CHANGELOG.md`. Task: e6605a79-2e88-4371-b732-5edc2eb5cac4
-- fix: default the Obsidian root to `~/vaults` (was the old `~/Documents/Obsidian` folder); the worker-coverage parity default vault path follows
 - fix: **`attention-ask` picks a live Fleet Manager registration instead of the newest stale one.** `fleetManagerSID()` returned the newest `branch: fleet` registration by `resolved_at` with no liveness check, so after a Fleet Manager tab ended its registration kept winning: at 2026-12-23T07:23Z the CLI resolved the dead `17ad93eb` (no session registry row, no roster row), `claude-wrapper deliver-message` returned `refused`, and two fleet-rung refusals (`6ea67bf1a477b1ca170a7a207979c91a`, `0a75b462082d8742a3000a2ce7bcdc7a`) fell through and posted cards. New `fleetManagerSIDLive(ctx)` walks the candidates newest-first and skips one `claude-wrapper liveness-oracle --check` reports ABSENT (exit 1); UNKNOWN is never ABSENT, so an unreadable oracle keeps the newest candidate; `fleetManagerSIDLiveWith` takes an injected probe for tests. `deliverToManager` and `refuseAndRoute` use it. Change set: `cmd/attention-ask/post_manager_first.go`, `cmd/attention-ask/post_manager_first_test.go`, `CHANGELOG.md`. Task: c1213e47-0537-44f1-b779-c4a2ed965871
 
 ## v0.173.5
