@@ -6,10 +6,15 @@
 // Modelled on vault-ui's SyncLevel (vault-ui frontend/src/syncLog.ts):
 // none / ok / slow / failed. The amber threshold reuses that file's SLOW_MS.
 import type { BoardItem } from "./types";
+import { recordedAnswer } from "./itemView";
 
 // A retrying answer older than this turns the badge amber — the same threshold
 // vault-ui uses for a write still waiting (syncLog.ts SLOW_MS = 10000).
 export const SLOW_MS = 10000;
+
+// OLDER_THAN_MS is the age past which a lost answer is offered to the bulk
+// "Clear all older than 24 h" control. Nothing is ever cleared automatically.
+export const OLDER_THAN_MS = 24 * 60 * 60 * 1000;
 
 export type DeliveryLevel = "none" | "ok" | "slow" | "failed";
 
@@ -25,6 +30,11 @@ export interface DeliveryEntry {
   // How long the answer has been outstanding, in ms. Null when neither the live
   // answer nor the preserved failed answer carries a time.
   ageMs: number | null;
+  // The operator's recorded answer, as text — from the live `answer` /
+  // `answers` (or `decision`) of a retrying card, from `failed_answer.value`
+  // of a reopened (failed) card, whose live answer fields are cleared. Empty
+  // when the card carries no answer.
+  answer: string;
 }
 
 // statusOf reads the one delivery fact the badge counts. It prefers the derived
@@ -35,6 +45,9 @@ export interface DeliveryEntry {
 // Undeliverable, pkg/answer-delivery.go).
 function statusOf(item: BoardItem): "retrying" | "failed" | null {
   const derived = item.board?.delivery_status ?? "";
+  // The last attempt failed but the answer is still queued for another one, so
+  // it is not lost, and the bulk Clear must not cancel that delivery.
+  if (derived === "failed" && item.board?.pending_delivery_status === "waiting") return "retrying";
   if (derived === "failed") return "failed";
   if (derived === "retrying") return "retrying";
   if (item.answer_delivery === "failed_returned") return "failed";
@@ -67,9 +80,20 @@ export function deliveryEntries(items: BoardItem[], now: number): DeliveryEntry[
         item.failed_answer?.reason ||
         "",
       ageMs: at === null ? null : Math.max(0, now - at),
+      answer: recordedAnswer(item),
     });
   }
   return entries;
+}
+
+// oldLostEntries are the entries the bulk "Clear all older than 24 h" control
+// may close: lost (failed) answers whose answer is older than 24 h. A retrying
+// answer is never touched by the bulk Clear, and an entry with no known age is
+// left to its own Clear control.
+export function oldLostEntries(entries: DeliveryEntry[]): DeliveryEntry[] {
+  return entries.filter(
+    (entry) => entry.status === "failed" && entry.ageMs !== null && entry.ageMs > OLDER_THAN_MS,
+  );
 }
 
 // deliveryLevel mirrors vault-ui's SyncLevel:

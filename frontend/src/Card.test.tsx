@@ -429,3 +429,93 @@ describe("Card manager park card", () => {
     expect(corner?.getAttribute("data-corner-act")).toBeNull();
   });
 });
+
+// The local answer lock: the card must stop offering its answer controls the
+// moment the answer POST is recorded, without waiting for the board re-read
+// (which can take seconds on a slow board).
+function messageCard(itemID: string): BoardItem {
+  const base = { item_id: itemID } as BoardItem;
+  return {
+    ...base,
+    producer_id: "e2e",
+    producer_kind: "session",
+    payload: "run the command?",
+    state: "open",
+    answer_mechanism: "message",
+    options: [{ label: "run it" }],
+    created_at: "2026-12-23T10:00:00Z",
+    board: { ...boardViewOf(base), speak_enabled: false },
+  } as BoardItem;
+}
+
+describe("Card answer lock on the POST result", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("locks as answered as soon as the answer POST succeeds, without waiting for a board re-read", async () => {
+    let resolveAnswer: (r: Response) => void = () => undefined;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        calls.push(String(url));
+        return new Promise<Response>((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }),
+    );
+    const { container } = renderCard(messageCard("lock-ok"));
+    fireEvent.click(container.querySelector('[data-option="run it"]')!);
+    fireEvent.click(container.querySelector('button[value="send"]')!);
+
+    // Before the POST settles the card is still answerable.
+    expect(container.querySelector("form.answer")).not.toBeNull();
+    expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBeNull();
+
+    resolveAnswer(new Response("{}", { status: 200 }));
+    await waitFor(() =>
+      expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBe("true"),
+    );
+    // Locked: the answer is shown as the record and no answer control remains,
+    // so a second click cannot issue a second POST.
+    expect(container.querySelector("form.answer")).toBeNull();
+    expect(container.querySelector('button[value="send"]')).toBeNull();
+    expect(container.querySelector(".record-answer")?.textContent).toContain("run it");
+    expect(calls.filter((u) => u.endsWith("/answer"))).toHaveLength(1);
+  });
+
+  it("locks as answered when the store answers ALREADY_ANSWERED", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { code: "ALREADY_ANSWERED" } }), { status: 409 }),
+      ),
+    );
+    const { container } = renderCard(messageCard("lock-already"));
+    fireEvent.click(container.querySelector('[data-option="run it"]')!);
+    fireEvent.click(container.querySelector('button[value="send"]')!);
+
+    await waitFor(() =>
+      expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBe("true"),
+    );
+    expect(container.querySelector("form.answer")).toBeNull();
+    expect(container.querySelector(".record-answer")?.textContent).toContain("already answered");
+  });
+
+  it("keeps the card answerable when the POST is refused for another reason", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("boom", { status: 500 })),
+    );
+    const { container } = renderCard(messageCard("lock-refused"));
+    fireEvent.click(container.querySelector('[data-option="run it"]')!);
+    fireEvent.click(container.querySelector('button[value="send"]')!);
+
+    await waitFor(() =>
+      expect(container.querySelector(".note.failed")?.textContent).toContain("500"),
+    );
+    expect(container.querySelector("form.answer")).not.toBeNull();
+    expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBeNull();
+  });
+});

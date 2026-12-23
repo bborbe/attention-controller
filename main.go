@@ -1459,12 +1459,16 @@ func (a *application) addInProcessJobs(
 	// ⚠️ The engine script, the write script and the state directory are the
 	// paths the launchd job used, resolved by the constructor: an unresolvable
 	// home directory is an error rather than a job armed on a guessed path, which
-	// would check nothing and look exactly like a healthy fleet.
-	fleetDigestNotify, err := pkg.NewDefaultFleetDigestNotifyJob(ctx)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create fleet digest notify job failed")
+	// would check nothing and look exactly like a healthy fleet. The write script
+	// lives inside the vault, so the job exists only where a vault directory is
+	// configured — the cluster store sets VAULT_DIR empty.
+	if a.VaultDir != "" {
+		fleetDigestNotify, err := pkg.NewDefaultFleetDigestNotifyJob(ctx, a.VaultDir)
+		if err != nil {
+			return errors.Wrap(ctx, err, "create fleet digest notify job failed")
+		}
+		runner.Add(ctx, fleetDigestNotify)
 	}
-	runner.Add(ctx, fleetDigestNotify)
 
 	// ⚠️ The prod kubeconfig and the state directory are the paths the launchd
 	// job used, resolved by the constructor: an unresolvable home directory is an
@@ -1482,16 +1486,20 @@ func (a *application) addInProcessJobs(
 	// constructor: an unresolvable home directory is an error rather than a job
 	// armed on a guessed path, which would tick nothing and look exactly like a
 	// quiet pass. The gate's rules stay in the Personal vault and ~/.claude —
-	// only the 3600 s lifecycle moves in here.
-	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
-		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
-		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
-		a.SweepGateStateDir,
-	)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create sweep gate notify job failed")
+	// only the 3600 s lifecycle moves in here. The write script lives inside the
+	// vault and the subjects carry the vault's path, so the job exists only where
+	// a vault directory is configured — the cluster store sets VAULT_DIR empty.
+	if a.VaultDir != "" {
+		sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
+			ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName), a.VaultDir,
+			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
+			a.SweepGateStateDir,
+		)
+		if err != nil {
+			return errors.Wrap(ctx, err, "create sweep gate notify job failed")
+		}
+		runner.Add(ctx, sweepGateNotify)
 	}
-	runner.Add(ctx, sweepGateNotify)
 
 	// The unforwarded-closers check is in-process for the fleet-digest reason:
 	// what moves is only the tick. It re-reads state this process already owns
