@@ -98,6 +98,15 @@ func (a *attentionStore) HistoryJSON(
 	if err := a.ensureHistoryIndex(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "ensure history index failed")
 	}
+	// ⚠️ A time-narrowed read runs on the answered-at index, whose one-time lazy
+	// build happens here — BEFORE the page cache/flight, so a caller arriving
+	// mid-build gets ErrAnsweredAtIndexBuilding (retryable) instead of waiting on
+	// the builder or being served a partial page.
+	if newHistoryMatcher(filters).hasAnsweredRange() {
+		if err := a.ensureAnsweredAtIndex(ctx); err != nil {
+			return nil, errors.Wrap(ctx, err, "ensure answered-at index failed")
+		}
+	}
 	if offset < 0 {
 		offset = 0
 	}
@@ -211,8 +220,30 @@ func (a *attentionStore) collectHistoryPageJSON(
 	body.WriteByte('[')
 	wrote := 0
 	var validUntil libtime.DateTime
+	visit := func(item Item, raw []byte) error {
+		if wrote > 0 {
+			body.WriteByte(',')
+		}
+		if raw != nil {
+			// The stored index value is already the JSON the page serves.
+			body.Write(raw)
+			wrote++
+			return nil
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return errors.Wrap(ctx, err, "marshal history item failed")
+		}
+		body.Write(encoded)
+		wrote++
+		return nil
+	}
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		var walkErr error
+		if filter.hasAnsweredRange() {
+			validUntil, walkErr = a.walkAnsweredAtPage(ctx, tx, limit, offset, filter, visit)
+			return walkErr
+		}
 		validUntil, walkErr = a.walkHistoryPage(
 			ctx,
 			tx,
@@ -221,24 +252,7 @@ func (a *attentionStore) collectHistoryPageJSON(
 			func(ctx context.Context, it libkv.Item) (Item, []byte, bool, error) {
 				return historyPageRow(ctx, it, filter)
 			},
-			func(item Item, raw []byte) error {
-				if wrote > 0 {
-					body.WriteByte(',')
-				}
-				if raw != nil {
-					// The stored index value is already the JSON the page serves.
-					body.Write(raw)
-					wrote++
-					return nil
-				}
-				encoded, err := json.Marshal(item)
-				if err != nil {
-					return errors.Wrap(ctx, err, "marshal history item failed")
-				}
-				body.Write(encoded)
-				wrote++
-				return nil
-			},
+			visit,
 		)
 		return walkErr
 	})

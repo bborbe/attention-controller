@@ -43,6 +43,9 @@ func NewAttentionStore(
 		answeredByProducerIndex: libkv.NewStoreTx[string, Item](
 			attentionAnsweredByProducerIndexBucketName,
 		),
+		answeredAtIndex: libkv.NewStoreTx[string, Item](
+			attentionAnsweredAtIndexBucketName,
+		),
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
@@ -238,7 +241,12 @@ type attentionStore struct {
 	dedupIndex              libkv.StoreTx[string, Item]
 	answeredIndex           libkv.StoreTx[string, Item]
 	answeredByProducerIndex libkv.StoreTx[string, Item]
-	attempts                libkv.StoreTx[string, DeliveryAttempt]
+	answeredAtIndex         libkv.StoreTx[string, Item]
+	// answeredAtIndexBuild guards the one-time lazy build of the answered-at
+	// index so two callers never build it concurrently and a caller that arrives
+	// mid-build answers a retryable error instead of a partial page.
+	answeredAtIndexBuild answeredAtIndexBuild
+	attempts             libkv.StoreTx[string, DeliveryAttempt]
 	// submitIntents holds the line+offset a delivery typed, written BEFORE the
 	// Enter so a restart can tell "transcript lagging" from "did not land".
 	submitIntents libkv.StoreTx[string, SubmitIntent]
