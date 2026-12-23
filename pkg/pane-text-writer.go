@@ -615,9 +615,12 @@ func (w *wrapperPaneTextWriter) SessionEntry(
 	if !ok {
 		return SessionEntry{}, false
 	}
-	// The two structs carry the same fields, so this is a conversion rather than
-	// a field-by-field copy.
-	return SessionEntry(record), true
+	return SessionEntry{
+		SessionID:  record.SessionID,
+		PID:        record.PID,
+		Entrypoint: record.Entrypoint,
+		CWD:        record.CWD,
+	}, true
 }
 
 // SessionTTY returns the tty of the session's own live process, or "".
@@ -678,6 +681,9 @@ type sessionProcessRecord struct {
 	PID        int    `json:"pid"`
 	Entrypoint string `json:"entrypoint"`
 	CWD        string `json:"cwd"`
+	// Status is Claude Code's own live status for the session (`idle`, `busy`,
+	// `shell`, `waiting`), written by the CLI itself.
+	Status string `json:"status"`
 }
 
 // readSessionProcessRecord finds the registry entry for sessionID.

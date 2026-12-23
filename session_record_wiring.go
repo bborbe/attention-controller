@@ -152,9 +152,10 @@ func (a *application) addSessionRecordJobs(
 	runner run.ConcurrentRunner,
 	attention pkg.AttentionStore,
 	store pkg.SessionRecordService,
+	liveness pkg.SessionLivenessChecker,
 ) error {
 	if !a.ProbeMode {
 		runner.Add(ctx, store.Run)
 	}
-	return a.addQuestionReconcile(ctx, runner, attention, store)
+	return a.addQuestionReconcile(ctx, runner, attention, store, liveness)
 }

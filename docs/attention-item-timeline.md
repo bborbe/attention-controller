@@ -110,6 +110,35 @@ A HELD card (open + `answered_at`) whose question provably ended — the session
 **A gate-already-resolved permission answer is `held`, not `delivered`.** When the wrapper reports the gate already resolved (`DeliveryResolved`), the permission arm records `held` (`pkg/headless-answer.go`): the verdict only proves the wrapper holds no pending question — the gate can vanish via timeout auto-deny or another decision without this card's answer reaching the worker (measured 2026-12-17 on item `46a10ea7…`: the auto-mode classifier accepted the tool at 17:38:13.405Z, 29 s before the store answer landed at 17:38:42.263Z). Recording `delivered` there would suppress the question-ended close's `failed` record for a lost answer; the held card still closes `failed_closed` with a `failed` attempt. `delivered` is reserved for provable delivery (a `supervisor:permission-answer-poll` / board-delivery delivered attempt).
 
 
+### Question cards close on transcript evidence when no hook event fires
+
+A refused AskUserQuestion menu (a PreToolUse hook denies it), an Esc/Ctrl+C
+cancel and a timed-out wrapper gate fire no PostToolUse and no
+PostToolUseFailure: measured on Claude Code 2.1.357, a refusal emits
+`PreToolUse` then `Stop`, and a cancel emits nothing after `PermissionRequest`.
+The harness always writes the `tool_result` for the AskUserQuestion `tool_use`
+into the session transcript — refusal, cancel, timeout, normal answer — and a
+still-open menu has none.
+
+The question reconciler (15 s pass) and the answer path both consult the
+transcript for the card's `tool_use_id` (or, for a card whose id is the hook
+open-line id, the AskUserQuestion call matching its question text and
+`asked_at`). The existence of the `tool_result` is the close decision; its text
+only picks the reason: `question_refused`, `question_cancelled`,
+`question_timed_out`, `question_answered_elsewhere` (manager/operator answer via
+supervisor), `question_closed` (normal answer), `question_ended` (unknown
+wording). A session positively gone (SessionEnd, or a hard kill with none)
+closes as `question_session_ended`. A still-open menu has no result and stays
+open however long it waits; an unreadable transcript or registry keeps the card
+open and logs it — time alone never closes a card.
+
+An answer arriving after the question already ended is not delivered: the card
+closes `failed_closed` with the reason, the attempt record carries the refusal
+under carrier `answer:question-ended`, and the answer route returns
+`QUESTION_ENDED` with the reason so the board tells the operator the click was
+not delivered. A card that already has an operator answer is never overwritten
+by this path; a delivered answer keeps its delivery outcome.
+
 ## Pending delivery (Phase B)
 
 An accepted answer is also written as a durable **pending-delivery record** in the same transaction as the answer (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`), keyed by `item_id` and carrying `target_session` (`ListPendingBySession` returns the waiting entries for one session). The record carries `item_id`, `target_session`, `status` (`waiting`, `delivered`, `cancelled`, `expired_before_delivery`), `reason_code`, `reason`, `next_attempt_at`, `expires_at` and the answer generation's `answered_at`.
@@ -119,3 +148,14 @@ An accepted answer is also written as a durable **pending-delivery record** in t
 - **Zero-send conditions** — an ambiguous or reused TTY (`tty_ambiguous`) and an unreadable hold state (`hold_unverifiable`) — send nothing and keep the decision with the named reason code. `expired_before_delivery` is distinct from the attempt-record outcome `expired` (an arm found the park already gone).
 - The board row exposes `pending_delivery_status`, `pending_delivery_reason` (the board presentation text for the reason code) and `pending_delivery_reason_code`; `POST /api/1.0/attention/<item-id>/retry-delivery` resets `next_attempt_at` to now when the previous attempt ended on a recoverable blocker and no receipt exists, without re-posting the answer.
 - `ReconcileBacklog` walks the failed-delivery backlog and writes `item=<id> disposition=<redeliver|skip>` per item: an unconsumed item is re-armed, a consumed one (attempt outcome `delivered`, `answer_delivery: delivered`, or a closed item) is skipped.
+
+## The dtach socket delivery route
+
+A dtach-wrapped session has no WezTerm pane to type into: the claude process runs on the dtach pty, and when the session is attached from a terminal that is not WezTerm (Ghostty) even the wrapper's session→pane resolver returns no pane. When pane resolution fails with `no pane on <tty> for session <sid>` and a dtach socket resolves (session registry pid → parent `dtach` server argv), the pane carrier delivers through the socket instead of refusing.
+
+- **Safety gate — before any socket write.** The session's own Claude Code registry status (`~/.claude/sessions/<pid>.json` `status`) must be `idle`. `busy`/`shell` is a running turn, `waiting` is an open menu or permission prompt, and an absent or unknown status is treated as not idle; each refusal returns `retry` with `no socket write sent` and maps to pending `session_busy`. The composer is read from a captured screen: a short-lived second dtach client attaches with `-r ctrl_l` on a pty sized to the session's own pty (TIOCGWINSZ on the claude tty) and the full repaint is classified by the same `observeComposerText` parser as a WezTerm pane. An empty live composer is the only state that allows typing; a composer holding text this delivery did not type (`composer_busy`), an open dialog, an unreadable capture, or a composer not drawn at the bottom all return `retry` and send nothing. No repaint is emitted while a menu is open (registry status is `waiting` then), so the status gate runs first.
+- **Re-checked immediately before each write.** The registry status and the composer are re-read right before the text and again before the carriage return. If the composer does not hold exactly this delivery's rendered line, no Enter is sent and nothing is deleted; the attempt returns `retry` with `changed before Enter ... no Enter sent, delivery uncertain` and keeps the pending marker.
+- **Write and proof.** The rendered line is written with `dtach -p <socket>` (text, then `\r` separately), the same line format as the pane route (operator envelope or manager voice plus `[item @ answered_at]`). The transcript `HoldsLine` check is the submit proof, and `PendingLine` / the durable submit intent stop a retry from typing a second copy.
+- **At most once across routes.** Both routes check the transcript for the rendered line before typing and clear the pending marker on proof, so an answer delivered through the socket is not typed again if the session regains a pane, and a session that reattaches mid-retry delivers once.
+- **Mechanism rules unchanged.** Permission cards are released only by the asking session's own hook (or the headless deliverer), and hook menu cards belong to the menu arm; neither ever reaches the typed socket route.
+- **Refusal log.** Every non-delivered attempt logs `dtach=<bool> terminal=<wezterm|ghostty|...|none>` beside the verdict and reason, so a no-pane refusal states whether the session runs under dtach and which terminal holds its attach client.
