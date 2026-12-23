@@ -158,7 +158,7 @@ func NewAttentionHistoryHandler(store pkg.AttentionStore) http.Handler {
 						resp.Header().Set("Retry-After", "2")
 						return libhttp.WrapWithCode(
 							errors.Wrap(ctx, err, "history failed"),
-							"UNAVAILABLE",
+							pkg.ErrorCodeUnavailable,
 							http.StatusServiceUnavailable,
 						)
 					}

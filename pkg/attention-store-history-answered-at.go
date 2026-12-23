@@ -105,6 +105,14 @@ func (a *attentionStore) buildAnsweredAtIndexBatch(ctx context.Context) (bool, e
 		if err != nil {
 			return err
 		}
+		// ⚠️ Create the index bucket in the SAME transaction as the cursor write:
+		// a first batch with no answered items writes no entries, and without this
+		// the bucket would be absent while the cursor exists — which
+		// resolvedAnsweredAtIndexBuildCursor reads as a dropped index and rewinds
+		// for ever.
+		if _, err := tx.CreateBucketIfNotExists(ctx, attentionAnsweredAtIndexBucketName); err != nil {
+			return errors.Wrap(ctx, err, "create answered-at index bucket failed")
+		}
 		bucket, err := tx.Bucket(ctx, AttentionStoreBucketName)
 		if err != nil {
 			if errors.Is(err, libkv.BucketNotFoundError) {

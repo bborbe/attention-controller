@@ -259,6 +259,9 @@ var _ = Describe("attention store history answered_at filter", func() {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		var once sync.Once
+		var releaseOnce sync.Once
+		releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
+		DeferCleanup(releaseBuild)
 		answeredAtIndexBatchHook = func() {
 			once.Do(func() {
 				close(entered)
@@ -294,7 +297,7 @@ var _ = Describe("attention store history answered_at filter", func() {
 
 		// An answer arriving mid-build must still be in the index.
 		answerAt(base.Add(30*time.Minute), midBuild.ItemID)
-		close(release)
+		releaseBuild()
 
 		got := <-done
 		Expect(got.err).NotTo(HaveOccurred())
@@ -302,6 +305,125 @@ var _ = Describe("attention store history answered_at filter", func() {
 			first.ItemID.String(),
 			second.ItemID.String(),
 			midBuild.ItemID.String(),
+		))
+	})
+
+	It("completes the build when the first batch has no answered items", func() {
+		from := base
+		to := base.Add(time.Hour)
+		a := pushAt(base.Add(-2*time.Hour), "session-a", "a")
+		b := pushAt(base.Add(-2*time.Hour), "session-a", "b")
+		c := pushAt(base.Add(-2*time.Hour), "session-a", "c")
+		// Answer every item EXCEPT the one whose items-bucket key sorts first, so
+		// the first batch (size 1) writes no index entry and creates no index
+		// bucket yet.
+		var firstKey string
+		err := db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			bucket, err := tx.Bucket(ctx, AttentionStoreBucketName)
+			if err != nil {
+				return err
+			}
+			it := bucket.Iterator()
+			defer it.Close()
+			it.Rewind()
+			if it.Valid() {
+				firstKey = string(it.Item().Key())
+			}
+			return nil
+		})
+		Expect(err).NotTo(HaveOccurred())
+		var answered []Item
+		for _, item := range []Item{a, b, c} {
+			if item.ItemID.String() == firstKey {
+				continue
+			}
+			answerAt(base.Add(10*time.Minute), item.ItemID)
+			answered = append(answered, item)
+		}
+		Expect(answered).To(HaveLen(2))
+		err = db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			if err := tx.DeleteBucket(ctx, attentionAnsweredAtIndexBucketName); err != nil &&
+				!isNotFound(err) {
+				return err
+			}
+			if err := tx.DeleteBucket(ctx, answeredAtIndexBuildStateBucketName); err != nil &&
+				!isNotFound(err) {
+				return err
+			}
+			return nil
+		})
+		Expect(err).NotTo(HaveOccurred())
+		originalBatch := answeredAtIndexBuildBatchSize
+		DeferCleanup(func() { answeredAtIndexBuildBatchSize = originalBatch })
+		answeredAtIndexBuildBatchSize = 1
+
+		readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		items, err := store.History(readCtx, 0, 0, HistoryFilter{
+			AnsweredFrom: ptrUTCTime(from),
+			AnsweredTo:   ptrUTCTime(to),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(idsOf(items)).To(ConsistOf(
+			answered[0].ItemID.String(),
+			answered[1].ItemID.String(),
+		))
+	})
+
+	It("filters with a single-sided answered_at bound", func() {
+		from := base
+		to := base.Add(time.Hour)
+		before := pushAt(base.Add(-2*time.Hour), "session-a", "before")
+		answerAt(base.Add(-time.Hour), before.ItemID)
+		inside := pushAt(base.Add(-2*time.Hour), "session-a", "inside")
+		answerAt(base.Add(30*time.Minute), inside.ItemID)
+		after := pushAt(base.Add(-2*time.Hour), "session-a", "after")
+		answerAt(base.Add(2*time.Hour), after.ItemID)
+		pushAt(base.Add(-2*time.Hour), "session-a", "unanswered")
+
+		onlyFrom, err := store.History(
+			ctx, 0, 0, HistoryFilter{AnsweredFrom: ptrUTCTime(from)},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(idsOf(onlyFrom)).To(ConsistOf(
+			inside.ItemID.String(),
+			after.ItemID.String(),
+		))
+
+		onlyTo, err := store.History(
+			ctx, 0, 0, HistoryFilter{AnsweredTo: ptrUTCTime(to)},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(idsOf(onlyTo)).To(ConsistOf(
+			before.ItemID.String(),
+			inside.ItemID.String(),
+		))
+	})
+
+	It("includes every item sharing a boundary answered_at timestamp", func() {
+		from := base
+		to := base.Add(time.Hour)
+		from1 := pushAt(base.Add(-2*time.Hour), "session-a", "from-1")
+		answerAt(from, from1.ItemID)
+		from2 := pushAt(base.Add(-2*time.Hour), "session-a", "from-2")
+		answerAt(from, from2.ItemID)
+		to1 := pushAt(base.Add(-2*time.Hour), "session-a", "to-1")
+		answerAt(to, to1.ItemID)
+		to2 := pushAt(base.Add(-2*time.Hour), "session-a", "to-2")
+		answerAt(to, to2.ItemID)
+		outside := pushAt(base.Add(-2*time.Hour), "session-a", "outside")
+		answerAt(to.Add(time.Second), outside.ItemID)
+
+		items, err := store.History(ctx, 0, 0, HistoryFilter{
+			AnsweredFrom: ptrUTCTime(from),
+			AnsweredTo:   ptrUTCTime(to),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(idsOf(items)).To(ConsistOf(
+			from1.ItemID.String(),
+			from2.ItemID.String(),
+			to1.ItemID.String(),
+			to2.ItemID.String(),
 		))
 	})
 })
