@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -329,5 +330,98 @@ var _ = Describe("attention-ask post manager-first gate", func() {
 				"WARNING: refused (manager-live:goal) but no manager accepted delivery"))
 			Expect(buf.String()).To(ContainSubstring("ITEM_ID: " + itemID))
 		})
+	})
+})
+
+var _ = Describe("fleetManagerSID liveness", func() {
+	It("skips a newer fleet registration the liveness oracle reports absent", func() {
+		regDir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(regDir, "deadfleet.json"),
+			[]byte(`{"branch":"fleet","resolved_at":"2026-02-01T00:00:00Z"}`), 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(regDir, "livefleet.json"),
+			[]byte(`{"branch":"fleet","resolved_at":"2026-01-01T00:00:00Z"}`), 0o600)).To(Succeed())
+		priorReg, hadReg := os.LookupEnv("SUPERVISOR_WORKER_MANAGER_DIR")
+		Expect(os.Setenv("SUPERVISOR_WORKER_MANAGER_DIR", regDir)).To(Succeed())
+		DeferCleanup(func() {
+			if hadReg {
+				_ = os.Setenv("SUPERVISOR_WORKER_MANAGER_DIR", priorReg)
+			} else {
+				_ = os.Unsetenv("SUPERVISOR_WORKER_MANAGER_DIR")
+			}
+		})
+
+		delivered := filepath.Join(GinkgoT().TempDir(), "delivered.txt")
+		wrapper := filepath.Join(GinkgoT().TempDir(), "claude-wrapper")
+		body := "#!/bin/sh\n" +
+			"if [ \"$1\" = \"liveness-oracle\" ]; then\n" +
+			"  case \"$3\" in\n" +
+			"    deadfleet) exit 1 ;;\n" +
+			"    livefleet) exit 0 ;;\n" +
+			"    *) exit 2 ;;\n" +
+			"  esac\n" +
+			"fi\n" +
+			"if [ \"$1\" = \"deliver-message\" ]; then\n" +
+			"  case \"$3\" in\n" +
+			"    deadfleet) exit 1 ;;\n" +
+			"    livefleet) echo \"$@\" >> '" + delivered + "'; exit 0 ;;\n" +
+			"    *) exit 1 ;;\n" +
+			"  esac\n" +
+			"fi\n" +
+			"exit 0\n"
+		Expect(os.WriteFile(wrapper, []byte(body), 0o755)).To(Succeed())
+		priorBin, hadBin := os.LookupEnv("CLAUDE_WRAPPER_BIN")
+		Expect(os.Setenv("CLAUDE_WRAPPER_BIN", wrapper)).To(Succeed())
+		DeferCleanup(func() {
+			if hadBin {
+				_ = os.Setenv("CLAUDE_WRAPPER_BIN", priorBin)
+			} else {
+				_ = os.Unsetenv("CLAUDE_WRAPPER_BIN")
+			}
+		})
+
+		Expect(deliverToManager(
+			"", "hello", "manager-live:fleet", "", "worker1", "dk1",
+		)).To(Equal("delivered"))
+		argv, err := os.ReadFile(delivered)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(argv)).To(ContainSubstring("--session-id livefleet"))
+	})
+
+	It("keeps the newest candidate when liveness is unknown", func() {
+		regDir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(regDir, "newfleet.json"),
+			[]byte(`{"branch":"fleet","resolved_at":"2026-02-01T00:00:00Z"}`), 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(regDir, "oldfleet.json"),
+			[]byte(`{"branch":"fleet","resolved_at":"2026-01-01T00:00:00Z"}`), 0o600)).To(Succeed())
+		priorReg, hadReg := os.LookupEnv("SUPERVISOR_WORKER_MANAGER_DIR")
+		Expect(os.Setenv("SUPERVISOR_WORKER_MANAGER_DIR", regDir)).To(Succeed())
+		DeferCleanup(func() {
+			if hadReg {
+				_ = os.Setenv("SUPERVISOR_WORKER_MANAGER_DIR", priorReg)
+			} else {
+				_ = os.Unsetenv("SUPERVISOR_WORKER_MANAGER_DIR")
+			}
+		})
+		got := fleetManagerSIDLiveWith(context.Background(),
+			func(context.Context, string) string { return "unknown" })
+		Expect(got).To(Equal("newfleet"))
+	})
+
+	It("returns empty when every candidate is absent", func() {
+		regDir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(regDir, "newfleet.json"),
+			[]byte(`{"branch":"fleet","resolved_at":"2026-02-01T00:00:00Z"}`), 0o600)).To(Succeed())
+		priorReg, hadReg := os.LookupEnv("SUPERVISOR_WORKER_MANAGER_DIR")
+		Expect(os.Setenv("SUPERVISOR_WORKER_MANAGER_DIR", regDir)).To(Succeed())
+		DeferCleanup(func() {
+			if hadReg {
+				_ = os.Setenv("SUPERVISOR_WORKER_MANAGER_DIR", priorReg)
+			} else {
+				_ = os.Unsetenv("SUPERVISOR_WORKER_MANAGER_DIR")
+			}
+		})
+		got := fleetManagerSIDLiveWith(context.Background(),
+			func(context.Context, string) string { return "absent" })
+		Expect(got).To(BeEmpty())
 	})
 })
