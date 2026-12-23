@@ -21,7 +21,7 @@ func OpenPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
 	if err != nil {
 		return nil, nil, errors.Wrap(ctx, err, "open /dev/ptmx failed")
 	}
-	if err := unix.IoctlSetInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
+	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
 		_ = master.Close()
 		return nil, nil, errors.Wrap(ctx, err, "unlockpt failed")
 	}
