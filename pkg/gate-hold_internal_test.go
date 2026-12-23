@@ -75,6 +75,12 @@ func (p *gateTestProber) set(question *WrapperQuestion) {
 	p.question = question
 }
 
+func (p *gateTestProber) setState(state WrapperProbeState) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.state = state
+}
+
 // gateTestWrapper is the wrapper half the headless permission arm needs.
 type gateTestWrapper struct {
 	mu       sync.Mutex
@@ -226,6 +232,12 @@ var _ = Describe("GateWaiting and board answerability", func() {
 		item.WorkerMode = InteractiveWorkerMode
 		Expect(item.GateWaiting()).To(BeFalse())
 		Expect(item.AnswerDeliverableByBoard(true)).To(BeTrue())
+	})
+
+	It("does not offer a held card even while a claim is live", func() {
+		item := headlessUnbound()
+		Expect(item.GateWaiting()).To(BeTrue())
+		Expect(item.AnswerDeliverableByBoard(true)).To(BeFalse())
 	})
 })
 
@@ -660,6 +672,79 @@ var _ = Describe("held permission cards", func() {
 		Expect(bound.CloseReason).To(BeEmpty())
 	})
 
+	It("keeps an expired held card when the wrapper probe could not run", func() {
+		store, clock, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{mode: "headless"}
+		sink := NewStoreEventSink(
+			store,
+			nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestToolUseIDResolver(
+				func(context.Context, EventIngestRecord) (string, bool) {
+					return "tu-1", true
+				},
+			),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, detail, `{}`))).To(Succeed())
+		items, _ := store.ReadBoard(ctx)
+		item := items[0]
+
+		prober.setState(WrapperProbeUnreachable)
+		clock.SetNow(item.ExpiresAt.Add(libtime.Duration(time.Second)))
+		job := &gateBindJob{store: store, prober: prober, clock: clock}
+		job.cycle(ctx)
+
+		kept, err := store.Get(ctx, item.ItemID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kept.State).To(Equal(OpenState))
+		Expect(kept.CloseReason).To(BeEmpty())
+		Expect(kept.GateWaiting()).To(BeTrue())
+	})
+
+	It("keeps an expired held card when the bind write fails", func() {
+		store, clock, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{mode: "headless"}
+		sink := NewStoreEventSink(
+			store,
+			nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestToolUseIDResolver(
+				func(context.Context, EventIngestRecord) (string, bool) {
+					return "tu-1", true
+				},
+			),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, detail, `{}`))).To(Succeed())
+		items, _ := store.ReadBoard(ctx)
+		item := items[0]
+
+		prober.set(&WrapperQuestion{
+			RequestID:   "req-queued",
+			Kind:        "permission",
+			ToolName:    "Bash",
+			ToolUseID:   "tu-1",
+			Input:       json.RawMessage(`{"command":"ls -la"}`),
+			RequestedAt: time.Now(),
+		})
+		clock.SetNow(item.ExpiresAt.Add(libtime.Duration(time.Second)))
+		job := &gateBindJob{
+			store:  &failingBindGateStore{GateBindStore: store, bindErr: errors.New("write failed")},
+			prober: prober,
+			clock:  clock,
+		}
+		job.cycle(ctx)
+
+		kept, err := store.Get(ctx, item.ItemID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kept.State).To(Equal(OpenState))
+		Expect(kept.CloseReason).To(BeEmpty())
+		Expect(kept.GateWaiting()).To(BeTrue())
+	})
+
 	It("closes a held card with a reason when its park never appears within the bound", func() {
 		store, clock, cleanup := gateTestStore()
 		defer cleanup()
@@ -873,6 +958,20 @@ func (s *noopGateBindStore) CloseWithReason(
 	return nil, nil
 }
 
+// failingBindGateStore wraps a real GateBindStore and fails every BindGate write.
+type failingBindGateStore struct {
+	GateBindStore
+	bindErr error
+}
+
+func (s *failingBindGateStore) BindGate(
+	_ context.Context,
+	_ ItemID,
+	_ string,
+) (*Item, error) {
+	return nil, s.bindErr
+}
+
 var _ = Describe("gate bind job no-op writes", func() {
 	held := Item{
 		ItemID:          "i1",
@@ -904,8 +1003,8 @@ var _ = Describe("gate bind job no-op writes", func() {
 		clock := libtime.NewCurrentDateTime()
 		job := &gateBindJob{store: &noopGateBindStore{}, prober: prober, clock: clock}
 		Expect(job.bindHeld(
-			context.Background(), held, map[ProducerID]*WrapperSession{},
-		)).To(BeFalse())
+			context.Background(), held, map[ProducerID]gateProbeResult{},
+		)).To(Equal(gateBindNoMatch))
 	})
 })
 

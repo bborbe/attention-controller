@@ -131,6 +131,33 @@ var _ = Describe("SessionTTYLookup", func() {
 		Expect(tty).To(BeEmpty())
 	})
 
+	It("finds the session record despite an unrelated corrupt entry", func() {
+		home := GinkgoT().TempDir()
+		GinkgoT().Setenv("HOME", home)
+		dir := filepath.Join(home, ".claude", "sessions")
+		Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(
+			filepath.Join(dir, "0000.json"),
+			[]byte(`{"sessionId":"corrupt"`),
+			0o600,
+		)).To(Succeed())
+		Expect(os.WriteFile(
+			filepath.Join(dir, strconv.Itoa(os.Getpid())+".json"),
+			[]byte(`{"sessionId":"`+sessionID+`","pid":`+
+				strconv.Itoa(os.Getpid())+`,"entrypoint":"cli","cwd":"/tmp"}`),
+			0o600,
+		)).To(Succeed())
+		writer := &wrapperPaneTextWriter{
+			psTimeout: 50 * time.Millisecond,
+			psFunc: func(_ context.Context, _ int) (string, error) {
+				return "ttys088", nil
+			},
+		}
+		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYFound))
+		Expect(tty).To(Equal("/dev/ttys088"))
+	})
+
 	It("reports a failed lookup for an unreadable registry entry", func() {
 		home := GinkgoT().TempDir()
 		GinkgoT().Setenv("HOME", home)

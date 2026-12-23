@@ -78,6 +78,21 @@ func (j *gateBindJob) run(ctx context.Context) error {
 	}
 }
 
+// gateBindOutcome is what one bind attempt established about a held card.
+type gateBindOutcome int
+
+const (
+	// gateBindNoMatch means the wrapper was checked and no park is this card's:
+	// the park is absent, belongs to another call, or the card has no id to match.
+	gateBindNoMatch gateBindOutcome = iota
+	// gateBindBound means the card was bound to its park.
+	gateBindBound
+	// gateBindUnchecked means the check itself could not run — the wrapper was
+	// unreachable, the probe failed, or the bind write errored. It is never
+	// proof that the park never registered.
+	gateBindUnchecked
+)
+
 // cycle runs one pass over the board's held permission cards.
 func (j *gateBindJob) cycle(ctx context.Context) {
 	items, err := j.store.ReadBoard(ctx)
@@ -88,7 +103,7 @@ func (j *gateBindJob) cycle(ctx context.Context) {
 	now := j.clock.Now().Time()
 	// One wrapper probe per session per cycle: several prompts of one session
 	// can be queued behind the same earlier park.
-	probes := map[ProducerID]*WrapperSession{}
+	probes := map[ProducerID]gateProbeResult{}
 	bound, closed := 0, 0
 	for _, item := range items {
 		if ctx.Err() != nil {
@@ -103,16 +118,20 @@ func (j *gateBindJob) cycle(ctx context.Context) {
 		// this ask), so a park not registered by the bound never will be.
 		// Bind BEFORE closing at the bound: the park may have registered inside
 		// the last poll interval, and a final bind attempt must win over the
-		// never-registered close.
+		// never-registered close. Close only on a checked NO MATCH — a failed
+		// probe or write error is not proof the park never registered.
 		expired := !now.Before(effectiveExpiresAt(&item).Time())
-		if j.bindHeld(ctx, item, probes) {
+		switch j.bindHeld(ctx, item, probes) {
+		case gateBindBound:
 			bound++
-			continue
-		}
-		if expired {
-			if j.closeExpired(ctx, item) {
-				closed++
+		case gateBindNoMatch:
+			if expired {
+				if j.closeExpired(ctx, item) {
+					closed++
+				}
 			}
+		case gateBindUnchecked:
+			// The check could not run: keep the card and retry next cycle.
 		}
 	}
 	glog.V(2).Infof(
@@ -145,28 +164,42 @@ func (j *gateBindJob) closeExpired(ctx context.Context, item Item) bool {
 	return true
 }
 
-// bindHeld binds one held card when the wrapper's park is provably its own.
+// bindHeld tries to bind one held card when the wrapper's park is provably its
+// own, and reports whether a park was ruled out or the check could not run.
 func (j *gateBindJob) bindHeld(
 	ctx context.Context,
 	item Item,
-	probes map[ProducerID]*WrapperSession,
-) bool {
-	if j.prober == nil || item.QuestionID == "" {
-		return false
+	probes map[ProducerID]gateProbeResult,
+) gateBindOutcome {
+	if j.prober == nil {
+		return gateBindUnchecked
 	}
-	session := j.probeSession(ctx, item.ProducerID, probes)
-	if session == nil || session.Question == nil {
-		return false
+	if item.QuestionID == "" {
+		// No id can match any park, so the card has no possible match.
+		return gateBindNoMatch
 	}
-	question := session.Question
+	result := j.probeSession(ctx, item.ProducerID, probes)
+	if result.state == WrapperProbeNone {
+		return gateBindNoMatch
+	}
+	if result.state != WrapperProbeOK || result.session == nil {
+		return gateBindUnchecked
+	}
+	if result.session.QuestionUnreadable {
+		return gateBindUnchecked
+	}
+	if result.session.Question == nil {
+		return gateBindNoMatch
+	}
+	question := result.session.Question
 	if question.RequestID == "" || question.ToolUseID == "" {
-		return false
+		return gateBindNoMatch
 	}
 	// ⚠️ Exact id both sides carry: the card's question_id must equal the
 	// park's tool_use_id. No time window and no command similarity decides
 	// a later bind.
 	if question.ToolUseID != item.QuestionID {
-		return false
+		return gateBindNoMatch
 	}
 	// And the park must be provably the call the card's stored detail
 	// describes, in full, with no truncation or scrubbing.
@@ -175,7 +208,7 @@ func (j *gateBindJob) bindHeld(
 			"job=%s action=skip_input_mismatch item=%s session=%s",
 			gateBindJobName, item.ItemID, shortID(string(item.ProducerID)),
 		)
-		return false
+		return gateBindNoMatch
 	}
 	bound, err := j.store.BindGate(ctx, item.ItemID, question.RequestID)
 	if err != nil {
@@ -183,33 +216,41 @@ func (j *gateBindJob) bindHeld(
 			"job=%s action=bind_error item=%s error=%v",
 			gateBindJobName, item.ItemID, err,
 		)
-		return false
+		return gateBindUnchecked
 	}
 	if bound == nil {
 		// A nil item is the store's compare-and-set no-op: the card was bound or
 		// closed by another writer between the board read and this write.
-		return false
+		return gateBindNoMatch
 	}
 	glog.V(2).Infof(
 		"job=%s action=bind item=%s session=%s question_id=%s",
 		gateBindJobName, item.ItemID, shortID(string(item.ProducerID)), item.QuestionID,
 	)
-	return true
+	return gateBindBound
+}
+
+// gateProbeResult is one wrapper probe's state and session, cached per cycle.
+type gateProbeResult struct {
+	state   WrapperProbeState
+	session *WrapperSession
 }
 
 // probeSession probes the wrapper once per session per cycle.
 func (j *gateBindJob) probeSession(
 	ctx context.Context,
 	producerID ProducerID,
-	probes map[ProducerID]*WrapperSession,
-) *WrapperSession {
-	if session, ok := probes[producerID]; ok {
-		return session
+	probes map[ProducerID]gateProbeResult,
+) gateProbeResult {
+	if result, ok := probes[producerID]; ok {
+		return result
 	}
-	var session *WrapperSession
+	var result gateProbeResult
 	if state, probed := j.prober.Probe(ctx, string(producerID)); state == WrapperProbeOK {
-		session = probed
+		result = gateProbeResult{state: state, session: probed}
+	} else {
+		result = gateProbeResult{state: state}
 	}
-	probes[producerID] = session
-	return session
+	probes[producerID] = result
+	return result
 }

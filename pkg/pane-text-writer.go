@@ -780,9 +780,11 @@ func readSessionProcessRecord(
 // kept, so a lookup that could not run is told apart from a session that has
 // no registry record.
 //
-// ⚠️ An unreadable or half-written entry is an ERROR, not a skipped file: the
-// entry that cannot be read may be the session's own record, so skipping it
-// would report a live session as proven to have no terminal.
+// ⚠️ An unreadable or half-written entry does NOT abort the scan — another
+// entry may be the session's own record. The scan continues, remembering the
+// first read error; a failed lookup is reported only when the wanted session
+// was not found and at least one entry could not be read, so one corrupt
+// unrelated file cannot fail every lookup for ever.
 func readSessionProcessRecordErr(
 	ctx context.Context,
 	sessionsDir string,
@@ -797,37 +799,59 @@ func readSessionProcessRecordErr(
 			ctx, err, "read session registry %s failed", sessionsDir,
 		)
 	}
+	var firstErr error
 	for _, entry := range entries {
-		select {
-		case <-ctx.Done():
-			return sessionProcessRecord{}, false, ctx.Err()
-		default:
+		record, found, entryErr := readSessionProcessEntry(ctx, sessionsDir, sessionID, entry)
+		if entryErr != nil && firstErr == nil {
+			firstErr = entryErr
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(sessionsDir, entry.Name()))
-		if err != nil {
-			// An entry removed between ReadDir and ReadFile is gone, not
-			// unreadable; only a real read failure means the lookup could not run.
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return sessionProcessRecord{}, false, bberrors.Wrapf(
-				ctx, err, "read session registry entry %s failed", entry.Name(),
-			)
-		}
-		var record sessionProcessRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return sessionProcessRecord{}, false, bberrors.Wrapf(
-				ctx, err, "parse session registry entry %s failed", entry.Name(),
-			)
-		}
-		if record.SessionID == sessionID {
+		if found {
 			return record, true, nil
 		}
 	}
+	if firstErr != nil {
+		return sessionProcessRecord{}, false, firstErr
+	}
 	return sessionProcessRecord{}, false, nil
+}
+
+// readSessionProcessEntry reads one registry entry, reporting a read/parse
+// failure separately from a valid entry for another session.
+func readSessionProcessEntry(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+	entry os.DirEntry,
+) (sessionProcessRecord, bool, error) {
+	select {
+	case <-ctx.Done():
+		return sessionProcessRecord{}, false, ctx.Err()
+	default:
+	}
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		return sessionProcessRecord{}, false, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(sessionsDir, entry.Name()))
+	if err != nil {
+		// An entry removed between ReadDir and ReadFile is gone, not
+		// unreadable; only a real read failure marks the lookup incomplete.
+		if errors.Is(err, os.ErrNotExist) {
+			return sessionProcessRecord{}, false, nil
+		}
+		return sessionProcessRecord{}, false, bberrors.Wrapf(
+			ctx, err, "read session registry entry %s failed", entry.Name(),
+		)
+	}
+	var record sessionProcessRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return sessionProcessRecord{}, false, bberrors.Wrapf(
+			ctx, err, "parse session registry entry %s failed", entry.Name(),
+		)
+	}
+	if record.SessionID != sessionID {
+		return sessionProcessRecord{}, false, nil
+	}
+	return record, true, nil
 }
 
 // processState reports whether pid names a live process, and whether the check

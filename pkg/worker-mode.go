@@ -125,6 +125,9 @@ func (i Item) GateHoldReason() string {
 // resolved pane, which the store cannot see.
 //
 //   - A live hook invocation can release a tab prompt, so `liveClaim` admits it.
+//   - A HELD card is refused EVEN with a live claim: its gate has not
+//     registered, so the store refuses every answer (`ErrGateHeld`) and the
+//     board must not offer one.
 //   - A headless card has no pane and no keystroke channel; its wrapper owns its
 //     stdin, so a claimless answer is its only channel — admit it — unless it is
 //     HELD waiting for its gate to bind, in which case no answer can be delivered
@@ -142,7 +145,7 @@ func (i Item) AnswerDeliverableByBoard(liveClaim bool) bool {
 		i.AnsweredAt != nil {
 		return false
 	}
-	if i.GateWaiting() && !liveClaim {
+	if i.GateWaiting() {
 		return false
 	}
 	return liveClaim || i.AdmitsClaimlessAnswer()
