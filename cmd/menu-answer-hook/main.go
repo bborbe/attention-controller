@@ -41,6 +41,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -66,6 +68,17 @@ const (
 	notBeforeTolerance = 5 * time.Second
 	// requestTimeout bounds one board request.
 	requestTimeout = 10 * time.Second
+	// attachmentTimeout bounds the dtach-sessions lookup so a slow wrapper never
+	// delays the menu.
+	attachmentTimeout = 3 * time.Second
+	// boardCallTimeout bounds one board call inside the wait loop.
+	boardCallTimeout = 3 * time.Second
+	// boardFailLimit is how long the board may stay unreachable before the hook
+	// gives up so the menu renders.
+	boardFailLimit = 6 * time.Second
+	// stallLimit is how long the wait loop may go without completing a pass
+	// before the watchdog exits the program.
+	stallLimit = 10 * time.Second
 	// maxBodyBytes caps how much of any body is read.
 	maxBodyBytes = 1 << 20
 	// sessionsDirEnv overrides the session registry directory (specs).
@@ -145,6 +158,14 @@ type hookOptions struct {
 	Deadline     time.Duration
 	ResolveGrace time.Duration
 	PollInterval time.Duration
+	// BoardCallTimeout bounds one board call in the wait loop.
+	BoardCallTimeout time.Duration
+	// BoardFailLimit abandons the wait when the board stays unreachable this long.
+	BoardFailLimit time.Duration
+	// StallLimit is the watchdog's no-progress bound.
+	StallLimit time.Duration
+	// Exit is the watchdog's exit hook (os.Exit in production; injected in specs).
+	Exit func(int)
 }
 
 // main runs the hook and always exits 0: a non-zero exit would block the tool
@@ -155,18 +176,22 @@ func main() {
 		baseURL = defaultBoardURL
 	}
 	opts := hookOptions{
-		Args:         os.Args[1:],
-		Stdin:        os.Stdin,
-		Stdout:       os.Stdout,
-		Stderr:       os.Stderr,
-		Getenv:       os.Getenv,
-		Client:       newHTTPStoreClient(baseURL),
-		Attachment:   newDtachAttachment(),
-		Liveness:     newRegistryLiveness(),
-		Now:          time.Now,
-		Deadline:     HookDeadline,
-		ResolveGrace: resolveGrace,
-		PollInterval: defaultPollInterval,
+		Args:             os.Args[1:],
+		Stdin:            os.Stdin,
+		Stdout:           os.Stdout,
+		Stderr:           os.Stderr,
+		Getenv:           os.Getenv,
+		Client:           newHTTPStoreClient(baseURL),
+		Attachment:       newDtachAttachment(),
+		Liveness:         newRegistryLiveness(),
+		Now:              time.Now,
+		Deadline:         HookDeadline,
+		ResolveGrace:     resolveGrace,
+		PollInterval:     defaultPollInterval,
+		BoardCallTimeout: boardCallTimeout,
+		BoardFailLimit:   boardFailLimit,
+		StallLimit:       stallLimit,
+		Exit:             os.Exit,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -197,32 +222,102 @@ func run(ctx context.Context, opts hookOptions) error {
 		return nil
 	}
 	started := opts.Now()
-	item, resolveReason := waitForCard(ctx, opts, input, started)
+	watchdog := newStallWatchdog(opts.StallLimit, opts.Exit)
+	watchdog.start()
+	defer watchdog.stop()
+	item, resolveReason := waitForCard(ctx, opts, input, started, watchdog)
 	if resolveReason != "" {
+		watchdog.stop()
 		fmt.Fprintln(opts.Stderr, "menu-answer-hook: "+resolveReason)
 		return nil
 	}
-	result := waitForAnswer(ctx, opts, input, item)
+	result := waitForAnswer(ctx, opts, input, item, watchdog)
 	switch result.kind {
 	case resultDeliver:
 		if err := recordAttempt(
-			ctx, opts.Client, item.ItemID, pkg.DeliveredOutcome, "", input.SessionID,
+			ctx, opts, item.ItemID, pkg.DeliveredOutcome, "", input.SessionID,
 		); err != nil {
 			glog.Warningf("menu-answer-hook: record delivered attempt failed: %v", err)
 		}
+		// ⚠️ The watchdog stops BEFORE any stdout byte: a partial output is never
+		// read as an answer.
+		watchdog.stop()
 		return writeUpdatedInput(opts.Stdout, input, result.answers)
 	case resultDecline:
+		watchdog.stop()
 		return writeDeny(opts.Stdout, "Operator declined the question on the attention board.")
 	case resultRefuse:
 		_ = recordAttempt(
-			ctx, opts.Client, item.ItemID, pkg.FailedOutcome, result.reason, input.SessionID,
+			ctx, opts, item.ItemID, pkg.FailedOutcome, result.reason, input.SessionID,
 		)
+		watchdog.stop()
 		fmt.Fprintln(opts.Stderr, "menu-answer-hook: "+result.reason)
 		return nil
 	default:
 		// resultAbandon: fail-open, let the menu render.
+		watchdog.stop()
 		return nil
 	}
+}
+
+// stallWatchdog exits the program when the wait loop has not completed a pass
+// within its limit, so a hung outside call can never hide the menu for the whole
+// manifest timeout.
+type stallWatchdog struct {
+	limit  time.Duration
+	exit   func(int)
+	last   atomic.Int64
+	stopCh chan struct{}
+	once   sync.Once
+}
+
+// newStallWatchdog creates the watchdog with production defaults.
+func newStallWatchdog(limit time.Duration, exit func(int)) *stallWatchdog {
+	if limit <= 0 {
+		limit = stallLimit
+	}
+	if exit == nil {
+		exit = os.Exit
+	}
+	return &stallWatchdog{limit: limit, exit: exit, stopCh: make(chan struct{})}
+}
+
+// beat records that the wait loop completed a pass.
+func (w *stallWatchdog) beat() {
+	w.last.Store(time.Now().UnixNano())
+}
+
+// start begins the watchdog loop.
+func (w *stallWatchdog) start() {
+	w.beat()
+	interval := w.limit / 5
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-w.stopCh:
+				return
+			case <-ticker.C:
+				last := w.last.Load()
+				if last == 0 {
+					continue
+				}
+				if time.Since(time.Unix(0, last)) > w.limit {
+					w.exit(0)
+					return
+				}
+			}
+		}
+	}()
+}
+
+// stop ends the watchdog; safe to call more than once.
+func (w *stallWatchdog) stop() {
+	w.once.Do(func() { close(w.stopCh) })
 }
 
 // resultKind is what waitForAnswer concluded.
@@ -250,9 +345,12 @@ func waitForCard(
 	opts hookOptions,
 	input hookInput,
 	started time.Time,
+	watchdog *stallWatchdog,
 ) (*pkg.Item, string) {
 	deadline := started.Add(opts.ResolveGrace)
 	var lastReason string
+	listed := false
+	lastGood := opts.Now()
 	for {
 		if ctx.Err() != nil {
 			return nil, "cancelled"
@@ -263,13 +361,24 @@ func waitForCard(
 		if !opts.Liveness.Alive(ctx, input.SessionID) {
 			return nil, "session exited while waiting"
 		}
-		items, err := opts.Client.List(ctx)
+		watchdog.beat()
+		items, err := listItems(ctx, opts)
 		if err != nil {
+			if !listed || opts.Now().Sub(lastGood) > opts.BoardFailLimit {
+				// A board that cannot be reached leaves the menu exactly as it was
+				// before this hook existed: fail open rather than delaying it for the
+				// whole resolve grace.
+				return nil, "board unreachable — menu renders"
+			}
 			lastReason = err.Error()
-		} else if item, reason := selectCard(items, input, started); reason == "" {
-			return item, ""
 		} else {
-			lastReason = reason
+			listed = true
+			lastGood = opts.Now()
+			if item, reason := selectCard(items, input, started); reason == "" {
+				return item, ""
+			} else {
+				lastReason = reason
+			}
 		}
 		if !opts.Now().Before(deadline) {
 			return nil, lastReason
@@ -278,6 +387,17 @@ func waitForCard(
 			return nil, "cancelled"
 		}
 	}
+}
+
+// listItems performs one bounded board list call.
+func listItems(ctx context.Context, opts hookOptions) (pkg.Items, error) {
+	timeout := opts.BoardCallTimeout
+	if timeout <= 0 {
+		timeout = boardCallTimeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return opts.Client.List(callCtx)
 }
 
 // selectCard returns the one question card matching this hook invocation.
@@ -407,11 +527,13 @@ func waitForAnswer(
 	opts hookOptions,
 	input hookInput,
 	item *pkg.Item,
+	watchdog *stallWatchdog,
 ) answerResult {
 	deadline := opts.Now().Add(opts.Deadline)
 	if item.ExpiresAt != nil && item.ExpiresAt.Time().Before(deadline) {
 		deadline = item.ExpiresAt.Time()
 	}
+	lastGood := opts.Now()
 	for {
 		if ctx.Err() != nil {
 			return answerResult{kind: resultAbandon}
@@ -422,8 +544,17 @@ func waitForAnswer(
 		if !opts.Liveness.Alive(ctx, input.SessionID) {
 			return answerResult{kind: resultAbandon}
 		}
+		watchdog.beat()
 		// Re-read the card: it is the store's record, not this hook's snapshot.
-		if fresh, ok := readCard(ctx, opts, item.ItemID); ok {
+		fresh, ok, err := readCard(ctx, opts, item.ItemID)
+		if err != nil {
+			if opts.Now().Sub(lastGood) > opts.BoardFailLimit {
+				return answerResult{kind: resultAbandon}
+			}
+		} else {
+			lastGood = opts.Now()
+		}
+		if ok {
 			if result, done := answerFromCard(fresh, input); done {
 				return result
 			}
@@ -440,18 +571,22 @@ func waitForAnswer(
 	}
 }
 
-// readCard re-reads one item through the list endpoint.
-func readCard(ctx context.Context, opts hookOptions, itemID pkg.ItemID) (*pkg.Item, bool) {
-	items, err := opts.Client.List(ctx)
+// readCard re-reads one item through the bounded list endpoint.
+func readCard(
+	ctx context.Context,
+	opts hookOptions,
+	itemID pkg.ItemID,
+) (*pkg.Item, bool, error) {
+	items, err := listItems(ctx, opts)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	for i := range items {
 		if items[i].ItemID == itemID {
-			return &items[i], true
+			return &items[i], true, nil
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 // answerFromCard reports whether the card carries a terminal answer and what to
@@ -594,16 +729,22 @@ func writeDeny(w io.Writer, message string) error {
 	return err
 }
 
-// recordAttempt posts one delivery-attempt record.
+// recordAttempt posts one bounded delivery-attempt record.
 func recordAttempt(
 	ctx context.Context,
-	client storeClient,
+	opts hookOptions,
 	itemID pkg.ItemID,
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
 ) error {
-	return client.RecordAttempt(ctx, itemID, attemptCarrier, outcome, reason, targetSession)
+	timeout := opts.BoardCallTimeout
+	if timeout <= 0 {
+		timeout = boardCallTimeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return opts.Client.RecordAttempt(callCtx, itemID, attemptCarrier, outcome, reason, targetSession)
 }
 
 // parseHookInput reads the PermissionRequest payload from stdin.
@@ -779,7 +920,9 @@ func newDtachAttachment() attachmentChecker {
 	return &dtachAttachment{
 		sessionsDir: sessionRegistryDir(),
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			runCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+			// A slow or missing wrapper must not delay the menu: this lookup is on
+			// the path that decides whether the menu renders at all.
+			runCtx, cancel := context.WithTimeout(ctx, attachmentTimeout)
 			defer cancel()
 			return exec.CommandContext(runCtx, name, args...).Output()
 		},

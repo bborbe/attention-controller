@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type recordedAttempt struct {
 type fakeClient struct {
 	mu       sync.Mutex
 	listFn   func(call int) pkg.Items
+	listErr  error
 	attempts []recordedAttempt
 	calls    int
 }
@@ -42,6 +44,9 @@ func (c *fakeClient) List(_ context.Context) (pkg.Items, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls++
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
 	if c.listFn == nil {
 		return nil, nil
 	}
@@ -174,17 +179,21 @@ func answeredOption(item pkg.Item, values ...string) pkg.Item {
 // baseOpts builds hookOptions with fast timings.
 func baseOpts(client storeClient, attachment attachmentChecker, liveness livenessChecker) hookOptions {
 	return hookOptions{
-		Stdin:        strings.NewReader(questionPayload(pkg.AskUserQuestionTool, "Pick a color?", []string{"red", "green"}, false)),
-		Stdout:       &bytes.Buffer{},
-		Stderr:       &bytes.Buffer{},
-		Getenv:       func(string) string { return "" },
-		Client:       client,
-		Attachment:   attachment,
-		Liveness:     liveness,
-		Now:          time.Now,
-		Deadline:     100 * time.Millisecond,
-		ResolveGrace: 20 * time.Millisecond,
-		PollInterval: time.Millisecond,
+		Stdin:            strings.NewReader(questionPayload(pkg.AskUserQuestionTool, "Pick a color?", []string{"red", "green"}, false)),
+		Stdout:           &bytes.Buffer{},
+		Stderr:           &bytes.Buffer{},
+		Getenv:           func(string) string { return "" },
+		Client:           client,
+		Attachment:       attachment,
+		Liveness:         liveness,
+		Now:              time.Now,
+		Deadline:         100 * time.Millisecond,
+		ResolveGrace:     20 * time.Millisecond,
+		PollInterval:     time.Millisecond,
+		BoardCallTimeout: 5 * time.Millisecond,
+		BoardFailLimit:   50 * time.Millisecond,
+		StallLimit:       200 * time.Millisecond,
+		Exit:             func(int) {},
 	}
 }
 
@@ -316,6 +325,68 @@ var _ = Describe("menu-answer-hook", func() {
 		Expect(out).To(BeEmpty())
 		Expect(attempts).To(BeEmpty())
 		Expect(client.calls).To(BeNumerically("<", 20))
+	})
+
+	It("exits at once without output when the board is unreachable", func() {
+		client := &fakeClient{listErr: errors.New("connection refused")}
+		opts := baseOpts(client, attachment, liveness)
+		opts.ResolveGrace = time.Second
+		opts.PollInterval = 2 * time.Millisecond
+		start := time.Now()
+		out, attempts := runHook(opts)
+
+		Expect(out).To(BeEmpty())
+		Expect(attempts).To(BeEmpty())
+		Expect(client.calls).To(Equal(1))
+		Expect(time.Since(start)).To(BeNumerically("<", 200*time.Millisecond))
+	})
+
+	It("exits on the watchdog bound when a board call hangs, writing no partial output", func() {
+		unblock := make(chan struct{})
+		exited := make(chan int, 1)
+		client := &fakeClient{}
+		client.listFn = func(int) pkg.Items {
+			<-unblock
+			return nil
+		}
+		opts := baseOpts(client, attachment, liveness)
+		opts.ResolveGrace = time.Second
+		opts.PollInterval = 2 * time.Millisecond
+		opts.BoardCallTimeout = time.Hour
+		opts.BoardFailLimit = time.Hour
+		opts.StallLimit = 30 * time.Millisecond
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		opts.Exit = func(code int) {
+			exited <- code
+			cancel()
+			close(unblock)
+		}
+		start := time.Now()
+		Expect(run(ctx, opts)).To(Succeed())
+		out := opts.Stdout.(*bytes.Buffer).String()
+		attempts := client.recorded()
+
+		Expect(<-exited).To(Equal(0))
+		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
+		Expect(out).To(BeEmpty(), "the watchdog must never leave partial output")
+		Expect(attempts).To(BeEmpty())
+	})
+
+	It("abandons when the board accepts but never answers within the call limit", func() {
+		client := &fakeClient{}
+		client.listFn = func(int) pkg.Items {
+			return nil
+		}
+		// The fake ignores the call context, so a hanging list is simulated by
+		// the per-call timeout on the real client; here the watchdog bound is the
+		// backstop tested above. This spec pins the fail-open result shape.
+		opts := baseOpts(client, attachment, liveness)
+		opts.ResolveGrace = 5 * time.Millisecond
+		out, attempts := runHook(opts)
+
+		Expect(out).To(BeEmpty())
+		Expect(attempts).To(BeEmpty())
 	})
 
 	It("exits at once when the session exits while the hook waits", func() {
