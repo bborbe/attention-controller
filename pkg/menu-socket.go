@@ -361,6 +361,16 @@ type menuSocketDeliverer struct {
 // caller, and a spec in particular, cannot silently write into the real state
 // folder.
 func NewMenuSocketDeliverer(writer PaneTextWriter, stateDir string) MenuSocketDeliverer {
+	send := func(ctx context.Context, socket, text string) error {
+		runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(runCtx, "dtach", "-p", socket)
+		cmd.Stdin = strings.NewReader(text)
+		return cmd.Run()
+	}
+	if dtach, ok := writer.(DtachDelivery); ok {
+		send = dtach.DtachSendText
+	}
 	return &menuSocketDeliverer{
 		writer:   writer,
 		capturer: newWinchCapturer(),
@@ -369,13 +379,7 @@ func NewMenuSocketDeliverer(writer PaneTextWriter, stateDir string) MenuSocketDe
 			defer cancel()
 			return exec.CommandContext(runCtx, name, args...).Output()
 		},
-		send: func(ctx context.Context, socket, text string) error {
-			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(runCtx, "dtach", "-p", socket)
-			cmd.Stdin = strings.NewReader(text)
-			return cmd.Run()
-		},
+		send:        send,
 		pause:       defaultMenuSocketPause,
 		stateDir:    stateDir,
 		lastAttempt: map[string]time.Time{},
@@ -460,15 +464,35 @@ func (d *menuSocketDeliverer) Deliver(
 	}
 	if !screen.Open {
 		return true, DeliveryRefuse,
-			"session " + shortID(sessionID) + " shows no open menu — answered in the terminal or closed"
+			"session " + shortID(
+				sessionID,
+			) + " shows no open menu — answered in the terminal or closed"
 	}
 	if reason := verifyMenuScreen(screen, item, question, wanted); reason != "" {
 		return true, DeliveryRefuse, reason
 	}
 	if question.Multi {
-		return d.deliverMulti(ctx, sessionID, socket, tty, screen, question, wanted, item.ItemID.String())
+		return d.deliverMulti(
+			ctx,
+			sessionID,
+			socket,
+			tty,
+			screen,
+			question,
+			wanted,
+			item.ItemID.String(),
+		)
 	}
-	return d.deliverSingle(ctx, sessionID, socket, tty, screen, question, wanted, item.ItemID.String())
+	return d.deliverSingle(
+		ctx,
+		sessionID,
+		socket,
+		tty,
+		screen,
+		question,
+		wanted,
+		item.ItemID.String(),
+	)
 }
 
 // beginAttempt enforces one attempt at a time per session with a pause between
@@ -754,7 +778,10 @@ func (d *menuSocketDeliverer) strayPath(sessionID string) (string, bool) {
 	if d.stateDir == "" {
 		return "", false
 	}
-	return filepath.Join(d.stateDir, safeSessionFile(sessionID)+".stray"), true //nolint:gosec // session id restricted to [A-Za-z0-9-]
+	return filepath.Join(
+		d.stateDir,
+		safeSessionFile(sessionID)+".stray",
+	), true //nolint:gosec // session id restricted to [A-Za-z0-9-]
 }
 
 // readStrayRecord returns the session's stray record, when one exists and
@@ -922,14 +949,12 @@ func verifyTicks(screen MenuScreen, question MenuQuestion, wanted []string) stri
 // -r winch at one column less than the session's own width.
 type winchCapturer struct {
 	stateDir string
-	openPTY  func() (*os.File, *os.File, error)
 }
 
 // newWinchCapturer creates the production winch capturer.
 func newWinchCapturer() MenuCapturer {
 	return &winchCapturer{
 		stateDir: menuSocketStateDir(),
-		openPTY:  openPTY,
 	}
 }
 
@@ -950,8 +975,11 @@ func (c *winchCapturer) Capture(
 	sessionID, socket, tty string,
 ) (MenuScreen, error) {
 	rows, cols := c.sessionSize(ctx, tty)
-	marker := filepath.Join(c.stateDir, safeSessionFile(sessionID)) //nolint:gosec // session id restricted to [A-Za-z0-9-]
-	if raw, err := os.ReadFile(marker); err == nil {                //nolint:gosec // marker path is confined to the state dir
+	marker := filepath.Join(
+		c.stateDir,
+		safeSessionFile(sessionID),
+	) //nolint:gosec // session id restricted to [A-Za-z0-9-]
+	if raw, err := os.ReadFile(marker); err == nil { //nolint:gosec // marker path is confined to the state dir
 		if r, k, ok := parseSize(string(raw)); ok {
 			// Heal a width left shrunk by a killed probe: attach at the original
 			// size (a different size from the shrunk one), which redraws and sets
@@ -1001,7 +1029,7 @@ func (c *winchCapturer) attach(
 	rows, cols, restoreCols int,
 	window time.Duration,
 ) ([]byte, error) {
-	master, slave, err := c.openPTY()
+	master, slave, err := OpenPTY(ctx, rows, cols)
 	if err != nil {
 		return nil, err
 	}
@@ -1009,36 +1037,23 @@ func (c *winchCapturer) attach(
 		_ = master.Close()
 		_ = slave.Close()
 	}()
-	if err := setPTYSize(master, rows, cols); err != nil {
-		return nil, err
-	}
 	cmd, err := startDtachAttach(socket, slave)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		restoreAndDetach(master, cmd, rows, restoreCols)
+		restoreAndDetach(ctx, master, cmd, rows, restoreCols)
 	}()
-	return readRepaint(ctx, master, rows, restoreCols, window), nil
+	raw, ok := ReadPTYUntilQuiet(master, window, menuRepaintQuiet)
+	if !ok {
+		return nil, nil
+	}
+	return []byte(raw), nil
 }
 
-// setPTYSize sets the terminal's window size.
-func setPTYSize(file *os.File, rows, cols int) error {
-	return unix.IoctlSetWinsize(int(file.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
-		Row: clampDimension(rows), Col: clampDimension(cols),
-	})
-}
-
-// clampDimension bounds a terminal dimension to uint16.
-func clampDimension(n int) uint16 {
-	if n < 1 {
-		return 1
-	}
-	if n > 65535 {
-		return 65535
-	}
-	return uint16(n)
-}
+// menuRepaintQuiet is how long the winch repaint must be quiet to count as
+// complete.
+const menuRepaintQuiet = 200 * time.Millisecond
 
 // startDtachAttach starts the second dtach client on the pty slave.
 func startDtachAttach(socket string, slave *os.File) (*exec.Cmd, error) {
@@ -1056,8 +1071,13 @@ func startDtachAttach(socket string, slave *os.File) (*exec.Cmd, error) {
 
 // restoreAndDetach restores the original width, signals the program to redraw,
 // and ends the second client.
-func restoreAndDetach(master *os.File, cmd *exec.Cmd, rows, restoreCols int) {
-	_ = setPTYSize(master, rows, restoreCols)
+func restoreAndDetach(
+	ctx context.Context,
+	master *os.File,
+	cmd *exec.Cmd,
+	rows, restoreCols int,
+) {
+	_ = SetPTYSize(ctx, master, rows, restoreCols)
 	_ = syscall.Kill(cmd.Process.Pid, syscall.SIGWINCH)
 	time.Sleep(250 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -1071,56 +1091,6 @@ func restoreAndDetach(master *os.File, cmd *exec.Cmd, rows, restoreCols int) {
 	case <-time.After(300 * time.Millisecond):
 		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
 	}
-}
-
-// readRepaint reads the pty until a menu repaint is seen or the window ends.
-func readRepaint(
-	ctx context.Context,
-	master *os.File,
-	rows, cols int,
-	window time.Duration,
-) []byte {
-	var mu sync.Mutex
-	buf := make([]byte, 0, 4096)
-	go func() {
-		chunk := make([]byte, 8192)
-		for {
-			n, readErr := master.Read(chunk)
-			if n > 0 {
-				mu.Lock()
-				buf = append(buf, chunk[:n]...)
-				mu.Unlock()
-			}
-			if readErr != nil {
-				return
-			}
-		}
-	}()
-	deadline := time.Now().Add(window)
-	for time.Now().Before(deadline) && ctx.Err() == nil {
-		mu.Lock()
-		snapshot := append([]byte(nil), buf...)
-		mu.Unlock()
-		if len(snapshot) > 0 && repaintComplete(snapshot, rows, cols) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(60 * time.Millisecond):
-		}
-	}
-	mu.Lock()
-	out := append([]byte(nil), buf...)
-	mu.Unlock()
-	return out
-}
-
-// repaintComplete reports whether the capture already carries the repaint.
-func repaintComplete(snapshot []byte, rows, cols int) bool {
-	if ParseMenuScreen(VTLines(snapshot, rows, cols)).Open {
-		return true
-	}
-	return len(snapshot) > 1500
 }
 
 // sessionSize reads the session tty's size with TIOCGWINSZ, defaulting to 40x100.

@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -211,27 +210,6 @@ var _ = Describe("ParseMenuScreen", func() {
 	It("reports no open menu when no footer is on screen", func() {
 		screen := ParseMenuScreen([]string{"  hello", "  world"})
 		Expect(screen.Open).To(BeFalse())
-	})
-})
-
-var _ = Describe("openPTY", func() {
-	It("allocates a pseudo-terminal pair", func() {
-		if runtime.GOOS != "darwin" {
-			// The Linux CI runner has no usable pty here; the shared helper from
-			// #748 replaces this darwin-local copy on rebase.
-			Skip("pty allocation is exercised on macOS only")
-		}
-		master, slave, err := openPTY()
-		Expect(err).ToNot(HaveOccurred())
-		defer func() { _ = master.Close() }()
-		defer func() { _ = slave.Close() }()
-		_, err = slave.WriteString("hi")
-		Expect(err).ToNot(HaveOccurred())
-		Expect(master.SetReadDeadline(time.Now().Add(time.Second))).To(Succeed())
-		buf := make([]byte, 2)
-		n, err := master.Read(buf)
-		Expect(err).ToNot(HaveOccurred())
-		Expect(string(buf[:n])).To(Equal("hi"))
 	})
 })
 
@@ -533,26 +511,35 @@ var _ = Describe("menuSocketDeliverer", func() {
 		Expect(ok).To(BeFalse())
 	})
 
-	It("removes exactly the stray toggle digits when a multi-select menu closes before them", func() {
-		card := socketTestItem("Pick colors?", []string{"red", "green", "blue"}, true, "red", "blue")
-		screens := []MenuScreen{
-			ParseMenuScreen(multiMenuLines),
-			{Open: false, Lines: []string{"  hello", "❯ 13"}},
-			{Open: false, Lines: []string{"  hello", "❯ "}},
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
+	It(
+		"removes exactly the stray toggle digits when a multi-select menu closes before them",
+		func() {
+			card := socketTestItem(
+				"Pick colors?",
+				[]string{"red", "green", "blue"},
+				true,
+				"red",
+				"blue",
+			)
+			screens := []MenuScreen{
+				ParseMenuScreen(multiMenuLines),
+				{Open: false, Lines: []string{"  hello", "❯ 13"}},
+				{Open: false, Lines: []string{"  hello", "❯ "}},
+			}
+			sent := []string{}
+			deliverer := newSocketDeliverer(screens, &sent, true)
 
-		handled, verdict, reason := deliverer.Deliver(
-			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
-		)
-		Expect(handled).To(BeTrue())
-		Expect(verdict).To(Equal(DeliveryRefuse))
-		Expect(reason).To(ContainSubstring(`stray "13" removed from the prompt`))
-		Expect(sent).To(Equal([]string{"1", "3", "\x7f\x7f"}))
-		_, ok := deliverer.readStrayRecord("sid-1")
-		Expect(ok).To(BeFalse())
-	})
+			handled, verdict, reason := deliverer.Deliver(
+				context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+			)
+			Expect(handled).To(BeTrue())
+			Expect(verdict).To(Equal(DeliveryRefuse))
+			Expect(reason).To(ContainSubstring(`stray "13" removed from the prompt`))
+			Expect(sent).To(Equal([]string{"1", "3", "\x7f\x7f"}))
+			_, ok := deliverer.readStrayRecord("sid-1")
+			Expect(ok).To(BeFalse())
+		},
+	)
 
 	It("never deletes an operator draft that shares the composer with the stray digit", func() {
 		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
