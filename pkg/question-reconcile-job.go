@@ -81,28 +81,31 @@ func NewQuestionReconcileJob(
 	store QuestionReconcileStore,
 	records SessionRecordStore,
 	projector SessionRecordProjector,
+	questionEnded QuestionEndedChecker,
 	clock libtime.CurrentDateTime,
 	interval libtime.Duration,
 	grace libtime.Duration,
 ) run.Func {
 	job := &questionReconcileJob{
-		store:     store,
-		records:   records,
-		projector: projector,
-		clock:     clock,
-		interval:  interval,
-		grace:     grace,
+		store:         store,
+		records:       records,
+		projector:     projector,
+		questionEnded: questionEnded,
+		clock:         clock,
+		interval:      interval,
+		grace:         grace,
 	}
 	return job.run
 }
 
 type questionReconcileJob struct {
-	store     QuestionReconcileStore
-	records   SessionRecordStore
-	projector SessionRecordProjector
-	clock     libtime.CurrentDateTime
-	interval  libtime.Duration
-	grace     libtime.Duration
+	store         QuestionReconcileStore
+	records       SessionRecordStore
+	projector     SessionRecordProjector
+	questionEnded QuestionEndedChecker
+	clock         libtime.CurrentDateTime
+	interval      libtime.Duration
+	grace         libtime.Duration
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -168,6 +171,9 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// reopened (see CloseUndeliveredQuestionEnded).
 	if item.State != OpenState {
 		return false, false
+	}
+	if j.questionEnded != nil && j.reconcileTranscriptEnded(ctx, item) {
+		return true, true
 	}
 	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and
 	// the record are written by two producers whose order is not guaranteed: the
