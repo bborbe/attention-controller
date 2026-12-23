@@ -305,7 +305,7 @@ func (w *wrapperPaneTextWriter) DtachScreen(
 		return "", false
 	}
 	rows, cols := w.dtachPTYSize(ctx, sessionID)
-	master, slave, err := openPTY(rows, cols)
+	master, slave, err := openPTY(ctx, rows, cols)
 	if err != nil {
 		glog.V(2).Infof("dtach screen for session %s: open pty: %v", shortID(sessionID), err)
 		return "", false
@@ -404,18 +404,18 @@ func readTTYSize(tty string) (int, int, bool) {
 }
 
 // openPTY opens a pty pair sized to rows×cols.
-func openPTY(rows, cols int) (*os.File, *os.File, error) {
+func openPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
 	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
-		return nil, nil, errors.Wrap(context.Background(), err, "open /dev/ptmx failed")
+		return nil, nil, errors.Wrap(ctx, err, "open /dev/ptmx failed")
 	}
 	if err := unix.IoctlSetInt(fd, unix.TIOCPTYGRANT, 0); err != nil {
 		unix.Close(fd)
-		return nil, nil, errors.Wrap(context.Background(), err, "grantpt failed")
+		return nil, nil, errors.Wrap(ctx, err, "grantpt failed")
 	}
 	if err := unix.IoctlSetInt(fd, unix.TIOCPTYUNLK, 0); err != nil {
 		unix.Close(fd)
-		return nil, nil, errors.Wrap(context.Background(), err, "unlockpt failed")
+		return nil, nil, errors.Wrap(ctx, err, "unlockpt failed")
 	}
 	var name [128]byte
 	if _, _, errno := unix.Syscall(
@@ -425,14 +425,14 @@ func openPTY(rows, cols int) (*os.File, *os.File, error) {
 		uintptr(unsafe.Pointer(&name[0])),
 	); errno != 0 {
 		unix.Close(fd)
-		return nil, nil, errors.Wrap(context.Background(), errno, "ptsname failed")
+		return nil, nil, errors.Wrap(ctx, errno, "ptsname failed")
 	}
 	slavePath := cString(name[:])
 	// #nosec G304 -- slavePath is the pty name the kernel returned for our own ptmx fd.
 	slaveFD, err := unix.Open(slavePath, unix.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
 		unix.Close(fd)
-		return nil, nil, errors.Wrapf(context.Background(), err, "open %s failed", slavePath)
+		return nil, nil, errors.Wrapf(ctx, err, "open %s failed", slavePath)
 	}
 	if rows < 1 || rows > 65535 {
 		rows = dtachDefaultRows
@@ -445,7 +445,7 @@ func openPTY(rows, cols int) (*os.File, *os.File, error) {
 	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, winsize); err != nil {
 		unix.Close(fd)
 		unix.Close(slaveFD)
-		return nil, nil, errors.Wrap(context.Background(), err, "set pty size failed")
+		return nil, nil, errors.Wrap(ctx, err, "set pty size failed")
 	}
 	return os.NewFile(uintptr(fd), "/dev/ptmx"), os.NewFile(uintptr(slaveFD), slavePath), nil
 }
