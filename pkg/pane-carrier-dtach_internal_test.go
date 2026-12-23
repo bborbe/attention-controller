@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -94,6 +95,21 @@ func dtachDialogScreen() string {
 		"❯ 1. alpha\r\r\n" +
 		"  2. beta\r\r\n" +
 		"  Enter to select · ↑/↓ to navigate · Esc to cancel\r\r\n"
+}
+
+// wideTailTranscript models a transcript whose line sits further back than the
+// narrow tail: HoldsLine answers true only for the wide-tail request (since=0).
+type wideTailTranscript struct {
+	*fakeTranscriptReader
+	wideHolds bool
+}
+
+func (f *wideTailTranscript) HoldsLine(sessionID, line string, since *int64) bool {
+	if since != nil && *since == 0 && f.wideHolds {
+		f.holdCalls = append(f.holdCalls, line)
+		return true
+	}
+	return f.fakeTranscriptReader.HoldsLine(sessionID, line, since)
 }
 
 var _ = Describe("pane carrier dtach socket route", func() {
@@ -327,6 +343,107 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(reason).To(ContainSubstring("submitted"))
 		Expect(writer.sends).To(HaveLen(1), "only the Enter is sent")
 		Expect(writer.sends[0].text).To(Equal("\r"))
+	})
+
+	// The pane route widens the transcript search to the wide tail when a
+	// previous attempt may have landed (a restart dropped the in-process marker).
+	It("does not re-type a line the wide transcript tail already holds after a restart", func() {
+		carrier.transcripts = &wideTailTranscript{
+			fakeTranscriptReader: transcript,
+			wideHolds:            true,
+		}
+		transcript.holds[sessionID] = false
+		delivery.PriorAttempt = true
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("already delivered"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// A bare line is retypeable once the transcript is past the lag window: a
+	// pending bare marker whose line is no longer in the composer must not
+	// dead-end every later attempt in dtachSubmit's "changed before Enter".
+	It("retypes a bare pending line that is no longer in the composer", func() {
+		delivery.PendingLine = "wake line"
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		transcript.holds[sessionID] = false
+		transcript.offsets[sessionID] = 50 + transcriptLagBytes + 1
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "wake line", true)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2))
+		Expect(writer.sends[0].text).To(Equal("wake line"))
+		Expect(writer.sends[1].text).To(Equal("\r"))
+	})
+
+	It("keeps a non-bare pending line uncertain when the composer no longer holds it", func() {
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		transcript.holds[sessionID] = false
+		writer.screens = []string{dtachScreen("")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("delivery uncertain"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// An earlier delivery typed a line whose Enter never went out; the composer
+	// still holds it. A later delivery must submit that stranded line first, not
+	// refuse it as text it did not type.
+	It("submits its own stranded earlier line before sending the new one", func() {
+		const earlier = "earlier carrier line"
+		transcript.holds[sessionID] = false
+		swallow := true
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				if swallow {
+					return
+				}
+				if len(writer.screens) > 0 && strings.Contains(writer.screens[0], earlier) {
+					transcript.holds[sessionID] = true
+				}
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		first := &PaneDelivery{SessionID: sessionID, StoreItemID: "first-item"}
+		verdict, _ := carrier.TypeIntoPane(ctx, first, earlier, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(writer.screens[0]).To(ContainSubstring(earlier))
+		sendsAfterFirst := len(writer.sends)
+
+		swallow = false
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason := carrier.TypeIntoPane(ctx, second, "new answer", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends[sendsAfterFirst:]).To(HaveLen(3))
+		Expect(writer.sends[sendsAfterFirst].text).To(Equal("\r"),
+			"the stranded line is submitted first")
+		Expect(writer.sends[sendsAfterFirst+1].text).To(ContainSubstring("new answer"))
+		Expect(writer.sends[sendsAfterFirst+2].text).To(Equal("\r"))
+	})
+
+	It("stops the Enter loop when the context is cancelled", func() {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		writer.screens = []string{dtachScreen(line)}
+		verdict, reason := carrier.dtachSubmit(cancelled, delivery, socket, line, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("cancel"))
+		Expect(writer.sends).To(BeEmpty())
 	})
 
 	It("reports the delivery target for the refusal log", func() {

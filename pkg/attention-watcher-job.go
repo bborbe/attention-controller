@@ -965,6 +965,9 @@ func (j *attentionWatcherJob) logDelivery(
 	verdict DeliveryVerdict,
 	reason string,
 ) {
+	if !glog.V(2) {
+		return
+	}
 	dtach, terminal := false, ""
 	if verdict != DeliveryOK {
 		if describer, ok := j.carrier.(DeliveryTargetDescriber); ok {

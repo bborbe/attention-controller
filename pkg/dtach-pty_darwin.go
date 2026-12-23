@@ -18,7 +18,7 @@ import (
 
 // OpenPTY allocates a pseudo-terminal pair on macOS sized to rows×cols.
 func OpenPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY, 0)
+	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, nil, errors.Wrap(ctx, err, "open /dev/ptmx failed")
 	}
@@ -42,7 +42,7 @@ func OpenPTY(ctx context.Context, rows, cols int) (*os.File, *os.File, error) {
 	}
 	slavePath := cString(name[:])
 	// #nosec G304 -- slavePath is the pty name the kernel returned for our own ptmx fd.
-	slaveFD, err := unix.Open(slavePath, unix.O_RDWR|unix.O_NOCTTY, 0)
+	slaveFD, err := unix.Open(slavePath, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		unix.Close(fd)
 		return nil, nil, errors.Wrapf(ctx, err, "open %s failed", slavePath)

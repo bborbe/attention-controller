@@ -5,10 +5,12 @@
 package pkg
 
 import (
+	"context"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"golang.org/x/sys/unix"
 )
 
 var _ = Describe("dtach delivery", func() {
@@ -97,6 +99,26 @@ var _ = Describe("dtach delivery", func() {
 					" 103    50 ttys007  launchd\n",
 			)
 			Expect(snap.terminalForSocket("/tmp/a.sock")).To(Equal("unknown"))
+		})
+	})
+
+	Describe("OpenPTY", func() {
+		It("opens a pty at the requested size and resizes it", func() {
+			master, slave, err := OpenPTY(context.Background(), 24, 80)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_ = master.Close()
+				_ = slave.Close()
+			}()
+			ws, err := unix.IoctlGetWinsize(int(master.Fd()), unix.TIOCGWINSZ)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(int(ws.Row)).To(Equal(24))
+			Expect(int(ws.Col)).To(Equal(80))
+			Expect(SetPTYSize(context.Background(), master, 30, 100)).To(Succeed())
+			ws, err = unix.IoctlGetWinsize(int(master.Fd()), unix.TIOCGWINSZ)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(int(ws.Row)).To(Equal(30))
+			Expect(int(ws.Col)).To(Equal(100))
 		})
 	})
 
