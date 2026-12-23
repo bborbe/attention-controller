@@ -105,6 +105,9 @@ type FailedAnswer struct {
 	AnsweredBy string `json:"answered_by,omitempty"`
 	// AnsweredAt is when the answer arrived.
 	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+	// AnswerID is the identity of the failed answer generation, so a receipt
+	// naming it can still be matched after the live answer is cleared.
+	AnswerID AnswerID `json:"answer_id,omitempty"`
 	// AttemptID names the delivery attempt that failed. ⚠️ Empty when the
 	// attempt id could not be determined; it is recorded, never invented.
 	AttemptID string `json:"attempt_id,omitempty"`
