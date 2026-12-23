@@ -40,6 +40,11 @@ const (
 	// its session record's open question — the record has moved on to another
 	// one. Closed by the question reconciler, never re-pointed at the new ask.
 	NotOpenQuestionCloseReason CloseReason = "not_open_question"
+	// WorkerExitedCloseReason is a permission card closed by the wrapper
+	// because the worker that raised it exited with the park unanswered.
+	// Accepted only on an open, unanswered permission card whose declared
+	// session does not read live — see workerExitedCloseAllowed.
+	WorkerExitedCloseReason CloseReason = "worker_exited"
 )
 
 // CloseReasons is a collection of CloseReason.
@@ -51,6 +56,7 @@ var AvailableCloseReasons = CloseReasons{
 	UnanswerableCloseReason,
 	QuestionClosedCloseReason,
 	NotOpenQuestionCloseReason,
+	WorkerExitedCloseReason,
 }
 
 // String returns the close reason as a string.

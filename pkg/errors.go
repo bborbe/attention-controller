@@ -326,6 +326,23 @@ var (
 		"manager-tier close deferred until the answer grace window elapses",
 	)
 
+	// ErrWorkerExitedCloseRefused is returned when the `worker_exited` close
+	// reason is applied to anything but an open, unanswered `permission` card.
+	// The reason names the exited-worker path only, so decision, approval, ack
+	// and message cards stay out of its reach, and an already answered card is
+	// not touched.
+	ErrWorkerExitedCloseRefused = stderrors.New(
+		"worker_exited close refused for a card that is not an open permission card",
+	)
+
+	// ErrWorkerExitedWhileLive is returned when a `worker_exited` close names a
+	// permission card whose declared `session:` liveness ref still reads live.
+	// The store cannot verify an arbitrary caller's claim that a worker exited,
+	// so it checks the one thing it can read: a live session is refused.
+	ErrWorkerExitedWhileLive = stderrors.New(
+		"worker_exited close refused while the worker session reads live",
+	)
+
 	// ErrUnansweredQuestionClose is returned when a close naming a NON-OPERATOR
 	// arm is attempted on an open, UNANSWERED card that carries `options`.
 	//

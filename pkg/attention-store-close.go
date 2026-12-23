@@ -203,6 +203,54 @@ func (a *attentionStore) CloseWithReason(
 	return a.close(ctx, itemID, "", nil, true, reason)
 }
 
+// workerExitedWhileLive refuses a `worker_exited` close whose permission card
+// declares a `session:` liveness ref that still reads live.
+//
+// ⚠️ The store cannot verify an arbitrary caller's claim that a worker exited,
+// so it checks the one fact it can read: a live session is refused. The probe
+// runs in its own read transaction, BEFORE the close write, because it reads a
+// host-local registry and must not hold bbolt's single writer lock. A card whose
+// ref is not a `session:` ref, or whose item is not an open permission card,
+// passes through to the in-transaction guards; a not-found item is left to the
+// close path's own error.
+func (a *attentionStore) workerExitedWhileLive(ctx context.Context, itemID ItemID) error {
+	var item *Item
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		stored, err := a.store.Get(ctx, tx, itemID.String())
+		if err != nil {
+			if isNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		item = stored
+		return nil
+	})
+	if err != nil {
+		return errors.Wrap(ctx, err, "read item for worker_exited liveness check failed")
+	}
+	if item == nil ||
+		item.AnswerMechanism != PermissionAnswerMechanism ||
+		item.State != OpenState ||
+		item.AnsweredAt != nil {
+		return nil
+	}
+	model, value, err := item.LivenessRef.Parse(ctx)
+	if err != nil || model != SessionLivenessModel {
+		return nil
+	}
+	if a.sessionLivenessChecker != nil && a.sessionLivenessChecker.IsLive(ctx, value) {
+		return errors.Wrapf(
+			ctx,
+			ErrWorkerExitedWhileLive,
+			"item %s names session %s which still reads live; worker_exited refused",
+			itemID,
+			value,
+		)
+	}
+	return nil
+}
+
 // close is the shared body of Close, CloseIfOpen and CloseWithReason.
 // idempotent is the ONLY difference between the first two: when it is set, an
 // item already in ClosedState ends the transaction successfully with a nil
@@ -219,6 +267,14 @@ func (a *attentionStore) close(
 	// Every write drops the cached history page: the answer it would
 	// otherwise serve predates this change.
 	defer a.historyPage.invalidate()
+	// ⚠️ The worker_exited liveness probe reads the host-local session registry,
+	// so it runs BEFORE the write transaction, never under bbolt's single writer
+	// lock (the same rule dueDefaultedKeys states for its probe).
+	if reason == WorkerExitedCloseReason {
+		if err := a.workerExitedWhileLive(ctx, itemID); err != nil {
+			return nil, err
+		}
+	}
 	// ⚠️ The attempt-counts cache is deliberately NOT invalidated here. A close
 	// writes an attempt count only for an operator dismissal of a claimless
 	// permission gate, and that write touches `LastReason` alone (plus
@@ -299,6 +355,11 @@ func (a *attentionStore) closeTarget(
 		ctx, *item, itemID, answeredBy, reason, attempt, attemptErr,
 		a.currentDateTimeGetter.Now(),
 	); err != nil {
+		return nil, false, err
+	}
+	// The worker_exited reason is scoped to an open, unanswered permission card;
+	// other card classes and answered cards stay out of its reach.
+	if err := workerExitedCloseAllowed(ctx, *item, itemID, reason); err != nil {
 		return nil, false, err
 	}
 	// A tier-manager held card's question reconciler close must wait out the
