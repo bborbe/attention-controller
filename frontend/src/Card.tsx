@@ -1,7 +1,7 @@
 import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import type { BoardItem, Item, Question } from "./types";
 import { answer, boardClient, close, flag, hide, jump, rate, speak, speakMessageID, cancel, unflag } from "./api";
-import { updateCardState, useCardState } from "./cardState";
+import { lockAnswered, updateCardState, useCardState } from "./cardState";
 import type { CardState, Note } from "./cardState";
 import { renderCardText } from "./cardText";
 import DeliveryRetry from "./DeliveryRetry";
@@ -61,6 +61,33 @@ const JUMP_ICON = (
 // A stale-card failure line is read before the board re-reads the store.
 const STALE_RELOAD_MS = 1500;
 
+// The lock text for a card the store refused with ALREADY_ANSWERED: the
+// answer is recorded (by another arm or an earlier click) but this page does
+// not know what it was, so the record names that instead of inventing a value.
+const ALREADY_ANSWERED_TEXT = "already answered";
+
+// answerTextOf renders the submitted answer the way recordAnswer renders the
+// stored one, so the local lock shows the same line the board read will show.
+function answerTextOf(entry: { kind?: string; value?: string; values?: string[] }): string {
+  if (entry.kind === "skip") return "skipped";
+  if (entry.kind === "hidden") return "hidden (handled elsewhere)";
+  if (entry.values && entry.values.length > 0) return entry.values.join(", ");
+  return entry.value ?? "";
+}
+
+function submittedAnswerText(request: Record<string, unknown>): string {
+  const answers = request.answers as
+    | { question: string; kind?: string; value?: string; values?: string[] }[]
+    | undefined;
+  if (answers && answers.length > 0) {
+    return answers.map((a) => `${a.question}: ${answerTextOf(a)}`).join(" · ");
+  }
+  const single = request.answer as
+    | { kind?: string; value?: string; values?: string[] }
+    | undefined;
+  return single ? answerTextOf(single) : "";
+}
+
 function unitsOf(item: Item): Unit[] {
   if (item.questions && item.questions.length > 0) {
     return item.questions.map((q: Question) => ({
@@ -83,7 +110,13 @@ function unitsOf(item: Item): Unit[] {
 export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const itemID = item.item_id;
   const state = useCardState(itemID, signatureOf(item));
-  const dimmed = isDimmed(item);
+  // The local answer lock: set the moment the answer POST succeeds (or answers
+  // ALREADY_ANSWERED), so a slow board read can no longer leave an answered
+  // card looking answerable. The server's own record wins once it arrives.
+  const serverDimmed = isDimmed(item);
+  const localLock = state.answered;
+  const locked = localLock !== null && !serverDimmed;
+  const dimmed = serverDimmed || locked;
   const held = isStoreHeld(item);
   const units = unitsOf(item);
   const multi = units.length > 1;
@@ -215,10 +248,22 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       const res = await answer(itemID, request);
       if (res.ok) {
         setNote({ text: "Answer sent.", error: false });
+        lockAnswered(itemID, submittedAnswerText(request));
+        // The answered filter may take the card, and its note, off the board now.
+        onClosed("Answer sent.", false);
         onChanged();
         return;
       }
       const failure = answerFailureMessage(res.status, await res.text());
+      if (failure.answered) {
+        // The answer IS recorded: lock the card now, then re-read the board so
+        // the server's record replaces the lock text.
+        setNote({ text: failure.text, error: true });
+        lockAnswered(itemID, ALREADY_ANSWERED_TEXT);
+        onClosed("This item was already answered.", false);
+        window.setTimeout(onChanged, STALE_RELOAD_MS);
+        return;
+      }
       setNote({ text: failure.text, error: true });
       if (failure.reload) {
         window.setTimeout(() => window.location.reload(), STALE_RELOAD_MS);
@@ -514,6 +559,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       className={`item risk-${risk}${dimmed ? " dimmed" : ""}`}
       data-item-id={itemID}
       data-held={held ? "true" : "false"}
+      data-answered-locally={locked ? "true" : undefined}
       data-risk={risk}
       data-blast-radius={blastRadius || undefined}
       data-producer-kind={item.producer_kind}
@@ -649,7 +695,9 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       {dimmed ? (
         <div className="record">
           <div className="record-question">{renderCardText(item.payload)}</div>
-          <div className="record-answer">answered: {recordAnswer(item)}</div>
+          <div className="record-answer">
+            answered: {locked ? localLock || ALREADY_ANSWERED_TEXT : recordAnswer(item)}
+          </div>
           {client ? <div className="record-client">client: {client}</div> : null}
         </div>
       ) : null}
