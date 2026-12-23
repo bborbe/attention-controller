@@ -337,6 +337,20 @@ type answerResult struct {
 	reason  string
 }
 
+// waitAbandon reports why the hook must stop waiting (empty when it continues).
+func (o hookOptions) waitAbandon(ctx context.Context, sessionID string) string {
+	if ctx.Err() != nil {
+		return "cancelled"
+	}
+	if attached, _ := o.Attachment.Attached(ctx, sessionID); attached {
+		return "client attached while waiting — menu renders"
+	}
+	if !o.Liveness.Alive(ctx, sessionID) {
+		return "session exited while waiting"
+	}
+	return ""
+}
+
 // waitForCard resolves the session's question card, checking attachment and
 // liveness while it waits. A client attaching (or the session exiting) abandons
 // the hook so the menu renders.
@@ -352,14 +366,8 @@ func waitForCard(
 	listed := false
 	lastGood := opts.Now()
 	for {
-		if ctx.Err() != nil {
-			return nil, "cancelled"
-		}
-		if attached, _ := opts.Attachment.Attached(ctx, input.SessionID); attached {
-			return nil, "client attached while waiting — menu renders"
-		}
-		if !opts.Liveness.Alive(ctx, input.SessionID) {
-			return nil, "session exited while waiting"
+		if reason := opts.waitAbandon(ctx, input.SessionID); reason != "" {
+			return nil, reason
 		}
 		watchdog.beat()
 		items, err := listItems(ctx, opts)
@@ -374,11 +382,11 @@ func waitForCard(
 		} else {
 			listed = true
 			lastGood = opts.Now()
-			if item, reason := selectCard(items, input, started); reason == "" {
+			item, reason := selectCard(items, input, started)
+			if reason == "" {
 				return item, ""
-			} else {
-				lastReason = reason
 			}
+			lastReason = reason
 		}
 		if !opts.Now().Before(deadline) {
 			return nil, lastReason
@@ -535,13 +543,7 @@ func waitForAnswer(
 	}
 	lastGood := opts.Now()
 	for {
-		if ctx.Err() != nil {
-			return answerResult{kind: resultAbandon}
-		}
-		if attached, _ := opts.Attachment.Attached(ctx, input.SessionID); attached {
-			return answerResult{kind: resultAbandon}
-		}
-		if !opts.Liveness.Alive(ctx, input.SessionID) {
+		if opts.waitAbandon(ctx, input.SessionID) != "" {
 			return answerResult{kind: resultAbandon}
 		}
 		watchdog.beat()
@@ -554,21 +556,27 @@ func waitForAnswer(
 		} else {
 			lastGood = opts.Now()
 		}
-		if ok {
-			if result, done := answerFromCard(fresh, input); done {
-				return result
-			}
-			if fresh.State == pkg.ClosedState && fresh.AnsweredAt == nil {
-				return answerResult{kind: resultAbandon}
-			}
+		if result, done := cardOutcome(fresh, ok, input); done {
+			return result
 		}
-		if !opts.Now().Before(deadline) {
-			return answerResult{kind: resultAbandon}
-		}
-		if !sleep(ctx, opts.PollInterval) {
+		if !opts.Now().Before(deadline) || !sleep(ctx, opts.PollInterval) {
 			return answerResult{kind: resultAbandon}
 		}
 	}
+}
+
+// cardOutcome maps one card read to a terminal result, when it is one.
+func cardOutcome(fresh *pkg.Item, ok bool, input hookInput) (answerResult, bool) {
+	if !ok {
+		return answerResult{}, false
+	}
+	if result, done := answerFromCard(fresh, input); done {
+		return result, true
+	}
+	if fresh.State == pkg.ClosedState && fresh.AnsweredAt == nil {
+		return answerResult{kind: resultAbandon}, true
+	}
+	return answerResult{}, false
 }
 
 // readCard re-reads one item through the bounded list endpoint.

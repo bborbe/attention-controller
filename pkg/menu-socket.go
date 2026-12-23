@@ -57,8 +57,8 @@ type MenuScreen struct {
 	Lines []string
 }
 
-// menuFooterToken is the footer fragment every menu draws.
-const menuFooterToken = "esc to cancel"
+// menuFooterText is the footer fragment every menu draws.
+const menuFooterText = "esc to cancel"
 
 var (
 	menuOptionRe = regexp.MustCompile(`^\s*(❯)?\s*(\d+)\.\s*(?:\[(.*?)\]\s*)?(.*)$`)
@@ -70,13 +70,7 @@ var (
 // ParseMenuScreen parses the LAST menu block drawn on the screen.
 func ParseMenuScreen(lines []string) MenuScreen {
 	screen := MenuScreen{Cursor: -1, Lines: lines}
-	footer := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], menuFooterToken) {
-			footer = i
-			break
-		}
-	}
+	footer := lastFooterLine(lines)
 	if footer < 0 {
 		return screen
 	}
@@ -85,14 +79,39 @@ func ParseMenuScreen(lines []string) MenuScreen {
 	if start < 0 {
 		start = 0
 	}
+	options, topLine, cursor, onSubmit := parseMenuRows(lines, start, footer)
+	if len(options) == 0 || topLine < 0 {
+		return screen
+	}
+	screen.Options = options
+	screen.Cursor = cursor
+	screen.OnSubmit = onSubmit
+	screen.Open = true
+	screen.Question, screen.Header = menuHeading(lines, topLine)
+	return screen
+}
+
+// lastFooterLine finds the footer line of the last menu block, or -1.
+func lastFooterLine(lines []string) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.Contains(lines[i], menuFooterText) {
+			return i
+		}
+	}
+	return -1
+}
+
+// parseMenuRows reads the option and Submit rows between start and footer.
+func parseMenuRows(lines []string, start, footer int) ([]MenuOption, int, int, bool) {
 	options := make([]MenuOption, 0, 6)
-	topOptionLine := -1
+	topLine, cursor := -1, -1
+	onSubmit := false
 	for i := start; i < footer; i++ {
 		line := lines[i]
 		if m := menuSubmitRe.FindStringSubmatch(line); m != nil {
 			if strings.TrimSpace(m[1]) != "" {
-				screen.OnSubmit = true
-				screen.Cursor = -1
+				onSubmit = true
+				cursor = -1
 			}
 			continue
 		}
@@ -104,61 +123,42 @@ func ParseMenuScreen(lines []string) MenuScreen {
 		if err != nil {
 			continue
 		}
-		option := MenuOption{
+		options = append(options, MenuOption{
 			Digit:  digit,
 			Label:  strings.TrimSpace(m[4]),
 			Ticked: strings.TrimSpace(m[3]) != "",
+		})
+		if strings.TrimSpace(m[1]) != "" {
+			cursor = len(options) - 1
 		}
-		options = append(options, option)
-		if topOptionLine < 0 {
-			topOptionLine = i
-		}
-	}
-	if len(options) == 0 || topOptionLine < 0 {
-		return screen
-	}
-	// Re-read the cursor from the option lines, since the regex above sees the
-	// cursor per line.
-	for i := start; i < footer; i++ {
-		m := menuOptionRe.FindStringSubmatch(lines[i])
-		if m == nil || strings.TrimSpace(m[1]) == "" {
-			continue
-		}
-		digit, err := strconv.Atoi(m[2])
-		if err != nil {
-			continue
-		}
-		for idx := range options {
-			if options[idx].Digit == digit {
-				screen.Cursor = idx
-			}
+		if topLine < 0 {
+			topLine = i
 		}
 	}
-	screen.Options = options
-	screen.Open = true
-	// Question: the nearest non-blank line above the TOPMOST option row.
+	return options, topLine, cursor, onSubmit
+}
+
+// menuHeading reads the question and "Ask · <header>" lines above the topmost
+// option row.
+func menuHeading(lines []string, topLine int) (string, string) {
+	question, header := "", ""
 	questionLine := -1
-	for i := topOptionLine - 1; i >= 0; i-- {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
-			continue
+	for i := topLine - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			question = trimmed
+			questionLine = i
+			break
 		}
-		screen.Question = trimmed
-		questionLine = i
-		break
 	}
-	// Header: the "Ask · <header>" line above the question.
 	for i := questionLine - 1; i >= 0; i-- {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
-			continue
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			if strings.HasPrefix(trimmed, "Ask") {
+				header = trimmed
+			}
+			break
 		}
-		if strings.HasPrefix(trimmed, "Ask") {
-			screen.Header = trimmed
-		}
-		break
 	}
-	return screen
+	return question, header
 }
 
 // ComposerText returns the text on the screen's last prompt line, or "".
@@ -174,113 +174,146 @@ func ComposerText(lines []string) string {
 
 // VTLines reconstructs a terminal screen from a raw ANSI byte stream.
 func VTLines(raw []byte, rows, cols int) []string {
+	screen := newVTScreen(rows, cols)
+	text := string(raw)
+	for i := 0; i < len(text); {
+		if text[i] == '\x1b' {
+			i += screen.handleEscape(text[i:])
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		screen.handleRune(r)
+		i += size
+	}
+	return screen.lines()
+}
+
+// vtScreen is a minimal terminal screen: cursor moves and text writes.
+type vtScreen struct {
+	rows, cols int
+	grid       [][]rune
+	row, col   int
+}
+
+func newVTScreen(rows, cols int) *vtScreen {
 	if rows <= 0 {
 		rows = 40
 	}
 	if cols <= 0 {
 		cols = 100
 	}
-	grid := make([][]rune, rows)
-	put := func(r, c int, ch rune) {
-		if r < 0 || r >= rows || c < 0 || c >= cols {
-			return
-		}
-		for len(grid[r]) <= c {
-			grid[r] = append(grid[r], ' ')
-		}
-		grid[r][c] = ch
+	return &vtScreen{rows: rows, cols: cols, grid: make([][]rune, rows)}
+}
+
+// handleEscape consumes one escape sequence and returns its byte length.
+func (s *vtScreen) handleEscape(text string) int {
+	if loc := ansiCSIRe.FindStringSubmatchIndex(text); loc != nil {
+		s.applyCSI(text[loc[4]:loc[5]], parseCSIParams(text[loc[2]:loc[3]]))
+		return loc[1]
 	}
-	clearRow := func(r int) {
-		if r >= 0 && r < rows {
-			grid[r] = nil
-		}
+	if loc := ansiOtherRe.FindStringIndex(text); loc != nil {
+		return loc[1]
 	}
-	text := string(raw)
-	row, col := 0, 0
-	for i := 0; i < len(text); {
-		ch := text[i]
-		if ch == '\x1b' {
-			if loc := ansiCSIRe.FindStringSubmatchIndex(text[i:]); loc != nil {
-				params := text[i+loc[2] : i+loc[3]]
-				cmd := text[i+loc[4] : i+loc[5]]
-				ps := make([]int, 0, 2)
-				for _, part := range strings.Split(params, ";") {
-					if n, err := strconv.Atoi(part); err == nil {
-						ps = append(ps, n)
-					}
-				}
-				p1 := func() int {
-					if len(ps) > 0 {
-						return ps[0]
-					}
-					return 1
-				}
-				switch cmd {
-				case "H":
-					if len(ps) >= 2 {
-						row, col = ps[0]-1, ps[1]-1
-					} else {
-						row, col = 0, 0
-					}
-				case "G":
-					col = p1() - 1
-				case "A":
-					row -= p1()
-				case "B":
-					row += p1()
-				case "C":
-					col += p1()
-				case "D":
-					col -= p1()
-				case "K":
-					if len(ps) > 0 && ps[0] == 2 {
-						clearRow(row)
-					} else if len(ps) > 0 && ps[0] == 0 && row >= 0 && row < rows {
-						if col < len(grid[row]) {
-							grid[row] = grid[row][:col]
-						}
-					}
-				case "J":
-					for r := row; r < rows; r++ {
-						clearRow(r)
-					}
-				}
-				if row < 0 {
-					row = 0
-				}
-				if col < 0 {
-					col = 0
-				}
-				i += loc[1]
-				continue
-			}
-			if loc := ansiOtherRe.FindStringIndex(text[i:]); loc != nil {
-				i += loc[1]
-				continue
-			}
-			i++
-			continue
-		}
-		switch ch {
-		case '\r':
-			col = 0
-			i++
-		case '\n':
-			row++
-			col = 0
-			i++
-		case '\x07':
-			i++
-		default:
-			r, size := utf8.DecodeRuneInString(text[i:])
-			put(row, col, r)
-			col++
-			i += size
+	return 1
+}
+
+// parseCSIParams parses the numeric parameters of a CSI sequence.
+func parseCSIParams(params string) []int {
+	ps := make([]int, 0, 2)
+	for _, part := range strings.Split(params, ";") {
+		if n, err := strconv.Atoi(part); err == nil {
+			ps = append(ps, n)
 		}
 	}
-	out := make([]string, rows)
-	for r := range grid {
-		out[r] = strings.TrimRight(string(grid[r]), " ")
+	return ps
+}
+
+// applyCSI applies one cursor or erase command.
+func (s *vtScreen) applyCSI(cmd string, ps []int) {
+	first := 1
+	if len(ps) > 0 && ps[0] > 0 {
+		first = ps[0]
+	}
+	switch cmd {
+	case "H":
+		if len(ps) >= 2 {
+			s.row, s.col = ps[0]-1, ps[1]-1
+		} else {
+			s.row, s.col = 0, 0
+		}
+	case "G":
+		s.col = first - 1
+	case "A":
+		s.row -= first
+	case "B":
+		s.row += first
+	case "C":
+		s.col += first
+	case "D":
+		s.col -= first
+	case "K":
+		s.eraseLine(ps)
+	case "J":
+		for r := s.row; r < s.rows; r++ {
+			s.clearRow(r)
+		}
+	}
+	if s.row < 0 {
+		s.row = 0
+	}
+	if s.col < 0 {
+		s.col = 0
+	}
+}
+
+func (s *vtScreen) eraseLine(ps []int) {
+	if len(ps) == 0 || s.row < 0 || s.row >= s.rows {
+		return
+	}
+	if ps[0] == 2 {
+		s.clearRow(s.row)
+		return
+	}
+	if ps[0] == 0 && s.col < len(s.grid[s.row]) {
+		s.grid[s.row] = s.grid[s.row][:s.col]
+	}
+}
+
+func (s *vtScreen) clearRow(row int) {
+	if row >= 0 && row < s.rows {
+		s.grid[row] = nil
+	}
+}
+
+// handleRune applies one control or printable rune.
+func (s *vtScreen) handleRune(r rune) {
+	switch r {
+	case '\r':
+		s.col = 0
+	case '\n':
+		s.row++
+		s.col = 0
+	case '\x07':
+	default:
+		s.put(r)
+	}
+}
+
+func (s *vtScreen) put(ch rune) {
+	if s.row < 0 || s.row >= s.rows || s.col < 0 || s.col >= s.cols {
+		return
+	}
+	for len(s.grid[s.row]) <= s.col {
+		s.grid[s.row] = append(s.grid[s.row], ' ')
+	}
+	s.grid[s.row][s.col] = ch
+	s.col++
+}
+
+func (s *vtScreen) lines() []string {
+	out := make([]string, s.rows)
+	for r := range s.grid {
+		out[r] = strings.TrimRight(string(s.grid[r]), " ")
 	}
 	return out
 }
@@ -494,6 +527,20 @@ func normalizeMenuLabel(label string) string {
 // menu: same question, same option set, cursor on the first option row, no
 // ticked boxes, no Other text.
 func verifyMenuScreen(screen MenuScreen, item Item, question MenuQuestion, _ []string) string {
+	if reason := verifyMenuHeading(screen, item, question); reason != "" {
+		return reason
+	}
+	if reason := verifyMenuOptions(screen, question); reason != "" {
+		return reason
+	}
+	if reason := verifyMenuUntouched(screen); reason != "" {
+		return reason
+	}
+	return verifyMenuFooter(screen, question)
+}
+
+// verifyMenuHeading checks the screen shows the card's own question and header.
+func verifyMenuHeading(screen MenuScreen, item Item, question MenuQuestion) string {
 	cardQuestion := normalizeMenuLabel(string(item.Payload))
 	if cardQuestion != "" && normalizeMenuLabel(screen.Question) != cardQuestion {
 		return "menu shows question " + strconv.Quote(screen.Question) +
@@ -504,6 +551,11 @@ func verifyMenuScreen(screen MenuScreen, item Item, question MenuQuestion, _ []s
 		return "menu header " + strconv.Quote(screen.Header) + " is not the card's tab " +
 			strconv.Quote(question.Tab)
 	}
+	return ""
+}
+
+// verifyMenuOptions checks the menu's option rows are exactly the card's.
+func verifyMenuOptions(screen MenuScreen, question MenuQuestion) string {
 	rows := screen.Options
 	if len(rows) != len(question.Labels)+1 {
 		return "menu shows " + strconv.Itoa(len(rows)) + " rows, card has " +
@@ -511,12 +563,11 @@ func verifyMenuScreen(screen MenuScreen, item Item, question MenuQuestion, _ []s
 	}
 	for i, label := range question.Labels {
 		row := rows[i]
-		rowLabel := row.Label
 		if row.IsOther || row.OtherText != "" {
 			return "menu option " + strconv.Itoa(i+1) + " is not the card's option"
 		}
-		if normalizeMenuLabel(rowLabel) != normalizeMenuLabel(label) {
-			return "menu option " + strconv.Itoa(i+1) + " is " + strconv.Quote(rowLabel) +
+		if normalizeMenuLabel(row.Label) != normalizeMenuLabel(label) {
+			return "menu option " + strconv.Itoa(i+1) + " is " + strconv.Quote(row.Label) +
 				", card has " + strconv.Quote(label)
 		}
 	}
@@ -526,7 +577,12 @@ func verifyMenuScreen(screen MenuScreen, item Item, question MenuQuestion, _ []s
 		return "menu's Other row carries text " + strconv.Quote(other.OtherText) +
 			" — the operator is using the menu"
 	}
-	for _, row := range rows {
+	return ""
+}
+
+// verifyMenuUntouched checks no ticked box and the cursor on its first option.
+func verifyMenuUntouched(screen MenuScreen) string {
+	for _, row := range screen.Options {
 		if row.Ticked {
 			return "menu already has a ticked option — the operator is using the menu"
 		}
@@ -534,6 +590,11 @@ func verifyMenuScreen(screen MenuScreen, item Item, question MenuQuestion, _ []s
 	if screen.OnSubmit || screen.Cursor != 0 {
 		return "menu cursor is not on its first option — the operator is using the menu"
 	}
+	return ""
+}
+
+// verifyMenuFooter checks the menu footer is the expected one.
+func verifyMenuFooter(screen MenuScreen, question MenuQuestion) string {
 	if !strings.Contains(screen.Footer, "to navigate") {
 		return "menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
@@ -715,23 +776,26 @@ func (c *winchCapturer) Capture(
 	sessionID, socket, tty string,
 ) (MenuScreen, error) {
 	rows, cols := c.sessionSize(ctx, tty)
-	marker := filepath.Join(c.stateDir, sessionID+".size")
-	if raw, err := os.ReadFile(marker); err == nil {
+	marker := filepath.Join(c.stateDir, safeSessionFile(sessionID)) //nolint:gosec // session id restricted to [A-Za-z0-9-]
+	if raw, err := os.ReadFile(marker); err == nil {                //nolint:gosec // marker path is confined to the state dir
 		if r, k, ok := parseSize(string(raw)); ok {
 			// Heal a width left shrunk by a killed probe: attach at the original
 			// size (a different size from the shrunk one), which redraws and sets
 			// it back.
-			c.attach(ctx, socket, r, k, k, 400*time.Millisecond)
-			rows, cols = r, k
+			if _, healErr := c.attach(ctx, socket, r, k, k, 400*time.Millisecond); healErr == nil {
+				rows, cols = r, k
+			}
 		}
-		_ = os.Remove(marker)
+		_ = os.Remove(marker) //nolint:gosec // marker path is confined to the state dir
 	}
-	_ = os.MkdirAll(c.stateDir, 0o755)
-	_ = os.WriteFile(marker, []byte(strconv.Itoa(rows)+" "+strconv.Itoa(cols)), 0o644)
+	_ = os.MkdirAll(c.stateDir, 0o750)
+	_ = os.WriteFile( //nolint:gosec // marker path is confined to the state dir
+		marker, []byte(strconv.Itoa(rows)+" "+strconv.Itoa(cols)), 0o600,
+	)
 	defer func() {
 		// Restore the original width before detaching; the attach helper's defer
 		// restores the size it was given.
-		_ = os.Remove(marker)
+		_ = os.Remove(marker) //nolint:gosec // marker path is confined to the state dir
 	}()
 	raw, err := c.attach(ctx, socket, rows, cols-1, cols, 2*time.Second)
 	if err != nil {
@@ -744,6 +808,16 @@ func (c *winchCapturer) Capture(
 	}
 	return screen, nil
 }
+
+// safeSessionFile restricts the marker file name to session-id characters.
+func safeSessionFile(sessionID string) string {
+	if sessionFileRe.MatchString(sessionID) {
+		return sessionID
+	}
+	return "invalid-session"
+}
+
+var sessionFileRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // attach opens a second dtach client at rows x cols with -r winch, captures its
 // repaint for the window, restores the size to rows x restoreCols, and detaches.
@@ -761,11 +835,40 @@ func (c *winchCapturer) attach(
 		_ = master.Close()
 		_ = slave.Close()
 	}()
-	if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
-		Row: uint16(rows), Col: uint16(cols),
-	}); err != nil {
+	if err := setPTYSize(master, rows, cols); err != nil {
 		return nil, err
 	}
+	cmd, err := startDtachAttach(socket, slave)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		restoreAndDetach(master, cmd, rows, restoreCols)
+	}()
+	return readRepaint(ctx, master, rows, restoreCols, window), nil
+}
+
+// setPTYSize sets the terminal's window size.
+func setPTYSize(file *os.File, rows, cols int) error {
+	return unix.IoctlSetWinsize(int(file.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
+		Row: clampDimension(rows), Col: clampDimension(cols),
+	})
+}
+
+// clampDimension bounds a terminal dimension to uint16.
+func clampDimension(n int) uint16 {
+	if n < 1 {
+		return 1
+	}
+	if n > 65535 {
+		return 65535
+	}
+	return uint16(n)
+}
+
+// startDtachAttach starts the second dtach client on the pty slave.
+func startDtachAttach(socket string, slave *os.File) (*exec.Cmd, error) {
+	//nolint:gosec // dtach and its flags are literals; socket comes from claude-wrapper dtach-sessions
 	cmd := exec.Command("dtach", "-a", socket, "-r", "winch")
 	cmd.Stdin = slave
 	cmd.Stdout = slave
@@ -774,30 +877,38 @@ func (c *winchCapturer) attach(
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	defer func() {
-		// Restore the session width on every path, then detach.
-		_ = unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
-			Row: uint16(rows), Col: uint16(restoreCols),
-		})
-		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGWINCH)
-		time.Sleep(250 * time.Millisecond)
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(300 * time.Millisecond):
-			_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
-		}
-	}()
-	var mu sync.Mutex
-	buf := make([]byte, 0, 4096)
+	return cmd, nil
+}
+
+// restoreAndDetach restores the original width, signals the program to redraw,
+// and ends the second client.
+func restoreAndDetach(master *os.File, cmd *exec.Cmd, rows, restoreCols int) {
+	_ = setPTYSize(master, rows, restoreCols)
+	_ = syscall.Kill(cmd.Process.Pid, syscall.SIGWINCH)
+	time.Sleep(250 * time.Millisecond)
+	_ = cmd.Process.Signal(syscall.SIGTERM)
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond):
+		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+// readRepaint reads the pty until a menu repaint is seen or the window ends.
+func readRepaint(
+	ctx context.Context,
+	master *os.File,
+	rows, cols int,
+	window time.Duration,
+) []byte {
+	var mu sync.Mutex
+	buf := make([]byte, 0, 4096)
+	go func() {
 		chunk := make([]byte, 8192)
 		for {
 			n, readErr := master.Read(chunk)
@@ -812,27 +923,30 @@ func (c *winchCapturer) attach(
 		}
 	}()
 	deadline := time.Now().Add(window)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		mu.Lock()
 		snapshot := append([]byte(nil), buf...)
 		mu.Unlock()
-		if len(snapshot) > 0 {
-			screen := ParseMenuScreen(VTLines(snapshot, rows, restoreCols))
-			if screen.Open || strings.Contains(string(snapshot), "❯") && len(snapshot) > 1500 {
-				// Enough drawn; stop waiting early.
-				break
-			}
+		if len(snapshot) > 0 && repaintComplete(snapshot, rows, cols) {
+			break
 		}
 		select {
 		case <-ctx.Done():
-			break
 		case <-time.After(60 * time.Millisecond):
 		}
 	}
 	mu.Lock()
 	out := append([]byte(nil), buf...)
 	mu.Unlock()
-	return out, nil
+	return out
+}
+
+// repaintComplete reports whether the capture already carries the repaint.
+func repaintComplete(snapshot []byte, rows, cols int) bool {
+	if ParseMenuScreen(VTLines(snapshot, rows, cols)).Open {
+		return true
+	}
+	return len(snapshot) > 1500
 }
 
 // sessionSize reads the session tty's size with TIOCGWINSZ, defaulting to 40x100.

@@ -364,7 +364,9 @@ var _ = Describe("menu-answer-hook", func() {
 		}
 		start := time.Now()
 		Expect(run(ctx, opts)).To(Succeed())
-		out := opts.Stdout.(*bytes.Buffer).String()
+		stdout, ok := opts.Stdout.(*bytes.Buffer)
+		Expect(ok).To(BeTrue())
+		out := stdout.String()
 		attempts := client.recorded()
 
 		Expect(<-exited).To(Equal(0))
