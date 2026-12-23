@@ -747,8 +747,7 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 		}
 	})
 
-	ginkgo.DescribeTable(
-		"fails on a planted match",
+	ginkgo.DescribeTable("fails on a planted match",
 		func(guardIndex int, rel, content string) {
 			root := ogNewGitFixture()
 			ogWrite(root, rel, content)
@@ -765,26 +764,14 @@ var _ = ginkgo.Describe("ownership grep guard", func() {
 				"func plant(home string) error {\n"+
 				"\treturn os.WriteFile(filepath.Join(home, \".claude\", \"state\", "+
 				"\"worker-manager\", \"x.json\"), []byte(\"{}\"), 0o600)\n}\n"),
-		ginkgo.Entry(
-			"PS matches a Python write to a non-owned state folder",
-			1,
-			"pkg/planted.py",
+		ginkgo.Entry("PS matches a Python write to a non-owned state folder", 1, "pkg/planted.py",
 			"import os\n\nwith open(os.path.expanduser(\"~/.claude/state/worker-manager/x.json\"), "+
-				"\"w\") as f:\n    f.write(\"{}\")\n",
-		),
-		ginkgo.Entry(
-			"PS matches a TypeScript write to a non-owned state folder",
-			1,
-			"web/planted.ts",
+				"\"w\") as f:\n    f.write(\"{}\")\n"),
+		ginkgo.Entry("PS matches a TypeScript write to a non-owned state folder", 1, "web/planted.ts",
 			"import { writeFileSync } from \"fs\";\n"+
-				"writeFileSync(\"/home/u/.claude/state/worker-manager/x.json\", \"{}\");\n",
-		),
-		ginkgo.Entry(
-			"PS matches a shell redirect to a non-owned state folder",
-			1,
-			"scripts/planted.sh",
-			"#!/bin/sh\necho hi > ~/.claude/state/worker-manager/x.json\n",
-		),
+				"writeFileSync(\"/home/u/.claude/state/worker-manager/x.json\", \"{}\");\n"),
+		ginkgo.Entry("PS matches a shell redirect to a non-owned state folder", 1, "scripts/planted.sh",
+			"#!/bin/sh\necho hi > ~/.claude/state/worker-manager/x.json\n"),
 		ginkgo.Entry("PF matches frontmatter parsing", 2, "pkg/planted.go",
 			"package pkg\n\nfunc ParseFrontmatter(s string) {}\n"),
 	)
