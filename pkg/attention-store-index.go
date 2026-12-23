@@ -111,6 +111,31 @@ const historyIndexKeyLayout = "2006-01-02T15:04:05.000000000Z"
 // occurrence.
 const historyIndexSeparator = "|"
 
+// attentionAnsweredAtIndexBucketName is the bucket that holds every ANSWERED
+// item keyed by `answered_at|item_id`, so the history read narrowed by an
+// `answered_at` range walks only that range instead of the whole
+// creation-ordered history index.
+//
+// ⚠️ It exists because the history index is keyed by `created_at` and an item
+// created arbitrarily long ago can be answered inside any window, so no
+// creation-time lower bound is sound — without this index the range read is a
+// whole-history walk. Like its siblings it is a STORAGE layout and not a schema
+// and is derived data, rebuildable from the items bucket.
+var attentionAnsweredAtIndexBucketName = libkv.NewBucketName("attention-answered-at-index")
+
+// answeredAtIndexMarkerKey marks the answered-at index as BUILT, with the same
+// spelling and the same reasoning as its siblings: `!` (0x21) sorts below every
+// character a real key can begin with (a time prefix starts with a digit).
+const answeredAtIndexMarkerKey = "!"
+
+// answeredAtIndexKey derives the answered-at index key: the fixed-width UTC
+// answered time, the shared separator, then the item id so two items answered in
+// one nanosecond cannot collide.
+func answeredAtIndexKey(item Item) string {
+	return item.AnsweredAt.Time().UTC().Format(historyIndexKeyLayout) +
+		historyIndexSeparator + item.ItemID.String()
+}
+
 // attentionDedupIndexBucketName is the bucket `Push` resolves duplicate
 // suppression against. It holds a copy of every item whose state is
 // `OpenState`, keyed on `producer_id` and `dedup_key` rather than on the item
@@ -236,6 +261,7 @@ func (a *attentionStore) markIndexesBuilt(ctx context.Context, tx libkv.Tx) erro
 		{a.dedupIndex, dedupIndexMarkerKey, "dedup"},
 		{a.answeredIndex, answeredIndexMarkerKey, "answered"},
 		{a.answeredByProducerIndex, answeredByProducerIndexMarkerKey, "answered-by-producer"},
+		{a.answeredAtIndex, answeredAtIndexMarkerKey, "answered-at"},
 	} {
 		if err := index.store.Add(ctx, tx, index.key, Item{}); err != nil {
 			return errors.Wrapf(ctx, err, "mark %s index built failed", index.name)
@@ -292,6 +318,12 @@ func (a *attentionStore) reconcileIndexes(
 	// id), so the generic add/remove reconcile is correct: an item whose
 	// AnsweredAt is cleared leaves the index on its next write.
 	if err := a.reconcileAnsweredByProducerIndex(ctx, tx, item); err != nil {
+		return err
+	}
+	// ⚠️ The answered-at index key is derived from AnsweredAt, which a reopen
+	// CLEARS and a re-answer rewrites — so unlike answered-by-producer it needs
+	// `previous` to remove the key the item held before this write.
+	if err := a.reconcileAnsweredAtIndex(ctx, tx, item, previous); err != nil {
 		return err
 	}
 	// ⚠️ History is the one index whose predicate is constant — every item belongs
@@ -436,8 +468,46 @@ func (a *attentionStore) removeIndexEntry(
 		); err != nil {
 			return err
 		}
+		if err := a.removeIndexKey(
+			ctx, tx, a.answeredAtIndex, answeredAtIndexKey(*item), "answered-at",
+		); err != nil {
+			return err
+		}
 	}
 	return a.removeIndexKey(ctx, tx, a.historyIndex, timeOrderedIndexKey(key, *item), "history")
+}
+
+// reconcileAnsweredAtIndex keeps the answered-at index in line with one item.
+//
+// ⚠️ The key is derived from AnsweredAt, which is NOT immutable: a reopen
+// CLEARS it and a re-answer rewrites it (an awaiting-evidence re-answer). So the
+// previous item's key is removed in the same transaction whenever it is no
+// longer the current key — an item whose answer was cleared leaves the index,
+// and an item answered at a new time moves. Add-only would strand the old key
+// and return the same item under a stale time.
+func (a *attentionStore) reconcileAnsweredAtIndex(
+	ctx context.Context,
+	tx libkv.Tx,
+	item Item,
+	previous *Item,
+) error {
+	if previous != nil && previous.AnsweredAt != nil {
+		oldKey := answeredAtIndexKey(*previous)
+		if item.AnsweredAt == nil || oldKey != answeredAtIndexKey(item) {
+			if err := a.removeIndexKey(
+				ctx, tx, a.answeredAtIndex, oldKey, "answered-at",
+			); err != nil {
+				return err
+			}
+		}
+	}
+	if item.AnsweredAt == nil {
+		return nil
+	}
+	if err := a.answeredAtIndex.Add(ctx, tx, answeredAtIndexKey(item), item); err != nil {
+		return errors.Wrap(ctx, err, "add answered-at index entry failed")
+	}
+	return nil
 }
 
 // removeIndexKey removes one key from one index, tolerating its absence — a

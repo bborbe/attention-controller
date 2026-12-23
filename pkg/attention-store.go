@@ -1198,4 +1198,16 @@ type HistoryFilter struct {
 	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
 	// `dnfc19wabg5s2` as well.
 	RequestID string
+	// AnsweredFrom keeps items whose `answered_at` is at or after this instant
+	// (inclusive). An unanswered item carries no `answered_at` and never matches
+	// a time-narrowed read. Absent means unbounded on the lower side.
+	AnsweredFrom *libtime.DateTime
+	// AnsweredTo keeps items whose `answered_at` is at or before this instant
+	// (inclusive). Absent means unbounded on the upper side.
+	//
+	// ⚠️ The pair is what lets a caller read one answered window without walking
+	// the whole creation-ordered history: the read walks the answered_at index
+	// instead, so a card created long before the window but answered inside it is
+	// still returned.
+	AnsweredTo *libtime.DateTime
 }
