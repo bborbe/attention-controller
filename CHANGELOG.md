@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.176.0
 
 - feat: **the history endpoint filters by `answered_at`, served from a new answered_at-ordered index.** `GET /api/1.0/attention/history` accepts `answered_at_from` and `answered_at_to` (ISO-8601, both inclusive; invalid value -> 400), additive to the existing parameters; unanswered cards never match. A time-narrowed read walks `attention-answered-at-index` instead of the whole creation-ordered history, so a 7-day window is bounded and a card created before the window but answered inside it is still returned. The index is maintained in the same transaction as the item (re-answer moves the key, reopen/clear removes it) and built lazily in batches that release the write lock between batches; a filtered read arriving mid-build answers 503 with `Retry-After`, never a partial page. The pinned `misroute-target-probe.py` requests the filtered read (counting rule unchanged). Tests: `pkg/attention-store-history-answered-at_internal_test.go`, `pkg/handler/attention-history-answered-at_test.go`. Change set: `pkg/attention-error-codes.go`, `pkg/attention-history-filter.go`, `pkg/attention-history-page-cache.go`, `pkg/attention-store-history-page.go`, `pkg/attention-store-history-answered-at.go`, `pkg/attention-store-impl.go`, `pkg/attention-store-index.go`, `pkg/attention-store.go`, `pkg/handler/attention-history.go`, `CHANGELOG.md`. Task: ccd16793-5a50-43e4-b855-75fb8bc2a227
 
