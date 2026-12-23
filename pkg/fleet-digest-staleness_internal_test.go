@@ -240,9 +240,21 @@ var _ = Describe("fleet digest staleness checker", func() {
 
 	Describe("default wiring", func() {
 		It("builds the job with the in-process checker", func() {
-			job, err := NewDefaultFleetDigestNotifyJob(ctx)
+			job, err := NewDefaultFleetDigestNotifyJob(ctx, "/vaults/private-personal")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(job).NotTo(BeNil())
+		})
+	})
+
+	Describe("fleetDigestWriteScript", func() {
+		It("resolves the write script from the vault directory", func() {
+			Expect(fleetDigestWriteScript("/vaults/private-personal")).
+				To(Equal("/vaults/private-personal/.claude/scripts/trading-api-write.sh"))
+		})
+
+		It("returns an empty path when no vault directory is configured", func() {
+			Expect(fleetDigestWriteScript("")).To(BeEmpty())
+			Expect(fleetDigestWriteScript("   ")).To(BeEmpty())
 		})
 	})
 
