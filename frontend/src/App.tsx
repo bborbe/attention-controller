@@ -4,7 +4,15 @@ import { fetchBoard, seen, subscribeItems, takePrefetchedBoard } from "./api";
 import Card from "./Card";
 import DeliveryBadge from "./DeliveryBadge";
 import { useHeldAnswer } from "./useHeldAnswer";
-import { pruneCardStates, syncSignature, updateCardState } from "./cardState";
+import {
+  beginBoardRead,
+  isAnswerLocked,
+  pruneCardStates,
+  settleAnsweredLock,
+  syncSignature,
+  updateCardState,
+  useAnswerLocks,
+} from "./cardState";
 import { createBoardLoader } from "./boardLoader";
 import type { BoardLoader } from "./boardLoader";
 import { answerFailureMessage, hiddenByHideLevel, isDimmed, signatureOf } from "./itemView";
@@ -104,16 +112,21 @@ export default function App() {
 
   // One loader per board: at most one read in flight plus one trailing re-read,
   // and a response older than the last applied one is dropped (boardLoader.ts).
+  const readSeqRef = useRef(0);
   const loaderRef = useRef<BoardLoader | null>(null);
   if (loaderRef.current === null) {
     loaderRef.current = createBoardLoader<BoardItem[]>({
       // The first read consumes the fetch main.tsx started before React mounted.
-      read: () => takePrefetchedBoard() ?? fetchBoard(),
+      read: () => {
+        readSeqRef.current = beginBoardRead();
+        return takePrefetchedBoard() ?? fetchBoard();
+      },
       apply: (next) => {
         const ids = new Set<string>();
         for (const item of next) {
           ids.add(item.item_id);
           syncSignature(item.item_id, signatureOf(item));
+          settleAnsweredLock(item.item_id, isDimmed(item), readSeqRef.current);
           // The board records that it painted a card, once: before any
           // answered/flag filter parks it, but only for the kind view's rows —
           // a card the kind view withholds was never painted.
@@ -158,6 +171,7 @@ export default function App() {
     [load],
   );
 
+  useAnswerLocks();
   const { held, decide, undo, cancelIfAnswered } = useHeldAnswer(load, onHeldFailed);
   heldIDRef.current = held ? held.itemID : null;
 
@@ -201,12 +215,14 @@ export default function App() {
   // The rows the three-level control has something to act on: every card the
   // control can hide (store-held or submitted), independent of the current
   // level and the other filters.
-  const hideableCount = items.filter(isDimmed).length;
+  const hideableCount = items.filter((item) => isDimmed(item) || isAnswerLocked(item.item_id)).length;
 
   const visible = items.filter((item) => {
     const flagged = !!item.flagged_at;
     if (held && item.item_id === held.itemID) return false;
     if (hiddenByHideLevel(item, filters.hide)) return false;
+    // Answered on this page, not yet in a board read: hidden like any answered card.
+    if (filters.hide !== "none" && isAnswerLocked(item.item_id)) return false;
     if (filters.flagsOn && flagged) return false;
     if (filters.hiddenOn && item.hidden_at) return false;
     if (!kindMatches(item)) return false;
@@ -265,7 +281,7 @@ export default function App() {
     <div>
       <div className="board-header">
         <h1>Attention</h1>
-        <DeliveryBadge items={items} />
+        <DeliveryBadge items={items} onChanged={load} />
       </div>
       <div className="board-controls">
         <a className="board-filter" href={kindHref} data-board-kind data-all-kinds={kindAll}>

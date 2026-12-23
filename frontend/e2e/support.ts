@@ -144,6 +144,24 @@ export async function answerViaAPI(
   expect(res.status(), `answer failed: ${await res.text()}`).toBeLessThan(300);
 }
 
+// allowAsOperator answers an operator-only permission card the way the board
+// does: with the token the page carries. Any other arm is refused with
+// OPERATOR_TIER_LOWER_ARM.
+export async function allowAsOperator(
+  request: APIRequestContext,
+  st: State,
+  itemID: string,
+): Promise<void> {
+  const html = await (await request.get(`${st.baseURL}/`)).text();
+  const token = /name="board-token"\s+content="([^"]+)"/.exec(html)?.[1];
+  expect(token, "the board page carries no board token").toBeTruthy();
+  const res = await request.post(`${st.baseURL}/api/1.0/attention/${itemID}/answer`, {
+    headers: { "X-Board-Token": token as string },
+    data: { answered_by: "attention-board", decision: "allow" },
+  });
+  expect(res.status(), `held answer failed: ${await res.text()}`).toBeLessThan(300);
+}
+
 export async function flagViaAPI(
   request: APIRequestContext,
   st: State,

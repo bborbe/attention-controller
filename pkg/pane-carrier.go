@@ -118,6 +118,10 @@ type PaneDelivery struct {
 	//
 	// Empty renders no stamp, as every delivery before this field did.
 	AnswerStamp string
+	// AnswerID is the immutable identity of the answer generation this delivery
+	// carries, so a transport or receipt can name the decision without relying
+	// on the rendered timestamp. Empty for a pre-change answer.
+	AnswerID AnswerID
 	// PriorAttempt reports whether a durable delivery record says an arm already
 	// looked at this answer (status retrying or failed — never
 	// never_attempted / pre_trail_unknown, which mean no arm has looked).
