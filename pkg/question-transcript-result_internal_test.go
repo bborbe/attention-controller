@@ -7,8 +7,10 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -245,6 +247,66 @@ var _ = Describe("questionTranscriptChecker", func() {
 			syntheticCard("", "Which one?", "2026-12-23T12:05:00Z"),
 		)
 		Expect(ended).To(BeFalse())
+	})
+
+	It("is race-free when the transcript grows while readers check it", func() {
+		root := GinkgoT().TempDir()
+		projectDir := filepath.Join(root, "project")
+		Expect(os.MkdirAll(projectDir, 0o750)).To(Succeed())
+		path := filepath.Join(projectDir, sessionID+".jsonl")
+		base := `{"type":"assistant","timestamp":"2026-11-03T14:40:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-race-open","name":"AskUserQuestion","input":{"questions":[{"question":"Race question?"}]}}]}}` + "\n"
+		Expect(os.WriteFile(path, []byte(base), 0o600)).To(Succeed())
+		checker := NewQuestionTranscriptChecker(
+			NewTranscriptReader(root),
+			transcriptTestLiveness{live: true},
+		)
+		asked := libtime.DateTime(time.Date(2026, 11, 3, 14, 40, 0, 0, time.UTC))
+		item := Item{
+			ItemID:      "card-race",
+			ProducerID:  ProducerID(sessionID),
+			LivenessRef: LivenessRef("session:" + sessionID),
+			AskTool:     AskUserQuestionTool,
+			Payload:     "Race question?",
+			AskedAt:     &asked,
+			State:       OpenState,
+		}
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(stop)
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				return
+			}
+			defer func() { _ = file.Close() }()
+			for i := 0; i < 200; i++ {
+				_, _ = file.WriteString(fmt.Sprintf(
+					`{"type":"assistant","timestamp":"2026-11-03T14:40:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-race-%d","name":"AskUserQuestion","input":{"questions":[{"question":"Race question?"}]}}]}}`+"\n",
+					i,
+				))
+				_, _ = file.WriteString(fmt.Sprintf(
+					`{"type":"user","timestamp":"2026-11-03T14:40:00.500Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-race-%d","is_error":true,"content":"some wording"}]}}`+"\n",
+					i,
+				))
+			}
+		}()
+		for r := 0; r < 4; r++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						_, _ = checker.QuestionEnded(context.Background(), item)
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	})
 })
 

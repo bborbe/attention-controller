@@ -30,6 +30,8 @@ import (
 	"github.com/golang/glog"
 )
 
+//counterfeiter:generate -o ../mocks/question-ended-checker.go --fake-name QuestionEndedChecker . QuestionEndedChecker
+
 // QuestionEndedChecker reports whether a question card's question has provably
 // ended, and the close reason that names how.
 //
@@ -125,7 +127,7 @@ func (c *questionTranscriptChecker) transcriptResult(
 		)
 		return "", false
 	}
-	entry, err := c.scanner.read(path)
+	result, ok, err := c.scanner.lookup(path, item)
 	if err != nil {
 		glog.Warningf(
 			"question-transcript: read %s failed for item %s: %v (keeping open)",
@@ -135,7 +137,6 @@ func (c *questionTranscriptChecker) transcriptResult(
 		)
 		return "", false
 	}
-	result, ok := entry.lookup(item)
 	if !ok {
 		return "", false
 	}
@@ -208,26 +209,30 @@ func newQuestionTranscriptEntry() *questionTranscriptEntry {
 	}
 }
 
-// read returns the parsed entry for path, reading only lines appended since
-// the last call. An unreadable file returns an error and never a partial entry
-// presented as complete.
-func (s *questionTranscriptScanner) read(path string) (*questionTranscriptEntry, error) {
+// lookup reads any lines appended to path since the last call and resolves
+// item against the entry, all under the scanner mutex. The entry is never
+// returned: a caller that read it after the lock was released would race a
+// concurrent reader that is appending to its maps.
+func (s *questionTranscriptScanner) lookup(
+	path string,
+	item Item,
+) (questionTranscriptResult, bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return questionTranscriptResult{}, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry := s.entryFor(path, info.Size())
-	if entry.isFresh(info.Size(), info.ModTime()) {
-		return entry, nil
+	if !entry.isFresh(info.Size(), info.ModTime()) {
+		if err := entry.readMore(path); err != nil {
+			return questionTranscriptResult{}, false, err
+		}
+		entry.statSize = info.Size()
+		entry.mtime = info.ModTime()
 	}
-	if err := entry.readMore(path); err != nil {
-		return nil, err
-	}
-	entry.statSize = info.Size()
-	entry.mtime = info.ModTime()
-	return entry, nil
+	result, ok := entry.lookup(item)
+	return result, ok, nil
 }
 
 // entryFor returns the cached entry for path, creating it and evicting an

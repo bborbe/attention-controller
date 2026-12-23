@@ -27,6 +27,18 @@ func (o questionEndedCheckerOption) applyAttentionStoreOption(store *attentionSt
 // questionEndedReasonAtAnswer runs the question-ended check before Answer
 // accepts the write. It returns "" when no check is wired, the card is not an
 // unanswered AskUserQuestion card, or the question is still open.
+//
+// Time-of-check/time-of-use: the transcript check runs BEFORE the answer
+// transaction, so a question can end (or another arm can answer the card)
+// between this read and the commit. That window is accepted rather than closed
+// by a second check inside the transaction: the transaction's own
+// answerTransitionAllowed guard refuses an already-answered or closed card
+// (the second answer never overwrites the first), and a question that ends
+// just after the check is handled by the existing delivery path (the arm sees
+// the menu gone and records the failed/held outcome). A second transcript read
+// inside the Bolt transaction would put file I/O and the scanner lock on the
+// store's write path for a race whose worst case is one answer that the
+// delivery arm reports as not delivered.
 func (a *attentionStore) questionEndedReasonAtAnswer(
 	ctx context.Context,
 	itemID ItemID,

@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	stderrors "errors"
+	"sync"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libkv "github.com/bborbe/kv"
@@ -24,6 +25,25 @@ type endedQuestionChecker struct {
 }
 
 func (c endedQuestionChecker) QuestionEnded(_ context.Context, _ pkg.Item) (pkg.CloseReason, bool) {
+	return c.reason, c.ended
+}
+
+type switchableEndedChecker struct {
+	mu     sync.Mutex
+	reason pkg.CloseReason
+	ended  bool
+}
+
+func (c *switchableEndedChecker) set(reason pkg.CloseReason, ended bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reason = reason
+	c.ended = ended
+}
+
+func (c *switchableEndedChecker) QuestionEnded(_ context.Context, _ pkg.Item) (pkg.CloseReason, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.reason, c.ended
 }
 
@@ -145,5 +165,60 @@ var _ = Describe("Answer on a question that already ended", func() {
 			answered.State,
 		).To(Equal(pkg.OpenState), "a live question holds the answer for delivery")
 		Expect(answered.AnsweredAt).NotTo(BeNil())
+	})
+
+	It("keeps an already-answered card unchanged and refuses a second answer", func() {
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		db2, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db2.Close()).To(BeNil())
+		})
+		checker := &switchableEndedChecker{}
+		guardStore := pkg.NewAttentionStore(
+			db2,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+			pkg.WithQuestionEndedChecker(checker),
+		)
+		item, err := guardStore.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     "session:session-a",
+			DedupKey:        "question-guard",
+			InterruptClass:  pkg.PickInterruptClass,
+			Payload:         "Pick a color?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			AskTool:         pkg.AskUserQuestionTool,
+			QuestionID:      "tu-guard",
+			Options:         pkg.AnswerOptions{{Label: "Red"}, {Label: "Green"}},
+		})
+		Expect(err).To(BeNil())
+
+		first, err := guardStore.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Red"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(first.AnsweredAt).NotTo(BeNil())
+
+		checker.set(pkg.QuestionTimedOutCloseReason, true)
+		_, err = guardStore.Answer(
+			ctx, item.ItemID, "attention-board", "", "",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Green"}, nil, nil,
+		)
+		Expect(err).NotTo(BeNil(), "a second answer must not overwrite the first")
+
+		stored, err := guardStore.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.State).To(Equal(pkg.OpenState))
+		Expect(stored.AnsweredAt).NotTo(BeNil())
+		Expect(stored.Answer).NotTo(BeNil())
+		Expect(stored.Answer.Value).To(Equal("Red"))
+		Expect(stored.AnswerDelivery).NotTo(Equal(pkg.FailedClosedAnswerDelivery))
+		Expect(stored.CloseReason).To(BeEmpty())
 	})
 })
