@@ -8,9 +8,12 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.174.0
+## Unreleased
 
 - perf: **the ownership grep guard resolves each token against a cached per-file function index and cached assignment lookups instead of recompiling a regex and re-reading every `.go` file in the directory per token, so its spec run drops from ~295 s to seconds and the required `test` job finishes well inside its 15-minute limit.** Behaviour is unchanged: the same planted matches still fail, the same clean tree still passes, and the uncached `-count=1` `git grep` run stays. Change set: `ownership_grep_guard_test.go`, `CHANGELOG.md`. Task: cdac4da9-470b-425a-a308-086cc725bdf4
+
+## v0.174.0
+
 - feat: **every answer carries an immutable `answer_id`, generated when the decision is committed and kept through retries and transports; a revised answer gets a new id.** `Item.AnswerID` is set in the same transaction that stamps `AnsweredAt` for a fresh answer generation (`item.AnsweredAt == nil || priorState == AwaitingEvidenceState`) and kept on the delivery arm's non-first write; `FailedAnswer.AnswerID` preserves the failed generation's id, `reopenItem` clears the live id, `PendingDelivery.AnswerID` is copied at write and survives retry/rearm, and `PaneDelivery.AnswerID` carries it to the transport. Tests: `pkg/answer-id_test.go`. Task: 4f738530-d2bf-4f27-bc78-bb61c7571e04
 - fix: **an answered card locks and leaves the board as soon as the store records the answer, instead of after the next board read.** On 2026-12-23 board reads took 5 to 24 s, so an answered card kept its controls, stayed under "Hide all answered" for 45 s, and a second click got `409 ALREADY_ANSWERED`.
 - feat: **the delivery badge separates lost answers from ones still retrying, shows the recorded answer on each, and offers Clear per entry plus "Clear all older than 24 h" for lost ones.** Clear closes the card as its corner X does; nothing is cleared automatically.
