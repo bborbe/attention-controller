@@ -81,28 +81,31 @@ func NewQuestionReconcileJob(
 	store QuestionReconcileStore,
 	records SessionRecordStore,
 	projector SessionRecordProjector,
+	questionEnded QuestionEndedChecker,
 	clock libtime.CurrentDateTime,
 	interval libtime.Duration,
 	grace libtime.Duration,
 ) run.Func {
 	job := &questionReconcileJob{
-		store:     store,
-		records:   records,
-		projector: projector,
-		clock:     clock,
-		interval:  interval,
-		grace:     grace,
+		store:         store,
+		records:       records,
+		projector:     projector,
+		questionEnded: questionEnded,
+		clock:         clock,
+		interval:      interval,
+		grace:         grace,
 	}
 	return job.run
 }
 
 type questionReconcileJob struct {
-	store     QuestionReconcileStore
-	records   SessionRecordStore
-	projector SessionRecordProjector
-	clock     libtime.CurrentDateTime
-	interval  libtime.Duration
-	grace     libtime.Duration
+	store         QuestionReconcileStore
+	records       SessionRecordStore
+	projector     SessionRecordProjector
+	questionEnded QuestionEndedChecker
+	clock         libtime.CurrentDateTime
+	interval      libtime.Duration
+	grace         libtime.Duration
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -138,6 +141,15 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 	for _, item := range items {
 		if ctx.Err() != nil {
 			return
+		}
+		if item.State == OpenState && j.questionEnded != nil {
+			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
+				checked++
+				if didClose {
+					closed++
+				}
+				continue
+			}
 		}
 		candidate, didClose := j.reconcile(ctx, item)
 		if candidate {

@@ -44,6 +44,22 @@ describe("answerFailureMessage", () => {
     expect(failure.reload).toBe(false);
   });
 
+  it("re-reads and names the reason when the question is already over", () => {
+    const failure = answerFailureMessage(
+      409,
+      JSON.stringify({
+        error: {
+          code: "QUESTION_ENDED",
+          details: { reason: "question_timed_out" },
+        },
+      }),
+    );
+    expect(failure.stale).toBe(true);
+    expect(failure.reload).toBe(false);
+    expect(failure.text).toContain("not delivered");
+    expect(failure.text).toContain("question_timed_out");
+  });
+
   it("leaves an unrelated failure to the raw body", () => {
     const failure = answerFailureMessage(500, "boom");
     expect(failure.stale).toBe(false);

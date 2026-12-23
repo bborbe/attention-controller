@@ -30,6 +30,11 @@ import (
 // `failed_closed` card carries.
 const QuestionEndedCarrier = "watcher:question-ended"
 
+// AnswerQuestionEndedCarrier names the attempt record written when an answer
+// arrives for a question that is already over: the board click was refused, so
+// the record says the answer was never attempted on the wire.
+const AnswerQuestionEndedCarrier = "answer:question-ended"
+
 // CloseUndeliveredQuestionEnded closes a HELD card (open with answered_at set)
 // whose question provably ended before its answer could be delivered.
 //
@@ -71,7 +76,7 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 		if !closeable {
 			return nil
 		}
-		return a.applyQuestionEndedClose(ctx, tx, item, reason)
+		return a.applyQuestionEndedClose(ctx, tx, item, reason, QuestionEndedCarrier)
 	})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "close undelivered question-ended card failed")
@@ -135,6 +140,7 @@ func (a *attentionStore) applyQuestionEndedClose(
 	tx libkv.Tx,
 	item *Item,
 	reason CloseReason,
+	carrier string,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	item.AnswerDelivery = FailedClosedAnswerDelivery
@@ -154,7 +160,7 @@ func (a *attentionStore) applyQuestionEndedClose(
 	if err := a.countLostAnswer(ctx, tx, item); err != nil {
 		return err
 	}
-	return a.recordQuestionEndedAttempt(ctx, tx, item, reason, now)
+	return a.recordQuestionEndedAttempt(ctx, tx, item, reason, now, carrier)
 }
 
 // recordQuestionEndedAttempt writes the terminal delivery record for a held
@@ -171,11 +177,12 @@ func (a *attentionStore) recordQuestionEndedAttempt(
 	item *Item,
 	reason CloseReason,
 	now libtime.DateTime,
+	carrier string,
 ) error {
 	attemptReason := "question ended before the answer was delivered (" + reason.String() + ")"
 	attempt := DeliveryAttempt{
 		ItemID:      item.ItemID,
-		Carrier:     QuestionEndedCarrier,
+		Carrier:     carrier,
 		Outcome:     FailedOutcome,
 		AttemptedAt: now,
 		Reason:      attemptReason,
@@ -200,7 +207,7 @@ func (a *attentionStore) recordQuestionEndedAttempt(
 	glog.V(2).Infof(
 		"job=attention-watcher action=close_question_ended item=%s carrier=%s reason=%q",
 		item.ItemID,
-		QuestionEndedCarrier,
+		carrier,
 		attemptReason,
 	)
 	return nil

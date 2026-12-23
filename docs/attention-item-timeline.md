@@ -110,6 +110,35 @@ A HELD card (open + `answered_at`) whose question provably ended — the session
 **A gate-already-resolved permission answer is `held`, not `delivered`.** When the wrapper reports the gate already resolved (`DeliveryResolved`), the permission arm records `held` (`pkg/headless-answer.go`): the verdict only proves the wrapper holds no pending question — the gate can vanish via timeout auto-deny or another decision without this card's answer reaching the worker (measured 2026-12-17 on item `46a10ea7…`: the auto-mode classifier accepted the tool at 17:38:13.405Z, 29 s before the store answer landed at 17:38:42.263Z). Recording `delivered` there would suppress the question-ended close's `failed` record for a lost answer; the held card still closes `failed_closed` with a `failed` attempt. `delivered` is reserved for provable delivery (a `supervisor:permission-answer-poll` / board-delivery delivered attempt).
 
 
+### Question cards close on transcript evidence when no hook event fires
+
+A refused AskUserQuestion menu (a PreToolUse hook denies it), an Esc/Ctrl+C
+cancel and a timed-out wrapper gate fire no PostToolUse and no
+PostToolUseFailure: measured on Claude Code 2.1.357, a refusal emits
+`PreToolUse` then `Stop`, and a cancel emits nothing after `PermissionRequest`.
+The harness always writes the `tool_result` for the AskUserQuestion `tool_use`
+into the session transcript — refusal, cancel, timeout, normal answer — and a
+still-open menu has none.
+
+The question reconciler (15 s pass) and the answer path both consult the
+transcript for the card's `tool_use_id` (or, for a card whose id is the hook
+open-line id, the AskUserQuestion call matching its question text and
+`asked_at`). The existence of the `tool_result` is the close decision; its text
+only picks the reason: `question_refused`, `question_cancelled`,
+`question_timed_out`, `question_answered_elsewhere` (manager/operator answer via
+supervisor), `question_closed` (normal answer), `question_ended` (unknown
+wording). A session positively gone (SessionEnd, or a hard kill with none)
+closes as `question_session_ended`. A still-open menu has no result and stays
+open however long it waits; an unreadable transcript or registry keeps the card
+open and logs it — time alone never closes a card.
+
+An answer arriving after the question already ended is not delivered: the card
+closes `failed_closed` with the reason, the attempt record carries the refusal
+under carrier `answer:question-ended`, and the answer route returns
+`QUESTION_ENDED` with the reason so the board tells the operator the click was
+not delivered. A card that already has an operator answer is never overwritten
+by this path; a delivered answer keeps its delivery outcome.
+
 ## Pending delivery (Phase B)
 
 An accepted answer is also written as a durable **pending-delivery record** in the same transaction as the answer (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`), keyed by `item_id` and carrying `target_session` (`ListPendingBySession` returns the waiting entries for one session). The record carries `item_id`, `target_session`, `status` (`waiting`, `delivered`, `cancelled`, `expired_before_delivery`), `reason_code`, `reason`, `next_attempt_at`, `expires_at` and the answer generation's `answered_at`.

@@ -522,6 +522,24 @@ func closeFixtures() []fixture {
 			},
 		},
 		{
+			name:    "session-end-question-gate",
+			payload: `{"session_id":"s1","hook_event_name":"SessionEnd"}`,
+			seed: map[string]string{
+				"s1.open.json": `{"item_id":"i1","session_id":"s1","kind":"question",` +
+					`"tool_name":"AskUserQuestion",` +
+					`"cleared_by":{"event":["PostToolUse","PostToolUseFailure","SessionEnd"],` +
+					`"tool":"AskUserQuestion"}}`,
+			},
+		},
+		{
+			name:    "session-end-agent-mismatch",
+			payload: `{"session_id":"s1","hook_event_name":"SessionEnd"}`,
+			seed: map[string]string{
+				"s1.open.json": `{"item_id":"i1","session_id":"s1","kind":"question",` +
+					`"agent_id":"a1","cleared_by":{"event":"SessionEnd"}}`,
+			},
+		},
+		{
 			name:    "unknown-event",
 			payload: `{"session_id":"s1","hook_event_name":"Whatever"}`,
 			seed: map[string]string{

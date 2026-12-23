@@ -56,6 +56,15 @@ var (
 	// route its own answer anyway.
 	ErrAlreadyAnswered = stderrors.New("item already answered")
 
+	// ErrQuestionEnded is returned by Answer when the question the card stands
+	// for has provably ended before the answer arrived — its transcript holds a
+	// tool_result for the AskUserQuestion call, or the session is gone. The
+	// store closes the card failed_closed, records the failed attempt and
+	// returns this error so the board tells the operator the click was not
+	// delivered. It is deliberately not ErrAlreadyAnswered: no answer was
+	// accepted, and the operator's fix is to answer in the terminal.
+	ErrQuestionEnded = stderrors.New("question ended")
+
 	// ErrAlreadyEscalated is returned when an escalation write loses the
 	// compare-and-set: another session stamped the item first. The loser reads
 	// back EscalatedBy and reports who holds it; it must not stamp over it,
@@ -412,3 +421,17 @@ var (
 func isNotFound(err error) bool {
 	return errors.Is(err, libkv.ErrKeyNotFound) || errors.Is(err, libkv.ErrBucketNotFound)
 }
+
+// QuestionEndedError carries the close reason a refused raced answer names.
+// It unwraps to ErrQuestionEnded so callers match on the sentinel.
+type QuestionEndedError struct {
+	Reason CloseReason
+}
+
+// Error renders the refusal with the close reason.
+func (e *QuestionEndedError) Error() string {
+	return "question already ended (" + e.Reason.String() + ")"
+}
+
+// Unwrap reports ErrQuestionEnded.
+func (e *QuestionEndedError) Unwrap() error { return ErrQuestionEnded }

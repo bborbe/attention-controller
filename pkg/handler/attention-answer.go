@@ -218,7 +218,7 @@ func handleAttentionAnswer(
 		pkg.AnswerRoute{RequestID: request.RequestID, Policy: request.Policy},
 	)
 	if err != nil {
-		return wrapAnswerError(ctx, err, itemID, store)
+		return wrapStoreAnswerError(ctx, err, itemID, store)
 	}
 	if err := libhttp.SendJSONResponse(ctx, resp, item, http.StatusOK); err != nil {
 		return errors.Wrap(ctx, err, "send response failed")

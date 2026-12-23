@@ -169,7 +169,7 @@ export function answerFailureMessage(
 ): { text: string; stale: boolean; reload: boolean; answered: boolean } {
   try {
     const envelope = JSON.parse(body) as {
-      error?: { code?: string; details?: { closed_at?: string } };
+      error?: { code?: string; details?: { closed_at?: string; reason?: string } };
     };
     const failure = envelope?.error;
     if (failure?.code === "ITEM_CLOSED") {
@@ -189,6 +189,17 @@ export function answerFailureMessage(
         reload: false,
         answered: true,
         text: "This item was already answered. Returning to the queue to show what was recorded.",
+      };
+    }
+    if (failure?.code === "QUESTION_ENDED") {
+      const reason = failure.details?.reason ?? "";
+      return {
+        stale: true,
+        reload: false,
+        answered: false,
+        text: reason
+          ? `This question is already over (${reason}) - your answer was not delivered. Returning to the queue.`
+          : "This question is already over - your answer was not delivered. Returning to the queue.",
       };
     }
   } catch {

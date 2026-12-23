@@ -36,6 +36,13 @@ const (
 	// answered the item first.
 	ErrorCodeAlreadyAnswered = "ALREADY_ANSWERED"
 
+	// ErrorCodeQuestionEnded is the code a caller receives when it answers a
+	// question card whose question is already over — its transcript holds a
+	// tool_result for the AskUserQuestion call, or its session is gone. The
+	// answer was not delivered; the card was closed failed_closed and the
+	// attempt record carries the refusal with its reason.
+	ErrorCodeQuestionEnded = "QUESTION_ENDED"
+
 	// ErrorCodeItemClosed is the code an arm receives when it answers an item
 	// that left the queue between the render and the answer — the
 	// render-snapshot race. The item was real and open when the arm drew it; the
