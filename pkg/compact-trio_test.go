@@ -74,6 +74,13 @@ func (w *trioWriter) ListPanes(_ context.Context) (map[int]pkg.Pane, error) {
 
 func (w *trioWriter) SessionTTY(_ context.Context, _ string) string { return "" }
 
+func (w *trioWriter) SessionTTYLookup(
+	_ context.Context,
+	_ string,
+) (string, pkg.SessionTTYState) {
+	return "", pkg.SessionTTYNoTerminal
+}
+
 func (w *trioWriter) SessionPane(_ context.Context, _ string) pkg.SessionPaneResult {
 	return pkg.SessionPaneResult{}
 }

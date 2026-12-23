@@ -219,6 +219,8 @@ func NewPaneCarrier(
 		submitWaitPolls:    defaultSubmitWaitPolls,
 		submitAttempts:     defaultSubmitAttempts,
 		enterSettle:        defaultEnterSettle,
+		ttyLookupSyncWait:  defaultTTYLookupSyncWait,
+		ttyLookupBound:     ttyLookupBound,
 	}
 }
 
@@ -243,7 +245,47 @@ type paneCarrier struct {
 	typedLines PaneTypedLineStore
 	// typedRestored reports that the durable records have been loaded once.
 	typedRestored bool
+	// ttyLookupMu guards the retry lookup state below.
+	ttyLookupMu sync.Mutex
+	// ttyResults holds a result the background retry loop proved after the
+	// delivery attempt that started it had already returned a retry verdict.
+	// Consumed once, so a stale tty is never reused past the attempt that
+	// earned it.
+	ttyResults map[string]ttyLookupResult
+	// ttyRuns tracks the single-flight background lookup per session.
+	ttyRuns map[string]*ttyLookupRun
+	// ttyLookupSyncWait is how long a delivery attempt waits for the first
+	// lookup attempt before returning a retry verdict. Field-driven so a spec
+	// can set it to zero.
+	ttyLookupSyncWait time.Duration
+	// ttyLookupBound bounds the whole retry loop (3 attempts, 2 s each).
+	ttyLookupBound time.Duration
 }
+
+// ttyLookupResult is one completed terminal lookup.
+type ttyLookupResult struct {
+	tty   string
+	state SessionTTYState
+}
+
+// ttyLookupRun is one single-flight background lookup. first receives attempt
+// one's outcome so the delivery attempt can use a fast answer without waiting
+// for the whole retry loop.
+type ttyLookupRun struct {
+	first chan ttyLookupResult
+}
+
+const (
+	// ttyLookupAttempts is how many times a failed terminal lookup is retried.
+	ttyLookupAttempts = 3
+	// ttyLookupBound bounds the whole retry loop: 3 attempts at the 2 s `ps`
+	// timeout each.
+	ttyLookupBound = 6 * time.Second
+	// defaultTTYLookupSyncWait is how long a delivery attempt waits for the
+	// first lookup attempt before yielding a retry verdict. A normal `ps` takes
+	// milliseconds; a slow one must not hold up other cards.
+	defaultTTYLookupSyncWait = 250 * time.Millisecond
+)
 
 // TypeIntoPane types the answer and submits it.
 //
@@ -824,8 +866,15 @@ func (c *paneCarrier) resolveDeliveryPane(
 		return DeliveryRefuse, 0, "target " + strconv.Quote(delivery.SessionID) +
 			" is not a session id — no pane to deliver to"
 	}
-	want := c.writer.SessionTTY(ctx, delivery.SessionID)
-	if want == "" {
+	want, ttyState := c.lookupSessionTTY(ctx, delivery.SessionID)
+	switch ttyState {
+	case SessionTTYLookupFailed:
+		// ⚠️ A failed lookup is a failed READ, not a tty-less session. Refusing
+		// here is the loss the terminal-lookup fix removes: retry on the next
+		// cycle instead, and never refuse as "no live process with a tty".
+		return DeliveryRetry, 0, "terminal lookup failed for session " +
+			shortID(delivery.SessionID) + " — retrying"
+	case SessionTTYNoTerminal:
 		return c.noPaneVerdict(ctx, delivery.SessionID, delivery.AnswerMechanism,
 			"session "+shortID(delivery.SessionID)+" has no live process with a tty")
 	}
@@ -853,6 +902,106 @@ func (c *paneCarrier) resolveDeliveryPane(
 	return DeliveryOK, pane, reason
 }
 
+// lookupSessionTTY returns the session's tty and lookup state, retrying a
+// failed lookup in the background within a bounded loop.
+//
+// ⚠️ The retry must not hold up the delivery of other cards: the delivery loop
+// is sequential, so waiting 3 × 2 s inline would stall every card behind this
+// one. The first attempt is awaited only up to `ttyLookupSyncWait` — a normal
+// `ps` answers in milliseconds — and a slow or failing one continues in a
+// single-flight background loop that retries up to `ttyLookupAttempts` within
+// `ttyLookupBound`, caching the result for the next delivery attempt.
+func (c *paneCarrier) lookupSessionTTY(
+	ctx context.Context,
+	sessionID string,
+) (string, SessionTTYState) {
+	c.ttyLookupMu.Lock()
+	if result, ok := c.ttyResults[sessionID]; ok {
+		delete(c.ttyResults, sessionID)
+		c.ttyLookupMu.Unlock()
+		return result.tty, result.state
+	}
+	run, ok := c.ttyRuns[sessionID]
+	if !ok {
+		if c.ttyRuns == nil {
+			c.ttyRuns = make(map[string]*ttyLookupRun)
+		}
+		run = &ttyLookupRun{first: make(chan ttyLookupResult, 1)}
+		c.ttyRuns[sessionID] = run
+		go c.runTTYLookup(ctx, sessionID, run)
+	}
+	c.ttyLookupMu.Unlock()
+	wait := c.ttyLookupSyncWait
+	if wait == 0 {
+		// Zero means "unset" for a carrier built as a struct literal; the
+		// constructor sets the default explicitly.
+		wait = defaultTTYLookupSyncWait
+	}
+	if wait < 0 {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case result := <-run.first:
+		// A proved result is also stored in ttyResults by the goroutine, so a
+		// caller that arrived late can still consume it; prefer the stored
+		// copy and consume it exactly once.
+		c.ttyLookupMu.Lock()
+		if stored, ok := c.ttyResults[sessionID]; ok {
+			delete(c.ttyResults, sessionID)
+			c.ttyLookupMu.Unlock()
+			return stored.tty, stored.state
+		}
+		c.ttyLookupMu.Unlock()
+		return result.tty, result.state
+	case <-timer.C:
+		return "", SessionTTYLookupFailed
+	case <-ctx.Done():
+		return "", SessionTTYLookupFailed
+	}
+}
+
+// runTTYLookup runs up to ttyLookupAttempts terminal lookups within
+// ttyLookupBound, reporting attempt one on run.first and caching a proved
+// result for the next delivery attempt.
+func (c *paneCarrier) runTTYLookup(
+	ctx context.Context,
+	sessionID string,
+	run *ttyLookupRun,
+) {
+	bound := c.ttyLookupBound
+	if bound <= 0 {
+		bound = ttyLookupBound
+	}
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
+	defer cancel()
+	for attempt := 1; attempt <= ttyLookupAttempts; attempt++ {
+		tty, state := c.writer.SessionTTYLookup(bgCtx, sessionID)
+		result := ttyLookupResult{tty: tty, state: state}
+		if state != SessionTTYLookupFailed {
+			c.ttyLookupMu.Lock()
+			if c.ttyResults == nil {
+				c.ttyResults = make(map[string]ttyLookupResult)
+			}
+			c.ttyResults[sessionID] = result
+			c.ttyLookupMu.Unlock()
+		}
+		if attempt == 1 {
+			select {
+			case run.first <- result:
+			default:
+			}
+		}
+		if state != SessionTTYLookupFailed {
+			break
+		}
+	}
+	c.ttyLookupMu.Lock()
+	delete(c.ttyRuns, sessionID)
+	c.ttyLookupMu.Unlock()
+}
+
 // noPaneVerdict classifies a session whose pane could not be resolved.
 //
 // ⚠️ `no-pane` is not `refuse`. A pane-less live session attempted nothing and
@@ -874,8 +1023,7 @@ func (c *paneCarrier) noPaneVerdict(
 	reason string,
 ) (DeliveryVerdict, int, string) {
 	entry, ok := c.writer.SessionEntry(ctx, sessionID)
-	if ok && strings.EqualFold(strings.TrimSpace(entry.Entrypoint), "sdk-cli") &&
-		c.writer.SessionTTY(ctx, sessionID) == "" {
+	if ok && strings.EqualFold(strings.TrimSpace(entry.Entrypoint), "sdk-cli") {
 		if processAlive(entry.PID) {
 			return DeliveryNoPane, 0,
 				"session " + shortID(sessionID) + " is pane-less — no pane by construction"

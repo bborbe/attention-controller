@@ -73,7 +73,26 @@ var _ = Describe("AttentionClaimHandler", func() {
 			InterruptClass:  "approve",
 			Payload:         "deploy prod?",
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       "req-1",
 			WorkerMode:      mode,
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	// pushHeldGate is a headless permission card whose park has not registered
+	// yet: no request id, so the card is held and not answerable.
+	pushHeldGate := func() *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "gate-held-1",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			GateHeld:        true,
+			WorkerMode:      pkg.HeadlessWorkerMode,
 		})
 		Expect(err).To(BeNil())
 		return item
@@ -96,6 +115,19 @@ var _ = Describe("AttentionClaimHandler", func() {
 		answerHandler.ServeHTTP(rec, req)
 		return rec
 	}
+
+	It("refuses a claimless board answer on a held permission card", func() {
+		item := pushHeldGate()
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+		Expect(rec.Body.String()).To(ContainSubstring("waiting behind another permission prompt"))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
 
 	claim := func(itemID pkg.ItemID, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(

@@ -126,6 +126,18 @@ func (a *attentionStore) claimlessResolver(
 			item.ItemID,
 		)
 	}
+	// ⚠️ A HELD permission card is refused for EVERY board-shaped answer, not
+	// only hidden: its gate has not registered, so no answer can be bound to it.
+	// Recording one would hand the operator a verdict that can only be refused
+	// later, which is the loss this hold removes.
+	if resolvedBy == "" && item.GateWaiting() {
+		return "", errors.Wrapf(
+			ctx,
+			ErrGateHeld,
+			"item %s is waiting behind another permission prompt of its session — not answerable yet",
+			item.ItemID,
+		)
+	}
 	return resolvedBy, nil
 }
 

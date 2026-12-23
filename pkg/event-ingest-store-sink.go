@@ -82,6 +82,7 @@ type eventIngestStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
 }
 
 // StoreEventSink writes the ingest's records into the attention store.
@@ -97,6 +98,11 @@ type StoreEventSink struct {
 	prober         eventIngestGateProber
 	sessionRecords eventIngestSessionRecordReader
 	clock          libtime.CurrentDateTimeGetter
+	// transcripts resolves a session's transcript by id so a permission card
+	// whose hook line carries no tool_use_id can learn its exact id.
+	transcripts eventIngestTranscriptLocator
+	// toolUseIDs is the test seam replacing the transcript lookup.
+	toolUseIDs eventIngestToolUseIDResolver
 }
 
 // eventIngestSessionRecordReader is the slice of the session-record store the
@@ -237,6 +243,41 @@ func WithEventIngestSessionRecordReader(
 
 type eventIngestSessionRecordOption struct {
 	reader eventIngestSessionRecordReader
+}
+
+// WithEventIngestTranscriptLocator attaches the transcript locator the sink
+// reads to resolve a permission card's exact tool_use_id when the hook event
+// carries none.
+func WithEventIngestTranscriptLocator(
+	locator eventIngestTranscriptLocator,
+) StoreEventSinkOption {
+	return eventIngestTranscriptOption{locator: locator}
+}
+
+type eventIngestTranscriptOption struct {
+	locator eventIngestTranscriptLocator
+}
+
+func (o eventIngestTranscriptOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.transcripts == nil && o.locator != nil {
+		sink.transcripts = o.locator
+	}
+}
+
+// WithEventIngestToolUseIDResolver replaces the transcript lookup with a
+// scripted resolver; tests only.
+func WithEventIngestToolUseIDResolver(resolver eventIngestToolUseIDResolver) StoreEventSinkOption {
+	return eventIngestToolUseIDOption{resolver: resolver}
+}
+
+type eventIngestToolUseIDOption struct {
+	resolver eventIngestToolUseIDResolver
+}
+
+func (o eventIngestToolUseIDOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if o.resolver != nil {
+		sink.toolUseIDs = o.resolver
+	}
 }
 
 func (o eventIngestSessionRecordOption) applyStoreEventSinkOption(sink *StoreEventSink) {
@@ -470,49 +511,69 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 		if item.DedupKey.String() != record.ItemID {
 			continue
 		}
-		// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
-		// arm has not carried yet. This close event says the question's gate
-		// CLEARED: the question is over, so there is no menu left to type the
-		// answer into and the hold can only retry to the bound and reopen a card
-		// nobody can answer. Close it as undelivered with the answer preserved
-		// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
-		if heldCard(item) {
-			if _, err := s.store.CloseUndeliveredQuestionEnded(
-				ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
-			); err != nil {
-				return errors.Wrapf(
-					ctx, err, "close undelivered question-ended %s failed", item.ItemID,
-				)
-			}
-			glog.V(2).Infof(
-				"job=attention-watcher action=close_question_ended item=%s",
-				item.ItemID,
-			)
-			return nil
-		}
-		if _, err := s.store.Close(ctx, item.ItemID, "", nil); err != nil {
-			// A manager-tier gate the store refuses to close before dispatch is a
-			// deliberate no-op, not a store fault: the card stays open for its
-			// manager. Keep it out of the job's error log, as the held-card skip
-			// above does.
-			if errors.Is(err, ErrManagerTierCloseBeforeDispatch) {
-				glog.V(3).Infof(
-					"job=attention-watcher action=close_skip_manager_tier item=%s (held for manager, undispatched)",
-					item.ItemID,
-				)
-				return nil
-			}
-			return errors.Wrapf(ctx, err, "close %s failed", item.ItemID)
-		}
-		glog.V(2).Infof(
-			"job=attention-watcher action=close item=%s",
-			item.ItemID,
-		)
-		return nil
+		return s.closeMatchedItem(ctx, item)
 	}
 	glog.V(3).Infof(
 		"job=attention-watcher action=close_skip item=%s (no open item)",
 		record.ItemID,
+	)
+	return nil
+}
+
+// closeMatchedItem closes the open item a close record names.
+func (s *StoreEventSink) closeMatchedItem(ctx context.Context, item Item) error {
+	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
+	// arm has not carried yet. This close event says the question's gate
+	// CLEARED: the question is over, so there is no menu left to type the
+	// answer into and the hold can only retry to the bound and reopen a card
+	// nobody can answer. Close it as undelivered with the answer preserved
+	// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
+	if heldCard(item) {
+		if _, err := s.store.CloseUndeliveredQuestionEnded(
+			ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+		); err != nil {
+			return errors.Wrapf(
+				ctx, err, "close undelivered question-ended %s failed", item.ItemID,
+			)
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=close_question_ended item=%s",
+			item.ItemID,
+		)
+		return nil
+	}
+	// ⚠️ A HELD permission card whose prompt ended before its park registered
+	// closes with a reason — never silently, and never left for a prune to
+	// drop without one.
+	if item.GateWaiting() {
+		if _, err := s.store.CloseWithReason(
+			ctx, item.ItemID, GateEndedCloseReason,
+		); err != nil {
+			return errors.Wrapf(ctx, err, "close gate-ended %s failed", item.ItemID)
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=close_gate_ended item=%s",
+			item.ItemID,
+		)
+		return nil
+	}
+	if _, err := s.store.Close(ctx, item.ItemID, "", nil); err != nil {
+		// A manager-tier gate the store refuses to close before dispatch is a
+		// deliberate no-op, not a store fault: the card stays open for its
+		// manager. Keep it out of the job's error log, as the held-card skip
+		// above does.
+		if errors.Is(err, ErrManagerTierCloseBeforeDispatch) {
+			glog.V(3).Infof(
+				"job=attention-watcher action=close_skip_manager_tier item=%s (held for manager, undispatched)",
+				item.ItemID,
+			)
+			return nil
+		}
+		return errors.Wrapf(ctx, err, "close %s failed", item.ItemID)
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=close item=%s",
+		item.ItemID,
 	)
 	return nil
 }
@@ -585,6 +646,14 @@ func (s *StoreEventSink) pushRequest(
 		request.AskTool = AskUserQuestionTool
 	}
 	s.bindGateRequestID(ctx, record, &request)
+	// ⚠️ A headless permission card whose park did not match at creation is
+	// HELD: its prompt is queued behind another permission prompt of the same
+	// session, so no answer can be bound to it until its own park registers.
+	// The board offers no decision and the answer endpoint refuses one.
+	if request.AnswerMechanism == PermissionAnswerMechanism &&
+		request.RequestID == "" && request.WorkerMode == HeadlessWorkerMode {
+		request.GateHeld = true
+	}
 	return request
 }
 
@@ -638,6 +707,12 @@ func (s *StoreEventSink) bindGateRequestID(
 	// park and record are both absent.
 	deadline := s.clock.Now().Time().Add(gateBindRetryBound)
 	s.bindGateRequestIDFromWrapper(ctx, record, request, deadline)
+	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" {
+		// The hook event carries no tool_use_id in the common case. The
+		// transcript's assistant tool_use block carries the exact id; without
+		// it a held card can never be bound on an exact id.
+		request.QuestionID = s.resolveGateToolUseIDWithRetry(ctx, record)
+	}
 	if request.QuestionID == "" {
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}

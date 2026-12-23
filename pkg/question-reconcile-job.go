@@ -169,6 +169,14 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	if item.State != OpenState {
 		return false, false
 	}
+	// ⚠️ A HELD permission card (a prompt queued behind another of its session)
+	// is not yet bound to its park, so the record's open question is the
+	// EARLIER prompt — not evidence that this card's question ended. The
+	// gate-bind job owns its bind and its bound; closing it here would retire
+	// the card before its park can register.
+	if item.GateWaiting() {
+		return false, false
+	}
 	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and
 	// the record are written by two producers whose order is not guaranteed: the
 	// hook event that creates the card can reach the store before the session's
