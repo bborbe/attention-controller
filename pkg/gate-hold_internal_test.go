@@ -275,6 +275,83 @@ var _ = Describe("gateFullInputMatches", func() {
 			"Bash: something", question("Bash", `{"timeout":1000}`),
 		)).To(BeFalse())
 	})
+
+	It("matches the hook's url, path, pattern, query and prompt keys", func() {
+		Expect(gateFullInputMatches(
+			"WebFetch: https://example.test/page",
+			question("WebFetch", `{"url":"https://example.test/page"}`),
+		)).To(BeTrue())
+		Expect(gateFullInputMatches(
+			"Read: /tmp/example.txt",
+			question("Read", `{"path":"/tmp/example.txt"}`),
+		)).To(BeTrue())
+		Expect(gateFullInputMatches(
+			"Grep: needle",
+			question("Grep", `{"pattern":"needle"}`),
+		)).To(BeTrue())
+		Expect(gateFullInputMatches(
+			"Search: lookup",
+			question("Search", `{"query":"lookup"}`),
+		)).To(BeTrue())
+		Expect(gateFullInputMatches(
+			"Task: explain this",
+			question("Task", `{"prompt":"explain this"}`),
+		)).To(BeTrue())
+	})
+
+	It("uses the hook's key order when several keys are present", func() {
+		// path precedes url and pattern; description and prompt come last.
+		Expect(gateFullInputMatches(
+			"Read: /tmp/example.txt",
+			question("Read", `{"path":"/tmp/example.txt","url":"https://example.test"}`),
+		)).To(BeTrue())
+		Expect(gateFullInputMatches(
+			"Read: https://example.test",
+			question("Read", `{"path":"/tmp/example.txt","url":"https://example.test"}`),
+		)).To(BeFalse())
+		Expect(gateFullInputMatches(
+			"Bash: list files",
+			question("Bash", `{"description":"list files","prompt":"do it"}`),
+		)).To(BeTrue())
+	})
+
+	It("matches the hook's compact JSON fallback for custom input", func() {
+		Expect(gateFullInputMatches(
+			`Custom: {"a":1,"b":2}`,
+			question("Custom", `{"b":2,"a":1}`),
+		)).To(BeTrue())
+	})
+})
+
+var _ = Describe("toolInputSubject", func() {
+	It("renders the hook's keys in its order", func() {
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{`{"command":"ls","file_path":"/a","path":"/b"}`, "ls"},
+			{`{"file_path":"/a","path":"/b","url":"https://x"}`, "/a"},
+			{`{"path":"/b","url":"https://x","pattern":"p"}`, "/b"},
+			{`{"url":"https://x","pattern":"p","query":"q"}`, "https://x"},
+			{`{"pattern":"p","query":"q","description":"d"}`, "p"},
+			{`{"query":"q","description":"d","prompt":"pr"}`, "q"},
+			{`{"description":"d","prompt":"pr"}`, "d"},
+			{`{"prompt":"pr"}`, "pr"},
+			{`{"b":2,"a":1}`, `{"a":1,"b":2}`},
+		}
+		for _, c := range cases {
+			subject, ok := toolInputSubject(json.RawMessage(c.input))
+			Expect(ok).To(BeTrue(), c.input)
+			Expect(subject).To(Equal(c.want), c.input)
+		}
+	})
+
+	It("refuses empty or unparseable input", func() {
+		_, ok := toolInputSubject(nil)
+		Expect(ok).To(BeFalse())
+		_, ok = toolInputSubject(json.RawMessage(`not-json`))
+		Expect(ok).To(BeFalse())
+	})
 })
 
 var _ = Describe("toolUseIDFromTranscript", func() {
@@ -359,6 +436,24 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 		)
 		Expect(ok).To(BeFalse())
 	})
+
+	It("matches a url detail and a custom-input JSON detail", func() {
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-url", "WebFetch", `{"url":"https://example.test/page"}`),
+			toolUseLine("tu-custom", "Custom", `{"b":2,"a":1}`),
+		)
+		id, ok := toolUseIDFromTranscript(
+			locator, record("WebFetch: https://example.test/page", `{}`),
+		)
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-url"))
+		id, ok = toolUseIDFromTranscript(
+			locator, record(`Custom: {"a":1,"b":2}`, `{}`),
+		)
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-custom"))
+	})
 })
 
 var _ = Describe("held permission cards", func() {
@@ -403,6 +498,12 @@ var _ = Describe("held permission cards", func() {
 		)
 		Expect(errors.Is(err, ErrGateHeld)).To(BeTrue(),
 			"a held card's answer must be refused by the endpoint, not only hidden")
+
+		_, err = store.Answer(
+			ctx, item.ItemID, "telegram", "manager-1", DenyDecision, nil, nil, nil,
+		)
+		Expect(errors.Is(err, ErrGateHeld)).To(BeTrue(),
+			"an arm answer naming its own session must also be refused on a held card")
 	})
 
 	It("binds the card on the exact tool_use_id and full input, then accepts the answer", func() {
@@ -573,6 +674,199 @@ var _ = Describe("held permission cards", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(closed.State).To(Equal(ClosedState))
 		Expect(closed.CloseReason).To(Equal(GateEndedCloseReason))
+	})
+})
+
+// gateTestRecordReader serves one scripted session record.
+type gateTestRecordReader struct {
+	record SessionRecord
+	found  bool
+}
+
+func (r *gateTestRecordReader) Get(
+	_ context.Context,
+	_ string,
+) (SessionRecord, bool, error) {
+	return r.record, r.found, nil
+}
+
+var _ = Describe("tab permission cards keep the session-record join", func() {
+	const (
+		sessionID = "11111111-2222-3333-4444-555555555555"
+		itemID    = "dedup-tab"
+	)
+
+	It("does not take the transcript tool_use_id over the tab record's question id", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{mode: "interactive"}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-transcript", "Bash", `{"command":"ls -la"}`),
+		)
+		reader := &gateTestRecordReader{
+			found: true,
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: TabSessionRecordSessionType,
+				Question: &SessionRecordQuestion{
+					ID:   itemID,
+					Kind: PermissionSessionRecordQuestionKind,
+				},
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, "Bash: ls -la", `{}`))).To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		item := items[0]
+		Expect(item.QuestionID).To(Equal(itemID))
+		Expect(item.GateHeld).To(BeFalse())
+	})
+
+	It("leaves an unmatched tab card with no transcript id", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{mode: "interactive"}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-transcript", "Bash", `{"command":"ls -la"}`),
+		)
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestTranscriptLocator(locator),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, "Bash: ls -la", `{}`))).To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(BeEmpty())
+	})
+})
+
+var _ = Describe("resolveGateToolUseIDWithRetry", func() {
+	const sessionID = "11111111-2222-3333-4444-555555555555"
+
+	record := gateEvent(sessionID, "iid-1", "Bash: ls -la", `{}`)
+
+	It("retries until the transcript lookup finds the id", func() {
+		calls := 0
+		sink := &StoreEventSink{toolUseIDs: func(
+			context.Context, EventIngestRecord,
+		) (string, bool) {
+			calls++
+			if calls < 3 {
+				return "", false
+			}
+			return "tu-3", true
+		}}
+		id := sink.resolveGateToolUseIDWithRetry(context.Background(), record)
+		Expect(id).To(Equal("tu-3"))
+		Expect(calls).To(Equal(3))
+	})
+
+	It("gives up after the attempts and leaves the card held with no id", func() {
+		calls := 0
+		sink := &StoreEventSink{toolUseIDs: func(
+			context.Context, EventIngestRecord,
+		) (string, bool) {
+			calls++
+			return "", false
+		}}
+		id := sink.resolveGateToolUseIDWithRetry(context.Background(), record)
+		Expect(id).To(BeEmpty())
+		Expect(calls).To(Equal(gateToolUseLookupAttempts))
+	})
+
+	It("leaves an exhausted lookup held without a question id", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{mode: "headless"}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestToolUseIDResolver(
+				func(context.Context, EventIngestRecord) (string, bool) {
+					return "", false
+				},
+			),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, "dedup-exhausted", "Bash: ls -la", `{}`))).
+			To(Succeed())
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].GateWaiting()).To(BeTrue())
+		Expect(items[0].QuestionID).To(BeEmpty())
+		Expect(items[0].GateHoldReason()).To(
+			ContainSubstring("waiting for its permission prompt to be matched"),
+		)
+	})
+})
+
+// noopGateBindStore returns a nil item from every write, which is how the store
+// reports a compare-and-set that changed nothing.
+type noopGateBindStore struct{}
+
+func (s *noopGateBindStore) ReadBoard(context.Context) (Items, error) {
+	return nil, nil
+}
+
+func (s *noopGateBindStore) BindGate(context.Context, ItemID, string) (*Item, error) {
+	return nil, nil
+}
+
+func (s *noopGateBindStore) CloseWithReason(
+	context.Context, ItemID, CloseReason,
+) (*Item, error) {
+	return nil, nil
+}
+
+var _ = Describe("gate bind job no-op writes", func() {
+	held := Item{
+		ItemID:          "i1",
+		ProducerID:      "session-a",
+		AnswerMechanism: PermissionAnswerMechanism,
+		State:           OpenState,
+		WorkerMode:      HeadlessWorkerMode,
+		QuestionID:      "tu-1",
+		Payload:         "Bash: ls -la",
+	}
+
+	It("does not count a nil CloseWithReason as closed", func() {
+		clock := libtime.NewCurrentDateTime()
+		job := &gateBindJob{store: &noopGateBindStore{}, clock: clock}
+		Expect(job.closeExpired(context.Background(), held)).To(BeFalse())
+	})
+
+	It("does not count a nil BindGate as bound", func() {
+		prober := &gateTestProber{
+			mode: "headless",
+			question: &WrapperQuestion{
+				RequestID: "req-1",
+				Kind:      "permission",
+				ToolName:  "Bash",
+				ToolUseID: "tu-1",
+				Input:     json.RawMessage(`{"command":"ls -la"}`),
+			},
+		}
+		clock := libtime.NewCurrentDateTime()
+		job := &gateBindJob{store: &noopGateBindStore{}, prober: prober, clock: clock}
+		Expect(job.bindHeld(
+			context.Background(), held, map[ProducerID]*WrapperSession{},
+		)).To(BeFalse())
 	})
 })
 

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bborbe/run"
 	"github.com/golang/glog"
 )
 
@@ -251,16 +252,16 @@ type paneCarrier struct {
 	typedRestored bool
 	// ttyLookupMu guards the retry lookup state below.
 	ttyLookupMu sync.Mutex
-	// ttyResults holds a result the background retry loop proved after the
-	// delivery attempt that started it had already returned a retry verdict.
-	// Consumed once, so a stale tty is never reused past the attempt that
-	// earned it.
+	// ttyResults holds a result a background lookup proved until the next
+	// delivery attempt consumes it, so a caller that missed the run's first
+	// answer still gets it. Consumed once, so a stale tty is never reused past
+	// the attempt that earned it.
 	ttyResults map[string]ttyLookupResult
 	// ttyRuns tracks the single-flight background lookup per session.
 	ttyRuns map[string]*ttyLookupRun
 	// ttyLookupSyncWait is how long a delivery attempt waits for the first
-	// lookup attempt before returning a retry verdict. Field-driven so a spec
-	// can set it to zero.
+	// lookup attempt before returning a retry verdict. Zero means unset and
+	// falls back to defaultTTYLookupSyncWait; a negative value waits no time.
 	ttyLookupSyncWait time.Duration
 	// ttyLookupBound bounds the whole retry loop (3 attempts, 2 s each).
 	ttyLookupBound time.Duration
@@ -925,14 +926,26 @@ func (c *paneCarrier) lookupSessionTTY(
 		c.ttyLookupMu.Unlock()
 		return result.tty, result.state
 	}
-	run, ok := c.ttyRuns[sessionID]
+	lookupRun, ok := c.ttyRuns[sessionID]
 	if !ok {
 		if c.ttyRuns == nil {
 			c.ttyRuns = make(map[string]*ttyLookupRun)
 		}
-		run = &ttyLookupRun{first: make(chan ttyLookupResult, 1)}
-		c.ttyRuns[sessionID] = run
-		go c.runTTYLookup(ctx, sessionID, run)
+		lookupRun = &ttyLookupRun{first: make(chan ttyLookupResult, 1)}
+		c.ttyRuns[sessionID] = lookupRun
+		// run.BackgroundRunner rather than a raw goroutine: a raw goroutine
+		// outside a main entry point is barred by go-concurrency/no-raw-go-func.
+		// A fresh runner per lookup keeps its parallel-skipper scoped to this
+		// one session, so a slow lookup never suppresses another session's.
+		runner := run.NewBackgroundRunner(context.Background())
+		if err := runner.Run(func(context.Context) error {
+			c.runTTYLookup(ctx, sessionID, lookupRun)
+			return nil
+		}); err != nil {
+			glog.V(2).Infof(
+				"carrier=tty-lookup-run session=%s error=%v", shortID(sessionID), err,
+			)
+		}
 	}
 	c.ttyLookupMu.Unlock()
 	wait := c.ttyLookupSyncWait
@@ -947,7 +960,7 @@ func (c *paneCarrier) lookupSessionTTY(
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
-	case result := <-run.first:
+	case result := <-lookupRun.first:
 		// A proved result is also stored in ttyResults by the goroutine, so a
 		// caller that arrived late can still consume it; prefer the stored
 		// copy and consume it exactly once.

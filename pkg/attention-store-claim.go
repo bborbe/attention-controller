@@ -108,6 +108,18 @@ func (a *attentionStore) claimlessResolver(
 	item *Item,
 	resolvedBy string,
 ) (string, error) {
+	// ⚠️ A HELD permission card is refused for EVERY answer — board-shaped, arm
+	// or manager alike: its gate has not registered, so no answer can be bound
+	// to it. Recording one would hand the caller a verdict that can only be
+	// refused later, which is the loss this hold removes.
+	if item.GateWaiting() {
+		return "", errors.Wrapf(
+			ctx,
+			ErrGateHeld,
+			"item %s is waiting behind another permission prompt of its session — not answerable yet",
+			item.ItemID,
+		)
+	}
 	if strings.HasPrefix(resolvedBy, InvocationResolverPrefix) {
 		return "", errors.Wrapf(
 			ctx,
@@ -123,18 +135,6 @@ func (a *attentionStore) claimlessResolver(
 			ctx,
 			ErrNoLiveClaim,
 			"item %s has no live invocation: answer in the pane",
-			item.ItemID,
-		)
-	}
-	// ⚠️ A HELD permission card is refused for EVERY board-shaped answer, not
-	// only hidden: its gate has not registered, so no answer can be bound to it.
-	// Recording one would hand the operator a verdict that can only be refused
-	// later, which is the loss this hold removes.
-	if resolvedBy == "" && item.GateWaiting() {
-		return "", errors.Wrapf(
-			ctx,
-			ErrGateHeld,
-			"item %s is waiting behind another permission prompt of its session — not answerable yet",
 			item.ItemID,
 		)
 	}

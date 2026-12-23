@@ -162,31 +162,42 @@ func splitDetailTool(detail string) (string, string, bool) {
 	return toolName, body, true
 }
 
-// toolInputSubject returns the value the hook's `tool_detail()` renders for a
-// tool input: command, else description, else file_path. The hook's JSON
-// fallback (a 120-char `json.dumps`) is not the full input and is refused.
+// toolInputSubject returns the value the hook's `toolDetail` renders for a tool
+// input, in the same key order the hook reads: command, file_path, path, url,
+// pattern, query, description, prompt — else the compact JSON of the input.
 func toolInputSubject(input json.RawMessage) (string, bool) {
 	if len(input) == 0 {
 		return "", false
 	}
-	var parsed struct {
-		Command     string `json:"command"`
-		Description string `json:"description"`
-		FilePath    string `json:"file_path"`
-	}
-	if err := json.Unmarshal(input, &parsed); err != nil {
+	var value any
+	if err := json.Unmarshal(input, &value); err != nil {
 		return "", false
 	}
-	switch {
-	case parsed.Command != "":
-		return parsed.Command, true
-	case parsed.Description != "":
-		return parsed.Description, true
-	case parsed.FilePath != "":
-		return parsed.FilePath, true
-	default:
+	object, ok := value.(map[string]any)
+	if !ok {
+		return compactJSONForMatch(value)
+	}
+	for _, key := range []string{
+		"command", "file_path", "path", "url", "pattern", "query", "description", "prompt",
+	} {
+		if text, ok := object[key].(string); ok && text != "" {
+			return text, true
+		}
+	}
+	return compactJSONForMatch(object)
+}
+
+// compactJSONForMatch renders a value the way the hook's compact JSON fallback
+// does: HTML escaping disabled, map keys sorted (encoding/json sorts them), no
+// trailing newline.
+func compactJSONForMatch(value any) (string, bool) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
 		return "", false
 	}
+	return strings.TrimRight(buffer.String(), "\n"), true
 }
 
 // pendingToolUseBlocks returns every assistant tool_use block in the

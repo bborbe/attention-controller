@@ -130,9 +130,9 @@ type PaneTextWriter interface {
 	ListPanes(ctx context.Context) (map[int]Pane, error)
 
 	// SessionTTY returns the tty of the session's own live process, or "" when
-	// the session has no live process with a tty. ⚠️ An empty result covers
-	// three different states — no registry record, a dead pid, and a live
-	// process with no tty — and the caller must not treat them alike.
+	// the session has no live process with a tty or the lookup could not run.
+	// ⚠️ It cannot tell those apart; callers that decide delivery must use
+	// SessionTTYLookup.
 	SessionTTY(ctx context.Context, sessionID string) string
 
 	// SessionTTYLookup returns the session's tty and tells a lookup that could
@@ -655,11 +655,10 @@ const (
 
 // SessionTTY returns the tty of the session's own live process, or "".
 //
-// ⚠️ The registry record is matched by `sessionId`, not by the file name — the
-// file is named by pid. An entry whose pid is dead has no tty either, and that
-// state must stay distinguishable from "a live process with no tty" at the
-// caller, so this returns "" for both and the caller consults the registry
-// itself.
+// ⚠️ It collapses every non-found state — no record, dead pid, live process
+// with no tty, and a failed lookup — into "". The registry record is matched
+// by `sessionId`, not by the file name (the file is named by pid). Callers
+// that decide delivery read SessionTTYLookup instead.
 func (w *wrapperPaneTextWriter) SessionTTY(ctx context.Context, sessionID string) string {
 	tty, _ := w.SessionTTYLookup(ctx, sessionID)
 	return tty
@@ -759,8 +758,8 @@ type sessionProcessRecord struct {
 //
 // ⚠️ It scans the directory rather than opening `<sessionID>.json`, because the
 // registry names its files by pid. An unreadable directory or entry reports
-// false, which the callers treat as "unprovable" rather than as a negative
-// answer.
+// false; SessionTTYLookup uses readSessionProcessRecordErr to tell that apart
+// from a session with no registry record.
 func readSessionProcessRecord(
 	ctx context.Context,
 	sessionsDir string,
@@ -770,9 +769,13 @@ func readSessionProcessRecord(
 	return record, found
 }
 
-// readSessionProcessRecordErr is readSessionProcessRecord with the directory
-// read error kept, so a lookup that could not run is told apart from a session
-// that has no registry record.
+// readSessionProcessRecordErr is readSessionProcessRecord with the read error
+// kept, so a lookup that could not run is told apart from a session that has
+// no registry record.
+//
+// ⚠️ An unreadable or half-written entry is an ERROR, not a skipped file: the
+// entry that cannot be read may be the session's own record, so skipping it
+// would report a live session as proven to have no terminal.
 func readSessionProcessRecordErr(
 	ctx context.Context,
 	sessionsDir string,
@@ -797,11 +800,17 @@ func readSessionProcessRecordErr(
 		}
 		raw, err := os.ReadFile(filepath.Join(sessionsDir, entry.Name()))
 		if err != nil {
-			continue
+			glog.V(2).Infof(
+				"read session registry entry %s failed: %v", entry.Name(), err,
+			)
+			return sessionProcessRecord{}, false, err
 		}
 		var record sessionProcessRecord
 		if err := json.Unmarshal(raw, &record); err != nil {
-			continue
+			glog.V(2).Infof(
+				"parse session registry entry %s failed: %v", entry.Name(), err,
+			)
+			return sessionProcessRecord{}, false, err
 		}
 		if record.SessionID == sessionID {
 			return record, true, nil

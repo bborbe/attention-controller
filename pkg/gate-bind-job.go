@@ -119,13 +119,19 @@ func (j *gateBindJob) cycle(ctx context.Context) {
 
 // closeExpired closes a held card whose park never appeared within its bound.
 func (j *gateBindJob) closeExpired(ctx context.Context, item Item) bool {
-	if _, err := j.store.CloseWithReason(
+	closed, err := j.store.CloseWithReason(
 		ctx, item.ItemID, GateNeverRegisteredCloseReason,
-	); err != nil {
+	)
+	if err != nil {
 		glog.Errorf(
 			"job=%s action=close_error item=%s error=%v",
 			gateBindJobName, item.ItemID, err,
 		)
+		return false
+	}
+	if closed == nil {
+		// A nil item is the store's compare-and-set no-op: the card already left
+		// the held state, so this pass closed nothing.
 		return false
 	}
 	glog.V(2).Infof(
@@ -167,11 +173,17 @@ func (j *gateBindJob) bindHeld(
 		)
 		return false
 	}
-	if _, err := j.store.BindGate(ctx, item.ItemID, question.RequestID); err != nil {
+	bound, err := j.store.BindGate(ctx, item.ItemID, question.RequestID)
+	if err != nil {
 		glog.Errorf(
 			"job=%s action=bind_error item=%s error=%v",
 			gateBindJobName, item.ItemID, err,
 		)
+		return false
+	}
+	if bound == nil {
+		// A nil item is the store's compare-and-set no-op: the card was bound or
+		// closed by another writer between the board read and this write.
 		return false
 	}
 	glog.V(2).Infof(

@@ -113,6 +113,37 @@ var _ = Describe("SessionTTYLookup", func() {
 		Expect(state).To(Equal(SessionTTYNoTerminal))
 		Expect(tty).To(BeEmpty())
 	})
+
+	It("reports a failed lookup for a half-written registry entry", func() {
+		home := GinkgoT().TempDir()
+		GinkgoT().Setenv("HOME", home)
+		dir := filepath.Join(home, ".claude", "sessions")
+		Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(
+			filepath.Join(dir, "4242.json"),
+			[]byte(`{"sessionId":"`+sessionID+`","pid":`),
+			0o600,
+		)).To(Succeed())
+		writer := &wrapperPaneTextWriter{psTimeout: 50 * time.Millisecond}
+		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYLookupFailed))
+		Expect(tty).To(BeEmpty())
+	})
+
+	It("reports a failed lookup for an unreadable registry entry", func() {
+		home := GinkgoT().TempDir()
+		GinkgoT().Setenv("HOME", home)
+		dir := filepath.Join(home, ".claude", "sessions")
+		Expect(os.MkdirAll(dir, 0o755)).To(Succeed())
+		Expect(os.Symlink(
+			filepath.Join(dir, "does-not-exist.json"),
+			filepath.Join(dir, "4242.json"),
+		)).To(Succeed())
+		writer := &wrapperPaneTextWriter{psTimeout: 50 * time.Millisecond}
+		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYLookupFailed))
+		Expect(tty).To(BeEmpty())
+	})
 })
 
 var _ = Describe("terminal lookup retry in the pane carrier", func() {
@@ -184,7 +215,7 @@ var _ = Describe("terminal lookup retry in the pane carrier", func() {
 			v, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			return v
 		}, 2*time.Second, 10*time.Millisecond).Should(Equal(DeliveryOK))
-		Expect(writer.sessionTTYLookupCalls[sessionID]).To(BeNumerically(">=", 2))
+		Expect(writer.ttyLookupCalls(sessionID)).To(BeNumerically(">=", 2))
 		Expect(writer.sent).NotTo(BeEmpty())
 	})
 
@@ -195,10 +226,10 @@ var _ = Describe("terminal lookup retry in the pane carrier", func() {
 		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Eventually(func() int {
-			return writer.sessionTTYLookupCalls[sessionID]
+			return writer.ttyLookupCalls(sessionID)
 		}, 2*time.Second, 10*time.Millisecond).Should(Equal(ttyLookupAttempts))
 		Consistently(func() int {
-			return writer.sessionTTYLookupCalls[sessionID]
+			return writer.ttyLookupCalls(sessionID)
 		}, 200*time.Millisecond, 10*time.Millisecond).Should(Equal(ttyLookupAttempts))
 	})
 

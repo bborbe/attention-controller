@@ -6,11 +6,13 @@ package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 
 	libboltkv "github.com/bborbe/boltkv"
+	libhttp "github.com/bborbe/http"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
@@ -123,9 +125,33 @@ var _ = Describe("AttentionClaimHandler", func() {
 		Expect(rec.Code).To(Equal(http.StatusConflict))
 		Expect(rec.Body.String()).To(ContainSubstring("waiting behind another permission prompt"))
 
+		var errorResponse libhttp.ErrorResponse
+		Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+		Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeGateHeld))
+
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
+	It("refuses an arm answer naming its own session on a held permission card", func() {
+		item := pushHeldGate()
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"telegram","resolved_by":"manager-1","decision":"deny"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		var errorResponse libhttp.ErrorResponse
+		Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+		Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeGateHeld))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.ResolvedBy).To(BeEmpty())
 		Expect(got.State).To(Equal(pkg.OpenState))
 	})
 

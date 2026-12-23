@@ -707,10 +707,14 @@ func (s *StoreEventSink) bindGateRequestID(
 	// park and record are both absent.
 	deadline := s.clock.Now().Time().Add(gateBindRetryBound)
 	s.bindGateRequestIDFromWrapper(ctx, record, request, deadline)
-	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" {
-		// The hook event carries no tool_use_id in the common case. The
-		// transcript's assistant tool_use block carries the exact id; without
-		// it a held card can never be bound on an exact id.
+	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" &&
+		request.WorkerMode == HeadlessWorkerMode {
+		// ⚠️ Only a WRAPPER-MANAGED headless permission card resolves its exact
+		// id from the transcript: that is the held card whose gate has not
+		// registered yet. A tab/interactive card keeps the documented session-
+		// record join below; the transcript's pending block is not its question
+		// id, and stamping one lets question-reconcile close the card while its
+		// prompt is still live.
 		request.QuestionID = s.resolveGateToolUseIDWithRetry(ctx, record)
 	}
 	if request.QuestionID == "" {
@@ -1175,7 +1179,7 @@ func normalizeQuestionForJoin(text string) string {
 // carry the call's `input`, so the command itself is an exact join: a card whose
 // event names one command must never be bound to a park asking about another.
 //
-// An unreadable or command-less input is not a mismatch: the tool-name and
+// An unreadable or empty input is not a mismatch: the tool-name and
 // tool-use-id guards have already run, and refusing here would leave every
 // non-Bash gate unbound and therefore undeliverable.
 //
@@ -1194,22 +1198,8 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 	if len(input) == 0 {
 		return true
 	}
-	var parsed struct {
-		Command     string `json:"command"`
-		Description string `json:"description"`
-		FilePath    string `json:"file_path"`
-	}
-	if err := json.Unmarshal(input, &parsed); err != nil {
-		return true
-	}
-	subject := parsed.Command
-	if subject == "" {
-		subject = parsed.Description
-	}
-	if subject == "" {
-		subject = parsed.FilePath
-	}
-	if subject == "" {
+	subject, ok := toolInputSubject(input)
+	if !ok || subject == "" {
 		return true
 	}
 	// The event's detail is `<tool>: <detail>`; the park's input carries the

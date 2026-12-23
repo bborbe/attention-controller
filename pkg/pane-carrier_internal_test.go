@@ -225,6 +225,15 @@ func (f *fakePaneWriter) SessionTTYLookup(
 	return tty, SessionTTYFound
 }
 
+// ttyLookupCalls reads the per-session call counter under the same lock the
+// lookup increments it with, so a spec polling it while the background retry
+// loop runs is race-free.
+func (f *fakePaneWriter) ttyLookupCalls(sessionID string) int {
+	f.sessionTTYLookupMu.Lock()
+	defer f.sessionTTYLookupMu.Unlock()
+	return f.sessionTTYLookupCalls[sessionID]
+}
+
 func (f *fakePaneWriter) SessionPane(_ context.Context, sessionID string) SessionPaneResult {
 	return f.sessionPanes[sessionID]
 }
