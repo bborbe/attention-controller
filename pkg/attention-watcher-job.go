@@ -955,6 +955,32 @@ func (j *attentionWatcherJob) deliveryFor(
 	return delivery
 }
 
+// logDelivery logs one delivery attempt's verdict and, on a refusal, whether the
+// session runs under dtach and which terminal holds its attach client, so the
+// share a socket fix covers can be read from the log without a later trace.
+func (j *attentionWatcherJob) logDelivery(
+	ctx context.Context,
+	item Item,
+	sessionID string,
+	verdict DeliveryVerdict,
+	reason string,
+) {
+	dtach, terminal := false, ""
+	if verdict != DeliveryOK {
+		if describer, ok := j.carrier.(DeliveryTargetDescriber); ok {
+			dtach, terminal = describer.DeliveryTarget(ctx, sessionID)
+		}
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=deliver item=%s verdict=%s reason=%q dtach=%t terminal=%q",
+		item.ItemID,
+		verdict,
+		reason,
+		dtach,
+		terminal,
+	)
+}
+
 // forget drops a card's delivery entry once nothing more can be carried.
 //
 // It is called on the two terminal verdicts only. A `retry` and a `no-pane`
@@ -992,12 +1018,7 @@ func (j *attentionWatcherJob) deliver(
 	}
 	delivery := j.deliveryFor(item, sessionID, report)
 	verdict, reason := j.carrier.TypeIntoPane(ctx, delivery, text, false)
-	glog.V(2).Infof(
-		"job=attention-watcher action=deliver item=%s verdict=%s reason=%q",
-		item.ItemID,
-		verdict,
-		reason,
-	)
+	j.logDelivery(ctx, item, sessionID, verdict, reason)
 	// Zero-send conditions: an ambiguous or reused TTY, or an unreadable hold
 	// state, sends nothing and records no attempt — the decision is preserved
 	// with its named reason code.
