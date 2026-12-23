@@ -219,6 +219,22 @@ var _ = Describe("ParseMenuScreen", func() {
 		screen := ParseMenuScreen([]string{"  hello", "  world"})
 		Expect(screen.Open).To(BeFalse())
 	})
+
+	It("parses a menu whose footer casing changed", func() {
+		lines := []string{
+			"  Ask · Color",
+			"",
+			"  Pick a color?",
+			"  ❯ 1. red",
+			"    2. green",
+			"    3. Type something else",
+			"  ↑/↓ TO NAVIGATE · ENTER TO SELECT · ESC TO CANCEL",
+		}
+		screen := ParseMenuScreen(lines)
+		Expect(screen.Open).To(BeTrue())
+		Expect(screen.Question).To(Equal("Pick a color?"))
+		Expect(screen.Options).To(HaveLen(3))
+	})
 })
 
 var _ = Describe("winchCapturer live", func() {
@@ -279,6 +295,32 @@ var _ = Describe("VTLines", func() {
 	It("extracts the composer text from the last prompt line", func() {
 		lines := []string{"  hello", "❯ 2", ""}
 		Expect(ComposerText(lines)).To(Equal("2"))
+	})
+
+	It("clears the whole screen for CSI 2J from the middle", func() {
+		lines := VTLines([]byte("top\x1b[2;3Hmid\x1b[2Jafter"), 5, 20)
+		Expect(strings.TrimSpace(lines[0])).To(BeEmpty())
+		Expect(strings.TrimSpace(lines[1])).To(Equal("after"))
+	})
+
+	It("erases the start of the line to the cursor for CSI 1K", func() {
+		lines := VTLines([]byte("abcdef\x1b[1;3H\x1b[1K"), 3, 20)
+		Expect(strings.TrimSpace(lines[0])).To(Equal("def"))
+	})
+
+	It("places the cursor with a one-parameter CSI H", func() {
+		lines := VTLines([]byte("\x1b[3Hx"), 5, 20)
+		Expect(strings.TrimSpace(lines[2])).To(Equal("x"))
+	})
+
+	It("applies backspace and ignores other control bytes", func() {
+		lines := VTLines([]byte("ab\bc\x00d\x07"), 3, 20)
+		Expect(strings.TrimSpace(lines[0])).To(Equal("acd"))
+	})
+
+	It("advances to the next tab stop", func() {
+		lines := VTLines([]byte("a\tb"), 3, 20)
+		Expect(lines[0]).To(Equal("a       b"))
 	})
 })
 
@@ -363,6 +405,92 @@ var _ = Describe("menuSocketDeliverer", func() {
 		Expect(handled).To(BeTrue())
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("no open menu"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("delivers a single-select pick when the menu footer casing is upper-case", func() {
+		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+		upperFooter := []string{
+			"  Ask · Color",
+			"",
+			"  Pick a color?",
+			"  ❯ 1. red",
+			"       Choose red",
+			"    2. green",
+			"       Choose green",
+			"    3. Type something else",
+			"  ↑/↓ TO NAVIGATE · ENTER TO SELECT · ESC TO CANCEL",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(upperFooter),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		handled, verdict, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(handled).To(BeTrue())
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(sent).To(Equal([]string{"2"}))
+	})
+
+	It("does not send Enter twice when a retry still sees the Submit row", func() {
+		card := socketTestItem(
+			"Pick colors?",
+			[]string{"red", "green", "blue"},
+			true,
+			"red",
+			"blue",
+		)
+		toggled := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"  ❯ 1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"       Submit",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		submit := []string{
+			"  Ask · Colors",
+			"",
+			"  Pick colors?",
+			"    1. [✔] red",
+			"    2. [ ] green",
+			"    3. [✔] blue",
+			"    4. [ ] Type something else",
+			"  ❯    Submit",
+			"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(multiMenuLines),
+			ParseMenuScreen(toggled),
+			ParseMenuScreen(submit),
+			ParseMenuScreen(submit),
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		capturer := capturerOf(deliverer)
+		capturer.errOnCall = 4
+		capturer.err = errors.New("capture after submit failed")
+
+		_, first, _ := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(sent).To(HaveLen(7))
+
+		sent = sent[:0]
+		deliverer.pause = 0
+		_, second, reason := deliverer.Deliver(
+			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+		)
+		Expect(second).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("Enter already sent"))
 		Expect(sent).To(BeEmpty())
 	})
 

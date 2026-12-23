@@ -58,14 +58,16 @@ type MenuScreen struct {
 	Lines []string
 }
 
-// menuFooterText is the footer fragment every menu draws.
+// menuFooterText is the footer fragment every menu draws, compared in lower
+// case so a casing change in the harness can never make every open menu read
+// as absent (the 2026-12-10 casing outage).
 const menuFooterText = "esc to cancel"
 
 var (
 	menuOptionRe = regexp.MustCompile(`^\s*(❯)?\s*(\d+)\.\s*(?:\[(.*?)\]\s*)?(.*)$`)
-	menuSubmitRe = regexp.MustCompile(`^\s*(❯)?\s*Submit\s*$`)
+	menuSubmitRe = regexp.MustCompile(`(?i)^\s*(❯)?\s*Submit\s*$`)
 	ansiCSIRe    = regexp.MustCompile(`\x1b\[([0-9;?]*)([A-Za-z])`)
-	ansiOtherRe  = regexp.MustCompile(`\x1b[()][0-9A-Za-z]|\x1b\][^\x07]*\x07`)
+	ansiOtherRe  = regexp.MustCompile(`\x1b[()][0-9A-Za-z]|\x1b\][^\x07]*\x07|\x1b\\`)
 )
 
 // ParseMenuScreen parses the LAST menu block drawn on the screen.
@@ -92,10 +94,11 @@ func ParseMenuScreen(lines []string) MenuScreen {
 	return screen
 }
 
-// lastFooterLine finds the footer line of the last menu block, or -1.
+// lastFooterLine finds the footer line of the last menu block, or -1. The
+// match ignores case.
 func lastFooterLine(lines []string) int {
 	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], menuFooterText) {
+		if strings.Contains(strings.ToLower(lines[i]), menuFooterText) {
 			return i
 		}
 	}
@@ -218,12 +221,15 @@ func (s *vtScreen) handleEscape(text string) int {
 	return 1
 }
 
-// parseCSIParams parses the numeric parameters of a CSI sequence.
+// parseCSIParams parses the numeric parameters of a CSI sequence, keeping
+// empty parameters as zero so positions do not shift (e.g. CSI ;5 H).
 func parseCSIParams(params string) []int {
 	ps := make([]int, 0, 2)
 	for _, part := range strings.Split(params, ";") {
 		if n, err := strconv.Atoi(part); err == nil {
 			ps = append(ps, n)
+		} else {
+			ps = append(ps, 0)
 		}
 	}
 	return ps
@@ -236,12 +242,17 @@ func (s *vtScreen) applyCSI(cmd string, ps []int) {
 		first = ps[0]
 	}
 	switch cmd {
-	case "H":
-		if len(ps) >= 2 {
+	case "H", "f":
+		switch {
+		case len(ps) >= 2:
 			s.row, s.col = ps[0]-1, ps[1]-1
-		} else {
+		case len(ps) == 1:
+			s.row, s.col = ps[0]-1, 0
+		default:
 			s.row, s.col = 0, 0
 		}
+	case "d":
+		s.row = first - 1
 	case "G":
 		s.col = first - 1
 	case "A":
@@ -255,28 +266,77 @@ func (s *vtScreen) applyCSI(cmd string, ps []int) {
 	case "K":
 		s.eraseLine(ps)
 	case "J":
-		for r := s.row; r < s.rows; r++ {
-			s.clearRow(r)
-		}
+		s.eraseDisplay(ps)
 	}
+	s.clampCursor()
+}
+
+// clampCursor keeps the cursor inside the screen.
+func (s *vtScreen) clampCursor() {
 	if s.row < 0 {
 		s.row = 0
+	}
+	if s.row >= s.rows {
+		s.row = s.rows - 1
 	}
 	if s.col < 0 {
 		s.col = 0
 	}
+	if s.col >= s.cols {
+		s.col = s.cols - 1
+	}
 }
 
+// eraseLine erases the current row (EL): 0 cursor to end, 1 start to cursor,
+// 2 the whole row.
 func (s *vtScreen) eraseLine(ps []int) {
-	if len(ps) == 0 || s.row < 0 || s.row >= s.rows {
+	if s.row < 0 || s.row >= s.rows {
 		return
 	}
-	if ps[0] == 2 {
+	mode := 0
+	if len(ps) > 0 {
+		mode = ps[0]
+	}
+	switch mode {
+	case 2:
 		s.clearRow(s.row)
-		return
+	case 1:
+		if s.col >= len(s.grid[s.row]) {
+			s.clearRow(s.row)
+			return
+		}
+		for c := 0; c <= s.col && c < len(s.grid[s.row]); c++ {
+			s.grid[s.row][c] = ' '
+		}
+	default:
+		if s.col < len(s.grid[s.row]) {
+			s.grid[s.row] = s.grid[s.row][:s.col]
+		}
 	}
-	if ps[0] == 0 && s.col < len(s.grid[s.row]) {
-		s.grid[s.row] = s.grid[s.row][:s.col]
+}
+
+// eraseDisplay erases the screen (ED): 0 cursor to end, 1 start to cursor,
+// 2 or 3 the whole screen.
+func (s *vtScreen) eraseDisplay(ps []int) {
+	mode := 0
+	if len(ps) > 0 {
+		mode = ps[0]
+	}
+	switch mode {
+	case 2, 3:
+		for r := 0; r < s.rows; r++ {
+			s.clearRow(r)
+		}
+	case 1:
+		for r := 0; r < s.row; r++ {
+			s.clearRow(r)
+		}
+		s.eraseLine([]int{1})
+	default:
+		s.eraseLine([]int{0})
+		for r := s.row + 1; r < s.rows; r++ {
+			s.clearRow(r)
+		}
 	}
 }
 
@@ -294,8 +354,20 @@ func (s *vtScreen) handleRune(r rune) {
 	case '\n':
 		s.row++
 		s.col = 0
+	case '\b':
+		if s.col > 0 {
+			s.col--
+		}
+	case '\t':
+		s.col += 8 - s.col%8
+		if s.col >= s.cols {
+			s.col = s.cols - 1
+		}
 	case '\x07':
 	default:
+		if r < 0x20 || r == 0x7f {
+			return
+		}
 		s.put(r)
 	}
 }
@@ -772,13 +844,14 @@ func allWantedTicked(screen MenuScreen, question MenuQuestion, wanted []string) 
 	return true
 }
 
-// verifyMenuFooter checks the menu footer is the expected one.
+// verifyMenuFooter checks the menu footer is the expected one, ignoring case.
 func verifyMenuFooter(screen MenuScreen, question MenuQuestion) string {
-	if !strings.Contains(screen.Footer, "to navigate") {
+	footer := strings.ToLower(screen.Footer)
+	if !strings.Contains(footer, "to navigate") {
 		return "menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
-	if question.Multi && !strings.Contains(screen.Footer, "space to toggle") &&
-		!strings.Contains(screen.Footer, "to confirm") {
+	if question.Multi && !strings.Contains(footer, "space to toggle") &&
+		!strings.Contains(footer, "to confirm") {
 		return "multi-select menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
 	return ""
@@ -951,6 +1024,9 @@ func (d *menuSocketDeliverer) moveToSubmitAndEnter(
 	wanted []string,
 	itemID string,
 ) (DeliveryVerdict, string) {
+	if st, ok := d.inFlightState(sessionID, itemID); ok && st.sentEnter {
+		return d.confirmSubmitted(ctx, sessionID, socket, tty, wanted)
+	}
 	currentRow, ok := menuCursorRow(after)
 	if !ok {
 		return DeliveryRefuse, "menu cursor is unreadable; nothing submitted"
@@ -968,7 +1044,8 @@ func (d *menuSocketDeliverer) moveToSubmitAndEnter(
 	if err != nil {
 		return DeliveryRetry, "menu capture before submit failed: " + err.Error()
 	}
-	if !submit.Open || !submit.OnSubmit || !strings.Contains(submit.Footer, "enter to confirm") {
+	if !submit.Open || !submit.OnSubmit ||
+		!strings.Contains(strings.ToLower(submit.Footer), "enter to confirm") {
 		return DeliveryRefuse, "Submit row not verified (onSubmit=" +
 			strconv.FormatBool(submit.OnSubmit) + ", footer=" + strconv.Quote(submit.Footer) +
 			"); nothing submitted"
@@ -986,6 +1063,25 @@ func (d *menuSocketDeliverer) moveToSubmitAndEnter(
 	if final.Open {
 		return DeliveryRetry, "picked " + strings.Join(wanted, ", ") +
 			" in dtach session " + shortID(sessionID) + ", but the menu is still open"
+	}
+	return DeliveryOK, "picked " + strings.Join(wanted, ", ") +
+		" in dtach session " + shortID(sessionID) + "; menu closed"
+}
+
+// confirmSubmitted checks a retry whose Enter was already sent. It never sends
+// a second Enter: the menu closing is delivered, and a menu still open is a
+// retry that waits for it to close.
+func (d *menuSocketDeliverer) confirmSubmitted(
+	ctx context.Context,
+	sessionID, socket, tty string,
+	wanted []string,
+) (DeliveryVerdict, string) {
+	submit, err := d.capturer.Capture(ctx, sessionID, socket, tty)
+	if err != nil {
+		return DeliveryRetry, "menu capture after Enter failed: " + err.Error()
+	}
+	if submit.Open {
+		return DeliveryRetry, "Enter already sent for this card; menu still open"
 	}
 	return DeliveryOK, "picked " + strings.Join(wanted, ", ") +
 		" in dtach session " + shortID(sessionID) + "; menu closed"
