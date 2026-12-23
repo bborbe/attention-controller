@@ -55,13 +55,10 @@ func newSingleFlightReader(store AttentionStore, now time.Time) *whoNeedsMeReade
 	}
 }
 
-func inflightWaiters(r *whoNeedsMeReader) int {
+func inflightPresent(r *whoNeedsMeReader) bool {
 	r.feedMu.Lock()
 	defer r.feedMu.Unlock()
-	if r.inflight == nil {
-		return -1
-	}
-	return r.inflight.waiters
+	return r.inflight != nil
 }
 
 var _ = Describe("whoNeedsMeReader shared build", func() {
@@ -96,8 +93,6 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 		}
 
 		Eventually(started).Should(BeClosed())
-		// Every caller joined the one build before it was released.
-		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(callers))
 		Consistently(func() int32 { return atomic.LoadInt32(&calls) },
 			200*time.Millisecond, 10*time.Millisecond).Should(Equal(int32(1)))
 		close(release)
@@ -109,43 +104,7 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 			"5 concurrent readers share one build")
 	})
 
-	It("cancels the shared build when its last waiter leaves", func() {
-		started := make(chan struct{})
-		buildCtxCh := make(chan context.Context, 1)
-		var calls int32
-		store := &singleFlightStore{read: func(c context.Context) (Items, error) {
-			if atomic.AddInt32(&calls, 1) > 1 {
-				return Items{}, nil
-			}
-			buildCtxCh <- c
-			close(started)
-			<-c.Done()
-			return nil, c.Err()
-		}}
-		reader := newSingleFlightReader(store, now)
-
-		reqCtx, cancel := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() {
-			_, err := reader.Read(reqCtx)
-			done <- err
-		}()
-		Eventually(started).Should(BeClosed())
-		buildCtx := <-buildCtxCh
-		Expect(buildCtx.Done()).NotTo(BeClosed())
-
-		cancel()
-		Expect(<-done).To(HaveOccurred())
-		Eventually(buildCtx.Done()).Should(BeClosed(),
-			"the build is cancelled once nobody waits")
-
-		// A later caller starts a fresh build rather than joining the cancelled one.
-		_, err := reader.Read(ctx)
-		Expect(err).To(BeNil())
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(2)))
-	})
-
-	It("keeps the shared build running while one waiter remains", func() {
+	It("finishes the build after its caller leaves and serves the next caller from the memo", func() {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		buildCtxCh := make(chan context.Context, 1)
@@ -157,47 +116,81 @@ var _ = Describe("whoNeedsMeReader shared build", func() {
 				buildCtxCh <- c
 				close(started)
 			})
-			select {
-			case <-c.Done():
-				return nil, c.Err()
-			case <-release:
-				return Items{}, nil
-			}
+			<-release
+			return Items{}, nil
 		}}
 		reader := newSingleFlightReader(store, now)
 
-		ctxA, cancelA := context.WithCancel(ctx)
+		reqCtx, cancel := context.WithCancel(ctx)
 		errA := make(chan error, 1)
 		go func() {
-			_, err := reader.Read(ctxA)
+			_, err := reader.Read(reqCtx)
 			errA <- err
 		}()
 		Eventually(started).Should(BeClosed())
 		buildCtx := <-buildCtxCh
+		deadline, hasDeadline := buildCtx.Deadline()
+		Expect(hasDeadline).To(BeTrue(), "one build carries its own upper bound")
+		Expect(time.Until(deadline)).To(BeNumerically("<=", whoNeedsMeBuildTimeout))
 
-		errB := make(chan error, 1)
+		// The caller leaves while the build runs.
+		cancel()
+
+		// The next caller arrives before the build finishes and joins it; the
+		// build is released shortly after.
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			close(release)
+		}()
+		feedB, errB := reader.Read(ctx)
+		Expect(errB).To(BeNil())
+		Expect(feedB.Source).NotTo(BeEmpty())
+
+		// The caller that left gets the cancellation error; the build still ran
+		// to completion and filled the memo.
+		Expect(<-errA).To(HaveOccurred())
+		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)),
+			"the next caller received the build the leaving caller started")
+
+		// A later caller inside the TTL is served from the memo, no new build.
+		_, errC := reader.Read(ctx)
+		Expect(errC).To(BeNil())
+		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
+	})
+
+	It("returns the cancellation to a waiter that leaves while the build completes for the builder", func() {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		var calls int32
+		store := &singleFlightStore{read: func(_ context.Context) (Items, error) {
+			atomic.AddInt32(&calls, 1)
+			once.Do(func() { close(started) })
+			<-release
+			return Items{}, nil
+		}}
+		reader := newSingleFlightReader(store, now)
+
+		errA := make(chan error, 1)
 		go func() {
 			_, err := reader.Read(ctx)
+			errA <- err
+		}()
+		Eventually(started).Should(BeClosed())
+
+		ctxB, cancelB := context.WithCancel(ctx)
+		errB := make(chan error, 1)
+		go func() {
+			_, err := reader.Read(ctxB)
 			errB <- err
 		}()
-		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(2))
+		Eventually(func() bool { return inflightPresent(reader) }).Should(BeTrue())
+		time.Sleep(100 * time.Millisecond)
+		cancelB()
+		Expect(<-errB).To(HaveOccurred())
 
-		cancelA()
-		// One waiter still waits, so the build is not cancelled.
-		Eventually(func() int { return inflightWaiters(reader) }).Should(Equal(1))
-		Consistently(func() bool {
-			select {
-			case <-buildCtx.Done():
-				return true
-			default:
-				return false
-			}
-		}, 100*time.Millisecond, 10*time.Millisecond).Should(BeFalse())
 		close(release)
-
-		Expect(<-errA).To(HaveOccurred())
-		Expect(<-errB).To(BeNil())
-		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)),
-			"the surviving waiter receives the same build")
+		Expect(<-errA).To(BeNil())
+		Expect(atomic.LoadInt32(&calls)).To(Equal(int32(1)))
 	})
 })

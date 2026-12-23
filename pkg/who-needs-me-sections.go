@@ -477,8 +477,8 @@ func (r *whoNeedsMeReader) enrichAll(
 	enriched := make([]enrichedNeed, 0, len(needs))
 	for _, ev := range needs {
 		if ctx.Err() != nil {
-			// A cancelled build (nobody waits any more) stops instead of reading
-			// the remaining transcripts for nobody.
+			// A build that hit its timeout stops instead of reading the remaining
+			// transcripts past the bound.
 			return enriched
 		}
 		enriched = append(

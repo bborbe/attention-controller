@@ -260,18 +260,25 @@ type whoNeedsMeReader struct {
 }
 
 // feedBuild is one in-flight feed build shared by every concurrent reader.
-// The build runs on its own context so the first caller's disconnect does not
-// fail the others; it is cancelled once the last waiter has gone.
+// The build runs on its own context (the caller's cancellation detached, with
+// its own bounded timeout) so the first caller's disconnect does not fail the
+// build: it runs on to its bound and fills the memo, so the next caller gets
+// the result instead of restarting the work from zero.
 type feedBuild struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	feed    WhoNeedsMeFeed
-	err     error
+	done chan struct{}
+	feed WhoNeedsMeFeed
+	err  error
 }
 
 // whoNeedsMeFeedTTL bounds how stale a memoised feed may be.
 const whoNeedsMeFeedTTL = 10 * time.Second
+
+// whoNeedsMeBuildTimeout is the upper bound of one feed build. A build whose
+// callers have all timed out keeps running to this bound and fills the memo:
+// measured on 2026-12-23 an uncontended build took 4.3 s cold and 1.0 s warm on
+// this host, well under the callers' 15 s curl timeout, so this is a ceiling
+// rather than an expected duration.
+const whoNeedsMeBuildTimeout = 60 * time.Second
 
 // Read returns the who-needs-me feed, memoised for whoNeedsMeFeedTTL, falling
 // back to the event log when the store is down.
@@ -297,31 +304,25 @@ func (r *whoNeedsMeReader) Read(ctx context.Context) (WhoNeedsMeFeed, error) {
 // build (measured 2026-12-23: 6 to 14 `whoNeedsMeReader.Read` goroutines in
 // flight, 340 MB in `readTranscriptWindow` flat, heap 717 MB against a 512 MiB
 // GOMEMLIMIT), because the memo lock was released before build() and the 10 s
-// memo is shorter than a build. A caller that gives up stops counting as a
-// waiter; when the last one has gone the build is cancelled instead of running
-// to completion for nobody.
+// memo is shorter than a build. A caller that times out stops waiting; the
+// build itself keeps running to whoNeedsMeBuildTimeout and fills the memo, so
+// the next caller receives its result instead of starting over.
 func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, error) {
 	if err := checkCanceled(ctx); err != nil {
 		return WhoNeedsMeFeed{}, err
 	}
 	r.feedMu.Lock()
 	if b := r.inflight; b != nil {
-		b.waiters++
 		r.feedMu.Unlock()
 		return r.waitBuild(ctx, b)
 	}
-	// The build must outlive the first caller's disconnect (another waiter may
-	// still be reading) but not the caller's values, so it derives from the
-	// caller context with its cancellation detached and gets its own cancel.
-	buildCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	b := &feedBuild{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	buildCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), whoNeedsMeBuildTimeout,
+	)
+	b := &feedBuild{done: make(chan struct{})}
 	r.inflight = b
 	r.feedMu.Unlock()
-
-	// The builder counts as a waiter: if its caller leaves while the build runs
-	// and nobody else waits, the build is cancelled.
-	stop := context.AfterFunc(ctx, func() { r.leaveBuild(b) })
-	defer stop()
+	defer cancel()
 
 	feed, err := r.build(buildCtx)
 	r.publishBuild(b, feed, err)
@@ -332,7 +333,8 @@ func (r *whoNeedsMeReader) readShared(ctx context.Context) (WhoNeedsMeFeed, erro
 }
 
 // waitBuild blocks until the shared build finishes or the waiter's caller
-// leaves.
+// leaves. Leaving does not cancel the build: it continues to its own bound and
+// fills the memo for the next caller.
 func (r *whoNeedsMeReader) waitBuild(
 	ctx context.Context,
 	b *feedBuild,
@@ -346,21 +348,8 @@ func (r *whoNeedsMeReader) waitBuild(
 			return b.feed, b.err
 		default:
 		}
-		r.leaveBuild(b)
 		return WhoNeedsMeFeed{}, errors.Wrap(ctx, ctx.Err(), "who-needs-me read cancelled")
 	}
-}
-
-// leaveBuild removes one waiter and cancels the build once the last waiter has
-// gone.
-func (r *whoNeedsMeReader) leaveBuild(b *feedBuild) {
-	r.feedMu.Lock()
-	b.waiters--
-	if b.waiters == 0 && r.inflight == b {
-		r.inflight = nil
-		b.cancel()
-	}
-	r.feedMu.Unlock()
 }
 
 // publishBuild publishes the build's result to every waiter and memoises the
@@ -386,8 +375,8 @@ func (r *whoNeedsMeReader) publishBuild(b *feedBuild, feed WhoNeedsMeFeed, err e
 func (r *whoNeedsMeReader) build(ctx context.Context) (WhoNeedsMeFeed, error) {
 	items, err := r.store.Read(ctx)
 	if err != nil {
-		// A cancelled build (nobody waits any more) is not a store outage: do
-		// not fall back to the event log for a caller that has already left.
+		// A build that hit whoNeedsMeBuildTimeout is not a store outage: do not
+		// fall back to the event log for a build that is already over.
 		if cancelErr := checkCanceled(ctx); cancelErr != nil {
 			return WhoNeedsMeFeed{}, cancelErr
 		}
