@@ -178,7 +178,6 @@ func (c *boardRowCache) itemsOf(
 			continue
 		}
 		row := newBoardRowWithSubject(
-			ctx,
 			item,
 			provenances[item.ItemID],
 			reports[item.ItemID],

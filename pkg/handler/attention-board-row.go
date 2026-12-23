@@ -193,7 +193,6 @@ func newBoardRow(
 ) boardRow {
 	subjectName, subjectPath := resolveSubject(ctx, vaultName, lookup, item)
 	return newBoardRowWithSubject(
-		ctx,
 		item,
 		provenance,
 		delivery,
@@ -216,7 +215,6 @@ func newBoardRow(
 // under a different answer than it rendered with if the lookup flipped between
 // the two calls.
 func newBoardRowWithSubject(
-	ctx context.Context,
 	item pkg.Item,
 	provenance pkg.Provenance,
 	delivery *pkg.DeliveryReport,
