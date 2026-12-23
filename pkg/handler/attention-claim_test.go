@@ -6,11 +6,13 @@ package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 
 	libboltkv "github.com/bborbe/boltkv"
+	libhttp "github.com/bborbe/http"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	"github.com/gorilla/mux"
@@ -73,7 +75,26 @@ var _ = Describe("AttentionClaimHandler", func() {
 			InterruptClass:  "approve",
 			Payload:         "deploy prod?",
 			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			RequestID:       "req-1",
 			WorkerMode:      mode,
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	// pushHeldGate is a headless permission card whose park has not registered
+	// yet: no request id, so the card is held and not answerable.
+	pushHeldGate := func() *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "gate-held-1",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			GateHeld:        true,
+			WorkerMode:      pkg.HeadlessWorkerMode,
 		})
 		Expect(err).To(BeNil())
 		return item
@@ -96,6 +117,43 @@ var _ = Describe("AttentionClaimHandler", func() {
 		answerHandler.ServeHTTP(rec, req)
 		return rec
 	}
+
+	It("refuses a claimless board answer on a held permission card", func() {
+		item := pushHeldGate()
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+		Expect(rec.Body.String()).To(ContainSubstring("waiting behind another permission prompt"))
+
+		var errorResponse libhttp.ErrorResponse
+		Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+		Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeGateHeld))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
+
+	It("refuses an arm answer naming its own session on a held permission card", func() {
+		item := pushHeldGate()
+
+		rec := answer(
+			item.ItemID,
+			`{"answered_by":"telegram","resolved_by":"manager-1","decision":"deny"}`,
+		)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		var errorResponse libhttp.ErrorResponse
+		Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+		Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeGateHeld))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.ResolvedBy).To(BeEmpty())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
 
 	claim := func(itemID pkg.ItemID, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(
@@ -120,6 +178,24 @@ var _ = Describe("AttentionClaimHandler", func() {
 		releaseHandler.ServeHTTP(rec, req)
 		return rec
 	}
+
+	It("refuses an answer on a held permission card even while a claim is live", func() {
+		item := pushHeldGate()
+		Expect(claim(item.ItemID, `{"invocation_id":"abc123"}`).Code).To(Equal(http.StatusOK))
+
+		rec := answer(item.ItemID, `{"answered_by":"attention-board","decision":"allow"}`)
+		Expect(rec.Code).To(Equal(http.StatusConflict))
+
+		var errorResponse libhttp.ErrorResponse
+		Expect(json.NewDecoder(rec.Body).Decode(&errorResponse)).To(BeNil())
+		Expect(errorResponse.Error.Code).To(Equal(pkg.ErrorCodeGateHeld))
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnsweredAt).To(BeNil())
+		Expect(got.ResolvedBy).To(BeEmpty())
+		Expect(got.State).To(Equal(pkg.OpenState))
+	})
 
 	// ⚠️ KNOWN RESIDUAL, stated rather than hidden: with no live claim the answer
 	// is admitted exactly as before. The store cannot tell a headless card from a

@@ -30,6 +30,12 @@ var ErrClaimHeld = stderrors.New("claim already held for this item")
 // ErrNoLiveClaim refuses an answer that has no live invocation to deliver it to.
 var ErrNoLiveClaim = stderrors.New("no live invocation for this item")
 
+// ErrGateHeld refuses an answer to a HELD permission card — a prompt queued
+// behind another permission prompt of its session whose park has not registered
+// yet. No answer can be bound to a gate that does not exist, so the answer is
+// refused before it is recorded rather than delivered into a refusal later.
+var ErrGateHeld = stderrors.New("permission card is waiting for its gate to register")
+
 // ErrClaimMismatch refuses an answer whose resolver names a different
 // invocation than the one holding the item.
 //

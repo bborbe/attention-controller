@@ -504,6 +504,18 @@ type AttentionStore interface {
 	// stored, because this method exists only to record one.
 	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
 
+	// BindGate stamps the wrapper's pending-request id on a HELD permission card
+	// once its own park registers, clearing GateHeld so the card becomes
+	// answerable.
+	//
+	// ⚠️ It is first-write-wins and only touches an open, unanswered, held
+	// permission card: a card that already carries a request id, has been
+	// answered, or is closed is a no-op and returns (nil, nil), so a caller can
+	// tell a bind that landed from one that changed nothing. The caller has
+	// already proved the park is this card's by the exact tool_use_id and the
+	// full input, so this write only records the id — it never picks a park.
+	BindGate(ctx context.Context, itemID ItemID, requestID string) (*Item, error)
+
 	// CloseUndeliveredQuestionEnded closes a HELD card (open with answered_at
 	// set) whose question provably ended before its answer could be delivered.
 	//
@@ -973,6 +985,11 @@ type PushRequest struct {
 	// session has parked at delivery time. Writing it at creation is what makes
 	// `expectRequestID` a check rather than a guess.
 	RequestID string `json:"request_id,omitempty"`
+	// GateHeld marks a permission card created without a matching wrapper park:
+	// it is queued behind another prompt of the same session and is not
+	// answerable until its park registers and binds it. Set by the hook-event
+	// ingest; stored as Item.GateHeld.
+	GateHeld bool `json:"gate_held,omitempty"`
 	// QuestionID is the stable id of the question this card stands for — the
 	// same value the session record carries as `question.id`.
 	//
@@ -1203,4 +1220,16 @@ type HistoryFilter struct {
 	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
 	// `dnfc19wabg5s2` as well.
 	RequestID string
+	// AnsweredFrom keeps items whose `answered_at` is at or after this instant
+	// (inclusive). An unanswered item carries no `answered_at` and never matches
+	// a time-narrowed read. Absent means unbounded on the lower side.
+	AnsweredFrom *libtime.DateTime
+	// AnsweredTo keeps items whose `answered_at` is at or before this instant
+	// (inclusive). Absent means unbounded on the upper side.
+	//
+	// ⚠️ The pair is what lets a caller read one answered window without walking
+	// the whole creation-ordered history: the read walks the answered_at index
+	// instead, so a card created long before the window but answered inside it is
+	// still returned.
+	AnsweredTo *libtime.DateTime
 }

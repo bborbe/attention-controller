@@ -81,28 +81,31 @@ func NewQuestionReconcileJob(
 	store QuestionReconcileStore,
 	records SessionRecordStore,
 	projector SessionRecordProjector,
+	questionEnded QuestionEndedChecker,
 	clock libtime.CurrentDateTime,
 	interval libtime.Duration,
 	grace libtime.Duration,
 ) run.Func {
 	job := &questionReconcileJob{
-		store:     store,
-		records:   records,
-		projector: projector,
-		clock:     clock,
-		interval:  interval,
-		grace:     grace,
+		store:         store,
+		records:       records,
+		projector:     projector,
+		questionEnded: questionEnded,
+		clock:         clock,
+		interval:      interval,
+		grace:         grace,
 	}
 	return job.run
 }
 
 type questionReconcileJob struct {
-	store     QuestionReconcileStore
-	records   SessionRecordStore
-	projector SessionRecordProjector
-	clock     libtime.CurrentDateTime
-	interval  libtime.Duration
-	grace     libtime.Duration
+	store         QuestionReconcileStore
+	records       SessionRecordStore
+	projector     SessionRecordProjector
+	questionEnded QuestionEndedChecker
+	clock         libtime.CurrentDateTime
+	interval      libtime.Duration
+	grace         libtime.Duration
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -139,6 +142,15 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if item.State == OpenState && j.questionEnded != nil {
+			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
+				checked++
+				if didClose {
+					closed++
+				}
+				continue
+			}
+		}
 		candidate, didClose := j.reconcile(ctx, item)
 		if candidate {
 			checked++
@@ -167,6 +179,14 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// the card is closed as undeliverable rather than retried to the bound and
 	// reopened (see CloseUndeliveredQuestionEnded).
 	if item.State != OpenState {
+		return false, false
+	}
+	// ⚠️ A HELD permission card (a prompt queued behind another of its session)
+	// is not yet bound to its park, so the record's open question is the
+	// EARLIER prompt — not evidence that this card's question ended. The
+	// gate-bind job owns its bind and its bound; closing it here would retire
+	// the card before its park can register.
+	if item.GateWaiting() {
 		return false, false
 	}
 	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and

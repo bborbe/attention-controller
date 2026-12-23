@@ -40,6 +40,18 @@ const (
 	// its session record's open question — the record has moved on to another
 	// one. Closed by the question reconciler, never re-pointed at the new ask.
 	NotOpenQuestionCloseReason CloseReason = "not_open_question"
+	// GateNeverRegisteredCloseReason is a HELD permission card whose park never
+	// registered within its bound (the item's expiry — the wrapper's own park
+	// timeout), so no answer could ever have been delivered to it.
+	GateNeverRegisteredCloseReason CloseReason = "gate_never_registered"
+	// GateEndedCloseReason is a HELD permission card whose prompt ended before
+	// its park registered — the hook's close event reported the gate cleared.
+	GateEndedCloseReason CloseReason = "gate_ended"
+	// WorkerExitedCloseReason is a permission card closed by the wrapper
+	// because the worker that raised it exited with the park unanswered.
+	// Accepted only on an open, unanswered permission card whose declared
+	// session does not read live — see workerExitedCloseAllowed.
+	WorkerExitedCloseReason CloseReason = "worker_exited"
 )
 
 // CloseReasons is a collection of CloseReason.
@@ -51,6 +63,9 @@ var AvailableCloseReasons = CloseReasons{
 	UnanswerableCloseReason,
 	QuestionClosedCloseReason,
 	NotOpenQuestionCloseReason,
+	GateNeverRegisteredCloseReason,
+	GateEndedCloseReason,
+	WorkerExitedCloseReason,
 }
 
 // String returns the close reason as a string.

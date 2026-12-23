@@ -56,6 +56,15 @@ var (
 	// route its own answer anyway.
 	ErrAlreadyAnswered = stderrors.New("item already answered")
 
+	// ErrQuestionEnded is returned by Answer when the question the card stands
+	// for has provably ended before the answer arrived — its transcript holds a
+	// tool_result for the AskUserQuestion call, or the session is gone. The
+	// store closes the card failed_closed, records the failed attempt and
+	// returns this error so the board tells the operator the click was not
+	// delivered. It is deliberately not ErrAlreadyAnswered: no answer was
+	// accepted, and the operator's fix is to answer in the terminal.
+	ErrQuestionEnded = stderrors.New("question ended")
+
 	// ErrAlreadyEscalated is returned when an escalation write loses the
 	// compare-and-set: another session stamped the item first. The loser reads
 	// back EscalatedBy and reports who holds it; it must not stamp over it,
@@ -317,6 +326,23 @@ var (
 		"manager-tier close deferred until the answer grace window elapses",
 	)
 
+	// ErrWorkerExitedCloseRefused is returned when the `worker_exited` close
+	// reason is applied to anything but an open, unanswered `permission` card.
+	// The reason names the exited-worker path only, so decision, approval, ack
+	// and message cards stay out of its reach, and an already answered card is
+	// not touched.
+	ErrWorkerExitedCloseRefused = stderrors.New(
+		"worker_exited close refused for a card that is not an open permission card",
+	)
+
+	// ErrWorkerExitedWhileLive is returned when a `worker_exited` close names a
+	// permission card whose declared `session:` liveness ref still reads live.
+	// The store cannot verify an arbitrary caller's claim that a worker exited,
+	// so it checks the one thing it can read: a live session is refused.
+	ErrWorkerExitedWhileLive = stderrors.New(
+		"worker_exited close refused while the worker session reads live",
+	)
+
 	// ErrUnansweredQuestionClose is returned when a close naming a NON-OPERATOR
 	// arm is attempted on an open, UNANSWERED card that carries `options`.
 	//
@@ -395,3 +421,17 @@ var (
 func isNotFound(err error) bool {
 	return errors.Is(err, libkv.ErrKeyNotFound) || errors.Is(err, libkv.ErrBucketNotFound)
 }
+
+// QuestionEndedError carries the close reason a refused raced answer names.
+// It unwraps to ErrQuestionEnded so callers match on the sentinel.
+type QuestionEndedError struct {
+	Reason CloseReason
+}
+
+// Error renders the refusal with the close reason.
+func (e *QuestionEndedError) Error() string {
+	return "question already ended (" + e.Reason.String() + ")"
+}
+
+// Unwrap reports ErrQuestionEnded.
+func (e *QuestionEndedError) Unwrap() error { return ErrQuestionEnded }

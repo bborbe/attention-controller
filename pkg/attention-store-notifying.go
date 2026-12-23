@@ -319,6 +319,23 @@ func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
 	return item, nil
 }
 
+// BindGate delegates and signals only when the card actually changed — an
+// idempotent no-op on a card already bound is not a write.
+func (n *notifyingAttentionStore) BindGate(
+	ctx context.Context,
+	itemID ItemID,
+	requestID string,
+) (*Item, error) {
+	item, err := n.store.BindGate(ctx, itemID, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to

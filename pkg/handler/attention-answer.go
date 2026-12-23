@@ -218,7 +218,7 @@ func handleAttentionAnswer(
 		pkg.AnswerRoute{RequestID: request.RequestID, Policy: request.Policy},
 	)
 	if err != nil {
-		return wrapAnswerError(ctx, err, itemID, store)
+		return wrapStoreAnswerError(ctx, err, itemID, store)
 	}
 	if err := libhttp.SendJSONResponse(ctx, resp, item, http.StatusOK); err != nil {
 		return errors.Wrap(ctx, err, "send response failed")
@@ -429,9 +429,23 @@ func validateAnswerRequest(
 	return nil
 }
 
-// wrapAnswerError maps the store's four distinct answer failures onto four
-// distinct responses, so a caller can tell a lost race from an item that left
-// the queue from a missing item from a request the store refused.
+// wrapGateHeldError maps a held permission card's refused answer onto 409
+// GATE_HELD with the board's plain reason.
+func wrapGateHeldError(ctx context.Context, err error, itemID pkg.ItemID) error {
+	return libhttp.WrapWithDetails(
+		errors.Wrap(ctx, err, "answer failed"),
+		pkg.ErrorCodeGateHeld,
+		http.StatusConflict,
+		map[string]any{
+			"reason":  "waiting behind another permission prompt of this session",
+			"item_id": itemID.String(),
+		},
+	)
+}
+
+// wrapAnswerError maps the store's distinct answer failures onto distinct
+// responses, so a caller can tell a lost race from an item that left the queue
+// from a missing item from a request the store refused.
 func wrapAnswerError(
 	ctx context.Context,
 	err error,
@@ -481,6 +495,8 @@ func wrapAnswerError(
 				"item_id": itemID.String(),
 			},
 		)
+	case errors.Is(err, pkg.ErrGateHeld):
+		return wrapGateHeldError(ctx, err, itemID)
 	case errors.Is(err, pkg.ErrResolverWithoutVerdict):
 		// A caller CAN correct this body — send a `decision`, an `answer`, or drop
 		// `resolved_by` — so it is ErrorCodeValidation and 400, not a conflict. The

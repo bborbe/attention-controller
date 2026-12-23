@@ -7,14 +7,17 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	bberrors "github.com/bborbe/errors"
 	"github.com/golang/glog"
 )
 
@@ -128,10 +131,20 @@ type PaneTextWriter interface {
 	ListPanes(ctx context.Context) (map[int]Pane, error)
 
 	// SessionTTY returns the tty of the session's own live process, or "" when
-	// the session has no live process with a tty. ⚠️ An empty result covers
-	// three different states — no registry record, a dead pid, and a live
-	// process with no tty — and the caller must not treat them alike.
+	// the session has no live process with a tty or the lookup could not run.
+	// ⚠️ It cannot tell those apart; callers that decide delivery must use
+	// SessionTTYLookup.
 	SessionTTY(ctx context.Context, sessionID string) string
+
+	// SessionTTYLookup returns the session's tty and tells a lookup that could
+	// not run apart from a session that provably has no terminal.
+	//
+	// ⚠️ `SessionTTYLookupFailed` is a failed READ — an unreadable registry or
+	// a `ps` that errored or timed out — and is NOT proof the session has no
+	// terminal. A caller must retry it rather than refuse as "no live process
+	// with a tty", which is the refusal a live session whose lookup timed out
+	// used to receive.
+	SessionTTYLookup(ctx context.Context, sessionID string) (string, SessionTTYState)
 
 	// SessionPane asks the wrapper which pane holds the session's terminal. Found is
 	// false when the wrapper resolves no pane (detached dtach session, no registry
@@ -166,6 +179,11 @@ func NewWrapperPaneTextWriter(client *PaneClient) PaneTextWriter {
 
 type wrapperPaneTextWriter struct {
 	client *PaneClient
+	// psTimeout bounds one `ps` tty lookup; zero means paneTextTimeout. A
+	// field so a spec can shorten it without waiting two seconds per attempt.
+	psTimeout time.Duration
+	// psFunc replaces the real `ps` invocation in specs; nil runs `ps`.
+	psFunc func(ctx context.Context, pid int) (string, error)
 }
 
 // Activate delegates to the client, so the writer is a PaneActivator by
@@ -615,41 +633,101 @@ func (w *wrapperPaneTextWriter) SessionEntry(
 	if !ok {
 		return SessionEntry{}, false
 	}
-	// The two structs carry the same fields, so this is a conversion rather than
-	// a field-by-field copy.
-	return SessionEntry(record), true
+	return SessionEntry{
+		SessionID:  record.SessionID,
+		PID:        record.PID,
+		Entrypoint: record.Entrypoint,
+		CWD:        record.CWD,
+	}, true
 }
+
+// SessionTTYState is what one terminal lookup proved about a session.
+type SessionTTYState string
+
+const (
+	// SessionTTYFound means the session's live process reports a tty.
+	SessionTTYFound SessionTTYState = "found"
+	// SessionTTYNoTerminal means the lookup PROVED the session has no live
+	// process with a tty: no registry record, a dead pid, or a live process
+	// whose tty is empty or `??`.
+	SessionTTYNoTerminal SessionTTYState = "no-terminal"
+	// SessionTTYLookupFailed means the lookup itself could not run — the
+	// registry was unreadable, or `ps` errored or timed out. It is not a
+	// statement about the session's terminal.
+	SessionTTYLookupFailed SessionTTYState = "lookup-failed"
+)
 
 // SessionTTY returns the tty of the session's own live process, or "".
 //
-// ⚠️ The registry record is matched by `sessionId`, not by the file name — the
-// file is named by pid. An entry whose pid is dead has no tty either, and that
-// state must stay distinguishable from "a live process with no tty" at the
-// caller, so this returns "" for both and the caller consults the registry
-// itself.
+// ⚠️ It collapses every non-found state — no record, dead pid, live process
+// with no tty, and a failed lookup — into "". The registry record is matched
+// by `sessionId`, not by the file name (the file is named by pid). Callers
+// that decide delivery read SessionTTYLookup instead.
 func (w *wrapperPaneTextWriter) SessionTTY(ctx context.Context, sessionID string) string {
-	record, ok := readSessionProcessRecord(ctx, w.sessionsDir(), sessionID)
-	if !ok || record.PID <= 0 {
-		return ""
+	tty, _ := w.SessionTTYLookup(ctx, sessionID)
+	return tty
+}
+
+// SessionTTYLookup returns the session's tty and the state the lookup proved.
+//
+// ⚠️ The states are not interchangeable: a failed `ps` (error or timeout) or an
+// unreadable registry is `SessionTTYLookupFailed` and must be retried, while a
+// dead pid, an absent registry record, or a live process reporting no tty is
+// `SessionTTYNoTerminal` and stays the no-terminal refusal. A dead pid is
+// checked before `ps` runs, so `ps` failing on a gone process reads as absent
+// rather than as a failed lookup.
+func (w *wrapperPaneTextWriter) SessionTTYLookup(
+	ctx context.Context,
+	sessionID string,
+) (string, SessionTTYState) {
+	record, ok, err := readSessionProcessRecordErr(ctx, w.sessionsDir(), sessionID)
+	if err != nil {
+		return "", SessionTTYLookupFailed
 	}
-	ctx, cancel := context.WithTimeout(ctx, paneTextTimeout)
+	if !ok || record.PID <= 0 {
+		return "", SessionTTYNoTerminal
+	}
+	alive, unknown := processState(record.PID)
+	if unknown {
+		return "", SessionTTYLookupFailed
+	}
+	if !alive {
+		return "", SessionTTYNoTerminal
+	}
+	timeout := w.psTimeout
+	if timeout <= 0 {
+		timeout = paneTextTimeout
+	}
+	psCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	raw, err := w.runPS(psCtx, record.PID)
+	if err != nil {
+		return "", SessionTTYLookupFailed
+	}
+	tty := strings.TrimSpace(raw)
+	if tty == "" || tty == "??" {
+		return "", SessionTTYNoTerminal
+	}
+	if !strings.HasPrefix(tty, "/dev/") {
+		tty = "/dev/" + tty
+	}
+	return tty, SessionTTYFound
+}
+
+// runPS runs `ps -o tty= -p <pid>`. A test seam replaces it through psFunc.
+func (w *wrapperPaneTextWriter) runPS(ctx context.Context, pid int) (string, error) {
+	if w.psFunc != nil {
+		return w.psFunc(ctx, pid)
+	}
 	// #nosec G204 -- the command and flags are compile-time literals; the only
 	// variable is a numeric pid read from the local registry, passed as its own
 	// argument (never through a shell).
-	cmd := exec.CommandContext(ctx, "ps", "-o", "tty=", "-p", strconv.Itoa(record.PID))
+	cmd := exec.CommandContext(ctx, "ps", "-o", "tty=", "-p", strconv.Itoa(pid))
 	raw, err := cmd.Output()
 	if err != nil {
-		return ""
+		return "", err
 	}
-	tty := strings.TrimSpace(string(raw))
-	if tty == "" || tty == "??" {
-		return ""
-	}
-	if !strings.HasPrefix(tty, "/dev/") {
-		return "/dev/" + tty
-	}
-	return tty
+	return strings.TrimSpace(string(raw)), nil
 }
 
 // SessionPane asks the wrapper which pane holds the session's terminal.
@@ -678,49 +756,126 @@ type sessionProcessRecord struct {
 	PID        int    `json:"pid"`
 	Entrypoint string `json:"entrypoint"`
 	CWD        string `json:"cwd"`
+	// Status is Claude Code's own live status for the session (`idle`, `busy`,
+	// `shell`, `waiting`), written by the CLI itself.
+	Status string `json:"status"`
 }
 
 // readSessionProcessRecord finds the registry entry for sessionID.
 //
 // ⚠️ It scans the directory rather than opening `<sessionID>.json`, because the
 // registry names its files by pid. An unreadable directory or entry reports
-// false, which the callers treat as "unprovable" rather than as a negative
-// answer.
+// false; SessionTTYLookup uses readSessionProcessRecordErr to tell that apart
+// from a session with no registry record.
 func readSessionProcessRecord(
 	ctx context.Context,
 	sessionsDir string,
 	sessionID string,
 ) (sessionProcessRecord, bool) {
+	record, found, _ := readSessionProcessRecordErr(ctx, sessionsDir, sessionID)
+	return record, found
+}
+
+// readSessionProcessRecordErr is readSessionProcessRecord with the read error
+// kept, so a lookup that could not run is told apart from a session that has
+// no registry record.
+//
+// ⚠️ An unreadable or half-written entry does NOT abort the scan — another
+// entry may be the session's own record. The scan continues, remembering the
+// first read error; a failed lookup is reported only when the wanted session
+// was not found and at least one entry could not be read, so one corrupt
+// unrelated file cannot fail every lookup for ever.
+func readSessionProcessRecordErr(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+) (sessionProcessRecord, bool, error) {
 	if sessionsDir == "" || sessionID == "" {
-		return sessionProcessRecord{}, false
+		return sessionProcessRecord{}, false, nil
 	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
-		glog.V(2).Infof("read session registry %s failed: %v", sessionsDir, err)
-		return sessionProcessRecord{}, false
+		return sessionProcessRecord{}, false, bberrors.Wrapf(
+			ctx, err, "read session registry %s failed", sessionsDir,
+		)
 	}
+	var firstErr error
 	for _, entry := range entries {
-		select {
-		case <-ctx.Done():
-			return sessionProcessRecord{}, false
-		default:
+		record, found, entryErr := readSessionProcessEntry(ctx, sessionsDir, sessionID, entry)
+		if entryErr != nil && firstErr == nil {
+			firstErr = entryErr
 		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(sessionsDir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		var record sessionProcessRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			continue
-		}
-		if record.SessionID == sessionID {
-			return record, true
+		if found {
+			return record, true, nil
 		}
 	}
-	return sessionProcessRecord{}, false
+	if firstErr != nil {
+		return sessionProcessRecord{}, false, firstErr
+	}
+	return sessionProcessRecord{}, false, nil
+}
+
+// readSessionProcessEntry reads one registry entry, reporting a read/parse
+// failure separately from a valid entry for another session.
+func readSessionProcessEntry(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+	entry os.DirEntry,
+) (sessionProcessRecord, bool, error) {
+	select {
+	case <-ctx.Done():
+		return sessionProcessRecord{}, false, ctx.Err()
+	default:
+	}
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		return sessionProcessRecord{}, false, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(sessionsDir, entry.Name()))
+	if err != nil {
+		// An entry removed between ReadDir and ReadFile is gone, not
+		// unreadable; only a real read failure marks the lookup incomplete.
+		if errors.Is(err, os.ErrNotExist) {
+			return sessionProcessRecord{}, false, nil
+		}
+		return sessionProcessRecord{}, false, bberrors.Wrapf(
+			ctx, err, "read session registry entry %s failed", entry.Name(),
+		)
+	}
+	var record sessionProcessRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return sessionProcessRecord{}, false, bberrors.Wrapf(
+			ctx, err, "parse session registry entry %s failed", entry.Name(),
+		)
+	}
+	if record.SessionID != sessionID {
+		return sessionProcessRecord{}, false, nil
+	}
+	return record, true, nil
+}
+
+// processState reports whether pid names a live process, and whether the check
+// itself could not run. A process owned by another user answers EPERM from
+// signal 0 — that is ALIVE, not dead; only ESRCH proves it gone.
+func processState(pid int) (alive bool, unknown bool) {
+	if pid <= 0 {
+		return false, false
+	}
+	process, err := findProcess(pid)
+	if err != nil {
+		return false, true
+	}
+	err = process.Signal(syscall.Signal(0))
+	switch {
+	case err == nil:
+		return true, false
+	case errors.Is(err, syscall.EPERM):
+		return true, false
+	case errors.Is(err, syscall.ESRCH), errors.Is(err, os.ErrProcessDone):
+		return false, false
+	default:
+		return false, true
+	}
 }
 
 // defaultSessionRegistryDir resolves ~/.claude/sessions.

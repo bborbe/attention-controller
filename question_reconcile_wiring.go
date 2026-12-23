@@ -25,6 +25,7 @@ func (a *application) addQuestionReconcile(
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
 	records pkg.SessionRecordService,
+	liveness pkg.SessionLivenessChecker,
 ) error {
 	if a.ProbeMode {
 		return nil
@@ -33,10 +34,20 @@ func (a *application) addQuestionReconcile(
 	if err != nil {
 		return err
 	}
+	var questionEnded pkg.QuestionEndedChecker
+	transcriptRoot, err := defaultTranscriptRoot(ctx)
+	if err != nil {
+		return err
+	}
+	questionEnded = pkg.NewQuestionTranscriptChecker(
+		pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
+		liveness,
+	)
 	runner.Add(ctx, pkg.NewQuestionReconcileJob(
 		store,
 		records,
 		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
+		questionEnded,
 		libtime.NewCurrentDateTime(),
 		pkg.QuestionReconcileDefaultInterval,
 		// ⚠️ The grace is the record's own freshness window, not a separate
