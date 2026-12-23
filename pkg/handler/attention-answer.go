@@ -7,6 +7,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"net/http"
 
@@ -452,6 +453,26 @@ func wrapAnswerError(
 			pkg.ErrorCodeAlreadyAnswered,
 			http.StatusConflict,
 			map[string]any{"item_id": itemID.String()},
+		)
+	case errors.Is(err, pkg.ErrQuestionEnded):
+		// The question was already over when the answer arrived. The store
+		// closed the card failed_closed and recorded the refused attempt; the
+		// response names the close reason so the board can tell the operator the
+		// click was not delivered.
+		reason := ""
+		var endedErr *pkg.QuestionEndedError
+		if stderrors.As(err, &endedErr) {
+			reason = endedErr.Reason.String()
+		}
+		return libhttp.WrapWithDetails(
+			errors.Wrap(ctx, err, "answer failed"),
+			pkg.ErrorCodeQuestionEnded,
+			http.StatusConflict,
+			map[string]any{
+				"item_id":      itemID.String(),
+				"reason":       reason,
+				"close_reason": reason,
+			},
 		)
 	case errors.Is(err, pkg.ErrClaimMismatch):
 		// The card is held by a different invocation than the resolver names. A

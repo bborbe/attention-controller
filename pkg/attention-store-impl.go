@@ -142,6 +142,24 @@ func (o expiryCloseOption) applyAttentionStoreOption(store *attentionStore) {
 	}
 }
 
+// WithQuestionEndedChecker attaches the transcript evidence the store consults
+// at answer time: when the question is already over, the answer is not
+// delivered, the card closes failed_closed, and the attempt record carries the
+// refusal.
+func WithQuestionEndedChecker(checker QuestionEndedChecker) AttentionStoreOption {
+	return questionEndedCheckerOption{checker: checker}
+}
+
+type questionEndedCheckerOption struct {
+	checker QuestionEndedChecker
+}
+
+func (o questionEndedCheckerOption) applyAttentionStoreOption(store *attentionStore) {
+	if store.questionEndedChecker == nil {
+		store.questionEndedChecker = o.checker
+	}
+}
+
 // WithPaneLister attaches the pane listing the evidence sweep reads before it
 // reopens a card whose target may be gone.
 func WithPaneLister(lister PaneLister) AttentionStoreOption {
@@ -282,6 +300,10 @@ type attentionStore struct {
 	// the store was built without one, in which case a prune still deletes the
 	// row and simply writes no event — the pre-fix behaviour.
 	expiryCloseWriter ExpiryCloseWriter
+	// questionEndedChecker is the transcript evidence Answer consults before it
+	// accepts an answer to a question card. Nil leaves the pre-fix behaviour:
+	// the answer is recorded and the delivery arm discovers the question ended.
+	questionEndedChecker QuestionEndedChecker
 	// paneLister resolves the panes on this host, so a reopen can tell whether
 	// the card's target pane still exists. Nil means the question cannot be
 	// asked, and a reopen then behaves exactly as it did before this field.
@@ -1378,6 +1400,16 @@ func (a *attentionStore) Answer(
 	// exactly one. More than one is a caller bug, not a merge, so the first wins
 	// rather than being concatenated.
 	answerRoute := firstRoute(route)
+	var questionEndedReason CloseReason
+	if a.questionEndedChecker != nil {
+		if existing, getErr := a.Get(ctx, itemID); getErr == nil &&
+			existing.State == OpenState && existing.AnsweredAt == nil &&
+			existing.AskTool == AskUserQuestionTool {
+			if reason, ended := a.questionEndedChecker.QuestionEnded(ctx, *existing); ended {
+				questionEndedReason = reason
+			}
+		}
+	}
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// The item, the clock and the claim binding, resolved together: the claim
@@ -1477,7 +1509,16 @@ func (a *attentionStore) Answer(
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
-		if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
+		if questionEndedReason != "" {
+			// The question was already over when the answer arrived: do not
+			// queue delivery. Close failed_closed with the reason and record the
+			// refused attempt, preserving the answer fields on the closed card.
+			if err := a.applyQuestionEndedClose(
+				ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier,
+			); err != nil {
+				return errors.Wrap(ctx, err, "close question-ended answer failed")
+			}
+		} else if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
 			return errors.Wrap(ctx, err, "write pending delivery failed")
 		}
 		result = item
@@ -1485,6 +1526,9 @@ func (a *attentionStore) Answer(
 	})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "answer failed")
+	}
+	if questionEndedReason != "" {
+		return result, &QuestionEndedError{Reason: questionEndedReason}
 	}
 	return result, nil
 }

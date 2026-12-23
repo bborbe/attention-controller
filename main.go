@@ -664,6 +664,24 @@ func (a *application) createAttentionStore(
 	// the operator.
 	options = append(options, ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks))
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
+	// ⚠️ The transcript evidence is attached only outside probe mode: an
+	// isolated probe must read nothing outside its own datadir, and its temp
+	// transcript root holds no session.
+	if !a.ProbeMode {
+		transcriptRoot, resolveErr := defaultTranscriptRoot(ctx)
+		if resolveErr != nil {
+			glog.Warningf("resolve transcript root for question-ended checker failed: %v", resolveErr)
+		} else {
+			options = append(options, pkg.WithQuestionEndedChecker(
+				pkg.NewQuestionTranscriptChecker(
+					pkg.NewTranscriptReaderWithStatCache(
+						transcriptRoot, libtime.NewCurrentDateTime(),
+					),
+					livenessChecker,
+				),
+			))
+		}
+	}
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),
@@ -1362,7 +1380,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
-	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore); err != nil {
+	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore, liveness); err != nil {
 		return err
 	}
 	return a.addInProcessJobs(
