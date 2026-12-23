@@ -1010,6 +1010,21 @@ func (r *whoNeedsMeReader) loadNeeds(
 		return out
 	}
 	entries := r.caches.cachedDirEntries(ctx, r.stateDir, now)
+	out = r.appendEventLogNeeds(ctx, now, entries, liveSessions, livenessKnown, out, covered)
+	return r.appendLegacyNeeds(ctx, entries, covered, out)
+}
+
+// appendEventLogNeeds folds the in-window event logs into out and records each
+// session they covered.
+func (r *whoNeedsMeReader) appendEventLogNeeds(
+	ctx context.Context,
+	now time.Time,
+	entries []dirScanEntry,
+	liveSessions map[string]struct{},
+	livenessKnown bool,
+	out []whoNeedsMeEvent,
+	covered map[string]struct{},
+) []whoNeedsMeEvent {
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return out
@@ -1026,6 +1041,17 @@ func (r *whoNeedsMeReader) loadNeeds(
 			out = append(out, ev)
 		}
 	}
+	return out
+}
+
+// appendLegacyNeeds adds the `.needs.json` snapshots the event logs did not
+// cover.
+func (r *whoNeedsMeReader) appendLegacyNeeds(
+	ctx context.Context,
+	entries []dirScanEntry,
+	covered map[string]struct{},
+	out []whoNeedsMeEvent,
+) []whoNeedsMeEvent {
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return out

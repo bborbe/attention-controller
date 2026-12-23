@@ -280,6 +280,12 @@ const whoNeedsMeFeedTTL = 10 * time.Second
 // rather than an expected duration.
 const whoNeedsMeBuildTimeout = 60 * time.Second
 
+// whoNeedsMeRetainedBytesBound is the ceiling the who-needs-me feed's retained
+// memory must stay under when driven with many rows and large transcripts. The
+// feed keeps only derived facts: one 256 KiB transcript tail per session held
+// across a build would put 64 sessions at ~16 MiB, over this bound.
+const whoNeedsMeRetainedBytesBound = 8 << 20
+
 // Read returns the who-needs-me feed, memoised for whoNeedsMeFeedTTL, falling
 // back to the event log when the store is down.
 func (r *whoNeedsMeReader) Read(ctx context.Context) (WhoNeedsMeFeed, error) {
