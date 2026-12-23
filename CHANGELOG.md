@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.175.2
 
 - fix: **a permission card of an exited worker closes instead of being refused 409 by the tier-manager close guard.** The close route accepts an optional `reason` (routed through `CloseWithReason`; an empty body keeps the old `Close`), and a new legal reason `worker_exited` lets the wrapper's arm-less close through `managerTierCloseAllowed`'s reason exemption. The reason is accepted only on an open, unanswered `permission` card, and the store refuses it while the card's `session:` liveness ref still reads live; other card types and answered cards stay out of its reach. Tests: `pkg/worker-exited-close_test.go`, `pkg/handler/worker_exited_close_test.go`. Task: c3e09fcb-fb00-4fa2-b9b1-d9ff013ec9f2
 
