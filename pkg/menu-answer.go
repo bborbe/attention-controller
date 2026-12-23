@@ -13,6 +13,8 @@ import (
 
 	"github.com/bborbe/errors"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 )
 
 // menuCancel is the menu's ONLY exit when nothing is picked: it offers no
@@ -749,8 +751,36 @@ func (j *menuAnswerJob) deliver(
 	case DeliveryRefuse:
 		j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 	default:
+		if strings.Contains(reason, "shows no open menu") && progress.cycles+1 >= j.maxCycles {
+			j.logPaneTail(ctx, pane, item)
+		}
 		j.retry(ctx, item, progress, reason, sessionID)
 	}
+}
+
+// logPaneTail logs the last lines of the pane when the arm is about to give up
+// reporting no open menu, with secret-shaped strings scrubbed. An open menu
+// read as closed cannot be explained without what the pane actually drew.
+func (j *menuAnswerJob) logPaneTail(ctx context.Context, pane int, item Item) {
+	text, ok := j.writer.Text(ctx, pane)
+	if !ok {
+		return
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=menu_pane_tail item=%s pane=%d tail=%q",
+		item.ItemID,
+		pane,
+		paneTail(text),
+	)
+}
+
+// paneTail returns the last lines of a pane's text, scrubbed.
+func paneTail(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > 10 {
+		lines = lines[len(lines)-10:]
+	}
+	return attnlog.ScrubDetail(strings.Join(lines, "\n"))
 }
 
 // answerOnce sends the keys on the first cycle and only re-checks the close on
