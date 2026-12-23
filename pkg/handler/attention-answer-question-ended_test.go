@@ -24,15 +24,6 @@ import (
 	"github.com/bborbe/attention-controller/pkg/handler"
 )
 
-type handlerEndedChecker struct {
-	reason pkg.CloseReason
-	ended  bool
-}
-
-func (c handlerEndedChecker) QuestionEnded(_ context.Context, _ pkg.Item) (pkg.CloseReason, bool) {
-	return c.reason, c.ended
-}
-
 var _ = Describe("AttentionAnswerHandler on an already-ended question", func() {
 	var ctx context.Context
 	var db libkv.DB
@@ -49,16 +40,15 @@ var _ = Describe("AttentionAnswerHandler on an already-ended question", func() {
 		})
 		liveness := &mocks.SessionLivenessChecker{}
 		liveness.IsLiveReturns(true)
+		checker := &mocks.QuestionEndedChecker{}
+		checker.QuestionEndedReturns(pkg.QuestionTimedOutCloseReason, true)
 		store = pkg.NewAttentionStore(
 			db,
 			pkg.NewItemIDGenerator(),
 			liveness,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
-			pkg.WithQuestionEndedChecker(handlerEndedChecker{
-				reason: pkg.QuestionTimedOutCloseReason,
-				ended:  true,
-			}),
+			pkg.WithQuestionEndedChecker(checker),
 		)
 		httpHandler = handler.NewAttentionAnswerHandler(store)
 	})

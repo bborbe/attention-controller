@@ -51,8 +51,8 @@ type QuestionEndedChecker interface {
 // `tool_use_id`). They only DISAMBIGUATE the question text; the close decision
 // still rests on the tool_result existing, never on the timestamp.
 const (
-	questionMatchBefore = 120 * time.Second
-	questionMatchAfter  = 15 * time.Second
+	questionMatchBefore = 5 * time.Second
+	questionMatchAfter  = 5 * time.Second
 )
 
 // questionTranscriptMaxEntries caps the per-transcript scan cache. Only

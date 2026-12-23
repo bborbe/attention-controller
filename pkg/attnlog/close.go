@@ -9,11 +9,8 @@ import "strings"
 // closeOpen answers the session's open item, when this event may answer it.
 //
 // The rules, in order:
-//   - SessionEnd bypasses the cleared_by.event filter AND the tool/agent
-//     checks: a dead process clears whatever it held, whatever tool opened it.
-//     Its payload carries no tool_name, so applying the tool check to it would
-//     make a question gate (cleared_by.tool=AskUserQuestion) survive its own
-//     session's exit — the parity bug the Python hook does not have.
+//   - SessionEnd bypasses the cleared_by.event filter: a dead process clears
+//     whatever it held.
 //   - Any other event must be named by cleared_by.event (a string or a list);
 //     an absent event is answered by any event.
 //   - The tool checks fail open: a non-empty cleared_by.tool or opener
@@ -113,12 +110,7 @@ func (a *App) closeLocally(stateDir string, event payload, item openItem) {
 
 // answered reports whether this event may answer the open item.
 func answered(item openItem, event payload) bool {
-	if event.HookEventName == "SessionEnd" {
-		// The process is gone: nothing it held can still be open, whatever tool
-		// opened it and whoever opened it.
-		return true
-	}
-	if !clearedByEvent(item.ClearedBy, event.HookEventName) {
+	if event.HookEventName != "SessionEnd" && !clearedByEvent(item.ClearedBy, event.HookEventName) {
 		return false
 	}
 	clearedTool := ""

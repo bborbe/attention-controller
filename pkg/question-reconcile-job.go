@@ -142,11 +142,14 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if item.State == OpenState && j.questionEnded != nil &&
-			j.reconcileTranscriptEnded(ctx, item) {
-			checked++
-			closed++
-			continue
+		if item.State == OpenState && j.questionEnded != nil {
+			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
+				checked++
+				if didClose {
+					closed++
+				}
+				continue
+			}
 		}
 		candidate, didClose := j.reconcile(ctx, item)
 		if candidate {

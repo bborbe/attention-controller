@@ -249,6 +249,20 @@ var _ = Describe("questionTranscriptChecker", func() {
 		Expect(ended).To(BeFalse())
 	})
 
+	It("does not close a text-identified card on an older identical ask's result", func() {
+		checker := installSynthetic(
+			sessionID,
+			`{"type":"assistant","timestamp":"2026-12-23T12:00:00.000Z","message":{"content":[{"type":"tool_use","id":"tu-old","name":"AskUserQuestion","input":{"questions":[{"question":"Which one?"}]}}]}}`+"\n"+
+				`{"type":"user","timestamp":"2026-12-23T12:00:01.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu-old","is_error":true,"content":"The user doesn't want to proceed with this tool use."}]}}`+"\n",
+			true,
+		)
+		_, ended := checker.QuestionEnded(
+			ctx,
+			syntheticCard("", "Which one?", "2026-12-23T12:05:00Z"),
+		)
+		Expect(ended).To(BeFalse())
+	})
+
 	It("is race-free when the transcript grows while readers check it", func() {
 		root := GinkgoT().TempDir()
 		projectDir := filepath.Join(root, "project")

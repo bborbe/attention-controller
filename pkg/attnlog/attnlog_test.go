@@ -265,10 +265,12 @@ var _ = Describe("Handle", func() {
 			Expect(os.IsNotExist(err)).To(BeTrue())
 		})
 
-		It("closes a question gate on SessionEnd despite its cleared_by tool", func() {
-			// A question gate's cleared_by names tool AskUserQuestion, but the
-			// SessionEnd payload carries no tool_name. The Python hook exempts
-			// SessionEnd from the tool checks; parity means this closes too.
+		It("keeps a question gate open on SessionEnd when cleared_by names a tool", func() {
+			// Parity with hack/attnlog-parity/reference.py: SessionEnd bypasses
+			// only the cleared_by.event filter. The tool check still applies, and
+			// a SessionEnd payload carries no tool_name, so a gate whose
+			// cleared_by names AskUserQuestion stays open for the reconciler's
+			// session-gone close.
 			writeOpen(
 				`{"event":["PostToolUse","PostToolUseFailure","SessionEnd"],"tool":"AskUserQuestion"}`,
 				"AskUserQuestion",
@@ -277,9 +279,9 @@ var _ = Describe("Handle", func() {
 			Expect(handle(newApp(stateDir), `{"session_id":"s1","hook_event_name":"SessionEnd"}`)).
 				To(BeNil())
 			_, err := os.Stat(filepath.Join(stateDir, "s1.open.json"))
+			Expect(err).To(BeNil())
+			_, err = os.Stat(filepath.Join(stateDir, "s1.events.jsonl"))
 			Expect(os.IsNotExist(err)).To(BeTrue())
-			Expect(readEventLines(filepath.Join(stateDir, "s1.events.jsonl"))[0]["closed_by"]).
-				To(Equal("SessionEnd"))
 		})
 
 		It("fails open when the tool identity is empty", func() {

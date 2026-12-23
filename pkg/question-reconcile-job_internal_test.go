@@ -48,7 +48,7 @@ func (s *recordingReconcileStore) CloseWithReason(
 		s.closed = map[ItemID]CloseReason{}
 	}
 	s.closed[itemID] = reason
-	return &Item{ItemID: itemID, CloseReason: reason}, nil
+	return &Item{ItemID: itemID, State: ClosedState, CloseReason: reason}, nil
 }
 
 func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
@@ -64,7 +64,7 @@ func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
 		s.closedUndelivered = map[ItemID]CloseReason{}
 	}
 	s.closedUndelivered[itemID] = reason
-	return &Item{ItemID: itemID, CloseReason: reason}, nil
+	return &Item{ItemID: itemID, State: ClosedState, CloseReason: reason}, nil
 }
 
 var _ = Describe("questionReconcileJob", func() {

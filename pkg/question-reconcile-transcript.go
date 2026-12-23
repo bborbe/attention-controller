@@ -21,15 +21,19 @@ import (
 // its answer preserved; a delivered card is left untouched by
 // CloseUndeliveredQuestionEnded. An open card with no answer is closed with
 // the reason the evidence names.
-func (j *questionReconcileJob) reconcileTranscriptEnded(ctx context.Context, item Item) bool {
+func (j *questionReconcileJob) reconcileTranscriptEnded(
+	ctx context.Context,
+	item Item,
+) (bool, bool) {
 	reason, ended := j.questionEnded.QuestionEnded(ctx, item)
 	if !ended {
-		return false
+		return false, false
 	}
 	if heldCard(item) {
-		if _, err := j.store.CloseUndeliveredQuestionEnded(
+		closedItem, err := j.store.CloseUndeliveredQuestionEnded(
 			ctx, item.ItemID, reason, item.AnsweredAt,
-		); err != nil {
+		)
+		if err != nil {
 			glog.Errorf(
 				"job=%s action=close_undelivered_error item=%s reason=%s evidence=transcript error=%v",
 				questionReconcileJobName,
@@ -37,7 +41,16 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(ctx context.Context, ite
 				reason,
 				err,
 			)
-			return false
+			return true, false
+		}
+		if closedItem == nil || closedItem.State != ClosedState {
+			glog.V(2).Infof(
+				"job=%s action=close_undelivered_skip item=%s reason=%s evidence=transcript",
+				questionReconcileJobName,
+				item.ItemID,
+				reason,
+			)
+			return true, false
 		}
 		glog.V(2).Infof(
 			"job=%s action=close_undelivered item=%s reason=%s evidence=transcript",
@@ -45,9 +58,10 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(ctx context.Context, ite
 			item.ItemID,
 			reason,
 		)
-		return true
+		return true, true
 	}
-	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
+	closedItem, err := j.store.CloseWithReason(ctx, item.ItemID, reason)
+	if err != nil {
 		glog.Errorf(
 			"job=%s action=close_error item=%s reason=%s evidence=transcript error=%v",
 			questionReconcileJobName,
@@ -55,7 +69,16 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(ctx context.Context, ite
 			reason,
 			err,
 		)
-		return false
+		return true, false
+	}
+	if closedItem == nil || closedItem.State != ClosedState {
+		glog.V(2).Infof(
+			"job=%s action=close_skip item=%s reason=%s evidence=transcript",
+			questionReconcileJobName,
+			item.ItemID,
+			reason,
+		)
+		return true, false
 	}
 	glog.V(2).Infof(
 		"job=%s action=close item=%s reason=%s evidence=transcript",
@@ -63,5 +86,5 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(ctx context.Context, ite
 		item.ItemID,
 		reason,
 	)
-	return true
+	return true, true
 }

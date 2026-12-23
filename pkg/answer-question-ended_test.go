@@ -7,7 +7,6 @@ package pkg_test
 import (
 	"context"
 	stderrors "errors"
-	"sync"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libkv "github.com/bborbe/kv"
@@ -18,34 +17,6 @@ import (
 	"github.com/bborbe/attention-controller/mocks"
 	"github.com/bborbe/attention-controller/pkg"
 )
-
-type endedQuestionChecker struct {
-	reason pkg.CloseReason
-	ended  bool
-}
-
-func (c endedQuestionChecker) QuestionEnded(_ context.Context, _ pkg.Item) (pkg.CloseReason, bool) {
-	return c.reason, c.ended
-}
-
-type switchableEndedChecker struct {
-	mu     sync.Mutex
-	reason pkg.CloseReason
-	ended  bool
-}
-
-func (c *switchableEndedChecker) set(reason pkg.CloseReason, ended bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reason = reason
-	c.ended = ended
-}
-
-func (c *switchableEndedChecker) QuestionEnded(_ context.Context, _ pkg.Item) (pkg.CloseReason, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.reason, c.ended
-}
 
 var _ = Describe("Answer on a question that already ended", func() {
 	var ctx context.Context
@@ -62,16 +33,15 @@ var _ = Describe("Answer on a question that already ended", func() {
 		})
 		liveness := &mocks.SessionLivenessChecker{}
 		liveness.IsLiveReturns(true)
+		checker := &mocks.QuestionEndedChecker{}
+		checker.QuestionEndedReturns(pkg.QuestionTimedOutCloseReason, true)
 		store = pkg.NewAttentionStore(
 			db,
 			pkg.NewItemIDGenerator(),
 			liveness,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
-			pkg.WithQuestionEndedChecker(endedQuestionChecker{
-				reason: pkg.QuestionTimedOutCloseReason,
-				ended:  true,
-			}),
+			pkg.WithQuestionEndedChecker(checker),
 		)
 	})
 
@@ -128,13 +98,15 @@ var _ = Describe("Answer on a question that already ended", func() {
 		DeferCleanup(func() {
 			Expect(db2.Close()).To(BeNil())
 		})
+		checker := &mocks.QuestionEndedChecker{}
+		checker.QuestionEndedReturns("", false)
 		openStore := pkg.NewAttentionStore(
 			db2,
 			pkg.NewItemIDGenerator(),
 			liveness,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
-			pkg.WithQuestionEndedChecker(endedQuestionChecker{ended: false}),
+			pkg.WithQuestionEndedChecker(checker),
 		)
 		item, err := openStore.Push(ctx, pkg.PushRequest{
 			ProducerID:      "session-a",
@@ -175,7 +147,8 @@ var _ = Describe("Answer on a question that already ended", func() {
 		DeferCleanup(func() {
 			Expect(db2.Close()).To(BeNil())
 		})
-		checker := &switchableEndedChecker{}
+		checker := &mocks.QuestionEndedChecker{}
+		checker.QuestionEndedReturns("", false)
 		guardStore := pkg.NewAttentionStore(
 			db2,
 			pkg.NewItemIDGenerator(),
@@ -205,12 +178,12 @@ var _ = Describe("Answer on a question that already ended", func() {
 		Expect(err).To(BeNil())
 		Expect(first.AnsweredAt).NotTo(BeNil())
 
-		checker.set(pkg.QuestionTimedOutCloseReason, true)
+		checker.QuestionEndedReturns(pkg.QuestionTimedOutCloseReason, true)
 		_, err = guardStore.Answer(
 			ctx, item.ItemID, "attention-board", "", "",
 			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Green"}, nil, nil,
 		)
-		Expect(err).NotTo(BeNil(), "a second answer must not overwrite the first")
+		Expect(stderrors.Is(err, pkg.ErrAlreadyAnswered)).To(BeTrue())
 
 		stored, err := guardStore.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
