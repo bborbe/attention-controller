@@ -201,9 +201,20 @@ func answeredOption(item pkg.Item, values ...string) pkg.Item {
 }
 
 // baseOpts builds hookOptions with fast timings.
-func baseOpts(client storeClient, attachment attachmentChecker, liveness livenessChecker) hookOptions {
+func baseOpts(
+	client storeClient,
+	attachment attachmentChecker,
+	liveness livenessChecker,
+) hookOptions {
 	return hookOptions{
-		Stdin:            strings.NewReader(questionPayload(pkg.AskUserQuestionTool, "Pick a color?", []string{"red", "green"}, false)),
+		Stdin: strings.NewReader(
+			questionPayload(
+				pkg.AskUserQuestionTool,
+				"Pick a color?",
+				[]string{"red", "green"},
+				false,
+			),
+		),
 		Stdout:           &bytes.Buffer{},
 		Stderr:           &bytes.Buffer{},
 		Getenv:           func(string) string { return "" },
@@ -284,7 +295,12 @@ var _ = Describe("menu-answer-hook", func() {
 	})
 
 	It("delivers a multi-select board pick as comma-joined labels", func() {
-		payload := questionPayload(pkg.AskUserQuestionTool, "Pick colors?", []string{"red", "green", "blue"}, true)
+		payload := questionPayload(
+			pkg.AskUserQuestionTool,
+			"Pick colors?",
+			[]string{"red", "green", "blue"},
+			true,
+		)
 		open := card("Pick colors?", []string{"red", "green", "blue"}, true)
 		answered := answeredOption(open, "red", "blue")
 		client := &fakeClient{
@@ -305,29 +321,39 @@ var _ = Describe("menu-answer-hook", func() {
 		Expect(attempts[0].outcome).To(Equal(pkg.DeliveredOutcome))
 	})
 
-	It("maps a board label with the stripped recommendation marker back to the asked label", func() {
-		payload := questionPayload(pkg.AskUserQuestionTool, "Which?", []string{"Defer (Recommended)", "Now"}, false)
-		open := card("Which?", []string{"Defer", "Now"}, false)
-		answered := answeredOption(open, "Defer")
-		client := &fakeClient{
-			listFn: func(call int) pkg.Items {
-				if call <= 1 {
-					return pkg.Items{open}
-				}
-				return pkg.Items{answered}
-			},
-			getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
-		}
-		opts := baseOpts(client, attachment, liveness)
-		opts.Stdin = strings.NewReader(payload)
-		out, _ := runHook(opts)
+	It(
+		"maps a board label with the stripped recommendation marker back to the asked label",
+		func() {
+			payload := questionPayload(
+				pkg.AskUserQuestionTool,
+				"Which?",
+				[]string{"Defer (Recommended)", "Now"},
+				false,
+			)
+			open := card("Which?", []string{"Defer", "Now"}, false)
+			answered := answeredOption(open, "Defer")
+			client := &fakeClient{
+				listFn: func(call int) pkg.Items {
+					if call <= 1 {
+						return pkg.Items{open}
+					}
+					return pkg.Items{answered}
+				},
+				getFn: func(int, pkg.ItemID) (*pkg.Item, error) { return &answered, nil },
+			}
+			opts := baseOpts(client, attachment, liveness)
+			opts.Stdin = strings.NewReader(payload)
+			out, _ := runHook(opts)
 
-		Expect(out).To(ContainSubstring(`"answers":{"Which?":"Defer (Recommended)"}`))
-	})
+			Expect(out).To(ContainSubstring(`"answers":{"Which?":"Defer (Recommended)"}`))
+		},
+	)
 
 	It("exits 0 without output when a client is attached", func() {
 		attachment.attached = true
-		client := &fakeClient{listFn: func(int) pkg.Items { return pkg.Items{card("Pick a color?", []string{"red", "green"}, false)} }}
+		client := &fakeClient{
+			listFn: func(int) pkg.Items { return pkg.Items{card("Pick a color?", []string{"red", "green"}, false)} },
+		}
 		opts := baseOpts(client, attachment, liveness)
 		out, attempts := runHook(opts)
 
@@ -452,7 +478,9 @@ var _ = Describe("menu-answer-hook", func() {
 	It("ignores a non-AskUserQuestion PermissionRequest", func() {
 		client := &fakeClient{}
 		opts := baseOpts(client, attachment, liveness)
-		opts.Stdin = strings.NewReader(questionPayload("Bash", "Pick a color?", []string{"red", "green"}, false))
+		opts.Stdin = strings.NewReader(
+			questionPayload("Bash", "Pick a color?", []string{"red", "green"}, false),
+		)
 		out, attempts := runHook(opts)
 
 		Expect(out).To(BeEmpty())
@@ -662,7 +690,9 @@ var _ = Describe("menu-answer-hook", func() {
 	It("exits 0 without output for a multi-question wizard", func() {
 		client := &fakeClient{}
 		opts := baseOpts(client, attachment, liveness)
-		opts.Stdin = strings.NewReader(`{"session_id":"` + testSessionID + `","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"A?","options":[{"label":"x"}]},{"question":"B?","options":[{"label":"y"}]}]}}`)
+		opts.Stdin = strings.NewReader(
+			`{"session_id":"` + testSessionID + `","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"A?","options":[{"label":"x"}]},{"question":"B?","options":[{"label":"y"}]}]}}`,
+		)
 		out, attempts := runHook(opts)
 
 		Expect(out).To(BeEmpty())

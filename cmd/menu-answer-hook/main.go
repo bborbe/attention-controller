@@ -769,7 +769,14 @@ func recordAttempt(
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return opts.Client.RecordAttempt(callCtx, itemID, attemptCarrier, outcome, reason, targetSession)
+	return opts.Client.RecordAttempt(
+		callCtx,
+		itemID,
+		attemptCarrier,
+		outcome,
+		reason,
+		targetSession,
+	)
 }
 
 // parseHookInput reads the PermissionRequest payload from stdin.

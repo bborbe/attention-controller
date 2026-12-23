@@ -256,7 +256,13 @@ var _ = Describe("repaintBytes", func() {
 	})
 
 	It("returns the bytes for a settled repaint", func() {
-		raw, err := repaintBytes(context.Background(), "screen", true, 200*time.Millisecond, 2*time.Second)
+		raw, err := repaintBytes(
+			context.Background(),
+			"screen",
+			true,
+			200*time.Millisecond,
+			2*time.Second,
+		)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(string(raw)).To(Equal("screen"))
 	})
@@ -393,32 +399,35 @@ var _ = Describe("menuSocketDeliverer", func() {
 		Expect(sent).To(BeEmpty())
 	})
 
-	It("reports a single-select retry after a lost capture as delivered without a second key", func() {
-		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
-		screens := []MenuScreen{
-			ParseMenuScreen(singleMenuLines),
-			{Open: false, Lines: []string{"❯ "}},
-		}
-		sent := []string{}
-		deliverer := newSocketDeliverer(screens, &sent, true)
-		capturer := capturerOf(deliverer)
-		capturer.errOnCall = 2
-		capturer.err = errors.New("capture after key failed")
+	It(
+		"reports a single-select retry after a lost capture as delivered without a second key",
+		func() {
+			card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
+			screens := []MenuScreen{
+				ParseMenuScreen(singleMenuLines),
+				{Open: false, Lines: []string{"❯ "}},
+			}
+			sent := []string{}
+			deliverer := newSocketDeliverer(screens, &sent, true)
+			capturer := capturerOf(deliverer)
+			capturer.errOnCall = 2
+			capturer.err = errors.New("capture after key failed")
 
-		_, first, _ := deliverer.Deliver(
-			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
-		)
-		Expect(first).To(Equal(DeliveryRetry))
-		Expect(sent).To(Equal([]string{"2"}))
+			_, first, _ := deliverer.Deliver(
+				context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+			)
+			Expect(first).To(Equal(DeliveryRetry))
+			Expect(sent).To(Equal([]string{"2"}))
 
-		deliverer.pause = 0
-		_, second, reason := deliverer.Deliver(
-			context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
-		)
-		Expect(second).To(Equal(DeliveryOK))
-		Expect(reason).To(ContainSubstring("menu closed after key"))
-		Expect(sent).To(Equal([]string{"2"}))
-	})
+			deliverer.pause = 0
+			_, second, reason := deliverer.Deliver(
+				context.Background(), card, []MenuQuestion{menuQuestionOf(card)},
+			)
+			Expect(second).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("menu closed after key"))
+			Expect(sent).To(Equal([]string{"2"}))
+		},
+	)
 
 	It("cleans a stray digit on the retry after a lost post-key capture", func() {
 		card := socketTestItem("Pick a color?", []string{"red", "green"}, false, "green")
