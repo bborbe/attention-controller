@@ -40,6 +40,16 @@ const (
 	// RoutineBashClassifierTimeout is the most one gate can delay a settle cycle.
 	RoutineBashClassifierTimeout = 5 * time.Second
 
+	// PermissionTierTimeout bounds one permission-tier classification at card
+	// push time. It is longer than RoutineBashClassifierTimeout on purpose: the
+	// push sits outside the settle cycle, and a deadline hit routes a
+	// manager-rated card to the operator (the fail-closed direction). On
+	// 2026-12-22 host load averages of 47–77 pushed `claude-wrapper
+	// permission-tier` (13 ms normally) past the then-shared 5 s deadline 14
+	// times, and 10 manager-rated cards reached the operator. Matches the 20 s
+	// `attention-ask` already allows the same subcommand.
+	PermissionTierTimeout = 20 * time.Second
+
 	// routineBashClassifierOutputCap bounds what the classifier's stdout may
 	// occupy. A larger answer is not a verdict.
 	routineBashClassifierOutputCap = 64 * 1024
@@ -322,6 +332,7 @@ func NewPermissionTierer(
 // setting the Bash rule reads: nil when the classifier is off, not absolute, or
 // missing, so a permission gate then targets the operator — the fail-open
 // direction, and the rollback this setting already means for the settle arm.
+// It gets PermissionTierTimeout, not the settle arm's shorter deadline.
 //
 // ⚠️ The nil return is a literal nil, not a typed one: a typed-nil interface is
 // non-nil, and the store would then call a nil receiver and panic on every
@@ -334,7 +345,7 @@ func NewDefaultPermissionTierer(setting string) PermissionTierer {
 	return newRoutineBashClassifier(
 		path,
 		[]string{RoutineBashClassifierSubcommand},
-		RoutineBashClassifierTimeout,
+		PermissionTierTimeout,
 	)
 }
 
