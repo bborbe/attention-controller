@@ -190,6 +190,15 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 			return
 		}
 		item = j.clearSessionEndedIfBack(ctx, item)
+		// ⚠️ A held card whose session is LIVE is left to the delivery arms: the
+		// SessionStart drain, the headless message arm and the pane/socket arm
+		// can still deliver its answer, so neither the transcript evidence (a
+		// resumed session carries a synthetic interrupted tool_result for the
+		// menu that was open when it was killed) nor the session record (whose
+		// question may read closed after the restart) may close it.
+		if j.heldAnswerOwnedByLiveSession(ctx, item) {
+			continue
+		}
 		if item.State == OpenState && j.questionEnded != nil {
 			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
 				checked++
@@ -247,6 +256,23 @@ func (j *questionReconcileJob) clearSessionEndedIfBack(
 		return *cleared
 	}
 	return item
+}
+
+// heldAnswerOwnedByLiveSession reports whether a held card's asking session is
+// live, so its answer is still deliverable and the reconciler must not close it
+// on transcript or record evidence. A nil liveness checker leaves the guard off.
+func (j *questionReconcileJob) heldAnswerOwnedByLiveSession(
+	ctx context.Context,
+	item Item,
+) bool {
+	if !heldCard(item) || j.liveness == nil {
+		return false
+	}
+	sessionID := sessionIDFromRef(string(item.LivenessRef))
+	if sessionID == "" {
+		sessionID = string(item.ProducerID)
+	}
+	return sessionID != "" && j.liveness.IsLive(ctx, sessionID)
 }
 
 // reconcile applies the rule to one item, reporting whether it was a candidate

@@ -71,6 +71,7 @@ func (a *attentionStore) MarkSessionEnded(
 			at = &now
 		}
 		item.SessionEndedAt = at
+		item.KeptAnswerNoticeAt = nil
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
@@ -106,10 +107,13 @@ func (a *attentionStore) ClearSessionEnded(
 			return errors.Wrap(ctx, err, "get item failed")
 		}
 		result = item
-		if item.SessionEndedAt == nil {
+		if item.SessionEndedAt == nil && item.KeptAnswerNoticeAt == nil {
 			return nil
 		}
+		// The kept-answer notice time is cleared WITH the wait start, so a
+		// second end after a return may raise a new kept-answer notice.
 		item.SessionEndedAt = nil
+		item.KeptAnswerNoticeAt = nil
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
@@ -174,6 +178,7 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 		now := a.currentDateTimeGetter.Now()
 		if item.SessionEndedAt == nil {
 			item.SessionEndedAt = &now
+			item.KeptAnswerNoticeAt = nil
 			if err := a.putItem(ctx, tx, *item); err != nil {
 				return errors.Wrap(ctx, err, "update item failed")
 			}
@@ -310,6 +315,13 @@ func (a *attentionStore) mintKeptAnswerNotice(
 	if !undeliveredNoticeEligible(*item) {
 		return nil
 	}
+	// ⚠️ The notice is an ack card: once the operator acknowledges it the open
+	// check below finds nothing, so the item's own kept-notice time is what
+	// keeps this wait from raising a fresh notice on every pass. One kept notice
+	// per wait; cleared with session_ended_at so a second end may raise a new one.
+	if item.KeptAnswerNoticeAt != nil {
+		return nil
+	}
 	sessionID := sessionIDFromRef(string(item.LivenessRef))
 	if sessionID == "" {
 		sessionID = string(item.ProducerID)
@@ -336,25 +348,30 @@ func (a *attentionStore) mintKeptAnswerNotice(
 	if err := a.ensureDedupIndex(ctx, tx); err != nil {
 		return err
 	}
-	if existing, err := a.findOpenByDedupKey(ctx, tx, request); err != nil {
-		return errors.Wrap(ctx, err, "check existing kept-answer notice failed")
-	} else if existing != nil {
-		return nil
-	}
-	notice, err := a.newItem(
-		ctx, request, now, OperatorTarget, RoutingReasonOperatorOnlyRequest, nil,
-	)
+	existing, err := a.findOpenByDedupKey(ctx, tx, request)
 	if err != nil {
-		return errors.Wrap(ctx, err, "create kept-answer notice failed")
+		return errors.Wrap(ctx, err, "check existing kept-answer notice failed")
 	}
-	if err := a.putItem(ctx, tx, *notice); err != nil {
-		return errors.Wrap(ctx, err, "add kept-answer notice failed")
+	if existing == nil {
+		notice, err := a.newItem(
+			ctx, request, now, OperatorTarget, RoutingReasonOperatorOnlyRequest, nil,
+		)
+		if err != nil {
+			return errors.Wrap(ctx, err, "create kept-answer notice failed")
+		}
+		if err := a.putItem(ctx, tx, *notice); err != nil {
+			return errors.Wrap(ctx, err, "add kept-answer notice failed")
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=kept_answer_notice item=%s notice=%s",
+			item.ItemID,
+			notice.ItemID,
+		)
 	}
-	glog.V(2).Infof(
-		"job=attention-watcher action=kept_answer_notice item=%s notice=%s",
-		item.ItemID,
-		notice.ItemID,
-	)
+	item.KeptAnswerNoticeAt = &now
+	if err := a.putItem(ctx, tx, *item); err != nil {
+		return errors.Wrap(ctx, err, "record kept-answer notice time failed")
+	}
 	return nil
 }
 
