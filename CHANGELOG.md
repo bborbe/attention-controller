@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- docs: rewrite the README introduction: describe the attention board instead of the service template, drop the Kafka and Kubernetes claims, and list the real configuration
+
 ## v0.180.4
 
 - docs: **the closer close rule names the walk-back rule the session record writer applies.** `docs/session-record.md` § Close evidence and who may close now points at `CS/pkg/tab_record.go` `ReadTabQuestionState` (walks the events tail back to the newest question open line and asks whether a legitimate ending came after it; idle rows and further machine messages in between change nothing; a board-delivered operator answer ends the question) and `CS/pkg/tab_record_turn.go` `TabTurnIsMachineMessage` instead of the retired `TabCloseLine.MachineMessage`. Change set: `docs/session-record.md`, `CHANGELOG.md`. Task: 3d1563a1-5a9e-4609-859d-19e1dbf63b6b
