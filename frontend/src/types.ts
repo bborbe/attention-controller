@@ -708,6 +708,33 @@ export interface Item {
    */
   answered_at?: any /* libtime.DateTime */;
   /**
+   * SessionEndedAt is when the asking session was last seen gone while this
+   * card held an answer — the start of the wait for the session to come back
+   * and take it. Written by the store from the SessionEnd close record's own
+   * time (or the reconciler's first sighting when no record exists), cleared
+   * when the session is seen alive again, so a second end starts a new wait.
+   * ⚠️ Stored on the item, not in process memory: the controller restarts
+   * often, and an in-memory clock would start the wait over on every restart.
+   */
+  session_ended_at?: any /* libtime.DateTime */;
+  /**
+   * KeptAnswerNoticeAt is when the ONE kept-answer notice was raised for the
+   * current session-ended wait. The notice is an ack card: once the operator
+   * acknowledges it the open-notice check no longer finds it, so this time is
+   * what keeps the wait from raising a fresh notice on every reconciler pass.
+   * Cleared together with SessionEndedAt when the session is seen alive again,
+   * so a second end may raise a new kept-answer notice.
+   */
+  kept_answer_notice_at?: any /* libtime.DateTime */;
+  /**
+   * SessionReturnedAt is when the ended session was seen alive again for this
+   * held card — the instant the reconciler stopped protecting it from the
+   * question-ended close. The protection lasts only HeldAnswerReturnGrace, so
+   * the SessionStart drain gets its chance to take the answer and the normal
+   * close applies afterwards. A session that never ended has no returned-at.
+   */
+  session_returned_at?: any /* libtime.DateTime */;
+  /**
    * AnswerID is the immutable identity of the item's current answer
    * generation. It is generated in the same write that stamps AnsweredAt and
    * is kept unchanged through every delivery retry and transport; a revised
@@ -1493,6 +1520,12 @@ export const GateEndedCloseReason: CloseReason = "gate_ended";
  * session does not read live — see workerExitedCloseAllowed.
  */
 export const WorkerExitedCloseReason: CloseReason = "worker_exited";
+/**
+ * AnswerDeliveredCloseReason is the controller's kept-answer notice closed
+ * because the held answer was delivered — the loss the notice warned about
+ * did not happen.
+ */
+export const AnswerDeliveredCloseReason: CloseReason = "answer_delivered";
 /**
  * CloseReasons is a collection of CloseReason.
  */

@@ -27,7 +27,33 @@ type recordingReconcileStore struct {
 	closeErr          error
 	closed            map[ItemID]CloseReason
 	closedUndelivered map[ItemID]CloseReason
+	sessionEndedHeld  map[ItemID]CloseReason
+	clearedEnded      []ItemID
 	bound             map[ItemID]string
+}
+
+func (s *recordingReconcileStore) ReconcileSessionEndedHeld(
+	_ context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	_ *libtime.DateTime,
+) (*Item, error) {
+	if s.closeErr != nil {
+		return nil, s.closeErr
+	}
+	if s.sessionEndedHeld == nil {
+		s.sessionEndedHeld = map[ItemID]CloseReason{}
+	}
+	s.sessionEndedHeld[itemID] = reason
+	return &Item{ItemID: itemID, State: OpenState}, nil
+}
+
+func (s *recordingReconcileStore) ClearSessionEnded(
+	_ context.Context,
+	itemID ItemID,
+) (*Item, error) {
+	s.clearedEnded = append(s.clearedEnded, itemID)
+	return &Item{ItemID: itemID, State: OpenState}, nil
 }
 
 func (s *recordingReconcileStore) ReadBoard(_ context.Context) (Items, error) {
@@ -478,6 +504,34 @@ var _ = Describe("questionReconcileJob", func() {
 		job(writeClock).cycle(ctx)
 
 		Expect(store.bound).To(BeEmpty())
+	})
+
+	It("does not bind a held card the session-ended wait took in the same pass", func() {
+		record := choiceRecord("question-1", "Apply three label fixes?")
+		writeRecord(record)
+		answeredAt := now
+		endedAt := now
+		card := parkCard(now, "Apply three label fixes?")
+		card.AnsweredAt = &answeredAt
+		card.SessionEndedAt = &endedAt
+		card.QuestionID = ""
+		store.board = Items{card}
+
+		endedJob := &questionReconcileJob{
+			store:     store,
+			records:   records,
+			projector: NewSessionRecordProjector(writeClock, window),
+			clock:     writeClock,
+			interval:  QuestionReconcileDefaultInterval,
+			grace:     window,
+			liveness:  &sessionEndedLiveness{}, // session gone
+		}
+		endedJob.cycle(ctx)
+
+		Expect(store.sessionEndedHeld).To(HaveKey(ItemID("card-1")),
+			"the ended wait took the card")
+		Expect(store.bound).To(BeEmpty(),
+			"a card the ended wait took must not be bound afterwards in the same pass")
 	})
 })
 
