@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.12
 
 - perf: **the event-log reader opens the state directory once instead of per call.** Every board render stats every producer's event log through `eventLogReader.Size`, and every `Size` opened and closed an `os.Root` — measured 2026-12-24 on v0.180.7 (400 s profile, pid 87100): `eventLogReader.Size` 2.35 s = 0.59% of one core, of which `os.OpenRoot` 1.71 s, `Root.Close` 0.41 s and `Root.Stat` 0.23 s. `eventLogReader` now opens the root on first use and reuses it for the life of the reader (a failed open is not cached, so a state dir that appears later is picked up on the next call); `Size` and `ReadFrom` share the one handle. Tests: `pkg/event-log-reader-cache_internal_test.go`. Change set: `pkg/event-log-reader.go`, `CHANGELOG.md`. Task: 5059C074-9A8B-4164-93F0-4942DC0191D8
 
