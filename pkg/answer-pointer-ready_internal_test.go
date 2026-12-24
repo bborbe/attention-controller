@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	stderrors "errors"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -123,12 +124,19 @@ var _ = Describe("pointer route through the store decorator chain", func() {
 			&Answer{Kind: OptionAnswerKind, Value: "Option B"}, nil, nil,
 		)
 		Expect(err).To(BeNil())
-		_, err = raw.ClaimAnswer(ctx, answered.ItemID, answered.AnswerID, sessionID)
-		Expect(err).To(BeNil())
 
 		decorated := NewEmittingAttentionStore(
 			NewNotifyingAttentionStore(raw, NewAttentionChangeNotifier()), nil, clock,
 		)
+		job := &attentionWatcherJob{
+			store:                 decorated,
+			currentDateTimeGetter: clock,
+		}
+		Expect(job.pointerRouteOwns(ctx, *answered)).To(BeFalse(),
+			"an unclaimed, unconsumed answer is the pane arm's to deliver")
+
+		grant, err := raw.ClaimAnswer(ctx, answered.ItemID, answered.AnswerID, sessionID)
+		Expect(err).To(BeNil())
 		reader, ok := decorated.(answerClaimReader)
 		Expect(ok).To(BeTrue(),
 			"the production decorator chain must expose AnswerClaimFor")
@@ -136,12 +144,45 @@ var _ = Describe("pointer route through the store decorator chain", func() {
 		Expect(err).To(BeNil())
 		Expect(claim).NotTo(BeNil())
 		Expect(claim.AnswerID).To(Equal(answered.AnswerID))
-
-		job := &attentionWatcherJob{
-			store:                 decorated,
-			currentDateTimeGetter: clock,
-		}
 		Expect(job.pointerRouteOwns(ctx, *answered)).To(BeTrue(),
 			"a live claim through the decorator chain owns the answer")
+
+		_, err = raw.ConsumeAnswer(ctx, answered.ItemID, answered.AnswerID, grant.Claim.ClaimToken)
+		Expect(err).To(BeNil())
+		Expect(job.pointerRouteOwns(ctx, *answered)).To(BeTrue(),
+			"a consumption receipt for the current answer owns it too")
+	})
+
+	It("treats a claim or receipt read error as owned (fail closed)", func() {
+		ctx := context.Background()
+		clock := libtime.NewCurrentDateTime()
+		answeredAt := clock.Now()
+		item := Item{
+			ItemID:     ItemID("abcdef0123456789abcdef0123456789"),
+			ProducerID: ProducerID("11111111-2222-3333-4444-555555555555"),
+			State:      OpenState,
+			AnsweredAt: &answeredAt,
+			AnswerID:   AnswerID("answer-1"),
+			Answer:     &Answer{Kind: TextAnswerKind, Value: "Option A"},
+		}
+		job := &attentionWatcherJob{
+			store:                 failingConsumptionStore{AttentionStore: nil},
+			currentDateTimeGetter: clock,
+		}
+		Expect(job.pointerRouteOwns(ctx, item)).To(BeTrue(),
+			"an unreadable receipt must skip the pane arm, never type the answer")
 	})
 })
+
+// failingConsumptionStore fails the consumption read so the fail-closed branch
+// of pointerRouteOwns is exercised.
+type failingConsumptionStore struct {
+	AttentionStore
+}
+
+func (f failingConsumptionStore) AnswerConsumptionFor(
+	context.Context,
+	ItemID,
+) (*AnswerConsumption, error) {
+	return nil, stderrors.New("consumption read failed")
+}

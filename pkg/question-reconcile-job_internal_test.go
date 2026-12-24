@@ -375,6 +375,58 @@ var _ = Describe("questionReconcileJob", func() {
 		), "the card carries the moved-on reason instead of waiting on a lost answer")
 	})
 
+	// ⚠️ Regression (bot review round 2, chunk 3): a moved-on pointer-ready held
+	// card with the normal transcript tool_result must still close with
+	// MovedOnCloseReason — the transcript arm must not shadow the moved-on close
+	// and leave it to the 2 h fallback as question_closed.
+	It("closes a pointer-ready held card moved-on even when the transcript shows the question ended", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
+		})
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+		movedOnJob := job(writeClock)
+		movedOnJob.questionEnded = scriptedQuestionEnded{
+			reason: QuestionEndedCloseReason,
+			ended:  true,
+		}
+
+		movedOnJob.cycle(ctx)
+
+		Expect(store.closedUndelivered).To(HaveKeyWithValue(
+			ItemID("card-1"), MovedOnCloseReason,
+		), "moved-on wins over the transcript evidence")
+	})
+
+	// The transcript arm's pointer-ready branch: when only the transcript shows
+	// the question ended (the record still shows it open), the pointer-ready held
+	// card stays open for the Stop-hook pointer.
+	It("keeps a pointer-ready held card open when only the transcript shows the question ended", func() {
+		writeRecord(permissionRecord("tu-1"))
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+		transcriptJob := job(writeClock)
+		transcriptJob.questionEnded = scriptedQuestionEnded{
+			reason: QuestionEndedCloseReason,
+			ended:  true,
+		}
+
+		transcriptJob.cycle(ctx)
+
+		Expect(store.closedUndelivered).To(BeEmpty(),
+			"the Stop-hook pointer delivers the held answer at the turn boundary")
+	})
+
 	// A held pointer-ready answer whose question the turn ended is NOT closed as
 	// undeliverable: the Stop hook runs at that turn boundary and points at it.
 	It("keeps a pointer-ready held card open when the turn ended its question", func() {

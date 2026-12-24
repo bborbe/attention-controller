@@ -77,10 +77,11 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(
 		// ⚠️ A pointer-ready held answer is delivered by the Stop-hook pointer at
 		// the turn boundary — the transcript evidence that the question ended IS
 		// that boundary — so it stays open here instead of closing failed_closed.
-		// reconcilePointerFallback closes it after the 2 h bound when no hook
-		// ever claims it.
+		// It falls through to reconcile() (candidate=false) so a moved-on record
+		// still closes it with MovedOnCloseReason, and reconcilePointerFallback
+		// closes it after the 2 h bound when no hook ever claims it.
 		if PointerReady(item) {
-			return true, false
+			return false, false
 		}
 		closedItem, err := j.store.CloseUndeliveredQuestionEnded(
 			ctx, item.ItemID, reason, item.AnsweredAt,

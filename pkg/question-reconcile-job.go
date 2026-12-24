@@ -227,7 +227,8 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 //     AskUserQuestion cards, so a closer, park or approval card answered by
 //     message would otherwise never get its notice or its bound close);
 //  4. close on transcript evidence;
-//  5. reconcile against the session record.
+//  5. reconcile against the session record (the moved-on close lives here);
+//  6. the 2 h pointer fallback, only for a card the record did not close.
 //
 // It reports whether the item was a candidate and whether it was closed.
 func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bool, bool) {
@@ -244,9 +245,6 @@ func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bo
 	if j.heldAnswerOwnedByLiveSession(ctx, item) {
 		return false, false
 	}
-	if candidate, didClose := j.reconcilePointerFallback(ctx, item); candidate {
-		return candidate, didClose
-	}
 	if candidate, didClose := j.reconcileEndedWait(ctx, item); candidate {
 		return candidate, didClose
 	}
@@ -255,7 +253,17 @@ func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bo
 			return candidate, didClose
 		}
 	}
-	return j.reconcile(ctx, item)
+	// ⚠️ reconcile runs BEFORE the pointer fallback: a moved-on card must close
+	// with MovedOnCloseReason, not sit until the 2 h fallback closes it as
+	// question_closed. The fallback only runs when the record did not close.
+	candidate, didClose := j.reconcile(ctx, item)
+	if didClose {
+		return candidate, didClose
+	}
+	if fallbackCandidate, fallbackClosed := j.reconcilePointerFallback(ctx, item); fallbackCandidate {
+		return fallbackCandidate, fallbackClosed
+	}
+	return candidate, didClose
 }
 
 // sessionLivenessProver is the optional POSITIVE form of the liveness checker:
@@ -410,6 +418,11 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// grace is the record's own freshness window (two writer ticks), so a card that
 	// outlives it has had a full window in which its writer could speak.
 	if j.grace > 0 && j.clock.Now().Time().Before(item.CreatedAt.Time().Add(j.grace.Duration())) {
+		return false, false
+	}
+	// ⚠️ A job wired without the session-record store or projector (a test job
+	// for the transcript arm) has no record to read: leave the card alone.
+	if j.records == nil || j.projector == nil {
 		return false, false
 	}
 	record, ok, err := j.records.Get(ctx, string(item.ProducerID))
