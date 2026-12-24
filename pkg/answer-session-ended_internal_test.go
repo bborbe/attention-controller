@@ -991,12 +991,23 @@ var _ = Describe("a held answer when its session ends", func() {
 			"an end not later than the last return must not re-arm the wait")
 		Expect(got.SessionReturnedAt.Time()).To(Equal(returnedAt))
 
-		// A fresh controller process (new job) sees the same persisted state:
-		// the replay is still ignored and no notice is raised at the old +30m.
+		// A fresh controller process (new job) sees the same persisted state.
+		// The session is gone again, and a pass at the OLD end + 30m starts a new
+		// wait from now instead of raising a notice at the old bound — the
+		// replayed record did not re-arm the wait.
 		restarted := job()
+		live.live = false
 		clock.SetNow(at(2*time.Minute + 30*time.Minute))
 		restarted.cycle(ctx)
-		Expect(notices()).To(BeEmpty())
+		Expect(notices()).To(BeEmpty(),
+			"the replay did not re-arm the wait from the old end")
+		got, err = store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.SessionEndedAt).NotTo(BeNil(),
+			"the reconciler started a NEW wait from the pass's own clock")
+		Expect(
+			got.SessionEndedAt.Time().Unix(),
+		).To(Equal(at(2*time.Minute + 30*time.Minute).Time().Unix()))
 	})
 
 	It("starts a new wait on a real second end later than the return", func() {
@@ -1236,6 +1247,274 @@ var _ = Describe("a held answer when its session ends", func() {
 				"the path comes from the cached Paths snapshot")
 		},
 	)
+
+	It("leaves no open kept notice after ANY exported close or settle path", func() {
+		// The kept notice closes in putItem (closeKeptNoticeOnTerminalState), the
+		// one place every transition to a closed or settled state passes through.
+		// Every exported store method that can close or settle a held card is
+		// listed here; a new close path that forgets the notice fails this table.
+		openKept := func() Items {
+			board, err := store.ReadBoard(ctx)
+			Expect(err).To(BeNil())
+			var out Items
+			for _, it := range board {
+				if strings.HasPrefix(string(it.DedupKey), UndeliveredNoticeDedupPrefix) &&
+					it.State == OpenState &&
+					strings.Contains(string(it.Payload), "Answer kept") {
+					out = append(out, it)
+				}
+			}
+			return out
+		}
+		type closeOp struct {
+			name string
+			op   func(item Item) error
+		}
+		// CloseIfOpen and CloseWithReason are ARM-LESS closes: heldCloseAllowed
+		// refuses them for a held card, so they can never retire one.
+		ops := []closeOp{
+			{
+				"Close (corner X)",
+				func(item Item) error {
+					_, err := store.Close(ctx, item.ItemID, "attention-board", nil)
+					return err
+				},
+			},
+			{
+				"CloseUndeliveredQuestionEnded",
+				func(item Item) error {
+					_, err := store.CloseUndeliveredQuestionEnded(
+						ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+					)
+					return err
+				},
+			},
+			{
+				"ReconcileSessionEndedHeld at the final bound",
+				func(item Item) error {
+					clock.SetNow(sessionEndedFinalBound(item))
+					_, err := store.ReconcileSessionEndedHeld(
+						ctx, item.ItemID, QuestionSessionEndedCloseReason, item.AnsweredAt,
+					)
+					return err
+				},
+			},
+			{
+				"SettleAnswer",
+				func(item Item) error {
+					_, err := store.SettleAnswer(ctx, item.ItemID)
+					return err
+				},
+			},
+			{
+				"ConsumeAnswer",
+				func(item Item) error {
+					grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
+					if err != nil {
+						return err
+					}
+					_, err = store.ConsumeAnswer(
+						ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken,
+					)
+					return err
+				},
+			},
+		}
+		var failures []string
+		for i, op := range ops {
+			clock.SetNow(at(2*time.Minute + 30*time.Minute))
+			item := answerCard(pushCard(fmt.Sprintf("close-class-%d", i)))
+			// A delivery arm has looked at the answer, so a corner-X close of the
+			// held card is allowed (heldCloseAllowed).
+			_, err := store.RecordAttemptWithReason(
+				ctx, item.ItemID, AttentionWatcherCarrier, RetriedOutcome,
+				"session busy", sessionEndedID,
+			)
+			Expect(err).To(BeNil())
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			Expect(
+				sink.Close(
+					ctx,
+					sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix())),
+				),
+			).To(Succeed())
+			job().cycle(ctx)
+			Expect(openKept()).To(HaveLen(1), op.name+": seeded with an open kept notice")
+
+			// Collect every failing path in one run, so the table reports them
+			// together instead of stopping at the first.
+			if err := op.op(item); err != nil {
+				failures = append(failures, op.name+": op error: "+err.Error())
+				continue
+			}
+			got, err := store.Get(ctx, item.ItemID)
+			if err != nil {
+				failures = append(failures, op.name+": get error: "+err.Error())
+				continue
+			}
+			if got.State == OpenState {
+				failures = append(failures, op.name+": card still open")
+			}
+			if n := len(openKept()); n != 0 {
+				failures = append(
+					failures,
+					fmt.Sprintf("%s: %d kept notice(s) left open", op.name, n),
+				)
+			}
+		}
+		Expect(failures).To(BeEmpty(),
+			"every close/settle path leaves no kept notice standing")
+		// The duplicate close only closes the twin that does NOT hold the answer,
+		// which by construction has no kept notice; a held card keeps its answer
+		// and its notice. Asserted so the class is complete.
+		clock.SetNow(at(2*time.Minute + 30*time.Minute))
+		heldTwin := answerCard(pushCard("close-class-twin-1"))
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+		Expect(
+			sink.Close(
+				ctx,
+				sessionEndedRecord(heldTwin, float64(baseAt.Add(2*time.Minute).Unix())),
+			),
+		).To(Succeed())
+		job().cycle(ctx)
+		Expect(openKept()).To(HaveLen(1))
+		other, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionEndedID),
+			ProducerKind:    SessionProducerKind,
+			ProvenanceClass: ExplicitProvenanceClass,
+			LivenessRef:     LivenessRef("session:" + sessionEndedID),
+			DedupKey:        "close-class-twin-other",
+			InterruptClass:  "pick",
+			Payload:         sessionEndedQ,
+			AnswerMechanism: MessageAnswerMechanism,
+			AskTool:         AskUserQuestionTool,
+			QuestionID:      heldTwin.QuestionID,
+			Options:         AnswerOptions{{Label: "Option A"}, {Label: "Option B"}},
+		})
+		Expect(err).To(BeNil())
+		// Answering the twin while the held twin already holds the answer closes
+		// the NEW card as a duplicate and refuses with QUESTION_ANSWERED_ELSEWHERE.
+		_, err = store.Answer(
+			ctx, other.ItemID, "attention-board", "", "",
+			&Answer{Kind: OptionAnswerKind, Value: "Option A"}, nil, nil,
+		)
+		Expect(err).NotTo(BeNil())
+		stillHeld, err := store.Get(ctx, heldTwin.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stillHeld.State).To(Equal(OpenState), "the answer-holding twin stays open")
+		Expect(openKept()).To(HaveLen(1), "its kept notice stays while the card is open")
+	})
+
+	It(
+		"keeps the held card and its kept notice past expiry, since expiry never prunes a held card",
+		func() {
+			item := answerCard(pushCard("expiry-keeps-notice-1"))
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			Expect(
+				sink.Close(
+					ctx,
+					sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix())),
+				),
+			).To(Succeed())
+			clock.SetNow(at(2*time.Minute + 30*time.Minute))
+			job().cycle(ctx)
+			Expect(notices()).To(HaveLen(1))
+
+			// Past the card's own 24 h expiry but before the final bound (end + 24 h):
+			// the card and its kept notice are kept (classifyForRead keeps a held
+			// card; only the final bound closes it).
+			clock.SetNow(at(24*time.Hour + time.Minute))
+			board, err := store.ReadBoard(ctx)
+			Expect(err).To(BeNil())
+			kept := 0
+			for _, it := range board {
+				if it.ItemID == item.ItemID && it.State == OpenState {
+					kept++
+				}
+			}
+			Expect(kept).To(Equal(1), "a held card is never pruned at expiry")
+			Expect(notices()).To(HaveLen(1))
+		},
+	)
+
+	It("re-points a reused open kept notice at the new wait's close bound", func() {
+		item := answerCard(pushCard("reused-notice-bound-1"))
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+		Expect(
+			sink.Close(ctx, sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix()))),
+		).To(Succeed())
+		clock.SetNow(at(2*time.Minute + 30*time.Minute))
+		job().cycle(ctx)
+		first := notices()
+		Expect(first).To(HaveLen(1))
+		firstBound := at(2*time.Minute + 24*time.Hour)
+		Expect(string(first[0].Context)).To(ContainSubstring(
+			firstBound.Time().UTC().Format(time.RFC3339),
+		))
+
+		// The session returns (the notice stays open, not acknowledged) and ends
+		// again later: the same notice card is reused and re-pointed at the new
+		// wait's bound.
+		clock.SetNow(at(40 * time.Minute))
+		live.live = true
+		job().cycle(ctx)
+		clock.SetNow(at(45 * time.Minute))
+		live.live = false
+		secondEnd := at(45 * time.Minute)
+		Expect(
+			sink.Close(ctx, sessionEndedRecord(item, float64(secondEnd.Time().Unix()))),
+		).To(Succeed())
+		clock.SetNow(secondEnd.Add(libtime.Duration(30 * time.Minute)))
+		job().cycle(ctx)
+
+		reused := notices()
+		Expect(reused).To(HaveLen(1), "the open kept notice is reused, not duplicated")
+		Expect(reused[0].ItemID).To(Equal(first[0].ItemID))
+		Expect(string(reused[0].Context)).To(ContainSubstring(
+			secondEnd.Add(libtime.Duration(HeldAnswerSessionReturnBound)).Time().UTC().
+				Format(time.RFC3339),
+		), "the reused notice names the NEW wait's bound")
+		Expect(string(reused[0].Context)).NotTo(ContainSubstring(
+			firstBound.Time().UTC().Format(time.RFC3339),
+		), "the prior wait's bound is gone from the text")
+	})
+
+	It(
+		"keeps the held card open on a SessionEnd close record that names the event only in event",
+		func() {
+			item := answerCard(pushCard("legacy-event-fallback-1"))
+			line := fmt.Sprintf(
+				`{"item_id":%q,"session_id":%q,"ts":%v,"event":"SessionEnd","tool_name":""}`,
+				item.DedupKey.String(), sessionEndedID, float64(baseAt.Add(2*time.Minute).Unix()),
+			)
+			rec, ok := decodeEventRecord([]byte(line))
+			Expect(ok).To(BeTrue())
+			Expect(rec.ClosedBy).To(BeEmpty(), "the legacy record carries no closed_by")
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			Expect(sink.Close(ctx, rec)).To(Succeed())
+
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState), "the event fallback keeps the held card open")
+			Expect(got.SessionEndedAt).NotTo(BeNil())
+		},
+	)
+
+	It("reads PositivelyLive true only for a session the readable registry holds", func() {
+		dir := GinkgoT().TempDir()
+		Expect(os.WriteFile(
+			filepath.Join(dir, "4243.json"),
+			[]byte(`{"sessionId":"`+sessionEndedID+`"}`),
+			0o600,
+		)).To(Succeed())
+		checker := NewSessionLivenessCheckerWithClock(dir, clock)
+		prover, ok := checker.(sessionLivenessProver)
+		Expect(ok).To(BeTrue())
+		Expect(prover.PositivelyLive(ctx, sessionEndedID)).To(BeTrue())
+		Expect(prover.PositivelyLive(ctx, "99999999-9999-4999-8999-999999999999")).
+			To(BeFalse())
+		Expect(prover.PositivelyLive(ctx, "")).To(BeFalse())
+	})
 })
 
 // clearFailStore fails the ClearSessionEnded call so a spec can prove the pass

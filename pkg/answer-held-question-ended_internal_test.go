@@ -10,6 +10,7 @@ package pkg
 
 import (
 	"context"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -98,6 +99,14 @@ var _ = Describe("undelivered notice transcript and census", func() {
 			Expect(settled.State).To(Equal(AnsweredState),
 				"an answer already in the transcript reached its session, so it is not closed undelivered")
 			Expect(settled.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			// The lost-answer counter only moves in the post-grace sweep: run that
+			// sweep past the grace so a wrong close-as-undelivered path (which
+			// records a lost candidate) would be counted and fail here.
+			clock.SetNow(
+				clock.Now().Add(LostAnswerGrace + libtime.Duration(time.Second)),
+			)
+			_, err = store.SweepAnswered(ctx, libtime.Duration(time.Hour))
+			Expect(err).To(BeNil())
 			Expect(counter.n).To(Equal(0),
 				"an answer already in the transcript is not counted as lost")
 			Expect(reader.holdCalls).To(HaveLen(1),

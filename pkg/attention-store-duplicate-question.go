@@ -165,12 +165,9 @@ func (a *attentionStore) closeDuplicateAnsweredItem(
 	if err := a.cancelPendingDelivery(ctx, tx, item.ItemID); err != nil {
 		return errors.Wrap(ctx, err, "cancel duplicate answered pending delivery failed")
 	}
-	// A kept-answer notice on the losing twin warned of a loss that did not
-	// happen — the question's answer was delivered by the other card — so it
-	// closes with the twin.
-	if err := a.closeKeptAnswerNotice(ctx, tx, item.ItemID, now); err != nil {
-		return err
-	}
+	// A kept-answer notice on the losing twin closes inside putItem above
+	// (closeKeptNoticeOnTerminalState) — the question's answer was delivered by
+	// the other card, so the loss the notice warned about did not happen.
 	return nil
 }
 

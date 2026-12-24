@@ -380,7 +380,7 @@ func (a *attentionStore) mintKeptAnswerNotice(
 		OperatorOnly:    true,
 	}
 	if err := request.Validate(ctx); err != nil {
-		return errors.Wrap(ctx, err, "validate kept-answer notice request failed")
+		return err
 	}
 	if err := a.ensureDedupIndex(ctx, tx); err != nil {
 		return err
@@ -404,6 +404,15 @@ func (a *attentionStore) mintKeptAnswerNotice(
 			item.ItemID,
 			notice.ItemID,
 		)
+	} else {
+		// ⚠️ A reused open notice is re-pointed at the NEW wait's close bound (and
+		// its refusal), so a second end after a return does not leave the prior
+		// wait's bound standing in the text.
+		existing.Payload = request.Payload
+		existing.Context = request.Context
+		if err := a.putItem(ctx, tx, *existing); err != nil {
+			return errors.Wrap(ctx, err, "update kept-answer notice failed")
+		}
 	}
 	item.KeptAnswerNoticeAt = &now
 	if err := a.putItem(ctx, tx, *item); err != nil {
@@ -413,14 +422,17 @@ func (a *attentionStore) mintKeptAnswerNotice(
 }
 
 // closeKeptAnswerNotice closes the open kept-answer notice for an item whose
-// answer was delivered — the loss the notice warned about did not happen. It is
-// called from the settle paths inside their own transaction; a missing or
-// already-closed notice is a no-op.
+// card settled or closed — the loss the notice warned about did not happen (or
+// the card was closed by the operator). ⚠️ It is called from putItem, the ONE
+// place every transition to a closed or settled state passes through (see
+// closeKeptNoticeOnTerminalState), inside the caller's transaction; a missing
+// or already-closed notice is a no-op.
 func (a *attentionStore) closeKeptAnswerNotice(
 	ctx context.Context,
 	tx libkv.Tx,
 	itemID ItemID,
 	now libtime.DateTime,
+	reason CloseReason,
 ) error {
 	notice, err := a.dedupIndex.Get(
 		ctx,
@@ -441,14 +453,15 @@ func (a *attentionStore) closeKeptAnswerNotice(
 	}
 	notice.State = ClosedState
 	notice.ClosedAt = &now
-	notice.CloseReason = AnswerDeliveredCloseReason
+	notice.CloseReason = reason
 	if err := a.putItem(ctx, tx, *notice); err != nil {
 		return errors.Wrap(ctx, err, "close kept-answer notice failed")
 	}
 	glog.V(2).Infof(
-		"job=attention-store action=kept_answer_notice_closed item=%s notice=%s",
+		"job=attention-store action=kept_answer_notice_closed item=%s notice=%s reason=%s",
 		itemID,
 		notice.ItemID,
+		reason.String(),
 	)
 	return nil
 }

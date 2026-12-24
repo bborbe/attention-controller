@@ -370,16 +370,9 @@ func (a *attentionStore) settleConsumedItem(
 			return err
 		}
 	}
-	// The answer arrived: a kept-answer notice raised while the session was gone
-	// warned of a loss that did not happen, so it closes with the settle. ⚠️ It
-	// is gated on the consumption itself, never on answer_delivery: a
-	// command-approval card (and a card with no deliverable session) settles
-	// `answered` with no delivered fate, and its notice must close too.
-	if item.State == AnsweredState {
-		if err := a.closeKeptAnswerNotice(ctx, tx, item.ItemID, now); err != nil {
-			return err
-		}
-	}
+	// The kept-answer notice closes inside putItem on the settled state
+	// (closeKeptNoticeOnTerminalState), gated on the consumption itself — a
+	// command-approval card settles `answered` with no delivered fate.
 	return a.markPendingDelivered(ctx, tx, item.ItemID, now)
 }
 

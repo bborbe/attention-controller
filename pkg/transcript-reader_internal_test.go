@@ -184,6 +184,25 @@ var _ = Describe("transcript reader", func() {
 				To(BeTrue())
 		})
 
+		It("scans an already-resolved path directly without re-resolving it", func() {
+			path := writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"content":"Operator answer, via attention board: allow [abc]"}}`+"\n",
+			)
+			cast, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			zero := int64(0)
+			Expect(
+				cast.HoldsLineAt(path, "Operator answer, via attention board: allow [abc]", &zero),
+			).To(BeTrue())
+			Expect(cast.HoldsLineAt(path, "a line that is not there", &zero)).To(BeFalse())
+			Expect(cast.HoldsLineAt("", "anything", &zero)).To(BeFalse())
+			Expect(
+				cast.HoldsLineAt(filepath.Join(root, "missing.jsonl"), "anything", &zero),
+			).To(BeFalse())
+		})
+
 		It("finds a delivered line carried inside an api-request-blob text block", func() {
 			writeTranscript(root, sessionID,
 				`{"type":"api-request-blob","message":{"content":[{"type":"text",`+
