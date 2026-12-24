@@ -639,3 +639,48 @@ var _ = Describe("menu answer job", func() {
 		Expect(writer.sent).To(Equal([]string{"1", "2"}))
 	})
 })
+
+// fakeSocketDeliverer records whether the socket route was asked to deliver.
+type fakeSocketDeliverer struct {
+	calls int
+}
+
+func (f *fakeSocketDeliverer) Deliver(
+	_ context.Context,
+	_ pkg.Item,
+	_ []pkg.MenuQuestion,
+) (bool, pkg.DeliveryVerdict, string) {
+	f.calls++
+	return true, pkg.DeliveryOK, "unexpected socket delivery"
+}
+
+var _ = Describe("menu answer job and permission cards", func() {
+	It("never answers a permission card through the menu route", func() {
+		store := &mocks.AttentionStore{}
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
+		locator := &fakeLocator{verdict: pkg.DeliveryNoPane, pane: 0}
+		writer := &fakeMenuWriter{unreadableAfter: -1}
+		socket := &fakeSocketDeliverer{}
+		job := pkg.NewMenuAnswerJob(
+			store, locator, writer, time.Hour,
+			pkg.WithMenuAnswerTimings(0, 2),
+			pkg.WithMenuAnswerMaxCycles(2),
+			pkg.WithMenuAnswerSocketDelivery(socket),
+		)
+		// A permission card shaped like a question park: permission mechanism,
+		// hook provenance, AskUserQuestion, options and an answer.
+		item := answeredMenuItem("perm-1", nil)
+		item.AnswerMechanism = pkg.PermissionAnswerMechanism
+		item.Options = pkg.AnswerOptions{{Label: "Yes"}, {Label: "No"}}
+		item.AskTool = pkg.AskUserQuestionTool
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Yes"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(socket.calls).To(Equal(0), "the menu route must never touch a permission card")
+		Expect(writer.sent).To(BeEmpty(), "zero keys into a permission prompt")
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
+		Expect(store.SettleAnswerCallCount()).To(Equal(0))
+	})
+})

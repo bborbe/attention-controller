@@ -1622,6 +1622,7 @@ func (a *application) addAttentionWatcherJobs(
 		writer,
 		pkg.MenuAnswerInterval,
 		pkg.WithMenuAnswerHeadlessDelivery(headless),
+		pkg.WithMenuAnswerSocketDelivery(pkg.NewMenuSocketDeliverer(writer, pkg.DefaultMenuSocketStateDir())),
 		pkg.WithMenuAnswerSignaller(signaller),
 	).Run)
 	// ⚠️ An empty wrapper URL leaves the arm unregistered rather than failing

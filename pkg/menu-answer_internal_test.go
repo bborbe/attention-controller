@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -241,5 +242,22 @@ var _ = Describe("menu digits", func() {
 		_, err := MenuDigits(ctx, singleMenu("A"), nil, &Answer{Kind: HiddenAnswerKind})
 		Expect(err).NotTo(BeNil())
 		Expect(err.Error()).To(ContainSubstring("not keyed"))
+	})
+})
+
+var _ = Describe("paneTail", func() {
+	It("returns the last ten lines with secret-shaped strings scrubbed", func() {
+		lines := []string{}
+		for i := 0; i < 12; i++ {
+			lines = append(lines, "line "+string(rune('a'+i)))
+		}
+		lines = append(lines, "Authorization: Bearer super-secret-value")
+		lines = append(lines, "API_TOKEN=abc123secret")
+		tail := paneTail(strings.Join(lines, "\n"))
+		Expect(tail).ToNot(ContainSubstring("super-secret-value"))
+		Expect(tail).ToNot(ContainSubstring("abc123secret"))
+		Expect(tail).To(ContainSubstring("<redacted>"))
+		Expect(tail).To(ContainSubstring("API_TOKEN="))
+		Expect(strings.Split(tail, "\n")).To(HaveLen(10))
 	})
 })
