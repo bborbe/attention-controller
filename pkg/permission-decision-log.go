@@ -134,7 +134,7 @@ func (l *permissionDecisionLog) Decided(
 		record.TS == nil || record.ItemID == "" {
 		return false
 	}
-	if err := l.refresh(ctx); err != nil {
+	if err := l.refresh(); err != nil {
 		// Best effort: an unreadable log must never drop a card. Log once per
 		// distinct error so a missing file on a non-supervisor host stays quiet.
 		l.mu.Lock()
@@ -164,7 +164,7 @@ func (l *permissionDecisionLog) Decided(
 
 // refresh reads the bytes appended since the last read and parses complete
 // lines. On first use it starts from the tail of the file.
-func (l *permissionDecisionLog) refresh(ctx context.Context) error {
+func (l *permissionDecisionLog) refresh() error {
 	file, err := os.Open(l.path)
 	if err != nil {
 		return err
