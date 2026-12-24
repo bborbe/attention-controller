@@ -73,6 +73,16 @@ var _ = Describe("attemptCountsCache invalidation by close writers", func() {
 		Expect(err).To(BeNil())
 		Expect(counts[pushed.ItemID].LastReason).To(Equal("old reason"))
 
+		// RecordAttemptCount invalidates the cache after its own commit.
+		_, err = store.RecordAttemptCount(
+			ctx, pushed.ItemID, DeliveryRetry, "newer reason",
+		)
+		Expect(err).To(BeNil())
+		updated, err := store.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(updated[pushed.ItemID].LastReason).To(Equal("newer reason"))
+		Expect(updated[pushed.ItemID].Count).To(Equal(2))
+
 		// The close writer updates the count record inside its own transaction.
 		closed, err := store.CloseUndeliveredQuestionEnded(
 			ctx, pushed.ItemID, NotOpenQuestionCloseReason, answered.AnsweredAt,

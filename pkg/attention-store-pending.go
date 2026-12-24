@@ -341,12 +341,13 @@ func (a *attentionStore) updatePendingDelivery(
 // ordinary message's entry has none and stays waiting past the item's own
 // expires_at.
 //
-// ⚠️ The plan is taken in a READ transaction first, and the write transaction is
-// opened only when there is something to write or prune. bbolt's Update commits
-// a meta page and fdatasyncs on every call even when nothing changed, so an
-// unconditional Update per tick made a no-op expiry pass the largest single CPU
-// consumer of the delivery arm (measured 2026-12-24: 3.10 s of a 180 s profile,
-// 2.50 s of it in the commit).
+// ⚠️ The due check reads the cached pending-delivery population (rebuilt only
+// after a pending write commits), so a no-op pass opens no transaction at all,
+// and the write transaction is opened only when there is something to write or
+// prune. bbolt's Update commits a meta page and fdatasyncs on every call even
+// when nothing changed, so an unconditional Update per tick made a no-op expiry
+// pass the largest single CPU consumer of the delivery arm (measured 2026-12-24:
+// 3.10 s of a 180 s profile, 2.50 s of it in the commit).
 func (a *attentionStore) ExpirePendingDeliveries(ctx context.Context) (int, error) {
 	now := a.currentDateTimeGetter.Now()
 	due, err := a.pendingExpiryDue(ctx, now)
@@ -417,11 +418,26 @@ func (a *attentionStore) pendingExpiryDue(
 	if err != nil {
 		return false, err
 	}
-	expireKeys, _, pruneKeys, err := planPendingExpiry(ctx, entries, now)
-	if err != nil {
-		return false, err
+	// ⚠️ A plain scan, not planPendingExpiry: the two-second precheck only asks
+	// whether anything is due, so it neither sorts the population nor allocates
+	// a plan. The sorted plan is built inside the write transaction only when
+	// this says there is something to do.
+	for _, pending := range entries {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if pending.Status != PendingWaiting {
+			if pending.UpdatedAt != nil &&
+				now.Time().After(pending.UpdatedAt.Time().Add(pendingDeliveryRetention)) {
+				return true, nil
+			}
+			continue
+		}
+		if pending.ExpiresAt != nil && !now.Time().Before(pending.ExpiresAt.Time()) {
+			return true, nil
+		}
 	}
-	return len(expireKeys) > 0 || len(pruneKeys) > 0, nil
+	return false, nil
 }
 
 // pendingDeliveriesSnapshot returns the decoded pending-delivery population,

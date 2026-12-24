@@ -684,12 +684,14 @@ func (a *attentionStore) RecordAttemptCount(
 	verdict DeliveryVerdict,
 	reason string,
 ) (int, error) {
-	// The count changed, so the cached population no longer answers the watcher.
-	// The count population changed; the commit hook invalidates the cached copy
-	// once the write transaction has committed.
-	a.attemptCountsDirty.Store(true)
+	// ⚠️ The dirty flag is set INSIDE the write closure, never before the
+	// Update: the commit hook holds the Update mutex and consumes the flag after
+	// the transaction commits, so a flag set before acquiring the mutex could be
+	// consumed by a concurrent transaction's hook and this committed count would
+	// never invalidate the cache.
 	var count int
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		a.attemptCountsDirty.Store(true)
 		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
 			if isNotFound(err) {
 				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
@@ -739,11 +741,11 @@ func (a *attentionStore) NoteAttemptReason(
 	if reason == "" {
 		return nil
 	}
-	// The stored reason changed, so the cached population is stale.
-	// The count population changed; the commit hook invalidates the cached copy
-	// once the write transaction has committed.
-	a.attemptCountsDirty.Store(true)
+	// The stored reason changed; the dirty flag is set inside the write closure
+	// so the commit hook that consumes it belongs to this transaction (see
+	// RecordAttemptCount).
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		a.attemptCountsDirty.Store(true)
 		existing, getErr := a.attemptCounts.Get(ctx, tx, itemID.String())
 		if getErr != nil {
 			if isNotFound(getErr) {
@@ -862,14 +864,13 @@ func (a *attentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) er
 // the threshold. The park record itself carried the count at park time, so the
 // history is not lost — it was read before this write.
 func (a *attentionStore) ClearDeliveryPark(ctx context.Context, itemID ItemID) error {
-	// The count was removed, so the cached population must not keep serving it —
-	// otherwise the item re-parks on the stale count the next time round.
-	// The count population changed; the commit hook invalidates the cached copy
-	// once the write transaction has committed.
-	a.attemptCountsDirty.Store(true)
 	// The park was removed, so the cached park population is stale too.
 	defer a.parksCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		// The count was removed; the dirty flag is set inside the write closure
+		// so the commit hook that consumes it belongs to this transaction (see
+		// RecordAttemptCount).
+		a.attemptCountsDirty.Store(true)
 		if err := a.parks.Remove(ctx, tx, itemID.String()); err != nil {
 			return errors.Wrap(ctx, err, "delete delivery park failed")
 		}
