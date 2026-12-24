@@ -119,7 +119,14 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 		if !closeable {
 			return nil
 		}
-		notice := !reached && undeliveredNoticeEligible(*item)
+		// ⚠️ A transcript that already holds the rendered answer line proves the
+		// answer ARRIVED — it was delivered by another route. Closing it
+		// failed_closed (or counting it lost) would report a loss that did not
+		// happen, so it settles delivered instead.
+		if reached {
+			return a.settleReachedAnswer(ctx, tx, item, a.currentDateTimeGetter.Now())
+		}
+		notice := undeliveredNoticeEligible(*item)
 		return a.applyQuestionEndedClose(
 			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal, notice,
 		)
@@ -430,6 +437,14 @@ func (a *attentionStore) mintUndeliveredNotice(
 	if existing, err := a.findOpenByDedupKey(ctx, tx, request); err != nil {
 		return errors.Wrap(ctx, err, "check existing undelivered notice failed")
 	} else if existing != nil {
+		// A kept-answer notice raised earlier in the wait now turns into the
+		// final "did not arrive" notice — the same card updated, never a second
+		// notice for one lost answer.
+		existing.Payload = request.Payload
+		existing.Context = request.Context
+		if err := a.putItem(ctx, tx, *existing); err != nil {
+			return errors.Wrap(ctx, err, "update undelivered notice failed")
+		}
 		return nil
 	}
 	notice, err := a.newItem(
@@ -458,7 +473,8 @@ func undeliveredNoticePayload(sessionID, question, lastRefusal string) string {
 		refusal = "the question ended before delivery"
 	}
 	return "Answer not delivered — session " + shortID(sessionID) + ": " +
-		shortNoticeQuestion(question) + " — your answer did not arrive (" + refusal + ")"
+		shortNoticeQuestion(question) + " — your answer did not arrive (" + refusal +
+		"); give the answer again if the session still needs it"
 }
 
 // undeliveredNoticeContext explains the loss on the notice card: the asking

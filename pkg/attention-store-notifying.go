@@ -319,6 +319,71 @@ func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
 	return item, nil
 }
 
+// MarkSessionEnded delegates and signals only when the session-ended time was
+// actually written.
+func (n *notifyingAttentionStore) MarkSessionEnded(
+	ctx context.Context,
+	itemID ItemID,
+	at *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.MarkSessionEnded(ctx, itemID, at)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && before.SessionEndedAt == nil && item.SessionEndedAt != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
+// ClearSessionEnded delegates and signals only when the session-ended time was
+// actually cleared.
+func (n *notifyingAttentionStore) ClearSessionEnded(
+	ctx context.Context,
+	itemID ItemID,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.ClearSessionEnded(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && before.SessionEndedAt != nil && item.SessionEndedAt == nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
+// ReconcileSessionEndedHeld delegates and signals when the card's state, its
+// session-ended time or its answer delivery changed.
+func (n *notifyingAttentionStore) ReconcileSessionEndedHeld(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.ReconcileSessionEndedHeld(ctx, itemID, reason, expectedAnsweredAt)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && (item.State != before.State ||
+		item.AnswerDelivery != before.AnswerDelivery ||
+		(before.SessionEndedAt == nil) != (item.SessionEndedAt == nil)) {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // BindGate delegates and signals only when the card actually changed — an
 // idempotent no-op on a card already bound is not a write.
 func (n *notifyingAttentionStore) BindGate(

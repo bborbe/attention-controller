@@ -17,6 +17,13 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// testLostAnswers counts the lost-answer increments the store makes.
+type testLostAnswers struct {
+	n int
+}
+
+func (c *testLostAnswers) LostAnswersTotalCounterInc() { c.n++ }
+
 var _ = Describe("undelivered notice transcript and census", func() {
 	const (
 		sessionID = "11111111-2222-4333-8444-555555555555"
@@ -46,6 +53,7 @@ var _ = Describe("undelivered notice transcript and census", func() {
 			clock,
 			libtime.Duration(15*60*1e9),
 			WithTranscriptLineReader(reader),
+			WithLostAnswers(&testLostAnswers{}),
 		)
 	}
 
@@ -75,26 +83,47 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		return *answered
 	}
 
-	It("raises no notice when the transcript already holds the rendered answer line", func() {
-		reader := &fakeTranscriptReader{holdsAny: map[string]bool{sessionID: true}}
-		store := newStore(reader)
-		held := pushHeld(store)
+	It(
+		"settles delivered, raises no notice and counts no loss when the transcript already holds the answer line",
+		func() {
+			reader := &fakeTranscriptReader{holdsAny: map[string]bool{sessionID: true}}
+			counter := &testLostAnswers{}
+			db, err := libboltkv.OpenTemp(ctx)
+			Expect(err).To(BeNil())
+			DeferCleanup(func() {
+				Expect(db.Close()).To(BeNil())
+			})
+			store := NewAttentionStore(
+				db,
+				NewItemIDGenerator(),
+				alwaysLiveChecker{},
+				clock,
+				libtime.Duration(15*60*1e9),
+				WithTranscriptLineReader(reader),
+				WithLostAnswers(counter),
+			)
+			held := pushHeld(store)
 
-		closed, err := store.CloseUndeliveredQuestionEnded(
-			ctx, held.ItemID, NotOpenQuestionCloseReason, held.AnsweredAt,
-		)
-		Expect(err).To(BeNil())
-		Expect(closed.State).To(Equal(ClosedState))
-		Expect(reader.holdCalls).To(HaveLen(1),
-			"the close checked the transcript for the rendered answer line")
+			settled, err := store.CloseUndeliveredQuestionEnded(
+				ctx, held.ItemID, NotOpenQuestionCloseReason, held.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			Expect(settled.State).To(Equal(AnsweredState),
+				"an answer already in the transcript reached its session, so it is not closed undelivered")
+			Expect(settled.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			Expect(counter.n).To(Equal(0),
+				"an answer already in the transcript is not counted as lost")
+			Expect(reader.holdCalls).To(HaveLen(1),
+				"the close checked the transcript for the rendered answer line")
 
-		board, err := store.ReadBoard(ctx)
-		Expect(err).To(BeNil())
-		for _, item := range board {
-			Expect(string(item.DedupKey)).NotTo(HavePrefix(UndeliveredNoticeDedupPrefix),
-				"an answer already in the transcript raises no notice")
-		}
-	})
+			board, err := store.ReadBoard(ctx)
+			Expect(err).To(BeNil())
+			for _, item := range board {
+				Expect(string(item.DedupKey)).NotTo(HavePrefix(UndeliveredNoticeDedupPrefix),
+					"an answer already in the transcript raises no notice")
+			}
+		},
+	)
 
 	It("raises the notice when the transcript does not hold the line", func() {
 		reader := &fakeTranscriptReader{}

@@ -83,6 +83,7 @@ type eventIngestStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
+	MarkSessionEnded(ctx context.Context, itemID ItemID, at *libtime.DateTime) (*Item, error)
 }
 
 // StoreEventSink writes the ingest's records into the attention store.
@@ -511,7 +512,7 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 		if item.DedupKey.String() != record.ItemID {
 			continue
 		}
-		return s.closeMatchedItem(ctx, item)
+		return s.closeMatchedItem(ctx, record, item)
 	}
 	glog.V(3).Infof(
 		"job=attention-watcher action=close_skip item=%s (no open item)",
@@ -521,7 +522,32 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 }
 
 // closeMatchedItem closes the open item a close record names.
-func (s *StoreEventSink) closeMatchedItem(ctx context.Context, item Item) error {
+func (s *StoreEventSink) closeMatchedItem(
+	ctx context.Context,
+	record EventIngestRecord,
+	item Item,
+) error {
+	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
+	// arm has not carried yet. A close event whose `closed_by` is SessionEnd is
+	// the SESSION ending, not the question being answered: the session can be
+	// started again and its SessionStart drain takes the open answer once, so
+	// the card stays open and the wait for the session's return starts here
+	// (measured 2026-12-23 on card f5627131…: a restart destroyed an answer the
+	// operator had already given). Every other close source — the menu gone, the
+	// question answered in the session, the gate cleared — still closes it.
+	if heldCard(item) && record.SessionEndedClose() {
+		at := s.sessionEndedAt(record)
+		if _, err := s.store.MarkSessionEnded(ctx, item.ItemID, at); err != nil {
+			return errors.Wrapf(
+				ctx, err, "mark session ended for held card %s failed", item.ItemID,
+			)
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=keep_held_answer item=%s reason=session_ended",
+			item.ItemID,
+		)
+		return nil
+	}
 	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
 	// arm has not carried yet. This close event says the question's gate
 	// CLEARED: the question is over, so there is no menu left to type the
@@ -576,6 +602,30 @@ func (s *StoreEventSink) closeMatchedItem(ctx context.Context, item Item) error 
 		item.ItemID,
 	)
 	return nil
+}
+
+// SessionEndedClose reports whether the record is a close written because the
+// asking session ended — the close line attnlog writes with
+// `closed_by: SessionEnd`. The older `event` field is accepted as a fallback so
+// a record that names the event there reads the same way.
+func (r EventIngestRecord) SessionEndedClose() bool {
+	if r.ClosedBy != "" {
+		return r.ClosedBy == "SessionEnd"
+	}
+	return r.Event == "SessionEnd"
+}
+
+// sessionEndedAt is the instant the session ended: the close record's own `ts`
+// when it carries one, else the sink's clock. It is the start of the wait for
+// the session to come back, so it is the record's time rather than the time the
+// ingest happened to read it.
+func (s *StoreEventSink) sessionEndedAt(record EventIngestRecord) *libtime.DateTime {
+	if record.TS != nil && *record.TS > 0 {
+		at := libtime.DateTime(time.Unix(int64(*record.TS), 0))
+		return &at
+	}
+	now := s.clock.Now()
+	return &now
 }
 
 // pushRequest maps one record onto the store's schema.

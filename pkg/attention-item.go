@@ -249,6 +249,14 @@ type Item struct {
 
 	// AnsweredAt is when an answer arrived. Absent while unanswered.
 	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+	// SessionEndedAt is when the asking session was last seen gone while this
+	// card held an answer — the start of the wait for the session to come back
+	// and take it. Written by the store from the SessionEnd close record's own
+	// time (or the reconciler's first sighting when no record exists), cleared
+	// when the session is seen alive again, so a second end starts a new wait.
+	// ⚠️ Stored on the item, not in process memory: the controller restarts
+	// often, and an in-memory clock would start the wait over on every restart.
+	SessionEndedAt *libtime.DateTime `json:"session_ended_at,omitempty"`
 	// AnswerID is the immutable identity of the item's current answer
 	// generation. It is generated in the same write that stamps AnsweredAt and
 	// is kept unchanged through every delivery retry and transport; a revised

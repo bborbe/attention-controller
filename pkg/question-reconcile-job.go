@@ -63,6 +63,18 @@ type QuestionReconcileStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	// ReconcileSessionEndedHeld applies the session-ended wait to a held card
+	// whose session is gone: stores session_ended_at, raises the kept-answer
+	// notice past HeldAnswerNoticeDelay, and closes the card at the final bound.
+	ReconcileSessionEndedHeld(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+	// ClearSessionEnded drops the session-ended time when the session is seen
+	// alive again, so a later end starts a new wait.
+	ClearSessionEnded(ctx context.Context, itemID ItemID) (*Item, error)
 }
 
 // NewQuestionReconcileJob builds the reconciler.
@@ -85,6 +97,7 @@ func NewQuestionReconcileJob(
 	clock libtime.CurrentDateTime,
 	interval libtime.Duration,
 	grace libtime.Duration,
+	options ...QuestionReconcileOption,
 ) run.Func {
 	job := &questionReconcileJob{
 		store:         store,
@@ -95,7 +108,37 @@ func NewQuestionReconcileJob(
 		interval:      interval,
 		grace:         grace,
 	}
+	for _, option := range options {
+		if option != nil {
+			option.applyQuestionReconcileOption(job)
+		}
+	}
 	return job.run
+}
+
+// QuestionReconcileOption configures the reconciler without widening its
+// positional arguments.
+type QuestionReconcileOption interface {
+	applyQuestionReconcileOption(job *questionReconcileJob)
+}
+
+// WithQuestionReconcileLiveness attaches the liveness checker the reconciler
+// uses to notice a held card's session is back: a session seen alive again
+// clears `session_ended_at`, so a later end starts a new wait.
+func WithQuestionReconcileLiveness(liveness SessionLivenessChecker) QuestionReconcileOption {
+	return questionReconcileLivenessOption{liveness: liveness}
+}
+
+type questionReconcileLivenessOption struct {
+	liveness SessionLivenessChecker
+}
+
+func (o questionReconcileLivenessOption) applyQuestionReconcileOption(
+	job *questionReconcileJob,
+) {
+	if o.liveness != nil {
+		job.liveness = o.liveness
+	}
 }
 
 type questionReconcileJob struct {
@@ -106,6 +149,10 @@ type questionReconcileJob struct {
 	clock         libtime.CurrentDateTime
 	interval      libtime.Duration
 	grace         libtime.Duration
+	// liveness clears a held card's session_ended_at when its session is seen
+	// alive again. Nil skips the clearing (the wait then only ends at the final
+	// bound).
+	liveness SessionLivenessChecker
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -142,6 +189,7 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		item = j.clearSessionEndedIfBack(ctx, item)
 		if item.State == OpenState && j.questionEnded != nil {
 			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
 				checked++
@@ -168,6 +216,37 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		checked,
 		closed,
 	)
+}
+
+// clearSessionEndedIfBack clears a held card's `session_ended_at` when its
+// session is seen alive again, so a second end starts a new wait. It returns
+// the item the store now holds (unchanged when nothing was cleared).
+func (j *questionReconcileJob) clearSessionEndedIfBack(
+	ctx context.Context,
+	item Item,
+) Item {
+	if j.liveness == nil || item.State != OpenState || item.SessionEndedAt == nil {
+		return item
+	}
+	sessionID := sessionIDFromRef(string(item.LivenessRef))
+	if sessionID == "" {
+		sessionID = string(item.ProducerID)
+	}
+	if sessionID == "" || !j.liveness.IsLive(ctx, sessionID) {
+		return item
+	}
+	cleared, err := j.store.ClearSessionEnded(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=%s action=clear_session_ended_error item=%s error=%v",
+			questionReconcileJobName, item.ItemID, err,
+		)
+		return item
+	}
+	if cleared != nil {
+		return *cleared
+	}
+	return item
 }
 
 // reconcile applies the rule to one item, reporting whether it was a candidate

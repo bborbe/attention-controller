@@ -27,6 +27,32 @@ type recordingReconcileStore struct {
 	closeErr          error
 	closed            map[ItemID]CloseReason
 	closedUndelivered map[ItemID]CloseReason
+	sessionEndedHeld  map[ItemID]CloseReason
+	clearedEnded      []ItemID
+}
+
+func (s *recordingReconcileStore) ReconcileSessionEndedHeld(
+	_ context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	_ *libtime.DateTime,
+) (*Item, error) {
+	if s.closeErr != nil {
+		return nil, s.closeErr
+	}
+	if s.sessionEndedHeld == nil {
+		s.sessionEndedHeld = map[ItemID]CloseReason{}
+	}
+	s.sessionEndedHeld[itemID] = reason
+	return &Item{ItemID: itemID, State: OpenState}, nil
+}
+
+func (s *recordingReconcileStore) ClearSessionEnded(
+	_ context.Context,
+	itemID ItemID,
+) (*Item, error) {
+	s.clearedEnded = append(s.clearedEnded, itemID)
+	return &Item{ItemID: itemID, State: OpenState}, nil
 }
 
 func (s *recordingReconcileStore) ReadBoard(_ context.Context) (Items, error) {

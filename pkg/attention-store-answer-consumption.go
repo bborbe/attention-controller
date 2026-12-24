@@ -356,6 +356,13 @@ func (a *attentionStore) settleConsumedItem(
 			return errors.Wrap(ctx, err, "update item failed")
 		}
 	}
+	// The answer arrived: a kept-answer notice raised while the session was gone
+	// warned of a loss that did not happen, so it closes with the settle.
+	if item.State == AnsweredState && item.AnswerDelivery == DeliveredAnswerDelivery {
+		if err := a.closeKeptAnswerNotice(ctx, tx, item.ItemID, now); err != nil {
+			return err
+		}
+	}
 	pending, err := a.pendingDeliveries.Get(ctx, tx, item.ItemID.String())
 	if err != nil {
 		if isNotFound(err) {

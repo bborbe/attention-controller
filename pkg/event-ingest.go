@@ -90,6 +90,10 @@ type EventIngestRecord struct {
 	Open bool
 	// Event is the harness event name (`Stop`, `SessionEnd`, …).
 	Event string
+	// ClosedBy is the close record's `closed_by` — the hook event name whose
+	// hook cleared the gate (`SessionEnd`, `Stop`, `PostToolUse`, …). The close
+	// lines attnlog writes carry it; an open line leaves it empty.
+	ClosedBy string
 	// Detail is the human-readable detail the class-3 filter reads.
 	Detail string
 	// ToolUseID is the harness's own id for the tool call the event is about,
@@ -1060,6 +1064,7 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		TS        *float64 `json:"ts"`
 		Type      string   `json:"type"`
 		Event     string   `json:"event"`
+		ClosedBy  string   `json:"closed_by"`
 		Detail    string   `json:"detail"`
 		ToolUseID string   `json:"tool_use_id"`
 		Forward   *bool    `json:"forward"`
@@ -1081,6 +1086,7 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		TS:        raw.TS,
 		Open:      raw.Type == "open",
 		Event:     raw.Event,
+		ClosedBy:  raw.ClosedBy,
 		Detail:    raw.Detail,
 		ToolUseID: raw.ToolUseID,
 		Forward:   forward,
