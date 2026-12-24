@@ -114,7 +114,11 @@ var _ = Describe("OwnerTier", func() {
 		Expect(target).To(Equal(pkg.Target("topic:Attention Board")))
 	})
 
-	It("follows the liveness session's record owner over the producer's record", func() {
+	It("returns the producing task's goal when the record owner is a topic", func() {
+		// Ownership resolves from the LIVENESS ref, which here names the topic
+		// manager; the producer is the worker that raised the card, and its task
+		// declares a goal. A topic manager cannot answer a card targeted at its
+		// own topic, so the producing task's goal wins.
 		ledger.ListReturns(pkg.SessionLedgerEntries{
 			{SessionID: "topic-mgr", Role: "manager"},
 			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "topic-mgr"},
@@ -136,7 +140,7 @@ var _ = Describe("OwnerTier", func() {
 		).To(BeTrue(), "the concrete owner tier must implement ProducerAwareOwnerTier")
 		target, ok := aware.OwnerTierFor(ctx, "topic-mgr", "w-1")
 		Expect(ok).To(BeTrue())
-		Expect(target).To(Equal(pkg.Target("topic:Attention Board")))
+		Expect(target).To(Equal(pkg.Target("goal:Fix the Board")))
 	})
 
 	It("keeps the topic when the producing task declares no goal", func() {
@@ -395,7 +399,7 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 	build := func(
 		entries pkg.SessionLedgerEntries,
 		scope pkg.GoalScope,
-		fleet pkg.FleetManagerRegistry,
+		_ pkg.FleetManagerRegistry,
 		records pkg.SessionRecordStore,
 	) pkg.AttentionStore {
 		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now })
@@ -407,7 +411,7 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 			&mocks.SessionLivenessChecker{},
 			clock,
 			libtime.Duration(15*60*1e9),
-			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, scope, records, fleet)),
+			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, scope, records)),
 			// ⚠️ A permission card reaches its structural owner only on a
 			// manager-tier verdict; without this the store sends it to the
 			// operator and every lift below asserts nothing.

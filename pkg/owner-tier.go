@@ -97,7 +97,6 @@ func NewOwnerTier(
 	ledger SessionLedgerStore,
 	scope GoalScope,
 	records SessionRecordStore,
-	_ ...FleetManagerRegistry,
 ) OwnerTier {
 	return &ownerTier{ledger: ledger, scope: scope, records: records}
 }
@@ -217,7 +216,7 @@ func (o *ownerTier) OwnerTierReason(
 	if sessionID == "" {
 		return FleetTarget, true, RoutingReasonResolved
 	}
-	target := o.ownerFromRecord(ctx, sessionID)
+	target := o.ownerFromRecord(ctx, sessionID, producerID)
 	if ledgerErr && target.IsOperator() {
 		return target, true, RoutingReasonOwnershipLedgerError
 	}
@@ -230,9 +229,15 @@ func (o *ownerTier) OwnerTierReason(
 // ⚠️ A record missing either field is a writer defect, not a silent misroute:
 // the card goes to the operator and exactly one log line names the session and
 // the missing field. A complete record writes no such line.
+//
+// ⚠️ The PRODUCING task outranks a topic the record names: ownership resolves
+// from the liveness ref, which may name a topic manager, while the producer is
+// the session that did the work. A topic manager cannot answer a card targeted
+// at its own topic, so when the record names a topic and the producer's task
+// declares a goal, the goal wins — the same rule the ledger walk applied.
 func (o *ownerTier) ownerFromRecord(
 	ctx context.Context,
-	sessionID string,
+	sessionID, producerID string,
 ) Target {
 	if o.records == nil {
 		logOwnerTierMissingFields(sessionID, []string{"role", "owner"})
@@ -270,6 +275,11 @@ func (o *ownerTier) ownerFromRecord(
 			record.Owner,
 		)
 		return OperatorTarget
+	}
+	if strings.HasPrefix(string(target), TopicTargetPrefix) {
+		if pGoal := producerGoal(o.scope, producerID, sessionID); pGoal != "" {
+			return Target(GoalTargetPrefix + pGoal)
+		}
 	}
 	return target
 }

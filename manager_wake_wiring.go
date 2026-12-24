@@ -18,17 +18,6 @@ import (
 	"github.com/bborbe/attention-controller/pkg/factory"
 )
 
-// managerWakeFleetOption builds the wake job's Fleet Manager registry option.
-//
-// ⚠️ The directory is `~/.claude/state/worker-manager`, a SIBLING of the
-// attention state dir, never `<stateDir>/worker-manager`. `stateDir` is
-// `~/.claude/state/attention`, so joining `worker-manager` onto it names a
-// directory that does not exist — the registry is then always empty,
-// `isFleetManager` is always false, and the unowned class is DROPPED for every
-// goal-resolved manager instead of being routed. That is the opposite of the
-// intent and completely silent, which is why the path is resolved from home here
-// rather than from a caller's state dir.
-//
 // attentionWrapperClient builds the ONE wrapper client the settle arm, the
 // delivery arms and the ingest sink share.
 //
@@ -98,6 +87,16 @@ func (a *application) managerWakeOptions(
 	}
 }
 
+// managerWakeFleetOption builds the wake job's Fleet Manager registry option.
+//
+// ⚠️ The directory is `~/.claude/state/worker-manager`, a SIBLING of the
+// attention state dir, never `<stateDir>/worker-manager`. `stateDir` is
+// `~/.claude/state/attention`, so joining `worker-manager` onto it names a
+// directory that does not exist — the registry is then always empty,
+// `isFleetManager` is always false, and the unowned class is DROPPED for every
+// goal-resolved manager instead of being routed. That is the opposite of the
+// intent and completely silent, which is why the path is resolved from home here
+// rather than from a caller's state dir.
 func managerWakeFleetOption() pkg.ManagerWakeOption {
 	home, err := os.UserHomeDir()
 	if err != nil {
