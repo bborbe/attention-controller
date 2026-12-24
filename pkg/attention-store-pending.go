@@ -498,6 +498,9 @@ func planPendingExpiry(
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		pending := entries[key]
 		if pending.Status != PendingWaiting {
 			// A terminal record is audit: kept for its retention, then
