@@ -31,8 +31,8 @@ absent from the wire, never a zero value standing in for one.
 | Field | Allowed values | Headless source | Tab source |
 |---|---|---|---|
 | `session_id` | The session's own `CLAUDE_CODE_SESSION_ID` (UUID). Shape-validated — it is the record key and becomes a store key, so `..` and separators are refused. | `Session.ID` (`CS/pkg/session.go`) | The registry entry's session id the tab writer adopted (`CS/pkg/tab_record_writer.go` `adopt`) |
-| `role` | `worker`, `manager` | `Session.Role` → `ObservedRoleFor` (`CS/pkg/session_record_writer.go`) | **`open`** — the tab writer posts no `role` (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
-| `owner` | `goal:<title>`, `topic:<title>`, `fleet`, `operator` | **`open`** — the wrapper's `ObservedRecord` has no `owner` field (`CS/pkg/session_record_writer.go`) | **`open`** — nothing writes an owner for a tab today. See *Open Questions → attention-controller* |
+| `role` | `worker`, `manager` | `Session.Role` → `ObservedRoleFor` (`CS/pkg/session_record_writer.go`) | The spawn call's own record (`CS/pkg/tab_spawn_directory.go`), else the spawn ledger's role, else a goal/topic page stamp or fleet-manager registration (`CS/pkg/tab_record_writer.go` `resolveTabIdentity`); a hand-opened tab is `worker` |
+| `owner` | `goal:<title>`, `topic:<title>`, `fleet`, `operator` | `ObservedRecord.Owner`, resolved at spawn by `SessionOwnerResolver` (`CS/pkg/session_owner.go`): goal/topic page stamp, task goal, worker-manager registration, spawn-ledger spawner chain, else `fleet` | `ObservedRecord.Owner` from `TabSpawnDirectory` (open endpoint: `goal:<subject>`/`topic:<subject>` for manager tabs, `operator` for human tabs), else the spawn ledger, else a goal/topic page stamp or fleet-manager registration; a hand-opened tab is `operator` (`CS/pkg/tab_record_writer.go` `resolveTabIdentity`) |
 | `task` | A vault task title, or empty. Paired with `vault`: both empty or both set. | **`open`** — `buildObservedRecord` is called with an empty task (`CS/pkg/session_record_writer.go` `publishRecord`) | **`open`** — the tab writer posts no `task` |
 | `vault` | A registered vault name, or empty. Paired with `task`. | **`open`** — posted empty with `task` (`CS/pkg/session_record_writer.go` `publishRecord`) | **`open`** — the tab writer posts no `vault` |
 | `session_type` | `headless`, `tab` | `ObservedSessionTypeFor(Session.Mode)` (`CS/pkg/session_record_writer.go`) | `ObservedSessionTypeFor("tab")` (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
@@ -282,14 +282,16 @@ needs.
 The contract's intended source and the shipped writers, at `bborbe/attention-controller@1d371244`
 (release `v0.165.12`) and `bborbe/claude-supervisor@21bb33c5` (release `v0.523.0`):
 
-- `owner`, `task`, `vault`, `location`, `composer` and `transcript_offset` are accepted by the
+- `task`, `vault`, `location`, `composer` and `transcript_offset` are accepted by the
   store and defined by the contract, but no writer posts them: the wrapper's `ObservedRecord`
   (`CS/pkg/session_record_writer.go`) has no field for them, and the tab arm
   (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) posts none of them either.
-- `role` is posted for a headless session and not for a tab (`CS/pkg/tab_record.go`
-  `BuildTabObservedRecord`).
-- The headless writer posts on events only; the 30 s re-post is the tab arm's
-  (`CS/pkg/tab_record_writer.go` `DefaultTabRepostInterval`).
+- `role` and `owner` are posted by both writers: the headless writer from spawn
+  (`CS/pkg/session_owner.go`, `pkg/session_record_writer.go`) and the tab writer from the
+  spawn call's own record, the spawn ledger, or the manager page stamp / fleet-manager
+  registration (`CS/pkg/tab_spawn_directory.go`, `pkg/tab_record_writer.go`). The 30 s re-post
+  runs on both arms (`CS/pkg/tab_record_writer.go` `DefaultTabRepostInterval`,
+  `CS/pkg/session_record_writer.go` `headlessRecordRepostInterval`).
 - A tab closer's id uses the open item's `ts` as its turn key, not a transcript entry id
   (`CS/pkg/tab_record.go` `tabCloserID`), and a tab question with no `tool_use_id` falls back to
   the item id (a content hash), so an identical re-ask can reuse an id in that case.
@@ -303,11 +305,13 @@ written; each blocks a reader relying on that field without a fallback.
 
 ### bborbe/attention-controller
 
-1. **What writes `owner` for a tab?** Nothing does today: the owner is resolved at answer time
-   (`AC/pkg/owner-tier.go`). The channel is answered — the tab writer posts `question.channel:
-   pane` for every tab question (`CS/pkg/tab_record.go` `tabQuestionFor`). *Decides:* the
-   attention-controller owner. Until it is answered, a tab record carries no owner and a reader
-   falls back to routing its card to the operator.
+1. **What writes `owner` for a tab?** **Answered.** The tab writer posts it: the spawn call
+   records `operator` for a human tab and `goal:<subject>`/`topic:<subject>` for a manager tab
+   (`CS/pkg/tab_spawn_directory.go`), and a hand-opened or late-promoted tab resolves from the
+   spawn ledger, a goal/topic page stamp or the fleet-manager registration
+   (`CS/pkg/tab_record_writer.go` `resolveTabIdentity`). The channel is answered too — the tab
+   writer posts `question.channel: pane` for every tab question (`CS/pkg/tab_record.go`
+   `tabQuestionFor`).
 2. **What is the source of `composer` for a tab?** No hook reports composer state, and the target
    design forbids a pane scrape as a stored truth. Today only `wezterm cli get-text` yields it
    (`AC/pkg/pane-text-writer.go`). This contract allows a pane read at delivery time as the tab

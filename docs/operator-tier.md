@@ -145,6 +145,18 @@ hash so a drift is auditable:
   bounds `approve:` on the left only, so it matches `approve: repair` — the form the cards
   actually carry.
 
+## Where role and owner come from
+
+The session record is the authority for a session's `role` and `owner`
+(`docs/session-record.md`). `pkg/owner-tier.go` `OwnerTierReason` reads the record
+(`ownerFromRecord`): `goal:<title>`, `topic:<title>`, `fleet` and `operator` map to
+the matching target, and a record missing `role` or `owner` routes the card to the
+operator and writes one `action=owner_tier_record_incomplete` line naming the
+session id and the missing field (a complete record writes none). A ledger read
+error still logs `action=owner_tier_ledger_unreadable`. `NextTier` lifts a
+manager's card only when the manager's record `role` is `manager` and its record
+`owner` names the same tier the card is targeted at.
+
 ## A card is never targeted at its producer's own tier
 
 The store resolves a card's first target from the producer's structural owner, and a
