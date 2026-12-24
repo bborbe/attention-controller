@@ -102,11 +102,14 @@ func (a *application) managerWakeOptions(
 	ctx context.Context,
 	stateDir, transcriptRoot string,
 	heartbeats pkg.SessionHeartbeatStore,
+	sessionRecords pkg.SessionRecordStore,
 	tasks pkg.TaskIndex,
 	liveness pkg.SessionLivenessChecker,
 ) []pkg.ManagerWakeOption {
 	return []pkg.ManagerWakeOption{
-		a.managerWakeTranscriptOption(ctx, stateDir, transcriptRoot, heartbeats),
+		a.managerWakeTranscriptOption(
+			ctx, stateDir, transcriptRoot, heartbeats, sessionRecords,
+		),
 		// ⚠️ The denied handler rides along: master's helper builds this
 		// GoalScope, and dropping the option here would leave the seam
 		// present in name only on this call site.
@@ -144,6 +147,7 @@ func (a *application) managerWakeTranscriptOption(
 	ctx context.Context,
 	stateDir, transcriptRoot string,
 	heartbeats pkg.SessionHeartbeatStore,
+	sessionRecords pkg.SessionRecordStore,
 ) pkg.ManagerWakeOption {
 	sessionsDir := a.SessionsDir
 	if sessionsDir == "" {
@@ -160,6 +164,7 @@ func (a *application) managerWakeTranscriptOption(
 			heartbeats,
 			pkg.NewTranscriptReaderWithStatCache(transcriptRoot, libtime.NewCurrentDateTime()),
 			libtime.NewCurrentDateTime(),
+			pkg.WithManagerTranscriptSourceSessionRecords(sessionRecords),
 		),
 		pkg.NewManagerGateTracker(stateDir, libtime.NewCurrentDateTime()),
 	)

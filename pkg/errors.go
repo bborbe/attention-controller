@@ -65,6 +65,13 @@ var (
 	// accepted, and the operator's fix is to answer in the terminal.
 	ErrQuestionEnded = stderrors.New("question ended")
 
+	// ErrQuestionAnsweredElsewhere is returned by Answer when the card it
+	// answered closed as a duplicate because another card for the same question
+	// already holds the answer. The store records the operator's answer on the
+	// closed card and starts no delivery; the error names the answer that is
+	// used so the board can tell the operator.
+	ErrQuestionAnsweredElsewhere = stderrors.New("question answered elsewhere")
+
 	// ErrAlreadyEscalated is returned when an escalation write loses the
 	// compare-and-set: another session stamped the item first. The loser reads
 	// back EscalatedBy and reports who holds it; it must not stamp over it,
@@ -435,3 +442,20 @@ func (e *QuestionEndedError) Error() string {
 
 // Unwrap reports ErrQuestionEnded.
 func (e *QuestionEndedError) Unwrap() error { return ErrQuestionEnded }
+
+// QuestionAnsweredElsewhereError carries the answer of the twin card that
+// counts, and unwraps to ErrQuestionAnsweredElsewhere so callers match on the
+// sentinel.
+type QuestionAnsweredElsewhereError struct {
+	Answer string
+}
+
+// Error renders the refusal with the answer that is used.
+func (e *QuestionAnsweredElsewhereError) Error() string {
+	return "question already answered on another card (answer: " + e.Answer + ")"
+}
+
+// Unwrap reports ErrQuestionAnsweredElsewhere.
+func (e *QuestionAnsweredElsewhereError) Unwrap() error {
+	return ErrQuestionAnsweredElsewhere
+}

@@ -197,6 +197,7 @@ func managerObserveReposts(
 			AskTool:     state.AskTool,
 			Options:     state.Options,
 			Cardinality: state.Cardinality,
+			QuestionID:  state.QuestionID,
 		}
 		reasons[prefix] = state.Reason
 	}
