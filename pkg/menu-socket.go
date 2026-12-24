@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bborbe/errors"
+	"github.com/golang/glog"
 	"golang.org/x/sys/unix"
 )
 
@@ -66,8 +67,8 @@ const menuFooterText = "esc to cancel"
 var (
 	menuOptionRe = regexp.MustCompile(`^\s*(❯)?\s*(\d+)\.\s*(?:\[(.*?)\]\s*)?(.*)$`)
 	menuSubmitRe = regexp.MustCompile(`(?i)^\s*(❯)?\s*Submit\s*$`)
-	ansiCSIRe    = regexp.MustCompile(`\x1b\[([0-9;?]*)([A-Za-z])`)
-	ansiOtherRe  = regexp.MustCompile(`\x1b[()][0-9A-Za-z]|\x1b\][^\x07]*\x07|\x1b\\`)
+	ansiCSIRe    = regexp.MustCompile(`^\x1b\[([0-9;?]*)([A-Za-z])`)
+	ansiOtherRe  = regexp.MustCompile(`^(?:\x1b[()][0-9A-Za-z]|\x1b\][^\x07]*\x07|\x1b\\)`)
 )
 
 // ParseMenuScreen parses the LAST menu block drawn on the screen.
@@ -1300,6 +1301,14 @@ func verifyTicks(screen MenuScreen, question MenuQuestion, wanted []string) stri
 // -r winch at one column less than the session's own width.
 type winchCapturer struct {
 	stateDir string
+	// attachFn and sizeFn are test seams; production leaves them nil.
+	attachFn func(
+		ctx context.Context,
+		socket string,
+		rows, cols, restoreCols int,
+		window time.Duration,
+	) ([]byte, error)
+	sizeFn func(ctx context.Context, tty string) (int, int)
 }
 
 // newWinchCapturer creates the production winch capturer.
@@ -1325,7 +1334,7 @@ func (c *winchCapturer) Capture(
 	ctx context.Context,
 	sessionID, socket, tty string,
 ) (MenuScreen, error) {
-	rows, cols := c.sessionSize(ctx, tty)
+	rows, cols := c.currentSize(ctx, tty)
 	marker := filepath.Join(
 		c.stateDir,
 		safeSessionFile(sessionID),
@@ -1335,9 +1344,16 @@ func (c *winchCapturer) Capture(
 			// Heal a width left shrunk by a killed probe: attach at the original
 			// size (a different size from the shrunk one), which redraws and sets
 			// it back.
-			if _, healErr := c.attach(ctx, socket, r, k, k, 400*time.Millisecond); healErr == nil {
-				rows, cols = r, k
+			if _, healErr := c.attach(ctx, socket, r, k, k, 400*time.Millisecond); healErr != nil {
+				glog.V(2).Infof(
+					"menu-socket: heal attach failed for session %s: %v",
+					shortID(sessionID), healErr,
+				)
 			}
+			// ⚠️ The marker's size is the original width whether or not the heal
+			// attach ran: the normal capture below restores to it, so a failed
+			// heal cannot leave the session permanently shrunk by one column.
+			rows, cols = r, k
 		}
 		_ = os.Remove(marker) //nolint:gosec // marker path is confined to the state dir
 	}
@@ -1372,6 +1388,15 @@ func safeSessionFile(sessionID string) string {
 
 var sessionFileRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
+// currentSize returns the session's current width, through the test seam when
+// set.
+func (c *winchCapturer) currentSize(ctx context.Context, tty string) (int, int) {
+	if c.sizeFn != nil {
+		return c.sizeFn(ctx, tty)
+	}
+	return c.sessionSize(ctx, tty)
+}
+
 // attach opens a second dtach client at rows x cols with -r winch, captures its
 // repaint for the window, restores the size to rows x restoreCols, and detaches.
 func (c *winchCapturer) attach(
@@ -1380,6 +1405,9 @@ func (c *winchCapturer) attach(
 	rows, cols, restoreCols int,
 	window time.Duration,
 ) ([]byte, error) {
+	if c.attachFn != nil {
+		return c.attachFn(ctx, socket, rows, cols, restoreCols, window)
+	}
 	master, slave, err := OpenPTY(ctx, rows, cols)
 	if err != nil {
 		return nil, err

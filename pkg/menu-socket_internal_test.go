@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -258,6 +260,80 @@ var _ = Describe("winchCapturer live", func() {
 	})
 })
 
+var _ = Describe("winchCapturer", func() {
+	type attachCall struct {
+		rows, cols, restoreCols int
+	}
+	writeMarker := func(dir string, rows, cols int) {
+		Expect(os.WriteFile(
+			filepath.Join(dir, "sid-1"),
+			[]byte(strconv.Itoa(rows)+" "+strconv.Itoa(cols)),
+			0o600,
+		)).To(Succeed())
+	}
+
+	It("restores the original width when the heal attach fails after a killed probe", func() {
+		dir := GinkgoT().TempDir()
+		writeMarker(dir, 40, 100)
+		calls := []attachCall{}
+		capturer := &winchCapturer{
+			stateDir: dir,
+			sizeFn: func(context.Context, string) (int, int) {
+				return 40, 99 // the width left shrunk by the killed probe
+			},
+			attachFn: func(
+				_ context.Context,
+				_ string,
+				rows, cols, restoreCols int,
+				_ time.Duration,
+			) ([]byte, error) {
+				calls = append(calls, attachCall{rows, cols, restoreCols})
+				if len(calls) == 1 {
+					return nil, errors.New("heal attach failed")
+				}
+				return []byte("screen"), nil
+			},
+		}
+
+		_, err := capturer.Capture(context.Background(), "sid-1", "/tmp/cc-test.sock", "")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(calls).To(Equal([]attachCall{
+			{rows: 40, cols: 100, restoreCols: 100},
+			{rows: 40, cols: 99, restoreCols: 100},
+		}))
+		_, statErr := os.Stat(filepath.Join(dir, "sid-1"))
+		Expect(os.IsNotExist(statErr)).To(BeTrue())
+	})
+
+	It("heals a killed probe width before capturing", func() {
+		dir := GinkgoT().TempDir()
+		writeMarker(dir, 40, 100)
+		calls := []attachCall{}
+		capturer := &winchCapturer{
+			stateDir: dir,
+			sizeFn: func(context.Context, string) (int, int) {
+				return 40, 99
+			},
+			attachFn: func(
+				_ context.Context,
+				_ string,
+				rows, cols, restoreCols int,
+				_ time.Duration,
+			) ([]byte, error) {
+				calls = append(calls, attachCall{rows, cols, restoreCols})
+				return []byte("screen"), nil
+			},
+		}
+
+		_, err := capturer.Capture(context.Background(), "sid-1", "/tmp/cc-test.sock", "")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(calls).To(Equal([]attachCall{
+			{rows: 40, cols: 100, restoreCols: 100},
+			{rows: 40, cols: 99, restoreCols: 100},
+		}))
+	})
+})
+
 var _ = Describe("repaintBytes", func() {
 	It("returns an error when no repaint data arrived", func() {
 		_, err := repaintBytes(context.Background(), "", false, 2*time.Second, 2*time.Second)
@@ -321,6 +397,11 @@ var _ = Describe("VTLines", func() {
 	It("advances to the next tab stop", func() {
 		lines := VTLines([]byte("a\tb"), 3, 20)
 		Expect(lines[0]).To(Equal("a       b"))
+	})
+
+	It("does not let an unknown escape skip to a later CSI sequence", func() {
+		lines := VTLines([]byte("\x1bZfoo\x1b[31m"), 3, 20)
+		Expect(strings.TrimSpace(lines[0])).To(Equal("Zfoo"))
 	})
 })
 
