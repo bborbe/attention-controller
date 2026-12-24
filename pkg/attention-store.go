@@ -1052,6 +1052,10 @@ type PushRequest struct {
 	// classifier. It is unexported so no producer can set it over the HTTP push
 	// API (encoding/json ignores it); the stored Payload stays the cut card text.
 	fullPayload Payload
+	// fullPayloadProven reports that fullPayload is the whole command, proven by
+	// the event id rather than read from the producer's cut detail, so its length
+	// is no sign of a cut.
+	fullPayloadProven bool
 }
 
 // Validate returns an error when the declaration violates the schema's rules
