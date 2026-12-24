@@ -28,6 +28,7 @@ type fakeHeadlessDeliverer struct {
 	calls           []pkg.ItemID
 	terminal        bool
 	canResume       bool
+	canResumeRetry  bool
 	canResumeReason string
 }
 
@@ -44,8 +45,12 @@ func (f *fakeHeadlessDeliverer) DeliverHeadless(
 
 // CanResume reports the scripted answer, so a spec can drive the menu arm's
 // reaped-session branch without a wrapper.
-func (f *fakeHeadlessDeliverer) CanResume(_ context.Context, _ string) (bool, string) {
-	return f.canResume, f.canResumeReason
+func (f *fakeHeadlessDeliverer) CanResume(_ context.Context, _ string) pkg.ResumeCheck {
+	return pkg.ResumeCheck{
+		OK:     f.canResume,
+		Retry:  f.canResumeRetry,
+		Reason: f.canResumeReason,
+	}
 }
 
 // fakeMessageWrapper is a scripted WrapperMessageDeliverer: it replays a queue
@@ -86,9 +91,15 @@ func (f *fakeMessageWrapper) AwaitRelease(_ context.Context, _ string, _ string)
 func (f *fakeMessageWrapper) DeliverMessage(
 	_ context.Context,
 	sessionID string,
-	cwd string,
+	resumeCwd pkg.ResumeCwdFunc,
 	text string,
 ) (pkg.DeliveryVerdict, string) {
+	cwd := ""
+	if resumeCwd != nil {
+		if resume := resumeCwd(); resume.Verdict == pkg.DeliveryOK {
+			cwd = resume.Cwd
+		}
+	}
 	f.delivered = append(f.delivered, sessionID+"|"+cwd+"|"+text)
 	verdict := pkg.DeliveryOK
 	reason := "scripted"

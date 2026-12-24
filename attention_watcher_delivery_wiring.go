@@ -71,10 +71,11 @@ func addAttentionWatcherDeliveryJob(
 // ⚠️ The headless delivery arm carries an answer into a session with no pane,
 // which is the normal shape for every `sdk-cli` worker. Its task comes from the
 // item's own provenance, resolved through the SAME resolver the board renders
-// from, so the turn cannot name a task the board does not show. Its cwd and mode
-// come from the spawn ledger (the wrapper removes a dead session's record at
-// adoption), and the transcript's last entrypoint guards a session later opened
-// as a tab.
+// from, so the turn cannot name a task the board does not show. Its resume cwd
+// and mode come from the spawn ledger (the wrapper removes a dead session's
+// record at adoption), read only when the wrapper must actually resume; the
+// transcript's last entrypoint must be `sdk-cli`, guarding a session later
+// opened as a tab.
 func addAnswerDeliveryArms(
 	ctx context.Context,
 	runner run.ConcurrentRunner,

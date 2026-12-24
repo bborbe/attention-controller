@@ -201,7 +201,7 @@ func (f *questionWrapper) AnswerViaWrapper(
 func (f *questionWrapper) DeliverMessage(
 	_ context.Context,
 	_ string,
-	_ string,
+	_ pkg.ResumeCwdFunc,
 	_ string,
 ) (pkg.DeliveryVerdict, string) {
 	return pkg.DeliveryRefuse, "not used by the settle arm"

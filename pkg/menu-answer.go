@@ -809,12 +809,19 @@ func (j *menuAnswerJob) handleRefuse(
 	// reason names the missing record so the operator sees why on the first
 	// attempt.
 	if j.headless != nil {
-		canResume, resumeReason := j.headless.CanResume(ctx, sessionID)
-		if canResume {
+		check := j.headless.CanResume(ctx, sessionID)
+		switch {
+		case check.OK:
 			j.deliverHeadless(ctx, item, progress, reason)
 			return
+		case check.Retry:
+			// The evidence could not be read — unknown, not missing. Retry within
+			// the item's bound rather than refusing the answer for good.
+			j.retry(ctx, item, progress, "headless resume pending: "+check.Reason, sessionID)
+			return
+		default:
+			reason += " — and the session cannot be resumed through the headless path: " + check.Reason
 		}
-		reason += " — and the session cannot be resumed through the headless path: " + resumeReason
 	}
 	j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 }

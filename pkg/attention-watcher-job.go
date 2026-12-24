@@ -1297,8 +1297,9 @@ func (j *attentionWatcherJob) refuse(
 ) {
 	headlessRefusal := "the headless resume arm is not configured"
 	if j.headless != nil {
-		canResume, resumeReason := j.headless.CanResume(ctx, sessionID)
-		if canResume {
+		check := j.headless.CanResume(ctx, sessionID)
+		switch {
+		case check.OK:
 			if j.headless.DeliverHeadless(ctx, item).Delivered() {
 				// Settle on a successful resume-delivery, for the same reason the
 				// DeliveryNoPane branch does: a held permission card must leave the open
@@ -1310,8 +1311,14 @@ func (j *attentionWatcherJob) refuse(
 			// counted, so the park bound applies here too.
 			j.maybePark(ctx, item, count, DeliveryRetry, "headless resume pending: "+reason)
 			return
+		case check.Retry:
+			// The evidence could not be read — unknown, not missing. Retry within
+			// the item's bound rather than refusing the answer for good.
+			j.maybePark(ctx, item, count, DeliveryRetry, "headless resume pending: "+check.Reason)
+			return
+		default:
+			headlessRefusal = check.Reason
 		}
-		headlessRefusal = resumeReason
 	}
 	reason += " — and the session cannot be resumed through the headless path: " + headlessRefusal
 	glog.V(2).Infof(

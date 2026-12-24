@@ -102,8 +102,8 @@ func (nopHeadless) DeliverHeadless(context.Context, pkg.Item) pkg.HeadlessDelive
 	return pkg.HeadlessDeliveryResult{}
 }
 
-func (nopHeadless) CanResume(context.Context, string) (bool, string) {
-	return false, "no session-ledger record for this session"
+func (nopHeadless) CanResume(context.Context, string) pkg.ResumeCheck {
+	return pkg.ResumeCheck{Reason: "no session-ledger record for this session"}
 }
 
 var _ = Describe("an answered approve-run card is not delivered twice", func() {

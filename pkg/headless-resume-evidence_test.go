@@ -29,13 +29,9 @@ func (f *fakeLedgerRows) Get(
 // fakeTranscriptEntrypoints is a scripted TranscriptEntrypointReader.
 type fakeTranscriptEntrypoints struct {
 	entrypoints map[string]string
-	unknown     map[string]bool
 }
 
 func (f *fakeTranscriptEntrypoints) LastEntrypoint(sessionID string) (string, bool) {
-	if f.unknown[sessionID] {
-		return "", false
-	}
 	entrypoint, ok := f.entrypoints[sessionID]
 	return entrypoint, ok
 }
@@ -77,14 +73,6 @@ func ResumeEvidenceOptions(
 		panic("create headless resume evidence cwd: " + err.Error())
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(cwd) })
-	return ResumeEvidenceOptionsAt(sessionID, cwd)
-}
-
-// ResumeEvidenceOptionsAt is ResumeEvidenceOptions with a caller-chosen cwd.
-func ResumeEvidenceOptionsAt(
-	sessionID string,
-	cwd string,
-) []HeadlessAnswerDeliveryOption {
 	return []HeadlessAnswerDeliveryOption{
 		WithHeadlessAnswerLedger(NewFakeLedgerRows(map[string]SessionLedgerEntry{
 			sessionID: {SessionID: sessionID, Mode: "headless", Cwd: cwd},

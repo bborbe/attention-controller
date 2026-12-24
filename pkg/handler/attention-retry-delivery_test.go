@@ -52,8 +52,8 @@ func (retryNopHeadless) DeliverHeadless(
 	return pkg.HeadlessDeliveryResult{}
 }
 
-func (retryNopHeadless) CanResume(context.Context, string) (bool, string) {
-	return false, "no session-ledger record for this session"
+func (retryNopHeadless) CanResume(context.Context, string) pkg.ResumeCheck {
+	return pkg.ResumeCheck{Reason: "no session-ledger record for this session"}
 }
 
 var _ = Describe("Attention retry-delivery handler", func() {

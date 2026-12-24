@@ -66,9 +66,15 @@ func (f *fakeGateWrapper) AwaitRelease(_ context.Context, _ string, _ string) bo
 func (f *fakeGateWrapper) DeliverMessage(
 	_ context.Context,
 	sessionID string,
-	cwd string,
+	resumeCwd pkg.ResumeCwdFunc,
 	text string,
 ) (pkg.DeliveryVerdict, string) {
+	cwd := ""
+	if resumeCwd != nil {
+		if resume := resumeCwd(); resume.Verdict == pkg.DeliveryOK {
+			cwd = resume.Cwd
+		}
+	}
 	f.delivered = append(f.delivered, sessionID+"|"+cwd+"|"+text)
 	return pkg.DeliveryOK, "message turn sent"
 }

@@ -1380,19 +1380,39 @@ func lastAssistantTextFromTail(tail []byte) (string, bool) {
 // LastEntrypoint returns the entrypoint on the last transcript record that
 // carries one.
 //
-// ⚠️ Fail-closed: an absent transcript, an unreadable tail or a tail with no
-// entrypoint all report ("", false). The caller reads that as "unknown" and
-// refuses, never as "headless".
+// ⚠️ Fail-closed: an absent transcript, an unreadable tail, a torn FINAL
+// record, or a tail with no entrypoint all report ("", false). A torn final
+// record is unknown — never a reason to fall back to an older entrypoint — and
+// the caller reads false as "unknown" and refuses, never as "headless".
 func (r *transcriptReader) LastEntrypoint(sessionID string) (string, bool) {
 	path := r.Path(sessionID)
 	if path == "" {
 		return "", false
 	}
-	tail, ok := readTranscriptWindow(path, nil)
-	if !ok {
+	file, err := os.Open(path)
+	if err != nil {
 		return "", false
 	}
-	return lastEntrypointFromTail(tail)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", false
+	}
+	size := info.Size()
+	start := size - transcriptReaderTailBytes
+	midFile := start > 0
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, 0); err != nil {
+		return "", false
+	}
+	buf := make([]byte, size-start)
+	n, err := file.Read(buf)
+	if err != nil && n == 0 {
+		return "", false
+	}
+	return lastEntrypointFromTail(buf[:n], midFile)
 }
 
 // lastEntrypointFromTail walks the tail BACKWARDS and returns the entrypoint of
@@ -1402,8 +1422,16 @@ func (r *transcriptReader) LastEntrypoint(sessionID string) (string, bool) {
 // session keeps one transcript across modes, so a session spawned headless and
 // later opened as a tab (or the reverse) carries both entrypoints, and the
 // FIRST one would name a run that is over.
-func lastEntrypointFromTail(tail []byte) (string, bool) {
+//
+// ⚠️ Only the FIRST line of a mid-file window may be skipped (the window starts
+// mid-record). A torn FINAL record — or any other unparseable line — is unknown:
+// it refuses rather than falling back to an older entrypoint, which could
+// resume a dead tab as headless.
+func lastEntrypointFromTail(tail []byte, midFile bool) (string, bool) {
 	lines := bytes.Split(tail, []byte("\n"))
+	if midFile && len(lines) > 0 {
+		lines = lines[1:] // the first line of a mid-file read is partial
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		raw := bytes.TrimSpace(lines[i])
 		if len(raw) == 0 {
@@ -1413,7 +1441,7 @@ func lastEntrypointFromTail(tail []byte) (string, bool) {
 			Entrypoint string `json:"entrypoint"`
 		}
 		if err := json.Unmarshal(raw, &record); err != nil {
-			continue // a torn first line of a mid-file window is skipped
+			return "", false // torn record: unknown, never an older entrypoint
 		}
 		if entrypoint := strings.TrimSpace(record.Entrypoint); entrypoint != "" {
 			return entrypoint, true

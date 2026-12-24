@@ -25,8 +25,8 @@ func (nopHeadless) DeliverHeadless(context.Context, Item) HeadlessDeliveryResult
 	return HeadlessDeliveryResult{}
 }
 
-func (nopHeadless) CanResume(context.Context, string) (bool, string) {
-	return false, "no session-ledger record for this session"
+func (nopHeadless) CanResume(context.Context, string) ResumeCheck {
+	return ResumeCheck{Reason: "no session-ledger record for this session"}
 }
 
 // transcriptRoot builds a temp transcript root holding one project dir, and

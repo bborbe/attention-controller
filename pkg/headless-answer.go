@@ -89,6 +89,20 @@ func (r HeadlessDeliveryResult) Delivered() bool {
 	return r.Terminal && r.Outcome == DeliveredOutcome
 }
 
+// ResumeCheck is the answer to "can this session be resumed through the
+// headless path".
+type ResumeCheck struct {
+	// OK is true when the ledger and the transcript say the session can be
+	// resumed.
+	OK bool
+	// Retry is true when the evidence could not be read: the answer is not
+	// refused for good, it is retried within the item's bound.
+	Retry bool
+	// Reason names why the session cannot be resumed, or why the check could
+	// not be answered.
+	Reason string
+}
+
 // HeadlessAnswerDeliverer carries an answered card into a session that has no
 // pane.
 //
@@ -106,15 +120,17 @@ type HeadlessAnswerDeliverer interface {
 	DeliverHeadless(ctx context.Context, item Item) HeadlessDeliveryResult
 
 	// CanResume reports whether this session can be resumed through the
-	// headless path and, when it cannot, the reason naming the missing record.
+	// headless path, and when it cannot, why. Retry is set when the ledger could
+	// not be read (unknown, not missing): the caller retries within the item's
+	// bound instead of refusing for good.
 	//
 	// ⚠️ The verdict reads the spawn ledger (mode `headless`) and the session
-	// transcript's last entrypoint (`sdk-cli`, not `cli`) — never the wrapper
-	// roster. The wrapper removes a dead session's record at adoption, so the
-	// roster cannot answer for a reaped session; a session spawned headless and
-	// later opened as a tab keeps a ledger row that says headless while its
-	// transcript's last entrypoint says cli.
-	CanResume(ctx context.Context, sessionID string) (bool, string)
+	// transcript's last entrypoint (`sdk-cli`) — never the wrapper roster. The
+	// wrapper removes a dead session's record at adoption, so the roster cannot
+	// answer for a reaped session; a session spawned headless and later opened
+	// as a tab keeps a ledger row that says headless while its transcript's last
+	// entrypoint says cli.
+	CanResume(ctx context.Context, sessionID string) ResumeCheck
 }
 
 // HeadlessAnswerDeliveryOption customises the headless arm at construction.
@@ -136,6 +152,8 @@ func WithHeadlessAnswerSignaller(
 // does not hold: the mode the session was spawned in and the cwd it ran in.
 // The wrapper removes a dead session's record at adoption, so the roster cannot
 // answer for a reaped session.
+//
+//counterfeiter:generate -o ../mocks/session-ledger-row-reader.go --fake-name SessionLedgerRowReader . SessionLedgerRowReader
 type SessionLedgerRowReader interface {
 	// Get returns the row for sessionID. found is false when the store holds
 	// none — a distinct answer from a read error.
@@ -144,6 +162,8 @@ type SessionLedgerRowReader interface {
 
 // TranscriptEntrypointReader reads the entrypoint of a session's last
 // transcript record.
+//
+//counterfeiter:generate -o ../mocks/transcript-entrypoint-reader.go --fake-name TranscriptEntrypointReader . TranscriptEntrypointReader
 type TranscriptEntrypointReader interface {
 	// LastEntrypoint returns the entrypoint recorded on the last transcript
 	// record that carries one ("sdk-cli" or "cli"), or ok=false when the
@@ -232,10 +252,9 @@ type headlessAnswerDelivery struct {
 	contexts  AnswerContextResolver
 	now       libtime.CurrentDateTimeGetter
 	signaller AnsweredSignaller
-	// ledger is the spawn ledger the arm reads the session's mode and cwd from.
-	// ⚠️ A nil ledger refuses every resume and delivery rather than falling back
-	// to the provenance cwd: the ledger is the one source of truth for the mode
-	// and cwd a resumed session must keep.
+	// ledger is the spawn ledger the arm reads the session's mode and resume cwd
+	// from. ⚠️ A nil ledger refuses a resume rather than falling back to the
+	// provenance cwd; a live session never consults it.
 	ledger SessionLedgerRowReader
 	// transcripts reads the entrypoint of the session's last transcript record,
 	// so a session later opened as a tab is not resumed as headless.
@@ -343,86 +362,100 @@ func (d *headlessAnswerDelivery) release(id ItemID) {
 }
 
 // CanResume reports whether this session can be resumed through the headless
-// path and, when it cannot, the reason naming the missing record.
+// path, and when it cannot, why. Retry is set when the ledger could not be read
+// — unknown, not missing — so the caller retries within the item's bound rather
+// than refusing the answer for good.
 //
 // ⚠️ The ledger is the one source of truth for the mode: the wrapper removes a
 // dead session's record at adoption, so the roster cannot answer for a reaped
-// session. The transcript's last entrypoint guards the opposite case: a session
-// spawned headless and later opened as a tab keeps a ledger row that says
-// headless while its last run was a tab (`cli`), and that tab's refusal must
-// stay. An unknown entrypoint (absent or unreadable transcript) refuses rather
-// than guessing.
+// session. The transcript's last entrypoint must be `sdk-cli`: a session spawned
+// headless and later opened as a tab keeps a ledger row that says headless
+// while its last run was a tab (`cli`), and that tab's refusal must stay. An
+// unknown entrypoint (absent or unreadable transcript) refuses rather than
+// guessing.
 func (d *headlessAnswerDelivery) CanResume(
 	ctx context.Context,
 	sessionID string,
-) (bool, string) {
+) ResumeCheck {
 	if sessionID == "" {
-		return false, "the session id is empty"
+		return ResumeCheck{Reason: "the session id is empty"}
 	}
 	if d.wrapper == nil {
-		return false, "no wrapper configured"
+		return ResumeCheck{Reason: "no wrapper configured"}
 	}
-	row, ledgerReason := d.ledgerRow(ctx, sessionID)
+	row, ledgerReason, retry := d.ledgerRow(ctx, sessionID)
 	if ledgerReason != "" {
-		return false, ledgerReason
+		return ResumeCheck{Retry: retry, Reason: ledgerReason}
 	}
 	mode := strings.TrimSpace(row.Mode)
 	if !strings.EqualFold(mode, "headless") {
 		if mode == "" {
-			return false, "the session-ledger record carries no mode"
+			return ResumeCheck{Reason: "the session-ledger record carries no mode"}
 		}
-		return false, "the session-ledger record says mode " + mode + ", not headless"
+		return ResumeCheck{Reason: "the session-ledger record says mode " + mode + ", not headless"}
 	}
 	if d.transcripts == nil {
-		return false, "the transcript reader is not configured"
+		return ResumeCheck{Reason: "the transcript reader is not configured"}
 	}
 	entrypoint, ok := d.transcripts.LastEntrypoint(sessionID)
 	if !ok {
-		return false, "the session transcript is unreadable or carries no entrypoint"
+		return ResumeCheck{Reason: "the session transcript is unreadable or carries no entrypoint"}
 	}
-	if strings.EqualFold(strings.TrimSpace(entrypoint), "cli") {
-		return false, "the transcript's last entrypoint is cli (a tab), not headless"
+	if !strings.EqualFold(strings.TrimSpace(entrypoint), "sdk-cli") {
+		return ResumeCheck{Reason: "the transcript's last entrypoint is not sdk-cli"}
 	}
-	return true, ""
+	return ResumeCheck{OK: true}
 }
 
 // ledgerRow returns the session's spawn-ledger row, or a reason naming why it
-// could not be read.
+// could not be read and whether the failure is worth retrying (a read error is
+// unknown, not missing).
 func (d *headlessAnswerDelivery) ledgerRow(
 	ctx context.Context,
 	sessionID string,
-) (SessionLedgerEntry, string) {
+) (SessionLedgerEntry, string, bool) {
 	if d.ledger == nil {
-		return SessionLedgerEntry{}, "the session ledger is not configured"
+		return SessionLedgerEntry{}, "the session ledger is not configured", false
 	}
 	row, found, err := d.ledger.Get(ctx, sessionID)
 	if err != nil {
-		return SessionLedgerEntry{}, "the session-ledger record could not be read"
+		return SessionLedgerEntry{}, "the session-ledger record could not be read", true
 	}
 	if !found {
-		return SessionLedgerEntry{}, "no session-ledger record for this session"
+		return SessionLedgerEntry{}, "no session-ledger record for this session", false
 	}
-	return row, ""
+	return row, "", false
 }
 
-// resumeCwd returns the cwd a headless delivery resumes the session in, from
-// the spawn-ledger row, or a reason naming the missing record.
+// resumeCwd resolves the directory a resume starts in from the spawn-ledger
+// row. It is called only when the wrapper must actually resume the session, so
+// a live session never consults the ledger.
 func (d *headlessAnswerDelivery) resumeCwd(
 	ctx context.Context,
 	sessionID string,
-) (string, string) {
-	row, ledgerReason := d.ledgerRow(ctx, sessionID)
+) ResumeCwdResult {
+	row, ledgerReason, retry := d.ledgerRow(ctx, sessionID)
 	if ledgerReason != "" {
-		return "", ledgerReason
+		verdict := DeliveryRefuse
+		if retry {
+			verdict = DeliveryRetry
+		}
+		return ResumeCwdResult{Verdict: verdict, Reason: ledgerReason}
 	}
 	cwd := strings.TrimSpace(row.Cwd)
 	if cwd == "" {
-		return "", "the session-ledger record carries no cwd"
+		return ResumeCwdResult{
+			Verdict: DeliveryRefuse,
+			Reason:  "the session-ledger record carries no cwd",
+		}
 	}
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return "", "the session-ledger cwd " + cwd + " no longer exists"
+		return ResumeCwdResult{
+			Verdict: DeliveryRefuse,
+			Reason:  "the spawn directory no longer exists",
+		}
 	}
-	return cwd, ""
+	return ResumeCwdResult{Cwd: cwd, Verdict: DeliveryOK}
 }
 
 // DeliverHeadless attempts one delivery, retrying until delivered once or the
@@ -479,22 +512,18 @@ func (d *headlessAnswerDelivery) DeliverHeadless(
 	if d.contexts != nil {
 		answerContext = d.contexts.AnswerContext(ctx, item)
 	}
-	// ⚠️ The cwd a resume carries comes from the session-ledger row, never the
-	// provenance cwd and never the wrapper's default: the ledger row is the
-	// directory the session was spawned in, and a missing or vanished one is a
-	// refusal naming it rather than a silent fallback to the primary root.
-	cwd, cwdReason := d.resumeCwd(ctx, sessionID)
-	if cwdReason != "" {
-		d.settle(ctx, item, FailedOutcome, cwdReason, sessionID)
-		return d.result(item.ItemID)
-	}
-	answerContext.Cwd = cwd
 	text, ok := AnswerTurnText(ctx, item, answerContext)
 	if !ok {
 		d.settle(ctx, item, FailedOutcome, "the card carries no answer to deliver", sessionID)
 		return d.result(item.ItemID)
 	}
-	verdict, reason := d.wrapper.DeliverMessage(ctx, sessionID, answerContext.Cwd, text)
+	// ⚠️ The resume cwd is resolved lazily, only when the wrapper must actually
+	// resume the session (the message route answered 404/410): a live session
+	// delivers as before and never consults the ledger, so a missing row, a
+	// missing cwd or a removed spawn directory cannot block a live delivery.
+	verdict, reason := d.wrapper.DeliverMessage(ctx, sessionID, func() ResumeCwdResult {
+		return d.resumeCwd(ctx, sessionID)
+	}, text)
 	switch verdict {
 	case DeliveryOK:
 		d.settle(ctx, item, DeliveredOutcome, reason, sessionID)
