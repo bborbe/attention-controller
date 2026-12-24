@@ -24,8 +24,8 @@ import (
 // (`park:<sid8>`) and the hook card — and both carry the question's stable id.
 // The operator can answer both before either delivery lands, and the second
 // card then reads the closed menu (`pane N shows no open menu`) and reports a
-// failure after the twin already delivered the answer (measured 2026-12-23,
-// cards 816ea293 / 3f71499d). Closing the twin when the answer is recorded
+// failure after the twin already delivered the answer (measured 2026-12-23 on
+// one park card and one hook card for the same question). Closing the twin when the answer is recorded
 // leaves exactly one answerable card for the question and makes a second
 // delivery impossible.
 //

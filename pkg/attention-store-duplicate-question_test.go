@@ -24,8 +24,8 @@ import (
 
 var _ = Describe("AttentionStore duplicate question cards", func() {
 	const (
-		sessionID  = "101f99ec-32e6-4343-89ad-c8b6514d81ad"
-		questionID = "a26dfbecb7d5efb0e9c561c234e677fbe9681e6c18651ca49aceaa183bd0bd7b"
+		sessionID  = "11111111-2222-3333-4444-555555555555"
+		questionID = "question-1"
 	)
 
 	var ctx context.Context
@@ -93,8 +93,8 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 	// SC1: answering the first card closes the second as a duplicate of the
 	// delivered answer, with zero delivery attempts recorded for the second.
 	It("closes the hook card as a duplicate when the park card is answered first", func() {
-		park := pushCard("park:101f99ec", pkg.CronProducerKind, questionID)
-		hook := pushCard("a26dfbecb7d5efb0", pkg.SessionProducerKind, questionID)
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
 
 		answered := answer(park.ItemID)
 		Expect(answered.State).To(Equal(pkg.OpenState),
@@ -115,8 +115,8 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 
 	// SC2: the same holds when the second card is answered first.
 	It("closes the park card as a duplicate when the hook card is answered first", func() {
-		park := pushCard("park:101f99ec", pkg.CronProducerKind, questionID)
-		hook := pushCard("a26dfbecb7d5efb0", pkg.SessionProducerKind, questionID)
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
 
 		answered := answer(hook.ItemID)
 		Expect(answered.State).To(Equal(pkg.OpenState))
@@ -135,7 +135,7 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 	})
 
 	It("leaves a card with a different question id open", func() {
-		first := pushCard("park:101f99ec", pkg.CronProducerKind, questionID)
+		first := pushCard("park:11111111", pkg.CronProducerKind, questionID)
 		other := pushCard("another-question", pkg.SessionProducerKind, "another-question-id")
 
 		answer(first.ItemID)
@@ -147,7 +147,7 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 	})
 
 	It("leaves a card with no question id open", func() {
-		first := pushCard("park:101f99ec", pkg.CronProducerKind, questionID)
+		first := pushCard("park:11111111", pkg.CronProducerKind, questionID)
 		other := pushCard("no-question-id", pkg.SessionProducerKind, "")
 
 		answer(first.ItemID)
@@ -158,7 +158,7 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 	})
 
 	It("closes every other open card carrying the same question id", func() {
-		first := pushCard("park:101f99ec", pkg.CronProducerKind, questionID)
+		first := pushCard("park:11111111", pkg.CronProducerKind, questionID)
 		second := pushCard("twin-a", pkg.SessionProducerKind, questionID)
 		third := pushCard("twin-b", pkg.SessionProducerKind, questionID)
 
@@ -173,8 +173,8 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 	})
 
 	It("refuses a second answer on the closed duplicate", func() {
-		park := pushCard("park:101f99ec", pkg.CronProducerKind, questionID)
-		hook := pushCard("a26dfbecb7d5efb0", pkg.SessionProducerKind, questionID)
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
 
 		answer(park.ItemID)
 

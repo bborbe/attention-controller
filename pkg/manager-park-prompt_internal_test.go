@@ -190,7 +190,7 @@ var _ = Describe("manager park prompt", func() {
 				record: SessionRecord{
 					SessionID: "s1",
 					Question: &SessionRecordQuestion{
-						ID:   "a26dfbecb7d5efb0",
+						ID:   "question-1",
 						Kind: ChoiceSessionRecordQuestionKind,
 					},
 				},
@@ -211,7 +211,7 @@ var _ = Describe("manager park prompt", func() {
 			)
 
 			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
-			Expect(content.QuestionID).To(Equal("a26dfbecb7d5efb0"))
+			Expect(content.QuestionID).To(Equal("question-1"))
 		})
 
 		It("leaves the question id empty when the record names no open question", func() {
@@ -284,7 +284,7 @@ var _ = Describe("manager park prompt", func() {
 						{Label: "Hook (Recommended)"},
 						{Label: "Card text"},
 					},
-					QuestionID: "a26dfbecb7d5efb0",
+					QuestionID: "question-1",
 				}},
 				Open:     &ManagerOpenView{},
 				Answered: &ManagerAnswerView{},
@@ -302,7 +302,7 @@ var _ = Describe("manager park prompt", func() {
 			Expect(push.AskTool).To(Equal(AskUserQuestionTool))
 			Expect(push.Options).To(HaveLen(2))
 			Expect(push.AnswerMechanism).To(Equal(MessageAnswerMechanism))
-			Expect(push.QuestionID).To(Equal("a26dfbecb7d5efb0"))
+			Expect(push.QuestionID).To(Equal("question-1"))
 		})
 
 		It("keeps the ack shape for a permission park under the same reason", func() {
