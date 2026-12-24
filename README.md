@@ -4,72 +4,60 @@
 [![CI](https://github.com/bborbe/attention-controller/actions/workflows/ci.yml/badge.svg)](https://github.com/bborbe/attention-controller/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/bborbe/attention-controller)](https://goreportcard.com/report/github.com/bborbe/attention-controller)
 
-**A template/attention-controller project for creating new Go microservices.** This project demonstrates patterns and integration of common technologies, serving as a copy-paste starting point for new services rather than a complete production implementation.
+**One board for the questions my AI agents can't answer themselves.**
+
+I run many Claude Code sessions at once. Without a shared place for their questions, I would have to check every session to find the one waiting for me. attention-controller collects those questions as cards, shows the ones that need me on a web page, and records my answer so the session can continue.
 
 ---
 
 ## Table of Contents
 
-* [Requirements](#requirements)
-* [Technologies Demonstrated](#technologies-demonstrated)
+* [How it works](#how-it-works)
 * [Installation](#installation)
-* [Quick Start](#quick-start)
+* [Run from source](#run-from-source)
 * [Standard Endpoints](#standard-endpoints)
 * [Development Commands](#development-commands)
 * [Configuration](#configuration)
 * [Deployment](#deployment)
-  * [Kubernetes](#kubernetes)
+  * [Local (launchd)](#local-launchd)
   * [Docker](#docker)
 * [State Folder Ownership](#state-folder-ownership)
 * [Architecture](#architecture)
-* [API Documentation](#api-documentation)
+* [Documentation](#documentation)
 * [Testing](#testing)
-* [Usage as Template](#usage-as-template)
+* [The daemon boundary](#the-daemon-boundary)
 * [License](#license)
 
 ---
 
-## Requirements
+## How it works
 
-- **Go 1.27+** (tested with Go 1.27.2 or later)
-- **Docker** (for containerized builds)
-- **Make** (for development commands)
-- **Kafka** (optional, for message broker features)
+1. A session needs a decision, for example a permission or a choice between options. The question is posted as a **card**.
+2. Each card has a target. Questions a manager session may answer go to that manager. The rest go to the operator.
+3. The **board** shows the operator's open cards and updates live.
+4. The answer is stored on the card and delivered to the session that asked.
 
----
+The sessions and their managers are run by [claude-supervisor](https://github.com/bborbe/claude-supervisor). The two programs talk over HTTP; see [The daemon boundary](#the-daemon-boundary). To see which tasks exist and who is working on them, use [vault-ui](https://github.com/bborbe/vault-ui).
 
-## Technologies Demonstrated
-
-- **Go**: Modern Go service with proper project structure
-- **Docker**: Containerization with multi-stage builds
-- **Kubernetes**: Complete deployment manifests (Deployment/StatefulSet options)
-- **Kafka**: Message broker integration with producers/consumers
-- **BoltDB**: Local embedded database for persistent storage
-- **HTTP Services**: RESTful API with standard endpoints
-- **Monitoring**: Prometheus metrics and Sentry error tracking
-- **Security**: Comprehensive vulnerability scanning and license management
+This is a personal tool that I use on macOS every day. It works with any number of sessions, but its defaults assume my setup.
 
 ---
 
 ## Installation
 
-As a template project, you typically copy this repository rather than installing it as a dependency. However, if you need to reference it:
-
 ```bash
-go get github.com/bborbe/attention-controller
+brew install --cask bborbe/tap/attention-controller
 ```
 
-## Quick Start
+The cask installs the binaries only. To keep the service running, add a launchd job; see [Deployment](#deployment).
+
+## Run from source
+
+You need the Go version in `go.mod`, plus Node.js for the frontend. This starts the board on port 18080 and keeps its data in `./data`:
 
 ```bash
-# Install dependencies
-make deps
-
-# Run the service locally
-make run
-
-# Run full development workflow
-make precommit
+mkdir -p data
+ATTENTION_CONTROLLER_PORT=18080 make run
 ```
 
 ## Standard Endpoints
@@ -104,14 +92,18 @@ Configuration is managed through environment variables. See `example.env` for de
 
 ### Runtime Configuration
 
+The most important options. See the `application` struct in `main.go` for all of them.
+
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `KAFKA_BROKERS` | Kafka broker addresses | `localhost:9092` |
-| `LISTEN` | HTTP server listen address | `:8080` |
-| `SENTRY_DSN` | Sentry error tracking DSN | (required for production) |
-| `SENTRY_PROXY` | Sentry proxy URL | (optional) |
-| `DATADIR` | Database storage directory | (required) |
-| `BATCH_SIZE` | Kafka batch consume size | `1` |
+| `LISTEN` | HTTP listen address | (required) |
+| `DATADIR` | Folder for the BoltDB database | (required) |
+| `ATTENTION_WRAPPER_URL` | claude-wrapper base URL, used to answer routine permission requests | `http://127.0.0.1:18090` |
+| `VAULT_DIR` | Obsidian vault used to show which task a session belongs to | (empty: no task names) |
+| `VAULT_API_URL` | [vault-api](https://github.com/bborbe/vault-api) base URL | `http://127.0.0.1:9091` |
+| `TTS_URL` | [tts](https://github.com/bborbe/tts) server for reading cards aloud | `http://127.0.0.1:12000` |
+| `ANSWERED_MAX_AGE` | How long an answered card stays before it is closed | `1h` |
+| `SENTRY_DSN` | Sentry error tracking DSN | (empty: disabled) |
 
 ### Build/Deployment Configuration
 
@@ -219,33 +211,28 @@ Multi-stage Docker build included. See `Dockerfile` and `Makefile.docker`.
 
 ## Architecture
 
-Standard Go microservice architecture:
+A single Go binary with an embedded React page and a BoltDB database:
 
 - `main.go` - Application entry point with dependency injection
 - `pkg/factory/` - Factory functions for handler creation
 - `pkg/handler/` - HTTP handlers for various endpoints
 - `frontend/` - The attention board: a React app built by Vite into `frontend/dist`, embedded into the binary by `assets.go` (`//go:embed all:frontend/dist`) and served at `/` and `/assets/` by `pkg/handler/attention-react-page.go`, which also injects the build-identity footer. The board's population is `GET /api/1.0/attention/board` — operator-targeted open rows plus the answered records it dims, each with its server-derived `board` render data — and it re-reads that endpoint on every `GET /api/1.0/attention/stream` frame. ⚠️ `GET /api/1.0/attention` is a different set: the arms' read of every OPEN item, any target, excluding answered ones. Neither endpoint is "the board" on its own; see `docs/attention-board.md`. There is no server-rendered HTML board.
-- Uses proven libraries for service framework, HTTP handling, Kafka, database, and monitoring
 
-## API Documentation
+## Documentation
 
-For complete API documentation of the handlers and packages, visit [pkg.go.dev](https://pkg.go.dev/github.com/bborbe/attention-controller).
+- [The board and its two reads](docs/attention-board.md)
+- [Which cards need the operator](docs/operator-tier.md)
+- [The live change stream](docs/attention-stream.md)
+- [How a manager session is woken](docs/manager-wake.md)
+- [How permission answers travel](docs/permission-answer-path.md)
+
+Go package documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/bborbe/attention-controller).
 
 ---
 
 ## Testing
 
-Uses Ginkgo BDD framework with Gomega matchers. Run tests with `make test` or `ginkgo run ./...`.
-
-Example tests are included to demonstrate testing patterns - copy and adapt these when building your service.
-
-## Usage as Template
-
-1. Copy this repository as a starting point for your new service
-2. Update service name throughout (replace "attention-controller")
-3. Modify handlers and add your business logic
-4. Update configuration in `example.env` and K8s manifests
-5. Implement your specific Kafka consumers/producers and database schema
+The tests use Ginkgo and Gomega. Run them with `make test`.
 
 ---
 

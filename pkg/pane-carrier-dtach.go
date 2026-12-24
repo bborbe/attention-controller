@@ -396,7 +396,13 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
-	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
+	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
+	// no intent loses the evidence of whether Enter was sent if the process dies.
+	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+		delivery.clearPending()
+		return DeliveryRetry, "dtach session " + short +
+			" submit intent could not be recorded — no keystroke sent"
+	}
 	c.rememberTyped(ctx, dtachTypedKey(delivery.SessionID), typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
 	})

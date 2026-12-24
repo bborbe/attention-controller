@@ -165,6 +165,7 @@ func (a *application) addProbeModeJobs(
 			headless,
 			signaller,
 			claims,
+			nil,
 			probeDeliveryInterval,
 			nil,
 			nil,
