@@ -152,6 +152,17 @@ var _ = Describe("PermissionDecisionLog", func() {
 			"the reader tails the log and sees a row appended after its first read")
 	})
 
+	It("re-reads from the tail when the log is replaced by a shorter file", func() {
+		long := "echo old " + strings.Repeat("x", 200)
+		writeRow(decisionRow(long, now))
+		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
+		Expect(log.Decided(ctx, permissionRecord(long))).To(BeTrue())
+
+		Expect(os.WriteFile(path, nil, 0o600)).To(Succeed())
+		writeRow(decisionRow("ls -la", now))
+		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeTrue())
+	})
+
 	It("answers not decided when the log file is missing", func() {
 		log := pkg.NewPermissionDecisionLog(
 			filepath.Join(GinkgoT().TempDir(), "absent.jsonl"),

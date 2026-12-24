@@ -185,8 +185,12 @@ func (l *permissionDecisionLog) refresh(ctx context.Context) error {
 		}
 	}
 	if size < l.offset {
-		// The log was truncated or replaced; start over from the tail.
-		l.offset = 0
+		// The log was truncated or replaced; start over from the tail, never
+		// from byte zero of a file that can be hundreds of megabytes.
+		l.offset = size - permissionDecisionTailBytes
+		if l.offset < 0 {
+			l.offset = 0
+		}
 		l.rows = nil
 	}
 	if size == l.offset {
