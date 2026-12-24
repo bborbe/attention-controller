@@ -504,6 +504,160 @@ var _ = Describe("PendingDelivery", func() {
 			).
 				To(BeTrue(), "unconsumed item redelivered: %s", report.String())
 		})
+
+		// SC8: an answer a session already read by polling is not replayed. The
+		// consumed item carries a consumption receipt from claim + consume (its
+		// failed attempt record is still in the backlog); the unconsumed one has
+		// only the failed record and is re-armed.
+		It("skips a backlog item consumed by a poll receipt and re-arms the unconsumed one", func() {
+			consumed := answerReview()
+			_, err := store.RecordAttemptForAnswer(
+				ctx, item.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				consumed.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			claim, err := store.ClaimAnswer(ctx, item.ItemID, consumed.AnswerID, pendingSession)
+			Expect(err).To(BeNil())
+			receipt, err := store.ConsumeAnswer(
+				ctx, item.ItemID, consumed.AnswerID, claim.Claim.ClaimToken,
+			)
+			Expect(err).To(BeNil())
+			Expect(receipt.AnswerID).To(Equal(consumed.AnswerID))
+
+			unconsumed, err := store.Push(ctx, pkg.PushRequest{
+				ProducerID:      pkg.ProducerID(pendingSession),
+				ProducerKind:    pkg.ManagerProducerKind,
+				LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+				DedupKey:        pkg.DedupKey("pending-delivery-backlog-receipt"),
+				InterruptClass:  "pick",
+				Payload:         "unconsumed backlog item",
+				AnswerMechanism: pkg.MessageAnswerMechanism,
+				Options:         pkg.AnswerOptions{{Label: "yes", Recommended: true}},
+			})
+			Expect(err).To(BeNil())
+			answeredUnconsumed, err := store.Answer(
+				ctx, unconsumed.ItemID, "attention-board", "", "",
+				&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "yes"}, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.RecordAttemptForAnswer(
+				ctx, unconsumed.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				answeredUnconsumed.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+
+			var report bytes.Buffer
+			_, err = store.ReconcileBacklog(ctx, &report)
+			Expect(err).To(BeNil())
+			Expect(report.String()).To(ContainSubstring(
+				"item=" + item.ItemID.String() + " disposition=skip",
+			))
+			Expect(report.String()).To(ContainSubstring(
+				"item=" + unconsumed.ItemID.String() + " disposition=redeliver",
+			))
+			pending, err := store.PendingDeliveryFor(ctx, unconsumed.ItemID)
+			Expect(err).To(BeNil())
+			Expect(pending).NotTo(BeNil())
+			Expect(pending.Status).To(Equal(pkg.PendingWaiting),
+				"the unconsumed backlog item is re-armed")
+		})
+
+		// The receipt names ONE answer generation. A receipt for the superseded
+		// answer must not mark the revised answer consumed, or the revised answer
+		// would be skipped and never delivered.
+		It("does not let a receipt for a superseded answer skip the revised answer", func() {
+			answered := answerReview()
+			_, err := store.RecordAttemptForAnswer(
+				ctx, item.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				answered.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			claim, err := store.ClaimAnswer(ctx, item.ItemID, answered.AnswerID, pendingSession)
+			Expect(err).To(BeNil())
+			_, err = store.ConsumeAnswer(
+				ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
+			)
+			Expect(err).To(BeNil())
+
+			// Reopen and re-answer: a fresh generation with a new answer id.
+			_, err = store.ReopenAfterFailedDelivery(
+				ctx, item.ItemID, "attempt-1", "delivery failed", answered.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			revised, err := store.Answer(
+				ctx, item.ItemID, "attention-board", "", "",
+				&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "not now"}, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			Expect(revised.AnswerID).NotTo(Equal(answered.AnswerID))
+			_, err = store.RecordAttemptForAnswer(
+				ctx, item.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				revised.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+
+			var report bytes.Buffer
+			_, err = store.ReconcileBacklog(ctx, &report)
+			Expect(err).To(BeNil())
+			Expect(report.String()).To(ContainSubstring(
+				"item=" + item.ItemID.String() + " disposition=redeliver",
+			))
+		})
+
+		// The receipt is the authoritative consumption evidence: a command
+		// approval card consumed by claim/consume settles WITHOUT stamping
+		// answer_delivery, so only the receipt for its current answer id marks it
+		// consumed.
+		It("skips a consumed command-approval card by its receipt when answer_delivery is unset", func() {
+			approval, err := store.Push(ctx, pkg.PushRequest{
+				ProducerID:      pkg.ProducerID(pendingSession),
+				ProducerKind:    pkg.SessionProducerKind,
+				LivenessRef:     pkg.LivenessRef("owner:" + pendingSession),
+				DedupKey:        pkg.DedupKey(pkg.CommandApprovalDedupPrefix + "backlog-receipt"),
+				InterruptClass:  pkg.ApproveInterruptClass,
+				Risk:            pkg.ElevatedRisk,
+				Payload:         "```\necho hi\n```\n\ncwd: `/tmp`",
+				AnswerMechanism: pkg.MessageAnswerMechanism,
+				Options: pkg.AnswerOptions{
+					{Label: pkg.CommandApprovalApproveLabel, Recommended: true},
+					{Label: "no"},
+				},
+			})
+			Expect(err).To(BeNil())
+			answered, err := store.Answer(
+				ctx, approval.ItemID, "attention-board", "", "",
+				&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: pkg.CommandApprovalApproveLabel},
+				nil, nil,
+			)
+			Expect(err).To(BeNil())
+			claim, err := store.ClaimAnswer(ctx, approval.ItemID, answered.AnswerID, pendingSession)
+			Expect(err).To(BeNil())
+			_, err = store.ConsumeAnswer(
+				ctx, approval.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
+			)
+			Expect(err).To(BeNil())
+			consumed, err := store.Get(ctx, approval.ItemID)
+			Expect(err).To(BeNil())
+			Expect(consumed.AnswerDelivery).To(BeEmpty(),
+				"a consumed command-approval card never stamps answer_delivery")
+			_, err = store.RecordAttemptForAnswer(
+				ctx, approval.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				answered.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+
+			var report bytes.Buffer
+			_, err = store.ReconcileBacklog(ctx, &report)
+			Expect(err).To(BeNil())
+			Expect(report.String()).To(ContainSubstring(
+				"item=" + approval.ItemID.String() + " disposition=skip",
+			))
+		})
 	})
 })
 

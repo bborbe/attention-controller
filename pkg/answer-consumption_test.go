@@ -13,6 +13,7 @@ package pkg_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -159,6 +160,79 @@ var _ = Describe("AnswerConsumption", func() {
 		Expect(repeat.AnswerID).To(Equal(receipt.AnswerID))
 		Expect(repeat.Carrier).To(Equal(receipt.Carrier))
 		Expect(repeat.ConsumedAt.Time().Equal(receipt.ConsumedAt.Time())).To(BeTrue())
+	})
+
+	// SC2: the receipt and the settlement commit TOGETHER. A settlement step
+	// that aborts inside the consume transaction rolls the whole transaction
+	// back — no receipt, card still unsettled — and a later consume records both.
+	It("writes no receipt and leaves the card unsettled when the settlement step aborts", func() {
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		liveness := &mocks.SessionLivenessChecker{}
+		liveness.IsLiveReturns(true)
+		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now })
+		failSettle := true
+		store = pkg.NewAttentionStore(
+			db,
+			pkg.NewItemIDGenerator(),
+			liveness,
+			clock,
+			libtime.Duration(15*60*1e9),
+			pkg.WithConsumeSettleWriteHook(func() error {
+				if failSettle {
+					return errors.New("injected settlement failure")
+				}
+				return nil
+			}),
+		)
+
+		item := pushPick("consume-settle-failure")
+		answered := answer(item.ItemID, "the board")
+		claim, err := store.ClaimAnswer(ctx, item.ItemID, answered.AnswerID, sessionID)
+		Expect(err).To(BeNil())
+
+		_, err = store.ConsumeAnswer(
+			ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
+		)
+		Expect(err).To(HaveOccurred())
+
+		receipt, err := store.AnswerConsumptionFor(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(receipt).To(BeNil(),
+			"the receipt must roll back with the aborted consume transaction")
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState), "the card stays held, not settled")
+		Expect(got.AnswerDelivery).To(BeEmpty())
+		pending, err := store.PendingDeliveryFor(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting),
+			"the pending-delivery entry is not marked delivered")
+
+		// The same claim is still live (the abort rolled back the claim removal),
+		// and a succeeding consume records the receipt and the settlement together.
+		failSettle = false
+		receipt, err = store.ConsumeAnswer(
+			ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
+		)
+		Expect(err).To(BeNil())
+		Expect(receipt.AnswerID).To(Equal(answered.AnswerID))
+		stored, err := store.AnswerConsumptionFor(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored).NotTo(BeNil())
+		Expect(stored.AnswerID).To(Equal(answered.AnswerID))
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(pkg.AnsweredState))
+		Expect(settled.AnswerDelivery).To(Equal(pkg.DeliveredAnswerDelivery))
+		pending, err = store.PendingDeliveryFor(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingDelivered))
 	})
 
 	It("refuses a consume with a wrong token and leaves the card unsettled", func() {

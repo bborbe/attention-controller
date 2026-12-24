@@ -658,7 +658,16 @@ func (c *paneCarrier) send(
 	// first keystroke. A guard refusal sends nothing, so recording the intent
 	// would make the next attempt misread it as an ambiguous delivery and never
 	// type the answer (review finding, 2026-12-08).
-	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
+	//
+	// ⚠️ FAIL CLOSED: a keystroke without a durable intent loses the evidence of
+	// whether Enter was sent if the process dies, so the keystroke is not sent.
+	// Nothing was typed, so the in-process marker is cleared and the next attempt
+	// may type the line cleanly.
+	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+		delivery.clearPending()
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+			" submit intent could not be recorded — no keystroke sent"
+	}
 	c.rememberTyped(ctx, pane, typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
 	})
@@ -706,17 +715,21 @@ func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDel
 	delivery.HasPendingAt = intent.HasOffset
 }
 
-// recordSubmitIntent writes the durable intent before a keystroke. A failure is
-// logged, not fatal: the delivery proceeds, it just loses crash protection.
+// recordSubmitIntent writes the durable intent before a keystroke.
+//
+// ⚠️ A failure is FATAL to the attempt: the caller sends no keystroke. A
+// keystroke without a durable intent loses the evidence of whether Enter was
+// sent if the process dies, and the next attempt then cannot reconcile it. A
+// nil store is tolerated for tests only.
 func (c *paneCarrier) recordSubmitIntent(
 	ctx context.Context,
 	delivery *PaneDelivery,
 	line string,
 	offset int64,
 	hasOffset bool,
-) {
+) error {
 	if c.intents == nil {
-		return
+		return nil
 	}
 	if err := c.intents.RecordSubmitIntent(
 		ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset,
@@ -724,7 +737,9 @@ func (c *paneCarrier) recordSubmitIntent(
 		glog.V(2).Infof(
 			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
+		return err
 	}
+	return nil
 }
 
 // clearSubmitIntent drops the durable intent once the delivery is confirmed.

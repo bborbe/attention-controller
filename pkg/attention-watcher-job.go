@@ -224,6 +224,10 @@ type attentionWatcherJob struct {
 	// awareness. It is consulted by the held-card sweep only: a permission card
 	// whose hook is still waiting is not overdue, whatever its answer's age.
 	claims ClaimStore
+	// transcripts reconciles a persisted submit intent that has no recorded
+	// outcome before any resend (see WithAttentionWatcherTranscripts). Nil
+	// disables reconciliation.
+	transcripts TranscriptReader
 	// wake is the event-driven wakeup channel: a blocker's state change (or a
 	// retry request) asks the arm to run a cycle now.
 	wake chan struct{}
@@ -1106,6 +1110,12 @@ func (j *attentionWatcherJob) deliver(
 	}
 	text, ok := deliveryText(item)
 	if !ok {
+		return
+	}
+	// ⚠️ A persisted submit intent with NO recorded outcome is reconciled BEFORE
+	// any resend: the transcript decides delivered (settle, no keystroke) or not
+	// delivered (recorded first, then the resend proceeds). See SC6.
+	if j.reconcileSubmitIntent(ctx, item, sessionID, report) {
 		return
 	}
 	delivery := j.deliveryFor(item, sessionID, report)

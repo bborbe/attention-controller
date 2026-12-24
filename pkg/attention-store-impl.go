@@ -326,6 +326,10 @@ type attentionStore struct {
 	// pendingDeliveryWriteHook is a test seam that fails the pending-delivery
 	// write inside the answer transaction. Nil in production.
 	pendingDeliveryWriteHook func() error
+	// consumeSettleWriteHook is a test seam that aborts the settlement step of a
+	// consume INSIDE the consume transaction, so a spec can prove the receipt and
+	// the settlement commit together. Nil in production.
+	consumeSettleWriteHook func() error
 	// ownerTier computes an item's structural owner. Nil means the store cannot
 	// resolve one — the cluster backend's case, and every spec that does not
 	// attach one — and every item is then the operator's, which is the
