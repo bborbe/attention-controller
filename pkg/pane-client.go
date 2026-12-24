@@ -26,8 +26,8 @@ const paneClientTimeout = 10 * time.Second
 //
 // It replaces the direct pane subprocesses this package used to run:
 // claude-wrapper owns sessions and panes, so exactly one daemon drives a pane.
-// The client implements PaneLister and PaneActivator, and carries the text half
-// the PaneTextWriter needs, so one value serves every consumer.
+// The client implements PaneLister, PaneActivator and SessionJumper, and carries
+// the text half the PaneTextWriter needs, so one value serves every consumer.
 //
 // ⚠️ The base URL is accepted only when it is a LOOPBACK http(s) URL — the same
 // gate the wrapper client applies — because a pane id is only meaningful to the
@@ -158,6 +158,25 @@ func (c *PaneClient) Activate(ctx context.Context, pane string) error {
 	return nil
 }
 
+// JumpSession focuses the session's tab through the wrapper's session jump, which
+// also finds a tab outside WezTerm.
+func (c *PaneClient) JumpSession(ctx context.Context, sessionID string) error {
+	if c.baseURL == "" {
+		return errors.New(ctx, "no claude-wrapper configured (ATTENTION_WRAPPER_URL unset)")
+	}
+	status, err := c.post(ctx, "/api/1.0/sessions/"+url.PathEscape(sessionID)+"/jump", nil)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "jump to session %s failed", sessionID)
+	}
+	if status == http.StatusNotFound {
+		return errors.Errorf(ctx, "no terminal shows session %s", sessionID)
+	}
+	if status < 200 || status >= 300 {
+		return errors.Errorf(ctx, "jump to session %s answered %d", sessionID, status)
+	}
+	return nil
+}
+
 // SendText writes text into the pane WITHOUT submitting it. Enter is sent
 // separately by the carrier, once the text is drawn.
 func (c *PaneClient) SendText(ctx context.Context, pane int, text string) error {
@@ -244,4 +263,5 @@ func (c *PaneClient) do(req *http.Request) (int, []byte, error) {
 var (
 	_ PaneLister    = (*PaneClient)(nil)
 	_ PaneActivator = (*PaneClient)(nil)
+	_ SessionJumper = (*PaneClient)(nil)
 )

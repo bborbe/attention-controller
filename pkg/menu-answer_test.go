@@ -108,6 +108,18 @@ type fakeLocator struct {
 	// panesBySession overrides `pane` per session id, so a spec can prove two
 	// sessions' answers land in their own panes.
 	panesBySession map[string]int
+	// dtachFallback scripts DtachFallbackSocket's answer.
+	dtachFallbackSocket string
+	dtachFallbackFound  bool
+	dtachFallbackFailed bool
+}
+
+func (l *fakeLocator) DtachFallbackSocket(
+	_ context.Context,
+	_ pkg.DeliveryVerdict,
+	_, _ string,
+) (string, bool, bool) {
+	return l.dtachFallbackSocket, l.dtachFallbackFound, l.dtachFallbackFailed
 }
 
 func (l *fakeLocator) Locate(
@@ -642,17 +654,115 @@ var _ = Describe("menu answer job", func() {
 
 // fakeSocketDeliverer records whether the socket route was asked to deliver.
 type fakeSocketDeliverer struct {
-	calls int
+	calls   int
+	handled bool
+	verdict pkg.DeliveryVerdict
+	reason  string
+	itemIDs []pkg.ItemID
 }
 
 func (f *fakeSocketDeliverer) Deliver(
 	_ context.Context,
-	_ pkg.Item,
+	item pkg.Item,
 	_ []pkg.MenuQuestion,
 ) (bool, pkg.DeliveryVerdict, string) {
 	f.calls++
-	return true, pkg.DeliveryOK, "unexpected socket delivery"
+	f.itemIDs = append(f.itemIDs, item.ItemID)
+	if !f.handled {
+		return false, pkg.DeliveryRetry, "not a dtach-attached session"
+	}
+	return true, f.verdict, f.reason
 }
+
+var _ = Describe("menu answer job attached dtach socket route", func() {
+	newJob := func(
+		locator *fakeLocator,
+		socket *fakeSocketDeliverer,
+	) (pkg.MenuAnswerJob, *mocks.AttentionStore) {
+		store := &mocks.AttentionStore{}
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{}, nil)
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
+		writer := &fakeMenuWriter{unreadableAfter: -1}
+		return pkg.NewMenuAnswerJob(
+			store, locator, writer, time.Hour,
+			pkg.WithMenuAnswerTimings(0, 2),
+			pkg.WithMenuAnswerMaxCycles(2),
+			pkg.WithMenuAnswerSocketDelivery(socket),
+		), store
+	}
+
+	It(
+		"delivers through the socket when pane resolution refuses a tty-present dtach session with no pane",
+		func() {
+			locator := &fakeLocator{
+				verdict:             pkg.DeliveryRefuse,
+				reason:              "no pane on /dev/ttys061 for session 11111111-2222-3333-4444-555555555555",
+				dtachFallbackSocket: "/tmp/cc-test.sock",
+				dtachFallbackFound:  true,
+			}
+			socket := &fakeSocketDeliverer{
+				handled: true,
+				verdict: pkg.DeliveryOK,
+				reason:  "picked green in dtach session 11111111; menu closed",
+			}
+			job, store := newJob(locator, socket)
+			item := answeredMenuItem("item-1", nil)
+			item.Options = pkg.AnswerOptions{{Label: "red"}, {Label: "green"}}
+			item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "green"}
+			store.ReadBoardReturns(pkg.Items{item}, nil)
+
+			Expect(job.DeliverOnce(context.Background())).To(Succeed())
+			Expect(socket.calls).To(Equal(1), "the socket route must be tried")
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+			_, itemID, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+			Expect(itemID).To(Equal(pkg.ItemID("item-1")))
+			Expect(outcome).To(Equal(pkg.DeliveredOutcome))
+		},
+	)
+
+	It("still refuses with the same reason when the session is not under dtach", func() {
+		const reason = "no pane on /dev/ttys061 for session 11111111-2222-3333-4444-555555555555"
+		locator := &fakeLocator{
+			verdict: pkg.DeliveryRefuse,
+			reason:  reason,
+		}
+		socket := &fakeSocketDeliverer{handled: true, verdict: pkg.DeliveryOK}
+		job, store := newJob(locator, socket)
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "red"}, {Label: "green"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "green"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(
+			socket.calls,
+		).To(Equal(0), "a session not under dtach must not reach the socket route")
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, storedReason, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(storedReason).To(ContainSubstring(reason))
+	})
+
+	It("retries when the dtach socket lookup failed instead of refusing", func() {
+		locator := &fakeLocator{
+			verdict:             pkg.DeliveryRefuse,
+			reason:              "no pane on /dev/ttys061 for session 11111111-2222-3333-4444-555555555555",
+			dtachFallbackFailed: true,
+		}
+		socket := &fakeSocketDeliverer{handled: true, verdict: pkg.DeliveryOK}
+		job, store := newJob(locator, socket)
+		item := answeredMenuItem("item-1", nil)
+		item.Options = pkg.AnswerOptions{{Label: "red"}, {Label: "green"}}
+		item.Answer = &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "green"}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		Expect(job.DeliverOnce(context.Background())).To(Succeed())
+		Expect(socket.calls).To(Equal(0))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.RetriedOutcome))
+	})
+})
 
 var _ = Describe("menu answer job and permission cards", func() {
 	It("never answers a permission card through the menu route", func() {

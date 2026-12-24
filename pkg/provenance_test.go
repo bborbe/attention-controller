@@ -1474,6 +1474,26 @@ var _ = Describe("ProvenanceResolver", func() {
 		Expect(provenance.SessionName).To(Equal("Second Name"))
 	})
 
+	It("offers a jump by session id only when a tab outside WezTerm can exist", func() {
+		// No pane is listed for any of the three. A headless worker has no tab, and
+		// an unregistered session is not running.
+		paneLister.ListReturns(map[int]pkg.Pane{}, nil)
+		writeSessionWithSource("jump-tab", ledgerSessionID("jump-tab"), "Tab", "user")
+		writeSessionWithSource("jump-headless", ledgerSessionID("jump-headless"), "Worker", "user")
+		writeSpawn(ledgerSessionID("jump-headless"), "headless")
+
+		jumpTarget := func(name string) string {
+			itemID := "item-" + name
+			return resolver.Resolve(ctx, pkg.Items{
+				sessionItem(itemID, "producer-"+name, "key-"+name, ledgerSessionID(name)),
+			})[pkg.ItemID(itemID)].JumpSessionID
+		}
+
+		Expect(jumpTarget("jump-tab")).To(Equal(ledgerSessionID("jump-tab")))
+		Expect(jumpTarget("jump-headless")).To(BeEmpty())
+		Expect(jumpTarget("jump-gone")).To(BeEmpty())
+	})
+
 	It("resolves headless for a session the spawn ledger records as headless", func() {
 		// The spawn ledger is the only source that separates a headless worker
 		// from a tab worker: nothing on the item does. A headless worker inherits
