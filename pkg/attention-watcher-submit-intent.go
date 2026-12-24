@@ -12,6 +12,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
@@ -29,6 +30,23 @@ func WithAttentionWatcherTranscripts(transcripts TranscriptReader) AttentionWatc
 	}
 }
 
+// submitIntentUnprovenPrefix opens the visible reason recorded when the
+// composer cannot prove the line landed or did not land.
+//
+// ⚠️ It is the reconcile's own WAIT marker, not a resolved outcome: a report
+// carrying it keeps the reconciliation running so the answer is decided as
+// soon as the session state changes (transcript holds the line → delivered;
+// composer empty and live → not delivered, resend; own line still in the
+// composer → Enter only). It is recorded ONCE per unproven episode — the first
+// reason sticks and is not rewritten while the state stays unproven.
+const submitIntentUnprovenPrefix = "submit intent reconciled: neither delivered nor not delivered proven"
+
+// isSubmitIntentUnproven reports whether the report is the reconcile's own
+// visible wait reason rather than a resolved outcome.
+func isSubmitIntentUnproven(report *DeliveryReport) bool {
+	return report != nil && strings.HasPrefix(report.Reason, submitIntentUnprovenPrefix)
+}
+
 // hasRecordedOutcome reports whether the delivery report already carries an
 // outcome FOR THIS ANSWER. never_attempted and pre_trail_unknown are derived
 // absences, not outcomes.
@@ -36,6 +54,10 @@ func WithAttentionWatcherTranscripts(transcripts TranscriptReader) AttentionWatc
 // ⚠️ A record written BEFORE the current answer generation describes an earlier
 // answer (or a pre-answer attempt): it is not an outcome for this answer and
 // must not suppress its reconciliation.
+//
+// ⚠️ The reconcile's own unproven wait reason is NOT a resolved outcome: the
+// reconciliation keeps running while the intent is stored, so a session that
+// leaves its turn is decided as soon as the composer or transcript proves it.
 func hasRecordedOutcome(report *DeliveryReport, item Item) bool {
 	if report == nil || report.Status == "" ||
 		report.Status == NeverAttemptedStatus || report.Status == PreTrailUnknownStatus {
@@ -43,6 +65,9 @@ func hasRecordedOutcome(report *DeliveryReport, item Item) bool {
 	}
 	if item.AnsweredAt != nil &&
 		(report.AttemptedAt == nil || report.AttemptedAt.Time().Before(item.AnsweredAt.Time())) {
+		return false
+	}
+	if isSubmitIntentUnproven(report) {
 		return false
 	}
 	return true
@@ -100,7 +125,7 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 		// error ends with a visible reason instead of a silent wait.
 		if j.submitIntentWaitExpiredSince(item.AnsweredAt) {
 			return j.recordSubmitIntentUnproven(
-				ctx, item, sessionID, "the submit intent could not be read",
+				ctx, item, sessionID, report, "the submit intent could not be read",
 			)
 		}
 		return true
@@ -158,7 +183,18 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	if !j.submitIntentWaitExpired(intent) {
 		return true
 	}
-	return j.resolveSubmitIntentFromComposer(ctx, item, sessionID, intent, delivery)
+	return j.resolveSubmitIntentFromComposer(ctx, item, sessionID, intent, report, delivery)
+}
+
+// submitIntentTurnWaitBound bounds the running-turn wait: a session in a turn
+// may wait past the composer bound, but not for ever without a visible reason.
+const submitIntentTurnWaitBound = 2 * submitIntentWaitBound
+
+// submitIntentTurnWaitExpired reports whether the running-turn wait has
+// elapsed since the intent was recorded.
+func (j *attentionWatcherJob) submitIntentTurnWaitExpired(intent *SubmitIntent) bool {
+	deadline := intent.RecordedAt.Time().Add(submitIntentTurnWaitBound)
+	return !j.currentDateTimeGetter.Now().Time().Before(deadline)
 }
 
 // submitIntentWaitExpired reports whether the intent has waited past
@@ -185,44 +221,72 @@ func (j *attentionWatcherJob) submitIntentWaitExpiredSince(answeredAt *libtime.D
 //     the intent and let the resend proceed;
 //   - busy holding exactly the typed line → the line sits unsubmitted: leave the
 //     intent and let the carrier submit it (Enter only, no retype);
-//   - a running turn (`!obs.Live`) → wait, record nothing, observe again next
-//     cycle;
-//   - anything else → the state cannot be proven: record a failed attempt with
-//     the composer state as the visible reason and do not resend (the carrier's
-//     own guards resume from the recorded outcome).
+//   - a known composer state not drawn at the bottom (`!obs.Live`) → a running
+//     turn: wait (no record, no keystroke); past submitIntentTurnWaitBound
+//     record the visible reason once, and the reconciliation keeps running so
+//     the answer is decided as soon as the turn ends;
+//   - ComposerUnknown, ComposerDialog or anything else → not a proven running
+//     turn: record the visible reason once and keep reconciling, so a later
+//     readable composer or a transcript proof still decides the answer.
 func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 	ctx context.Context,
 	item Item,
 	sessionID string,
 	intent *SubmitIntent,
+	report *DeliveryReport,
 	delivery *PaneDelivery,
 ) bool {
 	observer, ok := j.carrier.(PaneComposerObserver)
 	if !ok {
 		return j.recordSubmitIntentUnproven(
-			ctx, item, sessionID, "the carrier cannot observe the composer",
+			ctx, item, sessionID, report, "the carrier cannot observe the composer",
 		)
 	}
 	obs, ok := observer.ObserveDeliveryComposer(ctx, delivery)
 	if !ok {
 		return j.recordSubmitIntentUnproven(
-			ctx, item, sessionID, "the composer could not be read",
+			ctx, item, sessionID, report, "the composer could not be read",
 		)
 	}
-	// ⚠️ `obs.Live` is the TURN signal: the composer is drawn at the bottom of
-	// the pane only while the session sits at its prompt. A running turn does not
-	// draw it, so `!obs.Live` means the session is BUSY — never type into a busy
-	// session: nothing is recorded and nothing is typed, and the next cycle
-	// observes again.
+	// ⚠️ ORDER IS LOAD-BEARING: every state that is NOT a proven running turn
+	// records a visible reason past the bound instead of waiting silently.
 	//
+	// ComposerUnknown is what the observation reports when NO prompt glyph is
+	// near the bottom of the pane — an unreadable pane OR a running turn that
+	// does not draw its composer. It is therefore NOT a proven running turn: it
+	// records the visible reason, and because that reason is the reconcile's own
+	// wait marker (not a resolved outcome) the reconciliation keeps running, so
+	// a later readable composer or a transcript proof still decides the answer.
+	switch obs.State {
+	case ComposerUnknown:
+		return j.recordSubmitIntentUnproven(
+			ctx, item, sessionID, report, "the composer could not be read",
+		)
+	case ComposerDialog:
+		return j.recordSubmitIntentUnproven(
+			ctx, item, sessionID, report, "the composer shows a dialog",
+		)
+	}
+	// ⚠️ `obs.Live` is the TURN signal for a KNOWN composer state (Empty/Busy):
+	// the composer is drawn at the bottom of the pane only while the session
+	// sits at its prompt, so `!obs.Live` means the session is BUSY — never type
+	// into a busy session: nothing is typed, and the next cycle observes again.
+	// The turn wait is bounded (submitIntentTurnWaitBound): past it the visible
+	// reason is recorded once, and the reconciliation keeps running so the answer
+	// is decided as soon as the turn ends (a turn can run 45 minutes and more).
+	if !obs.Live {
+		if j.submitIntentTurnWaitExpired(intent) {
+			return j.recordSubmitIntentUnproven(
+				ctx, item, sessionID, report, "the session is in a running turn",
+			)
+		}
+		return true
+	}
 	// ⚠️ `ComposerBusy` (with Live) does NOT mean the session is in a turn: it
 	// means only that the composer is not empty. When that text is exactly this
 	// delivery's persisted line, the carrier submits it with Enter only (the line
 	// is already there — no retype); any other text is someone else's draft and is
 	// never typed over.
-	if !obs.Live {
-		return true
-	}
 	switch obs.State {
 	case ComposerEmpty:
 		return j.recordSubmitIntentNotDelivered(
@@ -237,11 +301,11 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 			return false
 		}
 		return j.recordSubmitIntentUnproven(
-			ctx, item, sessionID, "the composer holds text this delivery did not type",
+			ctx, item, sessionID, report, "the composer holds text this delivery did not type",
 		)
 	default:
 		return j.recordSubmitIntentUnproven(
-			ctx, item, sessionID, "the composer is "+string(obs.State),
+			ctx, item, sessionID, report, "the composer is "+string(obs.State),
 		)
 	}
 }
@@ -281,18 +345,26 @@ func (j *attentionWatcherJob) recordSubmitIntentNotDelivered(
 
 // recordSubmitIntentUnproven records a failed attempt naming why the composer
 // could not prove the line landed or did not land, and stops the cycle without
-// resending. The intent is kept: the next cycle sees the recorded outcome and
-// the carrier's own guards resume from the restored intent.
+// resending. The intent is kept and the record is the reconcile's own wait
+// marker (submitIntentUnprovenPrefix), so the reconciliation keeps running and
+// decides the answer as soon as the session state changes.
+//
+// ⚠️ The reason is recorded ONCE per unproven episode, not one failed attempt
+// per cycle and not again when the reason text changes (unknown → dialog →
+// unknown): a report already carrying any unproven reason writes nothing.
 func (j *attentionWatcherJob) recordSubmitIntentUnproven(
 	ctx context.Context,
 	item Item,
 	sessionID string,
+	report *DeliveryReport,
 	why string,
 ) bool {
+	if isSubmitIntentUnproven(report) {
+		return true
+	}
 	if _, err := j.store.RecordAttemptWithReason(
 		ctx, item.ItemID, attentionWatcherCarrier, FailedOutcome,
-		"submit intent reconciled: neither delivered nor not delivered proven — "+why+
-			" — not resending",
+		submitIntentUnprovenPrefix+" — "+why+" — not resending",
 		sessionID,
 	); err != nil {
 		glog.Warningf(

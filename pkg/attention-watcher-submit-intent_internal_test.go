@@ -62,6 +62,46 @@ func (s *failingClearStore) ClearSubmitIntent(ctx context.Context, itemID ItemID
 	return s.AttentionStore.ClearSubmitIntent(ctx, itemID)
 }
 
+// failingSubmitIntentStore wraps the real store and fails the SubmitIntent read
+// while failRead is set.
+type failingSubmitIntentStore struct {
+	AttentionStore
+	failRead bool
+}
+
+func (s *failingSubmitIntentStore) SubmitIntent(
+	ctx context.Context,
+	itemID ItemID,
+) (*SubmitIntent, error) {
+	if s.failRead {
+		return nil, errors.New("injected submit-intent read failure")
+	}
+	return s.AttentionStore.SubmitIntent(ctx, itemID)
+}
+
+// failingNotDeliveredStore wraps the real store and fails the FailedOutcome
+// write while fail is set.
+type failingNotDeliveredStore struct {
+	AttentionStore
+	fail bool
+}
+
+func (s *failingNotDeliveredStore) RecordAttemptWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+) (*DeliveryAttempt, error) {
+	if s.fail && outcome == FailedOutcome {
+		return nil, errors.New("injected not-delivered write failure")
+	}
+	return s.AttentionStore.RecordAttemptWithReason(
+		ctx, itemID, carrier, outcome, reason, targetSession,
+	)
+}
+
 var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", func() {
 	const (
 		intentReconcileSessionID = "22222222-3333-4444-5555-666666666666"
@@ -521,5 +561,332 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 
 		Expect(writer.sent).To(BeEmpty(),
 			"an intent with a recorded outcome stays on the carrier's uncertain path")
+		// Distinguish the carrier path from the reconcile wait path: the carrier
+		// observes the composer and marks the answer sent_unrecorded; the
+		// reconcile wait path does neither.
+		Expect(writer.observations).To(BeNumerically(">", 0),
+			"the carrier ran and observed the composer")
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.AnswerDelivery).To(Equal(SentUnrecordedAnswerDelivery),
+			"the carrier's uncertain path marked the answer sent_unrecorded")
+	})
+
+	// ⚠️ A stored intent older than the current answer belongs to a superseded
+	// generation: it is skipped (the carrier delivers the new line), never
+	// reconciled against the new answer.
+	It("skips a stored intent older than the current answer", func() {
+		pushed, err := store.Push(ctx, PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + intentReconcileSessionID),
+			DedupKey:        "submit-intent-stale",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		// An intent from an earlier generation, written at T0.
+		Expect(store.RecordSubmitIntent(
+			ctx, pushed.ItemID, "Operator answer, via attention board: old [x @ t0]", 0, true,
+		)).To(Succeed())
+		// The current answer lands later, at T1.
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Minute)))
+		answered, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		seed := &PaneDelivery{
+			StoreItemID: string(pushed.ItemID),
+			AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
+		}
+		line := carrier.renderLine(seed, "allow", false)
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		typed := false
+		for _, send := range writer.sent {
+			if send.text == line {
+				typed = true
+			}
+		}
+		Expect(typed).To(BeTrue(),
+			"the current answer is delivered; the stale intent must not block or reconcile it")
+		report, err := store.Delivery(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	// ⚠️ A SubmitIntent read error fails closed (no resend) but is bounded: past
+	// the bound it records a visible reason instead of waiting for ever.
+	It("waits on a SubmitIntent read error and records it could not be read past the bound", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		wrapped := &failingSubmitIntentStore{AttentionStore: store, failRead: true}
+		j := NewAttentionWatcherJob(
+			wrapped, carrier, nil, time.Hour, clock,
+			WithAttentionWatcherTranscripts(transcript),
+		)
+
+		Expect(j.DeliverOnce(ctx)).To(Succeed())
+		Expect(writer.sent).To(BeEmpty(), "a read error must not resend")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(NeverAttemptedStatus),
+			"nothing is recorded while the read error is inside its bound: %q", report.Status)
+
+		advancePastSubmitIntentBound()
+		Expect(j.DeliverOnce(ctx)).To(Succeed())
+		Expect(writer.sent).To(BeEmpty(), "still no resend on the read error")
+		report, err = store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"visible outcome past the bound: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the submit intent could not be read"))
+	})
+
+	// ⚠️ Never resend without the not-delivered record: a failed write keeps the
+	// intent and sends no keystroke.
+	It("keeps the intent and sends no resend when the not-delivered record write fails", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		transcript.offsets[intentReconcileSessionID] = transcriptLagBytes
+		wrapped := &failingNotDeliveredStore{AttentionStore: store, fail: true}
+		j := NewAttentionWatcherJob(
+			wrapped, carrier, nil, time.Hour, clock,
+			WithAttentionWatcherTranscripts(transcript),
+		)
+
+		Expect(j.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(), "no resend without the not-delivered record")
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil(), "the intent is kept")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(NeverAttemptedStatus),
+			"no outcome is recorded when the write fails: %q", report.Status)
+	})
+
+	// ⚠️ Past the bound an unknown composer (not a proven running turn) ends
+	// with a visible reason instead of waiting silently.
+	It("records a visible reason past the bound when the composer is unknown", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.composer[7] = ComposerUnknown
+		writer.notLive = true
+		advancePastSubmitIntentBound()
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the composer could not be read"))
+	})
+
+	// ⚠️ A dialog is not a running turn: past the bound it records its reason.
+	It("records a visible reason past the bound when the composer shows a dialog", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.composer[7] = ComposerDialog
+		writer.notLive = true
+		advancePastSubmitIntentBound()
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the composer shows a dialog"))
+	})
+
+	// ⚠️ A running turn may wait, but only up to submitIntentTurnWaitBound; past
+	// it the card shows a visible reason instead of waiting silently for ever.
+	It("records a visible reason when the running turn outlasts the turn bound", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.notLive = true
+		clock.SetNow(libtime.DateTime(
+			clock.Now().Time().Add(submitIntentTurnWaitBound + time.Second),
+		))
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the session is in a running turn"))
+	})
+
+	// ⚠️ A long running turn (45 min) records the visible reason once after the
+	// bound, and the reconciliation keeps running: the first cycle after the turn
+	// ends decides the answer. Three outcomes, one per spec.
+	turnRuns45Minutes := func() *Item {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.notLive = true
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(45 * time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		Expect(writer.sent).To(BeEmpty())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the session is in a running turn"))
+		return item
+	}
+
+	It("decides a 45-minute turn as delivered once when the transcript holds the line", func() {
+		item := turnRuns45Minutes()
+		writer.notLive = false
+		transcript.holdsAny[intentReconcileSessionID] = true
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(), "the line already landed — no resend")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+		settled, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(settled.State).To(Equal(AnsweredState))
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).To(BeNil())
+	})
+
+	It("decides a 45-minute turn as not delivered and resends when the composer is empty and live", func() {
+		item := turnRuns45Minutes()
+		writer.notLive = false
+		var outcomeAtResend DeliveryOutcome
+		writer.onEnter = func() {
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			outcomeAtResend = report.Outcome
+			transcript.holdsAny[intentReconcileSessionID] = true
+		}
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(outcomeAtResend).To(Equal(FailedOutcome),
+			"outcome at resend: %q", outcomeAtResend)
+		typed := false
+		for _, send := range writer.sent {
+			if send.text != "\r" {
+				typed = true
+			}
+		}
+		Expect(typed).To(BeTrue(), "the line is resent in the first cycle after the turn ends")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	It("decides a 45-minute turn by Enter only when the composer holds the persisted line", func() {
+		item, line := pushAnsweredAndSeedIntent()
+		writer.notLive = true
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(45 * time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		// The turn ends with the line sitting in the composer.
+		writer.notLive = false
+		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = line
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		for _, send := range writer.sent {
+			Expect(send.text).NotTo(Equal(line),
+				"the line is already in the composer — no retype")
+		}
+		Expect(writer.sent).NotTo(BeEmpty(),
+			"Enter is sent in the first cycle after the turn ends")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	It("records the unproven reason once across cycles and reason changes", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.notLive = true
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(45 * time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		first, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(first.Outcome).To(Equal(FailedOutcome))
+		Expect(first.AttemptedAt).NotTo(BeNil())
+
+		// Another cycle in the same state, then a changed reason: no rewrite.
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		writer.composer[7] = ComposerDialog
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		again, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(again.AttemptedAt.Time().Equal(first.AttemptedAt.Time())).To(BeTrue(),
+			"the unproven reason is recorded once, not rewritten per cycle or per reason change")
+		Expect(again.Reason).To(Equal(first.Reason))
+	})
+
+	// ⚠️ ComposerUnknown is what the observation reports when no prompt glyph is
+	// near the bottom (an unreadable pane or a running turn that does not draw
+	// its composer). The visible reason is recorded once and the reconciliation
+	// keeps running: a later readable composer or a transcript proof decides it.
+	It("decides an unknown composer as not delivered and resends once it is readable", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.composer[7] = ComposerUnknown
+		writer.notLive = true
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(45 * time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the composer could not be read"))
+		Expect(writer.sent).To(BeEmpty())
+
+		// The composer becomes readable and empty: decided in the first cycle.
+		writer.composer[7] = ComposerEmpty
+		writer.notLive = false
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		typed := false
+		for _, send := range writer.sent {
+			if send.text != "\r" {
+				typed = true
+			}
+		}
+		Expect(typed).To(BeTrue(), "the answer is resent once the composer is readable")
+		report, err = store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	It("decides an unknown composer as delivered once the transcript holds the line", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.composer[7] = ComposerUnknown
+		writer.notLive = true
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(45 * time.Minute)))
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		transcript.holdsAny[intentReconcileSessionID] = true
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
 	})
 })

@@ -201,7 +201,11 @@ func (c *paneCarrier) ObserveDeliveryComposer(
 ) (ComposerObservation, bool) {
 	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
 	if verdict == DeliveryOK {
-		return c.writer.ObserveComposer(ctx, pane), true
+		obs := c.writer.ObserveComposer(ctx, pane)
+		// ⚠️ An unreadable/unknown composer is NOT ok: returning ok=true would
+		// hand the caller Live=false, which reads as a running turn and waits
+		// silently instead of ending with a visible reason.
+		return obs, obs.State != ComposerUnknown
 	}
 	if socket, ok, failed := c.dtachFallbackSocket(
 		ctx, verdict, why, delivery.SessionID,

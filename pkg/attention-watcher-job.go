@@ -943,7 +943,11 @@ func (j *attentionWatcherJob) deliverable(
 		// it would be bounding is already bounded by the undeliverable marker,
 		// which writes a `failed` record at AttentionDeliveryBound and does space
 		// every attempt after that.
-		if report.Status != RetryingStatus && !j.retryDue(item, report.AttemptedAt) {
+		// ⚠️ The submit-intent reconcile's own unproven wait marker is not a
+		// failed delivery either: it keeps the reconciliation running every
+		// cycle so the answer is decided as soon as the session state changes.
+		if report.Status != RetryingStatus && !isSubmitIntentUnproven(report) &&
+			!j.retryDue(item, report.AttemptedAt) {
 			return false
 		}
 		// ⚠️ A failure of THIS answer is retried, but not on the next tick. See
