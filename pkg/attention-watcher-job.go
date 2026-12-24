@@ -1278,10 +1278,11 @@ func (j *attentionWatcherJob) setPendingWaiting(
 //
 // ⚠️ A refusal is not always undeliverable. When the session is gone the pane
 // carrier reports "no live process with a tty" and the answer used to be
-// refused for good, although the wrapper keeps an exited session's record and
-// can resume it — the menu arm already takes that route. Only a session the
-// wrapper reports as headless is resumed; anything else keeps its refusal, now
-// with a reason that names the missing fallback so the log tells the two apart.
+// refused for good, although the wrapper can resume an exited session by id.
+// The resume verdict comes from the spawn ledger and the transcript's last
+// entrypoint (see CanResume); a session that cannot be resumed keeps its
+// refusal, and the reason names the missing record so the operator sees why on
+// the first attempt.
 //
 // The retry bound is unchanged: the attempt was counted before this call, so a
 // card that stays undeliverable backs off and parks like any other refusal.
@@ -1292,20 +1293,32 @@ func (j *attentionWatcherJob) refuse(
 	count int,
 	reason string,
 ) {
-	if j.headless != nil && j.headless.CanResume(ctx, sessionID) {
-		if j.headless.DeliverHeadless(ctx, item).Delivered() {
-			// Settle on a successful resume-delivery, for the same reason the
-			// DeliveryNoPane branch does: a held permission card must leave the open
-			// set once the headless arm carried it.
-			j.settleAnswer(ctx, item)
+	headlessRefusal := "the headless resume arm is not configured"
+	if j.headless != nil {
+		check := j.headless.CanResume(ctx, sessionID)
+		switch {
+		case check.OK:
+			if j.headless.DeliverHeadless(ctx, item).Delivered() {
+				// Settle on a successful resume-delivery, for the same reason the
+				// DeliveryNoPane branch does: a held permission card must leave the open
+				// set once the headless arm carried it.
+				j.settleAnswer(ctx, item)
+				return
+			}
+			// Still pending: the headless arm logged why. The attempt is already
+			// counted, so the park bound applies here too.
+			j.maybePark(ctx, item, count, DeliveryRetry, "headless resume pending: "+reason)
 			return
+		case check.Retry:
+			// The evidence could not be read — unknown, not missing. Retry within
+			// the item's bound rather than refusing the answer for good.
+			j.maybePark(ctx, item, count, DeliveryRetry, "headless resume pending: "+check.Reason)
+			return
+		default:
+			headlessRefusal = check.Reason
 		}
-		// Still pending: the headless arm logged why. The attempt is already
-		// counted, so the park bound applies here too.
-		j.maybePark(ctx, item, count, DeliveryRetry, "headless resume pending: "+reason)
-		return
 	}
-	reason += " — and the session cannot be resumed through the headless path"
+	reason += " — and the session cannot be resumed through the headless path: " + headlessRefusal
 	glog.V(2).Infof(
 		"job=attention-watcher action=refuse_unresumable item=%s reason=%q",
 		item.ItemID,

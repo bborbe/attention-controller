@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/bborbe/errors"
 	"github.com/golang/glog"
@@ -39,6 +40,42 @@ type EventLogReader interface {
 // confinement every other event-log read in this package already uses.
 type eventLogReader struct {
 	stateDir string
+
+	// rootMu guards root. The root is opened once and reused for the life of
+	// the reader: every board render stats every producer's log, and opening
+	// the root per call was the cost — measured 2026-12-24 on v0.180.7
+	// (400 s profile, pid 87100): eventLogReader.Size 2.35 s = 0.59% of one
+	// core, of which os.OpenRoot 1.71 s and Root.Close 0.41 s. The root is a
+	// directory handle; a failed open is not cached, so a state dir that
+	// appears later is picked up on the next call.
+	rootMu sync.Mutex
+	root   *os.Root
+	// openRoot is a test seam; nil means os.OpenRoot.
+	openRoot func(string) (*os.Root, error)
+}
+
+// rootHandle returns the reader's cached os.Root, opening it on first use.
+//
+// ⚠️ Confined through an os.Root: the producer id is producer-supplied and
+// validated only by NotEmptyString, so a crafted id containing path separators
+// would otherwise walk out of the state directory. One root serves every call;
+// os.Root's methods are safe for concurrent use.
+func (r *eventLogReader) rootHandle() (*os.Root, error) {
+	r.rootMu.Lock()
+	defer r.rootMu.Unlock()
+	if r.root != nil {
+		return r.root, nil
+	}
+	open := r.openRoot
+	if open == nil {
+		open = os.OpenRoot
+	}
+	root, err := open(r.stateDir)
+	if err != nil {
+		return nil, err
+	}
+	r.root = root
+	return root, nil
 }
 
 // NewEventLogReader creates a reader over the event logs beneath stateDir.
@@ -62,17 +99,13 @@ func (r *eventLogReader) Size(producerID ProducerID) (int64, bool) {
 	if r.stateDir == "" {
 		return 0, false
 	}
-	// Confined through an os.Root: the producer id is producer-supplied and
-	// validated only by NotEmptyString, so a crafted id containing path
-	// separators would otherwise walk out of the state directory.
-	root, err := os.OpenRoot(r.stateDir)
+	root, err := r.rootHandle()
 	if err != nil {
 		// Absent state dir is the ordinary case for a store with no Claude Code
 		// beside it, not an error worth reporting per item.
 		glog.V(3).Infof("open attention state dir %s failed: %v", r.stateDir, err)
 		return 0, false
 	}
-	defer root.Close()
 
 	info, err := root.Stat(eventLogName(producerID))
 	if err != nil {
@@ -98,12 +131,11 @@ func (r *eventLogReader) ReadFrom(
 	if r.stateDir == "" {
 		return nil, nil
 	}
-	root, err := os.OpenRoot(r.stateDir)
+	root, err := r.rootHandle()
 	if err != nil {
 		glog.V(3).Infof("open attention state dir %s failed: %v", r.stateDir, err)
 		return nil, nil
 	}
-	defer root.Close()
 
 	name := eventLogName(producerID)
 	file, err := root.Open(name)

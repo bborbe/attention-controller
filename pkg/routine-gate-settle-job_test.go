@@ -51,16 +51,10 @@ func (f *fakeWrapper) AnswerViaWrapper(
 func (f *fakeWrapper) DeliverMessage(
 	_ context.Context,
 	_ string,
-	_ string,
+	_ pkg.ResumeCwdFunc,
 	_ string,
 ) (pkg.DeliveryVerdict, string) {
 	return pkg.DeliveryRefuse, "not used by the settle arm"
-}
-
-// SessionMode is part of the delivery half this arm never routes through; it
-// reports no record, so a gone session refuses rather than resuming.
-func (f *fakeWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
-	return "", false
 }
 
 // AwaitRelease is part of the client surface this arm never routes through; the

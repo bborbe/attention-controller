@@ -44,6 +44,14 @@ func (s *toolUseIDStore) CloseUndeliveredQuestionEnded(
 	return &Item{ItemID: itemID}, nil
 }
 
+func (s *toolUseIDStore) MarkSessionEnded(
+	_ context.Context,
+	itemID ItemID,
+	_ *libtime.DateTime,
+) (*Item, error) {
+	return &Item{ItemID: itemID}, nil
+}
+
 func (s *toolUseIDStore) CloseWithReason(
 	_ context.Context,
 	itemID ItemID,

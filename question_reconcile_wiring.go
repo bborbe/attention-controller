@@ -55,6 +55,9 @@ func (a *application) addQuestionReconcile(
 		// younger than the time a record is allowed to be catching up must not be
 		// closed on a record that has simply not spoken yet.
 		window,
+		// A held card's session seen alive again clears `session_ended_at`, so a
+		// second end starts a new wait for the session to come back.
+		pkg.WithQuestionReconcileLiveness(liveness),
 	))
 	return nil
 }

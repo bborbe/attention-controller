@@ -341,12 +341,13 @@ func (a *attentionStore) updatePendingDelivery(
 // ordinary message's entry has none and stays waiting past the item's own
 // expires_at.
 //
-// ⚠️ The plan is taken in a READ transaction first, and the write transaction is
-// opened only when there is something to write or prune. bbolt's Update commits
-// a meta page and fdatasyncs on every call even when nothing changed, so an
-// unconditional Update per tick made a no-op expiry pass the largest single CPU
-// consumer of the delivery arm (measured 2026-12-24: 3.10 s of a 180 s profile,
-// 2.50 s of it in the commit).
+// ⚠️ The due check reads the cached pending-delivery population (rebuilt only
+// after a pending write commits), so a no-op pass opens no transaction at all,
+// and the write transaction is opened only when there is something to write or
+// prune. bbolt's Update commits a meta page and fdatasyncs on every call even
+// when nothing changed, so an unconditional Update per tick made a no-op expiry
+// pass the largest single CPU consumer of the delivery arm (measured 2026-12-24:
+// 3.10 s of a 180 s profile, 2.50 s of it in the commit).
 func (a *attentionStore) ExpirePendingDeliveries(ctx context.Context) (int, error) {
 	now := a.currentDateTimeGetter.Now()
 	due, err := a.pendingExpiryDue(ctx, now)
@@ -403,24 +404,67 @@ func (a *attentionStore) applyPendingExpiry(
 }
 
 // pendingExpiryDue reports whether one expiry pass has anything to write or
-// prune, from a READ transaction, so a no-op pass opens no write transaction.
+// prune, from the cached population, so a no-op pass opens no transaction at
+// all.
+//
+// ⚠️ The population is served from pendingDeliveriesCache (rebuilt only after a
+// pending write commits): the old form mapped and decoded the whole bucket on
+// every two-second tick — 0.73 s of a 180 s profile (4.50 %) on v0.180.5.
 func (a *attentionStore) pendingExpiryDue(
 	ctx context.Context,
 	now libtime.DateTime,
 ) (bool, error) {
-	due := false
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		expireKeys, _, pruneKeys, err := a.pendingExpiryPlan(ctx, tx, now)
-		if err != nil {
-			return err
-		}
-		due = len(expireKeys) > 0 || len(pruneKeys) > 0
-		return nil
-	})
+	entries, err := a.pendingDeliveriesSnapshot(ctx)
 	if err != nil {
 		return false, err
 	}
-	return due, nil
+	// ⚠️ A plain scan, not planPendingExpiry: the two-second precheck only asks
+	// whether anything is due, so it neither sorts the population nor allocates
+	// a plan. The sorted plan is built inside the write transaction only when
+	// this says there is something to do.
+	for _, pending := range entries {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if pending.Status != PendingWaiting {
+			if pending.UpdatedAt != nil &&
+				now.Time().After(pending.UpdatedAt.Time().Add(pendingDeliveryRetention)) {
+				return true, nil
+			}
+			continue
+		}
+		if pending.ExpiresAt != nil && !now.Time().Before(pending.ExpiresAt.Time()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// pendingDeliveriesSnapshot returns the decoded pending-delivery population,
+// cached across calls and rebuilt only after a pending write commits.
+func (a *attentionStore) pendingDeliveriesSnapshot(
+	ctx context.Context,
+) (map[string]PendingDelivery, error) {
+	entries, gen := a.pendingDeliveriesCache.snapshot()
+	if entries != nil {
+		return entries, nil
+	}
+	entries = make(map[string]PendingDelivery)
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		return a.pendingDeliveries.Map(
+			ctx,
+			tx,
+			func(ctx context.Context, key string, pending PendingDelivery) error {
+				entries[key] = pending
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "pending deliveries snapshot failed")
+	}
+	a.pendingDeliveriesCache.store(gen, entries)
+	return entries, nil
 }
 
 // pendingExpiryPlan collects what one expiry pass must write and prune without
@@ -432,41 +476,69 @@ func (a *attentionStore) pendingExpiryPlan(
 	tx libkv.Tx,
 	now libtime.DateTime,
 ) ([]string, []PendingDelivery, []string, error) {
-	var (
-		expireKeys    []string
-		expireRecords []PendingDelivery
-		pruneKeys     []string
-	)
+	entries := make(map[string]PendingDelivery)
 	err := a.pendingDeliveries.Map(
 		ctx,
 		tx,
 		func(ctx context.Context, key string, pending PendingDelivery) error {
-			if pending.Status != PendingWaiting {
-				// A terminal record is audit: kept for its retention, then
-				// pruned so the bucket stays bounded by the waiting set.
-				if pending.UpdatedAt != nil &&
-					now.Time().After(pending.UpdatedAt.Time().Add(pendingDeliveryRetention)) {
-					pruneKeys = append(pruneKeys, key)
-				}
-				return nil
-			}
-			if pending.ExpiresAt == nil || now.Time().Before(pending.ExpiresAt.Time()) {
-				return nil
-			}
-			pending.Status = PendingExpiredBeforeDelivery
-			pending.ReasonCode = PendingReasonAnswerExpired
-			pending.Reason = PendingReasonAnswerExpired.BoardText()
-			pending.UpdatedAt = &now
-			if err := pending.Validate(ctx); err != nil {
-				return errors.Wrap(ctx, err, "validate pending delivery failed")
-			}
-			expireKeys = append(expireKeys, key)
-			expireRecords = append(expireRecords, pending)
+			entries[key] = pending
 			return nil
 		},
 	)
 	if err != nil {
 		return nil, nil, nil, errors.Wrap(ctx, err, "map pending deliveries failed")
+	}
+	return planPendingExpiry(ctx, entries, now)
+}
+
+// planPendingExpiry computes the expiry plan from a decoded population: the
+// waiting entries whose deadline passed, and the terminal entries past their
+// retention. It is pure so the cached precheck and the in-transaction plan
+// share one decision.
+func planPendingExpiry(
+	ctx context.Context,
+	entries map[string]PendingDelivery,
+	now libtime.DateTime,
+) ([]string, []PendingDelivery, []string, error) {
+	var (
+		expireKeys    []string
+		expireRecords []PendingDelivery
+		pruneKeys     []string
+	)
+	// ⚠️ Sorted keys: the old bbolt Map walked the bucket in key order, and a
+	// map iteration is random — sort so the plan (and any log/test order) stays
+	// deterministic.
+	keys := make([]string, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		pending := entries[key]
+		if pending.Status != PendingWaiting {
+			// A terminal record is audit: kept for its retention, then
+			// pruned so the bucket stays bounded by the waiting set.
+			if pending.UpdatedAt != nil &&
+				now.Time().After(pending.UpdatedAt.Time().Add(pendingDeliveryRetention)) {
+				pruneKeys = append(pruneKeys, key)
+			}
+			continue
+		}
+		if pending.ExpiresAt == nil || now.Time().Before(pending.ExpiresAt.Time()) {
+			continue
+		}
+		pending.Status = PendingExpiredBeforeDelivery
+		pending.ReasonCode = PendingReasonAnswerExpired
+		pending.Reason = PendingReasonAnswerExpired.BoardText()
+		pending.UpdatedAt = &now
+		if err := pending.Validate(ctx); err != nil {
+			return nil, nil, nil, errors.Wrap(ctx, err, "validate pending delivery failed")
+		}
+		expireKeys = append(expireKeys, key)
+		expireRecords = append(expireRecords, pending)
 	}
 	return expireKeys, expireRecords, pruneKeys, nil
 }

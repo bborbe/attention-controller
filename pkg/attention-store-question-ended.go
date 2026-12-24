@@ -102,13 +102,28 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 	if err := reason.Validate(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "validate close reason failed")
 	}
+	// ⚠️ The cheap read-only precheck runs FIRST. The transcript read (file I/O)
+	// and the write transaction (fdatasync) are both pointless when the card is
+	// not closeable — and a held card whose delivery attempt is already
+	// delivered or accepted stays on the board forever, so the reconciler asks
+	// again on every tick. Measured 2026-12-24: the stuck held cards paid a
+	// transcript scan and an fdatasync every 15 s, 1.06 s of a 30 s profile
+	// (18.4%) in CloseUndeliveredQuestionEnded. A non-closeable card now returns
+	// after one short read transaction and opens no write.
+	pre, closeable, err := a.questionEndedCandidateRead(ctx, itemID, expectedAnsweredAt)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "close undelivered question-ended card failed")
+	}
+	if !closeable {
+		return pre, nil
+	}
 	defer a.historyPage.invalidate()
 	// ⚠️ The transcript read is file I/O and runs BEFORE the write transaction,
 	// never under bbolt's single writer lock. A transcript that already holds
 	// the rendered answer line proves the answer arrived by another route.
-	reached := a.answerReachedTranscript(ctx, itemID)
+	reached := a.answerReachedTranscript(pre)
 	var result *Item
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(
 			ctx, tx, itemID, expectedAnsweredAt,
 		)
@@ -119,9 +134,15 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 		if !closeable {
 			return nil
 		}
-		notice := !reached && undeliveredNoticeEligible(*item)
+		// ⚠️ A transcript that already holds the rendered answer line proves the
+		// answer ARRIVED — it was delivered by another route. Closing it
+		// failed_closed (or counting it lost) would report a loss that did not
+		// happen, so it settles delivered instead.
+		if reached {
+			return a.settleReachedAnswer(ctx, tx, item, a.currentDateTimeGetter.Now())
+		}
 		return a.applyQuestionEndedClose(
-			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal, notice,
+			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal,
 		)
 	})
 	if err != nil {
@@ -130,15 +151,34 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 	return result, nil
 }
 
-// answerReachedTranscript reports whether the session's transcript already
-// carries the rendered board-answer line for itemID. A nil reader answers
-// false (no check wired).
-func (a *attentionStore) answerReachedTranscript(ctx context.Context, itemID ItemID) bool {
-	if a.transcriptLineReader == nil {
-		return false
+// questionEndedCandidateRead answers whether itemID is closeable from one
+// short read transaction, so the caller can skip the transcript read and the
+// write transaction when it is not.
+func (a *attentionStore) questionEndedCandidateRead(
+	ctx context.Context,
+	itemID ItemID,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, bool, error) {
+	var (
+		item      *Item
+		closeable bool
+	)
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		var err error
+		item, closeable, _, err = a.questionEndedCandidate(ctx, tx, itemID, expectedAnsweredAt)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	item, err := a.Get(ctx, itemID)
-	if err != nil || item == nil {
+	return item, closeable, nil
+}
+
+// answerReachedTranscript reports whether the session's transcript already
+// carries the rendered board-answer line for item. A nil reader answers false
+// (no check wired).
+func (a *attentionStore) answerReachedTranscript(item *Item) bool {
+	if a.transcriptLineReader == nil || item == nil {
 		return false
 	}
 	line, ok := renderedBoardAnswerLine(*item)
@@ -153,6 +193,21 @@ func (a *attentionStore) answerReachedTranscript(ctx context.Context, itemID Ite
 		return false
 	}
 	zero := int64(0)
+	// ⚠️ Resolve the transcript path from the cached Paths() snapshot and scan
+	// that path: HoldsLine calls Path, which globs every project directory on
+	// each call, and the reconciler asks this for every held card every 15 s.
+	// A reader that cannot scan a given path (a test fake) falls back to
+	// HoldsLine. A missing session in the snapshot costs no glob at all; the
+	// snapshot itself re-walks only when the project-directory set moved.
+	if scanner, ok := a.transcriptLineReader.(interface {
+		HoldsLineAt(path string, line string, since *int64) bool
+	}); ok {
+		path := a.transcriptLineReader.Paths()[sessionID]
+		if path == "" {
+			return false
+		}
+		return scanner.HoldsLineAt(path, line, &zero)
+	}
 	return a.transcriptLineReader.HoldsLine(sessionID, line, &zero)
 }
 
@@ -282,7 +337,6 @@ func (a *attentionStore) applyQuestionEndedClose(
 	reason CloseReason,
 	carrier string,
 	lastRefusal string,
-	notice bool,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	item.AnswerDelivery = FailedClosedAnswerDelivery
@@ -309,8 +363,13 @@ func (a *attentionStore) applyQuestionEndedClose(
 	}
 	// The notice rides the same transaction as the close, so a lost answer and
 	// its notice can never disagree: a committed close always has its one
-	// notice, and a rolled-back close has none.
-	if notice && carrier == QuestionEndedCarrier {
+	// notice, and a rolled-back close has none. ⚠️ It is called for every
+	// question-ended close, not only the eligible ones: an OPEN kept-answer
+	// notice is always updated to the final wording (a hidden or dismissed card
+	// must not leave "your answer is kept" standing after its card closed); a
+	// NEW notice is minted only when the card is eligible (see
+	// undeliveredNoticeEligible inside mintUndeliveredNotice).
+	if carrier == QuestionEndedCarrier {
 		if err := a.mintUndeliveredNotice(ctx, tx, item, reason, lastRefusal, now); err != nil {
 			return err
 		}
@@ -337,6 +396,9 @@ func (a *attentionStore) recordQuestionEndedAttempt(
 	carrier string,
 	lastRefusal string,
 ) error {
+	// The count record is written below; the commit hook invalidates the cached
+	// count population once this transaction commits.
+	a.attemptCountsDirty.Store(true)
 	attemptReason := questionEndedAttemptReason(reason, lastRefusal)
 	attempt := DeliveryAttempt{
 		ItemID:      item.ItemID,
@@ -430,6 +492,20 @@ func (a *attentionStore) mintUndeliveredNotice(
 	if existing, err := a.findOpenByDedupKey(ctx, tx, request); err != nil {
 		return errors.Wrap(ctx, err, "check existing undelivered notice failed")
 	} else if existing != nil {
+		// A kept-answer notice raised earlier in the wait now turns into the
+		// final "did not arrive" notice — the same card updated, never a second
+		// notice for one lost answer.
+		existing.Payload = request.Payload
+		existing.Context = request.Context
+		if err := a.putItem(ctx, tx, *existing); err != nil {
+			return errors.Wrap(ctx, err, "update undelivered notice failed")
+		}
+		return nil
+	}
+	// Only a NEW notice is gated on eligibility: an acknowledged kept notice
+	// (no open one left) is not re-minted for a hidden/dismissed card, while the
+	// open kept notice above is always updated.
+	if !undeliveredNoticeEligible(*item) {
 		return nil
 	}
 	notice, err := a.newItem(
@@ -458,7 +534,8 @@ func undeliveredNoticePayload(sessionID, question, lastRefusal string) string {
 		refusal = "the question ended before delivery"
 	}
 	return "Answer not delivered — session " + shortID(sessionID) + ": " +
-		shortNoticeQuestion(question) + " — your answer did not arrive (" + refusal + ")"
+		shortNoticeQuestion(question) + " — your answer did not arrive (" + refusal +
+		"); give the answer again if the session still needs it"
 }
 
 // undeliveredNoticeContext explains the loss on the notice card: the asking

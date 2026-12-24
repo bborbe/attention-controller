@@ -157,10 +157,35 @@ type ClaudeWrapperClient interface {
 // ⚠️ It is a NARROWER interface than ClaudeWrapperClient on purpose: the settle
 // arm needs to probe and answer an open gate, while the delivery arm needs to
 // write a turn into a session that has already ended one. The delivery arm
+// ResumeCwdResult is what a resume cwd resolver answers: the directory a resume
+// starts in, or a verdict and reason when no resume may proceed.
+type ResumeCwdResult struct {
+	// Cwd is the directory the resumed child starts in, set when Verdict is
+	// DeliveryOK.
+	Cwd string
+	// Verdict is DeliveryOK when the resume may proceed, DeliveryRetry when the
+	// evidence could not be read (try again within the item's bound), or
+	// DeliveryRefuse when the ledger proves the session cannot be resumed.
+	Verdict DeliveryVerdict
+	// Reason names why the resume may not proceed.
+	Reason string
+}
+
+// ResumeCwdFunc resolves the directory a resume starts in. It is called ONLY
+// when the wrapper must actually resume the session — the message route
+// answered 404/410 — so a live session never consults the ledger.
+type ResumeCwdFunc func() ResumeCwdResult
+
 // depends only on this half, so its fakes implement no route they never call.
 type WrapperMessageDeliverer interface {
 	// DeliverMessage writes one turn into the session, resuming it first when
 	// the wrapper no longer holds it.
+	//
+	// resumeCwd is called only when the message route answers 404/410 and a
+	// resume is actually needed; a live session never consults the ledger. It
+	// returns DeliveryOK with a cwd to proceed, or DeliveryRetry (evidence
+	// unreadable, try again) / DeliveryRefuse (the ledger proves the session
+	// cannot be resumed) with a reason.
 	//
 	// It returns `retry` for anything that is not the wrapper's own answer —
 	// an outage, a busy session, a refused resume — because a dropped answer is
@@ -168,22 +193,9 @@ type WrapperMessageDeliverer interface {
 	DeliverMessage(
 		ctx context.Context,
 		sessionID string,
-		cwd string,
+		resumeCwd ResumeCwdFunc,
 		text string,
 	) (DeliveryVerdict, string)
-
-	// SessionMode reports the mode the wrapper recorded for a session at spawn —
-	// "headless" or "interactive".
-	//
-	// ⚠️ The wrapper KEEPS a record for a session that has exited (that is why a
-	// delivery can tell 404 `ErrSessionNotFound` from 410 `ErrSessionExited`), so
-	// this answers for a reaped session too. The session registry cannot: its
-	// record is deleted on exit, which is why the pane carrier cannot distinguish
-	// a reaped headless worker from a reaped tab session.
-	//
-	// The second return is false when the wrapper holds no record at all, so an
-	// unreadable or absent record is never mistaken for "not headless".
-	SessionMode(ctx context.Context, sessionID string) (string, bool)
 }
 
 // NewClaudeWrapperClient creates the client.
@@ -430,7 +442,7 @@ func (c *claudeWrapperClient) AwaitRelease(
 func (c *claudeWrapperClient) DeliverMessage(
 	ctx context.Context,
 	sessionID string,
-	cwd string,
+	resumeCwd ResumeCwdFunc,
 	text string,
 ) (DeliveryVerdict, string) {
 	if c.baseURL == "" {
@@ -458,7 +470,19 @@ func (c *claudeWrapperClient) DeliverMessage(
 	}
 	// The wrapper holds no live child for the session. Resume it, then send the
 	// same turn — the answer is the reason the child is being brought back.
-	if verdict, reason, resumed := c.resumeSession(ctx, sessionID, cwd); !resumed {
+	// ⚠️ The resume cwd is resolved HERE, only now: a live session answered 2xx
+	// above and never needs the ledger.
+	if resumeCwd == nil {
+		return DeliveryRefuse, "no resume cwd resolver for session " + shortID(sessionID)
+	}
+	resume := resumeCwd()
+	if resume.Verdict != DeliveryOK {
+		if resume.Reason == "" {
+			return DeliveryRefuse, "no resume cwd for session " + shortID(sessionID)
+		}
+		return resume.Verdict, resume.Reason
+	}
+	if verdict, reason, resumed := c.resumeSession(ctx, sessionID, resume.Cwd); !resumed {
 		return verdict, reason
 	}
 	status, ok = c.postMessage(ctx, sessionID, text)
@@ -486,37 +510,11 @@ func (c *claudeWrapperClient) DeliverMessage(
 
 // resumeSession asks the wrapper to continue the conversation under its own id.
 //
-// The resumed spawn carries the session's cwd so the child restarts in the
-// workspace it was working in; an empty cwd is legal and lets the wrapper inherit
-// its own.
-// SessionMode reports the mode the wrapper recorded for a session at spawn.
-//
-// ⚠️ A record that cannot be read is reported as absent, never as "not
-// headless": the caller must be able to tell "the wrapper says interactive" from
-// "the wrapper did not answer", because only the first may refuse an answer.
-func (c *claudeWrapperClient) SessionMode(
-	ctx context.Context,
-	sessionID string,
-) (string, bool) {
-	status, body, ok := c.request(ctx, "/api/1.0/sessions", nil)
-	if !ok || status != http.StatusOK {
-		return "", false
-	}
-	var sessions []struct {
-		ID   string `json:"id"`
-		Mode string `json:"mode"`
-	}
-	if err := json.Unmarshal(body, &sessions); err != nil {
-		return "", false
-	}
-	for _, session := range sessions {
-		if session.ID == sessionID {
-			return session.Mode, true
-		}
-	}
-	return "", false
-}
-
+// The resumed spawn carries the session's cwd — the directory the session was
+// spawned in, read from the spawn ledger by the resume cwd resolver — so the
+// child restarts in the workspace it was working in. ⚠️ An empty cwd is NOT
+// sent as a fallback: the resolver refuses a session whose ledger row carries
+// no cwd or whose spawn directory no longer exists before it reaches this call.
 func (c *claudeWrapperClient) resumeSession(
 	ctx context.Context,
 	sessionID string,

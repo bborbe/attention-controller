@@ -81,7 +81,7 @@ func (a *attentionStore) finishAnsweredItem(
 ) (*string, error) {
 	if questionEndedReason != "" {
 		return nil, a.applyQuestionEndedClose(
-			ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier, "", false,
+			ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier, "",
 		)
 	}
 	answeredElsewhere, twinAnswer, err := a.closeDuplicateQuestionCards(ctx, tx, *item, now)

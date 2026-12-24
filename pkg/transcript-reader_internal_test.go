@@ -184,6 +184,25 @@ var _ = Describe("transcript reader", func() {
 				To(BeTrue())
 		})
 
+		It("scans an already-resolved path directly without re-resolving it", func() {
+			path := writeTranscript(
+				root,
+				sessionID,
+				`{"type":"user","message":{"content":"Operator answer, via attention board: allow [abc]"}}`+"\n",
+			)
+			cast, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			zero := int64(0)
+			Expect(
+				cast.HoldsLineAt(path, "Operator answer, via attention board: allow [abc]", &zero),
+			).To(BeTrue())
+			Expect(cast.HoldsLineAt(path, "a line that is not there", &zero)).To(BeFalse())
+			Expect(cast.HoldsLineAt("", "anything", &zero)).To(BeFalse())
+			Expect(
+				cast.HoldsLineAt(filepath.Join(root, "missing.jsonl"), "anything", &zero),
+			).To(BeFalse())
+		})
+
 		It("finds a delivered line carried inside an api-request-blob text block", func() {
 			writeTranscript(root, sessionID,
 				`{"type":"api-request-blob","message":{"content":[{"type":"text",`+
@@ -1332,5 +1351,48 @@ var _ = Describe("transcript reader stat cache", func() {
 		refreshed := reader.GateEvidence(path)
 		Expect(refreshed.LastAssistantText).NotTo(Equal(first.LastAssistantText),
 			"the stat cache did not refresh after the TTL")
+	})
+})
+
+var _ = Describe("lastEntrypointFromTail", func() {
+	It("returns the entrypoint of the last record that carries one", func() {
+		entrypoint, ok := lastEntrypointFromTail([]byte(
+			`{"type":"user","entrypoint":"cli"}`+"\n"+
+				`{"type":"assistant","entrypoint":"sdk-cli"}`+"\n"+
+				`{"type":"summary"}`+"\n",
+		), false)
+		Expect(ok).To(BeTrue())
+		Expect(entrypoint).To(Equal("sdk-cli"))
+	})
+
+	It("skips a torn FIRST line of a mid-file window", func() {
+		entrypoint, ok := lastEntrypointFromTail([]byte(
+			`{"type":"user","entrypo`+"\n"+
+				`{"type":"user","entrypoint":"sdk-cli"}`+"\n",
+		), true)
+		Expect(ok).To(BeTrue())
+		Expect(entrypoint).To(Equal("sdk-cli"))
+	})
+
+	It("refuses a torn FINAL record instead of falling back to an older entrypoint", func() {
+		_, ok := lastEntrypointFromTail([]byte(
+			`{"type":"user","entrypoint":"sdk-cli"}`+"\n"+
+				`{"type":"user","entrypoint":"cl`,
+		), false)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("refuses a torn record in the middle instead of falling back", func() {
+		_, ok := lastEntrypointFromTail([]byte(
+			`{"type":"user","entrypoint":"sdk-cli"}`+"\n"+
+				`{"type":"user","entryp`+"\n"+
+				`{"type":"summary"}`+"\n",
+		), false)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("reports unknown when no record carries an entrypoint", func() {
+		_, ok := lastEntrypointFromTail([]byte(`{"type":"summary"}`+"\n"), false)
+		Expect(ok).To(BeFalse())
 	})
 })

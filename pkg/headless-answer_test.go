@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"time"
 
@@ -24,9 +25,11 @@ const headlessSessionID = "11111111-2222-3333-4444-555555555555"
 
 // fakeHeadlessDeliverer is a scripted HeadlessAnswerDeliverer.
 type fakeHeadlessDeliverer struct {
-	calls     []pkg.ItemID
-	terminal  bool
-	canResume bool
+	calls           []pkg.ItemID
+	terminal        bool
+	canResume       bool
+	canResumeRetry  bool
+	canResumeReason string
 }
 
 func (f *fakeHeadlessDeliverer) DeliverHeadless(
@@ -42,8 +45,12 @@ func (f *fakeHeadlessDeliverer) DeliverHeadless(
 
 // CanResume reports the scripted answer, so a spec can drive the menu arm's
 // reaped-session branch without a wrapper.
-func (f *fakeHeadlessDeliverer) CanResume(_ context.Context, _ string) bool {
-	return f.canResume
+func (f *fakeHeadlessDeliverer) CanResume(_ context.Context, _ string) pkg.ResumeCheck {
+	return pkg.ResumeCheck{
+		OK:     f.canResume,
+		Retry:  f.canResumeRetry,
+		Reason: f.canResumeReason,
+	}
 }
 
 // fakeMessageWrapper is a scripted WrapperMessageDeliverer: it replays a queue
@@ -54,12 +61,6 @@ type fakeMessageWrapper struct {
 	index    int
 	// delivered records "session|cwd|text" per call.
 	delivered []string
-	// mode is what SessionMode reports; "" means the wrapper holds no record.
-	mode string
-}
-
-func (f *fakeMessageWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
-	return f.mode, f.mode != ""
 }
 
 // Probe reports no park: these specs exercise the message arm and the unbound
@@ -90,9 +91,15 @@ func (f *fakeMessageWrapper) AwaitRelease(_ context.Context, _ string, _ string)
 func (f *fakeMessageWrapper) DeliverMessage(
 	_ context.Context,
 	sessionID string,
-	cwd string,
+	resumeCwd pkg.ResumeCwdFunc,
 	text string,
 ) (pkg.DeliveryVerdict, string) {
+	cwd := ""
+	if resumeCwd != nil {
+		if resume := resumeCwd(); resume.Verdict == pkg.DeliveryOK {
+			cwd = resume.Cwd
+		}
+	}
 	f.delivered = append(f.delivered, sessionID+"|"+cwd+"|"+text)
 	verdict := pkg.DeliveryOK
 	reason := "scripted"
@@ -152,6 +159,7 @@ var _ = Describe("headless answer delivery", func() {
 		wrapper  *fakeMessageWrapper
 		contexts *fakeAnswerContext
 		now      time.Time
+		cwd      string
 		delivery pkg.HeadlessAnswerDeliverer
 	)
 
@@ -163,7 +171,19 @@ var _ = Describe("headless answer delivery", func() {
 			context: pkg.AnswerContext{Cwd: "/workspace/attention-controller"},
 		}
 		now = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
-		delivery = pkg.NewHeadlessAnswerDelivery(store, wrapper, contexts, fakeClock(now))
+		var err error
+		cwd, err = os.MkdirTemp("", "headless-cwd-")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(cwd) })
+		delivery = pkg.NewHeadlessAnswerDelivery(
+			store, wrapper, contexts, fakeClock(now),
+			pkg.WithHeadlessAnswerLedger(pkg.NewFakeLedgerRows(map[string]pkg.SessionLedgerEntry{
+				headlessSessionID: {SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
+			})),
+			pkg.WithHeadlessAnswerTranscripts(pkg.NewFakeTranscriptEntrypoints(
+				map[string]string{headlessSessionID: "sdk-cli"},
+			)),
+		)
 	})
 
 	It("delivers the answer once through the wrapper's message route", func() {
@@ -171,7 +191,7 @@ var _ = Describe("headless answer delivery", func() {
 		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
 
 		Expect(wrapper.delivered).To(HaveLen(1))
-		Expect(wrapper.delivered[0]).To(ContainSubstring(headlessSessionID + "|/workspace/"))
+		Expect(wrapper.delivered[0]).To(ContainSubstring(headlessSessionID + "|" + cwd + "|"))
 		// The turn carries the question AND the answer: the session has ended its
 		// turn and holds no memory of the card.
 		Expect(wrapper.delivered[0]).To(ContainSubstring("Should the migration run tonight?"))
@@ -357,6 +377,7 @@ var _ = Describe("menu answer job headless path", func() {
 			wrapper,
 			&fakeAnswerContext{},
 			libtime.NewCurrentDateTime(),
+			pkg.ResumeEvidenceOptions(GinkgoT(), headlessSessionID)...,
 		)
 		job = pkg.NewMenuAnswerJob(
 			store, locator, writer, time.Hour,
@@ -469,6 +490,7 @@ var _ = Describe("headless answer 404 after resume", func() {
 
 		delivery := pkg.NewHeadlessAnswerDelivery(
 			store, pkg.NewClaudeWrapperClient(server.URL), contexts, fakeClock(now),
+			pkg.ResumeEvidenceOptions(GinkgoT(), headlessSessionID)...,
 		)
 		item := headlessItem("item-404-refused")
 
@@ -497,6 +519,7 @@ var _ = Describe("headless answer 404 after resume", func() {
 
 		delivery := pkg.NewHeadlessAnswerDelivery(
 			store, pkg.NewClaudeWrapperClient(server.URL), contexts, fakeClock(now),
+			pkg.ResumeEvidenceOptions(GinkgoT(), headlessSessionID)...,
 		)
 		item := headlessItem("item-404-after-resume")
 

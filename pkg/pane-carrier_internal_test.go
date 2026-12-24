@@ -273,6 +273,15 @@ type fakeTranscriptReader struct {
 	// pendingToolInput scripts the pending call's name and input, keyed by
 	// session, for the ack-class park card's prompt text.
 	pendingToolInput map[string]PendingToolInput
+	// lastEntrypoint scripts the transcript's last entrypoint, keyed by session.
+	lastEntrypoint map[string]string
+}
+
+// LastEntrypoint reports the scripted entrypoint, or ("", false) for a session
+// absent from the map — the fail-closed direction the real reader takes.
+func (f *fakeTranscriptReader) LastEntrypoint(sessionID string) (string, bool) {
+	entrypoint, ok := f.lastEntrypoint[sessionID]
+	return entrypoint, ok
 }
 
 func (f *fakeTranscriptReader) Path(sessionID string) string {
