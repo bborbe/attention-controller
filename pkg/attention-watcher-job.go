@@ -359,9 +359,10 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 	// held card delivered THIS cycle must not be judged by the pre-cycle report —
 	// it would read as undelivered and be marked undeliverable and reopened,
 	// clearing the delivered answer. Hand the nil map (the per-card Delivery
-	// read) whenever the cycle wrote anything.
+	// read) whenever the cycle wrote anything, and always when no notifier is
+	// wired — without one there is no way to tell whether this cycle wrote.
 	var overdueReports map[ItemID]*DeliveryReport
-	if j.notifier == nil || j.notifier.Generation() == snap.generation {
+	if j.notifier != nil && j.notifier.Generation() == snap.generation {
 		overdueReports = snap.reports
 	}
 	j.closeOverdueHeld(ctx, snap.items, overdueReports)

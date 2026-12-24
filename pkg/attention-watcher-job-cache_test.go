@@ -144,4 +144,32 @@ var _ = Describe("attention watcher delivery job — unchanged store skip", func
 			Expect(failed).To(BeFalse(), "a delivered card must not be marked failed")
 		},
 	)
+
+	It(
+		"judges an overdue held card delivered this cycle by the fresh report without a notifier",
+		func() {
+			store := &mocks.AttentionStore{}
+			held := answeredItem("item-1", "operator", pkg.Decision("allow"))
+			held.State = pkg.OpenState
+			old := libtime.DateTime(time.Now().Add(-10 * time.Minute))
+			held.AnsweredAt = &old
+			store.ReadBoardReturns(pkg.Items{held}, nil)
+			store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+				"item-1": {ItemID: "item-1", Status: pkg.NeverAttemptedStatus},
+			}, nil)
+			store.DeliveryReturns(&pkg.DeliveryReport{
+				ItemID: "item-1", Status: pkg.DeliveredStatus,
+			}, nil)
+			carrier := &recordingCarrier{verdict: pkg.DeliveryOK}
+			job := pkg.NewAttentionWatcherJob(
+				store, carrier, &fakeHeadlessDeliverer{}, time.Hour, libtime.NewCurrentDateTime(),
+			)
+
+			Expect(job.DeliverOnce(context.Background())).To(Succeed())
+
+			Expect(carrier.calls).To(ConsistOf("item-1=allow"))
+			Expect(store.ReopenAfterFailedDeliveryCallCount()).To(Equal(0),
+				"without a notifier the snapshot is never trusted after the cycle's writes")
+		},
+	)
 })
