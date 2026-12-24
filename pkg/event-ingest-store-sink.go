@@ -91,13 +91,14 @@ type eventIngestStore interface {
 // this owns the schema. Both are tested separately because the tailing rules
 // must not change and the schema mapping changes most often.
 type StoreEventSink struct {
-	store          eventIngestStore
-	resolveKind    EventIngestProducerKindResolver
-	ledger         eventIngestSessionLedger
-	stateDir       string
-	prober         eventIngestGateProber
-	sessionRecords eventIngestSessionRecordReader
-	clock          libtime.CurrentDateTimeGetter
+	store           eventIngestStore
+	resolveKind     EventIngestProducerKindResolver
+	ledger          eventIngestSessionLedger
+	stateDir        string
+	prober          eventIngestGateProber
+	sessionRecords  eventIngestSessionRecordReader
+	recordProjector SessionRecordProjector
+	clock           libtime.CurrentDateTimeGetter
 	// transcripts resolves a session's transcript by id so a permission card
 	// whose hook line carries no tool_use_id can learn its exact id.
 	transcripts eventIngestTranscriptLocator
@@ -243,6 +244,25 @@ func WithEventIngestSessionRecordReader(
 
 type eventIngestSessionRecordOption struct {
 	reader eventIngestSessionRecordReader
+}
+
+// WithEventIngestSessionRecordProjector attaches the projector that says
+// whether a session record is still live. A nil projector leaves a
+// `SupersededByNewItem` close applied as before: the record is not consulted.
+func WithEventIngestSessionRecordProjector(
+	projector SessionRecordProjector,
+) StoreEventSinkOption {
+	return eventIngestSessionRecordProjectorOption{projector: projector}
+}
+
+type eventIngestSessionRecordProjectorOption struct {
+	projector SessionRecordProjector
+}
+
+func (o eventIngestSessionRecordProjectorOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.recordProjector == nil && o.projector != nil {
+		sink.recordProjector = o.projector
+	}
 }
 
 // WithEventIngestTranscriptLocator attaches the transcript locator the sink
@@ -511,7 +531,7 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 		if item.DedupKey.String() != record.ItemID {
 			continue
 		}
-		return s.closeMatchedItem(ctx, item)
+		return s.closeMatchedItem(ctx, record, item)
 	}
 	glog.V(3).Infof(
 		"job=attention-watcher action=close_skip item=%s (no open item)",
@@ -520,8 +540,34 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 	return nil
 }
 
+// supersededByNewItemClosedBy is the hook's close cause for an item the open
+// slot replaced. Unlike the envelope close it carries no `forward: false`, so
+// the ingest forwards it — and the session record decides whether it ends a
+// question.
+const supersededByNewItemClosedBy = "SupersededByNewItem"
+
 // closeMatchedItem closes the open item a close record names.
-func (s *StoreEventSink) closeMatchedItem(ctx context.Context, item Item) error {
+func (s *StoreEventSink) closeMatchedItem(
+	ctx context.Context,
+	record EventIngestRecord,
+	item Item,
+) error {
+	// ⚠️ A `SupersededByNewItem` close is the hook slot moving on, not the
+	// question ending: a machine message that starts a new turn writes exactly
+	// this close while the record writer keeps the question open (measured
+	// 2026-12-24 on a live card). The session record is the question-id
+	// authority, so while a live record still names this card's question open
+	// the close is skipped — the same rule the reconciler applies. Every
+	// legitimate ending leaves the record not naming the question open, so it
+	// closes here as before.
+	if s.recordKeepsQuestionOpen(ctx, record, item) {
+		glog.V(2).Infof(
+			"job=attention-watcher action=close_skip_record_open item=%s question=%s (record still names the question open)",
+			item.ItemID,
+			item.QuestionID,
+		)
+		return nil
+	}
 	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
 	// arm has not carried yet. This close event says the question's gate
 	// CLEARED: the question is over, so there is no menu left to type the
@@ -576,6 +622,53 @@ func (s *StoreEventSink) closeMatchedItem(ctx context.Context, item Item) error 
 		item.ItemID,
 	)
 	return nil
+}
+
+// recordKeepsQuestionOpen reports whether a `SupersededByNewItem` close must be
+// left to the session record: the record is live and still names this card's
+// question as its open question.
+//
+// ⚠️ Only a `SupersededByNewItem` close is checked. An envelope close already
+// carries `forward: false` and never reaches the sink; a tool-event close or
+// `SessionEnd` is the hook's own statement that the gate cleared, not the slot
+// moving on. A stale record is a snapshot, not a statement about now, so it
+// never keeps a card open; a read error leaves today's close applied rather
+// than inventing a keep.
+func (s *StoreEventSink) recordKeepsQuestionOpen(
+	ctx context.Context,
+	record EventIngestRecord,
+	item Item,
+) bool {
+	if record.ClosedBy != supersededByNewItemClosedBy ||
+		s.sessionRecords == nil || s.recordProjector == nil {
+		return false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil {
+		glog.V(2).Infof(
+			"job=attention-watcher action=record_close_check item=%s session=%s get failed: %v",
+			item.ItemID,
+			record.SessionID,
+			err,
+		)
+		return false
+	}
+	if !found {
+		return false
+	}
+	read := s.recordProjector.Project(rec)
+	if !read.Live || read.Question == nil || !read.Question.IsOpen() ||
+		read.Question.ID == "" {
+		return false
+	}
+	if item.QuestionID != "" && read.Question.ID == item.QuestionID {
+		return true
+	}
+	if read.Question.ID == string(item.DedupKey) {
+		return true
+	}
+	return record.TS != nil &&
+		read.Question.ID == closerQuestionID(record.SessionID, *record.TS)
 }
 
 // pushRequest maps one record onto the store's schema.
