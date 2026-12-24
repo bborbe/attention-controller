@@ -10,6 +10,40 @@ import (
 	"github.com/golang/glog"
 )
 
+// reconcileSessionEndedHeld applies the session-ended wait to one held card:
+// the card stays open and deliverable, the kept-answer notice is raised past
+// HeldAnswerNoticeDelay, and the card closes `failed_closed` at the final bound.
+// It reports whether the card was a candidate and whether it actually closed.
+func (j *questionReconcileJob) reconcileSessionEndedHeld(
+	ctx context.Context,
+	item Item,
+	reason CloseReason,
+) (bool, bool) {
+	updated, err := j.store.ReconcileSessionEndedHeld(
+		ctx, item.ItemID, reason, item.AnsweredAt,
+	)
+	if err != nil {
+		glog.Errorf(
+			"job=%s action=reconcile_session_ended_error item=%s reason=%s error=%v",
+			questionReconcileJobName,
+			item.ItemID,
+			reason,
+			err,
+		)
+		return true, false
+	}
+	if updated != nil && updated.State == ClosedState {
+		glog.V(2).Infof(
+			"job=%s action=close_undelivered item=%s reason=%s evidence=session_ended bound=final",
+			questionReconcileJobName,
+			item.ItemID,
+			reason,
+		)
+		return true, true
+	}
+	return true, false
+}
+
 // reconcileTranscriptEnded closes an open question card whose question is
 // provably over by the transcript evidence: the session's transcript holds a
 // tool_result for the card's AskUserQuestion call, or the session is
@@ -17,10 +51,11 @@ import (
 // to the same tool_use_id the card names — it cannot predate the card — so no
 // record lag exists to wait out.
 //
-// A held card (answered, not yet delivered) is closed as failed_closed with
-// its answer preserved; a delivered card is left untouched by
-// CloseUndeliveredQuestionEnded. An open card with no answer is closed with
-// the reason the evidence names.
+// A held card (answered, not yet delivered) whose question ended is closed as
+// failed_closed with its answer preserved; a delivered card is left untouched
+// by CloseUndeliveredQuestionEnded. A held card whose SESSION is gone is kept
+// open and deliverable until the final bound (see reconcileSessionEndedHeld).
+// An open card with no answer is closed with the reason the evidence names.
 func (j *questionReconcileJob) reconcileTranscriptEnded(
 	ctx context.Context,
 	item Item,
@@ -28,6 +63,15 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(
 	reason, ended := j.questionEnded.QuestionEnded(ctx, item)
 	if !ended {
 		return false, false
+	}
+	if heldCard(item) && reason == QuestionSessionEndedCloseReason {
+		// ⚠️ The session ENDING is not the question being answered: a session
+		// can be started again and its SessionStart drain takes the open answer
+		// once. So the held card stays open with its answer while the session
+		// is gone, the operator is told at HeldAnswerNoticeDelay that the answer
+		// is still kept, and the card closes `failed_closed` only at the final
+		// bound (see ReconcileSessionEndedHeld).
+		return j.reconcileSessionEndedHeld(ctx, item, reason)
 	}
 	if heldCard(item) {
 		closedItem, err := j.store.CloseUndeliveredQuestionEnded(

@@ -174,6 +174,20 @@ type AttentionStore struct {
 	clearPendingWakesReturnsOnCall map[int]struct {
 		result1 error
 	}
+	ClearSessionEndedStub        func(context.Context, pkg.ItemID) (*pkg.Item, error)
+	clearSessionEndedMutex       sync.RWMutex
+	clearSessionEndedArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	clearSessionEndedReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	clearSessionEndedReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	ClearSubmitIntentStub        func(context.Context, pkg.ItemID) error
 	clearSubmitIntentMutex       sync.RWMutex
 	clearSubmitIntentArgsForCall []struct {
@@ -588,6 +602,21 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	MarkSessionEndedStub        func(context.Context, pkg.ItemID, *time.DateTime) (*pkg.Item, error)
+	markSessionEndedMutex       sync.RWMutex
+	markSessionEndedArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 *time.DateTime
+	}
+	markSessionEndedReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	markSessionEndedReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	NoteAttemptReasonStub        func(context.Context, pkg.ItemID, string) error
 	noteAttemptReasonMutex       sync.RWMutex
 	noteAttemptReasonArgsForCall []struct {
@@ -750,6 +779,22 @@ type AttentionStore struct {
 	}
 	reconcileBacklogReturnsOnCall map[int]struct {
 		result1 int
+		result2 error
+	}
+	ReconcileSessionEndedHeldStub        func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)
+	reconcileSessionEndedHeldMutex       sync.RWMutex
+	reconcileSessionEndedHeldArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}
+	reconcileSessionEndedHeldReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	reconcileSessionEndedHeldReturnsOnCall map[int]struct {
+		result1 *pkg.Item
 		result2 error
 	}
 	RecordAcceptanceStub        func(context.Context, pkg.ItemID, string, string, string, string) (*pkg.DeliveryAttempt, error)
@@ -1826,6 +1871,71 @@ func (fake *AttentionStore) ClearPendingWakesReturnsOnCall(i int, result1 error)
 	fake.clearPendingWakesReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *AttentionStore) ClearSessionEnded(arg1 context.Context, arg2 pkg.ItemID) (*pkg.Item, error) {
+	fake.clearSessionEndedMutex.Lock()
+	ret, specificReturn := fake.clearSessionEndedReturnsOnCall[len(fake.clearSessionEndedArgsForCall)]
+	fake.clearSessionEndedArgsForCall = append(fake.clearSessionEndedArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.ClearSessionEndedStub
+	fakeReturns := fake.clearSessionEndedReturns
+	fake.recordInvocation("ClearSessionEnded", []interface{}{arg1, arg2})
+	fake.clearSessionEndedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ClearSessionEndedCallCount() int {
+	fake.clearSessionEndedMutex.RLock()
+	defer fake.clearSessionEndedMutex.RUnlock()
+	return len(fake.clearSessionEndedArgsForCall)
+}
+
+func (fake *AttentionStore) ClearSessionEndedCalls(stub func(context.Context, pkg.ItemID) (*pkg.Item, error)) {
+	fake.clearSessionEndedMutex.Lock()
+	defer fake.clearSessionEndedMutex.Unlock()
+	fake.ClearSessionEndedStub = stub
+}
+
+func (fake *AttentionStore) ClearSessionEndedArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.clearSessionEndedMutex.RLock()
+	defer fake.clearSessionEndedMutex.RUnlock()
+	argsForCall := fake.clearSessionEndedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) ClearSessionEndedReturns(result1 *pkg.Item, result2 error) {
+	fake.clearSessionEndedMutex.Lock()
+	defer fake.clearSessionEndedMutex.Unlock()
+	fake.ClearSessionEndedStub = nil
+	fake.clearSessionEndedReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ClearSessionEndedReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.clearSessionEndedMutex.Lock()
+	defer fake.clearSessionEndedMutex.Unlock()
+	fake.ClearSessionEndedStub = nil
+	if fake.clearSessionEndedReturnsOnCall == nil {
+		fake.clearSessionEndedReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.clearSessionEndedReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *AttentionStore) ClearSubmitIntent(arg1 context.Context, arg2 pkg.ItemID) error {
@@ -3764,6 +3874,72 @@ func (fake *AttentionStore) MarkSentUnrecordedReturnsOnCall(i int, result1 *pkg.
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) MarkSessionEnded(arg1 context.Context, arg2 pkg.ItemID, arg3 *time.DateTime) (*pkg.Item, error) {
+	fake.markSessionEndedMutex.Lock()
+	ret, specificReturn := fake.markSessionEndedReturnsOnCall[len(fake.markSessionEndedArgsForCall)]
+	fake.markSessionEndedArgsForCall = append(fake.markSessionEndedArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 *time.DateTime
+	}{arg1, arg2, arg3})
+	stub := fake.MarkSessionEndedStub
+	fakeReturns := fake.markSessionEndedReturns
+	fake.recordInvocation("MarkSessionEnded", []interface{}{arg1, arg2, arg3})
+	fake.markSessionEndedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) MarkSessionEndedCallCount() int {
+	fake.markSessionEndedMutex.RLock()
+	defer fake.markSessionEndedMutex.RUnlock()
+	return len(fake.markSessionEndedArgsForCall)
+}
+
+func (fake *AttentionStore) MarkSessionEndedCalls(stub func(context.Context, pkg.ItemID, *time.DateTime) (*pkg.Item, error)) {
+	fake.markSessionEndedMutex.Lock()
+	defer fake.markSessionEndedMutex.Unlock()
+	fake.MarkSessionEndedStub = stub
+}
+
+func (fake *AttentionStore) MarkSessionEndedArgsForCall(i int) (context.Context, pkg.ItemID, *time.DateTime) {
+	fake.markSessionEndedMutex.RLock()
+	defer fake.markSessionEndedMutex.RUnlock()
+	argsForCall := fake.markSessionEndedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) MarkSessionEndedReturns(result1 *pkg.Item, result2 error) {
+	fake.markSessionEndedMutex.Lock()
+	defer fake.markSessionEndedMutex.Unlock()
+	fake.MarkSessionEndedStub = nil
+	fake.markSessionEndedReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) MarkSessionEndedReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.markSessionEndedMutex.Lock()
+	defer fake.markSessionEndedMutex.Unlock()
+	fake.MarkSessionEndedStub = nil
+	if fake.markSessionEndedReturnsOnCall == nil {
+		fake.markSessionEndedReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.markSessionEndedReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) NoteAttemptReason(arg1 context.Context, arg2 pkg.ItemID, arg3 string) error {
 	fake.noteAttemptReasonMutex.Lock()
 	ret, specificReturn := fake.noteAttemptReasonReturnsOnCall[len(fake.noteAttemptReasonArgsForCall)]
@@ -4533,6 +4709,73 @@ func (fake *AttentionStore) ReconcileBacklogReturnsOnCall(i int, result1 int, re
 	}
 	fake.reconcileBacklogReturnsOnCall[i] = struct {
 		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ReconcileSessionEndedHeld(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.CloseReason, arg4 *time.DateTime) (*pkg.Item, error) {
+	fake.reconcileSessionEndedHeldMutex.Lock()
+	ret, specificReturn := fake.reconcileSessionEndedHeldReturnsOnCall[len(fake.reconcileSessionEndedHeldArgsForCall)]
+	fake.reconcileSessionEndedHeldArgsForCall = append(fake.reconcileSessionEndedHeldArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}{arg1, arg2, arg3, arg4})
+	stub := fake.ReconcileSessionEndedHeldStub
+	fakeReturns := fake.reconcileSessionEndedHeldReturns
+	fake.recordInvocation("ReconcileSessionEndedHeld", []interface{}{arg1, arg2, arg3, arg4})
+	fake.reconcileSessionEndedHeldMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ReconcileSessionEndedHeldCallCount() int {
+	fake.reconcileSessionEndedHeldMutex.RLock()
+	defer fake.reconcileSessionEndedHeldMutex.RUnlock()
+	return len(fake.reconcileSessionEndedHeldArgsForCall)
+}
+
+func (fake *AttentionStore) ReconcileSessionEndedHeldCalls(stub func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)) {
+	fake.reconcileSessionEndedHeldMutex.Lock()
+	defer fake.reconcileSessionEndedHeldMutex.Unlock()
+	fake.ReconcileSessionEndedHeldStub = stub
+}
+
+func (fake *AttentionStore) ReconcileSessionEndedHeldArgsForCall(i int) (context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) {
+	fake.reconcileSessionEndedHeldMutex.RLock()
+	defer fake.reconcileSessionEndedHeldMutex.RUnlock()
+	argsForCall := fake.reconcileSessionEndedHeldArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *AttentionStore) ReconcileSessionEndedHeldReturns(result1 *pkg.Item, result2 error) {
+	fake.reconcileSessionEndedHeldMutex.Lock()
+	defer fake.reconcileSessionEndedHeldMutex.Unlock()
+	fake.ReconcileSessionEndedHeldStub = nil
+	fake.reconcileSessionEndedHeldReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ReconcileSessionEndedHeldReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.reconcileSessionEndedHeldMutex.Lock()
+	defer fake.reconcileSessionEndedHeldMutex.Unlock()
+	fake.ReconcileSessionEndedHeldStub = nil
+	if fake.reconcileSessionEndedHeldReturnsOnCall == nil {
+		fake.reconcileSessionEndedHeldReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.reconcileSessionEndedHeldReturnsOnCall[i] = struct {
+		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
 }

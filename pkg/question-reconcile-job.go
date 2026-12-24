@@ -63,6 +63,18 @@ type QuestionReconcileStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	// ReconcileSessionEndedHeld applies the session-ended wait to a held card
+	// whose session is gone: stores session_ended_at, raises the kept-answer
+	// notice past HeldAnswerNoticeDelay, and closes the card at the final bound.
+	ReconcileSessionEndedHeld(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+	// ClearSessionEnded drops the session-ended time when the session is seen
+	// alive again, so a later end starts a new wait.
+	ClearSessionEnded(ctx context.Context, itemID ItemID) (*Item, error)
 	// BindQuestionID stamps the question's stable id on an open card created
 	// without one because the session record lagged at creation.
 	BindQuestionID(ctx context.Context, itemID ItemID, questionID string) (*Item, error)
@@ -88,6 +100,7 @@ func NewQuestionReconcileJob(
 	clock libtime.CurrentDateTime,
 	interval libtime.Duration,
 	grace libtime.Duration,
+	options ...QuestionReconcileOption,
 ) run.Func {
 	job := &questionReconcileJob{
 		store:         store,
@@ -98,7 +111,37 @@ func NewQuestionReconcileJob(
 		interval:      interval,
 		grace:         grace,
 	}
+	for _, option := range options {
+		if option != nil {
+			option.applyQuestionReconcileOption(job)
+		}
+	}
 	return job.run
+}
+
+// QuestionReconcileOption configures the reconciler without widening its
+// positional arguments.
+type QuestionReconcileOption interface {
+	applyQuestionReconcileOption(job *questionReconcileJob)
+}
+
+// WithQuestionReconcileLiveness attaches the liveness checker the reconciler
+// uses to notice a held card's session is back: a session seen alive again
+// clears `session_ended_at`, so a later end starts a new wait.
+func WithQuestionReconcileLiveness(liveness SessionLivenessChecker) QuestionReconcileOption {
+	return questionReconcileLivenessOption{liveness: liveness}
+}
+
+type questionReconcileLivenessOption struct {
+	liveness SessionLivenessChecker
+}
+
+func (o questionReconcileLivenessOption) applyQuestionReconcileOption(
+	job *questionReconcileJob,
+) {
+	if o.liveness != nil {
+		job.liveness = o.liveness
+	}
 }
 
 type questionReconcileJob struct {
@@ -109,6 +152,10 @@ type questionReconcileJob struct {
 	clock         libtime.CurrentDateTime
 	interval      libtime.Duration
 	grace         libtime.Duration
+	// liveness clears a held card's session_ended_at when its session is seen
+	// alive again. Nil skips the clearing (the wait then only ends at the final
+	// bound).
+	liveness SessionLivenessChecker
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -145,16 +192,7 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if item.State == OpenState && j.questionEnded != nil {
-			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
-				checked++
-				if didClose {
-					closed++
-				}
-				continue
-			}
-		}
-		candidate, didClose := j.reconcile(ctx, item)
+		candidate, didClose := j.reconcileItem(ctx, item)
 		if candidate {
 			checked++
 		}
@@ -171,6 +209,156 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		checked,
 		closed,
 	)
+}
+
+// reconcileItem runs every reconciler step for ONE item, in order:
+//
+//  1. clear a returned session's wait start (positively live only);
+//  2. leave a held answer of a session that CAME BACK to the drain for its grace;
+//  3. advance the session-ended wait (every held card with session_ended_at,
+//     independent of the ask tool — the transcript checker only speaks for
+//     AskUserQuestion cards, so a closer, park or approval card answered by
+//     message would otherwise never get its notice or its bound close);
+//  4. close on transcript evidence;
+//  5. reconcile against the session record.
+//
+// It reports whether the item was a candidate and whether it was closed.
+func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bool, bool) {
+	item, skip := j.clearSessionEndedIfBack(ctx, item)
+	if skip {
+		return false, false
+	}
+	// ⚠️ A held card whose session is LIVE is left to the delivery arms: the
+	// SessionStart drain, the headless message arm and the pane/socket arm
+	// can still deliver its answer, so neither the transcript evidence (a
+	// resumed session carries a synthetic interrupted tool_result for the
+	// menu that was open when it was killed) nor the session record (whose
+	// question may read closed after the restart) may close it.
+	if j.heldAnswerOwnedByLiveSession(ctx, item) {
+		return false, false
+	}
+	if candidate, didClose := j.reconcileEndedWait(ctx, item); candidate {
+		return candidate, didClose
+	}
+	if item.State == OpenState && j.questionEnded != nil {
+		if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
+			return candidate, didClose
+		}
+	}
+	return j.reconcile(ctx, item)
+}
+
+// sessionLivenessProver is the optional POSITIVE form of the liveness checker:
+// true only when the registry proves the session live (readable listing holding
+// the id). ⚠️ IsLive is fail-open — an unreadable registry reads as live — so
+// callers that ACT on a live answer (clearing a held card's session-ended wait,
+// starting the return grace) must ask this instead; an unknown answer leaves
+// everything as it is. A checker that does not implement it is trusted as
+// IsLive (the test fakes).
+type sessionLivenessProver interface {
+	PositivelyLive(ctx context.Context, sessionID string) bool
+}
+
+// itemSessionID resolves the asking session of an item, or "".
+func itemSessionIDOf(item Item) string {
+	if sessionID := sessionIDFromRef(string(item.LivenessRef)); sessionID != "" {
+		return sessionID
+	}
+	return string(item.ProducerID)
+}
+
+// positivelyLive reports whether the registry PROVES the item's asking session
+// live. Unknown (unreadable registry, no session id, nil checker) is false.
+func (j *questionReconcileJob) positivelyLive(ctx context.Context, item Item) bool {
+	if j.liveness == nil {
+		return false
+	}
+	sessionID := itemSessionIDOf(item)
+	if sessionID == "" {
+		return false
+	}
+	if prover, ok := j.liveness.(sessionLivenessProver); ok {
+		return prover.PositivelyLive(ctx, sessionID)
+	}
+	return j.liveness.IsLive(ctx, sessionID)
+}
+
+// clearSessionEndedIfBack clears a held card's `session_ended_at` when its
+// session is PROVEN alive again, so a second end starts a new wait. An unknown
+// liveness answer (an unreadable registry) leaves the wait exactly as it is.
+// It returns the item the store now holds (unchanged when nothing was cleared)
+// and skip=true when the clear FAILED — the pass must not go on to close the
+// card, because the return grace was never stored and closing would lose the
+// protection the returning session's drain still needs.
+func (j *questionReconcileJob) clearSessionEndedIfBack(
+	ctx context.Context,
+	item Item,
+) (Item, bool) {
+	if j.liveness == nil || item.State != OpenState || item.SessionEndedAt == nil {
+		return item, false
+	}
+	if !j.positivelyLive(ctx, item) {
+		return item, false
+	}
+	cleared, err := j.store.ClearSessionEnded(ctx, item.ItemID)
+	if err != nil {
+		glog.Warningf(
+			"job=%s action=clear_session_ended_error item=%s error=%v",
+			questionReconcileJobName, item.ItemID, err,
+		)
+		return item, true
+	}
+	if cleared != nil {
+		return *cleared, false
+	}
+	return item, false
+}
+
+// heldAnswerOwnedByLiveSession reports whether a held card's asking session is
+// PROVEN live again AND came back, and whether the SessionStart drain still has
+// its grace window to take the answer, so the reconciler must not close it on
+// transcript or record evidence yet.
+//
+// ⚠️ It is deliberately narrow: only a session that came back (session_returned_at
+// set by ClearSessionEnded) is protected, and only for HeldAnswerReturnGrace.
+// A held card of a session that never ended — the normal #769 case, its
+// question answered in the session or moved on — gets NO protection and closes
+// failed_closed with its one notice as before. A nil liveness checker leaves the
+// guard off.
+func (j *questionReconcileJob) heldAnswerOwnedByLiveSession(
+	ctx context.Context,
+	item Item,
+) bool {
+	if !heldCard(item) || j.liveness == nil || item.SessionReturnedAt == nil {
+		return false
+	}
+	if !j.clock.Now().Time().Before(
+		item.SessionReturnedAt.Time().Add(HeldAnswerReturnGrace),
+	) {
+		return false
+	}
+	return j.positivelyLive(ctx, item)
+}
+
+// reconcileEndedWait runs the session-ended wait for a held card whose session
+// is positively gone — for EVERY ask tool, not only AskUserQuestion cards, and
+// whether or not a SessionEnd record already wrote `session_ended_at` (a hard
+// kill writes no record, so the reconciler starts the wait itself). It reports
+// whether the card was a candidate and whether the wait closed it.
+func (j *questionReconcileJob) reconcileEndedWait(
+	ctx context.Context,
+	item Item,
+) (bool, bool) {
+	if !heldCard(item) || j.liveness == nil {
+		return false, false
+	}
+	sessionID := itemSessionIDOf(item)
+	if sessionID == "" || j.liveness.IsLive(ctx, sessionID) {
+		// A live (or unknown, which reads live) session is not "gone": the wait
+		// does not advance.
+		return false, false
+	}
+	return j.reconcileSessionEndedHeld(ctx, item, QuestionSessionEndedCloseReason)
 }
 
 // reconcile applies the rule to one item, reporting whether it was a candidate

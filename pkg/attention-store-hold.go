@@ -683,5 +683,7 @@ func (a *attentionStore) settleAnswerItem(
 	if err := a.putItem(ctx, tx, *item); err != nil {
 		return err
 	}
+	// The kept-answer notice closes inside putItem on the settled state
+	// (closeKeptNoticeOnTerminalState).
 	return a.recordDeliveryConsumption(ctx, tx, *item, now)
 }

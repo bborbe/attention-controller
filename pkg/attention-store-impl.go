@@ -778,7 +778,10 @@ func (a *attentionStore) putItem(ctx context.Context, tx libkv.Tx, item Item) er
 			return err
 		}
 	}
-	return a.reconcileIndexes(ctx, tx, item, previous)
+	if err := a.reconcileIndexes(ctx, tx, item, previous); err != nil {
+		return err
+	}
+	return a.closeKeptNoticeOnTerminalState(ctx, tx, item)
 }
 
 // storedItem returns the item currently stored under key, or nil when there is

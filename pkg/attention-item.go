@@ -249,6 +249,27 @@ type Item struct {
 
 	// AnsweredAt is when an answer arrived. Absent while unanswered.
 	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+	// SessionEndedAt is when the asking session was last seen gone while this
+	// card held an answer — the start of the wait for the session to come back
+	// and take it. Written by the store from the SessionEnd close record's own
+	// time (or the reconciler's first sighting when no record exists), cleared
+	// when the session is seen alive again, so a second end starts a new wait.
+	// ⚠️ Stored on the item, not in process memory: the controller restarts
+	// often, and an in-memory clock would start the wait over on every restart.
+	SessionEndedAt *libtime.DateTime `json:"session_ended_at,omitempty"`
+	// KeptAnswerNoticeAt is when the ONE kept-answer notice was raised for the
+	// current session-ended wait. The notice is an ack card: once the operator
+	// acknowledges it the open-notice check no longer finds it, so this time is
+	// what keeps the wait from raising a fresh notice on every reconciler pass.
+	// Cleared together with SessionEndedAt when the session is seen alive again,
+	// so a second end may raise a new kept-answer notice.
+	KeptAnswerNoticeAt *libtime.DateTime `json:"kept_answer_notice_at,omitempty"`
+	// SessionReturnedAt is when the ended session was seen alive again for this
+	// held card — the instant the reconciler stopped protecting it from the
+	// question-ended close. The protection lasts only HeldAnswerReturnGrace, so
+	// the SessionStart drain gets its chance to take the answer and the normal
+	// close applies afterwards. A session that never ended has no returned-at.
+	SessionReturnedAt *libtime.DateTime `json:"session_returned_at,omitempty"`
 	// AnswerID is the immutable identity of the item's current answer
 	// generation. It is generated in the same write that stamps AnsweredAt and
 	// is kept unchanged through every delivery retry and transport; a revised
