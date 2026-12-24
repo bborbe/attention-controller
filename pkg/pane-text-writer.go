@@ -185,6 +185,9 @@ type wrapperPaneTextWriter struct {
 	psTimeout time.Duration
 	// psFunc replaces the real `ps` invocation in specs; nil runs `ps`.
 	psFunc func(ctx context.Context, pid int) (string, error)
+	// dtachSnapshotFunc replaces the real `ps` process snapshot in specs; nil
+	// runs `ps`. A field so a spec can model a killed or timed-out snapshot.
+	dtachSnapshotFunc func(ctx context.Context) (dtachSnapshot, error)
 	// registry caches the session registry's parsed files and each session's
 	// tty lookup, so a lookup for an unchanged registry re-reads no file.
 	registryOnce sync.Once
