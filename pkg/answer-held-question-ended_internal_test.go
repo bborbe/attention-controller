@@ -40,12 +40,13 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		clock = libtime.NewCurrentDateTime()
 	})
 
-	newStore := func(reader TranscriptReader) AttentionStore {
+	newStore := func(reader TranscriptReader) (AttentionStore, *testLostAnswers) {
 		db, err := libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
 		DeferCleanup(func() {
 			Expect(db.Close()).To(BeNil())
 		})
+		counter := &testLostAnswers{}
 		return NewAttentionStore(
 			db,
 			NewItemIDGenerator(),
@@ -53,8 +54,8 @@ var _ = Describe("undelivered notice transcript and census", func() {
 			clock,
 			libtime.Duration(15*60*1e9),
 			WithTranscriptLineReader(reader),
-			WithLostAnswers(&testLostAnswers{}),
-		)
+			WithLostAnswers(counter),
+		), counter
 	}
 
 	pushHeld := func(store AttentionStore) Item {
@@ -87,21 +88,7 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		"settles delivered, raises no notice and counts no loss when the transcript already holds the answer line",
 		func() {
 			reader := &fakeTranscriptReader{holdsAny: map[string]bool{sessionID: true}}
-			counter := &testLostAnswers{}
-			db, err := libboltkv.OpenTemp(ctx)
-			Expect(err).To(BeNil())
-			DeferCleanup(func() {
-				Expect(db.Close()).To(BeNil())
-			})
-			store := NewAttentionStore(
-				db,
-				NewItemIDGenerator(),
-				alwaysLiveChecker{},
-				clock,
-				libtime.Duration(15*60*1e9),
-				WithTranscriptLineReader(reader),
-				WithLostAnswers(counter),
-			)
+			store, counter := newStore(reader)
 			held := pushHeld(store)
 
 			settled, err := store.CloseUndeliveredQuestionEnded(
@@ -127,7 +114,7 @@ var _ = Describe("undelivered notice transcript and census", func() {
 
 	It("raises the notice when the transcript does not hold the line", func() {
 		reader := &fakeTranscriptReader{}
-		store := newStore(reader)
+		store, _ := newStore(reader)
 		held := pushHeld(store)
 
 		closed, err := store.CloseUndeliveredQuestionEnded(
@@ -149,7 +136,7 @@ var _ = Describe("undelivered notice transcript and census", func() {
 	})
 
 	It("does not count the notice as an open question of the asking session", func() {
-		store := newStore(nil)
+		store, _ := newStore(nil)
 		held := pushHeld(store)
 		_, err := store.CloseUndeliveredQuestionEnded(
 			ctx, held.ItemID, NotOpenQuestionCloseReason, held.AnsweredAt,

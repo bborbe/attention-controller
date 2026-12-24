@@ -133,6 +133,16 @@ func (a *alwaysLiveSessionLivenessChecker) IsLive(_ context.Context, _ string) b
 	return true
 }
 
+// PositivelyLive reports true for every id: this checker's whole contract is
+// that every session is live, which is a deliberate live answer rather than the
+// fail-open unknown of an unreadable registry.
+func (a *alwaysLiveSessionLivenessChecker) PositivelyLive(
+	_ context.Context,
+	_ string,
+) bool {
+	return true
+}
+
 type sessionLivenessChecker struct {
 	sessionsDir string
 	now         libtime.CurrentDateTimeGetter
@@ -228,6 +238,29 @@ func (s *sessionLivenessChecker) IsLive(ctx context.Context, sessionID string) b
 	fresh, freshReadable := s.LiveSessionsFresh(ctx)
 	if !freshReadable {
 		return true
+	}
+	return fresh.Contains(sessionID)
+}
+
+// PositivelyLive reports whether the registry PROVES the session live: the
+// listing was readable AND holds the id. Unlike IsLive it does NOT treat an
+// unreadable registry as live — that is "unknown", and callers that act on a
+// live answer (clearing a held card's session-ended wait) must not act on an
+// unknown one.
+func (s *sessionLivenessChecker) PositivelyLive(ctx context.Context, sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	ids, readable := s.LiveSessions(ctx)
+	if !readable {
+		return false
+	}
+	if ids.Contains(sessionID) {
+		return true
+	}
+	fresh, freshReadable := s.LiveSessionsFresh(ctx)
+	if !freshReadable {
+		return false
 	}
 	return fresh.Contains(sessionID)
 }

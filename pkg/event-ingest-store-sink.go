@@ -615,16 +615,30 @@ func (r EventIngestRecord) SessionEndedClose() bool {
 	return r.Event == "SessionEnd"
 }
 
+// sessionEndedAtSkew is how far ahead of the sink's clock a close record's `ts`
+// may sit before it is rejected as bogus (a clock-skewed writer is within
+// seconds; an hour is generous and still keeps a far-future timestamp from
+// stretching the 24-hour wait).
+const sessionEndedAtSkew = time.Hour
+
 // sessionEndedAt is the instant the session ended: the close record's own `ts`
-// when it carries one, else the sink's clock. It is the start of the wait for
-// the session to come back, so it is the record's time rather than the time the
-// ingest happened to read it.
+// when it carries a usable one, else the sink's clock. It is the start of the
+// wait for the session to come back, so it is the record's time rather than the
+// time the ingest happened to read it. A zero, negative or far-future `ts` is
+// not usable — the wait falls back to the clock rather than a bogus instant.
 func (s *StoreEventSink) sessionEndedAt(record EventIngestRecord) *libtime.DateTime {
-	if record.TS != nil && *record.TS > 0 {
-		at := libtime.DateTime(time.Unix(int64(*record.TS), 0))
-		return &at
-	}
 	now := s.clock.Now()
+	if record.TS != nil {
+		at := time.Unix(int64(*record.TS), 0)
+		if *record.TS > 0 && !at.After(now.Time().Add(sessionEndedAtSkew)) {
+			ended := libtime.DateTime(at)
+			return &ended
+		}
+		glog.Warningf(
+			"job=attention-watcher action=session_ended_ts_rejected ts=%v using=clock",
+			*record.TS,
+		)
+	}
 	return &now
 }
 

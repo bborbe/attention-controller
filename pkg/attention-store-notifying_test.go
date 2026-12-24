@@ -227,4 +227,70 @@ var _ = Describe("Notifying attention store", func() {
 			Expect(changes).Should(BeEmpty())
 		})
 	})
+
+	It("signals when MarkSessionEnded sets the session-ended time", func() {
+		at := libtime.NewCurrentDateTime().Now()
+		inner.GetReturns(&pkg.Item{State: pkg.OpenState}, nil)
+		inner.MarkSessionEndedReturns(&pkg.Item{State: pkg.OpenState, SessionEndedAt: &at}, nil)
+
+		_, err := store.MarkSessionEnded(ctx, "item-1", &at)
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(HaveLen(1))
+	})
+
+	It("does not signal when MarkSessionEnded changes nothing", func() {
+		at := libtime.NewCurrentDateTime().Now()
+		same := &pkg.Item{State: pkg.OpenState, SessionEndedAt: &at}
+		inner.GetReturns(same, nil)
+		inner.MarkSessionEndedReturns(same, nil)
+
+		_, err := store.MarkSessionEnded(ctx, "item-1", &at)
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(BeEmpty())
+	})
+
+	It("signals when ClearSessionEnded clears the session-ended time", func() {
+		at := libtime.NewCurrentDateTime().Now()
+		inner.GetReturns(&pkg.Item{State: pkg.OpenState, SessionEndedAt: &at}, nil)
+		inner.ClearSessionEndedReturns(&pkg.Item{State: pkg.OpenState}, nil)
+
+		_, err := store.ClearSessionEnded(ctx, "item-1")
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(HaveLen(1))
+	})
+
+	It("signals when ReconcileSessionEndedHeld raises the kept-answer notice", func() {
+		at := libtime.NewCurrentDateTime().Now()
+		inner.GetReturns(&pkg.Item{State: pkg.OpenState, SessionEndedAt: &at}, nil)
+		inner.ReconcileSessionEndedHeldReturns(&pkg.Item{
+			State:              pkg.OpenState,
+			SessionEndedAt:     &at,
+			KeptAnswerNoticeAt: &at,
+		}, nil)
+
+		_, err := store.ReconcileSessionEndedHeld(
+			ctx, "item-1", pkg.QuestionSessionEndedCloseReason, nil,
+		)
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(HaveLen(1),
+			"minting the kept-answer notice must wake live subscribers")
+	})
+
+	It("does not signal when ReconcileSessionEndedHeld changes nothing", func() {
+		at := libtime.NewCurrentDateTime().Now()
+		same := &pkg.Item{State: pkg.OpenState, SessionEndedAt: &at, KeptAnswerNoticeAt: &at}
+		inner.GetReturns(same, nil)
+		inner.ReconcileSessionEndedHeldReturns(same, nil)
+
+		_, err := store.ReconcileSessionEndedHeld(
+			ctx, "item-1", pkg.QuestionSessionEndedCloseReason, nil,
+		)
+
+		Expect(err).Should(BeNil())
+		Expect(changes).Should(BeEmpty())
+	})
 })

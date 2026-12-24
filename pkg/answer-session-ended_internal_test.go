@@ -107,6 +107,27 @@ var _ = Describe("a held answer when its session ends", func() {
 		return *answered
 	}
 
+	// pushCloserCard pushes a closer card: a `👤 You: pick — …` message card with
+	// NO ask tool, the shape that never reaches the transcript checker.
+	pushCloserCard := func(dedup string) Item {
+		pushed, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionEndedID),
+			ProducerKind:    SessionProducerKind,
+			ProvenanceClass: ExplicitProvenanceClass,
+			LivenessRef:     LivenessRef("session:" + sessionEndedID),
+			DedupKey:        DedupKey(dedup),
+			InterruptClass:  "pick",
+			Payload:         sessionEndedQ,
+			AnswerMechanism: MessageAnswerMechanism,
+			Options: AnswerOptions{
+				{Label: "Option A", Recommended: true},
+				{Label: "Option B"},
+			},
+		})
+		Expect(err).To(BeNil())
+		return *pushed
+	}
+
 	// closeRecord builds the close line attnlog writes and decodes it the way
 	// the ingest job does, so the `closed_by` decode path is exercised for real.
 	closeRecord := func(item Item, closedBy string, ts float64) EventIngestRecord {
@@ -768,4 +789,116 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(got.State).To(Equal(OpenState))
 		},
 	)
+
+	It("runs the session-ended wait for a closer card whose ask tool is not AskUserQuestion", func() {
+		item := answerCard(pushCloserCard("closer-wait-1"))
+		Expect(item.AskTool).To(BeEmpty(), "a closer card carries no ask tool")
+		sink := NewStoreEventSink(store, nil)
+		ts := float64(baseAt.Add(2 * time.Minute).Unix())
+		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+
+		// 30 minutes after the end: the ONE kept-answer notice, card still open.
+		clock.SetNow(at(2*time.Minute + 30*time.Minute))
+		job().cycle(ctx)
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(OpenState), "the closer card is kept deliverable")
+		Expect(notices()).To(HaveLen(1))
+
+		// At the final bound: closed failed_closed, the one notice updated.
+		clock.SetNow(at(2*time.Minute + 24*time.Hour))
+		job().cycle(ctx)
+		got, err = store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(ClosedState))
+		Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+		found := notices()
+		Expect(found).To(HaveLen(1), "one notice in total for the closer card")
+		Expect(string(found[0].Payload)).To(ContainSubstring("Answer not delivered"))
+	})
+
+	It("delivers a closer card's kept answer once after the session returns", func() {
+		item := answerCard(pushCloserCard("closer-return-1"))
+		sink := NewStoreEventSink(store, nil)
+		ts := float64(baseAt.Add(2 * time.Minute).Unix())
+		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+
+		clock.SetNow(at(2*time.Minute + 30*time.Minute))
+		job().cycle(ctx)
+		Expect(notices()).To(HaveLen(1))
+
+		// The session returns and the drain claims and consumes the answer once.
+		clock.SetNow(at(40 * time.Minute))
+		live.live = true
+		grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
+		Expect(err).To(BeNil())
+		_, err = store.ConsumeAnswer(ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken)
+		Expect(err).To(BeNil())
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(AnsweredState))
+		Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+		Expect(notices()).To(BeEmpty(), "the kept notice closed when the answer arrived")
+	})
+
+	It("leaves the wait untouched when the liveness registry is unreadable", func() {
+		item := answerCard(pushCard("unreadable-registry-1"))
+		sink := NewStoreEventSink(store, nil)
+		ts := float64(baseAt.Add(2 * time.Minute).Unix())
+		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+
+		// A registry directory that does not exist: liveness is fail-open (IsLive
+		// true = unknown), so clearing the wait is NOT allowed.
+		checker := NewSessionLivenessCheckerWithClock(
+			filepath.Join(GinkgoT().TempDir(), "absent"), clock,
+		)
+		Expect(checker.IsLive(ctx, sessionEndedID)).To(BeTrue(),
+			"an unreadable registry reads live (unknown)")
+		prover, ok := checker.(sessionLivenessProver)
+		Expect(ok).To(BeTrue(), "the real checker proves liveness positively")
+		Expect(prover.PositivelyLive(ctx, sessionEndedID)).To(BeFalse(),
+			"but it does not PROVE the session live")
+
+		unknown := &questionReconcileJob{
+			store:         store,
+			records:       NewSessionRecordStore(
+				tempRecordDir(),
+				clock,
+				libtime.Duration(time.Hour),
+				NewAttentionChangeNotifier(),
+			),
+			projector:     NewSessionRecordProjector(clock, libtime.Duration(60*time.Second)),
+			questionEnded: NewQuestionTranscriptChecker(nil, checker),
+			clock:         clock,
+			interval:      QuestionReconcileDefaultInterval,
+			grace:         libtime.Duration(60 * time.Second),
+			liveness:      checker,
+		}
+		clock.SetNow(at(2*time.Minute + 31*time.Minute))
+		unknown.cycle(ctx)
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.SessionEndedAt).NotTo(BeNil(),
+			"an unknown liveness answer must not clear the wait")
+		Expect(got.SessionReturnedAt).To(BeNil())
+		Expect(got.State).To(Equal(OpenState))
+		Expect(notices()).To(BeEmpty(), "the wait does not advance on an unknown liveness answer")
+	})
+
+	It("ignores a zero, negative or far-future close-record ts and uses the clock", func() {
+		farFuture := float64(baseAt.Add(72 * time.Hour).Unix())
+		for i, badTS := range []float64{0, -100, farFuture} {
+			item := answerCard(pushCard(fmt.Sprintf("bad-ts-%d", i)))
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			Expect(sink.Close(ctx, sessionEndedRecord(item, badTS))).To(Succeed())
+
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.SessionEndedAt).NotTo(BeNil())
+			Expect(got.SessionEndedAt.Time().Unix()).To(Equal(baseAt.Unix()),
+				"a bogus ts falls back to the sink's clock")
+			Expect(got.State).To(Equal(OpenState))
+		}
+	})
 })

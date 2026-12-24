@@ -378,7 +378,9 @@ func (n *notifyingAttentionStore) ReconcileSessionEndedHeld(
 	}
 	if item != nil && before != nil && (item.State != before.State ||
 		item.AnswerDelivery != before.AnswerDelivery ||
-		(before.SessionEndedAt == nil) != (item.SessionEndedAt == nil)) {
+		(before.SessionEndedAt == nil) != (item.SessionEndedAt == nil) ||
+		(before.KeptAnswerNoticeAt == nil) != (item.KeptAnswerNoticeAt == nil) ||
+		(before.SessionReturnedAt == nil) != (item.SessionReturnedAt == nil)) {
 		n.notifier.Notify()
 	}
 	return item, nil
