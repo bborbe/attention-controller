@@ -53,10 +53,6 @@ const (
 	// routineBashClassifierOutputCap bounds what the classifier's stdout may
 	// occupy. A larger answer is not a verdict.
 	routineBashClassifierOutputCap = 64 * 1024
-
-	// routineBashClassifierWaitDelay bounds how long a killed classifier's pipes
-	// may keep Wait blocked.
-	routineBashClassifierWaitDelay = 250 * time.Millisecond
 )
 
 // The classifier's tiers. Only allowlist is ever an allow.
@@ -201,7 +197,14 @@ func (c *routineBashClassifier) run(
 		}
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	cmd.WaitDelay = routineBashClassifierWaitDelay
+	// ⚠️ WaitDelay is the per-call timeout, not a short fixed bound. A fixed
+	// 250 ms expired after the classifier had already exited whenever the stdout
+	// copy goroutine was slow to run under host load (2026-12-23/24 window:
+	// 8 permission-tier cards and 13 routine Bash gates failed as
+	// `class=waitdelay output held open`, none of them a timeout). The bound
+	// still caps the call — a child that holds stdout past the deadline is still
+	// a `class=waitdelay` error and still routes the card to the operator.
+	cmd.WaitDelay = c.timeout
 	err := cmd.Run()
 	// ⚠️ The group is killed only when Run hit the deadline or the WaitDelay:
 	// then a member still holds the group (and so its id) alive. After a clean
