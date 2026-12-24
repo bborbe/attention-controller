@@ -73,7 +73,9 @@ var submitRowPattern = regexp.MustCompile(`(\d)\.\s+Submit answers`)
 // `^\s*Submit\s*$` missed the cursor-prefixed row, the review screen's footer
 // (`enter to confirm`) carries no menu mark, and finishMenu recorded `delivered`
 // while the menu sat open at Submit.
-var bareSubmitRowPattern = regexp.MustCompile(`(?m)^\s*(?:` + composerPromptGlyph + `\s*)?Submit\s*$`)
+var bareSubmitRowPattern = regexp.MustCompile(
+	`(?m)^\s*(?:` + composerPromptGlyph + `\s*)?Submit\s*$`,
+)
 
 // MenuAnswerInterval is how often the menu arm looks for an answered menu card.
 // It matches the prose arm's pace, which is the cadence the board's
