@@ -33,6 +33,7 @@ func addAttentionWatcherDeliveryJob(
 	headless pkg.HeadlessAnswerDeliverer,
 	signaller pkg.AnsweredSignaller,
 	claims pkg.ClaimStore,
+	transcripts pkg.TranscriptReader,
 	interval time.Duration,
 	notifier pkg.AttentionChangeNotifier,
 	waker *pkg.AttentionDeliveryWaker,
@@ -45,6 +46,7 @@ func addAttentionWatcherDeliveryJob(
 		libtime.NewCurrentDateTime(),
 		pkg.WithAttentionWatcherSignaller(signaller),
 		pkg.WithAttentionWatcherClaims(claims),
+		pkg.WithAttentionWatcherTranscripts(transcripts),
 		pkg.WithAttentionWatcherNotifier(notifier),
 	)
 	if waker != nil {
@@ -78,6 +80,7 @@ func addAnswerDeliveryArms(
 	provenance pkg.ProvenanceResolver,
 	carrier pkg.PaneCarrier,
 	claims pkg.ClaimStore,
+	transcripts pkg.TranscriptReader,
 	notifier pkg.AttentionChangeNotifier,
 	waker *pkg.AttentionDeliveryWaker,
 ) (pkg.AnsweredSignaller, pkg.HeadlessAnswerDeliverer) {
@@ -90,7 +93,7 @@ func addAnswerDeliveryArms(
 		pkg.WithHeadlessAnswerSignaller(signaller),
 	)
 	addAttentionWatcherDeliveryJob(
-		ctx, runner, store, carrier, headless, signaller, claims,
+		ctx, runner, store, carrier, headless, signaller, claims, transcripts,
 		pkg.AttentionWatcherDeliveryInterval, notifier, waker,
 	)
 	return signaller, headless
