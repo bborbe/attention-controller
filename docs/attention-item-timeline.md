@@ -148,11 +148,12 @@ by this path; a delivered answer keeps its delivery outcome.
 One `AskUserQuestion` can produce two answerable cards for the same question — a
 park card (`park:<sid8>`) and the hook card — and both carry the question's
 stable `question_id` (the park card reads it from the session record at
-creation; when the record lagged and the card was created without one, the
-question reconciler binds it once the record names the card's question — only
-when the record is the card's own session, names one open question, and the card
-is not older than that question, and a cut prompt binds only while the session
-has had no earlier question).
+creation, only when the record's open question is the pending AskUserQuestion —
+same session and exact question text; when the record lagged and the card was
+created without one, the question reconciler binds it once the record names the
+card's question — only when the record is the card's own session, names one open
+question, and the card is not older than that question, and a cut prompt binds
+only while the session has had no earlier question).
 Answering either card closes every other open card carrying the same
 `question_id` with `close_reason: duplicate_of_delivered` and records no delivery
 attempt for it: the answer belongs to the answered card only, so a question
@@ -169,9 +170,10 @@ reason and the answer that is used, and the board tells the operator their
 answer was not used. A card whose `question_id` is empty never joins another
 card's question.
 
-Only an answer that carries a delivery (`answerCarriesDelivery`) closes a twin
-or counts as the question's answer; a `skip` counts — it is a decline the
-session should get. A dismissal — a `hidden` answer or a `hidden_at` hide stamp
+Only an answer that carries a delivery (`answerCarriesDelivery` — including a
+multi-pick `values` answer and a multi-question `answers` list) closes a twin or
+counts as the question's answer; a `skip` counts — it is a decline the session
+should get. A dismissal — a `hidden` answer or a `hidden_at` hide stamp
 — carries no answer: it closes nothing, counts for nothing, and is ignored on a
 twin in both directions, staying as it is. Dismissing one of two cards
 therefore leaves the other answerable, and a dismissed twin never refuses a

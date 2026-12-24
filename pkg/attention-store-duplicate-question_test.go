@@ -526,4 +526,155 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 		Expect(pending).NotTo(BeNil())
 		Expect(pending.Status).To(Equal(pkg.PendingWaiting))
 	})
+
+	// A multi-pick answer (Answer kind option with Values) carries a delivery
+	// and counts as the question's answer like a single-pick one.
+	pushMultiPickCard := func(dedupKey string, producerKind pkg.ProducerKind) *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:        pkg.ProducerID(sessionID),
+			ProducerKind:      producerKind,
+			ProvenanceClass:   pkg.HookProvenanceClass,
+			LivenessRef:       pkg.LivenessRef("session:" + sessionID),
+			DedupKey:          pkg.DedupKey(dedupKey),
+			InterruptClass:    pkg.PickInterruptClass,
+			Risk:              pkg.DecisionRisk,
+			Payload:           "Pick colors?",
+			AnswerMechanism:   pkg.MessageAnswerMechanism,
+			Options:           pkg.AnswerOptions{{Label: "Red"}, {Label: "Green"}, {Label: "Blue"}},
+			AskTool:           pkg.AskUserQuestionTool,
+			QuestionID:        questionID,
+			AnswerCardinality: pkg.MultipleAnswerCardinality,
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	answerValues := func(itemID pkg.ItemID, values []string) (*pkg.Item, error) {
+		return store.Answer(
+			ctx,
+			itemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Values: values},
+			nil,
+			nil,
+		)
+	}
+
+	It("closes the twin when a multi-pick park card is answered first", func() {
+		park := pushMultiPickCard("park:11111111", pkg.CronProducerKind)
+		hook := pushMultiPickCard("hook-question", pkg.SessionProducerKind)
+
+		answered, err := answerValues(park.ItemID, []string{"Red", "Blue"})
+		Expect(err).To(BeNil())
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		closed, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+
+		pending, err := store.PendingDeliveryFor(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil(), "a multi-pick answer is deliverable")
+	})
+
+	It("keeps a held multi-pick twin's answer and names it in the 409", func() {
+		hook := pushMultiPickCard("hook-question", pkg.SessionProducerKind)
+		_, err := answerValues(hook.ItemID, []string{"Red", "Blue"})
+		Expect(err).To(BeNil())
+		park := pushMultiPickCard("park:11111111", pkg.CronProducerKind)
+
+		answered, err := answerValues(park.ItemID, []string{"Green"})
+		Expect(err).To(HaveOccurred())
+		var elsewhereErr *pkg.QuestionAnsweredElsewhereError
+		Expect(stderrors.As(err, &elsewhereErr)).To(BeTrue())
+		Expect(elsewhereErr.Answer).To(Equal("Red, Blue"),
+			"the 409 names the multi-pick answer that is used")
+		Expect(answered).NotTo(BeNil())
+		Expect(answered.State).To(Equal(pkg.ClosedState))
+		Expect(answered.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+	})
+
+	// A multi-question answer (Answers, one per question) carries a delivery and
+	// counts as the question's answer like a single-question one.
+	pushMultiQuestionCard := func(dedupKey string, producerKind pkg.ProducerKind) *pkg.Item {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID(sessionID),
+			ProducerKind:    producerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			DedupKey:        pkg.DedupKey(dedupKey),
+			InterruptClass:  pkg.PickInterruptClass,
+			Risk:            pkg.DecisionRisk,
+			Payload:         "Two questions",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			AskTool:         pkg.AskUserQuestionTool,
+			QuestionID:      questionID,
+			Questions: pkg.Questions{
+				{
+					Tab:     "colors",
+					Payload: "Pick a color",
+					Options: pkg.AnswerOptions{{Label: "Red"}, {Label: "Green"}},
+				},
+				{
+					Tab:     "size",
+					Payload: "Pick a size",
+					Options: pkg.AnswerOptions{{Label: "S"}, {Label: "M"}},
+				},
+			},
+		})
+		Expect(err).To(BeNil())
+		return item
+	}
+
+	multiQuestionAnswers := pkg.Answers{
+		{
+			Question: "colors",
+			Answer:   pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Red"},
+		},
+		{
+			Question: "size",
+			Answer:   pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "M"},
+		},
+	}
+
+	It("closes the twin when a multi-question park card is answered first", func() {
+		park := pushMultiQuestionCard("park:11111111", pkg.CronProducerKind)
+		hook := pushMultiQuestionCard("hook-question", pkg.SessionProducerKind)
+
+		answered, err := store.Answer(
+			ctx, park.ItemID, "operator", "", "", nil, multiQuestionAnswers, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		closed, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+	})
+
+	It("keeps a held multi-question twin's answer and names it in the 409", func() {
+		hook := pushMultiQuestionCard("hook-question", pkg.SessionProducerKind)
+		_, err := store.Answer(
+			ctx, hook.ItemID, "operator", "", "", nil, multiQuestionAnswers, nil,
+		)
+		Expect(err).To(BeNil())
+		park := pushMultiQuestionCard("park:11111111", pkg.CronProducerKind)
+
+		answered, err := store.Answer(
+			ctx, park.ItemID, "operator", "", "", nil, multiQuestionAnswers, nil,
+		)
+		Expect(err).To(HaveOccurred())
+		var elsewhereErr *pkg.QuestionAnsweredElsewhereError
+		Expect(stderrors.As(err, &elsewhereErr)).To(BeTrue())
+		Expect(elsewhereErr.Answer).To(ContainSubstring("Red"),
+			"the 409 names the multi-question answer that is used")
+		Expect(elsewhereErr.Answer).To(ContainSubstring("M"))
+		Expect(answered).NotTo(BeNil())
+		Expect(answered.State).To(Equal(pkg.ClosedState))
+		Expect(answered.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+	})
 })

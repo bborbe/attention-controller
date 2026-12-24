@@ -268,6 +268,10 @@ type managerParkContent struct {
 	// record. The hook card carries the same id, so answering either card closes
 	// the other as a duplicate instead of leaving two delivery attempts.
 	QuestionID string
+	// QuestionText is the pending AskUserQuestion's own question text, carried
+	// only for a single-question ask. It proves the record's open question is
+	// this pending one before its id is stamped.
+	QuestionText string
 }
 
 // parkPrompt renders what an ack-class park is waiting on, for the park card.
@@ -297,20 +301,25 @@ func (s *managerTranscriptSource) parkPrompt(
 	}
 	content := managerPendingContent(pending)
 	if content.AskTool == AskUserQuestionTool {
-		content.QuestionID = s.pendingQuestionID(ctx, sessionID)
+		content.QuestionID = s.pendingQuestionID(ctx, sessionID, content.QuestionText)
 	}
 	return content
 }
 
 // pendingQuestionID reads the session record's open question id — the same
-// value the hook card for the question carries as its question id. An absent
-// record, a read error, or a record with no open question leaves the id empty:
-// the park card still works, it just cannot join a twin card.
+// value the hook card for the question carries as its question id.
+//
+// ⚠️ It stamps the id ONLY when the record's open question is provably the
+// pending AskUserQuestion: the record belongs to this session and its open
+// question text equals the pending question text exactly. Doubt means no id —
+// a wrong id would close a card of a different question — and BindQuestionID
+// binds the park card later under the same proof.
 func (s *managerTranscriptSource) pendingQuestionID(
 	ctx context.Context,
 	sessionID string,
+	questionText string,
 ) string {
-	if s.sessionRecords == nil || sessionID == "" {
+	if s.sessionRecords == nil || sessionID == "" || questionText == "" {
 		return ""
 	}
 	record, found, err := s.sessionRecords.Get(ctx, sessionID)
@@ -320,7 +329,12 @@ func (s *managerTranscriptSource) pendingQuestionID(
 		)
 		return ""
 	}
-	if !found || record.Question == nil || !record.Question.IsOpen() {
+	if !found || record.SessionID != sessionID ||
+		record.Question == nil || !record.Question.IsOpen() ||
+		record.Question.ID == "" {
+		return ""
+	}
+	if record.Question.Text != questionText {
 		return ""
 	}
 	return record.Question.ID

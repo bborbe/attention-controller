@@ -63,7 +63,9 @@ func (s *duplicateScan) classify(answered Item, item Item) {
 	if countsAsQuestionAnswer(item) {
 		if !s.answeredElsewhere {
 			s.answeredElsewhere = true
-			s.twinAnswer, _ = answerText(item)
+			// deliveryText renders every answer shape: a single answer (including
+			// a multi-pick `values`), a multi-question `answers` list, or a skip.
+			s.twinAnswer, _ = deliveryText(item)
 		}
 		return
 	}

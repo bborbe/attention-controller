@@ -1847,6 +1847,9 @@ func answerText(item Item) (string, bool) {
 		case HiddenAnswerKind:
 			return "", false
 		}
+		if len(item.Answer.Values) > 0 {
+			return strings.Join(item.Answer.Values, ", "), true
+		}
 		if item.Answer.Value != "" {
 			return item.Answer.Value, true
 		}

@@ -25,7 +25,6 @@ type recordingReconcileStore struct {
 	board             Items
 	readErr           error
 	closeErr          error
-	bindErr           error
 	closed            map[ItemID]CloseReason
 	closedUndelivered map[ItemID]CloseReason
 	bound             map[ItemID]string
@@ -74,9 +73,6 @@ func (s *recordingReconcileStore) BindQuestionID(
 	itemID ItemID,
 	questionID string,
 ) (*Item, error) {
-	if s.bindErr != nil {
-		return nil, s.bindErr
-	}
 	if s.bound == nil {
 		s.bound = map[ItemID]string{}
 	}
@@ -432,6 +428,7 @@ var _ = Describe("questionReconcileJob", func() {
 	It("does not bind a card older than the record's open question", func() {
 		// The same question text asked again later: the card predates the open
 		// question, so it belongs to the earlier ask and must not join this one.
+		// The text matches exactly, so only the age rule rejects it.
 		record := choiceRecord("question-2", "Apply three label fixes?")
 		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "answer"}
 		writeRecord(record)
@@ -444,29 +441,16 @@ var _ = Describe("questionReconcileJob", func() {
 			"a card older than the open question never binds to it")
 	})
 
-	It("does not bind a card to a later question that starts with the same words", func() {
-		// Two questions in one session that start with the same words: the card
-		// was created while the first was open, so the second must not claim it.
-		record := choiceRecord("question-2",
-			"Apply three label fixes to the task list on the goal page — second pass")
-		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "moved-on"}
-		writeRecord(record)
-		store.board = Items{parkCard(openedAt.Add(-libtime.Duration(time.Second)),
-			"Apply three label fixes to the task list on the goal page — first pass")}
-
-		job(writeClock).cycle(ctx)
-
-		Expect(store.bound).To(BeEmpty(),
-			"a later question starting with the same words must not claim an older card")
-	})
-
-	It("does not bind a cut prompt when the session has had an earlier question", func() {
+	It("does not bind a cut prompt when two questions start with the same words", func() {
+		// Two questions in one session that start with the same words: the cut
+		// prompt's prefix is a prefix of the open question's text, so only the
+		// earlier-question rule rejects it.
 		record := choiceRecord("question-2",
 			"Apply three label fixes to the task list on the goal page — second pass")
 		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "moved-on"}
 		writeRecord(record)
 		store.board = Items{parkCard(now,
-			"Apply three label fixes to the task list on the goal page — first pass…")}
+			"Apply three label fixes to the task list on the goal page — …")}
 
 		job(writeClock).cycle(ctx)
 

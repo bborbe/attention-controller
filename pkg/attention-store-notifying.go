@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 
+	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 )
 
@@ -151,6 +152,12 @@ func (n *notifyingAttentionStore) Answer(
 		ctx, itemID, answeredBy, resolvedBy, decision, answer, answers, answeredClient, route...,
 	)
 	if err != nil {
+		// ⚠️ ErrQuestionAnsweredElsewhere commits a write (the newly answered
+		// card closed as a duplicate), so the board must be woken to show the
+		// new state even though the answer returns an error.
+		if errors.Is(err, ErrQuestionAnsweredElsewhere) {
+			n.notifier.Notify()
+		}
 		return nil, err
 	}
 	n.notifier.Notify()

@@ -414,6 +414,7 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 	if withControls && len(options) > 0 {
 		content.AskTool = AskUserQuestionTool
 		content.Options = options
+		content.QuestionText = ask.Questions[0].Question
 		// ⚠️ The cardinality travels with the options. Without it the board
 		// renders a pick-one list and the arm sends a single digit into a
 		// multi-select menu, where that digit only toggles a box and never

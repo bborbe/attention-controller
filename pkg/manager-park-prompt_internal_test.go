@@ -177,31 +177,22 @@ var _ = Describe("manager park prompt", func() {
 
 	// The park card carries the same question id the hook card for the same
 	// question carries, so the store can close the twin when one card is
-	// answered.
+	// answered — but only when the record's open question is provably the
+	// pending AskUserQuestion (same session, exact question text).
 	Describe("parkPrompt question id", func() {
-		It("stamps the session record's open question id on a question park", func() {
+		parkPrompt := func(record SessionRecord) managerParkContent {
 			transcripts := &fakeTranscriptReader{
 				pathBySess: map[string]string{"s1": "/tmp/s1.jsonl"},
 				pendingToolInput: map[string]PendingToolInput{
 					"s1": {Name: AskUserQuestionTool, Input: askInput},
 				},
 			}
-			records := &parkPromptSessionRecordStore{
-				record: SessionRecord{
-					SessionID: "s1",
-					Question: &SessionRecordQuestion{
-						ID:   "question-1",
-						Kind: ChoiceSessionRecordQuestionKind,
-					},
-				},
-				found: true,
-			}
+			records := &parkPromptSessionRecordStore{record: record, found: true}
 			source := &managerTranscriptSource{
 				transcripts:    transcripts,
 				sessionRecords: records,
 			}
-
-			content := source.parkPrompt(
+			return source.parkPrompt(
 				context.Background(),
 				"/tmp/s1.jsonl",
 				"s1",
@@ -209,35 +200,53 @@ var _ = Describe("manager park prompt", func() {
 				"registry:waiting",
 				map[string]struct{}{},
 			)
+		}
+
+		It("stamps the session record's open question id when the text matches exactly", func() {
+			content := parkPrompt(SessionRecord{
+				SessionID: "s1",
+				Question: &SessionRecordQuestion{
+					ID:   "question-1",
+					Kind: ChoiceSessionRecordQuestionKind,
+					Text: "Which fix ships first?",
+				},
+			})
 
 			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
 			Expect(content.QuestionID).To(Equal("question-1"))
 		})
 
-		It("leaves the question id empty when the record names no open question", func() {
-			transcripts := &fakeTranscriptReader{
-				pathBySess: map[string]string{"s1": "/tmp/s1.jsonl"},
-				pendingToolInput: map[string]PendingToolInput{
-					"s1": {Name: AskUserQuestionTool, Input: askInput},
+		It("leaves the question id empty when the record's question text differs", func() {
+			content := parkPrompt(SessionRecord{
+				SessionID: "s1",
+				Question: &SessionRecordQuestion{
+					ID:   "question-1",
+					Kind: ChoiceSessionRecordQuestionKind,
+					Text: "A different question",
 				},
-			}
-			records := &parkPromptSessionRecordStore{
-				record: SessionRecord{SessionID: "s1"},
-				found:  true,
-			}
-			source := &managerTranscriptSource{
-				transcripts:    transcripts,
-				sessionRecords: records,
-			}
+			})
 
-			content := source.parkPrompt(
-				context.Background(),
-				"/tmp/s1.jsonl",
-				"s1",
-				ManagerGateGated,
-				"registry:waiting",
-				map[string]struct{}{},
-			)
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.QuestionID).To(BeEmpty(),
+				"a wrong id would close a card of a different question")
+		})
+
+		It("leaves the question id empty when the record belongs to another session", func() {
+			content := parkPrompt(SessionRecord{
+				SessionID: "other-session",
+				Question: &SessionRecordQuestion{
+					ID:   "question-1",
+					Kind: ChoiceSessionRecordQuestionKind,
+					Text: "Which fix ships first?",
+				},
+			})
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.QuestionID).To(BeEmpty())
+		})
+
+		It("leaves the question id empty when the record names no open question", func() {
+			content := parkPrompt(SessionRecord{SessionID: "s1"})
 
 			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
 			Expect(content.QuestionID).To(BeEmpty())
