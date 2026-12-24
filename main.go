@@ -1460,7 +1460,7 @@ func (a *application) addInProcessJobs(
 	claims pkg.ClaimStore,
 ) error {
 	if a.ProbeMode {
-		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims)
+		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims, sessionLedger)
 		return nil
 	}
 	runner.Add(ctx, pkg.NewMetricsPushJob(
@@ -1620,7 +1620,7 @@ func (a *application) addAttentionWatcherJobs(
 	// both back so the menu arm wires the same instances.
 	signaller, headless := addAnswerDeliveryArms(
 		ctx, runner, store, wrapper, provenance, carrier, claims,
-		pkg.NewTranscriptReader(transcriptRoot), notifier, a.deliveryWaker,
+		pkg.NewTranscriptReader(transcriptRoot), sessionLedger, notifier, a.deliveryWaker,
 	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
