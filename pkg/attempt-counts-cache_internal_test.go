@@ -103,4 +103,31 @@ var _ = Describe("attemptCountsCache invalidation by close writers", func() {
 			ContainSubstring("question ended before the answer was delivered"),
 		)
 	})
+
+	It("reflects the operator-dismissal close writer's new reason on the next read", func() {
+		gate, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionID),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + sessionID),
+			DedupKey:        "attempt-counts-cache-dismissal",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		// Prime the cache before the dismissal writes the count reason.
+		_, err = store.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+
+		closed, err := store.Close(ctx, gate.ItemID, "attention-board", nil)
+		Expect(err).To(BeNil())
+		Expect(closed.State).To(Equal(ClosedState))
+
+		after, err := store.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(after[gate.ItemID].LastReason).To(
+			ContainSubstring("operator dismissed a permission gate"),
+			"the dismissal close writer invalidated the cached attempt-count population",
+		)
+	})
 })

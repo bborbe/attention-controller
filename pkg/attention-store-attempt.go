@@ -6,7 +6,6 @@ package pkg
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"time"
 
@@ -149,17 +148,6 @@ func (a *attentionStore) recordAttempt(
 		TargetSession: targetSession,
 		ExecutedBy:    executedBy,
 	}
-	// ⚠️ The identical-repeat skip runs BEFORE the write transaction: an Update
-	// that commits nothing still writes a meta page and fdatasyncs, so checking
-	// inside the closure would save the JSON write but not the cost that matters.
-	// A delivery arm retrying in a loop (claude-wrapper posts park-gone up to
-	// five times per item, and a settled item's retries keep arriving) paid a
-	// full commit for each identical repeat.
-	if existing, skip, err := a.unchangedAttempt(ctx, &attempt, expectedAnsweredAt); err != nil {
-		return nil, errors.Wrap(ctx, err, "check attempt unchanged failed")
-	} else if skip {
-		return existing, nil
-	}
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.recordAttemptTx(ctx, tx, itemID, &attempt, expectedAnsweredAt)
 	})
@@ -247,94 +235,6 @@ func (a *attentionStore) recordAttemptTx(
 		return errors.Wrap(ctx, err, "add delivery attempt failed")
 	}
 	return nil
-}
-
-// unchangedAttempt reports whether the incoming attempt is an identical repeat
-// of the record already stored, from one short read transaction — the check
-// that keeps the repeat from opening a write transaction at all.
-//
-// ⚠️ The answer compare-and-set/refusal guard runs FIRST, in the same read
-// transaction. A receipt bound to a superseded answer must still be refused
-// (ErrAnswerSuperseded, and its refusal trail written) even when its payload
-// matches the stored record, and a closed card's watcher marker must still take
-// the guard's skip path. Only a write the guard would accept may take the fast
-// path; anything else falls through to the write transaction so the guard
-// produces its own error or skip.
-func (a *attentionStore) unchangedAttempt(
-	ctx context.Context,
-	incoming *DeliveryAttempt,
-	expectedAnsweredAt *libtime.DateTime,
-) (*DeliveryAttempt, bool, error) {
-	var (
-		existing *DeliveryAttempt
-		skip     bool
-	)
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, itemErr := a.store.Get(ctx, tx, incoming.ItemID.String())
-		if itemErr != nil {
-			// The write path reports not-found and read errors unchanged.
-			return nil
-		}
-		guardSkip, guardErr := attemptGuard(ctx, item, incoming.Carrier, expectedAnsweredAt)
-		if guardErr != nil || guardSkip {
-			// The write path produces the refusal or the guard's skip.
-			return nil
-		}
-		prev, prevErr := a.existingAttempt(ctx, tx, incoming.ItemID)
-		if prevErr != nil {
-			return prevErr
-		}
-		if prev == nil {
-			return nil
-		}
-		// ⚠️ The stored record must belong to the CURRENT answer: a record
-		// written before the item was last answered is ignored by the retry
-		// backoff and per-answer freshness checks (`retryDue` treats
-		// AttemptedAt < AnsweredAt as due). After a reopen + re-answer an
-		// identical repeat must write to refresh AttemptedAt, never skip.
-		if item.AnsweredAt != nil && prev.AttemptedAt.Time().Before(item.AnsweredAt.Time()) {
-			return nil
-		}
-		next := *incoming
-		carrySettlement(prev, &next, incoming.Outcome)
-		carryHold(prev, &next, incoming.Outcome)
-		carryAcceptance(prev, &next)
-		skip = attemptRecordUnchanged(prev, &next)
-		if skip {
-			existing = prev
-			logSettledKept(incoming.ItemID, incoming.Carrier, &next, incoming.Outcome)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if !skip {
-		return nil, false, nil
-	}
-	return existing, true, nil
-}
-
-// attemptRecordUnchanged reports whether writing next would store a record
-// semantically identical to existing: every field that carries a fact (carrier,
-// outcome, reason, target, executor, settlement, hold, acceptance) is equal.
-// AttemptID and AttemptedAt are excluded — they are the write's own identity
-// and timestamp, and a repeat with nothing new to say is exactly what this
-// skip exists to drop. The caller checks separately that the stored
-// AttemptedAt is not older than the item's current answer (see
-// unchangedAttempt), so a post-reopen repeat still writes.
-func attemptRecordUnchanged(existing *DeliveryAttempt, next *DeliveryAttempt) bool {
-	if existing == nil {
-		return false
-	}
-	return existing.Carrier == next.Carrier &&
-		existing.Outcome == next.Outcome &&
-		existing.Reason == next.Reason &&
-		existing.TargetSession == next.TargetSession &&
-		existing.ExecutedBy == next.ExecutedBy &&
-		reflect.DeepEqual(existing.Settled, next.Settled) &&
-		reflect.DeepEqual(existing.Held, next.Held) &&
-		reflect.DeepEqual(existing.Accepted, next.Accepted)
 }
 
 // validateFailedAttempt refuses a `failed` outcome with no reason.
