@@ -67,9 +67,15 @@ func NewAttentionStore(
 		parks: libkv.NewStoreTx[string, DeliveryPark](
 			deliveryParkBucketName,
 		),
-		pendingDeliveries: libkv.NewStoreTx[string, PendingDelivery](
-			pendingDeliveryBucketName,
-		),
+		// The watcher's snapshot reads this population on every rebuild; the
+		// cache keeps that from re-decoding a bucket that changes only on a park
+		// write. See deliveryParksCache.
+		parksCache:        newDeliveryParksCache(),
+		pendingDeliveries: newTrackedPendingDeliveries(),
+		// The watcher's expiry pass reads this population every two seconds; the
+		// cache keeps that from re-decoding a bucket that keeps terminal records
+		// for seven days. See pendingDeliveriesCache.
+		pendingDeliveriesCache: newPendingDeliveriesCache(),
 		// The live-invocation claim, read inside the answer's own transaction so
 		// admission and the write cannot be split by a release or an expiry.
 		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
@@ -99,6 +105,11 @@ func NewAttentionStore(
 		// one. Production never replaces this value.
 		evidenceRunner: DefaultEvidenceRunner,
 	}
+	// ⚠️ Wrapped after the literal so the cache and the tracked pending store
+	// exist before any Update can fire the commit hook. The hook invalidates the
+	// pending-delivery cache only after a write that touched the pending bucket
+	// has committed.
+	store.db = newCommitHookDB(db, store.pendingWriteCommitted)
 	for _, option := range options {
 		// A nil option is tolerated, as the previous `...LostAnswerCounter`
 		// variadic tolerated a nil counter: a caller passing nil must not panic
@@ -252,9 +263,19 @@ type attentionStore struct {
 	// attemptCountsCache holds the decoded population so the watcher's
 	// every-two-seconds read does not re-decode the whole bucket. Every writer
 	// that changes a count invalidates it. See attemptCountsCache.
-	attemptCountsCache     *attemptCountsCache
-	parks                  libkv.StoreTx[string, DeliveryPark]
-	pendingDeliveries      libkv.StoreTx[string, PendingDelivery]
+	attemptCountsCache *attemptCountsCache
+	parks              libkv.StoreTx[string, DeliveryPark]
+	// parksCache holds the decoded park population so the watcher's snapshot
+	// rebuild does not re-scan the bucket. Every park writer invalidates it.
+	// See deliveryParksCache.
+	parksCache *deliveryParksCache
+	// pendingDeliveries is wrapped so a write marks the cache dirty; the DB
+	// wrapper invalidates the cache once the enclosing transaction commits.
+	pendingDeliveries *trackedPendingDeliveries
+	// pendingDeliveriesCache holds the decoded population so the watcher's
+	// two-second expiry pass does not re-decode the whole bucket. See
+	// pendingDeliveriesCache.
+	pendingDeliveriesCache *pendingDeliveriesCache
 	pendingWakes           libkv.StoreTx[string, pendingWakeRecord]
 	claims                 libkv.StoreTx[string, Claim]
 	answerClaims           libkv.StoreTx[string, AnswerClaim]
