@@ -43,13 +43,18 @@ func hasRecordedOutcome(report *DeliveryReport) bool {
 //
 //   - the transcript holds the typed line → the delivery landed; record it
 //     DELIVERED, settle the card and clear the intent; no keystroke is typed;
-//   - the transcript lacks the line → record it NOT DELIVERED (a failed
-//     attempt), clear the intent, and only then let the caller resend.
+//   - the transcript lacks the line and has NOT yet moved past the
+//     transcript-lag window from the intent's byte mark → WAIT: the harness
+//     appends asynchronously, so a line submitted just before the restart may
+//     still be on its way; nothing is recorded and nothing is typed;
+//   - the transcript has moved past the lag window and lacks the line → record
+//     it NOT DELIVERED (a failed attempt), clear the intent, and only then let
+//     the caller resend.
 //
 // It returns true when the caller must NOT deliver this cycle: the answer was
-// proven delivered, or the intent could not be read or recorded (fail closed —
-// never resend without the record). It returns false when the caller may
-// proceed to deliver.
+// proven delivered, the transcript is still within its lag window, or the
+// intent could not be read or recorded (fail closed — never resend without the
+// record). It returns false when the caller may proceed to deliver.
 func (j *attentionWatcherJob) reconcileSubmitIntent(
 	ctx context.Context,
 	item Item,
@@ -89,6 +94,13 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 		}
 		return true
 	}
+	// ⚠️ Absence of the line is proof only once the transcript has moved past
+	// the transcript-lag window from the intent's byte mark. Inside that window
+	// the harness may simply not have flushed the line yet: recording it failed
+	// here would type a second copy of an answer that already landed.
+	if j.submitIntentTranscriptBehind(sessionID, intent) {
+		return true
+	}
 	if _, err := j.store.RecordAttemptWithReason(
 		ctx, item.ItemID, attentionWatcherCarrier, FailedOutcome,
 		"submit intent reconciled: not delivered — the transcript does not hold the typed line",
@@ -103,6 +115,24 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	}
 	j.clearSubmitIntent(ctx, item.ItemID)
 	return false
+}
+
+// submitIntentTranscriptBehind reports whether the transcript is still within
+// the lag window past the intent's byte mark, where the line's absence proves
+// nothing. With no byte mark or no readable transcript size the absence cannot
+// be proven either, so the caller waits rather than resending.
+func (j *attentionWatcherJob) submitIntentTranscriptBehind(
+	sessionID string,
+	intent *SubmitIntent,
+) bool {
+	if !intent.HasOffset {
+		return true
+	}
+	nowAt, ok := j.transcripts.Offset(sessionID)
+	if !ok {
+		return true
+	}
+	return nowAt-intent.Offset < transcriptLagBytes
 }
 
 // submitIntentSince returns the byte mark the transcript check starts from.

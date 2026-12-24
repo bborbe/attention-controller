@@ -137,6 +137,9 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 
 	It("records it not delivered before resending when the transcript lacks the line", func() {
 		item, line := pushAnsweredAndSeedIntent()
+		// The transcript has moved past the lag window from the intent's byte
+		// mark and still lacks the line: absence is proof of a non-delivery.
+		transcript.offsets[intentReconcileSessionID] = transcriptLagBytes
 		// What the store holds at the moment the resend's Enter lands. The job
 		// records its outcome only after TypeIntoPane returns, so anything
 		// recorded here was written BEFORE the resend.
@@ -166,6 +169,39 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		settled, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
 		Expect(settled.State).To(Equal(AnsweredState))
+	})
+
+	// ⚠️ A restart right after Enter: the line is not in the transcript YET
+	// because the harness appends asynchronously. Inside the transcript-lag
+	// window absence proves nothing — the answer WAITS: nothing recorded,
+	// nothing typed. Only once the transcript has moved past the lag window
+	// without the line is the intent recorded not delivered and resent.
+	It("waits while the transcript is still within the lag window, then reconciles", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		// offsets starts at 100 and the intent at 0: inside the 64 KiB lag window.
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(),
+			"a transcript still inside the lag window must not trigger a resend")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(NeverAttemptedStatus),
+			"nothing is recorded while waiting: status %q", report.Status)
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil(), "the intent stays until the evidence decides")
+
+		// The transcript moves past the lag window and still lacks the line.
+		transcript.offsets[intentReconcileSessionID] = transcriptLagBytes
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).NotTo(BeEmpty(),
+			"past the lag window the not-delivered record is written and the line resent")
+		report, err = store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"after the resend the recorded outcome: %q", report.Outcome)
 	})
 
 	It("leaves a recorded-outcome intent to the carrier's uncertain path (no reconcile)", func() {
