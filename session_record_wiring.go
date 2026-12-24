@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -73,9 +74,7 @@ func registerSessionRecordRoutes(
 func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
-	tokens *handler.ChildTokenRegistry,
-	recordStore pkg.SessionRecordService,
-	recordNotifier pkg.AttentionChangeNotifier,
+	deps storeDeps,
 ) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
 	if err != nil {
@@ -87,13 +86,39 @@ func (a *application) addSessionSurfaces(
 	// so a writer retrying forever cannot fill the service log.
 	registerSessionRecordRoutes(
 		router,
-		recordStore,
-		recordNotifier,
+		deps.sessionRecords,
+		deps.sessionRecordNotifier,
 		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
-		tokens,
+		deps.childTokens,
 		handler.NewSessionRefusalSamplers(nil),
 	)
-	return heartbeatStore, recordStore, window, nil
+	return heartbeatStore, deps.sessionRecords, window, nil
+}
+
+// createStoreLedgerAndRecords builds the ONE session-ledger store and the
+// session-record store the attention store reads.
+//
+// ⚠️ The ledger store is built here so the attention store and the HTTP server
+// share it: a second instance would carry a second ledgerListCache — a second
+// retained copy of every encoded row (measured 2026-12-11: `bytes.Clone` 42.79
+// MB across two caches). The session-record store is built BEFORE the attention
+// store because the owner-tier resolver the store carries reads role and owner
+// from the record.
+func (a *application) createStoreLedgerAndRecords(
+	ctx context.Context,
+	db libkv.DB,
+) (pkg.SessionLedgerStore, pkg.SessionRecordService, pkg.AttentionChangeNotifier, error) {
+	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
+	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
+	sessionRecords, sessionRecordNotifier, err := a.createSessionRecordStoreOnly(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return ledger, sessionRecords, sessionRecordNotifier, nil
 }
 
 // newChildTokenRegistry loads the child-token bindings a previous process

@@ -591,32 +591,6 @@ func (a *application) createStoreDeps(
 	}, nil
 }
 
-// createStoreLedgerAndRecords builds the ONE session-ledger store and the
-// session-record store the attention store reads.
-//
-// ⚠️ The ledger store is built here so the attention store and the HTTP server
-// share it: a second instance would carry a second ledgerListCache — a second
-// retained copy of every encoded row (measured 2026-12-11: `bytes.Clone` 42.79
-// MB across two caches). The session-record store is built BEFORE the attention
-// store because the owner-tier resolver the store carries reads role and owner
-// from the record.
-func (a *application) createStoreLedgerAndRecords(
-	ctx context.Context,
-	db libkv.DB,
-) (pkg.SessionLedgerStore, pkg.SessionRecordService, pkg.AttentionChangeNotifier, error) {
-	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
-	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
-	sessionRecords, sessionRecordNotifier, err := a.createSessionRecordStoreOnly(ctx)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return ledger, sessionRecords, sessionRecordNotifier, nil
-}
-
 // createAttentionStore builds the attention store.
 //
 // ⚠️ Two values here resolve recorded schema silences rather than reading them
@@ -1278,7 +1252,7 @@ func (a *application) createHTTPServer(
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
 
-		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps.childTokens, deps.sessionRecords, deps.sessionRecordNotifier)
+		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps)
 		if err != nil {
 			return err
 		}
@@ -1657,7 +1631,9 @@ func (a *application) addAttentionWatcherJobs(
 		writer,
 		pkg.MenuAnswerInterval,
 		pkg.WithMenuAnswerHeadlessDelivery(headless),
-		pkg.WithMenuAnswerSocketDelivery(pkg.NewMenuSocketDeliverer(writer, pkg.DefaultMenuSocketStateDir())),
+		pkg.WithMenuAnswerSocketDelivery(
+			pkg.NewMenuSocketDeliverer(writer, pkg.DefaultMenuSocketStateDir()),
+		),
 		pkg.WithMenuAnswerSignaller(signaller),
 	).Run)
 	// ⚠️ An empty wrapper URL leaves the arm unregistered rather than failing
