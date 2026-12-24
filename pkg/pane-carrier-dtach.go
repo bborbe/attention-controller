@@ -79,6 +79,20 @@ func (c *paneCarrier) dtachFallbackSocket(
 	return s, found, false
 }
 
+// DtachFallbackSocket exposes the dtach fallback decision to the menu arm: it
+// returns a socket only when the pane refusal is the "tty present but no pane"
+// shape a dtach socket can carry (found), reports a failed lookup so the caller
+// retries, and leaves every other refusal (a malformed target, a tty-less
+// session) as not-wrapped.
+func (c *paneCarrier) DtachFallbackSocket(
+	ctx context.Context,
+	verdict DeliveryVerdict,
+	why string,
+	sessionID string,
+) (socket string, ok bool, failed bool) {
+	return c.dtachFallbackSocket(ctx, verdict, why, sessionID)
+}
+
 // typeIntoDtach carries the answer through a dtach-wrapped session's socket.
 //
 // ⚠️ The safety gate runs BEFORE every socket write. A busy turn or an open menu
