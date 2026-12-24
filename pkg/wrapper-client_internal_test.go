@@ -323,9 +323,73 @@ var _ = Describe("claude wrapper client", func() {
 			Expect(messages).To(Equal(2))
 		})
 
-		It("sends the turn when the resume reports the session is already live", func() {
-			// ErrSessionLive: something else brought it back between the failed
-			// message and this resume. The session is there, so the turn goes in.
+		It("retries when the resume reports another resume is already in flight", func() {
+			// A 409 naming an in-flight resume is transient: the other resume is
+			// starting the child, so the next cycle can post the turn. No second
+			// message is posted while the child is not there yet.
+			messages := 0
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/1.0/sessions" {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusConflict)
+						_, _ = w.Write([]byte(
+							`{"error":{"code":"Conflict","message":"session \"` + sessionID +
+								`\" is already being resumed"}}`,
+						))
+						return
+					}
+					messages++
+					w.WriteHeader(http.StatusNotFound)
+				}),
+			)
+			defer server.Close()
+
+			verdict, reason := messageDeliverer(server.URL).
+				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("live again"))
+			Expect(messages).To(Equal(1))
+		})
+
+		It(
+			"refuses with the wrapper's reason when the resume is refused for a foreign-live session",
+			func() {
+				// Measured 2026-12-23 on a headless session: the session is live on
+				// the heartbeat/registry union but is not a child this daemon holds,
+				// so the message answers 404 and the resume answers 409
+				// ErrSessionLive. Treating that 409 as "live again" retried the
+				// message every cycle until the question closed. It must fail closed
+				// and carry the wrapper's own reason.
+				const wrapperReason = "session 11111111 is live on the heartbeat endpoint " +
+					"but is not a session this daemon holds — resuming it would put two writers on one conversation"
+				messages := 0
+				server := httptest.NewServer(
+					http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/api/1.0/sessions" {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusConflict)
+							_, _ = w.Write([]byte(
+								`{"error":{"code":"Conflict","message":"` + wrapperReason + `"}}`,
+							))
+							return
+						}
+						messages++
+						w.WriteHeader(http.StatusNotFound)
+					}),
+				)
+				defer server.Close()
+
+				verdict, reason := messageDeliverer(server.URL).
+					DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				Expect(verdict).To(Equal(DeliveryRefuse))
+				Expect(reason).To(ContainSubstring("resume refused"))
+				Expect(reason).To(ContainSubstring("is live on the heartbeat endpoint"))
+				Expect(messages).To(Equal(1))
+			},
+		)
+
+		It("refuses when a 409 resume carries no error body", func() {
 			messages := 0
 			server := httptest.NewServer(
 				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -334,18 +398,40 @@ var _ = Describe("claude wrapper client", func() {
 						return
 					}
 					messages++
-					if messages == 1 {
-						w.WriteHeader(http.StatusNotFound)
-						return
-					}
-					w.WriteHeader(http.StatusAccepted)
+					w.WriteHeader(http.StatusNotFound)
 				}),
 			)
 			defer server.Close()
 
-			verdict, _ := messageDeliverer(server.URL).
+			verdict, reason := messageDeliverer(server.URL).
 				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
-			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(verdict).To(Equal(DeliveryRefuse))
+			Expect(reason).To(ContainSubstring("409"))
+			Expect(messages).To(Equal(1))
+		})
+
+		It("refuses when the resumed session still answers 404 to the message", func() {
+			// A 2xx resume starts the child under the resumed id, so the message
+			// answering 404 again means no deliverable child exists. Retrying it
+			// every cycle is the loss this closes: fail closed with the reason.
+			messages := 0
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/1.0/sessions" {
+						w.WriteHeader(http.StatusCreated)
+						return
+					}
+					messages++
+					w.WriteHeader(http.StatusNotFound)
+				}),
+			)
+			defer server.Close()
+
+			verdict, reason := messageDeliverer(server.URL).
+				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+			Expect(verdict).To(Equal(DeliveryRefuse))
+			Expect(reason).To(ContainSubstring("resumed but the message answered 404"))
+			Expect(messages).To(Equal(2))
 		})
 
 		It("retries when the wrapper cannot be reached", func() {
