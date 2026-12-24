@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.1
 
 - fix: **a headless answer whose resume is refused, or whose message still answers 404 after a resume, fails closed with the wrapper's reason instead of retrying every cycle until the question closes.** `DeliverMessage` read every 409 from `POST /api/1.0/sessions` as "the session is live again" and re-posted the message; but the wrapper returns 409 (`ErrSessionLive`) for a session that is held, held by a live process, or live on the heartbeat/registry union while not being a child that daemon holds — where the message route keeps answering 404 forever. Measured 2026-12-23 on a headless session: attempts 1–6 all logged "resumed but the message answered 404" until the question ended. `resumeSession` now reads the wrapper's error body, retries only the transient 409s ("already being resumed", "still running"), and refuses the rest with the wrapper's own message; a 404/410 after an accepted resume is refused with a reason naming the absent child. Tests: `pkg/wrapper-client_internal_test.go`. Change set: `pkg/wrapper-client.go`, `pkg/wrapper-client_internal_test.go`, `CHANGELOG.md`. Task: c40d2dc6-2136-4b55-b976-8b8a9a573b24
 
