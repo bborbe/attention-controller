@@ -263,6 +263,11 @@ func (a *attentionStore) markIndexesBuilt(ctx context.Context, tx libkv.Tx) erro
 		{a.answeredIndex, answeredIndexMarkerKey, "answered"},
 		{a.answeredByProducerIndex, answeredByProducerIndexMarkerKey, "answered-by-producer"},
 		{a.answeredAtIndex, answeredAtIndexMarkerKey, "answered-at"},
+		{
+			a.historyByProducerIndex,
+			historyByProducerIndexMarkerKey,
+			"history-by-producer",
+		},
 	} {
 		if err := index.store.Add(ctx, tx, index.key, Item{}); err != nil {
 			return errors.Wrapf(ctx, err, "mark %s index built failed", index.name)
@@ -347,9 +352,15 @@ func (a *attentionStore) reconcileIndexes(
 			}
 		}
 	}
-	return a.reconcileIndex(
+	if err := a.reconcileIndex(
 		ctx, tx, a.historyIndex, "history", item, true, timeOrderedIndexKey,
-	)
+	); err != nil {
+		return err
+	}
+	// ⚠️ The producer-keyed history index shares the history index's properties:
+	// every item belongs, and its key is derived from CreatedAt (which
+	// `updateExistingIfLive` rewrites), so a moved key must be removed too.
+	return a.reconcileHistoryByProducerIndex(ctx, tx, item, previous)
 }
 
 // reconcileIndex adds the item to index when it belongs there and removes it
@@ -474,6 +485,15 @@ func (a *attentionStore) removeIndexEntry(
 		); err != nil {
 			return err
 		}
+	}
+	if err := a.removeIndexKey(
+		ctx,
+		tx,
+		a.historyByProducerIndex,
+		historyByProducerIndexKey(item.ProducerID, *item),
+		"history-by-producer",
+	); err != nil {
+		return err
 	}
 	return a.removeIndexKey(ctx, tx, a.historyIndex, timeOrderedIndexKey(key, *item), "history")
 }
