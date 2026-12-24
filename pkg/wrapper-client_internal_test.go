@@ -15,6 +15,13 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// resumeCwdAt returns a resume cwd resolver that always answers cwd.
+func resumeCwdAt(cwd string) ResumeCwdFunc {
+	return func() ResumeCwdResult {
+		return ResumeCwdResult{Cwd: cwd, Verdict: DeliveryOK}
+	}
+}
+
 var _ = Describe("claude wrapper client", func() {
 	const sessionID = "11111111-2222-3333-4444-555555555555"
 
@@ -256,7 +263,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, reason := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryOK))
 			Expect(reason).To(ContainSubstring("message delivered"))
 			Expect(path).To(Equal("/api/1.0/sessions/" + sessionID + "/message"))
@@ -289,7 +296,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, reason := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace/attention-controller", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace/attention-controller"), "the answer")
 			Expect(verdict).To(Equal(DeliveryOK))
 			Expect(reason).To(ContainSubstring("resumed and delivered"))
 			Expect(resumes).To(Equal([]map[string]string{{
@@ -318,7 +325,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, _ := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryOK))
 			Expect(messages).To(Equal(2))
 		})
@@ -346,7 +353,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, reason := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("live again"))
 			Expect(messages).To(Equal(1))
@@ -381,7 +388,7 @@ var _ = Describe("claude wrapper client", func() {
 				defer server.Close()
 
 				verdict, reason := messageDeliverer(server.URL).
-					DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+					DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 				Expect(verdict).To(Equal(DeliveryRefuse))
 				Expect(reason).To(ContainSubstring("resume refused"))
 				Expect(reason).To(ContainSubstring("is live on the heartbeat endpoint"))
@@ -404,7 +411,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, reason := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryRefuse))
 			Expect(reason).To(ContainSubstring("409"))
 			Expect(messages).To(Equal(1))
@@ -428,7 +435,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, reason := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryRefuse))
 			Expect(reason).To(ContainSubstring("resumed but the message answered 404"))
 			Expect(messages).To(Equal(2))
@@ -444,7 +451,7 @@ var _ = Describe("claude wrapper client", func() {
 			server.Close()
 
 			verdict, reason := messageDeliverer(url).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("unreachable"))
 		})
@@ -458,7 +465,7 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, reason := messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "the answer")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("409"))
 		})
@@ -472,11 +479,11 @@ var _ = Describe("claude wrapper client", func() {
 			defer server.Close()
 
 			verdict, _ := messageDeliverer(server.URL).
-				DeliverMessage(ctx, "not-a-uuid", "/workspace", "the answer")
+				DeliverMessage(ctx, "not-a-uuid", resumeCwdAt("/workspace"), "the answer")
 			Expect(verdict).To(Equal(DeliveryRefuse))
 
 			verdict, _ = messageDeliverer(server.URL).
-				DeliverMessage(ctx, sessionID, "/workspace", "  ")
+				DeliverMessage(ctx, sessionID, resumeCwdAt("/workspace"), "  ")
 			Expect(verdict).To(Equal(DeliveryRefuse))
 		})
 	})

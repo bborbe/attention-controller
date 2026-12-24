@@ -69,9 +69,13 @@ func addAttentionWatcherDeliveryJob(
 // arms, so the vocabulary and the in-process dedupe map are shared.
 //
 // ⚠️ The headless delivery arm carries an answer into a session with no pane,
-// which is the normal shape for every `sdk-cli` worker. Its cwd and task come from
-// the item's own provenance, resolved through the SAME resolver the board renders
-// from, so the turn cannot name a task the board does not show.
+// which is the normal shape for every `sdk-cli` worker. Its task comes from the
+// item's own provenance, resolved through the SAME resolver the board renders
+// from, so the turn cannot name a task the board does not show. Its resume cwd
+// and mode come from the spawn ledger (the wrapper removes a dead session's
+// record at adoption), read only when the wrapper must actually resume; the
+// transcript's last entrypoint must be `sdk-cli`, guarding a session later
+// opened as a tab.
 func addAnswerDeliveryArms(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
@@ -81,6 +85,7 @@ func addAnswerDeliveryArms(
 	carrier pkg.PaneCarrier,
 	claims pkg.ClaimStore,
 	transcripts pkg.TranscriptReader,
+	ledger pkg.SessionLedgerStore,
 	notifier pkg.AttentionChangeNotifier,
 	waker *pkg.AttentionDeliveryWaker,
 ) (pkg.AnsweredSignaller, pkg.HeadlessAnswerDeliverer) {
@@ -91,6 +96,8 @@ func addAnswerDeliveryArms(
 		pkg.NewProvenanceAnswerContext(provenance),
 		libtime.NewCurrentDateTime(),
 		pkg.WithHeadlessAnswerSignaller(signaller),
+		pkg.WithHeadlessAnswerLedger(ledger),
+		pkg.WithHeadlessAnswerTranscripts(transcripts),
 	)
 	addAttentionWatcherDeliveryJob(
 		ctx, runner, store, carrier, headless, signaller, claims, transcripts,
