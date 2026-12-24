@@ -52,6 +52,7 @@ func NewAttentionJumpHandler(
 	store pkg.AttentionStore,
 	provenance pkg.ProvenanceResolver,
 	activator pkg.PaneActivator,
+	sessions pkg.SessionJumper,
 ) http.Handler {
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
@@ -79,6 +80,21 @@ func NewAttentionJumpHandler(
 				// rule noJumpReason follows.
 				resolved := provenance.Resolve(ctx, pkg.Items{*item})[item.ItemID]
 				pane := jumpPane(resolved)
+				if pane == "" && resolved.JumpSessionID != "" {
+					// No WezTerm pane shows the session: the wrapper looks for its tab
+					// in the other terminals. jumpURL offers the control on this same
+					// condition.
+					if err := sessions.JumpSession(ctx, resolved.JumpSessionID); err != nil {
+						glog.V(2).Infof("jump session %s failed: %v", resolved.JumpSessionID, err)
+						return libhttp.WrapWithCode(
+							errors.Wrap(ctx, err, "jump failed"),
+							libhttp.ErrorCodeInternal,
+							http.StatusBadGateway,
+						)
+					}
+					resp.WriteHeader(http.StatusNoContent)
+					return nil
+				}
 				if pane == "" {
 					return libhttp.WrapWithCode(
 						errors.New(ctx, "item has no resolvable pane"),

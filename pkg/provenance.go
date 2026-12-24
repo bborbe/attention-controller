@@ -70,6 +70,11 @@ type Provenance struct {
 	// its control and marks it `unvalidated`, so the operator gets the route back
 	// while the row still states what was and was not confirmed.
 	RecordedPane string
+	// JumpSessionID is the session the board may jump to by id: a registered,
+	// non-headless session for which a readable listing resolved no pane. Its tab
+	// may be open in a terminal that is not WezTerm. Empty in every other case, so
+	// a resolved pane always wins.
+	JumpSessionID string
 	// TaskName is the title of the vault task this item's session is anchored
 	// to, from the task file that records the session. Empty when nothing
 	// resolved.
@@ -702,7 +707,33 @@ func (r *provenanceResolver) Resolve(ctx context.Context, items Items) Provenanc
 			resolved[item.ItemID] = provenance
 		}
 	}
+	addSessionJumps(resolved, items, state)
 	return resolved
+}
+
+// addSessionJumps sets JumpSessionID on every item only a jump by session id can
+// reach. It runs last, because it depends on the resolved pane and mode.
+func addSessionJumps(resolved Provenances, items Items, state hostState) {
+	for _, item := range items {
+		provenance := resolved[item.ItemID]
+		if sessionID := jumpSessionID(item, provenance, state); sessionID != "" {
+			provenance.JumpSessionID = sessionID
+			resolved[item.ItemID] = provenance
+		}
+	}
+}
+
+// jumpSessionID is the item's session when only a jump by session id can reach it,
+// "" otherwise (see Provenance.JumpSessionID).
+func jumpSessionID(item Item, provenance Provenance, state hostState) string {
+	sessionID := sessionIDFromItem(item)
+	if sessionID == "" || provenance.Pane != "" || provenance.Headless || state.panesErr != nil {
+		return ""
+	}
+	if _, registered := state.names[sessionID]; !registered {
+		return ""
+	}
+	return sessionID
 }
 
 // lookupTask resolves the vault task this item's session is anchored to.

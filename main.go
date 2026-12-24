@@ -1209,7 +1209,7 @@ func (a *application) createHTTPServer(
 		// navigation rather than a business call.
 		router.Path("/jump/{itemID}").
 			Methods(http.MethodGet, http.MethodHead).
-			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator))
+			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator, panes))
 		if err := a.registerBoardRoutes(ctx, router, deps, provenance, buildIdentity); err != nil {
 			return err
 		}
