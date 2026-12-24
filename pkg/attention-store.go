@@ -1005,6 +1005,11 @@ type PushRequest struct {
 	// ⚠️ Without this field on the REQUEST the declaration never reaches the
 	// store at all — the same silent drop `Risk` and `AskedAt` document.
 	WorkerMode WorkerMode `json:"worker_mode,omitempty"`
+	// fullPayload is the uncut card text the in-process event ingest sink read
+	// from the producer's event record, carried only for the permission-tier
+	// classifier. It is unexported so no producer can set it over the HTTP push
+	// API (encoding/json ignores it); the stored Payload stays the cut card text.
+	fullPayload Payload
 }
 
 // Validate returns an error when the declaration violates the schema's rules

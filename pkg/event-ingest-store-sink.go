@@ -614,6 +614,19 @@ func (s *StoreEventSink) pushRequest(
 		Payload:         Payload(truncateRunes(payloadDetail, eventIngestPayloadLimit)),
 		AnswerMechanism: answerMechanism,
 	}
+	// ⚠️ The stored payload is cut at eventIngestPayloadLimit, but the
+	// permission-tier classifier must rate the full text the producer wrote.
+	// Carry the uncut detail in-process only when the record is a permission card,
+	// the store would cut it, and the producer's own detail is not already cut at
+	// attnlog.DetailLimit. A detail at or past that limit, an empty detail, or a
+	// short payload leaves the field empty so the store keeps today's capped call
+	// and fails closed to the operator.
+	if record.Kind == "permission" &&
+		record.Detail != "" &&
+		len([]rune(record.Detail)) > eventIngestPayloadLimit &&
+		len([]rune(record.Detail)) < attnlog.DetailLimit {
+		request.fullPayload = Payload(record.Detail)
+	}
 	if record.TS != nil {
 		// The gate's own ask time, forwarded from the hook. Omitted when the
 		// line carries no usable ts — defaulting it to the store's created_at
