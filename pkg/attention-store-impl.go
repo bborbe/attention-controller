@@ -74,6 +74,14 @@ func NewAttentionStore(
 		// The live-invocation claim, read inside the answer's own transaction so
 		// admission and the write cannot be split by a release or an expiry.
 		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
+		// The answer-consumption protocol: a producer's lease on the current
+		// answer generation and the durable receipt that it was consumed.
+		answerClaims: libkv.NewStoreTx[string, AnswerClaim](
+			answerClaimBucketName,
+		),
+		answerConsumptions: libkv.NewStoreTx[string, AnswerConsumption](
+			answerConsumptionBucketName,
+		),
 		pendingWakes: libkv.NewStoreTx[string, pendingWakeRecord](
 			pendingWakeBucketName,
 		),
@@ -265,6 +273,8 @@ type attentionStore struct {
 	pendingDeliveries      libkv.StoreTx[string, PendingDelivery]
 	pendingWakes           libkv.StoreTx[string, pendingWakeRecord]
 	claims                 libkv.StoreTx[string, Claim]
+	answerClaims           libkv.StoreTx[string, AnswerClaim]
+	answerConsumptions     libkv.StoreTx[string, AnswerConsumption]
 	wakeEvents             libkv.StoreTx[string, WakeEvent]
 	db                     libkv.DB
 	itemIDGenerator        ItemIDGenerator

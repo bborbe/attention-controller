@@ -49,6 +49,20 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	AnswerConsumptionForStub        func(context.Context, pkg.ItemID) (*pkg.AnswerConsumption, error)
+	answerConsumptionForMutex       sync.RWMutex
+	answerConsumptionForArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}
+	answerConsumptionForReturns struct {
+		result1 *pkg.AnswerConsumption
+		result2 error
+	}
+	answerConsumptionForReturnsOnCall map[int]struct {
+		result1 *pkg.AnswerConsumption
+		result2 error
+	}
 	AnsweredByProducersJSONStub        func(context.Context, []pkg.ProducerID) ([]byte, error)
 	answeredByProducersJSONMutex       sync.RWMutex
 	answeredByProducersJSONArgsForCall []struct {
@@ -102,6 +116,22 @@ type AttentionStore struct {
 	}
 	bindGateReturnsOnCall map[int]struct {
 		result1 *pkg.Item
+		result2 error
+	}
+	ClaimAnswerStub        func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaimGrant, error)
+	claimAnswerMutex       sync.RWMutex
+	claimAnswerArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.AnswerID
+		arg4 string
+	}
+	claimAnswerReturns struct {
+		result1 *pkg.AnswerClaimGrant
+		result2 error
+	}
+	claimAnswerReturnsOnCall map[int]struct {
+		result1 *pkg.AnswerClaimGrant
 		result2 error
 	}
 	ClearDeliveryParkStub        func(context.Context, pkg.ItemID) error
@@ -212,6 +242,22 @@ type AttentionStore struct {
 	}
 	closeWithReasonReturnsOnCall map[int]struct {
 		result1 *pkg.Item
+		result2 error
+	}
+	ConsumeAnswerStub        func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerConsumption, error)
+	consumeAnswerMutex       sync.RWMutex
+	consumeAnswerArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.AnswerID
+		arg4 string
+	}
+	consumeAnswerReturns struct {
+		result1 *pkg.AnswerConsumption
+		result2 error
+	}
+	consumeAnswerReturnsOnCall map[int]struct {
+		result1 *pkg.AnswerConsumption
 		result2 error
 	}
 	DeliveryStub        func(context.Context, pkg.ItemID) (*pkg.DeliveryReport, error)
@@ -1176,6 +1222,71 @@ func (fake *AttentionStore) AnswerReturnsOnCall(i int, result1 *pkg.Item, result
 	}{result1, result2}
 }
 
+func (fake *AttentionStore) AnswerConsumptionFor(arg1 context.Context, arg2 pkg.ItemID) (*pkg.AnswerConsumption, error) {
+	fake.answerConsumptionForMutex.Lock()
+	ret, specificReturn := fake.answerConsumptionForReturnsOnCall[len(fake.answerConsumptionForArgsForCall)]
+	fake.answerConsumptionForArgsForCall = append(fake.answerConsumptionForArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+	}{arg1, arg2})
+	stub := fake.AnswerConsumptionForStub
+	fakeReturns := fake.answerConsumptionForReturns
+	fake.recordInvocation("AnswerConsumptionFor", []interface{}{arg1, arg2})
+	fake.answerConsumptionForMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) AnswerConsumptionForCallCount() int {
+	fake.answerConsumptionForMutex.RLock()
+	defer fake.answerConsumptionForMutex.RUnlock()
+	return len(fake.answerConsumptionForArgsForCall)
+}
+
+func (fake *AttentionStore) AnswerConsumptionForCalls(stub func(context.Context, pkg.ItemID) (*pkg.AnswerConsumption, error)) {
+	fake.answerConsumptionForMutex.Lock()
+	defer fake.answerConsumptionForMutex.Unlock()
+	fake.AnswerConsumptionForStub = stub
+}
+
+func (fake *AttentionStore) AnswerConsumptionForArgsForCall(i int) (context.Context, pkg.ItemID) {
+	fake.answerConsumptionForMutex.RLock()
+	defer fake.answerConsumptionForMutex.RUnlock()
+	argsForCall := fake.answerConsumptionForArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) AnswerConsumptionForReturns(result1 *pkg.AnswerConsumption, result2 error) {
+	fake.answerConsumptionForMutex.Lock()
+	defer fake.answerConsumptionForMutex.Unlock()
+	fake.AnswerConsumptionForStub = nil
+	fake.answerConsumptionForReturns = struct {
+		result1 *pkg.AnswerConsumption
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) AnswerConsumptionForReturnsOnCall(i int, result1 *pkg.AnswerConsumption, result2 error) {
+	fake.answerConsumptionForMutex.Lock()
+	defer fake.answerConsumptionForMutex.Unlock()
+	fake.AnswerConsumptionForStub = nil
+	if fake.answerConsumptionForReturnsOnCall == nil {
+		fake.answerConsumptionForReturnsOnCall = make(map[int]struct {
+			result1 *pkg.AnswerConsumption
+			result2 error
+		})
+	}
+	fake.answerConsumptionForReturnsOnCall[i] = struct {
+		result1 *pkg.AnswerConsumption
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *AttentionStore) AnsweredByProducersJSON(arg1 context.Context, arg2 []pkg.ProducerID) ([]byte, error) {
 	var arg2Copy []pkg.ProducerID
 	if arg2 != nil {
@@ -1435,6 +1546,73 @@ func (fake *AttentionStore) BindGateReturnsOnCall(i int, result1 *pkg.Item, resu
 	}
 	fake.bindGateReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ClaimAnswer(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.AnswerID, arg4 string) (*pkg.AnswerClaimGrant, error) {
+	fake.claimAnswerMutex.Lock()
+	ret, specificReturn := fake.claimAnswerReturnsOnCall[len(fake.claimAnswerArgsForCall)]
+	fake.claimAnswerArgsForCall = append(fake.claimAnswerArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.AnswerID
+		arg4 string
+	}{arg1, arg2, arg3, arg4})
+	stub := fake.ClaimAnswerStub
+	fakeReturns := fake.claimAnswerReturns
+	fake.recordInvocation("ClaimAnswer", []interface{}{arg1, arg2, arg3, arg4})
+	fake.claimAnswerMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ClaimAnswerCallCount() int {
+	fake.claimAnswerMutex.RLock()
+	defer fake.claimAnswerMutex.RUnlock()
+	return len(fake.claimAnswerArgsForCall)
+}
+
+func (fake *AttentionStore) ClaimAnswerCalls(stub func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaimGrant, error)) {
+	fake.claimAnswerMutex.Lock()
+	defer fake.claimAnswerMutex.Unlock()
+	fake.ClaimAnswerStub = stub
+}
+
+func (fake *AttentionStore) ClaimAnswerArgsForCall(i int) (context.Context, pkg.ItemID, pkg.AnswerID, string) {
+	fake.claimAnswerMutex.RLock()
+	defer fake.claimAnswerMutex.RUnlock()
+	argsForCall := fake.claimAnswerArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *AttentionStore) ClaimAnswerReturns(result1 *pkg.AnswerClaimGrant, result2 error) {
+	fake.claimAnswerMutex.Lock()
+	defer fake.claimAnswerMutex.Unlock()
+	fake.ClaimAnswerStub = nil
+	fake.claimAnswerReturns = struct {
+		result1 *pkg.AnswerClaimGrant
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ClaimAnswerReturnsOnCall(i int, result1 *pkg.AnswerClaimGrant, result2 error) {
+	fake.claimAnswerMutex.Lock()
+	defer fake.claimAnswerMutex.Unlock()
+	fake.ClaimAnswerStub = nil
+	if fake.claimAnswerReturnsOnCall == nil {
+		fake.claimAnswerReturnsOnCall = make(map[int]struct {
+			result1 *pkg.AnswerClaimGrant
+			result2 error
+		})
+	}
+	fake.claimAnswerReturnsOnCall[i] = struct {
+		result1 *pkg.AnswerClaimGrant
 		result2 error
 	}{result1, result2}
 }
@@ -1954,6 +2132,73 @@ func (fake *AttentionStore) CloseWithReasonReturnsOnCall(i int, result1 *pkg.Ite
 	}
 	fake.closeWithReasonReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ConsumeAnswer(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.AnswerID, arg4 string) (*pkg.AnswerConsumption, error) {
+	fake.consumeAnswerMutex.Lock()
+	ret, specificReturn := fake.consumeAnswerReturnsOnCall[len(fake.consumeAnswerArgsForCall)]
+	fake.consumeAnswerArgsForCall = append(fake.consumeAnswerArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.AnswerID
+		arg4 string
+	}{arg1, arg2, arg3, arg4})
+	stub := fake.ConsumeAnswerStub
+	fakeReturns := fake.consumeAnswerReturns
+	fake.recordInvocation("ConsumeAnswer", []interface{}{arg1, arg2, arg3, arg4})
+	fake.consumeAnswerMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ConsumeAnswerCallCount() int {
+	fake.consumeAnswerMutex.RLock()
+	defer fake.consumeAnswerMutex.RUnlock()
+	return len(fake.consumeAnswerArgsForCall)
+}
+
+func (fake *AttentionStore) ConsumeAnswerCalls(stub func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerConsumption, error)) {
+	fake.consumeAnswerMutex.Lock()
+	defer fake.consumeAnswerMutex.Unlock()
+	fake.ConsumeAnswerStub = stub
+}
+
+func (fake *AttentionStore) ConsumeAnswerArgsForCall(i int) (context.Context, pkg.ItemID, pkg.AnswerID, string) {
+	fake.consumeAnswerMutex.RLock()
+	defer fake.consumeAnswerMutex.RUnlock()
+	argsForCall := fake.consumeAnswerArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *AttentionStore) ConsumeAnswerReturns(result1 *pkg.AnswerConsumption, result2 error) {
+	fake.consumeAnswerMutex.Lock()
+	defer fake.consumeAnswerMutex.Unlock()
+	fake.ConsumeAnswerStub = nil
+	fake.consumeAnswerReturns = struct {
+		result1 *pkg.AnswerConsumption
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ConsumeAnswerReturnsOnCall(i int, result1 *pkg.AnswerConsumption, result2 error) {
+	fake.consumeAnswerMutex.Lock()
+	defer fake.consumeAnswerMutex.Unlock()
+	fake.ConsumeAnswerStub = nil
+	if fake.consumeAnswerReturnsOnCall == nil {
+		fake.consumeAnswerReturnsOnCall = make(map[int]struct {
+			result1 *pkg.AnswerConsumption
+			result2 error
+		})
+	}
+	fake.consumeAnswerReturnsOnCall[i] = struct {
+		result1 *pkg.AnswerConsumption
 		result2 error
 	}{result1, result2}
 }

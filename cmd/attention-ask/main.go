@@ -80,13 +80,15 @@ func run(args []string, out io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(
 			os.Stderr,
-			"usage: attention-ask {poll <item-id> [--answered-at] | post --dedup-key … --payload … | post-batch --dedup-key … --task … | decline --worker … --dedup-key …}",
+			"usage: attention-ask {poll <item-id> [--answered-at] [--claim] | consume <item-id> --answer-id … --claim-token … | post --dedup-key … --payload … | post-batch --dedup-key … --task … | decline --worker … --dedup-key …}",
 		)
 		return 2
 	}
 	switch args[0] {
 	case "poll":
 		return runPoll(args[1:], out)
+	case "consume":
+		return runConsume(args[1:], out)
 	case "post":
 		return runPost(args[1:], out)
 	case "post-batch":
@@ -96,7 +98,7 @@ func run(args []string, out io.Writer) int {
 	default:
 		fmt.Fprintf(
 			os.Stderr,
-			"attention-ask: unknown subcommand %q (have: poll, post, post-batch, decline)\n",
+			"attention-ask: unknown subcommand %q (have: poll, consume, post, post-batch, decline)\n",
 			args[0],
 		)
 		return 2
@@ -108,16 +110,42 @@ func run(args []string, out io.Writer) int {
 // flag is pulled out first and the remainder treated as positionals — stdlib
 // flag.Parse stops at the first non-flag argument, which would refuse the
 // documented `poll <id> --answered-at` form with a spurious two-arg error.
+// takeFlagValue returns the value following a flag at args[i]. ok is false when
+// the value is missing or looks like another flag, so a bare `--session` is
+// refused instead of silently swallowing the next argument.
+func takeFlagValue(args []string, i int) (value string, next int, ok bool) {
+	if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+		return "", i, false
+	}
+	return args[i+1], i + 1, true
+}
+
 func runPoll(args []string, out io.Writer) int {
 	answeredAt := false
+	claim := false
+	session := ""
 	positional := make([]string, 0, len(args))
-	for _, arg := range args {
-		switch arg {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
 		case "--answered-at", "-answered-at":
 			answeredAt = true
+		case "--claim", "-claim":
+			claim = true
+		case "--session", "-session":
+			value, next, ok := takeFlagValue(args, i)
+			if !ok {
+				fmt.Fprintln(out, "REFUSED: --session needs a session id")
+				return 2
+			}
+			session = value
+			i = next
 		default:
-			positional = append(positional, arg)
+			positional = append(positional, args[i])
 		}
+	}
+	if session != "" && !claim {
+		fmt.Fprintln(out, "REFUSED: --session is only valid with --claim")
+		return 2
 	}
 	if len(positional) != 1 {
 		fmt.Fprintln(os.Stderr, "attention-ask poll: exactly one item id is required")
@@ -142,7 +170,186 @@ func runPoll(args []string, out io.Writer) int {
 	if code != 0 {
 		return code
 	}
+	// ⚠️ A plain poll is READ-ONLY. Only an explicit --claim claims the answer
+	// generation and prints the lease token; consuming it is a separate
+	// `attention-ask consume` call.
+	if claim && item.AnsweredAt != nil {
+		if session == "" {
+			session = strings.TrimSpace(os.Getenv("CLAUDE_CODE_SESSION_ID"))
+		}
+		if session == "" {
+			fmt.Fprintln(
+				out,
+				"REFUSED: --claim needs a session id (--session or CLAUDE_CODE_SESSION_ID)",
+			)
+			return 2
+		}
+		if code := claimAnswer(cfg, itemID, item.AnswerID, session, out); code != 0 {
+			return code
+		}
+	}
 	return renderPoll(item, answeredAt, out)
+}
+
+// claimAnswer POSTs the claim for the item's current answer generation and
+// prints the CLAIMED line carrying the lease token a consume must present.
+func claimAnswer(
+	cfg config,
+	itemID string,
+	answerID pkg.AnswerID,
+	session string,
+	out io.Writer,
+) int {
+	body, err := json.Marshal(map[string]string{
+		"answer_id":  string(answerID),
+		"session_id": session,
+	})
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: encoding the claim failed -- %v\n", err)
+		return 1
+	}
+	endpoint := cfg.baseURL + "/api/1.0/attention/" + url.PathEscape(itemID) + "/claim-answer"
+	data, status, err := postJSON(cfg, endpoint, body)
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", cfg.baseURL, err)
+		return 1
+	}
+	if status < 200 || status >= 300 {
+		fmt.Fprintf(out, "FAILED: claim refused (%d) -- %s\n",
+			status, sanitizeOneLine(string(data)))
+		return 1
+	}
+	var claim struct {
+		ItemID         string `json:"item_id"`
+		AnswerID       string `json:"answer_id"`
+		SessionID      string `json:"session_id"`
+		ClaimToken     string `json:"claim_token"`
+		LeaseExpiresAt string `json:"lease_expires_at"`
+	}
+	if err := json.Unmarshal(data, &claim); err != nil {
+		fmt.Fprintf(out, "FAILED: store returned an unreadable claim -- %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(out,
+		"CLAIMED: item_id=%s answer_id=%s session_id=%s claim_token=%s lease_expires_at=%s\n",
+		claim.ItemID, claim.AnswerID, claim.SessionID, claim.ClaimToken, claim.LeaseExpiresAt)
+	return 0
+}
+
+// runConsume implements `consume <item-id> --answer-id <id> --claim-token <token>`:
+// it records the durable consumption receipt for the claimed answer and
+// settles the card, printing the CONSUMED line with the recorded receipt.
+func runConsume(args []string, out io.Writer) int {
+	answerID := ""
+	claimToken := ""
+	positional := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--answer-id", "-answer-id":
+			value, next, ok := takeFlagValue(args, i)
+			if !ok {
+				fmt.Fprintln(out, "REFUSED: --answer-id needs an answer id")
+				return 2
+			}
+			answerID = value
+			i = next
+		case "--claim-token", "-claim-token":
+			value, next, ok := takeFlagValue(args, i)
+			if !ok {
+				fmt.Fprintln(out, "REFUSED: --claim-token needs a token")
+				return 2
+			}
+			claimToken = value
+			i = next
+		default:
+			positional = append(positional, args[i])
+		}
+	}
+	if len(positional) != 1 {
+		fmt.Fprintln(os.Stderr, "attention-ask consume: exactly one item id is required")
+		return 2
+	}
+	itemID := positional[0]
+	if !isStoreItemID(itemID) {
+		fmt.Fprintf(out,
+			"REFUSED: '%s' is not a store item id — one is %d hex characters, and this is %d.\n",
+			itemID, storeItemIDLen, len(itemID))
+		return 2
+	}
+	if answerID == "" || claimToken == "" {
+		fmt.Fprintln(
+			os.Stderr,
+			"attention-ask consume: --answer-id and --claim-token are required",
+		)
+		return 2
+	}
+	cfg := loadConfig()
+	body, err := json.Marshal(map[string]string{
+		"answer_id":   answerID,
+		"claim_token": claimToken,
+	})
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: encoding the consume failed -- %v\n", err)
+		return 1
+	}
+	endpoint := cfg.baseURL + "/api/1.0/attention/" + url.PathEscape(itemID) + "/consume-answer"
+	data, status, err := postJSON(cfg, endpoint, body)
+	if err != nil {
+		fmt.Fprintf(out, "FAILED: attention store unreachable at %s (%v)\n", cfg.baseURL, err)
+		return 1
+	}
+	if status < 200 || status >= 300 {
+		fmt.Fprintf(out, "FAILED: consume refused (%d) -- %s\n",
+			status, sanitizeOneLine(string(data)))
+		return 1
+	}
+	var receipt struct {
+		ItemID     string `json:"item_id"`
+		AnswerID   string `json:"answer_id"`
+		SessionID  string `json:"session_id"`
+		Carrier    string `json:"carrier"`
+		ConsumedAt string `json:"consumed_at"`
+	}
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		fmt.Fprintf(out, "FAILED: store returned an unreadable receipt -- %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(out,
+		"CONSUMED: item_id=%s answer_id=%s session_id=%s carrier=%s consumed_at=%s\n",
+		receipt.ItemID, receipt.AnswerID, receipt.SessionID, receipt.Carrier, receipt.ConsumedAt)
+	return 0
+}
+
+// postJSON POSTs one JSON body and returns the response body and status code.
+func postJSON(cfg config, endpoint string, body []byte) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext( // #nosec G704 -- host is trusted env config; itemID is validated 32-hex and url-escaped
+		context.Background(),
+		http.MethodPost,
+		endpoint,
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if cfg.token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.token)
+	}
+	client := &http.Client{Timeout: cfg.timeout}
+	resp, err := client.Do(
+		req,
+	) // #nosec G704 -- host is trusted env config; itemID is validated 32-hex and url-escaped
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	glog.V(2).Infof("job=attention-ask action=post status=%d", resp.StatusCode)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return data, resp.StatusCode, nil
 }
 
 // config carries the store endpoint settings, resolved once per invocation.
@@ -240,7 +447,7 @@ func fetchItem(
 		// second stdout line a line-grepping caller reads as the releasing token.
 		fmt.Fprintf(out,
 			"FAILED: store returned %d for %s -- %s\n",
-			resp.StatusCode, itemID, sanitizeOneLine(string(body), 300))
+			resp.StatusCode, itemID, sanitizeOneLine(string(body)))
 		return pkg.Item{}, 1
 	}
 
@@ -404,15 +611,18 @@ func describeClient(item pkg.Item) string {
 	return rendered
 }
 
+// sanitizeOneLineMax is the longest response body echoed into a FAILED line.
+const sanitizeOneLineMax = 300
+
 // sanitizeOneLine collapses s to a single bounded line so a response body echoed
 // into a FAILED message cannot smuggle a second stdout line past a caller that
 // greps for a terminal token.
-func sanitizeOneLine(s string, max int) string {
+func sanitizeOneLine(s string) string {
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.TrimSpace(s)
-	if len(s) > max {
-		s = s[:max] + "…"
+	if len(s) > sanitizeOneLineMax {
+		s = s[:sanitizeOneLineMax] + "…"
 	}
 	return s
 }
@@ -780,7 +990,7 @@ func postItem(cfg config, body postBody, out io.Writer) (string, int) {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		fmt.Fprintf(out, "FAILED: store returned %d for the push -- %s\n",
-			resp.StatusCode, sanitizeOneLine(string(respBody), 300))
+			resp.StatusCode, sanitizeOneLine(string(respBody)))
 		return "", 1
 	}
 	var item postedItem
