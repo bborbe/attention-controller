@@ -65,9 +65,11 @@ func (a *attentionStore) questionEndedReasonAtAnswer(
 
 // finishAnsweredItem writes the post-answer delivery state: an already-ended
 // question closes failed_closed with the refused attempt instead of queueing
-// delivery. An answer still being delivered also closes any other open card
-// carrying the same question id as a duplicate (see closeDuplicateQuestionCards),
-// so one question keeps exactly one answerable card.
+// delivery. An answer still being delivered also settles any twin card for the
+// same question: unanswered twins close as duplicates, and when a twin already
+// holds an answer this card closes as the duplicate and starts no delivery
+// (see closeDuplicateQuestionCards), so one question keeps one answer and never
+// gets two deliveries.
 func (a *attentionStore) finishAnsweredItem(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -81,8 +83,12 @@ func (a *attentionStore) finishAnsweredItem(
 			ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier,
 		)
 	}
-	if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
+	answeredElsewhere, err := a.closeDuplicateQuestionCards(ctx, tx, *item, now)
+	if err != nil {
 		return err
 	}
-	return a.closeDuplicateQuestionCards(ctx, tx, *item, now)
+	if answeredElsewhere {
+		return a.closeDuplicateAnsweredItem(ctx, tx, item, now)
+	}
+	return a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite)
 }

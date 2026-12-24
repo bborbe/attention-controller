@@ -25,8 +25,10 @@ type recordingReconcileStore struct {
 	board             Items
 	readErr           error
 	closeErr          error
+	bindErr           error
 	closed            map[ItemID]CloseReason
 	closedUndelivered map[ItemID]CloseReason
+	bound             map[ItemID]string
 }
 
 func (s *recordingReconcileStore) ReadBoard(_ context.Context) (Items, error) {
@@ -65,6 +67,21 @@ func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
 	}
 	s.closedUndelivered[itemID] = reason
 	return &Item{ItemID: itemID, State: ClosedState, CloseReason: reason}, nil
+}
+
+func (s *recordingReconcileStore) BindQuestionID(
+	_ context.Context,
+	itemID ItemID,
+	questionID string,
+) (*Item, error) {
+	if s.bindErr != nil {
+		return nil, s.bindErr
+	}
+	if s.bound == nil {
+		s.bound = map[ItemID]string{}
+	}
+	s.bound[itemID] = questionID
+	return &Item{ItemID: itemID, QuestionID: questionID}, nil
 }
 
 var _ = Describe("questionReconcileJob", func() {
@@ -341,6 +358,62 @@ var _ = Describe("questionReconcileJob", func() {
 		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
 		Expect(store.closed).To(BeEmpty(),
 			"a deferred close is retried on the next pass, not recorded as closed")
+	})
+
+	choiceRecord := func(questionID, text string) SessionRecord {
+		return SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Question: &SessionRecordQuestion{
+				ID:      questionID,
+				Kind:    ChoiceSessionRecordQuestionKind,
+				Text:    text,
+				Channel: PermissionToolSessionRecordQuestionChannel,
+			},
+		}
+	}
+
+	// A park card can be created while the session record lags; once the record
+	// names the question, the reconciler binds its question id by the exact
+	// question text the card carries, so the twin cards can join at answer time.
+	It("binds the question id on a park card when the record names its question", func() {
+		writeRecord(choiceRecord("question-1", "Apply three label fixes?"))
+		card := openCard("")
+		card.DedupKey = "park:11111111"
+		card.Payload = "this session is parked on a question.\n\n" +
+			"Question: Apply three label fixes?"
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
+		Expect(store.closed).To(BeEmpty())
+	})
+
+	It("does not bind a park card whose question text differs from the record's", func() {
+		writeRecord(choiceRecord("question-1", "A different question"))
+		card := openCard("")
+		card.DedupKey = "park:11111111"
+		card.Payload = "this session is parked on a question.\n\n" +
+			"Question: Apply three label fixes?"
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"an unmatched card never joins another card's question")
+	})
+
+	It("binds the question id on a hook card whose dedup key is the record's question id", func() {
+		writeRecord(choiceRecord("question-1", "Apply three label fixes?"))
+		card := openCard("")
+		card.DedupKey = "question-1"
+		card.Payload = "Apply three label fixes?"
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
 	})
 })
 

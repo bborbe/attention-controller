@@ -63,6 +63,9 @@ type QuestionReconcileStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	// BindQuestionID stamps the question's stable id on an open card created
+	// without one because the session record lagged at creation.
+	BindQuestionID(ctx context.Context, itemID ItemID, questionID string) (*Item, error)
 }
 
 // NewQuestionReconcileJob builds the reconciler.
@@ -203,9 +206,10 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// ⚠️ An empty question id is NOT a mismatch. It means the producer could not
 	// prove which question this card is about, and absence is not a
 	// contradiction — the same rule the creation-time gate applies to a missing
-	// `tool_use_id`.
+	// `tool_use_id`. It is still bound once the session record names the
+	// question: a park card can be created while the record writer lags.
 	if item.QuestionID == "" {
-		return false, false
+		return j.bindQuestionID(ctx, item), false
 	}
 	record, ok, err := j.records.Get(ctx, string(item.ProducerID))
 	if err != nil {

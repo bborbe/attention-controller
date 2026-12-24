@@ -75,19 +75,23 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 		return item
 	}
 
-	answer := func(itemID pkg.ItemID) *pkg.Item {
+	answerWith := func(itemID pkg.ItemID, value string) *pkg.Item {
 		answered, err := store.Answer(
 			ctx,
 			itemID,
 			"operator",
 			"",
 			"",
-			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Apply all"},
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: value},
 			nil,
 			nil,
 		)
 		Expect(err).To(BeNil())
 		return answered
+	}
+
+	answer := func(itemID pkg.ItemID) *pkg.Item {
+		return answerWith(itemID, "Apply all")
 	}
 
 	// SC1: answering the first card closes the second as a duplicate of the
@@ -190,5 +194,133 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 		)
 		Expect(err).NotTo(BeNil(),
 			"the duplicate card is closed, so a second answer never lands or delivers")
+	})
+
+	// A recorded answer is never dropped and a question never gets two
+	// deliveries: when a twin already holds an answer, that twin keeps it and
+	// the newly answered card closes as the duplicate without starting a
+	// delivery.
+	It("keeps the held hook card's answer and closes the newly answered park card", func() {
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+		answerWith(hook.ItemID, "Apply all")
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+
+		answered := answerWith(park.ItemID, "Apply all")
+
+		Expect(answered.State).To(Equal(pkg.ClosedState))
+		Expect(answered.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+		Expect(answered.AnsweredAt).NotTo(BeNil(),
+			"the operator's answer stays recorded on the closed duplicate")
+		Expect(answered.Answer).NotTo(BeNil())
+		Expect(answered.Answer.Value).To(Equal("Apply all"))
+
+		twin, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(twin.State).To(Equal(pkg.OpenState),
+			"the held twin keeps the question's answer and stays held for delivery")
+		Expect(twin.AnsweredAt).NotTo(BeNil())
+		Expect(twin.Answer).NotTo(BeNil())
+		Expect(twin.Answer.Value).To(Equal("Apply all"))
+		Expect(twin.CloseReason).To(BeEmpty())
+
+		pending, err := store.PendingDeliveryFor(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting))
+
+		duplicatePending, err := store.PendingDeliveryFor(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(duplicatePending).To(BeNil(),
+			"the closed duplicate starts no delivery")
+
+		attempts, err := store.DeliveryAttempts(ctx)
+		Expect(err).To(BeNil())
+		_, hasAttempt := attempts[park.ItemID]
+		Expect(hasAttempt).To(BeFalse())
+	})
+
+	It("keeps the held park card's answer and closes the newly answered hook card", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		answerWith(park.ItemID, "Leave unchanged")
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+
+		answered := answerWith(hook.ItemID, "Apply all")
+
+		Expect(answered.State).To(Equal(pkg.ClosedState))
+		Expect(answered.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+		Expect(answered.AnsweredAt).NotTo(BeNil())
+		Expect(answered.Answer).NotTo(BeNil())
+		Expect(answered.Answer.Value).To(Equal("Apply all"),
+			"the duplicate's own answer is preserved on its closed card")
+
+		twin, err := store.Get(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(twin.State).To(Equal(pkg.OpenState))
+		Expect(twin.AnsweredAt).NotTo(BeNil())
+		Expect(twin.Answer).NotTo(BeNil())
+		Expect(twin.Answer.Value).To(Equal("Leave unchanged"),
+			"the held twin's answer stays the question's answer")
+
+		pending, err := store.PendingDeliveryFor(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting))
+
+		duplicatePending, err := store.PendingDeliveryFor(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(duplicatePending).To(BeNil())
+
+		attempts, err := store.DeliveryAttempts(ctx)
+		Expect(err).To(BeNil())
+		_, hasAttempt := attempts[hook.ItemID]
+		Expect(hasAttempt).To(BeFalse())
+	})
+
+	// The park card can be created with an empty question id while the session
+	// record lags; binding the id later lets the duplicate close join the two
+	// cards.
+	It("binds a late question id and then closes the twin", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, "")
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+
+		bound, err := store.BindQuestionID(ctx, park.ItemID, questionID)
+		Expect(err).To(BeNil())
+		Expect(bound).NotTo(BeNil())
+		Expect(bound.QuestionID).To(Equal(questionID))
+
+		answer(park.ItemID)
+
+		closed, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+	})
+
+	It("never replaces a question id on a second bind", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, "")
+		_, err := store.BindQuestionID(ctx, park.ItemID, questionID)
+		Expect(err).To(BeNil())
+
+		second, err := store.BindQuestionID(ctx, park.ItemID, "another-question-id")
+		Expect(err).To(BeNil())
+		Expect(second).To(BeNil(), "a card that already carries an id is a no-op")
+
+		stored, err := store.Get(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.QuestionID).To(Equal(questionID))
+	})
+
+	It("refuses to bind a question id on a closed card", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, "")
+		_, err := store.CloseWithReason(ctx, park.ItemID, pkg.QuestionClosedCloseReason)
+		Expect(err).To(BeNil())
+
+		bound, err := store.BindQuestionID(ctx, park.ItemID, "another-question-id")
+		Expect(err).To(BeNil())
+		Expect(bound).To(BeNil())
+
+		stored, err := store.Get(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(stored.QuestionID).To(BeEmpty())
 	})
 })

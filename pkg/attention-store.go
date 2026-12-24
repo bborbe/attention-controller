@@ -549,6 +549,15 @@ type AttentionStore interface {
 	// full input, so this write only records the id — it never picks a park.
 	BindGate(ctx context.Context, itemID ItemID, requestID string) (*Item, error)
 
+	// BindQuestionID stamps the question's stable id on an open card created
+	// without one because the session record lagged at creation.
+	//
+	// ⚠️ First-write-wins and only touches an open card whose question id is
+	// empty: a card that already carries an id or is closed is a no-op that
+	// returns (nil, nil), so a late bind can never re-point a card at another
+	// question.
+	BindQuestionID(ctx context.Context, itemID ItemID, questionID string) (*Item, error)
+
 	// CloseUndeliveredQuestionEnded closes a HELD card (open with answered_at
 	// set) whose question provably ended before its answer could be delivered.
 	//

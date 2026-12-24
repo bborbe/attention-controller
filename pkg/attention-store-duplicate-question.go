@@ -15,66 +15,137 @@ import (
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
+	"github.com/bborbe/validation"
 )
 
-// closeDuplicateQuestionCards closes every other open card carrying the same
-// question id as the card just answered.
+// closeDuplicateQuestionCards settles the twin cards of an answered question.
 //
 // ⚠️ One AskUserQuestion can produce two answerable cards — a park card
 // (`park:<sid8>`) and the hook card — and both carry the question's stable id.
 // The operator can answer both before either delivery lands, and the second
 // card then reads the closed menu (`pane N shows no open menu`) and reports a
 // failure after the twin already delivered the answer (measured 2026-12-23 on
-// one park card and one hook card for the same question). Closing the twin when the answer is recorded
-// leaves exactly one answerable card for the question and makes a second
-// delivery impossible.
+// one park card and one hook card for the same question). Closing the twin when
+// the answer is recorded leaves exactly one answerable card for the question
+// and makes a second delivery impossible.
 //
-// ⚠️ No delivery attempt is recorded for the closed twin and no lost-answer
-// candidate is counted. Nothing was attempted on it, and an answer it carried
-// (if the operator answered both before this close) is the same answer the
-// surviving card carries — the ordinary close's held attempt would make the
-// twin read as a delivery failure it never had.
+// ⚠️ A twin that already holds an answer keeps it: a recorded answer is never
+// dropped and a question never gets two deliveries. It is returned as
+// answeredElsewhere=true, so the caller closes the newly answered card instead
+// of starting its delivery. Every unanswered open twin is closed as a duplicate
+// of the delivered answer, with no delivery attempt recorded and no lost-answer
+// candidate counted — nothing was attempted on it and its answer (if any) is
+// the same answer the surviving card carries.
 func (a *attentionStore) closeDuplicateQuestionCards(
 	ctx context.Context,
 	tx libkv.Tx,
 	answered Item,
 	now libtime.DateTime,
-) error {
+) (bool, error) {
 	if answered.QuestionID == "" {
-		return nil
+		return false, nil
 	}
-	var duplicates []Item
-	err := a.openIndex.Map(ctx, tx, func(
+	var unansweredTwins []Item
+	answeredElsewhere := false
+	err := a.liveIndex.Map(ctx, tx, func(
 		_ context.Context,
 		key string,
 		item Item,
 	) error {
-		if key == openIndexMarkerKey {
+		if key == liveIndexMarkerKey {
 			return nil
 		}
 		if item.ItemID == answered.ItemID ||
-			item.State != OpenState ||
+			item.State == ClosedState ||
 			item.QuestionID == "" ||
 			item.QuestionID != answered.QuestionID {
 			return nil
 		}
-		duplicates = append(duplicates, item)
+		if item.AnsweredAt != nil {
+			answeredElsewhere = true
+			return nil
+		}
+		if item.State == OpenState {
+			unansweredTwins = append(unansweredTwins, item)
+		}
 		return nil
 	})
 	if err != nil {
-		return errors.Wrap(ctx, err, "scan open index for duplicate question cards failed")
+		return false, errors.Wrap(ctx, err, "scan live index for duplicate question cards failed")
 	}
-	for i := range duplicates {
-		duplicate := duplicates[i]
+	for i := range unansweredTwins {
+		duplicate := unansweredTwins[i]
 		duplicate.State = ClosedState
 		duplicate.ClosedAt = &now
 		duplicate.CloseReason = DuplicateDeliveredCloseReason
 		if err := a.putItem(ctx, tx, duplicate); err != nil {
-			return errors.Wrap(ctx, err, "close duplicate question card failed")
+			return false, errors.Wrap(ctx, err, "close duplicate question card failed")
 		}
 		if err := a.cancelPendingDelivery(ctx, tx, duplicate.ItemID); err != nil {
-			return errors.Wrap(ctx, err, "cancel duplicate pending delivery failed")
+			return false, errors.Wrap(ctx, err, "cancel duplicate pending delivery failed")
 		}
 	}
+	return answeredElsewhere, nil
+}
+
+// closeDuplicateAnsweredItem closes the newly answered card when a twin already
+// holds the question's answer: the recorded answer stays on the closed card,
+// the duplicate reason is visible on it, and no delivery is started.
+func (a *attentionStore) closeDuplicateAnsweredItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	now libtime.DateTime,
+) error {
+	item.State = ClosedState
+	item.ClosedAt = &now
+	item.CloseReason = DuplicateDeliveredCloseReason
+	if err := a.putItem(ctx, tx, *item); err != nil {
+		return errors.Wrap(ctx, err, "close duplicate answered card failed")
+	}
+	if err := a.cancelPendingDelivery(ctx, tx, item.ItemID); err != nil {
+		return errors.Wrap(ctx, err, "cancel duplicate answered pending delivery failed")
+	}
 	return nil
+}
+
+// BindQuestionID stamps the question's stable id on an open card that was
+// created without one because the session record lagged at creation.
+//
+// ⚠️ First-write-wins and narrow, like BindGate: only an open card with an
+// empty question id is touched. A card that already carries an id or is closed
+// is a no-op that returns (nil, nil), so a late bind can never re-point a card
+// at another question.
+func (a *attentionStore) BindQuestionID(
+	ctx context.Context,
+	itemID ItemID,
+	questionID string,
+) (*Item, error) {
+	if questionID == "" {
+		return nil, errors.Wrapf(ctx, validation.Error, "question id is required")
+	}
+	defer a.historyPage.invalidate()
+	var result *Item
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		item, err := a.store.Get(ctx, tx, itemID.String())
+		if err != nil {
+			if isNotFound(err) {
+				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
+			}
+			return errors.Wrap(ctx, err, "get item failed")
+		}
+		if item.State != OpenState || item.QuestionID != "" {
+			return nil
+		}
+		item.QuestionID = questionID
+		if err := a.putItem(ctx, tx, *item); err != nil {
+			return errors.Wrap(ctx, err, "update item failed")
+		}
+		result = item
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "bind question id failed")
+	}
+	return result, nil
 }

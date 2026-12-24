@@ -336,6 +336,22 @@ func (n *notifyingAttentionStore) BindGate(
 	return item, nil
 }
 
+// BindQuestionID delegates and signals when it filled an empty question id.
+func (n *notifyingAttentionStore) BindQuestionID(
+	ctx context.Context,
+	itemID ItemID,
+	questionID string,
+) (*Item, error) {
+	item, err := n.store.BindQuestionID(ctx, itemID, questionID)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to
