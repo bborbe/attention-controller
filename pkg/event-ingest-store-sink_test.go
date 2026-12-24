@@ -33,6 +33,8 @@ type recordingIngestStore struct {
 	closed            []pkg.ItemID
 	questionEnded     []pkg.ItemID
 	questionEndedReas []pkg.CloseReason
+	sessionEnded      []pkg.ItemID
+	sessionEndedAt    []*libtime.DateTime
 	gateClosed        []pkg.ItemID
 	gateClosedReasons []pkg.CloseReason
 	pushErr           error
@@ -81,6 +83,16 @@ func (s *recordingIngestStore) CloseWithReason(
 ) (*pkg.Item, error) {
 	s.gateClosed = append(s.gateClosed, itemID)
 	s.gateClosedReasons = append(s.gateClosedReasons, reason)
+	return &pkg.Item{ItemID: itemID}, nil
+}
+
+func (s *recordingIngestStore) MarkSessionEnded(
+	_ context.Context,
+	itemID pkg.ItemID,
+	at *libtime.DateTime,
+) (*pkg.Item, error) {
+	s.sessionEnded = append(s.sessionEnded, itemID)
+	s.sessionEndedAt = append(s.sessionEndedAt, at)
 	return &pkg.Item{ItemID: itemID}, nil
 }
 

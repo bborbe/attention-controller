@@ -52,6 +52,10 @@ const (
 	// Accepted only on an open, unanswered permission card whose declared
 	// session does not read live — see workerExitedCloseAllowed.
 	WorkerExitedCloseReason CloseReason = "worker_exited"
+	// AnswerDeliveredCloseReason is the controller's kept-answer notice closed
+	// because the held answer was delivered — the loss the notice warned about
+	// did not happen.
+	AnswerDeliveredCloseReason CloseReason = "answer_delivered"
 )
 
 // CloseReasons is a collection of CloseReason.
@@ -66,6 +70,7 @@ var AvailableCloseReasons = CloseReasons{
 	GateNeverRegisteredCloseReason,
 	GateEndedCloseReason,
 	WorkerExitedCloseReason,
+	AnswerDeliveredCloseReason,
 }
 
 // String returns the close reason as a string.

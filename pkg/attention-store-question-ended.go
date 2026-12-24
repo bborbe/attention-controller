@@ -134,9 +134,15 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 		if !closeable {
 			return nil
 		}
-		notice := !reached && undeliveredNoticeEligible(*item)
+		// ⚠️ A transcript that already holds the rendered answer line proves the
+		// answer ARRIVED — it was delivered by another route. Closing it
+		// failed_closed (or counting it lost) would report a loss that did not
+		// happen, so it settles delivered instead.
+		if reached {
+			return a.settleReachedAnswer(ctx, tx, item, a.currentDateTimeGetter.Now())
+		}
 		return a.applyQuestionEndedClose(
-			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal, notice,
+			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal,
 		)
 	})
 	if err != nil {
@@ -187,6 +193,21 @@ func (a *attentionStore) answerReachedTranscript(item *Item) bool {
 		return false
 	}
 	zero := int64(0)
+	// ⚠️ Resolve the transcript path from the cached Paths() snapshot and scan
+	// that path: HoldsLine calls Path, which globs every project directory on
+	// each call, and the reconciler asks this for every held card every 15 s.
+	// A reader that cannot scan a given path (a test fake) falls back to
+	// HoldsLine. A missing session in the snapshot costs no glob at all; the
+	// snapshot itself re-walks only when the project-directory set moved.
+	if scanner, ok := a.transcriptLineReader.(interface {
+		HoldsLineAt(path string, line string, since *int64) bool
+	}); ok {
+		path := a.transcriptLineReader.Paths()[sessionID]
+		if path == "" {
+			return false
+		}
+		return scanner.HoldsLineAt(path, line, &zero)
+	}
 	return a.transcriptLineReader.HoldsLine(sessionID, line, &zero)
 }
 
@@ -316,7 +337,6 @@ func (a *attentionStore) applyQuestionEndedClose(
 	reason CloseReason,
 	carrier string,
 	lastRefusal string,
-	notice bool,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	item.AnswerDelivery = FailedClosedAnswerDelivery
@@ -343,8 +363,13 @@ func (a *attentionStore) applyQuestionEndedClose(
 	}
 	// The notice rides the same transaction as the close, so a lost answer and
 	// its notice can never disagree: a committed close always has its one
-	// notice, and a rolled-back close has none.
-	if notice && carrier == QuestionEndedCarrier {
+	// notice, and a rolled-back close has none. ⚠️ It is called for every
+	// question-ended close, not only the eligible ones: an OPEN kept-answer
+	// notice is always updated to the final wording (a hidden or dismissed card
+	// must not leave "your answer is kept" standing after its card closed); a
+	// NEW notice is minted only when the card is eligible (see
+	// undeliveredNoticeEligible inside mintUndeliveredNotice).
+	if carrier == QuestionEndedCarrier {
 		if err := a.mintUndeliveredNotice(ctx, tx, item, reason, lastRefusal, now); err != nil {
 			return err
 		}
@@ -467,6 +492,20 @@ func (a *attentionStore) mintUndeliveredNotice(
 	if existing, err := a.findOpenByDedupKey(ctx, tx, request); err != nil {
 		return errors.Wrap(ctx, err, "check existing undelivered notice failed")
 	} else if existing != nil {
+		// A kept-answer notice raised earlier in the wait now turns into the
+		// final "did not arrive" notice — the same card updated, never a second
+		// notice for one lost answer.
+		existing.Payload = request.Payload
+		existing.Context = request.Context
+		if err := a.putItem(ctx, tx, *existing); err != nil {
+			return errors.Wrap(ctx, err, "update undelivered notice failed")
+		}
+		return nil
+	}
+	// Only a NEW notice is gated on eligibility: an acknowledged kept notice
+	// (no open one left) is not re-minted for a hidden/dismissed card, while the
+	// open kept notice above is always updated.
+	if !undeliveredNoticeEligible(*item) {
 		return nil
 	}
 	notice, err := a.newItem(
@@ -495,7 +534,8 @@ func undeliveredNoticePayload(sessionID, question, lastRefusal string) string {
 		refusal = "the question ended before delivery"
 	}
 	return "Answer not delivered — session " + shortID(sessionID) + ": " +
-		shortNoticeQuestion(question) + " — your answer did not arrive (" + refusal + ")"
+		shortNoticeQuestion(question) + " — your answer did not arrive (" + refusal +
+		"); give the answer again if the session still needs it"
 }
 
 // undeliveredNoticeContext explains the loss on the notice card: the asking

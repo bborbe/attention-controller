@@ -583,6 +583,31 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// MarkSessionEnded records that the asking session ended while this card
+	// held an answer — the start of the wait for the session to come back.
+	// First-write-wins for one end; a card that is not held is unchanged.
+	MarkSessionEnded(
+		ctx context.Context,
+		itemID ItemID,
+		at *libtime.DateTime,
+	) (*Item, error)
+
+	// ClearSessionEnded drops the session-ended time when the session is seen
+	// alive again, so a later end starts a new wait.
+	ClearSessionEnded(ctx context.Context, itemID ItemID) (*Item, error)
+
+	// ReconcileSessionEndedHeld applies the session-ended wait to a held card
+	// whose session is positively gone: stores session_ended_at, raises the ONE
+	// kept-answer notice past HeldAnswerNoticeDelay (card stays open), and closes
+	// the card `failed_closed` at the final bound, updating that same notice.
+	// A transcript that already holds the answer line settles it delivered.
+	ReconcileSessionEndedHeld(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
 	//

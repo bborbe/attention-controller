@@ -1165,6 +1165,22 @@ func (r *transcriptReader) HoldsLine(sessionID string, line string, since *int64
 		r.forgetMissing()
 		return false
 	}
+	return r.holdsLineAt(path, line, since)
+}
+
+// HoldsLineAt is HoldsLine against an ALREADY-RESOLVED transcript path: a
+// caller that took the path from the cached Paths() map avoids the per-call
+// directory glob Path does. It is an optional method (not on TranscriptReader)
+// so a test fake that only answers HoldsLine keeps working.
+func (r *transcriptReader) HoldsLineAt(path string, line string, since *int64) bool {
+	if path == "" {
+		return false
+	}
+	return r.holdsLineAt(path, line, since)
+}
+
+// holdsLineAt is the shared body of HoldsLine and HoldsLineAt.
+func (r *transcriptReader) holdsLineAt(path string, line string, since *int64) bool {
 	want := strings.TrimSpace(line)
 	if want == "" {
 		return false
