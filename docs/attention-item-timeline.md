@@ -149,7 +149,10 @@ One `AskUserQuestion` can produce two answerable cards for the same question —
 park card (`park:<sid8>`) and the hook card — and both carry the question's
 stable `question_id` (the park card reads it from the session record at
 creation; when the record lagged and the card was created without one, the
-question reconciler binds it once the record names the card's question text).
+question reconciler binds it once the record names the card's question — only
+when the record is the card's own session, names one open question, and the card
+is not older than that question, and a cut prompt binds only while the session
+has had no earlier question).
 Answering either card closes every other open card carrying the same
 `question_id` with `close_reason: duplicate_of_delivered` and records no delivery
 attempt for it: the answer belongs to the answered card only, so a question
@@ -161,8 +164,10 @@ A recorded answer is never dropped and a question never gets two deliveries:
 when a twin already holds an answer (held or answered), that twin keeps the
 question's answer and the newly answered card closes as `duplicate_of_delivered`
 instead, with its own answer preserved on the closed card and no delivery
-started. A card whose `question_id` is empty never joins another card's
-question.
+started. The answer route returns `409 QUESTION_ANSWERED_ELSEWHERE` naming the
+reason and the answer that is used, and the board tells the operator their
+answer was not used. A card whose `question_id` is empty never joins another
+card's question.
 
 ## Pending delivery (Phase B)
 

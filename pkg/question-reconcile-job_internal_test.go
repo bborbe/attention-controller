@@ -360,29 +360,38 @@ var _ = Describe("questionReconcileJob", func() {
 			"a deferred close is retried on the next pass, not recorded as closed")
 	})
 
-	now := writeClock.Now()
-	openedAt := now.Add(-libtime.Duration(time.Second))
-	choiceRecord := func(questionID, text string) SessionRecord {
-		return SessionRecord{
-			SessionID: sessionID,
-			Activity:  IdleSessionRecordActivity,
-			Question: &SessionRecordQuestion{
-				ID:       questionID,
-				Kind:     ChoiceSessionRecordQuestionKind,
-				Text:     text,
-				OpenedAt: &openedAt,
-				Channel:  PermissionToolSessionRecordQuestionChannel,
-			},
+	var (
+		now          libtime.DateTime
+		openedAt     libtime.DateTime
+		choiceRecord func(questionID, text string) SessionRecord
+		parkCard     func(createdAt libtime.DateTime, questionText string) Item
+	)
+	BeforeEach(func() {
+		now = writeClock.Now()
+		openedAt = now.Add(-libtime.Duration(time.Second))
+		choiceRecord = func(questionID, text string) SessionRecord {
+			return SessionRecord{
+				SessionID: sessionID,
+				Activity:  IdleSessionRecordActivity,
+				Question: &SessionRecordQuestion{
+					ID:       questionID,
+					Kind:     ChoiceSessionRecordQuestionKind,
+					Text:     text,
+					OpenedAt: &openedAt,
+					Channel:  PermissionToolSessionRecordQuestionChannel,
+				},
+			}
 		}
-	}
-
-	parkCard := func(createdAt libtime.DateTime, questionText string) Item {
-		card := openCard("")
-		card.CreatedAt = createdAt
-		card.DedupKey = "park:11111111"
-		card.Payload = "this session is parked on a question.\n\nQuestion: " + questionText
-		return card
-	}
+		parkCard = func(createdAt libtime.DateTime, questionText string) Item {
+			card := openCard("")
+			card.CreatedAt = createdAt
+			card.DedupKey = "park:11111111"
+			card.Payload = Payload(
+				"this session is parked on a question.\n\nQuestion: " + questionText,
+			)
+			return card
+		}
+	})
 
 	// A park card can be created while the session record lags; once the record
 	// names the question, the reconciler binds its question id by the exact
