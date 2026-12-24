@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 
 	libkv "github.com/bborbe/kv"
@@ -130,6 +131,18 @@ func (m historyMatcher) mayMatch(it libkv.Item) bool {
 		return nil
 	})
 	return err != nil || ok
+}
+
+// producerIDs returns the matcher's producer ids in sorted order, for the
+// producer-keyed history walk. Empty when the matcher carries no producer
+// filter.
+func (m historyMatcher) producerIDs() []ProducerID {
+	ids := make([]ProducerID, 0, len(m.ids))
+	for id := range m.ids {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }
 
 // narrows reports whether any filter is set. A matcher with none matches every

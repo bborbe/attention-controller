@@ -178,9 +178,26 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 	return fresh, fresh.readTasksFromAPI(ctx, full)
 }
 
+// taskIndexCarryForwardReresolveHook is a test seam called once per candidate
+// the carryForwardInto re-resolution path re-resolves, so a spec can prove an
+// unchanged rung skips the re-resolution entirely. Nil in production.
+var taskIndexCarryForwardReresolveHook func()
+
 // carryForwardInto seeds fresh with the serving index's tasks, re-resolving each
 // one's goal and topic against fresh's rungs.
+//
+// ⚠️ When the goal and topic rungs are unchanged from the serving index, every
+// carried candidate's goal and topic resolution is still correct, so the maps
+// are cloned instead of re-resolving every candidate (and recomputing every
+// session's winner) on each 30 s delta refresh — measured 0.05 s of a 180 s
+// profile on v0.180.9, repeated on every delta build even when the delta
+// returned no changed task. A changed rung falls back to the re-resolution path,
+// so a goal page that appears still resolves on the next refresh.
 func (t *taskIndex) carryForwardInto(fresh *taskIndex) {
+	if t.sameRungs(fresh) {
+		t.cloneServingInto(fresh)
+		return
+	}
 	t.mu.RLock()
 	carried := make([]taskCandidate, 0, len(t.byPath))
 	paths := make([]string, 0, len(t.byPath))
@@ -190,6 +207,9 @@ func (t *taskIndex) carryForwardInto(fresh *taskIndex) {
 	}
 	t.mu.RUnlock()
 	for i, path := range paths {
+		if taskIndexCarryForwardReresolveHook != nil {
+			taskIndexCarryForwardReresolveHook()
+		}
 		entry := carried[i].entry
 		goalName, goalPath := resolveGoal(entry.declaredGoals, fresh.goals)
 		entry.task.GoalName = goalName
@@ -204,6 +224,59 @@ func (t *taskIndex) carryForwardInto(fresh *taskIndex) {
 			}
 		}
 		fresh.addCandidate(path, carried[i].stampID, carried[i].sessionIDs, entry)
+	}
+}
+
+// sameRungs reports whether fresh's goal, topic and goal-topic rungs hold
+// exactly what the serving index holds, so a carried candidate needs no
+// re-resolution.
+func (t *taskIndex) sameRungs(fresh *taskIndex) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.goals) != len(fresh.goals) || len(t.topics) != len(fresh.topics) ||
+		len(t.goalTopics) != len(fresh.goalTopics) {
+		return false
+	}
+	for title := range fresh.goals {
+		if _, ok := t.goals[title]; !ok {
+			return false
+		}
+	}
+	for title := range fresh.topics {
+		if _, ok := t.topics[title]; !ok {
+			return false
+		}
+	}
+	for title, topic := range fresh.goalTopics {
+		if t.goalTopics[title] != topic {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneServingInto copies the serving index's maps into fresh. The candidate
+// entries are immutable once indexed, so only the maps (and the per-session
+// path sets a later addCandidate mutates) need copying; the serving index keeps
+// its own maps untouched.
+func (t *taskIndex) cloneServingInto(fresh *taskIndex) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	fresh.byPath = make(map[string]taskCandidate, len(t.byPath))
+	for path, candidate := range t.byPath {
+		fresh.byPath[path] = candidate
+	}
+	fresh.bySession = make(map[string]taskEntry, len(t.bySession))
+	for sessionID, entry := range t.bySession {
+		fresh.bySession[sessionID] = entry
+	}
+	fresh.bySessionPaths = make(map[string]map[string]struct{}, len(t.bySessionPaths))
+	for sessionID, paths := range t.bySessionPaths {
+		cloned := make(map[string]struct{}, len(paths))
+		for path := range paths {
+			cloned[path] = struct{}{}
+		}
+		fresh.bySessionPaths[sessionID] = cloned
 	}
 }
 

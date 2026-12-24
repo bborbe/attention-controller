@@ -113,36 +113,36 @@ func (a *attentionStore) writePendingDeliveryForAnswer(
 
 // ListPendingBySession returns the pending-delivery entries waiting for the
 // given producer session, in item-id order.
+//
+// ⚠️ It reads the cached pending-delivery population instead of mapping the
+// whole bucket per call. See pendingDeliveriesSnapshot.
 func (a *attentionStore) ListPendingBySession(
 	ctx context.Context,
 	targetSession string,
 ) (PendingDeliveries, error) {
-	var result PendingDeliveries
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.pendingDeliveries.Map(
-			ctx,
-			tx,
-			func(ctx context.Context, _ string, pending PendingDelivery) error {
-				if pending.TargetSession == targetSession && pending.Status == PendingWaiting {
-					result = append(result, pending)
-				}
-				return nil
-			},
-		)
-	})
+	entries, err := a.pendingDeliveriesSnapshot(ctx)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "list pending deliveries failed")
+	}
+	var result PendingDeliveries
+	for _, pending := range entries {
+		if pending.TargetSession == targetSession && pending.Status == PendingWaiting {
+			result = append(result, pending)
+		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ItemID < result[j].ItemID })
 	return result, nil
 }
 
 // PendingDeliveriesFor returns the pending-delivery records for the given
-// items, read in ONE transaction. Items without an entry are absent from the
-// map.
+// items, read from the cached pending-delivery population. Items without an
+// entry are absent from the map.
 //
 // ⚠️ The board read uses this instead of one read transaction per row: the
-// per-row form measured ~2700 read transactions a second per board read.
+// per-row form measured ~2700 read transactions a second per board read. The
+// single `View` that replaced it still decoded per item (0.71 s of a 180 s
+// profile on v0.180.9, 0.39 % of one core), so the read is served from the
+// cached population instead — rebuilt only after a pending write commits.
 func (a *attentionStore) PendingDeliveriesFor(
 	ctx context.Context,
 	items Items,
@@ -151,50 +151,41 @@ func (a *attentionStore) PendingDeliveriesFor(
 	if len(items) == 0 {
 		return result, nil
 	}
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		for _, item := range items {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			pending, err := a.pendingDeliveries.Get(ctx, tx, item.ItemID.String())
-			if err != nil {
-				if isNotFound(err) {
-					continue
-				}
-				return errors.Wrapf(ctx, err, "get pending delivery for %s failed", item.ItemID)
-			}
-			result[item.ItemID] = pending
-		}
-		return nil
-	})
+	entries, err := a.pendingDeliveriesSnapshot(ctx)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "pending deliveries read failed")
+	}
+	for _, item := range items {
+		pending, ok := entries[item.ItemID.String()]
+		if !ok {
+			continue
+		}
+		copied := pending
+		result[item.ItemID] = &copied
 	}
 	return result, nil
 }
 
 // PendingDeliveryFor returns the pending-delivery record for one item, or nil
 // when none exists.
+//
+// ⚠️ Served from the cached pending-delivery population (see
+// PendingDeliveriesFor); the watcher's overdue-held resolver calls it once per
+// held card per cycle (0.24 s of a 180 s profile on v0.180.9).
 func (a *attentionStore) PendingDeliveryFor(
 	ctx context.Context,
 	itemID ItemID,
 ) (*PendingDelivery, error) {
-	var result *PendingDelivery
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
-		if err != nil {
-			if isNotFound(err) {
-				return nil
-			}
-			return errors.Wrap(ctx, err, "get pending delivery failed")
-		}
-		result = pending
-		return nil
-	})
+	entries, err := a.pendingDeliveriesSnapshot(ctx)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "pending delivery read failed")
 	}
-	return result, nil
+	pending, ok := entries[itemID.String()]
+	if !ok {
+		return nil, nil
+	}
+	copied := pending
+	return &copied, nil
 }
 
 // SetPendingDeliveryWaiting records that the answer is still waiting on the
