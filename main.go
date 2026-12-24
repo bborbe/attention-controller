@@ -891,14 +891,18 @@ func (a *application) createProvenanceResolver(
 	// ⚠️ The SAME checker the store prunes with, so a session the store reads
 	// as live is the session coverage counts as a live manager — two checkers
 	// would be two answers to "is this manager alive".
+	// ⚠️ ONE clock for the resolver and its coverage cache, so the host
+	// snapshot window and the coverage snapshot window are measured against the
+	// same clock.
+	clock := libtime.NewCurrentDateTime()
 	return pkg.NewProvenanceResolverWithCoverage(
 		pkg.NewEventLogReader(stateDir),
 		sessionsDir,
 		sessionLedger,
 		panes,
 		tasks,
-		pkg.NewWorkerCoverage(tasks, liveness),
-		libtime.NewCurrentDateTime(),
+		pkg.NewWorkerCoverage(tasks, liveness, clock),
+		clock,
 	)
 }
 
