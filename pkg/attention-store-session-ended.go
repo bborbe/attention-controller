@@ -389,35 +389,49 @@ func (a *attentionStore) mintKeptAnswerNotice(
 	if err != nil {
 		return errors.Wrap(ctx, err, "check existing kept-answer notice failed")
 	}
-	if existing == nil {
-		notice, err := a.newItem(
-			ctx, request, now, OperatorTarget, RoutingReasonOperatorOnlyRequest, nil,
-		)
-		if err != nil {
-			return errors.Wrap(ctx, err, "create kept-answer notice failed")
-		}
-		if err := a.putItem(ctx, tx, *notice); err != nil {
-			return errors.Wrap(ctx, err, "add kept-answer notice failed")
-		}
-		glog.V(2).Infof(
-			"job=attention-watcher action=kept_answer_notice item=%s notice=%s",
-			item.ItemID,
-			notice.ItemID,
-		)
-	} else {
-		// ⚠️ A reused open notice is re-pointed at the NEW wait's close bound (and
-		// its refusal), so a second end after a return does not leave the prior
-		// wait's bound standing in the text.
-		existing.Payload = request.Payload
-		existing.Context = request.Context
-		if err := a.putItem(ctx, tx, *existing); err != nil {
-			return errors.Wrap(ctx, err, "update kept-answer notice failed")
-		}
+	if err := a.upsertKeptAnswerNotice(ctx, tx, item, existing, request, now); err != nil {
+		return err
 	}
 	item.KeptAnswerNoticeAt = &now
 	if err := a.putItem(ctx, tx, *item); err != nil {
 		return errors.Wrap(ctx, err, "record kept-answer notice time failed")
 	}
+	return nil
+}
+
+// upsertKeptAnswerNotice creates the kept-answer notice, or re-points an
+// already-open one at the NEW wait's close bound (and its refusal), so a second
+// end after a return does not leave the prior wait's bound standing in the text.
+func (a *attentionStore) upsertKeptAnswerNotice(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	existing *Item,
+	request PushRequest,
+	now libtime.DateTime,
+) error {
+	if existing != nil {
+		existing.Payload = request.Payload
+		existing.Context = request.Context
+		if err := a.putItem(ctx, tx, *existing); err != nil {
+			return errors.Wrap(ctx, err, "update kept-answer notice failed")
+		}
+		return nil
+	}
+	notice, err := a.newItem(
+		ctx, request, now, OperatorTarget, RoutingReasonOperatorOnlyRequest, nil,
+	)
+	if err != nil {
+		return errors.Wrap(ctx, err, "create kept-answer notice failed")
+	}
+	if err := a.putItem(ctx, tx, *notice); err != nil {
+		return errors.Wrap(ctx, err, "add kept-answer notice failed")
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=kept_answer_notice item=%s notice=%s",
+		item.ItemID,
+		notice.ItemID,
+	)
 	return nil
 }
 
