@@ -84,8 +84,11 @@ var _ = Describe("worker coverage parity with fleet-board.py", func() {
 		sort.Strings(ids)
 
 		// The shipped seam, wired exactly as main wires it.
-		verdicts := NewWorkerCoverage(tasks, NewSessionLivenessChecker(sessionsDir)).
-			Uncovered(ctx, registry, ids)
+		verdicts := NewWorkerCoverage(
+			tasks,
+			NewSessionLivenessChecker(sessionsDir),
+			libtime.NewCurrentDateTime(),
+		).Uncovered(ctx, registry, ids)
 
 		var disagreements []string
 		index := newSubjectIndex(tasks.SubjectTitles())
@@ -127,8 +130,11 @@ var _ = Describe("worker coverage parity with fleet-board.py", func() {
 		emptyRegistry, err := os.MkdirTemp("", "worker-coverage-parity-")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(os.RemoveAll, emptyRegistry)
-		blindVerdicts := NewWorkerCoverage(tasks, NewSessionLivenessChecker(emptyRegistry)).
-			Uncovered(ctx, registry, ids)
+		blindVerdicts := NewWorkerCoverage(
+			tasks,
+			NewSessionLivenessChecker(emptyRegistry),
+			libtime.NewCurrentDateTime(),
+		).Uncovered(ctx, registry, ids)
 		blind := 0
 		for _, id := range ids {
 			if blindVerdicts[id] != reference[id].uncovered {

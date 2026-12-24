@@ -82,7 +82,7 @@ var _ = Describe("worker coverage snapshot cache", func() {
 			worker:  "⚙ Fix the Board",
 			manager: goalTitle + " Manager",
 		}
-		coverage = NewWorkerCoverageWithClock(tasks, liveness, clock)
+		coverage = NewWorkerCoverage(tasks, liveness, clock)
 	})
 
 	It("reuses the snapshot and verdicts across renders within the window", func() {
@@ -129,5 +129,29 @@ var _ = Describe("worker coverage snapshot cache", func() {
 		Expect(coverage.Uncovered(ctx, registry, []string{worker})).To(Equal(
 			map[string]bool{worker: true},
 		))
+	})
+
+	It("does not cache a snapshot built under a cancelled context", func() {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		// The liveness walks stop at ctx.Done, so this build is partial and must
+		// not be cached: the next live call rebuilds and reads the manager.
+		Expect(coverage.Uncovered(cancelled, registry, []string{worker})).To(Equal(
+			map[string]bool{worker: true},
+		))
+		Expect(tasks.titleCalls).To(Equal(1))
+
+		Expect(coverage.Uncovered(ctx, registry, []string{worker})).To(BeEmpty(),
+			"a live call must rebuild, not serve the partial snapshot")
+		Expect(tasks.titleCalls).To(Equal(2), "the partial snapshot must not have been cached")
+	})
+
+	It("rebuilds when the clock moves backwards instead of pinning the snapshot", func() {
+		Expect(coverage.Uncovered(ctx, registry, []string{worker})).To(BeEmpty())
+		Expect(tasks.titleCalls).To(Equal(1))
+
+		clock.SetNow(clock.Now().Add(-libtime.Duration(1 * time.Second)))
+		Expect(coverage.Uncovered(ctx, registry, []string{worker})).To(BeEmpty())
+		Expect(tasks.titleCalls).To(Equal(2), "a negative age must be treated as lapsed")
 	})
 })

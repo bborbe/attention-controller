@@ -102,16 +102,10 @@ type WorkerCoverage interface {
 // within one window.
 const workerCoverageWindow = libtime.Duration(2 * time.Second)
 
-// NewWorkerCoverage returns a WorkerCoverage over the vault's task index and
-// the store's liveness checker.
-func NewWorkerCoverage(tasks TaskIndex, liveness SessionLivenessChecker) WorkerCoverage {
-	return NewWorkerCoverageWithClock(tasks, liveness, libtime.NewCurrentDateTime())
-}
-
-// NewWorkerCoverageWithClock returns a WorkerCoverage whose coverage snapshot
-// window is measured against now. Injected so the window is testable, the same
-// shape NewSessionLivenessCheckerWithClock uses.
-func NewWorkerCoverageWithClock(
+// NewWorkerCoverage returns a WorkerCoverage over the vault's task index, the
+// store's liveness checker, and the clock its snapshot window is measured
+// against. The clock is injected like every other window in this package.
+func NewWorkerCoverage(
 	tasks TaskIndex,
 	liveness SessionLivenessChecker,
 	now libtime.CurrentDateTimeGetter,
@@ -124,9 +118,10 @@ type workerCoverage struct {
 	liveness SessionLivenessChecker
 	now      libtime.CurrentDateTimeGetter
 
-	// mu guards the snapshot and verdicts below. It is held only across the
-	// local snapshot rebuild and the map lookups — never across a caller's
-	// Lookup, which can trigger a vault-api refresh.
+	// mu guards the snapshot and verdicts below. It is never held across the
+	// snapshot BUILD: SubjectTitles can trigger a vault-api refresh and the
+	// liveness checker reads the registry, so holding the lock there would
+	// block every other render's cachedVerdict and storeVerdict behind it.
 	mu sync.Mutex
 	// gen identifies the current snapshot; a verdict computed from an older
 	// snapshot is not stored into a newer snapshot's verdicts map.
@@ -148,62 +143,118 @@ type workerCoverage struct {
 
 // coverageSnapshot is the snapshot a caller computes its verdicts against.
 type coverageSnapshot struct {
-	gen      uint64
-	index    subjectIndex
-	managers map[string]string
-	fleetID  string
+	// gen identifies the cached snapshot this call is reading. cacheable is
+	// false for a snapshot built under a cancelled context: it is served to
+	// this caller only and must neither be stored nor have verdicts recorded
+	// against it.
+	gen       uint64
+	cacheable bool
+	index     subjectIndex
+	managers  map[string]string
+	fleetID   string
+}
+
+// cachedSnapshotLocked returns the cached snapshot when one is held and its age
+// is inside [0, workerCoverageWindow). A negative age (the clock moved
+// backwards) is treated as lapsed, so a clock step cannot pin a snapshot.
+func (c *workerCoverage) cachedSnapshotLocked() (coverageSnapshot, bool) {
+	if c.cachedAt.IsZero() {
+		return coverageSnapshot{}, false
+	}
+	age := c.now.Now().Sub(c.cachedAt)
+	if age < 0 || age >= workerCoverageWindow {
+		return coverageSnapshot{}, false
+	}
+	return coverageSnapshot{
+		gen:       c.gen,
+		cacheable: true,
+		index:     c.index,
+		managers:  c.managers,
+		fleetID:   c.fleetID,
+	}, true
 }
 
 // snapshot returns the coverage snapshot for this call, rebuilding it when the
-// window has lapsed. The rebuild runs under the lock; it makes no caller-side
-// Lookup, so it cannot block on a vault-api refresh.
+// window has lapsed. The build runs OUTSIDE the lock — SubjectTitles can
+// trigger a vault-api refresh and the liveness checker reads the registry — and
+// a build whose context was cancelled is returned to this caller only, never
+// cached: the liveness walks stop at ctx.Done and return a partial manager set
+// that would otherwise mark covered workers uncovered for a whole window.
 func (c *workerCoverage) snapshot(
 	ctx context.Context,
 	registry map[string]string,
 ) coverageSnapshot {
 	c.mu.Lock()
+	if cached, ok := c.cachedSnapshotLocked(); ok {
+		c.mu.Unlock()
+		return cached
+	}
+	c.mu.Unlock()
+
+	index := newSubjectIndex(c.tasks.SubjectTitles())
+	managers := liveManagerSubjects(ctx, registry, index, c.liveness.IsLive)
+	fleetID := liveFleetManagerSessionID(ctx, registry, c.liveness.IsLive)
+
+	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now.Now()
-	if !c.cachedAt.IsZero() && now.Sub(c.cachedAt) < workerCoverageWindow {
+	// Another caller may have rebuilt while this one built; keep the cached one.
+	if cached, ok := c.cachedSnapshotLocked(); ok {
+		return cached
+	}
+	if ctx.Err() != nil {
 		return coverageSnapshot{
-			gen:      c.gen,
-			index:    c.index,
-			managers: c.managers,
-			fleetID:  c.fleetID,
+			index:    index,
+			managers: managers,
+			fleetID:  fleetID,
 		}
 	}
 	c.gen++
-	c.index = newSubjectIndex(c.tasks.SubjectTitles())
-	c.managers = liveManagerSubjects(ctx, registry, c.index, c.liveness.IsLive)
-	c.fleetID = liveFleetManagerSessionID(ctx, registry, c.liveness.IsLive)
+	c.index = index
+	c.managers = managers
+	c.fleetID = fleetID
 	c.verdicts = map[string]bool{}
-	c.cachedAt = now
+	c.cachedAt = c.now.Now()
 	return coverageSnapshot{
-		gen:      c.gen,
-		index:    c.index,
-		managers: c.managers,
-		fleetID:  c.fleetID,
+		gen:       c.gen,
+		cacheable: true,
+		index:     c.index,
+		managers:  c.managers,
+		fleetID:   c.fleetID,
 	}
 }
 
 // cachedVerdict returns the cached verdict for sessionID against snapshot gen.
-// ok is false when the snapshot has been rebuilt since or the session is new.
-func (c *workerCoverage) cachedVerdict(sessionID string, gen uint64) (bool, bool) {
+// ok is false when the snapshot is not cacheable, has been rebuilt since, or
+// the session is new.
+func (c *workerCoverage) cachedVerdict(
+	sessionID string,
+	snapshot coverageSnapshot,
+) (bool, bool) {
+	if !snapshot.cacheable {
+		return false, false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.gen != gen {
+	if c.gen != snapshot.gen {
 		return false, false
 	}
 	verdict, ok := c.verdicts[sessionID]
 	return verdict, ok
 }
 
-// storeVerdict records a verdict against snapshot gen, unless the snapshot has
-// been rebuilt in the meantime.
-func (c *workerCoverage) storeVerdict(sessionID string, gen uint64, verdict bool) {
+// storeVerdict records a verdict against snapshot gen, unless the snapshot is
+// not cacheable or has been rebuilt in the meantime.
+func (c *workerCoverage) storeVerdict(
+	sessionID string,
+	snapshot coverageSnapshot,
+	verdict bool,
+) {
+	if !snapshot.cacheable {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.gen != gen {
+	if c.gen != snapshot.gen {
 		return
 	}
 	c.verdicts[sessionID] = verdict
@@ -221,7 +272,7 @@ func (c *workerCoverage) Uncovered(
 	}
 	snapshot := c.snapshot(ctx, registry)
 	for _, sessionID := range sessionIDs {
-		verdict, ok := c.cachedVerdict(sessionID, snapshot.gen)
+		verdict, ok := c.cachedVerdict(sessionID, snapshot)
 		if !ok {
 			task, hasTask := c.tasks.Lookup(sessionID)
 			verdict = workerUncovered(
@@ -233,7 +284,7 @@ func (c *workerCoverage) Uncovered(
 				snapshot.managers,
 				snapshot.fleetID,
 			)
-			c.storeVerdict(sessionID, snapshot.gen, verdict)
+			c.storeVerdict(sessionID, snapshot, verdict)
 		}
 		if verdict {
 			uncovered[sessionID] = true
