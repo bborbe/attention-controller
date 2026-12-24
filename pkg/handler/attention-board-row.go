@@ -445,10 +445,10 @@ func jumpCommand(item pkg.Item, provenance pkg.Provenance) string {
 }
 
 // jumpURL is the board-relative path the Jump button calls; the board performs
-// the jump in-process, so no fleet-jump token reaches the browser. Empty when no
-// pane resolved.
+// the jump in-process, so no fleet-jump token reaches the browser. Empty when
+// neither a pane nor a session to jump to by id resolved.
 func jumpURL(item pkg.Item, provenance pkg.Provenance) string {
-	if jumpPane(provenance) == "" {
+	if jumpPane(provenance) == "" && provenance.JumpSessionID == "" {
 		return ""
 	}
 	return "/jump/" + string(item.ItemID)
