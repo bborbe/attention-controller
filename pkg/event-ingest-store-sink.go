@@ -532,7 +532,7 @@ func (s *StoreEventSink) closeMatchedItem(
 	// the SESSION ending, not the question being answered: the session can be
 	// started again and its SessionStart drain takes the open answer once, so
 	// the card stays open and the wait for the session's return starts here
-	// (measured 2026-12-23 on card f5627131…: a restart destroyed an answer the
+	// (measured 2026-12-23 on a card: a restart destroyed an answer the
 	// operator had already given). Every other close source — the menu gone, the
 	// question answered in the session, the gate cleared — still closes it.
 	if heldCard(item) && record.SessionEndedClose() {

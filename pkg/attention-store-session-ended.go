@@ -39,6 +39,16 @@ const HeldAnswerNoticeDelay = 30 * time.Minute
 // wait from the end of the session and the kept notice always comes first.
 const HeldAnswerSessionReturnBound = 24 * time.Hour
 
+// HeldAnswerReturnGrace is how long a held card is protected from the
+// question-ended close after its ended session is seen alive again.
+//
+// ⚠️ The SessionStart drain runs synchronously at session start, so the answer
+// is taken within seconds of the session coming back; five minutes covers a
+// slow session boot and the reconciler's 15 s pass with headroom. After it the
+// normal question-ended rule applies — a session that never came back (or came
+// back and did not take the answer) must not keep its held card open silently.
+const HeldAnswerReturnGrace = 5 * time.Minute
+
 // MarkSessionEnded records that the asking session ended while this card held
 // an answer, starting the wait for the session to come back.
 //
@@ -72,6 +82,7 @@ func (a *attentionStore) MarkSessionEnded(
 		}
 		item.SessionEndedAt = at
 		item.KeptAnswerNoticeAt = nil
+		item.SessionReturnedAt = nil
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
@@ -112,8 +123,10 @@ func (a *attentionStore) ClearSessionEnded(
 		}
 		// The kept-answer notice time is cleared WITH the wait start, so a
 		// second end after a return may raise a new kept-answer notice.
+		now := a.currentDateTimeGetter.Now()
 		item.SessionEndedAt = nil
 		item.KeptAnswerNoticeAt = nil
+		item.SessionReturnedAt = &now
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
@@ -179,6 +192,7 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 		if item.SessionEndedAt == nil {
 			item.SessionEndedAt = &now
 			item.KeptAnswerNoticeAt = nil
+			item.SessionReturnedAt = nil
 			if err := a.putItem(ctx, tx, *item); err != nil {
 				return errors.Wrap(ctx, err, "update item failed")
 			}

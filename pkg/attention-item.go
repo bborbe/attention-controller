@@ -264,6 +264,12 @@ type Item struct {
 	// Cleared together with SessionEndedAt when the session is seen alive again,
 	// so a second end may raise a new kept-answer notice.
 	KeptAnswerNoticeAt *libtime.DateTime `json:"kept_answer_notice_at,omitempty"`
+	// SessionReturnedAt is when the ended session was seen alive again for this
+	// held card — the instant the reconciler stopped protecting it from the
+	// question-ended close. The protection lasts only HeldAnswerReturnGrace, so
+	// the SessionStart drain gets its chance to take the answer and the normal
+	// close applies afterwards. A session that never ended has no returned-at.
+	SessionReturnedAt *libtime.DateTime `json:"session_returned_at,omitempty"`
 	// AnswerID is the immutable identity of the item's current answer
 	// generation. It is generated in the same write that stamps AnsweredAt and
 	// is kept unchanged through every delivery retry and transport; a revised

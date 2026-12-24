@@ -88,6 +88,7 @@ var _ = Describe("a held answer when its session ends", func() {
 			Payload:         sessionEndedQ,
 			AnswerMechanism: MessageAnswerMechanism,
 			AskTool:         AskUserQuestionTool,
+			QuestionID:      "tu-" + dedup,
 			Options: AnswerOptions{
 				{Label: "Option A", Recommended: true},
 				{Label: "Option B"},
@@ -529,6 +530,9 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(OpenState),
 				"a live session's held answer is left to the drain, not closed on a synthetic tool_result")
+			Expect(
+				got.SessionReturnedAt,
+			).NotTo(BeNil(), "the session came back, which is what protects the answer")
 
 			// The SessionStart drain takes the answer once.
 			grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
@@ -539,6 +543,7 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(AnsweredState))
 			Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			Expect(notices()).To(BeEmpty(), "the answer arrived once, so no notice")
 
 			// A later pass sees the same transcript evidence and leaves the settled card alone.
 			clock.SetNow(at(4 * time.Minute))
@@ -565,6 +570,8 @@ var _ = Describe("a held answer when its session ends", func() {
 				libtime.Duration(time.Hour),
 				NewAttentionChangeNotifier(),
 			)
+			// Write the record just before the cycle so it is fresh at minute 5.
+			clock.SetNow(at(5*time.Minute - 3*time.Second))
 			_, err := records.WriteObserved(ctx, SessionRecord{
 				SessionID: sessionEndedID,
 				Activity:  IdleSessionRecordActivity,
@@ -589,6 +596,7 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(OpenState),
 				"a live session's held answer is not closed on a record that reads closed after the restart")
+			Expect(got.SessionReturnedAt).NotTo(BeNil())
 
 			grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
 			Expect(err).To(BeNil())
@@ -598,12 +606,130 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(AnsweredState))
 			Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			Expect(notices()).To(BeEmpty(), "the answer arrived once, so no notice")
 
 			clock.SetNow(at(6 * time.Minute))
 			recJob.cycle(ctx)
 			got, err = store.Get(ctx, item.ItemID)
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(AnsweredState))
+		},
+	)
+
+	It("closes a held card of a live session that never ended when its question is over", func() {
+		// The normal #769 case: the session stayed alive, its question was
+		// answered in the session (or moved on), the operator's board answer is
+		// still held. No session-end happened, so no protection applies and the
+		// card closes failed_closed with exactly one notice.
+		item := answerCard(pushCard("never-ended-1"))
+		live.live = true
+		clock.SetNow(at(3 * time.Minute))
+		neverEndedJob := &questionReconcileJob{
+			store: store,
+			questionEnded: scriptedQuestionEnded{
+				reason: QuestionCancelledCloseReason,
+				ended:  true,
+			},
+			clock:    clock,
+			interval: QuestionReconcileDefaultInterval,
+			liveness: live,
+		}
+		neverEndedJob.cycle(ctx)
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(ClosedState),
+			"a session that never ended gets no protection from the question-ended close")
+		Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+		Expect(got.CloseReason).To(Equal(QuestionCancelledCloseReason))
+		Expect(notices()).To(HaveLen(1))
+	})
+
+	It(
+		"closes a held card of a live session that never ended when its record reads the question closed",
+		func() {
+			item := answerCard(pushCard("never-ended-record-1"))
+			live.live = true
+			window := libtime.Duration(60 * time.Second)
+			records := NewSessionRecordStore(
+				tempRecordDir(),
+				clock,
+				libtime.Duration(time.Hour),
+				NewAttentionChangeNotifier(),
+			)
+			// Write the record just before the cycle so it is fresh at minute 5.
+			clock.SetNow(at(5*time.Minute - 3*time.Second))
+			_, err := records.WriteObserved(ctx, SessionRecord{
+				SessionID: sessionEndedID,
+				Activity:  IdleSessionRecordActivity,
+				Closed:    &SessionRecordClosed{QuestionID: item.QuestionID, By: "answer"},
+			})
+			Expect(err).To(BeNil())
+			recJob := &questionReconcileJob{
+				store:         store,
+				records:       records,
+				projector:     NewSessionRecordProjector(clock, window),
+				questionEnded: NewQuestionTranscriptChecker(nil, live),
+				clock:         clock,
+				interval:      QuestionReconcileDefaultInterval,
+				grace:         window,
+				liveness:      live,
+			}
+			clock.SetNow(at(5 * time.Minute))
+			recJob.cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(ClosedState))
+			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+			Expect(notices()).To(HaveLen(1))
+		},
+	)
+
+	It(
+		"closes failed_closed with one notice when the returned session does not take the answer within the grace",
+		func() {
+			item := answerCard(pushCard("return-no-drain-1"))
+			sink := NewStoreEventSink(store, nil)
+			ts := float64(baseAt.Add(2 * time.Minute).Unix())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+
+			// The session comes back alive: the wait clears and the protection starts.
+			clock.SetNow(at(3 * time.Minute))
+			live.live = true
+			job().cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.SessionEndedAt).To(BeNil())
+			Expect(got.SessionReturnedAt).NotTo(BeNil())
+
+			// Nothing takes the answer inside the grace window: the card is protected.
+			cancelled := &questionReconcileJob{
+				store: store,
+				questionEnded: scriptedQuestionEnded{
+					reason: QuestionCancelledCloseReason,
+					ended:  true,
+				},
+				clock:    clock,
+				interval: QuestionReconcileDefaultInterval,
+				liveness: live,
+			}
+			clock.SetNow(at(3*time.Minute + HeldAnswerReturnGrace - time.Second))
+			cancelled.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(
+				got.State,
+			).To(Equal(OpenState), "inside the grace the drain still has its chance")
+
+			// Past the grace: the normal question-ended rule applies — closed
+			// failed_closed with exactly one notice.
+			clock.SetNow(at(3*time.Minute + HeldAnswerReturnGrace))
+			cancelled.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(ClosedState))
+			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+			Expect(notices()).To(HaveLen(1))
 		},
 	)
 

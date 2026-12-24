@@ -259,13 +259,26 @@ func (j *questionReconcileJob) clearSessionEndedIfBack(
 }
 
 // heldAnswerOwnedByLiveSession reports whether a held card's asking session is
-// live, so its answer is still deliverable and the reconciler must not close it
-// on transcript or record evidence. A nil liveness checker leaves the guard off.
+// live AND CAME BACK, and whether the SessionStart drain still has its grace
+// window to take the answer, so the reconciler must not close it on transcript
+// or record evidence yet.
+//
+// ⚠️ It is deliberately narrow: only a session that came back (session_returned_at
+// set by ClearSessionEnded) is protected, and only for HeldAnswerReturnGrace.
+// A held card of a session that never ended — the normal #769 case, its
+// question answered in the session or moved on — gets NO protection and closes
+// failed_closed with its one notice as before. A nil liveness checker leaves the
+// guard off.
 func (j *questionReconcileJob) heldAnswerOwnedByLiveSession(
 	ctx context.Context,
 	item Item,
 ) bool {
-	if !heldCard(item) || j.liveness == nil {
+	if !heldCard(item) || j.liveness == nil || item.SessionReturnedAt == nil {
+		return false
+	}
+	if !j.clock.Now().Time().Before(
+		item.SessionReturnedAt.Time().Add(HeldAnswerReturnGrace),
+	) {
 		return false
 	}
 	sessionID := sessionIDFromRef(string(item.LivenessRef))
