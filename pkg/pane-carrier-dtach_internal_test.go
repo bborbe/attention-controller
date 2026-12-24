@@ -7,7 +7,12 @@ package pkg
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -34,6 +39,16 @@ type fakeDtachWriter struct {
 	// in order; the last entry repeats. Empty means a found socket whenever
 	// sockets[sessionID] is set.
 	socketStates []DtachSocketState
+	// lookupFn, when set, replaces the scripted lookup so a spec can run the real
+	// lookup over a fake `ps` seam.
+	lookupFn func(ctx context.Context, sessionID string) (string, DtachSocketState)
+	// verifyFn, when set, replaces the default true identity answer, so a spec
+	// can model a process replaced between the resolve and the write.
+	verifyFn    func(ctx context.Context, sessionID, socket string) bool
+	verifyCalls int
+	// terminalCalls counts DtachTerminal calls, so a spec can assert the
+	// terminal snapshot is skipped on a waiting retry.
+	terminalCalls int
 }
 
 type dtachSent struct {
@@ -47,9 +62,12 @@ func (f *fakeDtachWriter) DtachSocket(_ context.Context, sessionID string) (stri
 }
 
 func (f *fakeDtachWriter) DtachSocketLookup(
-	_ context.Context,
+	ctx context.Context,
 	sessionID string,
 ) (string, DtachSocketState) {
+	if f.lookupFn != nil {
+		return f.lookupFn(ctx, sessionID)
+	}
 	if len(f.socketStates) > 0 {
 		state := f.socketStates[0]
 		if len(f.socketStates) > 1 {
@@ -73,6 +91,7 @@ func (f *fakeDtachWriter) SessionStatus(_ context.Context, sessionID string) (st
 }
 
 func (f *fakeDtachWriter) DtachTerminal(_ context.Context, socket string) string {
+	f.terminalCalls++
 	terminal, ok := f.terminals[socket]
 	if !ok {
 		return "none"
@@ -104,6 +123,19 @@ func (f *fakeDtachWriter) DtachSendText(_ context.Context, socket, text string) 
 		f.onSend(text)
 	}
 	return nil
+}
+
+// DtachSocketVerify implements DtachSocketVerifier: true unless a spec says the
+// identity changed before the write.
+func (f *fakeDtachWriter) DtachSocketVerify(
+	ctx context.Context,
+	sessionID, socket string,
+) bool {
+	f.verifyCalls++
+	if f.verifyFn != nil {
+		return f.verifyFn(ctx, sessionID, socket)
+	}
+	return true
 }
 
 // dtachScreen renders a minimal Claude Code repaint: a composer line holding
@@ -259,6 +291,119 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends).To(HaveLen(2), "exactly one text and one Enter")
 		Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: line}))
 		Expect(writer.sends[1]).To(Equal(dtachSent{socket: socket, text: "\r"}))
+	})
+
+	// SC1: the lookup resolves the socket with the full process snapshot killed
+	// and the answer is delivered once.
+	It("delivers once to an idle session while the full process snapshot is killed", func() {
+		socketPath := filepath.Join(GinkgoT().TempDir(), "cc-test.sock")
+		ln, err := net.Listen("unix", socketPath)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = ln.Close() })
+		writeSessionRegistry(sessionID, os.Getpid())
+		started := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+		snapshotCalls := 0
+		realLookup := &wrapperPaneTextWriter{
+			dtachProcFunc: func(_ context.Context, pid int) (dtachProcRow, error) {
+				if pid == os.Getpid() {
+					return dtachProcRow{PID: pid, PPID: 100, Started: started}, nil
+				}
+				return dtachProcRow{
+					PID: 100, PPID: 1, Started: started,
+					Args: "dtach -A " + socketPath + " -r winch claude",
+				}, nil
+			},
+			dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+				snapshotCalls++
+				return nil, errors.New("ps snapshot failed: signal: killed")
+			},
+		}
+		writer.sockets[sessionID] = socketPath
+		writer.lookupFn = realLookup.DtachSocketLookup
+		writer.verifyFn = realLookup.DtachSocketVerify
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2), "exactly one text and one Enter")
+		Expect(snapshotCalls).To(BeZero(), "the full snapshot is never the first attempt")
+	})
+
+	// A session whose single-pid `ps` row cannot be read resolves through the
+	// structural snapshot fallback; the pre-write check must verify it too, or
+	// every write retries with a false "socket identity changed".
+	It("delivers once when the socket resolves through the snapshot fallback", func() {
+		socketPath := filepath.Join(GinkgoT().TempDir(), "cc-fallback.sock")
+		ln, err := net.Listen("unix", socketPath)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = ln.Close() })
+		writeSessionRegistry(sessionID, os.Getpid())
+		startedText := "Thu Dec 24 12:00:00 2026"
+		realLookup := &wrapperPaneTextWriter{
+			dtachProcFunc: func(context.Context, int) (dtachProcRow, error) {
+				return dtachProcRow{}, errors.New("ps -p failed")
+			},
+			dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+				return parseDtachSnapshot(
+					" 100 1 ?? " + startedText + " dtach -n " + socketPath +
+						" -r winch claude\n" +
+						" " + strconv.Itoa(os.Getpid()) + " 100 ttys010 " +
+						startedText + " claude --model opus\n",
+				), nil
+			},
+		}
+		writer.sockets[sessionID] = socketPath
+		writer.lookupFn = realLookup.DtachSocketLookup
+		writer.verifyFn = realLookup.DtachSocketVerify
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2))
+	})
+
+	// SC2: a process replaced between the resolve and the write (a reused pid,
+	// a re-created socket) leads to a retry and zero bytes written.
+	It("writes nothing and retries when the identity changes between resolve and write", func() {
+		writer.verifyFn = func(context.Context, string, string) bool { return false }
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("socket identity changed before the write"))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+		Expect(writer.verifyCalls).To(BeNumerically(">=", 1))
+		Expect(delivery.PendingLine).To(BeEmpty())
+	})
+
+	It("sends no Enter when the identity changes before the Enter", func() {
+		writer.screens = []string{
+			dtachScreen(""),   // initial guard
+			dtachScreen(""),   // re-check before the text
+			dtachScreen(line), // waitForDrawn sees our line
+			dtachScreen(line), // composer check before Enter
+		}
+		calls := 0
+		writer.verifyFn = func(context.Context, string, string) bool {
+			calls++
+			return calls == 1
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("socket identity changed before the write"))
+		Expect(writer.sends).To(HaveLen(1), "the text was sent, the Enter was not")
+		Expect(writer.sends[0].text).To(Equal(line))
 	})
 
 	It("still refuses a session genuinely not under dtach with the no-pane verdict", func() {
@@ -531,9 +676,21 @@ var _ = Describe("pane carrier dtach socket route", func() {
 
 	It("reports the delivery target for the refusal log", func() {
 		writer.terminals[socket] = "ghostty"
-		dtach, terminal := carrier.DeliveryTarget(ctx, sessionID)
+		dtach, terminal := carrier.DeliveryTarget(ctx, sessionID, DeliveryRefuse)
 		Expect(dtach).To(BeTrue())
 		Expect(terminal).To(Equal("ghostty"))
+		Expect(writer.terminalCalls).To(Equal(1))
+	})
+
+	// The terminal needs a full `ps` snapshot (3 s bound) and this runs inside
+	// the delivery loop on every non-ok attempt. A waiting retry must not pay
+	// for it.
+	It("skips the terminal snapshot on a waiting retry", func() {
+		writer.terminals[socket] = "ghostty"
+		dtach, terminal := carrier.DeliveryTarget(ctx, sessionID, DeliveryRetry)
+		Expect(dtach).To(BeTrue())
+		Expect(terminal).To(Equal("skipped"))
+		Expect(writer.terminalCalls).To(BeZero())
 	})
 
 	Describe("DtachFallbackSocket", func() {
