@@ -502,135 +502,144 @@ var _ = Describe("a held answer when its session ends", func() {
 		Expect(second[0].ItemID).NotTo(Equal(first[0].ItemID))
 	})
 
-	It("leaves a held answer to the drain when the resumed session carries a synthetic interrupted tool_result", func() {
-		item := answerCard(pushCard("live-transcript-1"))
-		sink := NewStoreEventSink(store, nil)
-		ts := float64(baseAt.Add(2 * time.Minute).Unix())
-		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+	It(
+		"leaves a held answer to the drain when the resumed session carries a synthetic interrupted tool_result",
+		func() {
+			item := answerCard(pushCard("live-transcript-1"))
+			sink := NewStoreEventSink(store, nil)
+			ts := float64(baseAt.Add(2 * time.Minute).Unix())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
-		// The session is resumed and its transcript now carries the synthetic
-		// interrupted tool_result for the menu that was open when it was killed.
-		live.live = true
-		cancelled := &questionReconcileJob{
-			store: store,
-			questionEnded: scriptedQuestionEnded{
-				reason: QuestionCancelledCloseReason,
-				ended:  true,
-			},
-			clock:    clock,
-			interval: QuestionReconcileDefaultInterval,
-			liveness: live,
-		}
-		clock.SetNow(at(3 * time.Minute))
-		cancelled.cycle(ctx)
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(OpenState),
-			"a live session's held answer is left to the drain, not closed on a synthetic tool_result")
+			// The session is resumed and its transcript now carries the synthetic
+			// interrupted tool_result for the menu that was open when it was killed.
+			live.live = true
+			cancelled := &questionReconcileJob{
+				store: store,
+				questionEnded: scriptedQuestionEnded{
+					reason: QuestionCancelledCloseReason,
+					ended:  true,
+				},
+				clock:    clock,
+				interval: QuestionReconcileDefaultInterval,
+				liveness: live,
+			}
+			clock.SetNow(at(3 * time.Minute))
+			cancelled.cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState),
+				"a live session's held answer is left to the drain, not closed on a synthetic tool_result")
 
-		// The SessionStart drain takes the answer once.
-		grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
-		Expect(err).To(BeNil())
-		_, err = store.ConsumeAnswer(ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken)
-		Expect(err).To(BeNil())
-		got, err = store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(AnsweredState))
-		Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			// The SessionStart drain takes the answer once.
+			grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
+			Expect(err).To(BeNil())
+			_, err = store.ConsumeAnswer(ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken)
+			Expect(err).To(BeNil())
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(AnsweredState))
+			Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
 
-		// A later pass sees the same transcript evidence and leaves the settled card alone.
-		clock.SetNow(at(4 * time.Minute))
-		cancelled.cycle(ctx)
-		got, err = store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(AnsweredState))
-		Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
-	})
+			// A later pass sees the same transcript evidence and leaves the settled card alone.
+			clock.SetNow(at(4 * time.Minute))
+			cancelled.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(AnsweredState))
+			Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+		},
+	)
 
-	It("leaves a held answer to the drain when the session record reads its question closed after the restart", func() {
-		item := answerCard(pushCard("live-record-1"))
-		sink := NewStoreEventSink(store, nil)
-		ts := float64(baseAt.Add(2 * time.Minute).Unix())
-		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+	It(
+		"leaves a held answer to the drain when the session record reads its question closed after the restart",
+		func() {
+			item := answerCard(pushCard("live-record-1"))
+			sink := NewStoreEventSink(store, nil)
+			ts := float64(baseAt.Add(2 * time.Minute).Unix())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
-		window := libtime.Duration(60 * time.Second)
-		records := NewSessionRecordStore(
-			tempRecordDir(),
-			clock,
-			libtime.Duration(time.Hour),
-			NewAttentionChangeNotifier(),
-		)
-		_, err := records.WriteObserved(ctx, SessionRecord{
-			SessionID: sessionEndedID,
-			Activity:  IdleSessionRecordActivity,
-			Closed:    &SessionRecordClosed{QuestionID: item.QuestionID, By: "answer"},
-		})
-		Expect(err).To(BeNil())
+			window := libtime.Duration(60 * time.Second)
+			records := NewSessionRecordStore(
+				tempRecordDir(),
+				clock,
+				libtime.Duration(time.Hour),
+				NewAttentionChangeNotifier(),
+			)
+			_, err := records.WriteObserved(ctx, SessionRecord{
+				SessionID: sessionEndedID,
+				Activity:  IdleSessionRecordActivity,
+				Closed:    &SessionRecordClosed{QuestionID: item.QuestionID, By: "answer"},
+			})
+			Expect(err).To(BeNil())
 
-		live.live = true
-		recJob := &questionReconcileJob{
-			store:         store,
-			records:       records,
-			projector:     NewSessionRecordProjector(clock, window),
-			questionEnded: NewQuestionTranscriptChecker(nil, live),
-			clock:         clock,
-			interval:      QuestionReconcileDefaultInterval,
-			grace:         window,
-			liveness:      live,
-		}
-		clock.SetNow(at(5 * time.Minute))
-		recJob.cycle(ctx)
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(OpenState),
-			"a live session's held answer is not closed on a record that reads closed after the restart")
+			live.live = true
+			recJob := &questionReconcileJob{
+				store:         store,
+				records:       records,
+				projector:     NewSessionRecordProjector(clock, window),
+				questionEnded: NewQuestionTranscriptChecker(nil, live),
+				clock:         clock,
+				interval:      QuestionReconcileDefaultInterval,
+				grace:         window,
+				liveness:      live,
+			}
+			clock.SetNow(at(5 * time.Minute))
+			recJob.cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState),
+				"a live session's held answer is not closed on a record that reads closed after the restart")
 
-		grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
-		Expect(err).To(BeNil())
-		_, err = store.ConsumeAnswer(ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken)
-		Expect(err).To(BeNil())
-		got, err = store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(AnsweredState))
-		Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
+			Expect(err).To(BeNil())
+			_, err = store.ConsumeAnswer(ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken)
+			Expect(err).To(BeNil())
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(AnsweredState))
+			Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
 
-		clock.SetNow(at(6 * time.Minute))
-		recJob.cycle(ctx)
-		got, err = store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(AnsweredState))
-	})
+			clock.SetNow(at(6 * time.Minute))
+			recJob.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(AnsweredState))
+		},
+	)
 
-	It("reads a resumed headless worker under the same session id as live and clears the wait", func() {
-		item := answerCard(pushCard("resumed-live-1"))
-		sink := NewStoreEventSink(store, nil)
-		ts := float64(baseAt.Add(2 * time.Minute).Unix())
-		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+	It(
+		"reads a resumed headless worker under the same session id as live and clears the wait",
+		func() {
+			item := answerCard(pushCard("resumed-live-1"))
+			sink := NewStoreEventSink(store, nil)
+			ts := float64(baseAt.Add(2 * time.Minute).Unix())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
-		// The resumed worker registers its new pid under the SAME session id —
-		// the shape the host session registry carries for a resumed session.
-		dir := GinkgoT().TempDir()
-		Expect(os.WriteFile(
-			filepath.Join(dir, "4242.json"),
-			[]byte(`{"sessionId":"`+sessionEndedID+`"}`),
-			0o600,
-		)).To(Succeed())
-		checker := NewSessionLivenessCheckerWithClock(dir, clock)
-		Expect(checker.IsLive(ctx, sessionEndedID)).To(BeTrue(),
-			"a resumed headless worker under the same session id reads live")
+			// The resumed worker registers its new pid under the SAME session id —
+			// the shape the host session registry carries for a resumed session.
+			dir := GinkgoT().TempDir()
+			Expect(os.WriteFile(
+				filepath.Join(dir, "4242.json"),
+				[]byte(`{"sessionId":"`+sessionEndedID+`"}`),
+				0o600,
+			)).To(Succeed())
+			checker := NewSessionLivenessCheckerWithClock(dir, clock)
+			Expect(checker.IsLive(ctx, sessionEndedID)).To(BeTrue(),
+				"a resumed headless worker under the same session id reads live")
 
-		resumed := &questionReconcileJob{
-			store:         store,
-			questionEnded: NewQuestionTranscriptChecker(nil, checker),
-			clock:         clock,
-			interval:      QuestionReconcileDefaultInterval,
-			liveness:      checker,
-		}
-		clock.SetNow(at(5 * time.Minute))
-		resumed.cycle(ctx)
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.SessionEndedAt).To(BeNil(), "the wait clears on the real registry")
-		Expect(got.State).To(Equal(OpenState))
-	})
+			resumed := &questionReconcileJob{
+				store:         store,
+				questionEnded: NewQuestionTranscriptChecker(nil, checker),
+				clock:         clock,
+				interval:      QuestionReconcileDefaultInterval,
+				liveness:      checker,
+			}
+			clock.SetNow(at(5 * time.Minute))
+			resumed.cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.SessionEndedAt).To(BeNil(), "the wait clears on the real registry")
+			Expect(got.State).To(Equal(OpenState))
+		},
+	)
 })
