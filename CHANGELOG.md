@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.179.0
 
 - fix: **the dtach menu route matches the menu footer case-insensitively and never sends Enter twice on a retry.** The 2026-12-10 casing outage is why `hasMenuMark` ignores case; the socket route's footer and Submit-row checks now do too. A retry whose Enter was already sent confirms the menu closed instead of pressing Enter again, and the VT parser handles CSI 1J/2J, CSI 1K, one-parameter CSI H and other control bytes. Task: 446da978-c7c6-4219-9bef-010a0d1f2251
 - fix: **a menu card that closes or is hidden ends the detached hook's wait at once, and a dtach-socket menu retry reconciles with the menu instead of refusing it or toggling a box twice.** The hook now reads the resolved card by id on every poll (`GET /api/1.0/attention/<item-id>`), because the open list omits closed and answered cards and a vanished card read as "still waiting" until the hook deadline. A winch capture with no repaint data or no settle is an error and retries instead of becoming a terminal refusal; retries after keys were already sent skip boxes already ticked, move the cursor from where it is, and report a menu closed after the confirming key as delivered. A killed-probe marker's original width is restored even when the heal attach fails. Task: 446da978-c7c6-4219-9bef-010a0d1f2251
