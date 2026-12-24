@@ -78,6 +78,6 @@ func (a *attentionStore) finishAnsweredItem(
 		return a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite)
 	}
 	return a.applyQuestionEndedClose(
-		ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier,
+		ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier, "", false,
 	)
 }
