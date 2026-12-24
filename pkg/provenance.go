@@ -1320,7 +1320,26 @@ func hasProductionTouchingMarker(content []byte) bool {
 	if !bytes.Contains(content, productionTouchingMarkerPhrase) {
 		return false
 	}
-	return productionTouchingMarker.Match(content)
+	// ⚠️ Match only the lines that carry the phrase. The regexp's `(?m)^` anchor
+	// made one Match over the whole body walk every line of a 10–20 KB page —
+	// measured 0.08 s of the 2026-12-24 20:37 CET 30 s profile on v0.180.9. A
+	// line without the phrase can never match, so only the lines that contain it
+	// need the regexp; the line spans are scanned without allocating.
+	for len(content) > 0 {
+		line := content
+		if i := bytes.IndexByte(content, '\n'); i >= 0 {
+			line, content = content[:i], content[i+1:]
+		} else {
+			content = nil
+		}
+		if !bytes.Contains(line, productionTouchingMarkerPhrase) {
+			continue
+		}
+		if productionTouchingMarker.Match(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // productionTouchingMarkerPhrase is the literal every match of

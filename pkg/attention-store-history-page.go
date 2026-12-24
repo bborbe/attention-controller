@@ -98,13 +98,23 @@ func (a *attentionStore) HistoryJSON(
 	if err := a.ensureHistoryIndex(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "ensure history index failed")
 	}
+	matcher := newHistoryMatcher(filters)
 	// ⚠️ A time-narrowed read runs on the answered-at index, whose one-time lazy
 	// build happens here — BEFORE the page cache/flight, so a caller arriving
 	// mid-build gets ErrAnsweredAtIndexBuilding (retryable) instead of waiting on
 	// the builder or being served a partial page.
-	if newHistoryMatcher(filters).hasAnsweredRange() {
+	if matcher.hasAnsweredRange() {
 		if err := a.ensureAnsweredAtIndex(ctx); err != nil {
 			return nil, errors.Wrap(ctx, err, "ensure answered-at index failed")
+		}
+	}
+	// ⚠️ A producer-filtered read walks the producer-keyed history index, whose
+	// one-time lazy build happens here — BEFORE the page cache/flight, so a
+	// caller arriving mid-build waits on the build rather than walking the whole
+	// history index. A time-narrowed read uses the answered-at index instead.
+	if len(matcher.ids) > 0 && !matcher.hasAnsweredRange() {
+		if err := a.ensureHistoryByProducerIndex(ctx); err != nil {
+			return nil, errors.Wrap(ctx, err, "ensure history-by-producer index failed")
 		}
 	}
 	if offset < 0 {
@@ -244,6 +254,21 @@ func (a *attentionStore) collectHistoryPageJSON(
 			validUntil, walkErr = a.walkAnsweredAtPage(ctx, tx, limit, offset, filter, visit)
 			return walkErr
 		}
+		// ⚠️ A producer-filtered walk reads the producer-keyed history index
+		// instead of the whole history index: the whole-index walk ran
+		// `bytes.Contains` over every row's value to find one producer's handful
+		// of rows. See attention-store-history-by-producer.go.
+		if len(filter.ids) > 0 {
+			validUntil, walkErr = a.walkHistoryByProducerPage(
+				ctx,
+				tx,
+				limit,
+				offset,
+				filter,
+				visit,
+			)
+			return walkErr
+		}
 		validUntil, walkErr = a.walkHistoryPage(
 			ctx,
 			tx,
@@ -359,6 +384,11 @@ func (a *attentionStore) walkHistoryPage(
 	return horizon, nil
 }
 
+// historyPageRowHook is a test seam called once per row a history page walk
+// examines, so a spec can prove a producer-filtered walk visits only that
+// producer's rows instead of the whole history index. Nil in production.
+var historyPageRowHook func()
+
 // historyPageRow reads one history index row for the walk. The unfiltered walk
 // reads only the fields the page needs (state and expiry) and keeps the raw
 // JSON value for the visitor; a filtered walk decodes the full Item so the
@@ -368,6 +398,9 @@ func historyPageRow(
 	it libkv.Item,
 	filter historyMatcher,
 ) (Item, []byte, bool, error) {
+	if historyPageRowHook != nil {
+		historyPageRowHook()
+	}
 	if filter.narrows() {
 		item, keep, err := filter.decode(ctx, it)
 		if err != nil {

@@ -46,6 +46,9 @@ func NewAttentionStore(
 		answeredAtIndex: libkv.NewStoreTx[string, Item](
 			attentionAnsweredAtIndexBucketName,
 		),
+		historyByProducerIndex: libkv.NewStoreTx[string, Item](
+			attentionHistoryByProducerIndexBucketName,
+		),
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
@@ -246,6 +249,7 @@ type attentionStore struct {
 	answeredIndex           libkv.StoreTx[string, Item]
 	answeredByProducerIndex libkv.StoreTx[string, Item]
 	answeredAtIndex         libkv.StoreTx[string, Item]
+	historyByProducerIndex  libkv.StoreTx[string, Item]
 	// answeredAtIndexBuild guards the one-time lazy build of the answered-at
 	// index so two callers never build it concurrently and a caller that arrives
 	// mid-build answers a retryable error instead of a partial page.
