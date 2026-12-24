@@ -7,10 +7,212 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 )
+
+// batchedIndexSpec describes one derived index built lazily in resumable
+// batches: the index bucket and its built marker, the build-state bucket and
+// cursor, and the scanner that indexes one batch of items.
+//
+// ⚠️ It is shared by the two indexes that build in resumable batches (the
+// answered-at index and the producer-keyed history index). Both used to carry
+// their own copy of the batch transaction and the cursor helpers, which `dupl`
+// rejected — the batch transaction is the part that must never drift: a build
+// interrupted by a cancelled context must leave its persisted cursor in place
+// for the next call to resume.
+type batchedIndexSpec struct {
+	name        string
+	indexBucket libkv.BucketName
+	index       libkv.StoreTx[string, Item]
+	markerKey   string
+	stateBucket libkv.BucketName
+	cursorKey   string
+	scan        func(ctx context.Context, tx libkv.Tx, bucket libkv.Bucket, cursor string) (string, bool, error)
+}
+
+// buildBatchedIndexBatch scans one batch of the items bucket for spec and
+// persists the next cursor — or, on the last batch, writes the built marker and
+// clears the cursor in the same transaction.
+func (a *attentionStore) buildBatchedIndexBatch(
+	ctx context.Context,
+	spec batchedIndexSpec,
+) (bool, error) {
+	done := false
+	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		cursor, err := resolvedBatchedIndexBuildCursor(ctx, tx, spec)
+		if err != nil {
+			return err
+		}
+		// ⚠️ Create the index bucket in the SAME transaction as the cursor write:
+		// without this a first batch that indexes nothing would leave a cursor with
+		// no bucket behind it, which resolvedBatchedIndexBuildCursor reads as a
+		// dropped index and rewinds for ever.
+		if _, err := tx.CreateBucketIfNotExists(ctx, spec.indexBucket); err != nil {
+			return errors.Wrapf(ctx, err, "create %s index bucket failed", spec.name)
+		}
+		bucket, err := tx.Bucket(ctx, AttentionStoreBucketName)
+		if err != nil {
+			if errors.Is(err, libkv.BucketNotFoundError) {
+				done = true
+				return finishBatchedIndexBuild(ctx, tx, spec)
+			}
+			return errors.Wrap(ctx, err, "get items bucket failed")
+		}
+		next, exhausted, err := spec.scan(ctx, tx, bucket, cursor)
+		if err != nil {
+			return err
+		}
+		if !exhausted {
+			return setBatchedIndexBuildCursor(ctx, tx, spec, next)
+		}
+		done = true
+		return finishBatchedIndexBuild(ctx, tx, spec)
+	})
+	if err != nil {
+		return false, errors.Wrapf(ctx, err, "build %s index failed", spec.name)
+	}
+	return done, nil
+}
+
+// resolvedBatchedIndexBuildCursor reads the resume cursor and discards a stale
+// one: a cursor with no index bucket behind it (the bucket was dropped after an
+// interrupted build) would skip every item before it, so the build starts over
+// instead.
+func resolvedBatchedIndexBuildCursor(
+	ctx context.Context,
+	tx libkv.Tx,
+	spec batchedIndexSpec,
+) (string, error) {
+	cursor, err := batchedIndexBuildCursor(ctx, tx, spec)
+	if err != nil || cursor == "" {
+		return cursor, err
+	}
+	if _, berr := tx.Bucket(ctx, spec.indexBucket); berr != nil {
+		if errors.Is(berr, libkv.BucketNotFoundError) {
+			return "", nil
+		}
+		return "", errors.Wrapf(ctx, berr, "get %s index bucket failed", spec.name)
+	}
+	return cursor, nil
+}
+
+// batchedIndexBuildCursor reads the persisted resume cursor, or "" when the
+// build has not started.
+func batchedIndexBuildCursor(
+	ctx context.Context,
+	tx libkv.Tx,
+	spec batchedIndexSpec,
+) (string, error) {
+	bucket, err := tx.Bucket(ctx, spec.stateBucket)
+	if err != nil {
+		if errors.Is(err, libkv.BucketNotFoundError) {
+			return "", nil
+		}
+		return "", errors.Wrapf(ctx, err, "get %s build state bucket failed", spec.name)
+	}
+	entry, err := bucket.Get(ctx, []byte(spec.cursorKey))
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "get %s build cursor failed", spec.name)
+	}
+	if !entry.Exists() {
+		return "", nil
+	}
+	var cursor string
+	if err := entry.Value(func(v []byte) error {
+		cursor = string(v)
+		return nil
+	}); err != nil {
+		return "", errors.Wrapf(ctx, err, "read %s build cursor failed", spec.name)
+	}
+	return cursor, nil
+}
+
+// setBatchedIndexBuildCursor persists the key the next batch starts at.
+func setBatchedIndexBuildCursor(
+	ctx context.Context,
+	tx libkv.Tx,
+	spec batchedIndexSpec,
+	cursor string,
+) error {
+	bucket, err := tx.CreateBucketIfNotExists(ctx, spec.stateBucket)
+	if err != nil {
+		return errors.Wrapf(ctx, err, "create %s build state bucket failed", spec.name)
+	}
+	if err := bucket.Put(ctx, []byte(spec.cursorKey), []byte(cursor)); err != nil {
+		return errors.Wrapf(ctx, err, "write %s build cursor failed", spec.name)
+	}
+	return nil
+}
+
+// finishBatchedIndexBuild marks the index built and clears the cursor in the
+// caller's transaction, so the marker can never be written while a stale cursor
+// survives to mislead a later rebuild.
+func finishBatchedIndexBuild(
+	ctx context.Context,
+	tx libkv.Tx,
+	spec batchedIndexSpec,
+) error {
+	if err := spec.index.Add(ctx, tx, spec.markerKey, Item{}); err != nil {
+		return errors.Wrapf(ctx, err, "mark %s index built failed", spec.name)
+	}
+	bucket, err := tx.Bucket(ctx, spec.stateBucket)
+	if err != nil {
+		if errors.Is(err, libkv.BucketNotFoundError) {
+			return nil
+		}
+		return errors.Wrapf(ctx, err, "get %s build state bucket failed", spec.name)
+	}
+	if err := bucket.Delete(ctx, []byte(spec.cursorKey)); err != nil {
+		return errors.Wrapf(ctx, err, "clear %s build cursor failed", spec.name)
+	}
+	return nil
+}
+
+// ensureBatchedIndexBuild runs the shared single-builder loop of a lazily built
+// derived index: it checks the built marker, takes the in-process guard, and
+// runs batch until it reports done or the context ends. A caller that finds the
+// guard held gets buildingErr instead of waiting on a lock for the whole walk.
+func ensureBatchedIndexBuild(
+	ctx context.Context,
+	guard *atomic.Bool,
+	buildingErr error,
+	built func(context.Context) (bool, error),
+	batch func(context.Context) (bool, error),
+	afterBatch func(),
+) error {
+	ok, err := built(ctx)
+	if err != nil || ok {
+		return err
+	}
+	if !guard.CompareAndSwap(false, true) {
+		return buildingErr
+	}
+	defer guard.Store(false)
+	// Re-checked under the guard: a build that just finished has written the
+	// marker, and a second build would do the whole walk again.
+	ok, err = built(ctx)
+	if err != nil || ok {
+		return err
+	}
+	for {
+		done, err := batch(ctx)
+		if err != nil {
+			return err
+		}
+		if afterBatch != nil {
+			afterBatch()
+		}
+		if done {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+}
 
 // This file holds the store's DERIVED INDEXES: the bucket names, the built
 // markers, the key functions and the reconcile/remove helpers they share.
