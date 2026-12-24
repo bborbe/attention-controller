@@ -18,6 +18,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,8 +78,8 @@ var _ = Describe("a held answer when its session ends", func() {
 		return libtime.DateTime(baseAt.Add(offset))
 	}
 
-	pushCard := func(dedup string) Item {
-		pushed, err := store.Push(ctx, PushRequest{
+	pushCardOn := func(st AttentionStore, dedup string, expiresAt *libtime.DateTime) Item {
+		pushed, err := st.Push(ctx, PushRequest{
 			ProducerID:      ProducerID(sessionEndedID),
 			ProducerKind:    SessionProducerKind,
 			ProvenanceClass: ExplicitProvenanceClass,
@@ -89,6 +90,7 @@ var _ = Describe("a held answer when its session ends", func() {
 			AnswerMechanism: MessageAnswerMechanism,
 			AskTool:         AskUserQuestionTool,
 			QuestionID:      "tu-" + dedup,
+			ExpiresAt:       expiresAt,
 			Options: AnswerOptions{
 				{Label: "Option A", Recommended: true},
 				{Label: "Option B"},
@@ -98,13 +100,21 @@ var _ = Describe("a held answer when its session ends", func() {
 		return *pushed
 	}
 
-	answerCard := func(item Item) Item {
-		answered, err := store.Answer(
+	pushCard := func(dedup string) Item {
+		return pushCardOn(store, dedup, nil)
+	}
+
+	answerCardOn := func(st AttentionStore, item Item) Item {
+		answered, err := st.Answer(
 			ctx, item.ItemID, "attention-board", "", "",
 			&Answer{Kind: OptionAnswerKind, Value: "Option B"}, nil, nil,
 		)
 		Expect(err).To(BeNil())
 		return *answered
+	}
+
+	answerCard := func(item Item) Item {
+		return answerCardOn(store, item)
 	}
 
 	// pushCloserCard pushes a closer card: a `👤 You: pick — …` message card with
@@ -156,19 +166,47 @@ var _ = Describe("a held answer when its session ends", func() {
 		return out
 	}
 
-	job := func() *questionReconcileJob {
+	jobOn := func(st QuestionReconcileStore) *questionReconcileJob {
 		return &questionReconcileJob{
-			store:         store,
+			store: st,
+			records: NewSessionRecordStore(
+				tempRecordDir(),
+				clock,
+				libtime.Duration(time.Hour),
+				NewAttentionChangeNotifier(),
+			),
+			projector:     NewSessionRecordProjector(clock, libtime.Duration(60*time.Second)),
 			questionEnded: NewQuestionTranscriptChecker(nil, live),
 			clock:         clock,
 			interval:      QuestionReconcileDefaultInterval,
+			grace:         libtime.Duration(60 * time.Second),
 			liveness:      live,
 		}
 	}
 
+	job := func() *questionReconcileJob {
+		return jobOn(store)
+	}
+
+	storeWithReader := func(reader TranscriptReader) AttentionStore {
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		return NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			live,
+			clock,
+			libtime.Duration(15*60*1e9),
+			WithTranscriptLineReader(reader),
+		)
+	}
+
 	It("keeps a held card open when the SessionEnd close record arrives", func() {
 		item := answerCard(pushCard("session-ended-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -187,7 +225,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		func(closedBy string) {
 			item := answerCard(pushCard("question-closed-" + closedBy))
 			rec := closeRecord(item, closedBy, float64(baseAt.Add(2*time.Minute).Unix()))
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			Expect(sink.Close(ctx, rec)).To(Succeed())
 
 			got, err := store.Get(ctx, item.ItemID)
@@ -205,7 +243,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("closes an unanswered card of an ended session as today", func() {
 		item := pushCard("unanswered-ended-1")
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -220,7 +258,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("lets the resumed session drain the kept answer exactly once", func() {
 		item := answerCard(pushCard("resume-drain-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -248,7 +286,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("raises one kept-answer notice at 30 minutes and keeps the card open", func() {
 		item := answerCard(pushCard("notice-30m-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -289,7 +327,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("closes failed_closed at the final bound and updates the one notice", func() {
 		item := answerCard(pushCard("final-bound-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -325,7 +363,10 @@ var _ = Describe("a held answer when its session ends", func() {
 			created := baseAt.Add(-23*time.Hour - 50*time.Minute)
 			clock.SetNow(libtime.DateTime(created))
 			item := answerCard(pushCard("old-card-1"))
-			sink := NewStoreEventSink(store, nil)
+			// The session ends at baseAt: the sink's clock is at the end time so
+			// the close record's ts is in range.
+			clock.SetNow(libtime.DateTime(baseAt))
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			endedAt := baseAt
 			ts := float64(endedAt.Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
@@ -366,7 +407,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("keeps the wait start across a controller restart", func() {
 		item := answerCard(pushCard("restart-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -388,7 +429,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		"clears the wait when the session is seen alive again and starts a new one on the next end",
 		func() {
 			item := answerCard(pushCard("return-then-end-1"))
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			ts := float64(baseAt.Add(2 * time.Minute).Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -419,7 +460,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("closes the kept notice when the session comes back and takes the answer", func() {
 		item := answerCard(pushCard("return-drain-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -449,7 +490,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("raises the kept notice once per wait, even after the operator acknowledges it", func() {
 		item := answerCard(pushCard("ack-kept-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -492,7 +533,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("raises a new kept notice for a second end after a return", func() {
 		item := answerCard(pushCard("second-end-notice-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -528,7 +569,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		"leaves a held answer to the drain when the resumed session carries a synthetic interrupted tool_result",
 		func() {
 			item := answerCard(pushCard("live-transcript-1"))
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			ts := float64(baseAt.Add(2 * time.Minute).Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -580,7 +621,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		"leaves a held answer to the drain when the session record reads its question closed after the restart",
 		func() {
 			item := answerCard(pushCard("live-record-1"))
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			ts := float64(baseAt.Add(2 * time.Minute).Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -710,7 +751,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		"closes failed_closed with one notice when the returned session does not take the answer within the grace",
 		func() {
 			item := answerCard(pushCard("return-no-drain-1"))
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			ts := float64(baseAt.Add(2 * time.Minute).Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -758,7 +799,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		"reads a resumed headless worker under the same session id as live and clears the wait",
 		func() {
 			item := answerCard(pushCard("resumed-live-1"))
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			ts := float64(baseAt.Add(2 * time.Minute).Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -795,7 +836,7 @@ var _ = Describe("a held answer when its session ends", func() {
 		func() {
 			item := answerCard(pushCloserCard("closer-wait-1"))
 			Expect(item.AskTool).To(BeEmpty(), "a closer card carries no ask tool")
-			sink := NewStoreEventSink(store, nil)
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			ts := float64(baseAt.Add(2 * time.Minute).Unix())
 			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -822,7 +863,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("delivers a closer card's kept answer once after the session returns", func() {
 		item := answerCard(pushCloserCard("closer-return-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -847,7 +888,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("leaves the wait untouched when the liveness registry is unreadable", func() {
 		item := answerCard(pushCard("unreadable-registry-1"))
-		sink := NewStoreEventSink(store, nil)
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 		ts := float64(baseAt.Add(2 * time.Minute).Unix())
 		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
@@ -891,7 +932,7 @@ var _ = Describe("a held answer when its session ends", func() {
 
 	It("ignores a zero, negative or far-future close-record ts and uses the clock", func() {
 		farFuture := float64(baseAt.Add(72 * time.Hour).Unix())
-		for i, badTS := range []float64{0, -100, farFuture} {
+		for i, badTS := range []float64{0, -100, 0.5, farFuture, 1e19} {
 			item := answerCard(pushCard(fmt.Sprintf("bad-ts-%d", i)))
 			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
 			Expect(sink.Close(ctx, sessionEndedRecord(item, badTS))).To(Succeed())
@@ -904,4 +945,188 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(got.State).To(Equal(OpenState))
 		}
 	})
+
+	It("ignores a replayed SessionEnd record whose time is not later than the last return", func() {
+		item := answerCard(pushCard("replay-old-1"))
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+		ts := float64(baseAt.Add(2 * time.Minute).Unix())
+		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+
+		// The session comes back alive: the wait clears and the return is stored.
+		clock.SetNow(at(5 * time.Minute))
+		live.live = true
+		job().cycle(ctx)
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.SessionEndedAt).To(BeNil())
+		Expect(got.SessionReturnedAt).NotTo(BeNil())
+		returnedAt := got.SessionReturnedAt.Time()
+
+		// A replayed or late SessionEnd record with the OLD time arrives.
+		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+		got, err = store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.SessionEndedAt).To(BeNil(),
+			"an end not later than the last return must not re-arm the wait")
+		Expect(got.SessionReturnedAt.Time()).To(Equal(returnedAt))
+
+		// A fresh controller process (new job) sees the same persisted state:
+		// the replay is still ignored and no notice is raised at the old +30m.
+		restarted := job()
+		clock.SetNow(at(2*time.Minute + 30*time.Minute))
+		restarted.cycle(ctx)
+		Expect(notices()).To(BeEmpty())
+	})
+
+	It("starts a new wait on a real second end later than the return", func() {
+		item := answerCard(pushCard("second-end-real-1"))
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+		Expect(
+			sink.Close(ctx, sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix()))),
+		).To(Succeed())
+
+		clock.SetNow(at(5 * time.Minute))
+		live.live = true
+		job().cycle(ctx)
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.SessionEndedAt).To(BeNil())
+
+		// It ends again, later than the return: a new wait starts from that end.
+		clock.SetNow(at(10 * time.Minute))
+		live.live = false
+		secondEnd := at(10 * time.Minute)
+		Expect(
+			sink.Close(ctx, sessionEndedRecord(item, float64(secondEnd.Time().Unix()))),
+		).To(Succeed())
+		got, err = store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.SessionEndedAt).NotTo(BeNil())
+		Expect(got.SessionEndedAt.Time().Unix()).To(Equal(secondEnd.Time().Unix()))
+
+		clock.SetNow(at(10*time.Minute + 30*time.Minute))
+		job().cycle(ctx)
+		Expect(notices()).To(HaveLen(1), "the new wait raises its own kept notice")
+	})
+
+	It(
+		"keeps the first SessionEnd time when the same end is recorded twice before a return",
+		func() {
+			item := answerCard(pushCard("first-write-wins-1"))
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			first := float64(baseAt.Add(2 * time.Minute).Unix())
+			second := float64(baseAt.Add(4 * time.Minute).Unix())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, first))).To(Succeed())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, second))).To(Succeed())
+
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.SessionEndedAt.Time().Unix()).To(Equal(int64(first)),
+				"first write wins for one end")
+		},
+	)
+
+	It(
+		"starts the wait from the reconciler when a session is hard-killed without a SessionEnd record",
+		func() {
+			// A closer card: no ask tool, so no transcript evidence ever speaks for it.
+			item := answerCard(pushCloserCard("hardkill-closer-1"))
+			live.live = false
+			clock.SetNow(at(3 * time.Minute))
+			job().cycle(ctx)
+
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.SessionEndedAt).NotTo(BeNil(),
+				"the reconciler starts the wait when the session is positively gone")
+
+			clock.SetNow(at(3*time.Minute + 30*time.Minute))
+			job().cycle(ctx)
+			Expect(notices()).To(HaveLen(1))
+
+			clock.SetNow(at(3*time.Minute + 24*time.Hour))
+			job().cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(ClosedState))
+			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+			Expect(notices()).To(HaveLen(1))
+		},
+	)
+
+	It("does not close the card in the pass where clearing the wait failed", func() {
+		item := answerCard(pushCard("clear-fail-1"))
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+		Expect(
+			sink.Close(ctx, sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix()))),
+		).To(Succeed())
+
+		live.live = true
+		clock.SetNow(at(5 * time.Minute))
+		failing := jobOn(clearFailStore{QuestionReconcileStore: store})
+		failing.questionEnded = scriptedQuestionEnded{
+			reason: QuestionCancelledCloseReason,
+			ended:  true,
+		}
+		failing.cycle(ctx)
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(OpenState),
+			"a failed clear must not let the pass close the card")
+		Expect(got.SessionEndedAt).NotTo(BeNil())
+	})
+
+	It(
+		"settles delivered on the first sighting when the transcript already holds the answer line",
+		func() {
+			reader := &fakeTranscriptReader{holdsAny: map[string]bool{sessionEndedID: true}}
+			s2 := storeWithReader(reader)
+			item := answerCardOn(s2, pushCardOn(s2, "first-sighting-transcript-1", nil))
+			live.live = false
+			clock.SetNow(at(3 * time.Minute))
+			j := jobOn(s2)
+			j.cycle(ctx)
+
+			got, err := s2.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(AnsweredState),
+				"the transcript check runs before the wait starts")
+			Expect(got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+			Expect(got.SessionEndedAt).To(BeNil())
+		},
+	)
+
+	It(
+		"names the real close bound in the kept notice when the card expiry is later than 24 hours",
+		func() {
+			expiry := at(72 * time.Hour)
+			item := answerCard(pushCardOn(store, "notice-real-bound-1", &expiry))
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			Expect(
+				sink.Close(
+					ctx,
+					sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix())),
+				),
+			).To(Succeed())
+
+			clock.SetNow(at(2*time.Minute + 30*time.Minute))
+			job().cycle(ctx)
+			found := notices()
+			Expect(found).To(HaveLen(1))
+			Expect(string(found[0].Context)).To(ContainSubstring(
+				expiry.Time().UTC().Format(time.RFC3339),
+			), "the notice names the card's real bound, not a flat 24 hours")
+		},
+	)
 })
+
+// clearFailStore fails the ClearSessionEnded call so a spec can prove the pass
+// does not close a card whose return grace could not be stored.
+type clearFailStore struct {
+	QuestionReconcileStore
+}
+
+func (s clearFailStore) ClearSessionEnded(_ context.Context, _ ItemID) (*Item, error) {
+	return nil, errors.New("clear failed")
+}

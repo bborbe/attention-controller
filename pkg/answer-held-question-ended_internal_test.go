@@ -146,10 +146,9 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		board, err := store.ReadBoard(ctx)
 		Expect(err).To(BeNil())
 		counts := openQuestionCountBySessionID(ctx, board)
-		Expect(counts[sessionID]).To(Equal(0),
-			"the notice is not attributed to the asking session")
-		Expect(counts[string(UndeliveredNoticeProducerID)]).To(Equal(1),
-			"the notice is attributed to the controller's non-session producer")
+		Expect(counts).To(Equal(map[string]int{
+			string(UndeliveredNoticeProducerID): 1,
+		}), "the notice is attributed to the controller's non-session producer, not the asking session")
 	})
 
 	It("renders the same line the carrier types", func() {

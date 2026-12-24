@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -629,14 +630,18 @@ const sessionEndedAtSkew = time.Hour
 func (s *StoreEventSink) sessionEndedAt(record EventIngestRecord) *libtime.DateTime {
 	now := s.clock.Now()
 	if record.TS != nil {
-		at := time.Unix(int64(*record.TS), 0)
-		if *record.TS > 0 && !at.After(now.Time().Add(sessionEndedAtSkew)) {
-			ended := libtime.DateTime(at)
+		// ⚠️ Validate the float BEFORE converting: a value in (0,1) truncates
+		// to epoch 0, a huge value overflows int64, and NaN compares false.
+		// Accept only a finite value in [1, now + skew] seconds.
+		ts := *record.TS
+		limit := float64(now.Time().Add(sessionEndedAtSkew).Unix())
+		if !math.IsNaN(ts) && ts >= 1 && ts <= limit {
+			ended := libtime.DateTime(time.Unix(int64(ts), 0))
 			return &ended
 		}
 		glog.Warningf(
 			"job=attention-watcher action=session_ended_ts_rejected ts=%v using=clock",
-			*record.TS,
+			ts,
 		)
 	}
 	return &now

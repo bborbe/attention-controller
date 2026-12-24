@@ -73,7 +73,25 @@ func (a *attentionStore) MarkSessionEnded(
 			return errors.Wrap(ctx, err, "get item failed")
 		}
 		result = item
-		if !heldCard(*item) || item.SessionEndedAt != nil {
+		if !heldCard(*item) {
+			return nil
+		}
+		// ⚠️ A replayed or late SessionEnd record whose own time is NOT LATER
+		// than the last known return is ignored: the session came back after
+		// that end, so arming the wait from the old instant would drop the
+		// return grace and run the 24 h bound from the old time. A nil `at`
+		// keeps the clock fallback below.
+		if at != nil && item.SessionReturnedAt != nil &&
+			!at.Time().After(item.SessionReturnedAt.Time()) {
+			glog.V(2).Infof(
+				"job=attention-store action=session_ended_ignored item=%s at=%s returned=%s",
+				item.ItemID,
+				at.Time().UTC().Format(time.RFC3339),
+				item.SessionReturnedAt.Time().UTC().Format(time.RFC3339),
+			)
+			return nil
+		}
+		if item.SessionEndedAt != nil {
 			return nil
 		}
 		now := a.currentDateTimeGetter.Now()
@@ -82,7 +100,8 @@ func (a *attentionStore) MarkSessionEnded(
 		}
 		item.SessionEndedAt = at
 		item.KeptAnswerNoticeAt = nil
-		item.SessionReturnedAt = nil
+		// ⚠️ SessionReturnedAt is KEPT: it is the comparison instant that makes
+		// a replayed old end harmless for as long as the card is held.
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
@@ -189,17 +208,19 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 			return nil
 		}
 		now := a.currentDateTimeGetter.Now()
+		// ⚠️ The transcript check runs BEFORE the wait is started: a card whose
+		// answer already reached its session is settled delivered on the first
+		// sighting too, not only on the pass after the wait began.
+		if reached {
+			return a.settleReachedAnswer(ctx, tx, item, now)
+		}
 		if item.SessionEndedAt == nil {
 			item.SessionEndedAt = &now
 			item.KeptAnswerNoticeAt = nil
-			item.SessionReturnedAt = nil
 			if err := a.putItem(ctx, tx, *item); err != nil {
 				return errors.Wrap(ctx, err, "update item failed")
 			}
 			return nil
-		}
-		if reached {
-			return a.settleReachedAnswer(ctx, tx, item, now)
 		}
 		if !now.Time().Before(sessionEndedFinalBound(*item).Time()) {
 			notice := undeliveredNoticeEligible(*item)
@@ -295,19 +316,22 @@ func keptAnswerNoticePayload(sessionID, question string) string {
 }
 
 // keptAnswerNoticeContext explains the wait on the kept-answer notice: the
-// asking session, the close reason and the last refusal. No answer text.
+// asking session, the close reason, the last refusal and the REAL close bound
+// (the later of the card's expiry and 24 h after the end, so a longer-lived
+// card is not promised an earlier close than it gets). No answer text.
 func keptAnswerNoticeContext(
 	sessionID string,
 	itemID ItemID,
 	reason CloseReason,
 	lastRefusal string,
+	bound libtime.DateTime,
 ) string {
 	text := "Session " + sessionID + " ended before your answer to item " +
 		itemID.String() + " could be delivered (" + reason.String() + "). " +
 		"The card stays open and your answer is kept — it will be delivered when " +
-		"the session starts again. If the session does not come back within 24 " +
-		"hours the card closes and this notice is updated to say the answer did " +
-		"not arrive."
+		"the session starts again. If the session does not come back, the card " +
+		"closes and this notice is updated to say the answer did not arrive — at " +
+		bound.Time().UTC().Format(time.RFC3339) + "."
 	if refusal := strings.TrimSpace(lastRefusal); refusal != "" {
 		text += " Last refusal: " + refusal + "."
 	}
@@ -351,7 +375,7 @@ func (a *attentionStore) mintKeptAnswerNotice(
 			keptAnswerNoticePayload(sessionID, string(item.Payload)),
 		),
 		Context: ItemContext(keptAnswerNoticeContext(
-			sessionID, item.ItemID, reason, lastRefusal,
+			sessionID, item.ItemID, reason, lastRefusal, sessionEndedFinalBound(*item),
 		)),
 		AnswerMechanism: AckAnswerMechanism,
 		OperatorOnly:    true,

@@ -247,19 +247,17 @@ func (s *sessionLivenessChecker) IsLive(ctx context.Context, sessionID string) b
 // unreadable registry as live — that is "unknown", and callers that act on a
 // live answer (clearing a held card's session-ended wait) must not act on an
 // unknown one.
+//
+// ⚠️ It reads ONLY the fresh listing: a cached HIT can still name a session
+// that exited inside the 2 s cache window, and acting on it would clear a held
+// card's wait for a session that is already gone. The fresh listing re-reads
+// whenever the registry directory's mtime changed (an exit removes its file).
 func (s *sessionLivenessChecker) PositivelyLive(ctx context.Context, sessionID string) bool {
 	if sessionID == "" {
 		return false
 	}
-	ids, readable := s.LiveSessions(ctx)
+	fresh, readable := s.LiveSessionsFresh(ctx)
 	if !readable {
-		return false
-	}
-	if ids.Contains(sessionID) {
-		return true
-	}
-	fresh, freshReadable := s.LiveSessionsFresh(ctx)
-	if !freshReadable {
 		return false
 	}
 	return fresh.Contains(sessionID)

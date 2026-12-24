@@ -224,7 +224,10 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 //
 // It reports whether the item was a candidate and whether it was closed.
 func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bool, bool) {
-	item = j.clearSessionEndedIfBack(ctx, item)
+	item, skip := j.clearSessionEndedIfBack(ctx, item)
+	if skip {
+		return false, false
+	}
 	// ⚠️ A held card whose session is LIVE is left to the delivery arms: the
 	// SessionStart drain, the headless message arm and the pane/socket arm
 	// can still deliver its answer, so neither the transcript evidence (a
@@ -283,16 +286,19 @@ func (j *questionReconcileJob) positivelyLive(ctx context.Context, item Item) bo
 // clearSessionEndedIfBack clears a held card's `session_ended_at` when its
 // session is PROVEN alive again, so a second end starts a new wait. An unknown
 // liveness answer (an unreadable registry) leaves the wait exactly as it is.
-// It returns the item the store now holds (unchanged when nothing was cleared).
+// It returns the item the store now holds (unchanged when nothing was cleared)
+// and skip=true when the clear FAILED — the pass must not go on to close the
+// card, because the return grace was never stored and closing would lose the
+// protection the returning session's drain still needs.
 func (j *questionReconcileJob) clearSessionEndedIfBack(
 	ctx context.Context,
 	item Item,
-) Item {
+) (Item, bool) {
 	if j.liveness == nil || item.State != OpenState || item.SessionEndedAt == nil {
-		return item
+		return item, false
 	}
 	if !j.positivelyLive(ctx, item) {
-		return item
+		return item, false
 	}
 	cleared, err := j.store.ClearSessionEnded(ctx, item.ItemID)
 	if err != nil {
@@ -300,12 +306,12 @@ func (j *questionReconcileJob) clearSessionEndedIfBack(
 			"job=%s action=clear_session_ended_error item=%s error=%v",
 			questionReconcileJobName, item.ItemID, err,
 		)
-		return item
+		return item, true
 	}
 	if cleared != nil {
-		return *cleared
+		return *cleared, false
 	}
-	return item
+	return item, false
 }
 
 // heldAnswerOwnedByLiveSession reports whether a held card's asking session is
@@ -334,15 +340,16 @@ func (j *questionReconcileJob) heldAnswerOwnedByLiveSession(
 	return j.positivelyLive(ctx, item)
 }
 
-// reconcileEndedWait runs the session-ended wait for a held card whose
-// `session_ended_at` is set and whose session is positively gone — for EVERY
-// ask tool, not only AskUserQuestion cards. It reports whether the card was a
-// candidate and whether the wait closed it.
+// reconcileEndedWait runs the session-ended wait for a held card whose session
+// is positively gone — for EVERY ask tool, not only AskUserQuestion cards, and
+// whether or not a SessionEnd record already wrote `session_ended_at` (a hard
+// kill writes no record, so the reconciler starts the wait itself). It reports
+// whether the card was a candidate and whether the wait closed it.
 func (j *questionReconcileJob) reconcileEndedWait(
 	ctx context.Context,
 	item Item,
 ) (bool, bool) {
-	if !heldCard(item) || item.SessionEndedAt == nil || j.liveness == nil {
+	if !heldCard(item) || j.liveness == nil {
 		return false, false
 	}
 	sessionID := itemSessionIDOf(item)
