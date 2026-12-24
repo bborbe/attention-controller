@@ -55,6 +55,52 @@ func ScrubDetail(text string) string {
 	return scrubDetail(text)
 }
 
+// The `redact()` patterns (`_SECRET` and `_BEARER`) of the Python hook
+// `attention-log.py`, the writer this package was ported from. That hook masks more header names than redact()
+// does, and its event ids hash its own masked text, so the id of an event it
+// wrote can only be recomputed with the same patterns.
+var (
+	hookSecretPattern = regexp.MustCompile(
+		`(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key` +
+			`|access[-_]?token|refresh[-_]?token|bearer|password|passwd|secret|private[-_]?key` +
+			`|client[-_]?secret)\b\s*[:=]\s*(?:Bearer\s+|Basic\s+)?\S+`,
+	)
+	hookBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+)
+
+// hookRedact is the Python hook's `redact()`.
+func hookRedact(text string) string {
+	text = hookSecretPattern.ReplaceAllString(text, `${1}: [REDACTED]`)
+	return hookBearerPattern.ReplaceAllString(text, `Bearer [REDACTED]`)
+}
+
+// FullDetailForItem reports whether itemID is the event id of the uncut raw
+// detail, and returns that detail in the masked form the event's writer used.
+//
+// The id hashes the WHOLE masked detail while the stored detail is cut at
+// DetailLimit, so this is the only proof that a long command is the one an
+// event describes. ⚠️ It is an exact match, never a prefix: two commands that
+// share their first DetailLimit characters have different ids. Two commands
+// that differ only inside a masked credential share one, as they already do for
+// a detail that was not cut.
+//
+// Both writers are tried: the Go hook masks with scrubDetail, the Python hook
+// with hookRedact.
+func FullDetailForItem(itemID, sessionID, kind, rawDetail string) (string, bool) {
+	if itemID == "" {
+		return "", false
+	}
+	scrubbed := scrubDetail(rawDetail)
+	if EventItemID(sessionID, kind, scrubbed) == itemID {
+		return scrubbed, true
+	}
+	masked := hookRedact(rawDetail)
+	if hashEventSeed(sessionID, kind, masked) == itemID {
+		return masked, true
+	}
+	return "", false
+}
+
 // EventItemID is the event log's dedup key:
 // sha256(sessionID + ":" + kind + ":" + redact(detail)), hex, over the whole
 // untruncated detail.
@@ -62,6 +108,11 @@ func ScrubDetail(text string) string {
 // ⚠️ It is NOT the store's ItemIDGenerator (pkg/item-id-generator.go, a random
 // 128-bit store id). This id is the join key the readers use.
 func EventItemID(sessionID, kind, detail string) string {
-	sum := sha256.Sum256([]byte(sessionID + ":" + kind + ":" + redact(detail)))
+	return hashEventSeed(sessionID, kind, redact(detail))
+}
+
+// hashEventSeed hashes an event identity whose detail is already masked.
+func hashEventSeed(sessionID, kind, maskedDetail string) string {
+	sum := sha256.Sum256([]byte(sessionID + ":" + kind + ":" + maskedDetail))
 	return hex.EncodeToString(sum[:])
 }
