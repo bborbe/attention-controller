@@ -110,6 +110,35 @@ A HELD card (open + `answered_at`) whose question provably ended — the session
 **A gate-already-resolved permission answer is `held`, not `delivered`.** When the wrapper reports the gate already resolved (`DeliveryResolved`), the permission arm records `held` (`pkg/headless-answer.go`): the verdict only proves the wrapper holds no pending question — the gate can vanish via timeout auto-deny or another decision without this card's answer reaching the worker (measured 2026-12-17 on item `46a10ea7…`: the auto-mode classifier accepted the tool at 17:38:13.405Z, 29 s before the store answer landed at 17:38:42.263Z). Recording `delivered` there would suppress the question-ended close's `failed` record for a lost answer; the held card still closes `failed_closed` with a `failed` attempt. `delivered` is reserved for provable delivery (a `supervisor:permission-answer-poll` / board-delivery delivered attempt).
 
 
+### Question cards close on transcript evidence when no hook event fires
+
+A refused AskUserQuestion menu (a PreToolUse hook denies it), an Esc/Ctrl+C
+cancel and a timed-out wrapper gate fire no PostToolUse and no
+PostToolUseFailure: measured on Claude Code 2.1.357, a refusal emits
+`PreToolUse` then `Stop`, and a cancel emits nothing after `PermissionRequest`.
+The harness always writes the `tool_result` for the AskUserQuestion `tool_use`
+into the session transcript — refusal, cancel, timeout, normal answer — and a
+still-open menu has none.
+
+The question reconciler (15 s pass) and the answer path both consult the
+transcript for the card's `tool_use_id` (or, for a card whose id is the hook
+open-line id, the AskUserQuestion call matching its question text and
+`asked_at`). The existence of the `tool_result` is the close decision; its text
+only picks the reason: `question_refused`, `question_cancelled`,
+`question_timed_out`, `question_answered_elsewhere` (manager/operator answer via
+supervisor), `question_closed` (normal answer), `question_ended` (unknown
+wording). A session positively gone (SessionEnd, or a hard kill with none)
+closes as `question_session_ended`. A still-open menu has no result and stays
+open however long it waits; an unreadable transcript or registry keeps the card
+open and logs it — time alone never closes a card.
+
+An answer arriving after the question already ended is not delivered: the card
+closes `failed_closed` with the reason, the attempt record carries the refusal
+under carrier `answer:question-ended`, and the answer route returns
+`QUESTION_ENDED` with the reason so the board tells the operator the click was
+not delivered. A card that already has an operator answer is never overwritten
+by this path; a delivered answer keeps its delivery outcome.
+
 ## Pending delivery (Phase B)
 
 An accepted answer is also written as a durable **pending-delivery record** in the same transaction as the answer (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`), keyed by `item_id` and carrying `target_session` (`ListPendingBySession` returns the waiting entries for one session). The record carries `item_id`, `target_session`, `status` (`waiting`, `delivered`, `cancelled`, `expired_before_delivery`), `reason_code`, `reason`, `next_attempt_at`, `expires_at` and the answer generation's `answered_at`.
@@ -119,6 +148,18 @@ An accepted answer is also written as a durable **pending-delivery record** in t
 - **Zero-send conditions** — an ambiguous or reused TTY (`tty_ambiguous`) and an unreadable hold state (`hold_unverifiable`) — send nothing and keep the decision with the named reason code. `expired_before_delivery` is distinct from the attempt-record outcome `expired` (an arm found the park already gone).
 - The board row exposes `pending_delivery_status`, `pending_delivery_reason` (the board presentation text for the reason code) and `pending_delivery_reason_code`; `POST /api/1.0/attention/<item-id>/retry-delivery` resets `next_attempt_at` to now when the previous attempt ended on a recoverable blocker and no receipt exists, without re-posting the answer.
 - `ReconcileBacklog` walks the failed-delivery backlog and writes `item=<id> disposition=<redeliver|skip>` per item: an unconsumed item is re-armed, a consumed one (attempt outcome `delivered`, `answer_delivery: delivered`, or a closed item) is skipped.
+
+## The terminal lookup and the held permission card
+
+**A failed terminal lookup is not a tty-less session.** `pkg/pane-text-writer.go` `SessionTTYLookup` returns three states: `found` (the session's live process reports a tty), `no-terminal` (no registry record, a dead pid, or a live process whose tty is empty/`??`), and `lookup-failed` (an unreadable registry or unreadable/half-written registry entry, or `ps` errored or timed out). `pkg/pane-carrier.go` `resolveDeliveryPane` retries `lookup-failed` up to 3 attempts within 6 s (each attempt bounded by the 2 s `paneTextTimeout`), with the first attempt awaited at most `defaultTTYLookupSyncWait` (250 ms) so a slow lookup never holds up other cards; a still-failing lookup returns `retry`, never the `no-terminal` refusal. A `no-terminal` session keeps the no-pane verdict unchanged.
+
+**A permission card whose park has not registered is held.** A hook `PermissionRequest` event raised while an earlier prompt of the same session is still parked queues in the wrapper's MCP helper; its own park does not register until the earlier park ends. The card is created with `gate_held: true` (an unbound headless permission card with no `request_id`; `Item.GateWaiting()` also covers pre-existing unbound headless cards). It is not answerable: `Item.AnswerDeliverableByBoard` is false, the board renders no Allow/Deny control and shows `gate_hold_reason` ("waiting behind another permission prompt of this session", or "waiting for its permission prompt to be matched — not answerable yet" when the exact id could not be resolved), and the answer endpoint refuses any answer — board-shaped, arm or manager — with `409 GATE_HELD`.
+
+**The card's `question_id` is resolved from the transcript.** The hook event carries no `tool_use_id` in the common case. At creation `pkg/gate-tool-use-id.go` reads the session transcript (the main file, or `subagents/agent-<agent_id>.jsonl` when the event names an agent) and accepts the unique pending assistant `tool_use` block whose name and input content equal the event's detail; zero matches or more than one leaves the card with no id. The subject of the tool input mirrors the hook's `toolDetail` key order (`command`, `file_path`, `path`, `url`, `pattern`, `query`, `description`, `prompt`, else compact JSON). The lookup runs only for a wrapper-managed headless permission card; a tab/interactive card keeps the session-record question-id join. The lookup is retried a few times within a short bound before the card is held.
+
+**A later bind is exact.** `pkg/gate-bind-job.go` probes the wrapper for each held card's session and binds only when the park's `tool_use_id` equals the card's `question_id` and `gateFullInputMatches` proves the park's tool name and full input equal the card's stored detail (no truncation, no scrubbing). It then stamps `request_id` (`AttentionStore.BindGate`, first-write-wins) and clears `gate_held`, making the card answerable. No time window or command similarity decides a later bind.
+
+**A held card never disappears silently.** A held card whose prompt ends (the hook close event) closes with `close_reason: gate_ended`; one whose park never registers within its bound (the item's `expires_at`, the wrapper's park timeout) closes with `close_reason: gate_never_registered`. Held cards are kept past expiry for that close rather than pruned, and the question reconciler skips them while they are held.
 
 ## The dtach socket delivery route
 

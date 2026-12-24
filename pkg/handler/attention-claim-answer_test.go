@@ -232,17 +232,23 @@ type revisingStore struct {
 func (s *revisingStore) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
 	if !s.revised && itemID == s.itemID {
 		s.revised = true
-		item, err := s.AttentionStore.Get(ctx, itemID)
+		item, err := s.underlying().Get(ctx, itemID)
 		if err == nil {
-			if _, err := s.AttentionStore.ReopenAfterFailedDelivery(
+			if _, err := s.underlying().ReopenAfterFailedDelivery(
 				ctx, itemID, "attempt-race", "delivery failed", item.AnsweredAt,
 			); err == nil {
-				_, _ = s.AttentionStore.Answer(
+				_, _ = s.underlying().Answer(
 					ctx, itemID, "attention-board", "", "",
 					&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "the tab"}, nil, nil,
 				)
 			}
 		}
 	}
-	return s.AttentionStore.Get(ctx, itemID)
+	return s.underlying().Get(ctx, itemID)
+}
+
+// underlying returns the wrapped store. A helper keeps the embedded selector
+// out of the Get override, where a plain s.Get would recurse.
+func (s *revisingStore) underlying() pkg.AttentionStore {
+	return s.AttentionStore
 }

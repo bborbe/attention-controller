@@ -60,7 +60,7 @@ type application struct {
 	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
 	// on stdout, re-arming the pending-delivery entries of the unconsumed ones.
 	// Off by default; the operator runs it once before bulk redelivery.
-	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"             env:"RECONCILE_BACKLOG"             usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones" default:"false"`
+	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"           env:"RECONCILE_BACKLOG"           usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones"                                 default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -664,6 +664,27 @@ func (a *application) createAttentionStore(
 	// the operator.
 	options = append(options, ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks))
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
+	// ⚠️ The transcript evidence is attached only outside probe mode: an
+	// isolated probe must read nothing outside its own datadir, and its temp
+	// transcript root holds no session.
+	if !a.ProbeMode {
+		transcriptRoot, resolveErr := defaultTranscriptRoot(ctx)
+		if resolveErr != nil {
+			glog.Warningf(
+				"resolve transcript root for question-ended checker failed: %v",
+				resolveErr,
+			)
+		} else {
+			options = append(options, pkg.WithQuestionEndedChecker(
+				pkg.NewQuestionTranscriptChecker(
+					pkg.NewTranscriptReaderWithStatCache(
+						transcriptRoot, libtime.NewCurrentDateTime(),
+					),
+					livenessChecker,
+				),
+			))
+		}
+	}
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),
@@ -1294,7 +1315,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(26)
+		runner := run.NewConcurrentRunner(27)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1362,7 +1383,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
-	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore); err != nil {
+	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore, liveness); err != nil {
 		return err
 	}
 	return a.addInProcessJobs(
@@ -1576,7 +1597,16 @@ func (a *application) addAttentionWatcherJobs(
 	)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
-		sessionRecords,
+		sessionRecords, pkg.NewTranscriptReader(transcriptRoot),
+	)
+	// The gate-bind job binds a HELD permission card once its own park
+	// registers, and closes it with a reason when the park never appears within
+	// the card's bound.
+	runner.Add(
+		ctx,
+		pkg.NewGateBindJob(
+			store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval,
+		),
 	)
 
 	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)

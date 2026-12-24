@@ -193,7 +193,13 @@ func runPoll(args []string, out io.Writer) int {
 
 // claimAnswer POSTs the claim for the item's current answer generation and
 // prints the CLAIMED line carrying the lease token a consume must present.
-func claimAnswer(cfg config, itemID string, answerID pkg.AnswerID, session string, out io.Writer) int {
+func claimAnswer(
+	cfg config,
+	itemID string,
+	answerID pkg.AnswerID,
+	session string,
+	out io.Writer,
+) int {
 	body, err := json.Marshal(map[string]string{
 		"answer_id":  string(answerID),
 		"session_id": session,
@@ -331,7 +337,9 @@ func postJSON(cfg config, endpoint string, body []byte) ([]byte, int, error) {
 		req.Header.Set("Authorization", "Bearer "+cfg.token)
 	}
 	client := &http.Client{Timeout: cfg.timeout}
-	resp, err := client.Do(req) // #nosec G704 -- host is trusted env config; itemID is validated 32-hex and url-escaped
+	resp, err := client.Do(
+		req,
+	) // #nosec G704 -- host is trusted env config; itemID is validated 32-hex and url-escaped
 	if err != nil {
 		return nil, 0, err
 	}

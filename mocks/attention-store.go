@@ -103,6 +103,21 @@ type AttentionStore struct {
 		result1 pkg.StageDeltaBackfillResult
 		result2 error
 	}
+	BindGateStub        func(context.Context, pkg.ItemID, string) (*pkg.Item, error)
+	bindGateMutex       sync.RWMutex
+	bindGateArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+	}
+	bindGateReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	bindGateReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	ClaimAnswerStub        func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaimGrant, error)
 	claimAnswerMutex       sync.RWMutex
 	claimAnswerArgsForCall []struct {
@@ -1465,6 +1480,72 @@ func (fake *AttentionStore) BackfillStageDeltaObservationsReturnsOnCall(i int, r
 	}
 	fake.backfillStageDeltaObservationsReturnsOnCall[i] = struct {
 		result1 pkg.StageDeltaBackfillResult
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) BindGate(arg1 context.Context, arg2 pkg.ItemID, arg3 string) (*pkg.Item, error) {
+	fake.bindGateMutex.Lock()
+	ret, specificReturn := fake.bindGateReturnsOnCall[len(fake.bindGateArgsForCall)]
+	fake.bindGateArgsForCall = append(fake.bindGateArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.BindGateStub
+	fakeReturns := fake.bindGateReturns
+	fake.recordInvocation("BindGate", []interface{}{arg1, arg2, arg3})
+	fake.bindGateMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) BindGateCallCount() int {
+	fake.bindGateMutex.RLock()
+	defer fake.bindGateMutex.RUnlock()
+	return len(fake.bindGateArgsForCall)
+}
+
+func (fake *AttentionStore) BindGateCalls(stub func(context.Context, pkg.ItemID, string) (*pkg.Item, error)) {
+	fake.bindGateMutex.Lock()
+	defer fake.bindGateMutex.Unlock()
+	fake.BindGateStub = stub
+}
+
+func (fake *AttentionStore) BindGateArgsForCall(i int) (context.Context, pkg.ItemID, string) {
+	fake.bindGateMutex.RLock()
+	defer fake.bindGateMutex.RUnlock()
+	argsForCall := fake.bindGateArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) BindGateReturns(result1 *pkg.Item, result2 error) {
+	fake.bindGateMutex.Lock()
+	defer fake.bindGateMutex.Unlock()
+	fake.BindGateStub = nil
+	fake.bindGateReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) BindGateReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.bindGateMutex.Lock()
+	defer fake.bindGateMutex.Unlock()
+	fake.BindGateStub = nil
+	if fake.bindGateReturnsOnCall == nil {
+		fake.bindGateReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.bindGateReturnsOnCall[i] = struct {
+		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
 }

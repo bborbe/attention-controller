@@ -43,6 +43,9 @@ func NewAttentionStore(
 		answeredByProducerIndex: libkv.NewStoreTx[string, Item](
 			attentionAnsweredByProducerIndexBucketName,
 		),
+		answeredAtIndex: libkv.NewStoreTx[string, Item](
+			attentionAnsweredAtIndexBucketName,
+		),
 		attempts: libkv.NewStoreTx[string, DeliveryAttempt](
 			deliveryAttemptBucketName,
 		),
@@ -246,7 +249,12 @@ type attentionStore struct {
 	dedupIndex              libkv.StoreTx[string, Item]
 	answeredIndex           libkv.StoreTx[string, Item]
 	answeredByProducerIndex libkv.StoreTx[string, Item]
-	attempts                libkv.StoreTx[string, DeliveryAttempt]
+	answeredAtIndex         libkv.StoreTx[string, Item]
+	// answeredAtIndexBuild guards the one-time lazy build of the answered-at
+	// index so two callers never build it concurrently and a caller that arrives
+	// mid-build answers a retryable error instead of a partial page.
+	answeredAtIndexBuild answeredAtIndexBuild
+	attempts             libkv.StoreTx[string, DeliveryAttempt]
 	// submitIntents holds the line+offset a delivery typed, written BEFORE the
 	// Enter so a restart can tell "transcript lagging" from "did not land".
 	submitIntents libkv.StoreTx[string, SubmitIntent]
@@ -292,6 +300,10 @@ type attentionStore struct {
 	// the store was built without one, in which case a prune still deletes the
 	// row and simply writes no event — the pre-fix behaviour.
 	expiryCloseWriter ExpiryCloseWriter
+	// questionEndedChecker is the transcript evidence Answer consults before it
+	// accepts an answer to a question card. Nil leaves the pre-fix behaviour:
+	// the answer is recorded and the delivery arm discovers the question ended.
+	questionEndedChecker QuestionEndedChecker
 	// paneLister resolves the panes on this host, so a reopen can tell whether
 	// the card's target pane still exists. Nil means the question cannot be
 	// asked, and a reopen then behaves exactly as it did before this field.
@@ -547,6 +559,13 @@ func classifyForRead(
 	// held card. (The default 24 h expiry already outlasts the 5 min bound; this
 	// guard covers a producer-declared expires_at shorter than the bound.)
 	if item.AnsweredAt != nil {
+		return readDisposition{keep: true}
+	}
+	// A HELD permission card (GateWaiting) is kept past expires_at so the
+	// gate-bind job can close it with GateNeverRegisteredCloseReason. Pruning it
+	// here would drop the card silently with no reason, which is the lost-answer
+	// shape this hold exists to remove.
+	if item.GateWaiting() {
 		return readDisposition{keep: true}
 	}
 	if isExpired(&item, now) {
@@ -1388,6 +1407,7 @@ func (a *attentionStore) Answer(
 	// exactly one. More than one is a caller bug, not a merge, so the first wins
 	// rather than being concatenated.
 	answerRoute := firstRoute(route)
+	questionEndedReason := a.questionEndedReasonAtAnswer(ctx, itemID)
 	var result *Item
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// The item, the clock and the claim binding, resolved together: the claim
@@ -1494,14 +1514,19 @@ func (a *attentionStore) Answer(
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
-		if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
-			return errors.Wrap(ctx, err, "write pending delivery failed")
+		if err := a.finishAnsweredItem(
+			ctx, tx, item, now, firstWrite, questionEndedReason,
+		); err != nil {
+			return errors.Wrap(ctx, err, "finish answered item failed")
 		}
 		result = item
 		return nil
 	})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "answer failed")
+	}
+	if questionEndedReason != "" {
+		return result, &QuestionEndedError{Reason: questionEndedReason}
 	}
 	return result, nil
 }

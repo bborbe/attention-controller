@@ -47,7 +47,12 @@ func (a *attentionStore) ClaimAnswer(
 				result = answerClaimGrant(item, *existing)
 				return nil
 			}
-			return errors.Wrapf(ctx, ErrAnswerClaimHeld, "item %s answer is already claimed", itemID)
+			return errors.Wrapf(
+				ctx,
+				ErrAnswerClaimHeld,
+				"item %s answer is already claimed",
+				itemID,
+			)
 		}
 		claim, err := newAnswerClaim(ctx, itemID, answerID, sessionID, now)
 		if err != nil {

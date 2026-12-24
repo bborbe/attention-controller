@@ -32,11 +32,21 @@ var _ = Describe("attention-ask claim and consume", func() {
 			case r.Method == http.MethodPost && r.URL.Path == "/api/1.0/attention/"+itemID+"/claim-answer":
 				claims = append(claims, string(body))
 				w.WriteHeader(http.StatusOK)
-				_, _ = fmt.Fprintf(w, `{"item_id":%q,"answer_id":%q,"session_id":"s1","claim_token":"tok-1","lease_expires_at":"2026-12-23T18:00:00Z"}`, itemID, answerID)
+				_, _ = fmt.Fprintf(
+					w,
+					`{"item_id":%q,"answer_id":%q,"session_id":"s1","claim_token":"tok-1","lease_expires_at":"2026-12-23T18:00:00Z"}`,
+					itemID,
+					answerID,
+				)
 			case r.Method == http.MethodPost && r.URL.Path == "/api/1.0/attention/"+itemID+"/consume-answer":
 				consumes = append(consumes, string(body))
 				w.WriteHeader(http.StatusOK)
-				_, _ = fmt.Fprintf(w, `{"item_id":%q,"answer_id":%q,"session_id":"s1","carrier":"claim-consume","consumed_at":"2026-12-23T17:59:00Z"}`, itemID, answerID)
+				_, _ = fmt.Fprintf(
+					w,
+					`{"item_id":%q,"answer_id":%q,"session_id":"s1","carrier":"claim-consume","consumed_at":"2026-12-23T17:59:00Z"}`,
+					itemID,
+					answerID,
+				)
 			default:
 				w.WriteHeader(http.StatusOK)
 				_, _ = fmt.Fprintf(w, `{"item_id":%q,"state":"answered","answer_id":%q,`+

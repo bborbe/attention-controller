@@ -403,6 +403,43 @@ func managerTierCloseAllowed(
 	)
 }
 
+// workerExitedCloseAllowed keeps the `worker_exited` reason to the one card
+// class it names: an OPEN, UNANSWERED `permission` card. A decision, approval,
+// ack or message card is not the wrapper's exited-park path, and an already
+// answered card is not touched.
+//
+// ⚠️ The live-worker check is NOT here: it reads the host-local session
+// registry, so it runs before the write transaction (see
+// workerExitedWhileLive), never under bbolt's single writer lock.
+func workerExitedCloseAllowed(
+	ctx context.Context,
+	item Item,
+	itemID ItemID,
+	reason CloseReason,
+) error {
+	if reason != WorkerExitedCloseReason {
+		return nil
+	}
+	if item.AnswerMechanism != PermissionAnswerMechanism {
+		return errors.Wrapf(
+			ctx,
+			ErrWorkerExitedCloseRefused,
+			"item %s is a %s card; worker_exited applies only to permission cards",
+			itemID,
+			item.AnswerMechanism,
+		)
+	}
+	if item.State != OpenState || item.AnsweredAt != nil {
+		return errors.Wrapf(
+			ctx,
+			ErrWorkerExitedCloseRefused,
+			"item %s is already answered or not open; worker_exited applies only to an open, unanswered card",
+			itemID,
+		)
+	}
+	return nil
+}
+
 // managerTierCloseDeferred reports whether a REASON-BEARING close of an open,
 // UNANSWERED `permission` card held for a manager (`rule=tier-manager`) must
 // wait until the manager-tier answer grace window has elapsed.

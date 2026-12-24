@@ -100,6 +100,11 @@ export interface FailedAnswer {
    */
   answered_at?: any /* libtime.DateTime */;
   /**
+   * AnswerID is the identity of the failed answer generation, so a receipt
+   * naming it can still be matched after the live answer is cleared.
+   */
+  answer_id?: AnswerID;
+  /**
    * AttemptID names the delivery attempt that failed. ⚠️ Empty when the
    * attempt id could not be determined; it is recorded, never invented.
    */
@@ -109,6 +114,22 @@ export interface FailedAnswer {
    */
   reason?: string;
 }
+
+//////////
+// source: answer-id.go
+
+/**
+ * AnswerID is the immutable identity of one answer generation.
+ * It is generated when the operator's decision is first committed — the same
+ * write that stamps AnsweredAt — and is carried unchanged through every
+ * delivery retry, resume and transport change. A genuinely revised answer (a
+ * fresh answer generation after a reopen or a parked re-answer) receives a new
+ * id, so a consumption receipt naming an answer id names exactly one decision
+ * and can never settle a superseded answer.
+ * Absent on answers recorded before this field existed; a reader treats an
+ * empty id as a pre-change answer rather than as an error.
+ */
+export type AnswerID = string;
 
 //////////
 // source: answer-kind.go
@@ -687,6 +708,14 @@ export interface Item {
    */
   answered_at?: any /* libtime.DateTime */;
   /**
+   * AnswerID is the immutable identity of the item's current answer
+   * generation. It is generated in the same write that stamps AnsweredAt and
+   * is kept unchanged through every delivery retry and transport; a revised
+   * answer (a fresh generation after a reopen or a parked re-answer) gets a
+   * new id. Absent on answers recorded before this field existed.
+   */
+  answer_id?: AnswerID;
+  /**
    * AnsweredBy is which arm supplied the answer. Recorded so the
    * one-item-many-arms property is auditable rather than merely asserted.
    * ⚠️ It is a caller declaration, so it cannot tell a human's click from a
@@ -839,6 +868,16 @@ export interface Item {
    * closes an empty-id card on a mismatch; absence is not a contradiction.
    */
   question_id?: string;
+  /**
+   * GateHeld reports that this permission card was created without a matching
+   * wrapper park — the prompt is queued behind another permission prompt of
+   * the same session — so it is not answerable until its own park registers
+   * and binds it on the exact `tool_use_id` both sides carry.
+   * ⚠️ A held card is NOT answerable: the board offers no decision and the
+   * answer endpoint refuses one. It is bound later by the gate-bind job, or
+   * closed with a reason when its park never appears or the prompt ends.
+   */
+  gate_held?: boolean;
   /**
    * WorkerMode is the kind of worker the asking session is, as the wrapper
    * resolved it at spawn: `headless` or `interactive`.
@@ -1336,6 +1375,12 @@ export interface BoardView {
    */
   can_release: boolean;
   /**
+   * GateHoldReason is the plain text shown instead of answer controls while a
+   * permission card is held waiting for its own park to register. Empty when
+   * the card is not held.
+   */
+  gate_hold_reason?: string;
+  /**
    * InvocationID is the live hook invocation holding this card, and it is what
    * the board sends back with a decision so a delayed click releases the prompt
    * it was made on and never its replacement. Empty when no claim is live.
@@ -1430,6 +1475,24 @@ export const QuestionClosedCloseReason: CloseReason = "question_closed";
  * one. Closed by the question reconciler, never re-pointed at the new ask.
  */
 export const NotOpenQuestionCloseReason: CloseReason = "not_open_question";
+/**
+ * GateNeverRegisteredCloseReason is a HELD permission card whose park never
+ * registered within its bound (the item's expiry — the wrapper's own park
+ * timeout), so no answer could ever have been delivered to it.
+ */
+export const GateNeverRegisteredCloseReason: CloseReason = "gate_never_registered";
+/**
+ * GateEndedCloseReason is a HELD permission card whose prompt ended before
+ * its park registered — the hook's close event reported the gate cleared.
+ */
+export const GateEndedCloseReason: CloseReason = "gate_ended";
+/**
+ * WorkerExitedCloseReason is a permission card closed by the wrapper
+ * because the worker that raised it exited with the park unanswered.
+ * Accepted only on an open, unanswered permission card whose declared
+ * session does not read live — see workerExitedCloseAllowed.
+ */
+export const WorkerExitedCloseReason: CloseReason = "worker_exited";
 /**
  * CloseReasons is a collection of CloseReason.
  */

@@ -90,6 +90,13 @@ func NewAttentionBoardReadHandler(
 	if options.vaultName != "" {
 		vaultName = options.vaultName
 	}
+	// ⚠️ One cache per handler, and the handler is built once per process
+	// (factory.CreateAttentionBoardReadHandler is called from
+	// registerBoardRoutes), so every board read shares it. A row whose inputs
+	// did not change is carried over instead of being rebuilt; the input is
+	// compared on every read, so a changed item, session, provenance state or
+	// answered card still rebuilds its row on the next read.
+	cache := newBoardRowCache()
 	return libhttp.NewJSONErrorHandler(
 		libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
@@ -101,7 +108,7 @@ func NewAttentionBoardReadHandler(
 						http.StatusInternalServerError,
 					)
 				}
-				board := boardItemsOf(
+				board := cache.itemsOf(
 					ctx,
 					store,
 					claims,

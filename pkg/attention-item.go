@@ -393,6 +393,15 @@ type Item struct {
 	// carried no `tool_use_id` and no matching park. The reconciler never
 	// closes an empty-id card on a mismatch; absence is not a contradiction.
 	QuestionID string `json:"question_id,omitempty"`
+	// GateHeld reports that this permission card was created without a matching
+	// wrapper park — the prompt is queued behind another permission prompt of
+	// the same session — so it is not answerable until its own park registers
+	// and binds it on the exact `tool_use_id` both sides carry.
+	//
+	// ⚠️ A held card is NOT answerable: the board offers no decision and the
+	// answer endpoint refuses one. It is bound later by the gate-bind job, or
+	// closed with a reason when its park never appears or the prompt ends.
+	GateHeld bool `json:"gate_held,omitempty"`
 	// WorkerMode is the kind of worker the asking session is, as the wrapper
 	// resolved it at spawn: `headless` or `interactive`.
 	//

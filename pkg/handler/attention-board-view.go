@@ -62,6 +62,11 @@ func boardArrivalOf(item *pkg.Item) libtime.DateTime {
 //
 // Provenance and the delivery reports are resolved for the whole board at once:
 // the host-wide reads behind them happen once per request, never once per row.
+//
+// ⚠️ This is the uncached form: every call builds every row. The board read
+// handler holds a boardRowCache and calls its itemsOf, which carries unchanged
+// rows over instead of rebuilding them; a nil cache here reproduces this
+// uncached behaviour exactly (see attention-board-read-cache.go).
 func boardItemsOf(
 	ctx context.Context,
 	store pkg.AttentionStore,
@@ -73,34 +78,17 @@ func boardItemsOf(
 	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) []pkg.BoardItem {
-	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
-	// A manager-targeted item renders on that manager's gate feed, never here;
-	// an item with no target reads as operator (the fail-open default).
-	items = operatorTargetedItems(items)
-	// Ordered before any row is built, so the JSON board and the page agree on
-	// one sequence. See sortBoardItems for why the key is not CreatedAt.
-	sortBoardItems(items)
-	provenances := provenance.Resolve(ctx, items)
-	reports := deliveryReportsOf(ctx, store, items)
-	pendingByItem := pendingDeliveriesOf(ctx, store, items)
-	claimsByItem := liveClaimsOf(ctx, claims, items)
-	result := make([]pkg.BoardItem, 0, len(items))
-	for _, item := range items {
-		row := newBoardRow(
-			ctx,
-			item,
-			provenances[item.ItemID],
-			reports[item.ItemID],
-			pendingByItem[item.ItemID],
-			claimsByItem[item.ItemID],
-			speakEnabled,
-			vaultName,
-			lookup,
-			pages,
-		)
-		result = append(result, pkg.BoardItem{Item: item, Board: newBoardView(row)})
-	}
-	return result
+	return (*boardRowCache)(nil).itemsOf(
+		ctx,
+		store,
+		claims,
+		provenance,
+		items,
+		speakEnabled,
+		vaultName,
+		lookup,
+		pages,
+	)
 }
 
 // liveClaimsOf reads the live claim for every card that could offer a decision,
@@ -198,6 +186,7 @@ func newBoardView(row boardRow) pkg.BoardView {
 		Risk:                      row.Risk,
 		BlastRadius:               row.BlastRadius,
 		CanRelease:                row.CanRelease(),
+		GateHoldReason:            row.Item.GateHoldReason(),
 		InvocationID:              invocationID,
 	}
 }

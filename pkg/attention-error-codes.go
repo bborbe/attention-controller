@@ -36,6 +36,13 @@ const (
 	// answered the item first.
 	ErrorCodeAlreadyAnswered = "ALREADY_ANSWERED"
 
+	// ErrorCodeQuestionEnded is the code a caller receives when it answers a
+	// question card whose question is already over — its transcript holds a
+	// tool_result for the AskUserQuestion call, or its session is gone. The
+	// answer was not delivered; the card was closed failed_closed and the
+	// attempt record carries the refusal with its reason.
+	ErrorCodeQuestionEnded = "QUESTION_ENDED"
+
 	// ErrorCodeItemClosed is the code an arm receives when it answers an item
 	// that left the queue between the render and the answer — the
 	// render-snapshot race. The item was real and open when the arm drew it; the
@@ -165,6 +172,17 @@ const (
 	// ITEM_CLOSED either — the card is still open and no answer was routed.
 	ErrorCodeNoLiveClaim = "NO_LIVE_CLAIM"
 
+	// ErrorCodeGateHeld is the code a caller receives when it answers a HELD
+	// permission card — a prompt queued behind another permission prompt of its
+	// session whose park has not registered yet. No answer can be bound to a
+	// gate that does not exist, so the answer is refused before it is recorded.
+	//
+	// It is deliberately not ErrorCodeValidation: the request was well formed
+	// and named a real, open item, so the caller's fix is to wait until the card
+	// is bound, not to correct a body. It is deliberately not ITEM_CLOSED or
+	// ALREADY_ANSWERED either — the card is still open and no answer was routed.
+	ErrorCodeGateHeld = "GATE_HELD"
+
 	// ErrorCodeManagerTierAnswerGrace is the code a caller receives when an
 	// automated arm answers a `permission` card the routine policy held for a
 	// manager (`rule=tier-manager`) inside ManagerTierAnswerGrace.
@@ -175,4 +193,10 @@ const (
 	// ITEM_CLOSED or ALREADY_ANSWERED either — the card is still open and no
 	// answer was routed.
 	ErrorCodeManagerTierAnswerGrace = "MANAGER_TIER_ANSWER_GRACE"
+
+	// ErrorCodeUnavailable is the code a caller receives when a dependency the
+	// request needs is still being built and the identical request can be
+	// retried. The history endpoint's answered_at filter answers it with
+	// Retry-After while the answered-at index's one-time lazy build is running.
+	ErrorCodeUnavailable = "UNAVAILABLE"
 )
