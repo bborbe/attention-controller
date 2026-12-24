@@ -290,8 +290,8 @@ func (w *wrapperPaneTextWriter) readDtachSnapshot(
 //
 // ⚠️ A failed or timed-out `ps` snapshot is DtachSocketLookupFailed, not
 // DtachSocketNotWrapped. Reading it as "not under dtach" refused the delivery
-// with `no pane on …` and lost the board answer (measured 2026-12-23: card
-// a849af4b, session 62dd8eaf, `ps snapshot failed: signal: killed`).
+// with `no pane on …` and lost the board answer (`ps snapshot failed:
+// signal: killed`).
 func (w *wrapperPaneTextWriter) DtachSocketLookup(
 	ctx context.Context,
 	sessionID string,
