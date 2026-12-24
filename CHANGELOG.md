@@ -12,6 +12,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 - docs: rewrite the README introduction: describe the attention board instead of the service template, drop the Kafka and Kubernetes claims, and list the real configuration
 
+## v0.180.4
+
+- docs: **the closer close rule names the walk-back rule the session record writer applies.** `docs/session-record.md` § Close evidence and who may close now points at `CS/pkg/tab_record.go` `ReadTabQuestionState` (walks the events tail back to the newest question open line and asks whether a legitimate ending came after it; idle rows and further machine messages in between change nothing; a board-delivered operator answer ends the question) and `CS/pkg/tab_record_turn.go` `TabTurnIsMachineMessage` instead of the retired `TabCloseLine.MachineMessage`. Change set: `docs/session-record.md`, `CHANGELOG.md`. Task: 3d1563a1-5a9e-4609-859d-19e1dbf63b6b
+
 ## v0.180.3
 
 - fix: **the classifier's stdout wait is the call's own deadline instead of a fixed 250 ms, so a loaded host no longer routes manager-rated permission cards to the operator.** In the 24 h window after `v0.173.5` (host load 23–41) 8 permission-tier cards and 13 routine Bash gates failed as `permission_tier_unresolved` / `routine_bash_classifier_error` with `error=classifier class=waitdelay output held open`: the classifier had exited, and the 250 ms `cmd.WaitDelay` expired before the stdout copy goroutine ran; 7 of the 8 permission cards were rated `manager` and reached the operator. `cmd.WaitDelay` is now `c.timeout` (20 s for a permission card, 5 s for a routine Bash gate), so one call waits at most the deadline plus the wait delay — up to 2× the timeout; a child that still holds stdout past the deadline is still a `class=waitdelay` error and still routes the card to the operator. Tests: `pkg/routine-bash-classifier_test.go` (stdout that closes within the deadline after the classifier exits is read; a grandchild past the deadline still fails closed). Change set: `pkg/routine-bash-classifier.go`, `pkg/routine-bash-classifier_test.go`, `CHANGELOG.md`. Task: 6f18c1af-e6c4-4a89-813b-48749b30be87
