@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bborbe/errors"
 	"github.com/bborbe/run"
 	"github.com/golang/glog"
 )
@@ -98,6 +99,11 @@ type PaneDelivery struct {
 	PendingAt int64
 	// HasPendingAt reports whether PendingAt is meaningful.
 	HasPendingAt bool
+	// IgnoreSubmitIntent reports that the arm's reconciliation already recorded
+	// this delivery's persisted submit intent as NOT DELIVERED, so the carrier
+	// must not restore it as a pending marker: the resend proceeds even when
+	// clearing the stored intent failed.
+	IgnoreSubmitIntent bool
 	// BoundText is the answer text the delivery clock was started for.
 	BoundText string
 	// Answerer is whose answer the text is. A manager's answer is typed in its
@@ -160,6 +166,20 @@ type PaneCarrier interface {
 	) (DeliveryVerdict, string)
 }
 
+// PaneComposerObserver reads a delivery's target composer without typing.
+//
+// ⚠️ It is an optional interface on the carrier: the submit-intent reconcile
+// uses it as the second proof once its transcript-lag wait has expired — an
+// idle session writes no transcript, so the lag window never closes on its own.
+// A carrier that does not implement it leaves the composer unprovable and the
+// reconcile ends the attempt with a visible reason instead of waiting.
+type PaneComposerObserver interface {
+	ObserveDeliveryComposer(
+		ctx context.Context,
+		delivery *PaneDelivery,
+	) (ComposerObservation, bool)
+}
+
 // PaneLocator resolves the pane a delivery must go to.
 //
 // It is a separate interface because two arms need the resolution and only one
@@ -169,6 +189,30 @@ type PaneCarrier interface {
 type PaneLocator interface {
 	// Locate returns the verdict, the resolved pane id, and a reason.
 	Locate(ctx context.Context, delivery *PaneDelivery) (DeliveryVerdict, int, string)
+}
+
+// ObserveDeliveryComposer resolves the delivery's target and reads its composer
+// without typing: the pane route first, then the dtach socket route. It reports
+// ok=false when neither the pane nor a dtach screen could be read, so the caller
+// treats the composer as unprovable rather than guessing.
+func (c *paneCarrier) ObserveDeliveryComposer(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) (ComposerObservation, bool) {
+	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
+	if verdict == DeliveryOK {
+		obs := c.writer.ObserveComposer(ctx, pane)
+		// ⚠️ An unreadable/unknown composer is NOT ok: returning ok=true would
+		// hand the caller Live=false, which reads as a running turn and waits
+		// silently instead of ending with a visible reason.
+		return obs, obs.State != ComposerUnknown
+	}
+	if socket, ok, failed := c.dtachFallbackSocket(
+		ctx, verdict, why, delivery.SessionID,
+	); ok && !failed {
+		return c.dtachComposer(ctx, delivery.SessionID, socket)
+	}
+	return ComposerObservation{State: ComposerUnknown}, false
 }
 
 // Locate exposes the carrier's pane resolution to arms that type keys rather
@@ -672,7 +716,16 @@ func (c *paneCarrier) send(
 	// first keystroke. A guard refusal sends nothing, so recording the intent
 	// would make the next attempt misread it as an ambiguous delivery and never
 	// type the answer (review finding, 2026-12-08).
-	c.recordSubmitIntent(ctx, delivery, line, markAt, markOK)
+	//
+	// ⚠️ FAIL CLOSED: a keystroke without a durable intent loses the evidence of
+	// whether Enter was sent if the process dies, so the keystroke is not sent.
+	// Nothing was typed, so the in-process marker is cleared and the next attempt
+	// may type the line cleanly.
+	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
+		delivery.clearPending()
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+			" submit intent could not be recorded — no keystroke sent"
+	}
 	c.rememberTyped(ctx, pane, typedLine{
 		sessionID: delivery.SessionID, line: line, bare: bare, at: markAt, hasAt: markOK,
 	})
@@ -702,7 +755,7 @@ func (c *paneCarrier) send(
 // transcript is checked from the recorded offset, and when it does not hold the
 // line the carrier reports "delivery uncertain" instead of typing a second copy.
 func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
-	if c.intents == nil || delivery.PendingLine != "" {
+	if c.intents == nil || delivery.PendingLine != "" || delivery.IgnoreSubmitIntent {
 		return
 	}
 	intent, err := c.intents.SubmitIntent(ctx, ItemID(delivery.StoreItemID))
@@ -720,17 +773,21 @@ func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDel
 	delivery.HasPendingAt = intent.HasOffset
 }
 
-// recordSubmitIntent writes the durable intent before a keystroke. A failure is
-// logged, not fatal: the delivery proceeds, it just loses crash protection.
+// recordSubmitIntent writes the durable intent before a keystroke.
+//
+// ⚠️ A failure is FATAL to the attempt: the caller sends no keystroke. A
+// keystroke without a durable intent loses the evidence of whether Enter was
+// sent if the process dies, and the next attempt then cannot reconcile it. A
+// nil store is tolerated for tests only.
 func (c *paneCarrier) recordSubmitIntent(
 	ctx context.Context,
 	delivery *PaneDelivery,
 	line string,
 	offset int64,
 	hasOffset bool,
-) {
+) error {
 	if c.intents == nil {
-		return
+		return nil
 	}
 	if err := c.intents.RecordSubmitIntent(
 		ctx, ItemID(delivery.StoreItemID), line, offset, hasOffset,
@@ -738,7 +795,9 @@ func (c *paneCarrier) recordSubmitIntent(
 		glog.V(2).Infof(
 			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
+		return errors.Wrap(ctx, err, "record submit intent failed")
 	}
+	return nil
 }
 
 // clearSubmitIntent drops the durable intent once the delivery is confirmed.
@@ -1178,5 +1237,6 @@ func (d *PaneDelivery) clearPending() {
 var (
 	_ PaneCarrier           = (*paneCarrier)(nil)
 	_ PaneLocator           = (*paneCarrier)(nil)
+	_ PaneComposerObserver  = (*paneCarrier)(nil)
 	_ PaneCarrierAndLocator = (*paneCarrier)(nil)
 )

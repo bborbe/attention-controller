@@ -12,6 +12,20 @@ import (
 	libtime "github.com/bborbe/time"
 )
 
+// WithConsumeSettleWriteHook installs a test seam that fails the settlement
+// step of a consume inside the consume transaction. Nil in production.
+func WithConsumeSettleWriteHook(hook func() error) AttentionStoreOption {
+	return consumeSettleWriteHookOption{hook: hook}
+}
+
+type consumeSettleWriteHookOption struct {
+	hook func() error
+}
+
+func (o consumeSettleWriteHookOption) applyAttentionStoreOption(store *attentionStore) {
+	store.consumeSettleWriteHook = o.hook
+}
+
 // ClaimAnswer grants sessionID a lease on the item's current answer
 // generation identified by answerID.
 //
@@ -344,6 +358,13 @@ func (a *attentionStore) settleConsumedItem(
 	item *Item,
 	now libtime.DateTime,
 ) error {
+	// Test seam: abort the settlement inside the transaction so a spec can prove
+	// the receipt written earlier in this same transaction rolls back with it.
+	if a.consumeSettleWriteHook != nil {
+		if err := a.consumeSettleWriteHook(); err != nil {
+			return errors.Wrap(ctx, err, "consume settle write hook failed")
+		}
+	}
 	if item.State == OpenState && item.AnsweredAt != nil {
 		if err := ValidateTransition(ctx, OpenState, AnsweredState); err != nil {
 			return err

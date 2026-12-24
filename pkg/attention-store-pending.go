@@ -476,9 +476,14 @@ func (a *attentionStore) pendingExpiryPlan(
 //
 // A backlog item is CONSUMED when the store holds evidence the answer reached
 // its producer — the attempt record's outcome is `delivered`, the item's
-// answer_delivery is `delivered`, or the item was closed — and is UNCONSUMED
-// otherwise. An unconsumed item's pending-delivery entry is re-armed
-// (waiting, next attempt now) and a consumed one is skipped.
+// answer_delivery is `delivered`, a consumption receipt exists for the item's
+// CURRENT answer id, or the item was closed — and is UNCONSUMED otherwise. An
+// unconsumed item's pending-delivery entry is re-armed (waiting, next attempt
+// now) and a consumed one is skipped.
+//
+// ⚠️ The receipt is matched on answer_id: a receipt for a superseded answer
+// generation (a revised answer has a new id) does NOT mark the revised answer
+// consumed.
 func (a *attentionStore) ReconcileBacklog(
 	ctx context.Context,
 	w io.Writer,
@@ -537,6 +542,17 @@ func (a *attentionStore) reconcileBacklogItem(
 		item.State == AwaitingEvidenceState ||
 		!answerCarriesDelivery(item) ||
 		itemHasNoDeliverableSession(item)
+	if !consumed {
+		receipt, receiptErr := a.AnswerConsumptionFor(ctx, item.ItemID)
+		if receiptErr != nil {
+			return false, errors.Wrapf(
+				ctx, receiptErr, "read answer consumption for %s failed", item.ItemID,
+			)
+		}
+		if receipt != nil && item.AnswerID != "" && receipt.AnswerID == item.AnswerID {
+			consumed = true
+		}
+	}
 	pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID)
 	if pendingErr != nil {
 		return false, errors.Wrapf(
