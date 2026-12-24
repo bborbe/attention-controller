@@ -352,4 +352,178 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 		Expect(err).To(BeNil())
 		Expect(stored.QuestionID).To(BeEmpty())
 	})
+
+	// A dismissal (hidden answer or hidden_at) carries no answer: it closes
+	// nothing, counts for nothing, and is ignored on a twin in both directions.
+	dismiss := func(itemID pkg.ItemID) (*pkg.Item, error) {
+		return store.Answer(
+			ctx,
+			itemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.HiddenAnswerKind},
+			nil,
+			nil,
+		)
+	}
+
+	It("keeps the twin open when the park card is dismissed first", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+
+		_, err := dismiss(park.ItemID)
+		Expect(err).To(BeNil())
+
+		openTwin, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(openTwin.State).To(Equal(pkg.OpenState),
+			"a dismissal carries no answer and closes no twin")
+		Expect(openTwin.CloseReason).To(BeEmpty())
+
+		answered, err := store.Answer(
+			ctx,
+			hook.ItemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Apply all"},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil(), "the question is still answerable on the hook card")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		pending, err := store.PendingDeliveryFor(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting),
+			"the answer is delivered once")
+
+		parkPending, err := store.PendingDeliveryFor(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(parkPending).To(BeNil())
+
+		storedPark, err := store.Get(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(storedPark.State).To(Equal(pkg.AnsweredState),
+			"the dismissed card stays as it is")
+		Expect(storedPark.CloseReason).To(BeEmpty())
+	})
+
+	It("keeps the twin open when the hook card is dismissed first", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+
+		_, err := dismiss(hook.ItemID)
+		Expect(err).To(BeNil())
+
+		openTwin, err := store.Get(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(openTwin.State).To(Equal(pkg.OpenState))
+
+		answered, err := store.Answer(
+			ctx,
+			park.ItemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Apply all"},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		pending, err := store.PendingDeliveryFor(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting))
+
+		storedHook, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(storedHook.State).To(Equal(pkg.AnsweredState))
+		Expect(storedHook.CloseReason).To(BeEmpty())
+	})
+
+	It("accepts a dismissal of the twin after the other card was answered", func() {
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+		answerWith(hook.ItemID, "Apply all")
+		park := pushCard("park:11111111", pkg.CronProducerKind, "")
+		_, err := store.BindQuestionID(ctx, park.ItemID, questionID)
+		Expect(err).To(BeNil())
+
+		dismissed, err := dismiss(park.ItemID)
+		Expect(err).To(BeNil(),
+			"a dismissal is not a second answer and must not be refused as answered elsewhere")
+		Expect(dismissed.State).To(Equal(pkg.AnsweredState))
+		Expect(dismissed.CloseReason).To(BeEmpty())
+
+		twin, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(twin.State).To(Equal(pkg.OpenState))
+		Expect(twin.AnsweredAt).NotTo(BeNil())
+
+		pending, err := store.PendingDeliveryFor(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting),
+			"the answer is still delivered once")
+	})
+
+	It("counts a skip as the question's answer and closes the twin", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+
+		answered, err := store.Answer(
+			ctx,
+			park.ItemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.SkipAnswerKind},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil(), "a skip is a decline the session should get")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		closed, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
+	})
+
+	It("ignores a hidden twin when the other card is answered", func() {
+		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
+		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
+		_, err := store.Hide(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+
+		answered, err := store.Answer(
+			ctx,
+			park.ItemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Apply all"},
+			nil,
+			nil,
+		)
+		Expect(err).To(BeNil(),
+			"a hidden twin carries no answer and does not refuse the real answer")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		twin, err := store.Get(ctx, hook.ItemID)
+		Expect(err).To(BeNil())
+		Expect(twin.State).To(Equal(pkg.OpenState),
+			"the hidden twin stays as it is")
+		Expect(twin.HiddenAt).NotTo(BeNil())
+		Expect(twin.CloseReason).To(BeEmpty())
+
+		pending, err := store.PendingDeliveryFor(ctx, park.ItemID)
+		Expect(err).To(BeNil())
+		Expect(pending).NotTo(BeNil())
+		Expect(pending.Status).To(Equal(pkg.PendingWaiting))
+	})
 })

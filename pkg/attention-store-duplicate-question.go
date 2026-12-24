@@ -18,6 +18,26 @@ import (
 	"github.com/bborbe/validation"
 )
 
+// dismissedQuestionCard reports whether the card was dismissed rather than
+// answered: a `hidden` answer (handled elsewhere, delivers nothing) or a hide
+// stamp. A dismissal carries no answer.
+func dismissedQuestionCard(item Item) bool {
+	if item.HiddenAt != nil {
+		return true
+	}
+	return item.Answer != nil && item.Answer.Kind == HiddenAnswerKind
+}
+
+// countsAsQuestionAnswer reports whether the card holds the question's answer:
+// an answer that carries a delivery — a `skip` counts, it is a decline the
+// session should get — and never a dismissal.
+func countsAsQuestionAnswer(item Item) bool {
+	if item.AnsweredAt == nil || dismissedQuestionCard(item) {
+		return false
+	}
+	return answerCarriesDelivery(item)
+}
+
 // closeDuplicateQuestionCards settles the twin cards of an answered question.
 //
 // ⚠️ One AskUserQuestion can produce two answerable cards — a park card
@@ -28,6 +48,13 @@ import (
 // one park card and one hook card for the same question). Closing the twin when
 // the answer is recorded leaves exactly one answerable card for the question
 // and makes a second delivery impossible.
+//
+// ⚠️ Only an answer that carries a delivery closes a twin or counts as the
+// question's answer. A dismissal — a `hidden` answer or a hide stamp — carries
+// no answer: it closes nothing, counts for nothing, and is ignored on a twin in
+// both directions, staying as it is. Otherwise dismissing one of two cards
+// would close the other and leave the question unanswerable, and a dismissed
+// twin would make a real answer on the other card look answered elsewhere.
 //
 // ⚠️ A twin that already holds an answer keeps it: a recorded answer is never
 // dropped and a question never gets two deliveries. It is returned as
@@ -43,7 +70,7 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 	answered Item,
 	now libtime.DateTime,
 ) (bool, string, error) {
-	if answered.QuestionID == "" {
+	if answered.QuestionID == "" || !answerCarriesDelivery(answered) {
 		return false, "", nil
 	}
 	var unansweredTwins []Item
@@ -63,11 +90,21 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 			item.QuestionID != answered.QuestionID {
 			return nil
 		}
-		if item.AnsweredAt != nil {
+		// ⚠️ A dismissed twin (hidden answer or hidden_at) is ignored in both
+		// directions and stays as it is.
+		if dismissedQuestionCard(item) {
+			return nil
+		}
+		if countsAsQuestionAnswer(item) {
 			if !answeredElsewhere {
 				answeredElsewhere = true
 				twinAnswer, _ = answerText(item)
 			}
+			return nil
+		}
+		// A recorded answer that carries no delivery and is not a dismissal is
+		// not the question's answer either; leave it alone.
+		if item.AnsweredAt != nil {
 			return nil
 		}
 		if item.State == OpenState {

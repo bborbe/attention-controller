@@ -169,6 +169,14 @@ reason and the answer that is used, and the board tells the operator their
 answer was not used. A card whose `question_id` is empty never joins another
 card's question.
 
+Only an answer that carries a delivery (`answerCarriesDelivery`) closes a twin
+or counts as the question's answer; a `skip` counts — it is a decline the
+session should get. A dismissal — a `hidden` answer or a `hidden_at` hide stamp
+— carries no answer: it closes nothing, counts for nothing, and is ignored on a
+twin in both directions, staying as it is. Dismissing one of two cards
+therefore leaves the other answerable, and a dismissed twin never refuses a
+real answer on the other card.
+
 ## Pending delivery (Phase B)
 
 An accepted answer is also written as a durable **pending-delivery record** in the same transaction as the answer (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`), keyed by `item_id` and carrying `target_session` (`ListPendingBySession` returns the waiting entries for one session). The record carries `item_id`, `target_session`, `status` (`waiting`, `delivered`, `cancelled`, `expired_before_delivery`), `reason_code`, `reason`, `next_attempt_at`, `expires_at` and the answer generation's `answered_at`.
