@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- docs: rewrite the README introduction: describe the attention board instead of the service template, drop the Kafka and Kubernetes claims, and list the real configuration
+
 ## v0.180.3
 
 - fix: **the classifier's stdout wait is the call's own deadline instead of a fixed 250 ms, so a loaded host no longer routes manager-rated permission cards to the operator.** In the 24 h window after `v0.173.5` (host load 23–41) 8 permission-tier cards and 13 routine Bash gates failed as `permission_tier_unresolved` / `routine_bash_classifier_error` with `error=classifier class=waitdelay output held open`: the classifier had exited, and the 250 ms `cmd.WaitDelay` expired before the stdout copy goroutine ran; 7 of the 8 permission cards were rated `manager` and reached the operator. `cmd.WaitDelay` is now `c.timeout` (20 s for a permission card, 5 s for a routine Bash gate), so one call waits at most the deadline plus the wait delay — up to 2× the timeout; a child that still holds stdout past the deadline is still a `class=waitdelay` error and still routes the card to the operator. Tests: `pkg/routine-bash-classifier_test.go` (stdout that closes within the deadline after the classifier exits is read; a grandchild past the deadline still fails closed). Change set: `pkg/routine-bash-classifier.go`, `pkg/routine-bash-classifier_test.go`, `CHANGELOG.md`. Task: 6f18c1af-e6c4-4a89-813b-48749b30be87
