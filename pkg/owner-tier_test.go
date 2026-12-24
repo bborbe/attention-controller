@@ -917,9 +917,11 @@ var _ = Describe("OwnerTier reads the session record", func() {
 		records.GetReturns(pkg.SessionRecord{}, false, errors.New("bbolt: timeout"))
 		tiers := pkg.NewOwnerTier(ledger, scope, records)
 
-		next, ok := tiers.(interface {
+		aware, isAware := tiers.(interface {
 			NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
-		}).NextTier(ctx, "mgr-1", pkg.Target("goal:Goal One"))
+		})
+		Expect(isAware).To(BeTrue(), "the concrete owner tier must implement NextTier")
+		next, ok := aware.NextTier(ctx, "mgr-1", pkg.Target("goal:Goal One"))
 		Expect(ok).To(BeTrue())
 		Expect(next).To(Equal(pkg.FleetTarget))
 	})
