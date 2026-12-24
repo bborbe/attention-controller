@@ -468,6 +468,19 @@ func (c *claudeWrapperClient) DeliverMessage(
 	if status >= 200 && status < 300 {
 		return DeliveryOK, "resumed and delivered to session " + shortID(sessionID)
 	}
+	if status == http.StatusNotFound || status == http.StatusGone {
+		// ⚠️ A 404/410 AFTER an accepted resume is not a transient retry. The
+		// wrapper keys a resume by the resumed id, so a resume that started a
+		// child leaves that child in the wrapper's own table (the message then
+		// answers 2xx, or 409 while busy). An absent child here means no
+		// deliverable child exists and re-posting the message every cycle only
+		// burns attempts until the question closes. Measured 2026-12-23 on a
+		// headless session: attempts 1–6 all logged "resumed but the message
+		// answered 404" until the question ended.
+		// Fail closed with the reason so the card carries it.
+		return DeliveryRefuse, "resumed but the message answered " + itoa(status) +
+			" — the wrapper holds no live child for session " + shortID(sessionID)
+	}
 	return DeliveryRetry, "resumed but the message answered " + itoa(status)
 }
 
@@ -516,7 +529,7 @@ func (c *claudeWrapperClient) resumeSession(
 	if err != nil {
 		return DeliveryRefuse, "encode resume failed", false
 	}
-	status, _, ok := c.request(ctx, "/api/1.0/sessions", payload)
+	status, body, ok := c.request(ctx, "/api/1.0/sessions", payload)
 	if !ok {
 		return DeliveryRetry, "wrapper unreachable during resume", false
 	}
@@ -524,12 +537,54 @@ func (c *claudeWrapperClient) resumeSession(
 	case status >= 200 && status < 300:
 		return DeliveryOK, "resumed session " + shortID(sessionID), true
 	case status == http.StatusConflict:
-		// ErrSessionLive: something already brought it back between the failed
-		// message and this resume. The session is there, so send the turn.
-		return DeliveryOK, "session " + shortID(sessionID) + " is live again", true
+		// ⚠️ 409 is ErrSessionLive, and NOT every ErrSessionLive means the
+		// session is deliverable by this daemon. The wrapper returns it for a
+		// resume already in flight or a session still in its own table
+		// (transient), AND for a session that is held, held by a live process,
+		// or live on the heartbeat/registry union but NOT a child this daemon
+		// holds — where no child exists here and the message route keeps
+		// answering 404 forever. Treating every 409 as "live again" is what
+		// turned that refusal into the retry loop measured 2026-12-23 on a
+		// headless session: the resume was refused 409, read as accepted, and
+		// the message 404ed on every retry until the question closed. Only the
+		// transient pair is retried; the rest is a refusal, surfaced with the
+		// wrapper's own reason.
+		message := wrapperErrorMessage(body)
+		if resumeConflictIsTransient(message) {
+			return DeliveryRetry, "session " + shortID(sessionID) + " is live again", false
+		}
+		if message == "" {
+			message = "wrapper answered 409 to the resume"
+		}
+		return DeliveryRefuse, "resume refused: " + message, false
 	default:
 		return DeliveryRetry, "resume refused with " + itoa(status), false
 	}
+}
+
+// wrapperErrorMessage extracts the wrapper's own error message from its JSON
+// error envelope ({"error":{"code":...,"message":...}}), or "" when the body is
+// not one.
+func wrapperErrorMessage(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(envelope.Error.Message)
+}
+
+// resumeConflictIsTransient reports whether a 409 resume refusal is the
+// transient kind — a resume already in flight, or a child still in this daemon's
+// table — that a later cycle can retry. Every other ErrSessionLive reason names
+// a holder this daemon cannot deliver to.
+func resumeConflictIsTransient(message string) bool {
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "already being resumed") ||
+		strings.Contains(lower, "is still running")
 }
 
 // postMessage posts one turn and reports the status, or false when the wrapper
@@ -556,9 +611,9 @@ func (c *claudeWrapperClient) postMessage(
 // ⚠️ It never returns an error. An unreachable wrapper must degrade to "leave
 // the gate for the operator"; failing here would take the whole delivery sweep
 // down for every other card, which is a much worse failure than one unanswered
-// gate. A POST's body is discarded on purpose: parsing it once turned a
-// perfectly good 200 into a decode error the arm read as "unreachable" AFTER
-// the child had already been answered.
+// gate. A POST's body is returned unparsed and a read failure on it is ignored:
+// callers that do not read it lose nothing, and a response that already arrived
+// is never turned into "unreachable" because its body was cut short.
 func (c *claudeWrapperClient) request(
 	ctx context.Context,
 	path string,
@@ -587,8 +642,13 @@ func (c *claudeWrapperClient) request(
 	}
 	defer resp.Body.Close()
 	if body != nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return resp.StatusCode, nil, true
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			// The response arrived; only its diagnostic body did not. Reporting
+			// ok=false here would turn a delivered POST into "unreachable".
+			return resp.StatusCode, nil, true
+		}
+		return resp.StatusCode, raw, true
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

@@ -73,7 +73,9 @@ var submitRowPattern = regexp.MustCompile(`(\d)\.\s+Submit answers`)
 // `^\s*Submit\s*$` missed the cursor-prefixed row, the review screen's footer
 // (`enter to confirm`) carries no menu mark, and finishMenu recorded `delivered`
 // while the menu sat open at Submit.
-var bareSubmitRowPattern = regexp.MustCompile(`(?m)^\s*(?:` + composerPromptGlyph + `\s*)?Submit\s*$`)
+var bareSubmitRowPattern = regexp.MustCompile(
+	`(?m)^\s*(?:` + composerPromptGlyph + `\s*)?Submit\s*$`,
+)
 
 // MenuAnswerInterval is how often the menu arm looks for an answered menu card.
 // It matches the prose arm's pace, which is the cadence the board's
@@ -604,6 +606,17 @@ func (j *menuAnswerJob) DeliverOnce(ctx context.Context) error {
 	return nil
 }
 
+// dtachFallbackLocator is implemented by a PaneLocator that can tell whether a
+// pane refusal is the "session has a tty but no pane" shape a dtach socket can
+// carry. The menu arm asks it before treating a DeliveryRefuse as terminal.
+type dtachFallbackLocator interface {
+	DtachFallbackSocket(
+		ctx context.Context,
+		verdict DeliveryVerdict,
+		why, sessionID string,
+	) (socket string, ok bool, failed bool)
+}
+
 // menuDeliverable reports whether the item is an answered menu card this arm
 // should answer, returning its question units.
 func (j *menuAnswerJob) menuDeliverable(
@@ -692,20 +705,7 @@ func (j *menuAnswerJob) deliver(
 	if verdict != DeliveryOK {
 		switch verdict {
 		case DeliveryRefuse:
-			// ⚠️ A refusal is not always undeliverable. When the session is GONE,
-			// the pane carrier cannot tell a reaped headless worker from a reaped
-			// tab session: the discriminator it reads (`Entrypoint`) lives in the
-			// session registry, whose record is deleted on exit. The wrapper can
-			// tell them apart — it keeps the exited record with its spawn mode —
-			// so only a session the wrapper reports as headless is resumed here.
-			// A dead TAB session keeps this refusal, which is what SC3 requires.
-			// Measured 2026-11-16: session 46e673cf, item 76901296…, answered and
-			// settled `failed` with "has no live process with a tty".
-			if j.headless != nil && j.headless.CanResume(ctx, sessionID) {
-				j.deliverHeadless(ctx, item, progress, reason)
-				break
-			}
-			j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
+			j.handleRefuse(ctx, item, progress, questions, sessionID, verdict, reason)
 		case DeliveryNoPane:
 			j.handleNoPane(ctx, item, progress, questions, reason, sessionID)
 		case DeliveryResolved:
@@ -782,6 +782,39 @@ func (j *menuAnswerJob) handleNoPane(
 	j.deliverHeadless(ctx, item, progress, reason)
 }
 
+// handleRefuse handles a DeliveryRefuse verdict: the dtach socket route when
+// the refusal is the tty-present/no-pane shape, the headless resume for a
+// reaped headless worker, else the refusal itself.
+func (j *menuAnswerJob) handleRefuse(
+	ctx context.Context,
+	item Item,
+	progress *menuProgress,
+	questions []MenuQuestion,
+	sessionID string,
+	verdict DeliveryVerdict,
+	reason string,
+) {
+	if j.deliverSocketOnRefusal(
+		ctx, item, progress, questions, sessionID, verdict, reason,
+	) {
+		return
+	}
+	// ⚠️ A refusal is not always undeliverable. When the session is GONE,
+	// the pane carrier cannot tell a reaped headless worker from a reaped
+	// tab session: the discriminator it reads (`Entrypoint`) lives in the
+	// session registry, whose record is deleted on exit. The wrapper can
+	// tell them apart — it keeps the exited record with its spawn mode —
+	// so only a session the wrapper reports as headless is resumed here.
+	// A dead TAB session keeps this refusal, which is what SC3 requires.
+	// Measured 2026-11-16: session 46e673cf, item 76901296…, answered and
+	// settled `failed` with "has no live process with a tty".
+	if j.headless != nil && j.headless.CanResume(ctx, sessionID) {
+		j.deliverHeadless(ctx, item, progress, reason)
+		return
+	}
+	j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
+}
+
 // deliverSocket attempts the dtach socket route and reports whether it handled
 // the card (false when the session is not dtach-attached).
 func (j *menuAnswerJob) deliverSocket(
@@ -798,15 +831,68 @@ func (j *menuAnswerJob) deliverSocket(
 	if !handled {
 		return false
 	}
+	j.settleSocketVerdict(ctx, item, progress, verdict, socketReason, sessionID)
+	return true
+}
+
+// deliverSocketOnRefusal carries a card through the dtach socket route when the
+// pane refusal is the "session has a tty but no pane" shape. A malformed target
+// or a session not under dtach is left to the ordinary refusal path; a failed
+// dtach lookup is retried instead of refusing the answer.
+func (j *menuAnswerJob) deliverSocketOnRefusal(
+	ctx context.Context,
+	item Item,
+	progress *menuProgress,
+	questions []MenuQuestion,
+	sessionID string,
+	verdict DeliveryVerdict,
+	reason string,
+) bool {
+	if j.socket == nil {
+		return false
+	}
+	fallback, ok := j.locator.(dtachFallbackLocator)
+	if !ok {
+		return false
+	}
+	_, found, failed := fallback.DtachFallbackSocket(ctx, verdict, reason, sessionID)
+	if failed {
+		j.retry(
+			ctx,
+			item,
+			progress,
+			"dtach socket lookup failed for session "+shortID(sessionID)+" — retrying",
+			sessionID,
+		)
+		return true
+	}
+	if !found {
+		return false
+	}
+	handled, socketVerdict, socketReason := j.socket.Deliver(ctx, item, questions)
+	if !handled {
+		return false
+	}
+	j.settleSocketVerdict(ctx, item, progress, socketVerdict, socketReason, sessionID)
+	return true
+}
+
+// settleSocketVerdict records the socket route's verdict on the card.
+func (j *menuAnswerJob) settleSocketVerdict(
+	ctx context.Context,
+	item Item,
+	progress *menuProgress,
+	verdict DeliveryVerdict,
+	reason, sessionID string,
+) {
 	switch verdict {
 	case DeliveryOK:
-		j.settle(ctx, item, progress, DeliveredOutcome, socketReason, sessionID)
+		j.settle(ctx, item, progress, DeliveredOutcome, reason, sessionID)
 	case DeliveryRefuse:
-		j.settle(ctx, item, progress, FailedOutcome, socketReason, sessionID)
+		j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 	default:
-		j.retry(ctx, item, progress, socketReason, sessionID)
+		j.retry(ctx, item, progress, reason, sessionID)
 	}
-	return true
 }
 
 // answerOnce sends the keys on the first cycle and only re-checks the close on

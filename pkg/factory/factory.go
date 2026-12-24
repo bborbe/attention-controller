@@ -454,8 +454,9 @@ func CreateAttentionJumpHandler(
 	store pkg.AttentionStore,
 	provenance pkg.ProvenanceResolver,
 	activator pkg.PaneActivator,
+	sessions pkg.SessionJumper,
 ) http.Handler {
-	return handler.NewAttentionJumpHandler(store, provenance, activator)
+	return handler.NewAttentionJumpHandler(store, provenance, activator, sessions)
 }
 
 // CreateLegacyJumpHandler creates the pane-addressed jump route the manager
