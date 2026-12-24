@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.2
 
 - fix: **a board answer held by the dtach safety gate is no longer lost silently when its question ends.** The terminal `failed_closed` attempt now keeps the last safety-gate refusal (`question ended before the answer was delivered (<close reason>); last refusal: <reason>`), and the same close transaction mints ONE operator notice card (`answer_mechanism: ack`, dedup `answer-undelivered:<item id>`) naming the asking session, the question in short, the last refusal and that the answer did not arrive — never the answer text, never reopening the question, produced by the controller's non-session producer so the open-card census does not count it as a question of the asking session. No notice is raised when the answer reached the session by another route (delivered/accepted attempt, `sent_unrecorded`, or the rendered answer line already in the transcript), for a card with no operator answer, or for a dismissed card. A safe session before the question ends still delivers once. Tests: `pkg/answer-held-question-ended_test.go`, `pkg/answer-held-question-ended_internal_test.go`. Change set: `pkg/attention-store-question-ended.go`, `pkg/attention-store-question-ended-option.go`, `pkg/attention-store-impl.go`, `pkg/pane-carrier.go`, `main.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: 077ad4e9-ea5f-41d0-b684-1548762d8db4
 
