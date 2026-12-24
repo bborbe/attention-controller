@@ -43,6 +43,7 @@ func managerRepostPushRequest(
 		Options:           request.Options,
 		AskTool:           request.AskTool,
 		AnswerCardinality: request.Cardinality,
+		QuestionID:        request.QuestionID,
 		ExpiresAt:         &expiresAt,
 	}
 }
