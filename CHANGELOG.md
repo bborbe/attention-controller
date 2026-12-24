@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.15
 
 - fix: **a permission prompt the wrapper already decided creates no card, and a decided prompt no longer holds the serial ingest for the 15 s bind wait.** `bindGateRequestIDFromWrapper` now consults the wrapper's permissions log (`~/.local/state/claude-supervisor/permissions.jsonl`, read via `SUPERVISOR_PERMISSION_LOG` / `XDG_STATE_HOME`) once the wrapper probe answered OK and held no park for this ask: a decision row (policy, manager, store, timeout or standing grant — never an `escalated` row with a null decision) whose tool+key prove the event's own item id (`attnlog.FullDetailForItem`, so a cut or scrubbed command still proves) and whose ts is not before the ask minus `gateAskSkew` suppresses the card and returns before the retry sleep. An unreachable or failed probe, a nil decider, a missing/unreadable log and a queued or late-registering prompt with no matching decision row keep the card exactly as before. The reader tails the log from its last offset (8 MiB seed window) so the ~100 MB file is never loaded whole. Tests: `pkg/permission-decision-log_test.go` (matching, escalation ignored, cut-command hash proof, tailing, missing file), `pkg/permission-decided-sink_test.go` (policy- and manager-decided prompts drop the card and skip the 15 s wait; late park and queued prompt keep it; unreachable probe never drops). Change set: `pkg/permission-decision-log.go`, `pkg/event-ingest-store-sink.go`, `manager_wake_wiring.go`, `CHANGELOG.md`. Task: d65dbcc6-8540-4190-8019-fec30f5eb825
 
