@@ -31,6 +31,7 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 	)
 	var (
 		ctx        context.Context
+		clock      libtime.CurrentDateTime
 		store      AttentionStore
 		writer     *fakePaneWriter
 		transcript *fakeTranscriptReader
@@ -45,11 +46,12 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		DeferCleanup(func() {
 			Expect(db.Close()).To(BeNil())
 		})
+		clock = libtime.NewCurrentDateTime()
 		store = NewAttentionStore(
 			db,
 			NewItemIDGenerator(),
 			crashLiveChecker{},
-			libtime.NewCurrentDateTime(),
+			clock,
 			libtime.Duration(15*60*1e9),
 		)
 		writer = &fakePaneWriter{
@@ -81,7 +83,7 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 			submitAttempts:     2,
 		}
 		job = NewAttentionWatcherJob(
-			store, carrier, nil, time.Hour, libtime.NewCurrentDateTime(),
+			store, carrier, nil, time.Hour, clock,
 			WithAttentionWatcherTranscripts(transcript),
 		)
 	})
@@ -202,6 +204,84 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		Expect(err).To(BeNil())
 		Expect(report.Outcome).To(Equal(DeliveredOutcome),
 			"after the resend the recorded outcome: %q", report.Outcome)
+	})
+
+	// ⚠️ The idle session: the controller died after writing the intent but
+	// before the text or Enter arrived, and the session waits for exactly this
+	// answer. An idle session writes no transcript, so the lag window never
+	// closes on its own. Past the wait bound the composer decides.
+	advancePastSubmitIntentBound := func() {
+		clock.SetNow(libtime.DateTime(
+			clock.Now().Time().Add(submitIntentWaitBound + time.Second),
+		))
+	}
+
+	It("resolves an idle session with an empty composer: records not delivered, then resends", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		advancePastSubmitIntentBound()
+		var outcomeAtResend DeliveryOutcome
+		var reasonAtResend string
+		writer.onEnter = func() {
+			report, err := store.Delivery(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			outcomeAtResend = report.Outcome
+			reasonAtResend = report.Reason
+			transcript.holdsAny[intentReconcileSessionID] = true
+		}
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(outcomeAtResend).To(Equal(FailedOutcome),
+			"the outcome recorded before the resend: %q", outcomeAtResend)
+		Expect(reasonAtResend).To(ContainSubstring(
+			"the session is idle and its composer is empty"))
+		Expect(writer.sent).NotTo(BeEmpty(),
+			"an idle session with an empty composer past the bound is resent")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"after the resend the recorded outcome: %q", report.Outcome)
+	})
+
+	It("sends only Enter when the composer already holds the persisted line", func() {
+		item, line := pushAnsweredAndSeedIntent()
+		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = line
+		advancePastSubmitIntentBound()
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		for _, send := range writer.sent {
+			Expect(send.text).NotTo(Equal(line),
+				"the line is already in the composer — it must not be retyped")
+		}
+		Expect(writer.sent).NotTo(BeEmpty(), "Enter is sent to submit the line")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"after the Enter the recorded outcome: %q", report.Outcome)
+	})
+
+	It("records a visible reason and does not resend when the composer holds other text", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		writer.composer[7] = ComposerBusy
+		writer.composerLine[7] = "a human draft this delivery did not type"
+		advancePastSubmitIntentBound()
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(),
+			"an unprovable composer must not be typed over or resent")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"the visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("neither delivered nor not delivered proven"))
+		Expect(report.Reason).To(ContainSubstring("holds text this delivery did not type"))
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil(), "the intent is kept for the carrier's own guards")
 	})
 
 	It("leaves a recorded-outcome intent to the carrier's uncertain path (no reconcile)", func() {

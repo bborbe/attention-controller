@@ -160,6 +160,20 @@ type PaneCarrier interface {
 	) (DeliveryVerdict, string)
 }
 
+// PaneComposerObserver reads a delivery's target composer without typing.
+//
+// ⚠️ It is an optional interface on the carrier: the submit-intent reconcile
+// uses it as the second proof once its transcript-lag wait has expired — an
+// idle session writes no transcript, so the lag window never closes on its own.
+// A carrier that does not implement it leaves the composer unprovable and the
+// reconcile ends the attempt with a visible reason instead of waiting.
+type PaneComposerObserver interface {
+	ObserveDeliveryComposer(
+		ctx context.Context,
+		delivery *PaneDelivery,
+	) (ComposerObservation, bool)
+}
+
 // PaneLocator resolves the pane a delivery must go to.
 //
 // It is a separate interface because two arms need the resolution and only one
@@ -169,6 +183,26 @@ type PaneCarrier interface {
 type PaneLocator interface {
 	// Locate returns the verdict, the resolved pane id, and a reason.
 	Locate(ctx context.Context, delivery *PaneDelivery) (DeliveryVerdict, int, string)
+}
+
+// ObserveDeliveryComposer resolves the delivery's target and reads its composer
+// without typing: the pane route first, then the dtach socket route. It reports
+// ok=false when neither the pane nor a dtach screen could be read, so the caller
+// treats the composer as unprovable rather than guessing.
+func (c *paneCarrier) ObserveDeliveryComposer(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) (ComposerObservation, bool) {
+	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
+	if verdict == DeliveryOK {
+		return c.writer.ObserveComposer(ctx, pane), true
+	}
+	if socket, ok, failed := c.dtachFallbackSocket(
+		ctx, verdict, why, delivery.SessionID,
+	); ok && !failed {
+		return c.dtachComposer(ctx, delivery.SessionID, socket)
+	}
+	return ComposerObservation{State: ComposerUnknown}, false
 }
 
 // Locate exposes the carrier's pane resolution to arms that type keys rather
@@ -1186,5 +1220,6 @@ func (d *PaneDelivery) clearPending() {
 var (
 	_ PaneCarrier           = (*paneCarrier)(nil)
 	_ PaneLocator           = (*paneCarrier)(nil)
+	_ PaneComposerObserver  = (*paneCarrier)(nil)
 	_ PaneCarrierAndLocator = (*paneCarrier)(nil)
 )
