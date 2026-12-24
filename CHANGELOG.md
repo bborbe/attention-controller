@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.7
 
 - perf: **the task index reuses each task's production-touching verdict until its page changes.** The marker lives in the task page body, which only `GetTask` serves, so every complete rebuild (every 5 minutes, triggered from the board render path through `SubjectTitles` → `workerCoverage.Uncovered`) fetched and regexp-scanned every anchored task page — measured 2026-12-24 on the live vault (8,823 anchored tasks, 2,584 marker-bearing pages): 1.10 s of the 1.28 s complete build, of which `GetTask` 0.69 s and `hasProductionTouchingMarker` 0.40 s. `taskIndex` now keeps a `productionTouchingCache` keyed by task id and the page's `updated_at`, shared across builds: an unchanged page answers from the cache with no `GetTask` and no regexp, a changed page is re-read and its new verdict stored, a failed read is never cached (fail-open, retried on the next build), and a complete read prunes entries for tasks the vault no longer lists. Tests: `pkg/task-index-marker-cache_test.go`. Change set: `pkg/production-touching-cache.go`, `pkg/task-index.go`, `pkg/task-index-vaultapi.go`, `CHANGELOG.md`. Task: 5059C074-9A8B-4164-93F0-4942DC0191D8
 
