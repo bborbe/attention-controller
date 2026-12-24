@@ -284,6 +284,39 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		Expect(intent).NotTo(BeNil(), "the intent is kept for the carrier's own guards")
 	})
 
+	// ⚠️ A session in a running turn does not draw its composer at the bottom of
+	// the pane. The hard rule is never to type into a busy session: no Enter, no
+	// text, nothing recorded — the next cycle observes again.
+	It("sends no Enter while the session is in a running turn and tries again later", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		advancePastSubmitIntentBound()
+		writer.notLive = true
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty(),
+			"a session in a running turn gets no Enter and no text")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(NeverAttemptedStatus),
+			"nothing is recorded while the session is busy: status %q", report.Status)
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil())
+
+		// The turn ends: the composer is drawn and empty → not delivered, resend.
+		writer.notLive = false
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).NotTo(BeEmpty(),
+			"once the turn ends the answer is reconciled and resent")
+		report, err = store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"after the turn ends the recorded outcome: %q", report.Outcome)
+	})
+
 	It("leaves a recorded-outcome intent to the carrier's uncertain path (no reconcile)", func() {
 		item, _ := pushAnsweredAndSeedIntent()
 		// A prior attempt record exists: the intent is NOT "with no recorded

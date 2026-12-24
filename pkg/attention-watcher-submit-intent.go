@@ -158,10 +158,19 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 			ctx, item, sessionID, "the composer could not be read",
 		)
 	}
+	// ⚠️ `obs.Live` is the TURN signal: the composer is drawn at the bottom of
+	// the pane only while the session sits at its prompt. A running turn does not
+	// draw it, so `!obs.Live` means the session is BUSY — never type into a busy
+	// session: nothing is recorded and nothing is typed, and the next cycle
+	// observes again.
+	//
+	// ⚠️ `ComposerBusy` (with Live) does NOT mean the session is in a turn: it
+	// means only that the composer is not empty. When that text is exactly this
+	// delivery's persisted line, the carrier submits it with Enter only (the line
+	// is already there — no retype); any other text is someone else's draft and is
+	// never typed over.
 	if !obs.Live {
-		return j.recordSubmitIntentUnproven(
-			ctx, item, sessionID, "the composer is not drawn at the bottom of the pane",
-		)
+		return true
 	}
 	switch obs.State {
 	case ComposerEmpty:
