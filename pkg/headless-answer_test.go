@@ -6,6 +6,8 @@ package pkg_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"time"
 
@@ -409,5 +411,105 @@ var _ = Describe("menu answer job headless path", func() {
 		Expect(job.DeliverOnce(context.Background())).To(Succeed())
 		Expect(writer.sent).To(Equal([]string{"1"}))
 		Expect(wrapper.delivered).To(BeEmpty(), "a tab session is answered in its pane")
+	})
+})
+
+// headless404Wrapper builds a real claudeWrapperClient against a wrapper that
+// answers the message 404 and the resume as the scripted status/body. It
+// counts message posts so a spec can prove no retry loop re-posts the turn.
+func headless404Wrapper(
+	resumeStatus int,
+	resumeBody string,
+) (*httptest.Server, *int) {
+	messages := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/1.0/sessions" {
+			if resumeBody != "" {
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.WriteHeader(resumeStatus)
+			if resumeBody != "" {
+				_, _ = w.Write([]byte(resumeBody))
+			}
+			return
+		}
+		messages++
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	return server, &messages
+}
+
+var _ = Describe("headless answer 404 after resume", func() {
+	var (
+		store    *mocks.AttentionStore
+		contexts *fakeAnswerContext
+		now      time.Time
+	)
+	BeforeEach(func() {
+		store = &mocks.AttentionStore{}
+		store.RecordAttemptWithReasonReturns(&pkg.DeliveryAttempt{}, nil)
+		contexts = &fakeAnswerContext{
+			context: pkg.AnswerContext{Cwd: "/workspace/attention-controller"},
+		}
+		now = time.Date(2026, 12, 23, 18, 16, 22, 0, time.UTC)
+	})
+
+	It("settles failed with the wrapper's reason when the resume is refused 409", func() {
+		// The measured shape (2026-12-23, a headless session): the session is
+		// live on the heartbeat/registry union but is not a child the
+		// wrapper daemon holds, so the message answers 404 and the resume 409
+		// ErrSessionLive. That must settle the card failed with the reason, not
+		// retry the message every cycle until the question closes.
+		server, messages := headless404Wrapper(
+			http.StatusConflict,
+			`{"error":{"code":"Conflict","message":"session \"`+headlessSessionID+`\" is live `+
+				`on the heartbeat endpoint but is not a session this daemon holds"}}`,
+		)
+		defer server.Close()
+
+		delivery := pkg.NewHeadlessAnswerDelivery(
+			store, pkg.NewClaudeWrapperClient(server.URL), contexts, fakeClock(now),
+		)
+		item := headlessItem("item-404-refused")
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+		Expect(result.Terminal).To(BeTrue())
+		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
+		Expect(*messages).To(Equal(1), "a refused resume must not re-post the message")
+
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		_, _, _, outcome, reason, target := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(reason).To(ContainSubstring("resume refused"))
+		Expect(reason).To(ContainSubstring("is live on the heartbeat endpoint"))
+		Expect(target).To(Equal(headlessSessionID),
+			"the failed record must name the card's own target session")
+
+		// A later cycle must not retry the 404.
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+		Expect(*messages).To(Equal(1))
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+	})
+
+	It("settles failed when the message still answers 404 after an accepted resume", func() {
+		server, messages := headless404Wrapper(http.StatusCreated, "")
+		defer server.Close()
+
+		delivery := pkg.NewHeadlessAnswerDelivery(
+			store, pkg.NewClaudeWrapperClient(server.URL), contexts, fakeClock(now),
+		)
+		item := headlessItem("item-404-after-resume")
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+		Expect(result.Terminal).To(BeTrue())
+		Expect(result.Outcome).To(Equal(pkg.FailedOutcome))
+		Expect(*messages).To(Equal(2), "one message before the resume and one after")
+
+		_, _, _, outcome, reason, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
+		Expect(reason).To(ContainSubstring("resumed but the message answered 404"))
+
+		Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+		Expect(*messages).To(Equal(2), "a 404 after a resume must not be retried every cycle")
 	})
 })

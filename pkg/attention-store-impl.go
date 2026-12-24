@@ -120,21 +120,6 @@ type AttentionStoreOption interface {
 	applyAttentionStoreOption(*attentionStore)
 }
 
-// WithLostAnswers attaches the lost-answer counter the store moves on a close.
-func WithLostAnswers(counter LostAnswerCounter) AttentionStoreOption {
-	return lostAnswersOption{counter: counter}
-}
-
-type lostAnswersOption struct {
-	counter LostAnswerCounter
-}
-
-func (o lostAnswersOption) applyAttentionStoreOption(store *attentionStore) {
-	if store.lostAnswers == nil {
-		store.lostAnswers = o.counter
-	}
-}
-
 // WithExpiryCloseWriter attaches the writer the store uses to record an expiry
 // removal into the event log, so a log-replaying fold stops reporting the item
 // open. See ExpiryCloseWriter.
@@ -303,6 +288,11 @@ type attentionStore struct {
 	// accepts an answer to a question card. Nil leaves the pre-fix behaviour:
 	// the answer is recorded and the delivery arm discovers the question ended.
 	questionEndedChecker QuestionEndedChecker
+	// transcriptLineReader tells the question-ended close whether the answer
+	// already reached the session (its rendered line is in the transcript), so
+	// no undelivered notice is raised for an answer that did arrive by another
+	// route. Nil skips the check.
+	transcriptLineReader TranscriptReader
 	// paneLister resolves the panes on this host, so a reopen can tell whether
 	// the card's target pane still exists. Nil means the question cannot be
 	// asked, and a reopen then behaves exactly as it did before this field.
