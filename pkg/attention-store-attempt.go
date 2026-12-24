@@ -149,69 +149,7 @@ func (a *attentionStore) recordAttempt(
 		ExecutedBy:    executedBy,
 	}
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		item, err := a.store.Get(ctx, tx, itemID.String())
-		if err != nil {
-			if isNotFound(err) {
-				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
-			}
-			return errors.Wrap(ctx, err, "get item failed")
-		}
-		// ⚠️ A card that has already LEFT the queue must not have its attempt
-		// marker rewritten by the WATCHER's stale bound write. The watcher reads a
-		// held-card snapshot, then writes its marker in a LATER transaction; the
-		// operator can close the card in between, and without this guard the
-		// watcher overwrites the operator's `operator:board:dismissed` with its own
-		// carrier on an already-closed card.
-		// ⚠️ Scoped to the WATCHER's marker only. A `held`/`retried` record written
-		// after a close is the delivery arm saying it LOOKED, which the lost-answer
-		// counter depends on (it re-reads the trail after the grace); blocking those
-		// would turn a looked-at answer into a lost one.
-		// ⚠️ Skip the watcher's marker on a closed card; refuse a receipt bound
-		// to an answer the card no longer carries. See attemptGuard.
-		skip, err := attemptGuard(ctx, item, carrier, expectedAnsweredAt)
-		if err != nil {
-			return err
-		}
-		if skip {
-			glog.V(2).Infof(
-				"ignoring undeliverable marker on closed item %s from %s",
-				itemID, carrier,
-			)
-			return nil
-		}
-		// Stamped from the store's own clock inside the write, exactly as
-		// escalated_at is: a fact the store already holds is not one to accept
-		// from a caller, and a caller-supplied time would let an arm date its
-		// own attempt.
-		attempt.AttemptedAt = a.currentDateTimeGetter.Now()
-		if err := attempt.Validate(ctx); err != nil {
-			return errors.Wrap(ctx, err, "validate delivery attempt failed")
-		}
-		// ⚠️ A settled delivery is first-write-wins. Once an arm has observed
-		// that the answer reached the session, a redundant carrier arriving
-		// later must not overwrite that with its own failure — the false
-		// negative measured 2026-11-06 on card f2e9520d105f97d8911cc0f562f60454,
-		// where a delivered record read failed 15 seconds later. The later write
-		// is still stored in the top-level fields, so both writes stay visible
-		// with their own writer and timestamp; only the settlement is frozen.
-		existing, err := a.existingAttempt(ctx, tx, itemID)
-		if err != nil {
-			return err
-		}
-		carrySettlement(existing, &attempt, outcome)
-		carryHold(existing, &attempt, outcome)
-		carryAcceptance(existing, &attempt)
-		logSettledKept(itemID, carrier, &attempt, outcome)
-		// ⚠️ The answered→delivered record is written in this transaction, after
-		// carrySettlement has decided what the settled outcome and time are, so a
-		// redundant carrier that does not complete the leg adds nothing.
-		if err := a.recordStageDeltaDelivered(ctx, tx, *item, attempt, existing); err != nil {
-			return err
-		}
-		if err := a.attempts.Add(ctx, tx, itemID.String(), attempt); err != nil {
-			return errors.Wrap(ctx, err, "add delivery attempt failed")
-		}
-		return nil
+		return a.recordAttemptTx(ctx, tx, itemID, &attempt, expectedAnsweredAt)
 	})
 	if err != nil {
 		// ⚠️ The refused write has rolled back by now, so the trail is written in
@@ -221,6 +159,82 @@ func (a *attentionStore) recordAttempt(
 		return nil, errors.Wrap(ctx, err, "record attempt failed")
 	}
 	return &attempt, nil
+}
+
+// recordAttemptTx is the body of one attempt write inside the write
+// transaction: the item guard, the settlement/hold/acceptance carry-over and
+// the record add. Extracted from recordAttempt so the public writer stays under
+// the cognitive-complexity ceiling.
+func (a *attentionStore) recordAttemptTx(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+	attempt *DeliveryAttempt,
+	expectedAnsweredAt *libtime.DateTime,
+) error {
+	item, err := a.store.Get(ctx, tx, itemID.String())
+	if err != nil {
+		if isNotFound(err) {
+			return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
+		}
+		return errors.Wrap(ctx, err, "get item failed")
+	}
+	// ⚠️ A card that has already LEFT the queue must not have its attempt
+	// marker rewritten by the WATCHER's stale bound write. The watcher reads a
+	// held-card snapshot, then writes its marker in a LATER transaction; the
+	// operator can close the card in between, and without this guard the
+	// watcher overwrites the operator's `operator:board:dismissed` with its own
+	// carrier on an already-closed card.
+	// ⚠️ Scoped to the WATCHER's marker only. A `held`/`retried` record written
+	// after a close is the delivery arm saying it LOOKED, which the lost-answer
+	// counter depends on (it re-reads the trail after the grace); blocking those
+	// would turn a looked-at answer into a lost one.
+	// ⚠️ Skip the watcher's marker on a closed card; refuse a receipt bound
+	// to an answer the card no longer carries. See attemptGuard.
+	skip, err := attemptGuard(ctx, item, attempt.Carrier, expectedAnsweredAt)
+	if err != nil {
+		return err
+	}
+	if skip {
+		glog.V(2).Infof(
+			"ignoring undeliverable marker on closed item %s from %s",
+			itemID, attempt.Carrier,
+		)
+		return nil
+	}
+	// Stamped from the store's own clock inside the write, exactly as
+	// escalated_at is: a fact the store already holds is not one to accept
+	// from a caller, and a caller-supplied time would let an arm date its
+	// own attempt.
+	attempt.AttemptedAt = a.currentDateTimeGetter.Now()
+	if err := attempt.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate delivery attempt failed")
+	}
+	// ⚠️ A settled delivery is first-write-wins. Once an arm has observed
+	// that the answer reached the session, a redundant carrier arriving
+	// later must not overwrite that with its own failure — the false
+	// negative measured 2026-11-06 on card f2e9520d105f97d8911cc0f562f60454,
+	// where a delivered record read failed 15 seconds later. The later write
+	// is still stored in the top-level fields, so both writes stay visible
+	// with their own writer and timestamp; only the settlement is frozen.
+	existing, err := a.existingAttempt(ctx, tx, itemID)
+	if err != nil {
+		return err
+	}
+	carrySettlement(existing, attempt, attempt.Outcome)
+	carryHold(existing, attempt, attempt.Outcome)
+	carryAcceptance(existing, attempt)
+	logSettledKept(itemID, attempt.Carrier, attempt, attempt.Outcome)
+	// ⚠️ The answered→delivered record is written in this transaction, after
+	// carrySettlement has decided what the settled outcome and time are, so a
+	// redundant carrier that does not complete the leg adds nothing.
+	if err := a.recordStageDeltaDelivered(ctx, tx, *item, *attempt, existing); err != nil {
+		return err
+	}
+	if err := a.attempts.Add(ctx, tx, itemID.String(), *attempt); err != nil {
+		return errors.Wrap(ctx, err, "add delivery attempt failed")
+	}
+	return nil
 }
 
 // validateFailedAttempt refuses a `failed` outcome with no reason.
@@ -580,10 +594,14 @@ func (a *attentionStore) RecordAttemptCount(
 	verdict DeliveryVerdict,
 	reason string,
 ) (int, error) {
-	// The count changed, so the cached population no longer answers the watcher.
-	defer a.attemptCountsCache.invalidate()
+	// ⚠️ The dirty flag is set INSIDE the write closure, never before the
+	// Update: the commit hook holds the Update mutex and consumes the flag after
+	// the transaction commits, so a flag set before acquiring the mutex could be
+	// consumed by a concurrent transaction's hook and this committed count would
+	// never invalidate the cache.
 	var count int
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		a.attemptCountsDirty.Store(true)
 		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
 			if isNotFound(err) {
 				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
@@ -633,9 +651,11 @@ func (a *attentionStore) NoteAttemptReason(
 	if reason == "" {
 		return nil
 	}
-	// The stored reason changed, so the cached population is stale.
-	defer a.attemptCountsCache.invalidate()
+	// The stored reason changed; the dirty flag is set inside the write closure
+	// so the commit hook that consumes it belongs to this transaction (see
+	// RecordAttemptCount).
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		a.attemptCountsDirty.Store(true)
 		existing, getErr := a.attemptCounts.Get(ctx, tx, itemID.String())
 		if getErr != nil {
 			if isNotFound(getErr) {
@@ -691,9 +711,25 @@ func (a *attentionStore) DeliveryAttemptCounts(
 }
 
 // DeliveryParks returns every parked item, keyed by item id.
+//
+// ⚠️ The population is cached across calls and rebuilt only after a park write
+// commits (ParkDelivery / ClearDeliveryPark). The map is READ-ONLY: callers
+// must not mutate it.
 func (a *attentionStore) DeliveryParks(
 	ctx context.Context,
 ) (map[ItemID]DeliveryPark, error) {
+	if cached, _ := a.parksCache.snapshot(); cached != nil {
+		return cached, nil
+	}
+	return a.deliveryParksUncached(ctx)
+}
+
+// deliveryParksUncached rebuilds the park population from the store and
+// publishes it under the generation read before the scan.
+func (a *attentionStore) deliveryParksUncached(
+	ctx context.Context,
+) (map[ItemID]DeliveryPark, error) {
+	_, gen := a.parksCache.snapshot()
 	parks := make(map[ItemID]DeliveryPark)
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.parks.Map(
@@ -708,6 +744,7 @@ func (a *attentionStore) DeliveryParks(
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "delivery parks failed")
 	}
+	a.parksCache.store(gen, parks)
 	return parks, nil
 }
 
@@ -717,6 +754,8 @@ func (a *attentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) er
 	if err := park.Validate(ctx); err != nil {
 		return errors.Wrap(ctx, err, "validate delivery park failed")
 	}
+	// The park changed, so the cached population is stale once this commits.
+	defer a.parksCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		return a.parks.Add(ctx, tx, park.ItemID.String(), park)
 	})
@@ -735,10 +774,13 @@ func (a *attentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) er
 // the threshold. The park record itself carried the count at park time, so the
 // history is not lost — it was read before this write.
 func (a *attentionStore) ClearDeliveryPark(ctx context.Context, itemID ItemID) error {
-	// The count was removed, so the cached population must not keep serving it —
-	// otherwise the item re-parks on the stale count the next time round.
-	defer a.attemptCountsCache.invalidate()
+	// The park was removed, so the cached park population is stale too.
+	defer a.parksCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		// The count was removed; the dirty flag is set inside the write closure
+		// so the commit hook that consumes it belongs to this transaction (see
+		// RecordAttemptCount).
+		a.attemptCountsDirty.Store(true)
 		if err := a.parks.Remove(ctx, tx, itemID.String()); err != nil {
 			return errors.Wrap(ctx, err, "delete delivery park failed")
 		}
@@ -969,6 +1011,10 @@ func (a *attentionStore) DeliveryReports(
 	if len(items) == 0 {
 		return reports, nil
 	}
+	// The attempt-count population is the same one DeliveryAttemptCounts caches;
+	// serving it from the cache avoids one bbolt Get per item (0.12 s of a 180 s
+	// profile on v0.180.5). A nil cache falls back to the per-item lookup.
+	counts, _ := a.attemptCountsCache.snapshot()
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		for _, item := range items {
 			// A board-sized read is 772 rows (measured 2026-11-16), so the loop
@@ -980,32 +1026,12 @@ func (a *attentionStore) DeliveryReports(
 				// messages onto one failure.
 				return err
 			}
-			// ⚠️ An item the LOCAL store does not hold is a federated row: a peer
-			// answered it, no attempt was ever recorded here, and Delivery answers
-			// ErrItemNotFound for it. Deriving a report anyway would fabricate
-			// `never_attempted` and put a false undeliverable marker on every
-			// answered remote card, so no entry is written and the caller's lookup
-			// yields nil — the stage renders absent, exactly as it did through
-			// Delivery.
-			if _, err := a.store.Get(ctx, tx, item.ItemID.String()); err != nil {
-				if isNotFound(err) {
-					continue
-				}
+			report, include, err := a.deliveryReportForItem(ctx, tx, item, counts)
+			if err != nil {
 				return err
 			}
-			attempt, err := a.attempts.Get(ctx, tx, item.ItemID.String())
-			switch {
-			case err == nil:
-				reports[item.ItemID] = deriveDeliveryReport(&item, attempt)
-			case isNotFound(err):
-				reports[item.ItemID] = deriveDeliveryReport(&item, nil)
-			default:
-				return err
-			}
-			if count, countErr := a.attemptCounts.Get(
-				ctx, tx, item.ItemID.String(),
-			); countErr == nil {
-				applyCountReason(reports[item.ItemID], count)
+			if include {
+				reports[item.ItemID] = report
 			}
 		}
 		return nil
@@ -1014,6 +1040,53 @@ func (a *attentionStore) DeliveryReports(
 		return nil, errors.Wrap(ctx, err, "delivery reports failed")
 	}
 	return reports, nil
+}
+
+// deliveryReportForItem derives one item's delivery report inside the read
+// transaction. include is false for a federated row the local store does not
+// hold, so no entry is written and the caller's lookup yields nil.
+//
+// ⚠️ An item the LOCAL store does not hold is a federated row: a peer answered
+// it, no attempt was ever recorded here, and Delivery answers ErrItemNotFound
+// for it. Deriving a report anyway would fabricate `never_attempted` and put a
+// false undeliverable marker on every answered remote card.
+// ⚠️ Exists, not Get: the item was already decoded by the caller's ReadBoard/Read,
+// and decoding it again only to throw it away was 0.43 s of a 180 s profile
+// (2.65 %) on v0.180.5. Exists answers the same local-store membership question
+// without decoding the value.
+func (a *attentionStore) deliveryReportForItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	item Item,
+	counts map[ItemID]DeliveryAttemptCount,
+) (*DeliveryReport, bool, error) {
+	exists, err := a.store.Exists(ctx, tx, item.ItemID.String())
+	if err != nil {
+		return nil, false, err
+	}
+	if !exists {
+		return nil, false, nil
+	}
+	attempt, err := a.attempts.Get(ctx, tx, item.ItemID.String())
+	var report *DeliveryReport
+	switch {
+	case err == nil:
+		report = deriveDeliveryReport(&item, attempt)
+	case isNotFound(err):
+		report = deriveDeliveryReport(&item, nil)
+	default:
+		return nil, false, err
+	}
+	if counts != nil {
+		if count, ok := counts[item.ItemID]; ok {
+			applyCountReason(report, &count)
+		}
+		return report, true, nil
+	}
+	if count, countErr := a.attemptCounts.Get(ctx, tx, item.ItemID.String()); countErr == nil {
+		applyCountReason(report, count)
+	}
+	return report, true, nil
 }
 
 // applyCountReason fills a report's reason from the attempt-count record when

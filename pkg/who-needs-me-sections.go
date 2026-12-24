@@ -1310,6 +1310,14 @@ func scanCloserTurn(lines []string) (bool, bool) {
 		if raw == "" {
 			continue
 		}
+		// ⚠️ Only an assistant or user record can carry a closer or supersede
+		// one; a tool_result, system or progress line is skipped before the JSON
+		// decode. The window holds every record kind and the decode of the ones
+		// that can never match was the bulk of this scan (0.06 s of a 30 s
+		// profile on v0.180.5).
+		if !strings.Contains(raw, `"assistant"`) && !strings.Contains(raw, `"user"`) {
+			continue
+		}
 		var record transcriptTurnRecord
 		if err := json.Unmarshal([]byte(raw), &record); err != nil {
 			continue
