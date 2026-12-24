@@ -6,6 +6,8 @@ package pkg_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,10 +106,14 @@ var _ = Describe("Event ingest keeps a question open while the record names it",
 		}
 	}
 
-	ingestWith := func(rec pkg.SessionRecord) {
-		recordStore.GetReturns(rec, true, nil)
-		sink := pkg.NewEventIngestSink(
-			store, nil, stateDir, nil,
+	ingest := func(options ...pkg.StoreEventSinkOption) {
+		sink := pkg.NewEventIngestSink(store, nil, stateDir, nil, options...)
+		job := pkg.NewEventIngestJob(stateDir, sink, nil, time.Hour)
+		Expect(job.IngestOnce(ctx)).To(Succeed())
+	}
+
+	recordOptions := func() []pkg.StoreEventSinkOption {
+		return []pkg.StoreEventSinkOption{
 			pkg.WithEventIngestSessionRecordReader(recordStore),
 			pkg.WithEventIngestSessionRecordProjector(
 				pkg.NewSessionRecordProjector(
@@ -115,9 +121,12 @@ var _ = Describe("Event ingest keeps a question open while the record names it",
 					libtime.Duration(60*time.Second),
 				),
 			),
-		)
-		job := pkg.NewEventIngestJob(stateDir, sink, nil, time.Hour)
-		Expect(job.IngestOnce(ctx)).To(Succeed())
+		}
+	}
+
+	ingestWith := func(rec pkg.SessionRecord) {
+		recordStore.GetReturns(rec, true, nil)
+		ingest(recordOptions()...)
 	}
 
 	cardState := func() pkg.State {
@@ -128,7 +137,11 @@ var _ = Describe("Event ingest keeps a question open while the record names it",
 				return item.State
 			}
 		}
-		Fail("the question card was not created")
+		keys := make([]string, 0, len(items))
+		for _, item := range items {
+			keys = append(keys, string(item.DedupKey)+"="+string(item.State))
+		}
+		Fail("the question card was not created; history: " + strings.Join(keys, ", "))
 		return ""
 	}
 
@@ -172,5 +185,72 @@ var _ = Describe("Event ingest keeps a question open while the record names it",
 		ingestWith(recordWith(openQuestion(closerID), time.Now()))
 
 		Expect(cardState()).To(Equal(pkg.ClosedState))
+	})
+
+	It("keeps the card open when the record names the question by the card's dedup key", func() {
+		// A permission card's expiry is its ask time plus the park bound, so the
+		// ask time must be now — a fixed 2023 ts makes the card expire at once.
+		permissionOpen := fmt.Sprintf(
+			`{"item_id":%q,"session_id":%q,"kind":"permission","detail":"Bash: ls","ts":%.0f,"type":"open"}`,
+			hookItemID, sessionID, float64(time.Now().Unix()),
+		)
+		writeEvents(permissionOpen, closeLine("SupersededByNewItem"))
+		openedAt := libtime.DateTime(time.Unix(1700000000, 0).UTC())
+		ingestWith(recordWith(&pkg.SessionRecordQuestion{
+			ID:       hookItemID,
+			Kind:     pkg.PermissionSessionRecordQuestionKind,
+			Channel:  pkg.HookPermissionSessionRecordQuestionChannel,
+			OpenedAt: &openedAt,
+		}, time.Now()))
+
+		Expect(cardState()).To(Equal(pkg.OpenState),
+			"a hook card with no tool_use_id carries the open line's item id as its question id")
+	})
+
+	It("closes the card when the record names a closer whose turn key equals the close line's ts", func() {
+		writeEvents(openLine, closeLine("SupersededByNewItem"))
+		ingestWith(recordWith(
+			openQuestion(sessionID+":closer:1700000020.000000"), time.Now(),
+		))
+
+		Expect(cardState()).To(Equal(pkg.ClosedState),
+			"the close line's ts is the close's own time, never the question's turn key")
+	})
+
+	It("closes a closer card with no question id when the record names a closer", func() {
+		openNoTS := `{"item_id":"` + hookItemID + `","session_id":"` + sessionID +
+			`","kind":"question","detail":"pick — 1. TEST yes · 2. TEST no",` +
+			`"event":"Stop","type":"open"}`
+		writeEvents(openNoTS, closeLine("SupersededByNewItem"))
+		ingestWith(recordWith(openQuestion(closerID), time.Now()))
+
+		Expect(cardState()).To(Equal(pkg.ClosedState),
+			"without an open-line ts the card carries no closer id to match")
+	})
+
+	It("closes the card when the record read fails", func() {
+		writeEvents(openLine, closeLine("SupersededByNewItem"))
+		recordStore.GetReturns(pkg.SessionRecord{}, false, errors.New("record store down"))
+		ingest(recordOptions()...)
+
+		Expect(cardState()).To(Equal(pkg.ClosedState),
+			"a failed read leaves today's close applied rather than inventing a keep")
+	})
+
+	It("closes the card when the session has no record", func() {
+		writeEvents(openLine, closeLine("SupersededByNewItem"))
+		recordStore.GetReturns(pkg.SessionRecord{}, false, nil)
+		ingest(recordOptions()...)
+
+		Expect(cardState()).To(Equal(pkg.ClosedState))
+	})
+
+	It("closes the card when no record projector is attached", func() {
+		writeEvents(openLine, closeLine("SupersededByNewItem"))
+		recordStore.GetReturns(recordWith(openQuestion(closerID), time.Now()), true, nil)
+		ingest(pkg.WithEventIngestSessionRecordReader(recordStore))
+
+		Expect(cardState()).To(Equal(pkg.ClosedState),
+			"without a projector the record is not consulted and the close applies as before")
 	})
 })

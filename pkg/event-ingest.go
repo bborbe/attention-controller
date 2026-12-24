@@ -108,9 +108,6 @@ type EventIngestRecord struct {
 	// do not post a close" — a closer panel read while the session keeps
 	// running proves nothing about an answer.
 	Forward bool
-	// SupersededBy is the item id that replaced this one on a
-	// `SupersededByNewItem` close.
-	SupersededBy string
 	// Raw is the line as written, for the sink to map onto its own schema.
 	Raw json.RawMessage
 }
@@ -1061,17 +1058,16 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		return EventIngestRecord{}, false
 	}
 	var raw struct {
-		ItemID       string   `json:"item_id"`
-		SessionID    string   `json:"session_id"`
-		Kind         string   `json:"kind"`
-		TS           *float64 `json:"ts"`
-		Type         string   `json:"type"`
-		Event        string   `json:"event"`
-		ClosedBy     string   `json:"closed_by"`
-		Detail       string   `json:"detail"`
-		ToolUseID    string   `json:"tool_use_id"`
-		Forward      *bool    `json:"forward"`
-		SupersededBy string   `json:"superseded_by"`
+		ItemID    string   `json:"item_id"`
+		SessionID string   `json:"session_id"`
+		Kind      string   `json:"kind"`
+		TS        *float64 `json:"ts"`
+		Type      string   `json:"type"`
+		Event     string   `json:"event"`
+		ClosedBy  string   `json:"closed_by"`
+		Detail    string   `json:"detail"`
+		ToolUseID string   `json:"tool_use_id"`
+		Forward   *bool    `json:"forward"`
 	}
 	if err := json.Unmarshal(stripped, &raw); err != nil {
 		return EventIngestRecord{}, false
@@ -1084,18 +1080,17 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		forward = *raw.Forward
 	}
 	return EventIngestRecord{
-		ItemID:       raw.ItemID,
-		SessionID:    raw.SessionID,
-		Kind:         raw.Kind,
-		TS:           raw.TS,
-		Open:         raw.Type == "open",
-		Event:        raw.Event,
-		ClosedBy:     raw.ClosedBy,
-		Detail:       raw.Detail,
-		ToolUseID:    raw.ToolUseID,
-		Forward:      forward,
-		SupersededBy: raw.SupersededBy,
-		Raw:          append(json.RawMessage(nil), stripped...),
+		ItemID:    raw.ItemID,
+		SessionID: raw.SessionID,
+		Kind:      raw.Kind,
+		TS:        raw.TS,
+		Open:      raw.Type == "open",
+		Event:     raw.Event,
+		ClosedBy:  raw.ClosedBy,
+		Detail:    raw.Detail,
+		ToolUseID: raw.ToolUseID,
+		Forward:   forward,
+		Raw:       append(json.RawMessage(nil), stripped...),
 	}, true
 }
 

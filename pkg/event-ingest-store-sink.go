@@ -657,6 +657,13 @@ func (s *StoreEventSink) closeMatchedItem(
 // moving on. A stale record is a snapshot, not a statement about now, so it
 // never keeps a card open; a read error leaves today's close applied rather
 // than inventing a keep.
+//
+// ⚠️ The match is against the card's own ids, never the close record's `ts`.
+// The card carries its question id from creation: a closer's is
+// `<session>:closer:<turn-key>` derived from the OPEN line's `ts` (see
+// `bindGateRequestIDFromWrapper`), a hook card's is the open line's item id
+// (its dedup key). The close line's `ts` is the close's own time and never
+// names the question — comparing it can never match a closer id.
 func (s *StoreEventSink) recordKeepsQuestionOpen(
 	ctx context.Context,
 	record EventIngestRecord,
@@ -687,11 +694,7 @@ func (s *StoreEventSink) recordKeepsQuestionOpen(
 	if item.QuestionID != "" && read.Question.ID == item.QuestionID {
 		return true
 	}
-	if read.Question.ID == string(item.DedupKey) {
-		return true
-	}
-	return record.TS != nil &&
-		read.Question.ID == closerQuestionID(record.SessionID, *record.TS)
+	return read.Question.ID == string(item.DedupKey)
 }
 
 // SessionEndedClose reports whether the record is a close written because the
