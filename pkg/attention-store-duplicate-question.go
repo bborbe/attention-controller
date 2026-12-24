@@ -38,6 +38,45 @@ func countsAsQuestionAnswer(item Item) bool {
 	return answerCarriesDelivery(item)
 }
 
+// duplicateScan is one pass over the live index for twins of an answered
+// question: the unanswered twins to close, and the twin that already holds the
+// question's answer (if any) with the answer text that counts.
+type duplicateScan struct {
+	unansweredTwins   []Item
+	answeredElsewhere bool
+	twinAnswer        string
+}
+
+// classify records one candidate item's place in the duplicate scan.
+func (s *duplicateScan) classify(answered Item, item Item) {
+	if item.ItemID == answered.ItemID ||
+		item.State == ClosedState ||
+		item.QuestionID == "" ||
+		item.QuestionID != answered.QuestionID {
+		return
+	}
+	// ⚠️ A dismissed twin (hidden answer or hidden_at) is ignored in both
+	// directions and stays as it is.
+	if dismissedQuestionCard(item) {
+		return
+	}
+	if countsAsQuestionAnswer(item) {
+		if !s.answeredElsewhere {
+			s.answeredElsewhere = true
+			s.twinAnswer, _ = answerText(item)
+		}
+		return
+	}
+	// A recorded answer that carries no delivery and is not a dismissal is not
+	// the question's answer either; leave it alone.
+	if item.AnsweredAt != nil {
+		return
+	}
+	if item.State == OpenState {
+		s.unansweredTwins = append(s.unansweredTwins, item)
+	}
+}
+
 // closeDuplicateQuestionCards settles the twin cards of an answered question.
 //
 // ⚠️ One AskUserQuestion can produce two answerable cards — a park card
@@ -73,42 +112,14 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 	if answered.QuestionID == "" || !answerCarriesDelivery(answered) {
 		return false, "", nil
 	}
-	var unansweredTwins []Item
-	answeredElsewhere := false
-	twinAnswer := ""
+	scan := &duplicateScan{}
 	err := a.liveIndex.Map(ctx, tx, func(
 		_ context.Context,
 		key string,
 		item Item,
 	) error {
-		if key == liveIndexMarkerKey {
-			return nil
-		}
-		if item.ItemID == answered.ItemID ||
-			item.State == ClosedState ||
-			item.QuestionID == "" ||
-			item.QuestionID != answered.QuestionID {
-			return nil
-		}
-		// ⚠️ A dismissed twin (hidden answer or hidden_at) is ignored in both
-		// directions and stays as it is.
-		if dismissedQuestionCard(item) {
-			return nil
-		}
-		if countsAsQuestionAnswer(item) {
-			if !answeredElsewhere {
-				answeredElsewhere = true
-				twinAnswer, _ = answerText(item)
-			}
-			return nil
-		}
-		// A recorded answer that carries no delivery and is not a dismissal is
-		// not the question's answer either; leave it alone.
-		if item.AnsweredAt != nil {
-			return nil
-		}
-		if item.State == OpenState {
-			unansweredTwins = append(unansweredTwins, item)
+		if key != liveIndexMarkerKey {
+			scan.classify(answered, item)
 		}
 		return nil
 	})
@@ -117,8 +128,8 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 			ctx, err, "scan live index for duplicate question cards failed",
 		)
 	}
-	for i := range unansweredTwins {
-		duplicate := unansweredTwins[i]
+	for i := range scan.unansweredTwins {
+		duplicate := scan.unansweredTwins[i]
 		duplicate.State = ClosedState
 		duplicate.ClosedAt = &now
 		duplicate.CloseReason = DuplicateDeliveredCloseReason
@@ -131,7 +142,7 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 			)
 		}
 	}
-	return answeredElsewhere, twinAnswer, nil
+	return scan.answeredElsewhere, scan.twinAnswer, nil
 }
 
 // closeDuplicateAnsweredItem closes the newly answered card when a twin already
