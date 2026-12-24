@@ -46,21 +46,37 @@ func (c *paneCarrier) dtachDelivery() DtachDelivery {
 
 // dtachFallbackSocket returns the dtach socket when a pane resolution failure
 // should fall through to the socket route.
+//
+// ⚠️ A failed process snapshot is NOT "not under dtach": when the lookup itself
+// could not run, failed is true and the caller retries instead of refusing the
+// answer with the pane resolution's verdict.
 func (c *paneCarrier) dtachFallbackSocket(
 	ctx context.Context,
 	verdict DeliveryVerdict,
 	why string,
 	sessionID string,
-) (string, bool) {
+) (socket string, ok bool, failed bool) {
 	noPane := verdict == DeliveryRefuse && strings.HasPrefix(why, noPaneReasonPrefix)
 	if !noPane && verdict != DeliveryNoPane {
-		return "", false
+		return "", false, false
 	}
 	dd := c.dtachDelivery()
 	if dd == nil {
-		return "", false
+		return "", false, false
 	}
-	return dd.DtachSocket(ctx, sessionID)
+	if resolver, isResolver := dd.(DtachSocketResolver); isResolver {
+		s, state := resolver.DtachSocketLookup(ctx, sessionID)
+		switch state {
+		case DtachSocketFound:
+			return s, true, false
+		case DtachSocketLookupFailed:
+			return "", false, true
+		default:
+			return "", false, false
+		}
+	}
+	s, found := dd.DtachSocket(ctx, sessionID)
+	return s, found, false
 }
 
 // typeIntoDtach carries the answer through a dtach-wrapped session's socket.
