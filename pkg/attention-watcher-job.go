@@ -354,7 +354,17 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 		}
 		j.deliver(ctx, item, snap.reports[item.ItemID], snap.counts[item.ItemID].Count)
 	}
-	j.closeOverdueHeld(ctx, snap.items, snap.reports)
+	// ⚠️ The snapshot's reports are only current while the notifier generation
+	// has not moved. A delivery in the loop above writes the store, so an overdue
+	// held card delivered THIS cycle must not be judged by the pre-cycle report —
+	// it would read as undelivered and be marked undeliverable and reopened,
+	// clearing the delivered answer. Hand the nil map (the per-card Delivery
+	// read) whenever the cycle wrote anything.
+	var overdueReports map[ItemID]*DeliveryReport
+	if j.notifier == nil || j.notifier.Generation() == snap.generation {
+		overdueReports = snap.reports
+	}
+	j.closeOverdueHeld(ctx, snap.items, overdueReports)
 	j.prunePending(snap.items)
 	return nil
 }

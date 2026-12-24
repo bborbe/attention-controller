@@ -368,3 +368,38 @@ var _ = Describe("session registry cache", func() {
 		Expect(psCalls).To(Equal(2), "a new pid must run ps again")
 	})
 })
+
+var _ = Describe("session registry cache error handling", func() {
+	const sessionID = "11111111-2222-3333-4444-555555555555"
+
+	It("retries a transient registry read failure on the next lookup", func() {
+		writeSessionRegistry(sessionID, os.Getpid())
+		reads := 0
+		originalRead := sessionRegistryReadFile
+		sessionRegistryReadFile = func(name string) ([]byte, error) {
+			reads++
+			if reads == 1 {
+				return nil, errors.New("transient read failure")
+			}
+			return originalRead(name)
+		}
+		DeferCleanup(func() { sessionRegistryReadFile = originalRead })
+
+		writer := &wrapperPaneTextWriter{
+			psTimeout: 50 * time.Millisecond,
+			psFunc: func(_ context.Context, _ int) (string, error) {
+				return "ttys077", nil
+			},
+		}
+
+		_, state := writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYLookupFailed))
+
+		// The failure must not be cached against the unchanged stamp: the next
+		// lookup retries the read and finds the record.
+		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYFound))
+		Expect(tty).To(Equal("/dev/ttys077"))
+		Expect(reads).To(Equal(2))
+	})
+})

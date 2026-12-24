@@ -973,23 +973,20 @@ func (c *sessionRegistryCache) fileRecord(
 			delete(c.files, name)
 			return sessionRegistryFileEntry{}, nil
 		}
-		entryErr := bberrors.Wrapf(
+		// ⚠️ A read failure that is not absence is transient: never cache it, so
+		// the next lookup retries the read.
+		return sessionRegistryFileEntry{}, bberrors.Wrapf(
 			ctx, err, "read session registry entry %s failed", name,
 		)
-		c.files[name] = sessionRegistryFileEntry{
-			size: info.Size(), mtime: info.ModTime(), err: entryErr,
-		}
-		return sessionRegistryFileEntry{}, entryErr
 	}
 	var record sessionProcessRecord
 	if err := json.Unmarshal(raw, &record); err != nil {
-		entryErr := bberrors.Wrapf(
+		// A half-written entry is re-read on the next lookup rather than cached
+		// against its stamp: its completion moves the stamp, and caching the
+		// failure would hide it until then.
+		return sessionRegistryFileEntry{}, bberrors.Wrapf(
 			ctx, err, "parse session registry entry %s failed", name,
 		)
-		c.files[name] = sessionRegistryFileEntry{
-			size: info.Size(), mtime: info.ModTime(), err: entryErr,
-		}
-		return sessionRegistryFileEntry{}, entryErr
 	}
 	cached := sessionRegistryFileEntry{
 		size: info.Size(), mtime: info.ModTime(), record: record, valid: true,

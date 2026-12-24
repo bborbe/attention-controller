@@ -225,12 +225,24 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 	// re-encoded and re-wrote data that did not change.
 	if state.dirty {
 		if err := saveTranscriptPhraseWatchState(ctx, t.statePath, state); err != nil {
+			// ⚠️ The in-memory state has advanced past what is on disk. Drop the
+			// cache so the next scan reloads the persisted state and re-reads the
+			// window, rather than serving an advance that was never persisted.
+			t.forgetState()
 			return nil, errors.Wrap(ctx, err, "save transcript watch state failed")
 		}
 		state.dirty = false
 		t.rememberStateStamp()
 	}
 	return hits, nil
+}
+
+// forgetState drops the cached in-memory state so the next scan reloads it
+// from disk.
+func (t *transcriptPhraseTailer) forgetState() {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	t.state = nil
 }
 
 // loadState returns the watch state, re-reading the state file only when its

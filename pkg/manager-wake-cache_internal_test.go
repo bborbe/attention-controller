@@ -46,3 +46,33 @@ var _ = Describe("manager gate tracker state file cache", func() {
 		Expect(filepath.Base(path)).To(HavePrefix("state-"))
 	})
 })
+
+var _ = Describe("manager gate tracker state file cache edge cases", func() {
+	It("re-reads the park-age file and survives a malformed state file", func() {
+		stateDir := GinkgoT().TempDir()
+		clock := managerGateHistoryClock()
+		tracker := NewManagerGateTracker(stateDir, clock)
+		in := managerGateHistoryInput("mgr-1", ManagerGateStates{})
+
+		// A malformed state file is treated as a first run, not a failure.
+		Expect(os.WriteFile(
+			managerStatePath(stateDir, "mgr-1"), []byte("{not json"), 0o600,
+		)).To(Succeed())
+		_, err := tracker.Observe(context.Background(), in)
+		Expect(err).To(BeNil())
+
+		// The park-age file is read through the same cache: a changed stamp is
+		// re-read and a malformed file is tolerated.
+		parkPath := managerParkPath(stateDir, "mgr-1")
+		Expect(
+			os.WriteFile(parkPath, []byte(`{"abcdef12":{"since":"2026-11-19T12:00:00Z"}}`), 0o600),
+		).
+			To(Succeed())
+		_, err = tracker.Observe(context.Background(), in)
+		Expect(err).To(BeNil())
+
+		Expect(os.WriteFile(parkPath, []byte("{not json"), 0o600)).To(Succeed())
+		_, err = tracker.Observe(context.Background(), in)
+		Expect(err).To(BeNil())
+	})
+})

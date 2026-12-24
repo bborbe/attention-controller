@@ -128,18 +128,27 @@ func (c *managerGateFileCache) load(path string) ([]byte, bool) {
 		return entry.body, entry.ok
 	}
 	body, readErr := managerGateReadFile(path)
-	entry = stamp
 	if readErr != nil {
 		if stderrors.Is(readErr, os.ErrNotExist) {
 			glog.V(2).Infof("job=manager-gate action=state_absent path=%s", path)
-		} else {
-			glog.Warningf("job=manager-gate action=state_unreadable path=%s error=%v", path, readErr)
+			// An absent file is a stable state, cached like a read: the next
+			// pass that still finds it absent re-reads nothing.
+			c.mu.Lock()
+			if c.entries == nil {
+				c.entries = map[string]managerGateFileEntry{}
+			}
+			c.entries[path] = stamp
+			c.mu.Unlock()
+			return nil, false
 		}
-		entry.ok = false
-	} else {
-		entry.body = body
-		entry.ok = true
+		// ⚠️ A read failure that is NOT absence is transient (an I/O error, a
+		// permission blip): never cache it, so the next pass retries the read.
+		glog.Warningf("job=manager-gate action=state_unreadable path=%s error=%v", path, readErr)
+		return nil, false
 	}
+	entry = stamp
+	entry.body = body
+	entry.ok = true
 	c.mu.Lock()
 	if c.entries == nil {
 		c.entries = map[string]managerGateFileEntry{}

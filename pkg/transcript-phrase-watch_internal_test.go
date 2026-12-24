@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -441,5 +442,58 @@ var _ = Describe("transcript phrase tailer unchanged-state skip", func() {
 			"an assistant line with no text block can neither hit nor change the window")
 		withText := `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`
 		Expect(inner.confirmLineNeedsDecode([]byte(withText))).To(BeTrue())
+	})
+})
+
+var _ = Describe("transcript phrase tailer state save failure", func() {
+	It("reloads the persisted state after a failed save so no hit is lost", func() {
+		ctx := context.Background()
+		root := GinkgoT().TempDir()
+		statePath := filepath.Join(GinkgoT().TempDir(), "offsets.json")
+		tailer := NewTranscriptPhraseTailer(
+			root,
+			statePath,
+			[]string{
+				classDRefusalWatchPhraseRefusal,
+				classDRefusalWatchPhraseKeystroke,
+			},
+			libtime.NewCurrentDateTime(),
+		)
+		appendTranscript := func(session string, content string) {
+			dir := filepath.Join(root, session)
+			Expect(os.MkdirAll(dir, 0o750)).To(Succeed())
+			file, err := os.OpenFile(
+				filepath.Join(dir, session+".jsonl"),
+				os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
+			)
+			Expect(err).To(BeNil())
+			defer file.Close()
+			_, err = file.WriteString(content)
+			Expect(err).To(BeNil())
+		}
+		appendTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		// The next save fails: the scan returns the error and the in-memory
+		// advance must not outlive it.
+		originalWrite := transcriptWatchStateWriteFile
+		transcriptWatchStateWriteFile = func(string, []byte, os.FileMode) error {
+			return errors.New("disk full")
+		}
+		DeferCleanup(func() { transcriptWatchStateWriteFile = originalWrite })
+
+		appendTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		_, err = tailer.Scan(ctx)
+		Expect(err).NotTo(BeNil())
+
+		// With the disk restored the next scan reloads the persisted state and
+		// reports the hit that the failed save could not persist.
+		transcriptWatchStateWriteFile = originalWrite
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(HaveLen(1))
+		Expect(hits[0].Excerpt).To(ContainSubstring(classDRefusalWatchPhraseRefusal))
 	})
 })
