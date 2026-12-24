@@ -157,6 +157,42 @@ var _ = Describe("headless permission answer delivery", func() {
 		Expect(wrapper.answers[0]).To(Equal(gateSessionID + "|allow|" + gateRequestID))
 	})
 
+	// SC7: a prose answer does not release a permission gate. A permission card
+	// carrying only prose (no allow/deny verdict) cannot be bound to a request
+	// and fails closed; nothing reaches the park-answer route or a message turn.
+	It("does not release a permission gate from a prose answer", func() {
+		item := parkedPermissionItem("item-prose", gateRequestID)
+		item.Decision = ""
+		item.Answer = &pkg.Answer{Kind: pkg.TextAnswerKind, Value: "allow"}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeFalse())
+		Expect(wrapper.answers).To(BeEmpty(),
+			"a prose answer must never reach the park-answer route")
+		Expect(wrapper.delivered).To(BeEmpty(),
+			"a prose answer must not be sent as a message turn to a parked gate")
+		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
+		Expect(outcome).To(Equal(pkg.FailedOutcome))
+	})
+
+	// The other half of the same rule: a prose answer is a user turn, never a
+	// gate answer. Even its text being "allow" does not release a parked
+	// permission prompt through the park-answer route.
+	It("sends a prose answer as a message turn, never through the park-answer route", func() {
+		item := parkedPermissionItem("item-message", gateRequestID)
+		item.AnswerMechanism = pkg.MessageAnswerMechanism
+		item.Decision = ""
+		item.Answer = &pkg.Answer{Kind: pkg.TextAnswerKind, Value: "allow"}
+
+		result := delivery.DeliverHeadless(context.Background(), item)
+
+		Expect(result.Delivered()).To(BeTrue())
+		Expect(wrapper.delivered).To(HaveLen(1))
+		Expect(wrapper.answers).To(BeEmpty(),
+			"a prose answer must never be posted as a gate answer")
+	})
+
 	// An answer is never delivered into a different request. The wrapper's
 	// pending gate has changed since the card was answered, so nothing may land
 	// and the card must not settle. The fake performs a REAL swap — it derives

@@ -12,6 +12,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -19,7 +20,8 @@ import (
 
 // fakeSubmitIntents records which item ids had an intent written.
 type fakeSubmitIntents struct {
-	recorded []string
+	recorded  []string
+	recordErr error
 }
 
 func (f *fakeSubmitIntents) RecordSubmitIntent(
@@ -29,6 +31,9 @@ func (f *fakeSubmitIntents) RecordSubmitIntent(
 	_ int64,
 	_ bool,
 ) error {
+	if f.recordErr != nil {
+		return f.recordErr
+	}
 	f.recorded = append(f.recorded, string(itemID))
 	return nil
 }
@@ -108,5 +113,21 @@ var _ = Describe("the submit-intent is recorded only after the composer guard", 
 		verdict, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 		Expect(verdict).To(Equal(DeliveryOK))
 		Expect(intents.recorded).To(ContainElement(intentStoreID))
+	})
+
+	// SC6: failure to persist the submit intent prevents the keystroke — a
+	// keystroke with no durable intent loses the evidence of whether Enter was
+	// sent if the process dies.
+	It("sends NO keystroke when the submit intent cannot be recorded", func() {
+		intents.recordErr = errors.New("store unavailable")
+
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no keystroke sent"))
+		Expect(writer.sent).To(BeEmpty(),
+			"a failed intent write must not be followed by any keystroke")
+		Expect(delivery.PendingLine).To(BeEmpty(),
+			"nothing was typed, so the in-process marker is cleared")
 	})
 })

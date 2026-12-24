@@ -224,6 +224,10 @@ type attentionWatcherJob struct {
 	// awareness. It is consulted by the held-card sweep only: a permission card
 	// whose hook is still waiting is not overdue, whatever its answer's age.
 	claims ClaimStore
+	// transcripts reconciles a persisted submit intent that has no recorded
+	// outcome before any resend (see WithAttentionWatcherTranscripts). Nil
+	// disables reconciliation.
+	transcripts TranscriptReader
 	// wake is the event-driven wakeup channel: a blocker's state change (or a
 	// retry request) asks the arm to run a cycle now.
 	wake chan struct{}
@@ -939,7 +943,11 @@ func (j *attentionWatcherJob) deliverable(
 		// it would be bounding is already bounded by the undeliverable marker,
 		// which writes a `failed` record at AttentionDeliveryBound and does space
 		// every attempt after that.
-		if report.Status != RetryingStatus && !j.retryDue(item, report.AttemptedAt) {
+		// ⚠️ The submit-intent reconcile's own unproven wait marker is not a
+		// failed delivery either: it keeps the reconciliation running every
+		// cycle so the answer is decided as soon as the session state changes.
+		if report.Status != RetryingStatus && !isSubmitIntentUnproven(report) &&
+			!j.retryDue(item, report.AttemptedAt) {
 			return false
 		}
 		// ⚠️ A failure of THIS answer is retried, but not on the next tick. See
@@ -1109,6 +1117,12 @@ func (j *attentionWatcherJob) deliver(
 		return
 	}
 	delivery := j.deliveryFor(item, sessionID, report)
+	// ⚠️ A persisted submit intent with NO recorded outcome is reconciled BEFORE
+	// any resend: the transcript decides delivered (settle, no keystroke) or not
+	// delivered (recorded first, then the resend proceeds). See SC6.
+	if j.reconcileSubmitIntent(ctx, item, sessionID, report, delivery) {
+		return
+	}
 	verdict, reason := j.carrier.TypeIntoPane(ctx, delivery, text, false)
 	j.logDelivery(ctx, item, sessionID, verdict, reason)
 	// Zero-send conditions: an ambiguous or reused TTY, or an unreadable hold
