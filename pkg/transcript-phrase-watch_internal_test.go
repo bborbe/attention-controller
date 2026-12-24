@@ -354,3 +354,92 @@ var _ = Describe("newestClassDRefusalVersionDir", func() {
 		Expect(newestClassDRefusalVersionDir([]string{"/cache/supervisor/builtin"})).To(BeEmpty())
 	})
 })
+
+var _ = Describe("transcript phrase tailer unchanged-state skip", func() {
+	var ctx context.Context
+	var root string
+	var statePath string
+	var tailer TranscriptPhraseTailer
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		root = GinkgoT().TempDir()
+		statePath = filepath.Join(GinkgoT().TempDir(), "offsets.json")
+		tailer = NewTranscriptPhraseTailer(
+			root,
+			statePath,
+			[]string{
+				classDRefusalWatchPhraseRefusal,
+				classDRefusalWatchPhraseKeystroke,
+			},
+			libtime.NewCurrentDateTime(),
+		)
+	})
+
+	It("re-reads and rewrites no state file on an unchanged scan", func() {
+		appendTranscript := func(session string, content string) {
+			dir := filepath.Join(root, session)
+			Expect(os.MkdirAll(dir, 0o750)).To(Succeed())
+			file, err := os.OpenFile(
+				filepath.Join(dir, session+".jsonl"),
+				os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
+			)
+			Expect(err).To(BeNil())
+			defer file.Close()
+			_, err = file.WriteString(content)
+			Expect(err).To(BeNil())
+		}
+		appendTranscript("session-a", transcriptHandoverRecord)
+
+		stateReads, stateWrites := 0, 0
+		originalRead := transcriptWatchStateReadFile
+		originalWrite := transcriptWatchStateWriteFile
+		transcriptWatchStateReadFile = func(name string) ([]byte, error) {
+			stateReads++
+			return originalRead(name)
+		}
+		transcriptWatchStateWriteFile = func(name string, data []byte, perm os.FileMode) error {
+			stateWrites++
+			return originalWrite(name, data, perm)
+		}
+		DeferCleanup(func() {
+			transcriptWatchStateReadFile = originalRead
+			transcriptWatchStateWriteFile = originalWrite
+		})
+
+		// First scan arms the new transcript at its current size and persists it.
+		armed, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(armed).To(BeEmpty())
+		Expect(stateReads).To(Equal(1))
+		Expect(stateWrites).To(Equal(1))
+
+		// A scan over the unchanged tree re-reads no state file and rewrites none.
+		unchanged, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(unchanged).To(BeEmpty())
+		Expect(stateReads).To(Equal(1), "an unchanged scan re-read the state file")
+		Expect(stateWrites).To(Equal(1), "an unchanged scan rewrote the state file")
+
+		// A changed input (an appended trigger) is reflected on the next scan
+		// exactly as before: the hit is reported and the state is persisted.
+		appendTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(HaveLen(1))
+		Expect(hits[0].Excerpt).To(ContainSubstring(classDRefusalWatchPhraseRefusal))
+		Expect(stateReads).To(Equal(1))
+		Expect(stateWrites).To(Equal(2))
+	})
+
+	It("skips decoding an assistant line that carries no text block", func() {
+		inner, ok := tailer.(*transcriptPhraseTailer)
+		Expect(ok).To(BeTrue())
+		toolUseOnly := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`
+		Expect(inner.confirmLineNeedsDecode([]byte(toolUseOnly))).To(BeFalse(),
+			"an assistant line with no text block can neither hit nor change the window")
+		withText := `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`
+		Expect(inner.confirmLineNeedsDecode([]byte(withText))).To(BeTrue())
+	})
+})

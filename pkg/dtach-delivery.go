@@ -247,7 +247,7 @@ func readDtachSnapshot(ctx context.Context) (dtachSnapshot, error) {
 
 // DtachSocket resolves the dtach socket hosting the session's claude process.
 func (w *wrapperPaneTextWriter) DtachSocket(ctx context.Context, sessionID string) (string, bool) {
-	record, ok := readSessionProcessRecord(ctx, w.sessionsDir(), sessionID)
+	record, ok, _ := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
 	if !ok || record.PID <= 0 {
 		return "", false
 	}
@@ -266,7 +266,7 @@ func (w *wrapperPaneTextWriter) SessionStatus(
 	ctx context.Context,
 	sessionID string,
 ) (string, bool) {
-	record, ok := readSessionProcessRecord(ctx, w.sessionsDir(), sessionID)
+	record, ok, _ := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
 	if !ok {
 		return "", false
 	}
@@ -359,7 +359,7 @@ func (w *wrapperPaneTextWriter) DtachSendText(
 // dtachPTYSize returns the size the capture pty must use: the session's own pty
 // size when readable, else the defaults.
 func (w *wrapperPaneTextWriter) dtachPTYSize(ctx context.Context, sessionID string) (int, int) {
-	record, ok := readSessionProcessRecord(ctx, w.sessionsDir(), sessionID)
+	record, ok, _ := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
 	if !ok || record.PID <= 0 {
 		return dtachDefaultRows, dtachDefaultCols
 	}

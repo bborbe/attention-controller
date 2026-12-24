@@ -304,3 +304,67 @@ var _ = Describe("terminal lookup retry in the pane carrier", func() {
 		Expect(time.Since(start)).To(BeNumerically("<", time.Second))
 	})
 })
+
+var _ = Describe("session registry cache", func() {
+	const sessionID = "11111111-2222-3333-4444-555555555555"
+
+	It("re-reads no registry file on an unchanged lookup and re-reads a changed one", func() {
+		writeSessionRegistry(sessionID, os.Getpid())
+		dir := filepath.Join(os.Getenv("HOME"), ".claude", "sessions")
+		reads := 0
+		originalRead := sessionRegistryReadFile
+		sessionRegistryReadFile = func(name string) ([]byte, error) {
+			reads++
+			return originalRead(name)
+		}
+		DeferCleanup(func() { sessionRegistryReadFile = originalRead })
+
+		psCalls := 0
+		writer := &wrapperPaneTextWriter{
+			psTimeout: 50 * time.Millisecond,
+			psFunc: func(_ context.Context, _ int) (string, error) {
+				psCalls++
+				return "ttys077", nil
+			},
+		}
+
+		entry, ok := writer.SessionEntry(context.Background(), sessionID)
+		Expect(ok).To(BeTrue())
+		Expect(entry.PID).To(Equal(os.Getpid()))
+		Expect(reads).To(Equal(1), "the first lookup reads the registry file")
+
+		// An unchanged tick performs zero re-reads of the registry file.
+		_, ok = writer.SessionEntry(context.Background(), sessionID)
+		Expect(ok).To(BeTrue())
+		Expect(reads).To(Equal(1), "an unchanged registry file was re-read")
+
+		tty, state := writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYFound))
+		Expect(tty).To(Equal("/dev/ttys077"))
+		Expect(reads).To(Equal(1), "the tty lookup re-read the unchanged registry")
+		Expect(psCalls).To(Equal(1))
+
+		// The tty answer is cached per (session, pid): a second lookup runs no ps.
+		tty, state = writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYFound))
+		Expect(tty).To(Equal("/dev/ttys077"))
+		Expect(psCalls).To(Equal(1), "an unchanged session re-ran ps")
+
+		// A changed input (the registry file rewritten with a new pid) is
+		// reflected on the next lookup exactly as before: re-read and re-resolved.
+		body := `{"sessionId":"` + sessionID + `","pid":` +
+			strconv.Itoa(os.Getppid()) + `,"entrypoint":"cli","cwd":"/tmp/ws-longer"}`
+		Expect(os.WriteFile(
+			filepath.Join(dir, strconv.Itoa(os.Getpid())+".json"), []byte(body), 0o600,
+		)).To(Succeed())
+
+		entry, ok = writer.SessionEntry(context.Background(), sessionID)
+		Expect(ok).To(BeTrue())
+		Expect(entry.PID).To(Equal(os.Getppid()))
+		Expect(reads).To(Equal(2), "a changed registry file was not re-read")
+
+		_, state = writer.SessionTTYLookup(context.Background(), sessionID)
+		Expect(state).To(Equal(SessionTTYFound))
+		Expect(psCalls).To(Equal(2), "a new pid must run ps again")
+	})
+})

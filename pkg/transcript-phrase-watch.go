@@ -153,6 +153,20 @@ type transcriptPhraseTailer struct {
 	// added since the last confirm, not the whole transcript from zero.
 	confirmMu    sync.Mutex
 	confirmCache map[string]transcriptConfirmCacheEntry
+
+	// stateMu guards the in-memory copy of the watch state file and the stamp
+	// it was read at, so a scan over an unchanged file re-reads no state.
+	stateMu    sync.Mutex
+	state      *transcriptPhraseWatchState
+	stateStamp transcriptWatchStateStamp
+}
+
+// transcriptWatchStateStamp identifies the on-disk state file a cached state
+// was read from: a rewrite by another process moves it and forces a re-read.
+type transcriptWatchStateStamp struct {
+	exists bool
+	size   int64
+	mtime  time.Time
 }
 
 // transcriptConfirmCacheEntry is where the last confirm left one transcript:
@@ -176,7 +190,7 @@ type transcriptConfirmCacheEntry struct {
 // every occurrence that predates the watch as if it had just happened. The
 // Python job drew the same line, and it is what makes a first run quiet.
 func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits, error) {
-	state, err := loadTranscriptPhraseWatchState(ctx, t.statePath)
+	state, err := t.loadState(ctx)
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "load transcript watch state failed")
 	}
@@ -189,6 +203,7 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 			continue
 		}
 		state.Offsets[path] = transcriptSize(path)
+		state.dirty = true
 	}
 
 	hits := TranscriptPhraseHits{}
@@ -205,10 +220,58 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 	}
 	t.pruneConfirmCache(targets)
 
-	if err := saveTranscriptPhraseWatchState(ctx, t.statePath, state); err != nil {
-		return nil, errors.Wrap(ctx, err, "save transcript watch state failed")
+	// ⚠️ A scan that changed nothing does not rewrite the state file: the file
+	// is multi-megabyte on a real transcript tree, and rewriting it every tick
+	// re-encoded and re-wrote data that did not change.
+	if state.dirty {
+		if err := saveTranscriptPhraseWatchState(ctx, t.statePath, state); err != nil {
+			return nil, errors.Wrap(ctx, err, "save transcript watch state failed")
+		}
+		state.dirty = false
+		t.rememberStateStamp()
 	}
 	return hits, nil
+}
+
+// loadState returns the watch state, re-reading the state file only when its
+// stamp moved since the cached copy was read.
+func (t *transcriptPhraseTailer) loadState(
+	ctx context.Context,
+) (*transcriptPhraseWatchState, error) {
+	stamp := t.stateFileStamp()
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	if t.state != nil && t.stateStamp == stamp {
+		return t.state, nil
+	}
+	state, err := loadTranscriptPhraseWatchState(ctx, t.statePath)
+	if err != nil {
+		return nil, err
+	}
+	t.state = state
+	t.stateStamp = stamp
+	return state, nil
+}
+
+// rememberStateStamp records the stamp of the state file just written, so the
+// next scan's loadState sees it unchanged.
+func (t *transcriptPhraseTailer) rememberStateStamp() {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	t.stateStamp = t.stateFileStamp()
+}
+
+// stateFileStamp stats the state file for loadState's cache key.
+func (t *transcriptPhraseTailer) stateFileStamp() transcriptWatchStateStamp {
+	info, err := os.Stat(t.statePath)
+	if err != nil {
+		return transcriptWatchStateStamp{}
+	}
+	return transcriptWatchStateStamp{
+		exists: true,
+		size:   info.Size(),
+		mtime:  info.ModTime(),
+	}
 }
 
 // targets returns the transcripts to watch: one level of session directory, one
@@ -251,6 +314,7 @@ func (t *transcriptPhraseTailer) scanFile(
 		}
 	}
 	state.Offsets[path] = effectiveStart + int64(len(raw))
+	state.dirty = true
 	if !t.containsPhrase(raw) {
 		return nil, nil
 	}
@@ -264,6 +328,7 @@ func (t *transcriptPhraseTailer) scanFile(
 		// rotated file restarted the read at zero, and restoring a stale offset
 		// above the file's size would skip that file for good.
 		state.Offsets[path] = effectiveStart
+		state.dirty = true
 		return nil, err
 	}
 	return hits, nil
@@ -452,6 +517,7 @@ func (t *transcriptPhraseTailer) matchingHits(
 			continue
 		}
 		state.Emitted[key] = struct{}{}
+		state.dirty = true
 		hits = append(hits, TranscriptPhraseHit{
 			File:      path,
 			Session:   session,
@@ -642,9 +708,11 @@ func (t *transcriptPhraseTailer) containsPhrase(raw []byte) bool {
 // change the two-turn window confirm tracks, so the walk decodes only the
 // lines that can matter.
 //
-// An assistant record is always decoded: an assistant turn with text blocks
-// clears the handover flag even when it carries neither a phrase nor a handover
-// line. A user record is skipped when it is a tool_result payload, because
+// An assistant record is decoded only when it carries a `"type":"text"` block:
+// transcriptAssistantTexts returns nothing for a record without one, so
+// confirmRecord leaves the handover flag untouched and reports no hit — a
+// tool_use-only assistant line (the bulk of a busy transcript) can change
+// nothing. A user record is skipped when it is a tool_result payload, because
 // transcriptOperatorText yields no operator text for one and neither branch of
 // confirmRecord touches the window. Every other record type — hook records,
 // API-request blobs, attachments — decodes to neither an assistant nor a user
@@ -653,14 +721,14 @@ func (t *transcriptPhraseTailer) confirmLineNeedsDecode(raw []byte) bool {
 	if t.containsPhrase(raw) {
 		return true
 	}
+	hasTextBlock := bytes.Contains(raw, []byte(transcriptPhraseTextBlockMarker))
 	if bytes.Contains(raw, []byte(transcriptPhraseAssistantTypeMarker)) {
-		return true
+		return hasTextBlock
 	}
 	if !bytes.Contains(raw, []byte(transcriptPhraseUserTypeMarker)) {
 		return false
 	}
-	return !bytes.Contains(raw, []byte(transcriptPhraseToolResultMarker)) ||
-		bytes.Contains(raw, []byte(transcriptPhraseTextBlockMarker))
+	return !bytes.Contains(raw, []byte(transcriptPhraseToolResultMarker)) || hasTextBlock
 }
 
 // transcriptTextContainsPhrase reports whether text carries any phrase.
@@ -753,6 +821,9 @@ func readTranscriptFrom(
 type transcriptPhraseWatchState struct {
 	Offsets map[string]int64
 	Emitted map[[2]string]struct{}
+	// dirty is set whenever a scan changes Offsets or Emitted, so a scan that
+	// changed nothing does not rewrite the (multi-megabyte) state file.
+	dirty bool
 }
 
 // transcriptPhraseWatchStateWire is the on-disk shape, byte-compatible with the
@@ -762,6 +833,13 @@ type transcriptPhraseWatchStateWire struct {
 	Offsets map[string]int64 `json:"offsets"`
 	Emitted [][2]string      `json:"emitted"`
 }
+
+// transcriptWatchStateReadFile and transcriptWatchStateWriteFile are test seams
+// so a spec can count state-file reads and writes.
+var (
+	transcriptWatchStateReadFile  = os.ReadFile
+	transcriptWatchStateWriteFile = os.WriteFile
+)
 
 // loadTranscriptPhraseWatchState reads the state file, treating a missing or
 // unparseable one as empty.
@@ -773,7 +851,7 @@ func loadTranscriptPhraseWatchState(
 		Offsets: map[string]int64{},
 		Emitted: map[[2]string]struct{}{},
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := transcriptWatchStateReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return state, nil
@@ -828,7 +906,7 @@ func saveTranscriptPhraseWatchState(
 		return errors.Wrapf(ctx, err, "create state dir for '%s' failed", path)
 	}
 	temporary := path + ".tmp"
-	if err := os.WriteFile(temporary, encoded, 0o600); err != nil {
+	if err := transcriptWatchStateWriteFile(temporary, encoded, 0o600); err != nil {
 		return errors.Wrapf(ctx, err, "write state '%s' failed", temporary)
 	}
 	if err := os.Rename(temporary, path); err != nil {
