@@ -64,7 +64,11 @@ var _ = Describe("OwnerTier cold/stale task index", func() {
 			// record alone and never consult the producer's task, making this fixture
 			// vacuous.
 			records := sessionRecordStoreWith(
-				sessionRecord("walk-session", pkg.WorkerSessionRecordRole, "topic:Cold Stale Topic"),
+				sessionRecord(
+					"walk-session",
+					pkg.WorkerSessionRecordRole,
+					"topic:Cold Stale Topic",
+				),
 			)
 			warmAware, warmAwareOK := pkg.NewOwnerTier(ledger, pkg.NewGoalScope(
 				scopeCtx, pagesOfVault(vault), fixtureTaskIndex(vault, clock),
