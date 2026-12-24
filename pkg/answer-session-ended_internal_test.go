@@ -138,6 +138,27 @@ var _ = Describe("a held answer when its session ends", func() {
 		return *pushed
 	}
 
+	// pushApprovalCard pushes a command-approval card: the class whose settle
+	// never records a delivered fate.
+	pushApprovalCard := func(dedup string) Item {
+		pushed, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionEndedID),
+			ProducerKind:    SessionProducerKind,
+			ProvenanceClass: ExplicitProvenanceClass,
+			LivenessRef:     LivenessRef("session:" + sessionEndedID),
+			DedupKey:        DedupKey(CommandApprovalDedupPrefix + dedup),
+			InterruptClass:  ApproveInterruptClass,
+			Payload:         "command: echo hi",
+			AnswerMechanism: MessageAnswerMechanism,
+			Options: AnswerOptions{
+				{Label: "run it", Recommended: true},
+				{Label: "no"},
+			},
+		})
+		Expect(err).To(BeNil())
+		return *pushed
+	}
+
 	// closeRecord builds the close line attnlog writes and decodes it the way
 	// the ingest job does, so the `closed_by` decode path is exercised for real.
 	closeRecord := func(item Item, closedBy string, ts float64) EventIngestRecord {
@@ -1119,6 +1140,102 @@ var _ = Describe("a held answer when its session ends", func() {
 			), "the notice names the card's real bound, not a flat 24 hours")
 		},
 	)
+
+	It("closes the kept notice when a consumed command-approval card settles", func() {
+		item := answerCard(pushApprovalCard("approval-consume-1"))
+		Expect(IsCommandApprovalCard(item)).To(BeTrue())
+		sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+		Expect(
+			sink.Close(ctx, sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix()))),
+		).To(Succeed())
+
+		clock.SetNow(at(2*time.Minute + 30*time.Minute))
+		job().cycle(ctx)
+		found := notices()
+		Expect(found).To(HaveLen(1))
+		noticeID := found[0].ItemID
+
+		// The session returns and the drain claims and consumes the answer once.
+		clock.SetNow(at(40 * time.Minute))
+		live.live = true
+		grant, err := store.ClaimAnswer(ctx, item.ItemID, item.AnswerID, sessionEndedID)
+		Expect(err).To(BeNil())
+		_, err = store.ConsumeAnswer(ctx, item.ItemID, item.AnswerID, grant.Claim.ClaimToken)
+		Expect(err).To(BeNil())
+
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(AnsweredState), "the approval card settles as before")
+		Expect(got.AnswerDelivery).NotTo(Equal(DeliveredAnswerDelivery),
+			"an approval card never gets a delivered fate")
+		notice, err := store.Get(ctx, noticeID)
+		Expect(err).To(BeNil())
+		Expect(notice.State).To(Equal(ClosedState),
+			"the consumed answer closes the kept notice even with no delivered fate")
+		Expect(notices()).To(BeEmpty())
+	})
+
+	It(
+		"updates the kept notice to the final wording when a hidden card closes at the bound",
+		func() {
+			item := answerCard(pushCard("hidden-bound-1"))
+			sink := NewStoreEventSink(store, nil, WithEventIngestClock(clock))
+			Expect(
+				sink.Close(
+					ctx,
+					sessionEndedRecord(item, float64(baseAt.Add(2*time.Minute).Unix())),
+				),
+			).To(Succeed())
+
+			clock.SetNow(at(2*time.Minute + 30*time.Minute))
+			job().cycle(ctx)
+			found := notices()
+			Expect(found).To(HaveLen(1))
+			Expect(string(found[0].Payload)).To(ContainSubstring("Answer kept"))
+
+			// The operator dismisses the card (hides it) before the bound.
+			_, err := store.Hide(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+
+			clock.SetNow(at(2*time.Minute + 24*time.Hour))
+			job().cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(ClosedState))
+			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+			final := notices()
+			Expect(final).To(HaveLen(1), "still the one notice, not a second")
+			Expect(string(final[0].Payload)).To(ContainSubstring("Answer not delivered"),
+				"a closed card never leaves 'your answer is kept' standing")
+		},
+	)
+
+	It(
+		"resolves the transcript path from the cached snapshot instead of globbing per card",
+		func() {
+			reader := &countingLineReader{
+				fakeTranscriptReader: &fakeTranscriptReader{
+					pathBySess: map[string]string{sessionEndedID: "/fake/transcript.jsonl"},
+					holdsAny:   map[string]bool{sessionEndedID: true},
+				},
+				holds: true,
+			}
+			s2 := storeWithReader(reader)
+			item := answerCardOn(s2, pushCardOn(s2, "counting-reader-1", nil))
+			live.live = false
+			clock.SetNow(at(3 * time.Minute))
+			jobOn(s2).cycle(ctx)
+
+			got, err := s2.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(AnsweredState))
+			Expect(reader.atCalls).To(Equal(1), "the resolved path is scanned directly")
+			Expect(reader.holdCalls).To(BeEmpty(), "no per-card HoldsLine call")
+			Expect(reader.pathCalls).To(Equal(0), "no per-card Path glob")
+			Expect(reader.pathsCalls).To(BeNumerically(">=", 1),
+				"the path comes from the cached Paths snapshot")
+		},
+	)
 })
 
 // clearFailStore fails the ClearSessionEnded call so a spec can prove the pass
@@ -1129,4 +1246,18 @@ type clearFailStore struct {
 
 func (s clearFailStore) ClearSessionEnded(_ context.Context, _ ItemID) (*Item, error) {
 	return nil, errors.New("clear failed")
+}
+
+// countingLineReader wraps the fake transcript reader and counts which
+// resolution surface the store used: Paths (cached snapshot), HoldsLineAt (a
+// resolved path) or HoldsLine/Path (the per-card glob).
+type countingLineReader struct {
+	*fakeTranscriptReader
+	atCalls int
+	holds   bool
+}
+
+func (c *countingLineReader) HoldsLineAt(path string, line string, since *int64) bool {
+	c.atCalls++
+	return c.holds
 }

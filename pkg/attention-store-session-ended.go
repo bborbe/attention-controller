@@ -223,9 +223,8 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 			return nil
 		}
 		if !now.Time().Before(sessionEndedFinalBound(*item).Time()) {
-			notice := undeliveredNoticeEligible(*item)
 			return a.applyQuestionEndedClose(
-				ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal, notice,
+				ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal,
 			)
 		}
 		if !now.Time().Before(item.SessionEndedAt.Time().Add(HeldAnswerNoticeDelay)) {

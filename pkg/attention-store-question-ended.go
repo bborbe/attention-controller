@@ -126,9 +126,8 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 		if reached {
 			return a.settleReachedAnswer(ctx, tx, item, a.currentDateTimeGetter.Now())
 		}
-		notice := undeliveredNoticeEligible(*item)
 		return a.applyQuestionEndedClose(
-			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal, notice,
+			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal,
 		)
 	})
 	if err != nil {
@@ -160,6 +159,21 @@ func (a *attentionStore) answerReachedTranscript(ctx context.Context, itemID Ite
 		return false
 	}
 	zero := int64(0)
+	// ⚠️ Resolve the transcript path from the cached Paths() snapshot and scan
+	// that path: HoldsLine calls Path, which globs every project directory on
+	// each call, and the reconciler asks this for every held card every 15 s.
+	// A reader that cannot scan a given path (a test fake) falls back to
+	// HoldsLine. A missing session in the snapshot costs no glob at all; the
+	// snapshot itself re-walks only when the project-directory set moved.
+	if scanner, ok := a.transcriptLineReader.(interface {
+		HoldsLineAt(path string, line string, since *int64) bool
+	}); ok {
+		path := a.transcriptLineReader.Paths()[sessionID]
+		if path == "" {
+			return false
+		}
+		return scanner.HoldsLineAt(path, line, &zero)
+	}
 	return a.transcriptLineReader.HoldsLine(sessionID, line, &zero)
 }
 
@@ -289,7 +303,6 @@ func (a *attentionStore) applyQuestionEndedClose(
 	reason CloseReason,
 	carrier string,
 	lastRefusal string,
-	notice bool,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	item.AnswerDelivery = FailedClosedAnswerDelivery
@@ -316,8 +329,13 @@ func (a *attentionStore) applyQuestionEndedClose(
 	}
 	// The notice rides the same transaction as the close, so a lost answer and
 	// its notice can never disagree: a committed close always has its one
-	// notice, and a rolled-back close has none.
-	if notice && carrier == QuestionEndedCarrier {
+	// notice, and a rolled-back close has none. ⚠️ It is called for every
+	// question-ended close, not only the eligible ones: an OPEN kept-answer
+	// notice is always updated to the final wording (a hidden or dismissed card
+	// must not leave "your answer is kept" standing after its card closed); a
+	// NEW notice is minted only when the card is eligible (see
+	// undeliveredNoticeEligible inside mintUndeliveredNotice).
+	if carrier == QuestionEndedCarrier {
 		if err := a.mintUndeliveredNotice(ctx, tx, item, reason, lastRefusal, now); err != nil {
 			return err
 		}
@@ -445,6 +463,12 @@ func (a *attentionStore) mintUndeliveredNotice(
 		if err := a.putItem(ctx, tx, *existing); err != nil {
 			return errors.Wrap(ctx, err, "update undelivered notice failed")
 		}
+		return nil
+	}
+	// Only a NEW notice is gated on eligibility: an acknowledged kept notice
+	// (no open one left) is not re-minted for a hidden/dismissed card, while the
+	// open kept notice above is always updated.
+	if !undeliveredNoticeEligible(*item) {
 		return nil
 	}
 	notice, err := a.newItem(
