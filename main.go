@@ -675,14 +675,15 @@ func (a *application) createAttentionStore(
 				resolveErr,
 			)
 		} else {
-			options = append(options, pkg.WithQuestionEndedChecker(
-				pkg.NewQuestionTranscriptChecker(
-					pkg.NewTranscriptReaderWithStatCache(
-						transcriptRoot, libtime.NewCurrentDateTime(),
-					),
-					livenessChecker,
+			transcripts := pkg.NewTranscriptReaderWithStatCache(
+				transcriptRoot, libtime.NewCurrentDateTime(),
+			)
+			options = append(options,
+				pkg.WithQuestionEndedChecker(
+					pkg.NewQuestionTranscriptChecker(transcripts, livenessChecker),
 				),
-			))
+				pkg.WithTranscriptLineReader(transcripts),
+			)
 		}
 	}
 	return pkg.NewAttentionStore(
