@@ -21,17 +21,19 @@ import (
 
 var _ = Describe("dtach delivery", func() {
 	Describe("parseDtachSnapshot", func() {
-		It("reads pid, ppid, tty and args from a ps snapshot", func() {
+		const lstart = "Wed Dec 23 23:50:08 2026"
+		It("reads pid, ppid, tty, start time and args from a ps snapshot", func() {
 			snap := parseDtachSnapshot(
-				" 100     1 ??       dtach -n /tmp/cc-detach-501/cc-100.sock -r winch -z env CC_DETACHED=1 claude\n" +
-					" 101   100 ttys042  claude --model opus\n" +
-					" 102    50 ttys007  dtach -a /tmp/cc-detach-501/cc-100.sock -r winch -E\n",
+				" 100     1 ??      " + lstart + " dtach -n /tmp/cc-detach-501/cc-100.sock -r winch -z env CC_DETACHED=1 claude\n" +
+					" 101   100 ttys042 " + lstart + " claude --model opus\n" +
+					" 102    50 ttys007 " + lstart + " dtach -a /tmp/cc-detach-501/cc-100.sock -r winch -E\n",
 			)
 			Expect(snap).To(HaveLen(3))
 			Expect(snap[100].TTY).To(BeEmpty(), "a daemonized server has no controlling terminal")
 			Expect(snap[101].TTY).To(Equal("/dev/ttys042"))
 			Expect(snap[102].TTY).To(Equal("/dev/ttys007"))
 			Expect(snap[100].PPID).To(Equal(1))
+			Expect(snap[101].Started).To(Equal(time.Date(2026, 12, 23, 23, 50, 8, 0, time.UTC)))
 		})
 	})
 
@@ -54,55 +56,59 @@ var _ = Describe("dtach delivery", func() {
 	})
 
 	Describe("socketForPID", func() {
+		const lstart = "Wed Dec 23 23:50:08 2026"
 		It("walks the parent chain from the claude pid to its dtach server", func() {
 			snap := parseDtachSnapshot(
-				" 100     1 ??       dtach -n /tmp/cc-detach-501/cc-100.sock -r winch claude\n" +
-					" 101   100 ttys042  claude --model opus\n",
+				" 100     1 ??      " + lstart + " dtach -n /tmp/cc-detach-501/cc-100.sock -r winch claude\n" +
+					" 101   100 ttys042 " + lstart + " claude --model opus\n",
 			)
 			Expect(snap.socketForPID(101)).To(Equal("/tmp/cc-detach-501/cc-100.sock"))
 		})
 
 		It("returns empty for a session that is not dtach-wrapped", func() {
-			snap := parseDtachSnapshot(" 200   100 ttys010  claude --model opus\n")
+			snap := parseDtachSnapshot(
+				" 200   100 ttys010 " + lstart + " claude --model opus\n",
+			)
 			Expect(snap.socketForPID(200)).To(BeEmpty())
 		})
 	})
 
 	Describe("terminalForSocket", func() {
+		const lstart = "Wed Dec 23 23:50:08 2026"
 		It("names WezTerm when the attach client's ancestor is wezterm-gui", func() {
 			snap := parseDtachSnapshot(
-				" 100     1 ??       dtach -A /tmp/a.sock -r winch claude\n" +
-					" 101   102 ttys007  dtach -a /tmp/a.sock -r winch -E\n" +
-					" 102   103 ttys007  -zsh\n" +
-					" 103    50 ttys007  /Applications/WezTerm.app/Contents/MacOS/wezterm-gui\n",
+				" 100     1 ??      " + lstart + " dtach -A /tmp/a.sock -r winch claude\n" +
+					" 101   102 ttys007 " + lstart + " dtach -a /tmp/a.sock -r winch -E\n" +
+					" 102   103 ttys007 " + lstart + " -zsh\n" +
+					" 103    50 ttys007 " + lstart + " /Applications/WezTerm.app/Contents/MacOS/wezterm-gui\n",
 			)
 			Expect(snap.terminalForSocket("/tmp/a.sock")).To(Equal("wezterm"))
 		})
 
 		It("names Ghostty when the attach client's ancestor is ghostty", func() {
 			snap := parseDtachSnapshot(
-				" 100     1 ??       dtach -A /tmp/a.sock -r winch claude\n" +
-					" 101   102 ttys007  dtach -a /tmp/a.sock -r winch -E\n" +
-					" 102   103 ttys007  /bin/zsh\n" +
-					" 103    50 ttys007  /Applications/Ghostty.app/Contents/MacOS/ghostty\n",
+				" 100     1 ??      " + lstart + " dtach -A /tmp/a.sock -r winch claude\n" +
+					" 101   102 ttys007 " + lstart + " dtach -a /tmp/a.sock -r winch -E\n" +
+					" 102   103 ttys007 " + lstart + " /bin/zsh\n" +
+					" 103    50 ttys007 " + lstart + " /Applications/Ghostty.app/Contents/MacOS/ghostty\n",
 			)
 			Expect(snap.terminalForSocket("/tmp/a.sock")).To(Equal("ghostty"))
 		})
 
 		It("reports none when no client is attached", func() {
 			snap := parseDtachSnapshot(
-				" 100     1 ??       dtach -n /tmp/a.sock -r winch claude\n" +
-					" 101   100 ttys042  claude --model opus\n",
+				" 100     1 ??      " + lstart + " dtach -n /tmp/a.sock -r winch claude\n" +
+					" 101   100 ttys042 " + lstart + " claude --model opus\n",
 			)
 			Expect(snap.terminalForSocket("/tmp/a.sock")).To(Equal("none"))
 		})
 
 		It("reports unknown when no terminal ancestor is in the chain", func() {
 			snap := parseDtachSnapshot(
-				" 100     1 ??       dtach -A /tmp/a.sock -r winch claude\n" +
-					" 101   102 ttys007  dtach -a /tmp/a.sock -r winch -E\n" +
-					" 102   103 ttys007  -zsh\n" +
-					" 103    50 ttys007  launchd\n",
+				" 100     1 ??      " + lstart + " dtach -A /tmp/a.sock -r winch claude\n" +
+					" 101   102 ttys007 " + lstart + " dtach -a /tmp/a.sock -r winch -E\n" +
+					" 102   103 ttys007 " + lstart + " -zsh\n" +
+					" 103    50 ttys007 " + lstart + " launchd\n",
 			)
 			Expect(snap.terminalForSocket("/tmp/a.sock")).To(Equal("unknown"))
 		})
@@ -235,8 +241,9 @@ var _ = Describe("dtach delivery", func() {
 					},
 					dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
 						return parseDtachSnapshot(
-							" 100 1 ?? dtach -n " + socketPath + " -r winch claude\n" +
-								" " + pid + " 100 ttys010 claude --model opus\n",
+							" 100 1 ?? Wed Dec 23 23:50:08 2026 dtach -n " + socketPath +
+								" -r winch claude\n" +
+								" " + pid + " 100 ttys010 Wed Dec 23 23:50:08 2026 claude --model opus\n",
 						), nil
 					},
 				}
@@ -245,6 +252,29 @@ var _ = Describe("dtach delivery", func() {
 				Expect(socket).To(Equal(socketPath))
 			},
 		)
+
+		It("verifies a socket resolved through the structural snapshot fallback", func() {
+			socketPath := newTestUnixSocket()
+			writeSessionRegistry(sessionID, os.Getpid())
+			pid := strconv.Itoa(os.Getpid())
+			writer := &wrapperPaneTextWriter{
+				dtachProcFunc: func(context.Context, int) (dtachProcRow, error) {
+					return dtachProcRow{}, errors.New("ps -p failed")
+				},
+				dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+					return parseDtachSnapshot(
+						" 100 1 ?? Wed Dec 23 23:50:08 2026 dtach -n " + socketPath +
+							" -r winch claude\n" +
+							" " + pid + " 100 ttys010 Wed Dec 23 23:50:08 2026 claude --model opus\n",
+					), nil
+				},
+			}
+			socket, state := writer.DtachSocketLookup(context.Background(), sessionID)
+			Expect(state).To(Equal(DtachSocketFound))
+			Expect(writer.DtachSocketVerify(
+				context.Background(), sessionID, socket,
+			)).To(BeTrue(), "the fallback path must verify too")
+		})
 
 		It("reports a failed lookup when the fallback snapshot errors too", func() {
 			writeSessionRegistry(sessionID, os.Getpid())

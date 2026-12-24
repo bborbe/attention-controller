@@ -1068,7 +1068,7 @@ func (j *attentionWatcherJob) logDelivery(
 	dtach, terminal := false, ""
 	if verdict != DeliveryOK {
 		if describer, ok := j.carrier.(DeliveryTargetDescriber); ok {
-			dtach, terminal = describer.DeliveryTarget(ctx, sessionID)
+			dtach, terminal = describer.DeliveryTarget(ctx, sessionID, verdict)
 		}
 	}
 	glog.V(2).Infof(

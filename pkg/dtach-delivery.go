@@ -152,20 +152,24 @@ type dtachProc struct {
 	PPID int
 	// TTY is the normalized device path ("/dev/ttys042") or "" when the process
 	// has no controlling terminal.
-	TTY  string
-	Args string
+	TTY string
+	// Started is the process start time in UTC (the `ps` call runs with TZ=UTC
+	// and LC_ALL=C).
+	Started time.Time
+	Args    string
 }
 
 // dtachSnapshot is one `ps` read keyed by pid.
 type dtachSnapshot map[int]dtachProc
 
-// parseDtachSnapshot reads `ps -axww -o pid=,ppid=,tty=,args=` output. The args
-// column is last because it contains spaces.
+// parseDtachSnapshot reads `ps -axww -o pid=,ppid=,tty=,lstart=,args=` output.
+// The lstart column is five space-separated tokens and args is last because it
+// contains spaces.
 func parseDtachSnapshot(output string) dtachSnapshot {
 	snap := dtachSnapshot{}
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 4 {
+		if len(fields) < 8 {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
@@ -176,6 +180,10 @@ func parseDtachSnapshot(output string) dtachSnapshot {
 		if err != nil {
 			continue
 		}
+		started, ok := parseDtachProcStart(strings.Join(fields[3:8], " "))
+		if !ok {
+			continue
+		}
 		tty := fields[2]
 		switch {
 		case tty == "??" || tty == "":
@@ -184,10 +192,11 @@ func parseDtachSnapshot(output string) dtachSnapshot {
 			tty = "/dev/" + tty
 		}
 		snap[pid] = dtachProc{
-			PID:  pid,
-			PPID: ppid,
-			TTY:  tty,
-			Args: strings.TrimSpace(strings.Join(fields[3:], " ")),
+			PID:     pid,
+			PPID:    ppid,
+			TTY:     tty,
+			Started: started,
+			Args:    strings.TrimSpace(strings.Join(fields[8:], " ")),
 		}
 	}
 	return snap
@@ -213,20 +222,28 @@ func dtachSocketFromArgs(args string) string {
 	return ""
 }
 
-// socketForPID walks pid's ancestors looking for a `dtach` argv and returns its
-// socket. "" means the process is not dtach-wrapped.
-func (s dtachSnapshot) socketForPID(pid int) string {
+// dtachServerForPID walks pid's ancestors looking for a `dtach` argv and
+// returns its socket and the dtach server's row. ok=false means the process is
+// not dtach-wrapped.
+func (s dtachSnapshot) dtachServerForPID(pid int) (string, dtachProc, bool) {
 	for hop := 0; hop < dtachAncestorHops; hop++ {
 		proc, ok := s[pid]
 		if !ok || pid <= 1 {
-			return ""
+			return "", dtachProc{}, false
 		}
 		if socket := dtachSocketFromArgs(proc.Args); socket != "" {
-			return socket
+			return socket, proc, true
 		}
 		pid = proc.PPID
 	}
-	return ""
+	return "", dtachProc{}, false
+}
+
+// socketForPID walks pid's ancestors looking for a `dtach` argv and returns its
+// socket. "" means the process is not dtach-wrapped.
+func (s dtachSnapshot) socketForPID(pid int) string {
+	socket, _, _ := s.dtachServerForPID(pid)
+	return socket
 }
 
 // attachClients returns the dtach attach clients for socket: dtach processes
@@ -303,12 +320,17 @@ func terminalNameFromArgs(args string) string {
 	return ""
 }
 
-// readDtachSnapshot reads one `ps` snapshot for the dtach join.
+// readDtachSnapshot reads one `ps` snapshot for the dtach join. It runs with
+// TZ=UTC and LC_ALL=C so lstart parses without a local offset or locale trap.
 func readDtachSnapshot(ctx context.Context) (dtachSnapshot, error) {
 	runCtx, cancel := context.WithTimeout(ctx, dtachProbeTimeout)
 	defer cancel()
 	// #nosec G204 -- the command and flags are compile-time literals.
-	out, err := exec.CommandContext(runCtx, "ps", "-axww", "-o", "pid=,ppid=,tty=,args=").Output()
+	cmd := exec.CommandContext(
+		runCtx, "ps", "-axww", "-o", "pid=,ppid=,tty=,lstart=,args=",
+	)
+	cmd.Env = dtachProcEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "ps snapshot failed")
 	}
@@ -554,6 +576,40 @@ func (w *wrapperPaneTextWriter) resolvedDtachIdentity(
 	return identity, ok
 }
 
+// snapshotDtachIdentity resolves the session's socket and identity from the
+// full process snapshot — the structural fallback used only when a single-pid
+// `ps` row cannot be read for a live process. It applies the same start-time
+// and live-socket checks as the fast path, so the pre-write check can verify a
+// fallback-resolved socket the same way.
+func (w *wrapperPaneTextWriter) snapshotDtachIdentity(
+	ctx context.Context,
+	record sessionProcessRecord,
+) (dtachIdentity, DtachSocketState) {
+	snap, err := w.readDtachSnapshot(ctx)
+	if err != nil {
+		glog.V(2).Infof("dtach snapshot for session: %v", err)
+		return dtachIdentity{}, DtachSocketLookupFailed
+	}
+	socket, server, ok := snap.dtachServerForPID(record.PID)
+	if !ok {
+		return dtachIdentity{}, DtachSocketNotWrapped
+	}
+	sessionRow, hasSession := snap[record.PID]
+	if !hasSession || !dtachStartMatches(record.ProcStart, sessionRow.Started) {
+		return dtachIdentity{}, DtachSocketNotWrapped
+	}
+	if !isUnixSocket(socket) {
+		return dtachIdentity{}, DtachSocketLookupFailed
+	}
+	return dtachIdentity{
+		SessionPID:   record.PID,
+		SessionStart: sessionRow.Started,
+		ServerPID:    server.PID,
+		ServerStart:  server.Started,
+		Socket:       socket,
+	}, DtachSocketFound
+}
+
 // DtachSocketVerify re-proves that socket still belongs to sessionID's current
 // process identity. It runs immediately before a socket write: a stale record,
 // a reused pid, a replaced dtach server or a socket path re-created for another
@@ -570,10 +626,10 @@ func (w *wrapperPaneTextWriter) DtachSocketVerify(
 	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
 	defer cancel()
 	identity, state, fallback := w.fastDtachIdentity(lookupCtx, record)
-	if fallback || state != DtachSocketFound {
-		return false
+	if fallback {
+		identity, state = w.snapshotDtachIdentity(ctx, record)
 	}
-	if identity.Socket != socket {
+	if state != DtachSocketFound || identity.Socket != socket {
 		return false
 	}
 	if prev, ok := w.resolvedDtachIdentity(sessionID); ok {
@@ -613,23 +669,14 @@ func (w *wrapperPaneTextWriter) DtachSocketLookup(
 	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
 	defer cancel()
 	identity, state, fallback := w.fastDtachIdentity(lookupCtx, record)
-	if !fallback {
-		if state == DtachSocketFound {
-			w.rememberDtachIdentity(sessionID, identity)
-			return identity.Socket, DtachSocketFound
-		}
+	if fallback {
+		identity, state = w.snapshotDtachIdentity(ctx, record)
+	}
+	if state != DtachSocketFound {
 		return "", state
 	}
-	snap, err := w.readDtachSnapshot(ctx)
-	if err != nil {
-		glog.V(2).Infof("dtach socket for session %s: %v", shortID(sessionID), err)
-		return "", DtachSocketLookupFailed
-	}
-	socket := snap.socketForPID(record.PID)
-	if socket == "" {
-		return "", DtachSocketNotWrapped
-	}
-	return socket, DtachSocketFound
+	w.rememberDtachIdentity(sessionID, identity)
+	return identity.Socket, DtachSocketFound
 }
 
 // DtachSocket resolves the dtach socket hosting the session's claude process.

@@ -20,12 +20,25 @@ import (
 // ⚠️ It is a separate optional interface so the existing PaneCarrier fakes stay
 // valid: a fake that does not implement it simply logs no dtach fields.
 type DeliveryTargetDescriber interface {
-	DeliveryTarget(ctx context.Context, sessionID string) (dtach bool, terminal string)
+	DeliveryTarget(
+		ctx context.Context,
+		sessionID string,
+		verdict DeliveryVerdict,
+	) (dtach bool, terminal string)
 }
 
 // DeliveryTarget reports whether sessionID runs under dtach and which terminal
-// holds its attach client.
-func (c *paneCarrier) DeliveryTarget(ctx context.Context, sessionID string) (bool, string) {
+// holds its attach client, for the delivery log.
+//
+// ⚠️ The terminal needs a full `ps` snapshot (3 s bound), and this runs inside
+// the delivery loop on every non-ok attempt. On a waiting retry it is skipped
+// (`skipped`): the snapshot would delay the next attempt on every retry. Only a
+// refused attempt pays for the terminal.
+func (c *paneCarrier) DeliveryTarget(
+	ctx context.Context,
+	sessionID string,
+	verdict DeliveryVerdict,
+) (bool, string) {
 	dd := c.dtachDelivery()
 	if dd == nil {
 		return false, ""
@@ -33,6 +46,9 @@ func (c *paneCarrier) DeliveryTarget(ctx context.Context, sessionID string) (boo
 	socket, ok := dd.DtachSocket(ctx, sessionID)
 	if !ok {
 		return false, ""
+	}
+	if verdict == DeliveryRetry {
+		return true, "skipped"
 	}
 	return true, dd.DtachTerminal(ctx, socket)
 }
