@@ -729,7 +729,7 @@ var _ = Describe("a held answer when its session ends", func() {
 	})
 
 	It(
-		"closes a held card of a live session that never ended when its record reads the question closed",
+		"keeps a held card of a live session that never ended open for the Stop-hook pointer and closes it at the 2 h fallback",
 		func() {
 			item := answerCard(pushCard("never-ended-record-1"))
 			live.live = true
@@ -761,6 +761,15 @@ var _ = Describe("a held answer when its session ends", func() {
 			clock.SetNow(at(5 * time.Minute))
 			recJob.cycle(ctx)
 			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState),
+				"the turn that ended the question is exactly when the Stop-hook pointer runs")
+			Expect(notices()).To(BeEmpty(), "nothing is lost while the pointer route can deliver it")
+
+			// Past the 2 h pointer fallback no hook claimed it: close failed_closed.
+			clock.SetNow(at(2*time.Hour + 6*time.Minute))
+			recJob.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(ClosedState))
 			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))

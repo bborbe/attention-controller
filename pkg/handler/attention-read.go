@@ -44,6 +44,9 @@ func NewAttentionReadHandler(store pkg.AttentionStore) http.Handler {
 						http.StatusInternalServerError,
 					)
 				}
+				// ⚠️ The Stop-hook pointer route reads this endpoint and only
+				// points at an item carrying `pointer_ready: true`.
+				items = pkg.MarkPointerReady(items)
 				if err := libhttp.SendJSONResponse(ctx, resp, items, http.StatusOK); err != nil {
 					return errors.Wrap(ctx, err, "send response failed")
 				}

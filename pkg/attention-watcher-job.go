@@ -906,6 +906,12 @@ func (j *attentionWatcherJob) deliverable(
 	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
 		return false
 	}
+	// ⚠️ The Stop-hook pointer route owns an answer it has claimed or consumed:
+	// the session reads it through `attention-ask poll`, so the idle typed route
+	// must not type the same answer as well (at most once across routes).
+	if j.pointerRouteOwns(ctx, item) {
+		return false
+	}
 	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
 	// or its executor — it runs the command the card carries — and is never
 	// typed into a pane as prose. Carrying it here would race the executor and

@@ -352,6 +352,69 @@ var _ = Describe("questionReconcileJob", func() {
 			"a live question still owns its held answer")
 	})
 
+	// ⚠️ SC3: the operator's own newer prompt ended the question (`moved-on`),
+	// so the click had no effect on purpose — the card says so with the reason
+	// in the same pass (the reconciler runs every 15 s, well inside one minute).
+	It("closes a pointer-ready held card moved-on with the reason", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
+		})
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closedUndelivered).To(HaveKeyWithValue(
+			ItemID("card-1"), MovedOnCloseReason,
+		), "the card carries the moved-on reason instead of waiting on a lost answer")
+	})
+
+	// A held pointer-ready answer whose question the turn ended is NOT closed as
+	// undeliverable: the Stop hook runs at that turn boundary and points at it.
+	It("keeps a pointer-ready held card open when the turn ended its question", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "replaced"},
+		})
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now()
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closedUndelivered).To(BeEmpty(),
+			"the Stop-hook pointer route delivers it at the turn boundary")
+	})
+
+	// The 2 h fallback bounds a held answer no Stop hook ever claimed.
+	It("closes a pointer-ready held card after the 2 h pointer fallback", func() {
+		writeRecord(permissionRecord("tu-1"))
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now().Add(
+			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
+		)
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closedUndelivered).To(HaveKeyWithValue(
+			ItemID("card-1"), QuestionClosedCloseReason,
+		), "an unclaimed pointer answer ends failed_closed at the fallback bound")
+	})
+
 	It("leaves a closed card alone", func() {
 		writeRecord(permissionRecord("tu-2"))
 		card := openCard("tu-1")

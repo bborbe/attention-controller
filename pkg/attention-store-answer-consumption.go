@@ -183,6 +183,36 @@ func (a *attentionStore) AnswerConsumptionFor(
 	return result, nil
 }
 
+// AnswerClaimFor returns the item's stored answer claim, or nil when none is
+// stored. The caller decides liveness against its own clock (see
+// AnswerClaim.Live) and whether the claim belongs to the item's current answer
+// generation.
+//
+// ⚠️ It is the read the delivery arm needs: an answer a session has already
+// claimed through the Stop-hook pointer route must not be typed into the pane
+// as well (at most once across routes).
+func (a *attentionStore) AnswerClaimFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*AnswerClaim, error) {
+	var result *AnswerClaim
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		claim, err := a.answerClaims.Get(ctx, tx, itemID.String())
+		if err != nil {
+			if isNotFound(err) {
+				return nil
+			}
+			return errors.Wrap(ctx, err, "get answer claim failed")
+		}
+		result = claim
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // answerForConsumption reads the item and validates the claim/consume premise:
 // the item exists, carries an answer, and that answer is the generation the
 // caller names.

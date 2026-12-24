@@ -160,7 +160,7 @@ func (c *paneCarrier) typeIntoDtach(
 	); verdict != "" {
 		return verdict, why
 	}
-	if verdict, why = c.dtachPendingLineVerdict(delivery, line, bare, short); verdict != "" {
+	if verdict, why = c.dtachPendingLineVerdict(ctx, delivery, line, bare, short); verdict != "" {
 		return verdict, why
 	}
 	if verdict, why = dtachComposerGuard(short, obs, false, line); verdict != "" {
@@ -249,6 +249,7 @@ func (c *paneCarrier) dtachSubmitOwnLine(
 // once the transcript is past the lag window (otherwise a bare marker would
 // dead-end every later attempt).
 func (c *paneCarrier) dtachPendingLineVerdict(
+	ctx context.Context,
 	delivery *PaneDelivery,
 	line string,
 	bare bool,
@@ -258,6 +259,18 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 		return "", ""
 	}
 	if !bare {
+		// ⚠️ A line this process typed and never sent an Enter for was never
+		// submitted: its absence from the composer and the transcript proves
+		// non-delivery, so the marker is cleared and the next attempt types it
+		// again instead of the answer ending as sent_unrecorded.
+		if delivery.PendingEnterKnown && !delivery.PendingEnterSent {
+			delivery.clearPending()
+			c.clearSubmitIntent(ctx, delivery)
+			c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
+			return DeliveryRetry, "dtach session " + short +
+				" no longer holds the typed line and the transcript does not show it — " +
+				"no Enter sent"
+		}
 		return DeliveryRetry, "dtach session " + short +
 			" no longer holds the typed line and the transcript does not show it — " +
 			"delivery uncertain"
@@ -439,6 +452,8 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	delivery.PendingEnterSent = false
+	delivery.PendingEnterKnown = true
 	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
 	// no intent loses the evidence of whether Enter was sent if the process dies.
 	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
@@ -563,6 +578,8 @@ func (c *paneCarrier) dtachSubmit(
 		if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
 			return verdict, why
 		}
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterKnown = true
 		if err := dd.DtachSendText(ctx, socket, "\r"); err != nil {
 			glog.V(2).Infof(
 				"carrier=dtach-enter item=%s session=%s error=%v", delivery.StoreItemID, short, err,

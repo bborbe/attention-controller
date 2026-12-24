@@ -41,6 +41,13 @@ const (
 	// case short without reading the board more often than the managers already
 	// do.
 	QuestionReconcileDefaultInterval = libtime.Duration(15 * time.Second)
+
+	// PointerDeliveryFallback is how long a pointer-ready held answer stays
+	// deliverable without a claim or consumption receipt before the reconcile
+	// closes it failed_closed with its one notice. It is above the longest
+	// hook-continued chain measured in the fleet's transcripts (3,565.8 s ≈ 59.4
+	// min; p95 142 s) and below the 24 h session-ended bound.
+	PointerDeliveryFallback = 2 * time.Hour
 )
 
 // QuestionReconcileStore is the slice of the attention store this job reads and
@@ -236,6 +243,9 @@ func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bo
 	// question may read closed after the restart) may close it.
 	if j.heldAnswerOwnedByLiveSession(ctx, item) {
 		return false, false
+	}
+	if candidate, didClose := j.reconcilePointerFallback(ctx, item); candidate {
+		return candidate, didClose
 	}
 	if candidate, didClose := j.reconcileEndedWait(ctx, item); candidate {
 		return candidate, didClose
@@ -433,8 +443,25 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		// The record names this question as the last one that closed, so the card
 		// is retired with the more precise reason.
 		reason = QuestionClosedCloseReason
+		if read.Closed.By == "moved-on" {
+			// ⚠️ The operator's own newer prompt ended the question: the click had
+			// no effect on purpose, so the card says so with this reason instead
+			// of waiting on an answer that will never arrive (SC3). The reconciler
+			// runs every 15 s, so the reason lands well inside the one-minute bound.
+			reason = MovedOnCloseReason
+		}
 	}
 	if heldCard(item) {
+		if reason == MovedOnCloseReason {
+			return j.closeHeldUndelivered(ctx, item, reason)
+		}
+		// ⚠️ The Stop-hook pointer route delivers a held answer at the next turn
+		// boundary — the turn that ended the question is exactly when the hook
+		// runs — so the card stays OPEN and pointer-ready instead of being closed
+		// as undeliverable. It is bounded by reconcilePointerFallback (2 h).
+		if PointerReady(item) {
+			return true, false
+		}
 		return j.closeHeldUndelivered(ctx, item, reason)
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
@@ -460,6 +487,65 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		questionReconcileJobName, item.ItemID, item.QuestionID, reason,
 	)
 	return true, true
+}
+
+// reconcilePointerFallback closes a pointer-ready held card no Stop hook has
+// claimed or consumed within PointerDeliveryFallback (2 h). A claim or a
+// consumption receipt means the pointer route is delivering or delivered it,
+// so the card is left to that route.
+func (j *questionReconcileJob) reconcilePointerFallback(
+	ctx context.Context,
+	item Item,
+) (bool, bool) {
+	if !heldCard(item) || !PointerReady(item) || item.AnsweredAt == nil {
+		return false, false
+	}
+	// ⚠️ The session-ended wait owns a card whose session is gone (or came back
+	// and has its return grace): the 2 h pointer fallback applies only to a card
+	// whose session is still live and never ended.
+	if item.SessionEndedAt != nil || item.SessionReturnedAt != nil {
+		return false, false
+	}
+	if j.liveness != nil {
+		sessionID := itemSessionIDOf(item)
+		if sessionID == "" || !j.liveness.IsLive(ctx, sessionID) {
+			return false, false
+		}
+	}
+	if j.clock.Now().Time().Before(
+		item.AnsweredAt.Time().Add(PointerDeliveryFallback),
+	) {
+		return false, false
+	}
+	if j.pointerClaimedOrConsumed(ctx, item) {
+		return false, false
+	}
+	return j.closeHeldUndelivered(ctx, item, QuestionClosedCloseReason)
+}
+
+// pointerClaimedOrConsumed reports whether the pointer route holds a live claim
+// on the item's current answer or a consumption receipt for it. The store
+// reads are optional: a fake that implements neither answers false.
+func (j *questionReconcileJob) pointerClaimedOrConsumed(ctx context.Context, item Item) bool {
+	if consumer, ok := j.store.(answerConsumptionReader); ok {
+		receipt, err := consumer.AnswerConsumptionFor(ctx, item.ItemID)
+		if err == nil && receipt != nil && receipt.AnswerID == item.AnswerID {
+			return true
+		}
+	}
+	if reader, ok := j.store.(answerClaimReader); ok {
+		claim, err := reader.AnswerClaimFor(ctx, item.ItemID)
+		if err == nil && claim != nil && claim.AnswerID == item.AnswerID &&
+			claim.Live(j.clock.Now()) {
+			return true
+		}
+	}
+	return false
+}
+
+// answerConsumptionReader is the optional store read for the pointer fallback.
+type answerConsumptionReader interface {
+	AnswerConsumptionFor(ctx context.Context, itemID ItemID) (*AnswerConsumption, error)
 }
 
 // closeHeldUndelivered closes a held card through the question-ended
