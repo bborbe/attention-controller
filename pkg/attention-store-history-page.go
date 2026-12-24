@@ -98,6 +98,15 @@ func (a *attentionStore) HistoryJSON(
 	if err := a.ensureHistoryIndex(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "ensure history index failed")
 	}
+	// ⚠️ A time-narrowed read runs on the answered-at index, whose one-time lazy
+	// build happens here — BEFORE the page cache/flight, so a caller arriving
+	// mid-build gets ErrAnsweredAtIndexBuilding (retryable) instead of waiting on
+	// the builder or being served a partial page.
+	if newHistoryMatcher(filters).hasAnsweredRange() {
+		if err := a.ensureAnsweredAtIndex(ctx); err != nil {
+			return nil, errors.Wrap(ctx, err, "ensure answered-at index failed")
+		}
+	}
 	if offset < 0 {
 		offset = 0
 	}
@@ -211,26 +220,39 @@ func (a *attentionStore) collectHistoryPageJSON(
 	body.WriteByte('[')
 	wrote := 0
 	var validUntil libtime.DateTime
+	visit := func(item Item, raw []byte) error {
+		if wrote > 0 {
+			body.WriteByte(',')
+		}
+		if raw != nil {
+			// The stored index value is already the JSON the page serves.
+			body.Write(raw)
+			wrote++
+			return nil
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return errors.Wrap(ctx, err, "marshal history item failed")
+		}
+		body.Write(encoded)
+		wrote++
+		return nil
+	}
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		var walkErr error
+		if filter.hasAnsweredRange() {
+			validUntil, walkErr = a.walkAnsweredAtPage(ctx, tx, limit, offset, filter, visit)
+			return walkErr
+		}
 		validUntil, walkErr = a.walkHistoryPage(
 			ctx,
 			tx,
 			limit,
 			offset,
-			filter,
-			func(item Item) error {
-				if wrote > 0 {
-					body.WriteByte(',')
-				}
-				encoded, err := json.Marshal(item)
-				if err != nil {
-					return errors.Wrap(ctx, err, "marshal history item failed")
-				}
-				body.Write(encoded)
-				wrote++
-				return nil
+			func(ctx context.Context, it libkv.Item) (Item, []byte, bool, error) {
+				return historyPageRow(ctx, it, filter)
 			},
+			visit,
 		)
 		return walkErr
 	})
@@ -264,8 +286,8 @@ func (a *attentionStore) walkHistoryPage(
 	tx libkv.Tx,
 	limit int,
 	offset int,
-	filter historyMatcher,
-	visit func(Item) error,
+	row func(context.Context, libkv.Item) (Item, []byte, bool, error),
+	visit func(Item, []byte) error,
 ) (libtime.DateTime, error) {
 	bucket, err := tx.Bucket(ctx, attentionHistoryIndexBucketName)
 	if err != nil {
@@ -298,7 +320,7 @@ func (a *attentionStore) walkHistoryPage(
 		if string(it.Item().Key()) == historyIndexMarkerKey {
 			continue
 		}
-		item, keep, err := filter.decode(ctx, it.Item())
+		item, raw, keep, err := row(ctx, it.Item())
 		if err != nil {
 			return libtime.DateTime{}, err
 		}
@@ -329,12 +351,49 @@ func (a *attentionStore) walkHistoryPage(
 		if historyPageFull(limit, kept) {
 			break
 		}
-		if err := visit(item); err != nil {
+		if err := visit(item, raw); err != nil {
 			return libtime.DateTime{}, err
 		}
 		kept++
 	}
 	return horizon, nil
+}
+
+// historyPageRow reads one history index row for the walk. The unfiltered walk
+// reads only the fields the page needs (state and expiry) and keeps the raw
+// JSON value for the visitor; a filtered walk decodes the full Item so the
+// matcher can compare every field.
+func historyPageRow(
+	ctx context.Context,
+	it libkv.Item,
+	filter historyMatcher,
+) (Item, []byte, bool, error) {
+	if filter.narrows() {
+		item, keep, err := filter.decode(ctx, it)
+		if err != nil {
+			return Item{}, nil, false, err
+		}
+		return item, nil, keep, nil
+	}
+	item, raw, err := historyIndexEntryFast(ctx, it)
+	if err != nil {
+		return Item{}, nil, false, err
+	}
+	return item, raw, true, nil
+}
+
+// historyPageFullRow decodes one history index row in full. HistoryEach folds
+// the whole Item, so it cannot take the metadata-only fast path the JSON page
+// walk uses.
+func historyPageFullRow(
+	ctx context.Context,
+	it libkv.Item,
+) (Item, []byte, bool, error) {
+	item, err := decodeHistoryIndexEntry(ctx, it)
+	if err != nil {
+		return Item{}, nil, false, err
+	}
+	return item, nil, true, nil
 }
 
 // historyPageRowExpired reports whether the row is History's one narrowing: an

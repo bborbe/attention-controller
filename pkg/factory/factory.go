@@ -280,6 +280,18 @@ func CreateAttentionFlagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionFlagHandler(store)
 }
 
+// CreateAttentionClaimAnswerHandler creates the handler a producer calls to
+// claim the item's current answer generation.
+func CreateAttentionClaimAnswerHandler(store pkg.AttentionStore) http.Handler {
+	return handler.NewAttentionClaimAnswerHandler(store)
+}
+
+// CreateAttentionConsumeAnswerHandler creates the handler a producer calls to
+// consume the claimed answer and settle the card.
+func CreateAttentionConsumeAnswerHandler(store pkg.AttentionStore) http.Handler {
+	return handler.NewAttentionConsumeAnswerHandler(store)
+}
+
 // CreateAttentionRetryDeliveryHandler creates the handler that re-evaluates
 // delivery and resets the retry schedule for the current answer generation; it
 // never re-posts the answer.

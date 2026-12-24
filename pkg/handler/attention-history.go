@@ -12,6 +12,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
+	libtime "github.com/bborbe/time"
 
 	"github.com/bborbe/attention-controller/pkg"
 )
@@ -49,6 +50,15 @@ const (
 	// filter, and a value that is neither is a 400 — a typo must not silently
 	// return the whole store to a caller that believes it asked for rated rows.
 	historyRatedParam = "rated"
+
+	// historyAnsweredFromParam and historyAnsweredToParam narrow the page to
+	// items whose `answered_at` falls inside an inclusive time range
+	// (`?answered_at_from=2026-12-01T00:00:00Z&answered_at_to=2026-12-08T00:00:00Z`).
+	// Both are ISO-8601 and additive to every existing parameter; an unanswered
+	// item never matches. A present-but-unparseable value is a 400, like every
+	// other typed parameter here.
+	historyAnsweredFromParam = "answered_at_from"
+	historyAnsweredToParam   = "answered_at_to"
 
 	// historyDefaultLimit bounds the response when the caller names no limit.
 	//
@@ -125,13 +135,33 @@ func NewAttentionHistoryHandler(store pkg.AttentionStore) http.Handler {
 				if err != nil {
 					return err
 				}
+				answeredFrom, err := historyTimeParam(ctx, req, historyAnsweredFromParam)
+				if err != nil {
+					return err
+				}
+				answeredTo, err := historyTimeParam(ctx, req, historyAnsweredToParam)
+				if err != nil {
+					return err
+				}
 				body, err := store.HistoryJSON(ctx, limit, offset, pkg.HistoryFilter{
 					Producers:      historyProducers(req),
 					DedupKeyPrefix: pkg.DedupKey(req.URL.Query().Get(historyDedupPrefixParam)),
 					RatedOnly:      ratedOnly,
 					RequestID:      req.URL.Query().Get(historyRequestIDParam),
+					AnsweredFrom:   answeredFrom,
+					AnsweredTo:     answeredTo,
 				})
 				if err != nil {
+					// ⚠️ The answered-at index builds lazily; a caller arriving
+					// mid-build gets 503 + Retry-After rather than a partial page.
+					if errors.Is(err, pkg.ErrAnsweredAtIndexBuilding) {
+						resp.Header().Set("Retry-After", "2")
+						return libhttp.WrapWithCode(
+							errors.Wrap(ctx, err, "history failed"),
+							pkg.ErrorCodeUnavailable,
+							http.StatusServiceUnavailable,
+						)
+					}
 					return libhttp.WrapWithCode(
 						errors.Wrap(ctx, err, "history failed"),
 						libhttp.ErrorCodeInternal,
@@ -168,6 +198,32 @@ func historyProducers(req *http.Request) []pkg.ProducerID {
 		}
 	}
 	return producers
+}
+
+// historyTimeParam reads one ISO-8601 time query parameter, returning nil when
+// it is absent.
+//
+// ⚠️ Like historyIntParam and historyBoolParam, a present-but-unparseable value
+// is a 400 rather than a fallback. Falling back would answer a typo with the
+// whole store while the caller believes it asked for one answered window.
+func historyTimeParam(
+	ctx context.Context,
+	req *http.Request,
+	name string,
+) (*libtime.DateTime, error) {
+	raw := req.URL.Query().Get(name)
+	if raw == "" {
+		return nil, nil
+	}
+	parsed, err := libtime.ParseDateTime(ctx, raw)
+	if err != nil {
+		return nil, libhttp.WrapWithCode(
+			errors.Wrapf(ctx, err, "parse %s failed", name),
+			libhttp.ErrorCodeValidation,
+			http.StatusBadRequest,
+		)
+	}
+	return parsed, nil
 }
 
 // historyBoolParam reads one boolean query parameter, returning false when it is

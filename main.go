@@ -60,7 +60,7 @@ type application struct {
 	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
 	// on stdout, re-arming the pending-delivery entries of the unconsumed ones.
 	// Off by default; the operator runs it once before bulk redelivery.
-	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"             env:"RECONCILE_BACKLOG"             usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones" default:"false"`
+	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"           env:"RECONCILE_BACKLOG"           usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones"                                 default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -698,6 +698,27 @@ func (a *application) createAttentionStore(
 		ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks, sessionRecords),
 	)
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
+	// ⚠️ The transcript evidence is attached only outside probe mode: an
+	// isolated probe must read nothing outside its own datadir, and its temp
+	// transcript root holds no session.
+	if !a.ProbeMode {
+		transcriptRoot, resolveErr := defaultTranscriptRoot(ctx)
+		if resolveErr != nil {
+			glog.Warningf(
+				"resolve transcript root for question-ended checker failed: %v",
+				resolveErr,
+			)
+		} else {
+			options = append(options, pkg.WithQuestionEndedChecker(
+				pkg.NewQuestionTranscriptChecker(
+					pkg.NewTranscriptReaderWithStatCache(
+						transcriptRoot, libtime.NewCurrentDateTime(),
+					),
+					livenessChecker,
+				),
+			))
+		}
+	}
 	return pkg.NewAttentionStore(
 		db,
 		pkg.NewItemIDGenerator(),
@@ -1328,7 +1349,7 @@ func (a *application) createHTTPServer(
 		// arms a test host happens to enable: the watcher reaper filled a
 		// capacity of twenty on the live board while every narrower test host
 		// started fine (deploy rolled back, 2026-11-20).
-		runner := run.NewConcurrentRunner(26)
+		runner := run.NewConcurrentRunner(27)
 		defer runner.Close()
 
 		// The board listener itself is NOT a runner slot: it was bound before
@@ -1396,7 +1417,7 @@ func (a *application) addMaintenanceJobs(
 	if !a.ProbeMode {
 		runner.Add(ctx, sessionHeartbeatStore.Run)
 	}
-	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore); err != nil {
+	if err := a.addSessionRecordJobs(ctx, runner, store, sessionRecordStore, liveness); err != nil {
 		return err
 	}
 	return a.addInProcessJobs(
@@ -1493,12 +1514,16 @@ func (a *application) addInProcessJobs(
 	// ⚠️ The engine script, the write script and the state directory are the
 	// paths the launchd job used, resolved by the constructor: an unresolvable
 	// home directory is an error rather than a job armed on a guessed path, which
-	// would check nothing and look exactly like a healthy fleet.
-	fleetDigestNotify, err := pkg.NewDefaultFleetDigestNotifyJob(ctx)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create fleet digest notify job failed")
+	// would check nothing and look exactly like a healthy fleet. The write script
+	// lives inside the vault, so the job exists only where a vault directory is
+	// configured — the cluster store sets VAULT_DIR empty.
+	if a.VaultDir != "" {
+		fleetDigestNotify, err := pkg.NewDefaultFleetDigestNotifyJob(ctx, a.VaultDir)
+		if err != nil {
+			return errors.Wrap(ctx, err, "create fleet digest notify job failed")
+		}
+		runner.Add(ctx, fleetDigestNotify)
 	}
-	runner.Add(ctx, fleetDigestNotify)
 
 	// ⚠️ The prod kubeconfig and the state directory are the paths the launchd
 	// job used, resolved by the constructor: an unresolvable home directory is an
@@ -1516,16 +1541,20 @@ func (a *application) addInProcessJobs(
 	// constructor: an unresolvable home directory is an error rather than a job
 	// armed on a guessed path, which would tick nothing and look exactly like a
 	// quiet pass. The gate's rules stay in the Personal vault and ~/.claude —
-	// only the 3600 s lifecycle moves in here.
-	sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
-		ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName),
-		vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
-		a.SweepGateStateDir,
-	)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create sweep gate notify job failed")
+	// only the 3600 s lifecycle moves in here. The write script lives inside the
+	// vault and the subjects carry the vault's path, so the job exists only where
+	// a vault directory is configured — the cluster store sets VAULT_DIR empty.
+	if a.VaultDir != "" {
+		sweepGateNotify, err := pkg.NewDefaultSweepGateNotifyJob(
+			ctx, a.vaultPages(), vaultName(a.VaultDir, a.VaultName), a.VaultDir,
+			vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret), store,
+			a.SweepGateStateDir,
+		)
+		if err != nil {
+			return errors.Wrap(ctx, err, "create sweep gate notify job failed")
+		}
+		runner.Add(ctx, sweepGateNotify)
 	}
-	runner.Add(ctx, sweepGateNotify)
 
 	// The unforwarded-closers check is in-process for the fleet-digest reason:
 	// what moves is only the tick. It re-reads state this process already owns
@@ -1602,7 +1631,16 @@ func (a *application) addAttentionWatcherJobs(
 	)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
-		sessionRecords,
+		sessionRecords, pkg.NewTranscriptReader(transcriptRoot),
+	)
+	// The gate-bind job binds a HELD permission card once its own park
+	// registers, and closes it with a reason when the park never appears within
+	// the card's bound.
+	runner.Add(
+		ctx,
+		pkg.NewGateBindJob(
+			store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval,
+		),
 	)
 
 	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)
@@ -1618,6 +1656,7 @@ func (a *application) addAttentionWatcherJobs(
 		writer,
 		pkg.MenuAnswerInterval,
 		pkg.WithMenuAnswerHeadlessDelivery(headless),
+		pkg.WithMenuAnswerSocketDelivery(pkg.NewMenuSocketDeliverer(writer, pkg.DefaultMenuSocketStateDir())),
 		pkg.WithMenuAnswerSignaller(signaller),
 	).Run)
 	// ⚠️ An empty wrapper URL leaves the arm unregistered rather than failing

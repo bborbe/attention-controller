@@ -57,6 +57,21 @@ var _ = Describe("Client", func() {
 		// parameter it does not know, so an empty value is still a value.
 		Expect(query.Has("updated_since")).To(BeFalse())
 		Expect(query.Has("fresh")).To(BeFalse())
+		Expect(query.Has("fields")).To(BeFalse())
+	})
+
+	It("sends the fields projection as a comma-joined parameter", func() {
+		client := vaultapi.NewClient(server.URL, "")
+		_, err := client.ListTasks(ctx, vaultapi.TaskFilter{
+			Vault:  "private-personal",
+			Fields: []string{"path", "status"},
+		})
+		Expect(err).To(BeNil())
+
+		Expect(requests).To(HaveLen(1))
+		query := requests[0].URL.Query()
+		Expect(query.Get("fields")).To(Equal("path,status"))
+		Expect(query.Get("vault")).To(Equal("private-personal"))
 	})
 
 	It("sends no filter parameters when the filter is empty", func() {

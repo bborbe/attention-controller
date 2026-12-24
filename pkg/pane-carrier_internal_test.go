@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -18,6 +19,15 @@ import (
 // fakePaneWriter is a scripted PaneTextWriter.
 type fakePaneWriter struct {
 	sessionTTY map[string]string
+	// sessionTTYStates scripts SessionTTYLookup's state per session.
+	sessionTTYStates map[string]SessionTTYState
+	// sessionTTYLookupFn, when set, scripts SessionTTYLookup per call so a
+	// spec can model a failing lookup that succeeds on retry.
+	sessionTTYLookupFn    func(sessionID string, call int) (string, SessionTTYState)
+	sessionTTYLookupCalls map[string]int
+	// sessionTTYLookupMu guards the per-call counter; concurrent delivery
+	// attempts can look up two sessions at once.
+	sessionTTYLookupMu sync.Mutex
 	// sessionPanes scripts the wrapper's session→pane resolver.
 	sessionPanes map[string]SessionPaneResult
 	entries      map[string]SessionEntry
@@ -186,6 +196,42 @@ func (f *fakePaneWriter) ListPanes(_ context.Context) (map[int]Pane, error) {
 
 func (f *fakePaneWriter) SessionTTY(_ context.Context, sessionID string) string {
 	return f.sessionTTY[sessionID]
+}
+
+// sessionTTYStates scripts SessionTTYLookup's state per session. An absent
+// entry derives the state from sessionTTY: a tty is found, empty is no
+// terminal.
+func (f *fakePaneWriter) SessionTTYLookup(
+	_ context.Context,
+	sessionID string,
+) (string, SessionTTYState) {
+	if f.sessionTTYLookupFn != nil {
+		f.sessionTTYLookupMu.Lock()
+		if f.sessionTTYLookupCalls == nil {
+			f.sessionTTYLookupCalls = map[string]int{}
+		}
+		f.sessionTTYLookupCalls[sessionID]++
+		call := f.sessionTTYLookupCalls[sessionID]
+		f.sessionTTYLookupMu.Unlock()
+		return f.sessionTTYLookupFn(sessionID, call)
+	}
+	tty := f.sessionTTY[sessionID]
+	if state, ok := f.sessionTTYStates[sessionID]; ok {
+		return tty, state
+	}
+	if tty == "" {
+		return "", SessionTTYNoTerminal
+	}
+	return tty, SessionTTYFound
+}
+
+// ttyLookupCalls reads the per-session call counter under the same lock the
+// lookup increments it with, so a spec polling it while the background retry
+// loop runs is race-free.
+func (f *fakePaneWriter) ttyLookupCalls(sessionID string) int {
+	f.sessionTTYLookupMu.Lock()
+	defer f.sessionTTYLookupMu.Unlock()
+	return f.sessionTTYLookupCalls[sessionID]
 }
 
 func (f *fakePaneWriter) SessionPane(_ context.Context, sessionID string) SessionPaneResult {
@@ -414,16 +460,19 @@ var _ = Describe("pane carrier", func() {
 			writer.composer = map[int]ComposerState{17: ComposerEmpty}
 		})
 
-		It("resolves through the wrapper session pane when the claude tty differs from the pane tty", func() {
-			writer.sessionPanes = map[string]SessionPaneResult{
-				sessionID: {PaneID: 17, Found: true},
-			}
-			verdict, pane, reason := carrier.Locate(ctx, delivery)
-			Expect(verdict).To(Equal(DeliveryOK))
-			Expect(pane).To(Equal(17))
-			Expect(reason).To(ContainSubstring("via the wrapper session pane"))
-			Expect(delivery.Pane).To(Equal(17))
-		})
+		It(
+			"resolves through the wrapper session pane when the claude tty differs from the pane tty",
+			func() {
+				writer.sessionPanes = map[string]SessionPaneResult{
+					sessionID: {PaneID: 17, Found: true},
+				}
+				verdict, pane, reason := carrier.Locate(ctx, delivery)
+				Expect(verdict).To(Equal(DeliveryOK))
+				Expect(pane).To(Equal(17))
+				Expect(reason).To(ContainSubstring("via the wrapper session pane"))
+				Expect(delivery.Pane).To(Equal(17))
+			},
+		)
 
 		It("refuses on the claude tty when the wrapper resolves no pane", func() {
 			writer.sessionPanes = map[string]SessionPaneResult{

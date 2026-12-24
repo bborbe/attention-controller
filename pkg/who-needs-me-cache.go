@@ -349,7 +349,12 @@ func (c *whoNeedsMeCaches) taskStatuses(
 		}
 		return entry.statuses, true
 	}
-	items, err := c.client.ListTasks(ctx, vaultapi.TaskFilter{Vault: c.vaultName})
+	// Only path and status are read below; projecting the list to those two
+	// fields keeps the rest of each task row off the wire and out of the decode.
+	items, err := c.client.ListTasks(ctx, vaultapi.TaskFilter{
+		Vault:  c.vaultName,
+		Fields: []string{"path", "status"},
+	})
 	if err != nil {
 		glog.V(2).Infof("who-needs-me: list tasks failed: %v", err)
 		c.mu.Lock()

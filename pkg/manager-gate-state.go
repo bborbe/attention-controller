@@ -12,6 +12,8 @@ import (
 	stderrors "errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/bborbe/errors"
 	"github.com/golang/glog"
@@ -61,19 +63,6 @@ func managerLoadPrevState(path string) (map[string]string, bool) {
 	return prev, true
 }
 
-// managerLoadParkAges reads a park-age file. ok is false when the file is
-// absent or unreadable, exactly as managerLoadPrevState.
-func managerLoadParkAges(path string) (map[string]managerParkAge, bool) {
-	var ages map[string]managerParkAge
-	if !managerLoadJSON(path, &ages) {
-		return nil, false
-	}
-	if ages == nil {
-		ages = map[string]managerParkAge{}
-	}
-	return ages, true
-}
-
 // managerLoadJSON decodes one file into value, reporting whether it was
 // readable AND parseable.
 //
@@ -96,6 +85,111 @@ func managerLoadJSON(path string, value interface{}) bool {
 		return false
 	}
 	return true
+}
+
+// managerGateReadFile is the file read the state cache performs; a test seam so
+// a spec can count how many state files were re-read.
+var managerGateReadFile = os.ReadFile
+
+// managerGateFileCache caches one state file's bytes against the (size, mtime)
+// stamp it was read at, so a pass whose file did not change re-reads no file.
+//
+// ⚠️ An absent file is cached too: the wake pass reads one state file per
+// manager per pass, and a manager whose state file has not been written yet
+// would otherwise stat and miss it on every pass.
+type managerGateFileCache struct {
+	mu      sync.Mutex
+	entries map[string]managerGateFileEntry
+}
+
+type managerGateFileEntry struct {
+	exists bool
+	size   int64
+	mtime  time.Time
+	body   []byte
+	ok     bool
+}
+
+// load returns the file's bytes, re-reading only when its stamp moved. ok is
+// false for an absent or unreadable file.
+func (c *managerGateFileCache) load(path string) ([]byte, bool) {
+	info, err := os.Stat(path)
+	stamp := managerGateFileEntry{}
+	if err == nil {
+		stamp.exists = true
+		stamp.size = info.Size()
+		stamp.mtime = info.ModTime()
+	}
+	c.mu.Lock()
+	entry, found := c.entries[path]
+	c.mu.Unlock()
+	if found && entry.exists == stamp.exists &&
+		entry.size == stamp.size && entry.mtime.Equal(stamp.mtime) {
+		return entry.body, entry.ok
+	}
+	body, readErr := managerGateReadFile(path)
+	if readErr != nil {
+		if stderrors.Is(readErr, os.ErrNotExist) {
+			glog.V(2).Infof("job=manager-gate action=state_absent path=%s", path)
+			// An absent file is a stable state, cached like a read: the next
+			// pass that still finds it absent re-reads nothing.
+			c.mu.Lock()
+			if c.entries == nil {
+				c.entries = map[string]managerGateFileEntry{}
+			}
+			c.entries[path] = stamp
+			c.mu.Unlock()
+			return nil, false
+		}
+		// ⚠️ A read failure that is NOT absence is transient (an I/O error, a
+		// permission blip): never cache it, so the next pass retries the read.
+		glog.Warningf("job=manager-gate action=state_unreadable path=%s error=%v", path, readErr)
+		return nil, false
+	}
+	entry = stamp
+	entry.body = body
+	entry.ok = true
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = map[string]managerGateFileEntry{}
+	}
+	c.entries[path] = entry
+	c.mu.Unlock()
+	return entry.body, entry.ok
+}
+
+// loadPrevState is managerLoadPrevState through the tracker's file cache.
+func (t *managerGateTracker) loadPrevState(path string) (map[string]string, bool) {
+	body, ok := t.files.load(path)
+	if !ok {
+		return nil, false
+	}
+	var prev map[string]string
+	if err := json.Unmarshal(body, &prev); err != nil {
+		glog.Warningf("job=manager-gate action=state_corrupt path=%s error=%v", path, err)
+		return nil, false
+	}
+	if prev == nil {
+		prev = map[string]string{}
+	}
+	return prev, true
+}
+
+// loadParkAges is managerLoadParkAges through the tracker's file cache.
+func (t *managerGateTracker) loadParkAges(path string) (map[string]managerParkAge, bool) {
+	body, ok := t.files.load(path)
+	if !ok {
+		return nil, false
+	}
+	var ages map[string]managerParkAge
+	if err := json.Unmarshal(body, &ages); err != nil {
+		glog.Warningf("job=manager-gate action=state_corrupt path=%s error=%v", path, err)
+		return nil, false
+	}
+	if ages == nil {
+		ages = map[string]managerParkAge{}
+	}
+	return ages, true
 }
 
 // managerSaveState writes prev atomically: a sibling .tmp file, then os.Rename.

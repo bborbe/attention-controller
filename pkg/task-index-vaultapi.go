@@ -405,6 +405,8 @@ func (t *taskIndex) listTopics(ctx context.Context) ([]vaultapi.TopicItem, bool)
 
 // lastBuildTime returns when the serving index was built.
 func (t *taskIndex) lastBuildTime() libtime.DateTime {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.builtAt
 }
 
@@ -464,7 +466,18 @@ func (t *taskIndex) refreshFromAPI(ctx context.Context) {
 	// The second waiter re-checks the window under the lock and returns, so the
 	// single flight costs one extra clock read rather than a duplicated read of
 	// the vault.
-	t.refreshMu.Lock()
+	//
+	// ⚠️ Only a caller with NOTHING to serve waits. Once an index is published, a
+	// caller that finds a refresh running returns and serves that index: it is at
+	// most one refresh older. Queueing here instead made every board read wait out
+	// someone else's vault read (sampled 2026-12-23: 53 of about 119 board-read
+	// samples sat on this lock, in reads of 5 to 24 s).
+	if !t.refreshMu.TryLock() {
+		if !t.lastBuildTime().Time().IsZero() {
+			return
+		}
+		t.refreshMu.Lock()
+	}
 	defer t.refreshMu.Unlock()
 	if !t.refreshDue() {
 		return
@@ -526,7 +539,7 @@ func (t *taskIndex) markResynced() {
 // failure to one retry per window, exactly as a success is bounded.
 func (t *taskIndex) refreshDue() bool {
 	now := t.currentDateTimeGetter.Now().Time()
-	if built := t.builtAt.Time(); !built.IsZero() &&
+	if built := t.lastBuildTime().Time(); !built.IsZero() &&
 		now.Sub(built) < vaultAPIIndexRefreshWindow.Duration() {
 		return false
 	}

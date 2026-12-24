@@ -13,6 +13,8 @@ import (
 
 	"github.com/bborbe/errors"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 )
 
 // menuCancel is the menu's ONLY exit when nothing is picked: it offers no
@@ -485,6 +487,14 @@ func WithMenuAnswerHeadlessDelivery(headless HeadlessAnswerDeliverer) MenuAnswer
 	}
 }
 
+// WithMenuAnswerSocketDelivery sets the arm that carries an answer into a
+// dtach-attached session with no WezTerm pane.
+func WithMenuAnswerSocketDelivery(socket MenuSocketDeliverer) MenuAnswerOption {
+	return func(job *menuAnswerJob) {
+		job.socket = socket
+	}
+}
+
 // WithMenuAnswerSignaller sets the helper that emits the ANSWERED signal after
 // a card is delivered.
 func WithMenuAnswerSignaller(signaller AnsweredSignaller) MenuAnswerOption {
@@ -527,6 +537,7 @@ type menuAnswerJob struct {
 	locator     PaneLocator
 	writer      PaneTextWriter
 	headless    HeadlessAnswerDeliverer
+	socket      MenuSocketDeliverer
 	signaller   AnsweredSignaller
 	interval    time.Duration
 	keySettle   time.Duration
@@ -696,13 +707,7 @@ func (j *menuAnswerJob) deliver(
 			}
 			j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 		case DeliveryNoPane:
-			// ⚠️ A pane-less session is pane-less by construction — the normal
-			// shape for every headless `sdk-cli` worker — so the keys have nowhere
-			// to go. It used to settle quietly here, which recorded nothing and
-			// delivered nothing: the operator's answer was dropped and the worker
-			// re-asked the identical question. The wrapper owns that child's stdin,
-			// so the answer goes there instead.
-			j.deliverHeadless(ctx, item, progress, reason)
+			j.handleNoPane(ctx, item, progress, questions, reason, sessionID)
 		case DeliveryResolved:
 			// The gate was already gone when the arm looked. It DID pick the answer
 			// up, so an absent record would derive as "no arm ever attempted it",
@@ -720,8 +725,88 @@ func (j *menuAnswerJob) deliver(
 	case DeliveryRefuse:
 		j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 	default:
+		if strings.Contains(reason, "shows no open menu") && progress.cycles+1 >= j.maxCycles {
+			j.logPaneTail(ctx, pane, item)
+		}
 		j.retry(ctx, item, progress, reason, sessionID)
 	}
+}
+
+// logPaneTail logs the last lines of the pane when the arm is about to give up
+// reporting no open menu, with secret-shaped strings scrubbed. An open menu
+// read as closed cannot be explained without what the pane actually drew.
+func (j *menuAnswerJob) logPaneTail(ctx context.Context, pane int, item Item) {
+	text, ok := j.writer.Text(ctx, pane)
+	if !ok {
+		return
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=menu_pane_tail item=%s pane=%d tail=%q",
+		item.ItemID,
+		pane,
+		paneTail(text),
+	)
+}
+
+// paneTail returns the last lines of a pane's text, scrubbed.
+func paneTail(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > 10 {
+		lines = lines[len(lines)-10:]
+	}
+	return attnlog.ScrubDetail(strings.Join(lines, "\n"))
+}
+
+// handleNoPane carries an answer into a session with no pane: the dtach socket
+// route when the session is dtach-attached, else the headless arm.
+//
+// ⚠️ A pane-less session is pane-less by construction — the normal shape for
+// every headless `sdk-cli` worker — so the keys have nowhere to go. It used to
+// settle quietly here, which recorded nothing and delivered nothing: the
+// operator's answer was dropped and the worker re-asked the identical question.
+// The wrapper owns that child's stdin, so the answer goes there instead.
+//
+// A dtach-attached session with no WezTerm pane is the other shape: the menu is
+// visible in the attached terminal, so the socket arm types the pick through the
+// dtach socket after a winch verified-view capture.
+func (j *menuAnswerJob) handleNoPane(
+	ctx context.Context,
+	item Item,
+	progress *menuProgress,
+	questions []MenuQuestion,
+	reason, sessionID string,
+) {
+	if j.deliverSocket(ctx, item, progress, questions, sessionID) {
+		return
+	}
+	j.deliverHeadless(ctx, item, progress, reason)
+}
+
+// deliverSocket attempts the dtach socket route and reports whether it handled
+// the card (false when the session is not dtach-attached).
+func (j *menuAnswerJob) deliverSocket(
+	ctx context.Context,
+	item Item,
+	progress *menuProgress,
+	questions []MenuQuestion,
+	sessionID string,
+) bool {
+	if j.socket == nil {
+		return false
+	}
+	handled, verdict, socketReason := j.socket.Deliver(ctx, item, questions)
+	if !handled {
+		return false
+	}
+	switch verdict {
+	case DeliveryOK:
+		j.settle(ctx, item, progress, DeliveredOutcome, socketReason, sessionID)
+	case DeliveryRefuse:
+		j.settle(ctx, item, progress, FailedOutcome, socketReason, sessionID)
+	default:
+		j.retry(ctx, item, progress, socketReason, sessionID)
+	}
+	return true
 }
 
 // answerOnce sends the keys on the first cycle and only re-checks the close on

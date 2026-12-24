@@ -255,6 +255,39 @@ type AttentionStore interface {
 	// evidence; this method does not re-check the attempt trail.
 	SettleAnswer(ctx context.Context, itemID ItemID) (*Item, error)
 
+	// ClaimAnswer grants sessionID a lease on the item's current answer
+	// generation identified by answerID and returns the claim token together
+	// with the answer content it covers, both read in ONE transaction — so a
+	// lease can never name one answer generation while its content describes
+	// another. Concurrent claims yield exactly one lease; a repeated claim by
+	// the same session for the same generation returns the live lease. A claim
+	// whose answer id is not the item's current generation is refused
+	// (ErrAnswerSuperseded), as is one from a session other than the answer's
+	// target (ErrAnswerClaimSession).
+	ClaimAnswer(
+		ctx context.Context,
+		itemID ItemID,
+		answerID AnswerID,
+		sessionID string,
+	) (*AnswerClaimGrant, error)
+
+	// ConsumeAnswer records the durable consumption receipt for the claimed
+	// answer and settles the card — the item's open→answered transition and the
+	// pending-delivery entry's delivered state — in ONE transaction, so
+	// consumption and settlement can never diverge. Repeating a successful
+	// consume returns the previous receipt; a stale token, an expired lease, a
+	// missing claim or a superseded answer id is refused.
+	ConsumeAnswer(
+		ctx context.Context,
+		itemID ItemID,
+		answerID AnswerID,
+		claimToken string,
+	) (*AnswerConsumption, error)
+
+	// AnswerConsumptionFor returns the item's consumption receipt, or nil when
+	// the item has none. It is a read-only lookup.
+	AnswerConsumptionFor(ctx context.Context, itemID ItemID) (*AnswerConsumption, error)
+
 	// ReopenAfterFailedDelivery returns a card to the answerable set when its
 	// delivery ended undelivered while the question was still open.
 	//
@@ -503,6 +536,18 @@ type AttentionStore interface {
 	// reason must be a legal CloseReason; an empty one is rejected rather than
 	// stored, because this method exists only to record one.
 	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
+
+	// BindGate stamps the wrapper's pending-request id on a HELD permission card
+	// once its own park registers, clearing GateHeld so the card becomes
+	// answerable.
+	//
+	// ⚠️ It is first-write-wins and only touches an open, unanswered, held
+	// permission card: a card that already carries a request id, has been
+	// answered, or is closed is a no-op and returns (nil, nil), so a caller can
+	// tell a bind that landed from one that changed nothing. The caller has
+	// already proved the park is this card's by the exact tool_use_id and the
+	// full input, so this write only records the id — it never picks a park.
+	BindGate(ctx context.Context, itemID ItemID, requestID string) (*Item, error)
 
 	// CloseUndeliveredQuestionEnded closes a HELD card (open with answered_at
 	// set) whose question provably ended before its answer could be delivered.
@@ -973,6 +1018,11 @@ type PushRequest struct {
 	// session has parked at delivery time. Writing it at creation is what makes
 	// `expectRequestID` a check rather than a guess.
 	RequestID string `json:"request_id,omitempty"`
+	// GateHeld marks a permission card created without a matching wrapper park:
+	// it is queued behind another prompt of the same session and is not
+	// answerable until its park registers and binds it. Set by the hook-event
+	// ingest; stored as Item.GateHeld.
+	GateHeld bool `json:"gate_held,omitempty"`
 	// QuestionID is the stable id of the question this card stands for — the
 	// same value the session record carries as `question.id`.
 	//
@@ -988,6 +1038,11 @@ type PushRequest struct {
 	// ⚠️ Without this field on the REQUEST the declaration never reaches the
 	// store at all — the same silent drop `Risk` and `AskedAt` document.
 	WorkerMode WorkerMode `json:"worker_mode,omitempty"`
+	// fullPayload is the uncut card text the in-process event ingest sink read
+	// from the producer's event record, carried only for the permission-tier
+	// classifier. It is unexported so no producer can set it over the HTTP push
+	// API (encoding/json ignores it); the stored Payload stays the cut card text.
+	fullPayload Payload
 }
 
 // Validate returns an error when the declaration violates the schema's rules
@@ -1198,4 +1253,16 @@ type HistoryFilter struct {
 	// gate, and a prefix match would answer a lookup for `dnfc19wabg5s` with
 	// `dnfc19wabg5s2` as well.
 	RequestID string
+	// AnsweredFrom keeps items whose `answered_at` is at or after this instant
+	// (inclusive). An unanswered item carries no `answered_at` and never matches
+	// a time-narrowed read. Absent means unbounded on the lower side.
+	AnsweredFrom *libtime.DateTime
+	// AnsweredTo keeps items whose `answered_at` is at or before this instant
+	// (inclusive). Absent means unbounded on the upper side.
+	//
+	// ⚠️ The pair is what lets a caller read one answered window without walking
+	// the whole creation-ordered history: the read walks the answered_at index
+	// instead, so a card created long before the window but answered inside it is
+	// still returned.
+	AnsweredTo *libtime.DateTime
 }

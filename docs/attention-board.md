@@ -155,6 +155,23 @@ condition.
 nothing — the ordering is a property of this page's rendering, which is the
 boundary the schema page draws.
 
+## The row cache
+
+`GET /api/1.0/attention/board` carries each row's rendered `pkg.BoardItem`
+over from the previous read when everything the row derives from is unchanged
+(`pkg/handler/attention-board-read-cache.go`). The cache is held by the board
+read handler (one per process, like the stream's `boardRenderer`) and compares
+each row's input on every read — the item, its resolved provenance, the
+delivery report, the pending-delivery record, the live claim and the resolved
+subject page. An input that differs rebuilds that row; an unchanged board
+builds zero rows and serves the same response bytes an uncached build renders.
+The cache is pruned to the current board's items on every read.
+
+⚠️ Provenance and the store's delivery/pending reads still run on every read,
+because a changed session or provenance state, or a newly answered card, must
+appear on the next read exactly as it does without the cache; only the row
+building (`newBoardRow`, including its consequence regex) is skipped.
+
 ## How the split is pinned
 
 `pkg/handler/attention-board-vs-attention_test.go` asserts both directions
@@ -169,7 +186,9 @@ Each fails if either endpoint starts returning the other's population.
 
 ## Undelivered answers
 
-An answered-but-undelivered card is an ordinary board card. The answered filter alone decides whether it shows: `hide=none` shows it, `hide=pending` and the default `hide=all` hide it (see `attention-item-flagging.md` § Two filters). The card carries the named waiting reason (`board.pending_delivery_reason`, falling back to `board.delivery_reason`) and, when the endpoint below accepts one, a Retry control. The header's delivery badge counts undelivered answers at every filter level.
+An answered-but-undelivered card is an ordinary board card. The answered filter alone decides whether it shows: `hide=none` shows it, `hide=pending` and the default `hide=all` hide it (see `attention-item-flagging.md` § Two filters). The card carries the named waiting reason (`board.pending_delivery_reason`, falling back to `board.delivery_reason`) and, when the endpoint below accepts one, a Retry control. The header's delivery badge counts undelivered answers at every filter level. It lists answers still queued for another attempt (`retrying`) apart from those that are not (`lost`), each with the recorded answer. **Clear** closes one card as the corner X does; **Clear all older than 24 h** closes only lost cards. Nothing is cleared without a click.
+
+The page treats a card as answered from the moment the answer request succeeds or returns `ALREADY_ANSWERED`, before any board read shows it (`frontend/src/cardState.ts`). A board read that began after that and still shows the card unanswered means it was reopened, and it becomes answerable again.
 
 ⚠️ 2026-12-22: a separate "ANSWERS AWAITING DELIVERY" section, shown at every filter level, was removed on the operator's decision: it repeated cards the filter already covers and took the space above the queue.
 

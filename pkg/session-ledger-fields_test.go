@@ -53,7 +53,7 @@ var _ = Describe("SessionLedgerEntry carried fields", func() {
 			Mode:               "headless",
 			ModeSource:         "argument",
 			Launcher:           "/usr/local/bin/cc-agent",
-			Cwd:                "/Users/operator/Documents/workspaces/claude-supervisor",
+			Cwd:                "/Users/operator/code/claude-supervisor",
 			PaneID:             "42",
 			ResumedFrom:        "99999999-9999-4999-8999-999999999999",
 			Policy:             "/tmp/policy.json",

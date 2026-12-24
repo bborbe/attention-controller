@@ -40,6 +40,16 @@ const (
 	// RoutineBashClassifierTimeout is the most one gate can delay a settle cycle.
 	RoutineBashClassifierTimeout = 5 * time.Second
 
+	// PermissionTierTimeout bounds one permission-tier classification at card
+	// push time. It is longer than RoutineBashClassifierTimeout on purpose: the
+	// push sits outside the settle cycle, and a deadline hit routes a
+	// manager-rated card to the operator (the fail-closed direction). On
+	// 2026-12-22 host load averages of 47–77 pushed `claude-wrapper
+	// permission-tier` (13 ms normally) past the then-shared 5 s deadline 14
+	// times, and 10 manager-rated cards reached the operator. Matches the 20 s
+	// `attention-ask` already allows the same subcommand.
+	PermissionTierTimeout = 20 * time.Second
+
 	// routineBashClassifierOutputCap bounds what the classifier's stdout may
 	// occupy. A larger answer is not a verdict.
 	routineBashClassifierOutputCap = 64 * 1024
@@ -82,6 +92,17 @@ type PermissionTierer interface {
 	// ⚠️ Every failure is an error, never a tier — the same contract as
 	// Classify. The error text never carries the payload or the output.
 	ClassifyPayload(ctx context.Context, payload string) (string, error)
+}
+
+// fullPayloadPermissionTierer rates a permission payload the caller holds in
+// full, not cut at the store cap. It is optional and unexported so a tierer that
+// implements only PermissionTierer keeps the capped call and fails closed on a
+// cut payload.
+type fullPayloadPermissionTierer interface {
+	// ClassifyFullPayload returns the tier the classifier assigned to the full
+	// payload. The payload goes on stdin, never argv, so it does not appear in
+	// the process list.
+	ClassifyFullPayload(ctx context.Context, payload string) (string, error)
 }
 
 // NewRoutineBashClassifier creates the exec client.
@@ -137,6 +158,19 @@ func (c *routineBashClassifier) ClassifyPayload(
 	payload string,
 ) (string, error) {
 	return c.run(ctx, []string{"--payload", payload}, "")
+}
+
+// ClassifyFullPayload runs `<binary> <binaryArgs…> --payload-full --payload -`
+// with the full payload on stdin.
+//
+// ⚠️ The full text can be up to the producer's 4,000-rune detail, so it reaches
+// the classifier only on stdin — never in argv, where the process list would
+// show it. The classifier's capped `--payload <text>` path is unchanged.
+func (c *routineBashClassifier) ClassifyFullPayload(
+	ctx context.Context,
+	payload string,
+) (string, error) {
+	return c.run(ctx, []string{"--payload-full", "--payload", "-"}, payload)
 }
 
 // run executes the classifier with argv after the binary and its fixed leading
@@ -322,6 +356,7 @@ func NewPermissionTierer(
 // setting the Bash rule reads: nil when the classifier is off, not absolute, or
 // missing, so a permission gate then targets the operator — the fail-open
 // direction, and the rollback this setting already means for the settle arm.
+// It gets PermissionTierTimeout, not the settle arm's shorter deadline.
 //
 // ⚠️ The nil return is a literal nil, not a typed one: a typed-nil interface is
 // non-nil, and the store would then call a nil receiver and panic on every
@@ -334,7 +369,7 @@ func NewDefaultPermissionTierer(setting string) PermissionTierer {
 	return newRoutineBashClassifier(
 		path,
 		[]string{RoutineBashClassifierSubcommand},
-		RoutineBashClassifierTimeout,
+		PermissionTierTimeout,
 	)
 }
 
@@ -342,3 +377,5 @@ func NewDefaultPermissionTierer(setting string) PermissionTierer {
 var _ RoutineBashClassifier = (*routineBashClassifier)(nil)
 
 var _ PermissionTierer = (*routineBashClassifier)(nil)
+
+var _ fullPayloadPermissionTierer = (*routineBashClassifier)(nil)

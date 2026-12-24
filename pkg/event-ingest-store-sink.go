@@ -82,6 +82,7 @@ type eventIngestStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
 }
 
 // StoreEventSink writes the ingest's records into the attention store.
@@ -97,6 +98,11 @@ type StoreEventSink struct {
 	prober         eventIngestGateProber
 	sessionRecords eventIngestSessionRecordReader
 	clock          libtime.CurrentDateTimeGetter
+	// transcripts resolves a session's transcript by id so a permission card
+	// whose hook line carries no tool_use_id can learn its exact id.
+	transcripts eventIngestTranscriptLocator
+	// toolUseIDs is the test seam replacing the transcript lookup.
+	toolUseIDs eventIngestToolUseIDResolver
 }
 
 // eventIngestSessionRecordReader is the slice of the session-record store the
@@ -237,6 +243,41 @@ func WithEventIngestSessionRecordReader(
 
 type eventIngestSessionRecordOption struct {
 	reader eventIngestSessionRecordReader
+}
+
+// WithEventIngestTranscriptLocator attaches the transcript locator the sink
+// reads to resolve a permission card's exact tool_use_id when the hook event
+// carries none.
+func WithEventIngestTranscriptLocator(
+	locator eventIngestTranscriptLocator,
+) StoreEventSinkOption {
+	return eventIngestTranscriptOption{locator: locator}
+}
+
+type eventIngestTranscriptOption struct {
+	locator eventIngestTranscriptLocator
+}
+
+func (o eventIngestTranscriptOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.transcripts == nil && o.locator != nil {
+		sink.transcripts = o.locator
+	}
+}
+
+// WithEventIngestToolUseIDResolver replaces the transcript lookup with a
+// scripted resolver; tests only.
+func WithEventIngestToolUseIDResolver(resolver eventIngestToolUseIDResolver) StoreEventSinkOption {
+	return eventIngestToolUseIDOption{resolver: resolver}
+}
+
+type eventIngestToolUseIDOption struct {
+	resolver eventIngestToolUseIDResolver
+}
+
+func (o eventIngestToolUseIDOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if o.resolver != nil {
+		sink.toolUseIDs = o.resolver
+	}
 }
 
 func (o eventIngestSessionRecordOption) applyStoreEventSinkOption(sink *StoreEventSink) {
@@ -470,49 +511,69 @@ func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) er
 		if item.DedupKey.String() != record.ItemID {
 			continue
 		}
-		// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
-		// arm has not carried yet. This close event says the question's gate
-		// CLEARED: the question is over, so there is no menu left to type the
-		// answer into and the hold can only retry to the bound and reopen a card
-		// nobody can answer. Close it as undelivered with the answer preserved
-		// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
-		if heldCard(item) {
-			if _, err := s.store.CloseUndeliveredQuestionEnded(
-				ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
-			); err != nil {
-				return errors.Wrapf(
-					ctx, err, "close undelivered question-ended %s failed", item.ItemID,
-				)
-			}
-			glog.V(2).Infof(
-				"job=attention-watcher action=close_question_ended item=%s",
-				item.ItemID,
-			)
-			return nil
-		}
-		if _, err := s.store.Close(ctx, item.ItemID, "", nil); err != nil {
-			// A manager-tier gate the store refuses to close before dispatch is a
-			// deliberate no-op, not a store fault: the card stays open for its
-			// manager. Keep it out of the job's error log, as the held-card skip
-			// above does.
-			if errors.Is(err, ErrManagerTierCloseBeforeDispatch) {
-				glog.V(3).Infof(
-					"job=attention-watcher action=close_skip_manager_tier item=%s (held for manager, undispatched)",
-					item.ItemID,
-				)
-				return nil
-			}
-			return errors.Wrapf(ctx, err, "close %s failed", item.ItemID)
-		}
-		glog.V(2).Infof(
-			"job=attention-watcher action=close item=%s",
-			item.ItemID,
-		)
-		return nil
+		return s.closeMatchedItem(ctx, item)
 	}
 	glog.V(3).Infof(
 		"job=attention-watcher action=close_skip item=%s (no open item)",
 		record.ItemID,
+	)
+	return nil
+}
+
+// closeMatchedItem closes the open item a close record names.
+func (s *StoreEventSink) closeMatchedItem(ctx context.Context, item Item) error {
+	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
+	// arm has not carried yet. This close event says the question's gate
+	// CLEARED: the question is over, so there is no menu left to type the
+	// answer into and the hold can only retry to the bound and reopen a card
+	// nobody can answer. Close it as undelivered with the answer preserved
+	// instead of skipping it (measured 2026-12-16 on item 7fb12c2e…).
+	if heldCard(item) {
+		if _, err := s.store.CloseUndeliveredQuestionEnded(
+			ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+		); err != nil {
+			return errors.Wrapf(
+				ctx, err, "close undelivered question-ended %s failed", item.ItemID,
+			)
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=close_question_ended item=%s",
+			item.ItemID,
+		)
+		return nil
+	}
+	// ⚠️ A HELD permission card whose prompt ended before its park registered
+	// closes with a reason — never silently, and never left for a prune to
+	// drop without one.
+	if item.GateWaiting() {
+		if _, err := s.store.CloseWithReason(
+			ctx, item.ItemID, GateEndedCloseReason,
+		); err != nil {
+			return errors.Wrapf(ctx, err, "close gate-ended %s failed", item.ItemID)
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=close_gate_ended item=%s",
+			item.ItemID,
+		)
+		return nil
+	}
+	if _, err := s.store.Close(ctx, item.ItemID, "", nil); err != nil {
+		// A manager-tier gate the store refuses to close before dispatch is a
+		// deliberate no-op, not a store fault: the card stays open for its
+		// manager. Keep it out of the job's error log, as the held-card skip
+		// above does.
+		if errors.Is(err, ErrManagerTierCloseBeforeDispatch) {
+			glog.V(3).Infof(
+				"job=attention-watcher action=close_skip_manager_tier item=%s (held for manager, undispatched)",
+				item.ItemID,
+			)
+			return nil
+		}
+		return errors.Wrapf(ctx, err, "close %s failed", item.ItemID)
+	}
+	glog.V(2).Infof(
+		"job=attention-watcher action=close item=%s",
+		item.ItemID,
 	)
 	return nil
 }
@@ -553,6 +614,19 @@ func (s *StoreEventSink) pushRequest(
 		Payload:         Payload(truncateRunes(payloadDetail, eventIngestPayloadLimit)),
 		AnswerMechanism: answerMechanism,
 	}
+	// ⚠️ The stored payload is cut at eventIngestPayloadLimit, but the
+	// permission-tier classifier must rate the full text the producer wrote.
+	// Carry the uncut detail in-process only when the record is a permission card,
+	// the store would cut it, and the producer's own detail is not already cut at
+	// attnlog.DetailLimit. A detail at or past that limit, an empty detail, or a
+	// short payload leaves the field empty so the store keeps today's capped call
+	// and fails closed to the operator.
+	if record.Kind == "permission" &&
+		record.Detail != "" &&
+		len([]rune(record.Detail)) > eventIngestPayloadLimit &&
+		len([]rune(record.Detail)) < attnlog.DetailLimit {
+		request.fullPayload = Payload(record.Detail)
+	}
 	if record.TS != nil {
 		// The gate's own ask time, forwarded from the hook. Omitted when the
 		// line carries no usable ts — defaulting it to the store's created_at
@@ -585,6 +659,14 @@ func (s *StoreEventSink) pushRequest(
 		request.AskTool = AskUserQuestionTool
 	}
 	s.bindGateRequestID(ctx, record, &request)
+	// ⚠️ A headless permission card whose park did not match at creation is
+	// HELD: its prompt is queued behind another permission prompt of the same
+	// session, so no answer can be bound to it until its own park registers.
+	// The board offers no decision and the answer endpoint refuses one.
+	if request.AnswerMechanism == PermissionAnswerMechanism &&
+		request.RequestID == "" && request.WorkerMode == HeadlessWorkerMode {
+		request.GateHeld = true
+	}
 	return request
 }
 
@@ -638,6 +720,16 @@ func (s *StoreEventSink) bindGateRequestID(
 	// park and record are both absent.
 	deadline := s.clock.Now().Time().Add(gateBindRetryBound)
 	s.bindGateRequestIDFromWrapper(ctx, record, request, deadline)
+	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" &&
+		request.WorkerMode == HeadlessWorkerMode {
+		// ⚠️ Only a WRAPPER-MANAGED headless permission card resolves its exact
+		// id from the transcript: that is the held card whose gate has not
+		// registered yet. A tab/interactive card keeps the documented session-
+		// record join below; the transcript's pending block is not its question
+		// id, and stamping one lets question-reconcile close the card while its
+		// prompt is still live.
+		request.QuestionID = s.resolveGateToolUseIDWithRetry(ctx, record)
+	}
 	if request.QuestionID == "" {
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
@@ -765,11 +857,15 @@ const gateBindRetryInterval = 250 * time.Millisecond
 // measured from the START of the bind, never from the ask. The wrapper registers
 // a park right after the ask, so a park that has not appeared within this window
 // is not this ask's. It is a wait from now because the event ingest can consume
-// a permission event 2–3 s after the ask: measured 2026-12-21, every one of the
-// 9 headless permission cards that carried an empty `question_id` was created
-// 2.1–3.2 s after its ask, and the wrapper's park followed the ask by up to
-// ~6.6 s (the routine-gate probe first saw it 3.5–6.6 s after the ask).
-const gateBindRetryBound = 5 * time.Second
+// a permission event 1–3 s after the ask, while the wrapper's park can trail
+// the ask by far more: measured 2026-12-22 (v0.170.9, 24 h SC5 reading), 18 of
+// 20 empty-`question_id` cards were headless permission cards whose ingest ran
+// ~1 s after the ask and whose park became visible ~9.4 s after the ask — the
+// 5 s bound expired ~3.5 s before the park appeared (e.g. card a4b93b17: ask
+// 21:13:30.094Z, bind 21:13:31 → 21:13:35.97Z, park seen 21:13:39.53Z). 15 s
+// covers that lag while the ask-age bound (gateAskLag, 30 s) still refuses a
+// park that belongs to a later gate.
+const gateBindRetryBound = 15 * time.Second
 
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
@@ -1096,7 +1192,7 @@ func normalizeQuestionForJoin(text string) string {
 // carry the call's `input`, so the command itself is an exact join: a card whose
 // event names one command must never be bound to a park asking about another.
 //
-// An unreadable or command-less input is not a mismatch: the tool-name and
+// An unreadable or empty input is not a mismatch: the tool-name and
 // tool-use-id guards have already run, and refusing here would leave every
 // non-Bash gate unbound and therefore undeliverable.
 //
@@ -1115,22 +1211,8 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 	if len(input) == 0 {
 		return true
 	}
-	var parsed struct {
-		Command     string `json:"command"`
-		Description string `json:"description"`
-		FilePath    string `json:"file_path"`
-	}
-	if err := json.Unmarshal(input, &parsed); err != nil {
-		return true
-	}
-	subject := parsed.Command
-	if subject == "" {
-		subject = parsed.Description
-	}
-	if subject == "" {
-		subject = parsed.FilePath
-	}
-	if subject == "" {
+	subject, ok := toolInputSubject(input)
+	if !ok || subject == "" {
 		return true
 	}
 	// The event's detail is `<tool>: <detail>`; the park's input carries the

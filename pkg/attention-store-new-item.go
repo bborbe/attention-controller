@@ -6,10 +6,13 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	"github.com/bborbe/errors"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
+
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 )
 
 // resolveTarget computes the two fields the controller owns and no producer
@@ -188,7 +191,7 @@ func (a *attentionStore) permissionCardTarget(
 		}
 		return false, ""
 	}
-	manager, reason := a.permissionTierManagerVerdict(ctx, request.Payload)
+	manager, reason := a.permissionTierManagerVerdict(ctx, request)
 	return !manager, reason
 }
 
@@ -345,12 +348,30 @@ func questionCardIsOperatorTier(request PushRequest) bool {
 // classifier sub-causes would widen the enum without a reader.
 func (a *attentionStore) permissionTierManagerVerdict(
 	ctx context.Context,
-	payload Payload,
+	request PushRequest,
 ) (bool, RoutingReason) {
 	if a.permissionTier == nil {
 		return false, RoutingReasonPermissionTierNotManager
 	}
-	tier, err := a.permissionTier.ClassifyPayload(ctx, payload.String())
+	payload, full, ok := permissionTierPayload(request)
+	if !ok {
+		glog.Warningf("action=permission_tier_unresolved error=classifier class=full_text_invalid")
+		return false, RoutingReasonPermissionTierNotManager
+	}
+	var tier string
+	var err error
+	if full {
+		fullTierer, supported := a.permissionTier.(fullPayloadPermissionTierer)
+		if !supported {
+			glog.Warningf(
+				"action=permission_tier_unresolved error=classifier class=full_unsupported",
+			)
+			return false, RoutingReasonPermissionTierNotManager
+		}
+		tier, err = fullTierer.ClassifyFullPayload(ctx, payload.String())
+	} else {
+		tier, err = a.permissionTier.ClassifyPayload(ctx, payload.String())
+	}
 	if err != nil {
 		glog.Warningf("action=permission_tier_unresolved error=%v", err)
 		return false, RoutingReasonPermissionTierNotManager
@@ -359,6 +380,31 @@ func (a *attentionStore) permissionTierManagerVerdict(
 		return true, ""
 	}
 	return false, RoutingReasonPermissionTierNotManager
+}
+
+// permissionTierPayload picks the text the classifier rates and whether it is
+// the uncut full text. ok=false means the full text is present but invalid — it
+// is already cut at the producer's limit, or it does not start with the stored
+// payload — so the card keeps the operator, the fail-closed direction.
+//
+// A payload the store did not cut keeps today's capped call, so a shorter
+// payload is unchanged and an older classifier that does not know the full-text
+// form is reached only for a cut payload, where it fails closed to the operator.
+func permissionTierPayload(request PushRequest) (Payload, bool, bool) {
+	if request.fullPayload == "" {
+		return request.Payload, false, true
+	}
+	full := request.fullPayload
+	if len([]rune(full)) >= attnlog.DetailLimit {
+		return "", false, false
+	}
+	if !strings.HasPrefix(string(full), string(request.Payload)) {
+		return "", false, false
+	}
+	if len([]rune(request.Payload)) < eventIngestPayloadLimit {
+		return request.Payload, false, true
+	}
+	return full, true, true
 }
 
 // approveCommandManagerVerdict reports whether the classifier placed the command
@@ -447,6 +493,7 @@ func (a *attentionStore) newItem(
 		AskTool:           request.AskTool,
 		RequestID:         request.RequestID,
 		QuestionID:        request.QuestionID,
+		GateHeld:          request.GateHeld,
 		WorkerMode:        request.WorkerMode,
 		State:             OpenState,
 		CreatedAt:         createdAt,

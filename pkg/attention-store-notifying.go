@@ -319,6 +319,23 @@ func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
 	return item, nil
 }
 
+// BindGate delegates and signals only when the card actually changed — an
+// idempotent no-op on a card already bound is not a write.
+func (n *notifyingAttentionStore) BindGate(
+	ctx context.Context,
+	itemID ItemID,
+	requestID string,
+) (*Item, error) {
+	item, err := n.store.BindGate(ctx, itemID, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // RecordAttempt delegates and signals on success. It is a write, so it wakes
 // subscribers exactly as every other write here does — a board rendering a
 // delivery outcome should not have to wait for the next unrelated change to
@@ -591,6 +608,41 @@ func (n *notifyingAttentionStore) SettleAnswer(ctx context.Context, itemID ItemI
 	}
 	n.notifier.Notify()
 	return item, nil
+}
+
+// ClaimAnswer delegates and never signals: a claim changes no item state, so
+// no live view renders a difference.
+func (n *notifyingAttentionStore) ClaimAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	answerID AnswerID,
+	sessionID string,
+) (*AnswerClaimGrant, error) {
+	return n.store.ClaimAnswer(ctx, itemID, answerID, sessionID)
+}
+
+// ConsumeAnswer delegates and signals on success: the consumption receipt and
+// the card's settlement are a board-visible change.
+func (n *notifyingAttentionStore) ConsumeAnswer(
+	ctx context.Context,
+	itemID ItemID,
+	answerID AnswerID,
+	claimToken string,
+) (*AnswerConsumption, error) {
+	receipt, err := n.store.ConsumeAnswer(ctx, itemID, answerID, claimToken)
+	if err != nil {
+		return nil, err
+	}
+	n.notifier.Notify()
+	return receipt, nil
+}
+
+// AnswerConsumptionFor delegates: a read-only lookup.
+func (n *notifyingAttentionStore) AnswerConsumptionFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*AnswerConsumption, error) {
+	return n.store.AnswerConsumptionFor(ctx, itemID)
 }
 
 // ReopenAfterFailedDelivery delegates and signals on success: a card returning

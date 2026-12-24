@@ -85,6 +85,10 @@ type BoardView struct {
 	// false the card offers no Allow/Deny control at all, because a decision
 	// taken there could not reach the prompt in the pane.
 	CanRelease bool `json:"can_release"`
+	// GateHoldReason is the plain text shown instead of answer controls while a
+	// permission card is held waiting for its own park to register. Empty when
+	// the card is not held.
+	GateHoldReason string `json:"gate_hold_reason,omitempty"`
 	// InvocationID is the live hook invocation holding this card, and it is what
 	// the board sends back with a decision so a delayed click releases the prompt
 	// it was made on and never its replacement. Empty when no claim is live.

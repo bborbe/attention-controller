@@ -58,11 +58,13 @@ func (a *application) attentionSink(
 	contextDir string,
 	wrapper pkg.ClaudeWrapperClient,
 	sessionRecords pkg.SessionRecordStore,
+	transcripts pkg.TranscriptReader,
 ) pkg.EventIngestSink {
 	sink := factory.CreateEventIngestSink(
 		store, sessionLedger, stateDir, sessionRecords,
 		pkg.WithEventIngestGateProber(wrapper),
 		pkg.WithEventIngestSessionRecordReader(sessionRecords),
+		pkg.WithEventIngestTranscriptLocator(transcripts),
 	)
 	a.addContextCrossingJob(
 		ctx, runner, store, sessionRecords, liveness, stateDir, contextDir,

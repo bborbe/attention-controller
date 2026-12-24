@@ -33,6 +33,8 @@ type recordingIngestStore struct {
 	closed            []pkg.ItemID
 	questionEnded     []pkg.ItemID
 	questionEndedReas []pkg.CloseReason
+	gateClosed        []pkg.ItemID
+	gateClosedReasons []pkg.CloseReason
 	pushErr           error
 }
 
@@ -69,6 +71,16 @@ func (s *recordingIngestStore) CloseUndeliveredQuestionEnded(
 ) (*pkg.Item, error) {
 	s.questionEnded = append(s.questionEnded, itemID)
 	s.questionEndedReas = append(s.questionEndedReas, reason)
+	return &pkg.Item{ItemID: itemID}, nil
+}
+
+func (s *recordingIngestStore) CloseWithReason(
+	_ context.Context,
+	itemID pkg.ItemID,
+	reason pkg.CloseReason,
+) (*pkg.Item, error) {
+	s.gateClosed = append(s.gateClosed, itemID)
+	s.gateClosedReasons = append(s.gateClosedReasons, reason)
 	return &pkg.Item{ItemID: itemID}, nil
 }
 
