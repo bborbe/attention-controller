@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.16
 
 - fix: **a `SupersededByNewItem` close no longer ends a question card while a live session record still names its question open, so an answer given after a machine message reaches the session instead of being lost.** `StoreEventSink.Close` → `closeMatchedItem` skips a `SupersededByNewItem` close when the session record (projected with the same `SESSION_HEARTBEAT_WINDOW` freshness the question reconciler reads) is live and still names the card's question as its open question (matched against the card's own `question_id` — a closer's is `<session>:closer:<open ts>` from the open line — or its dedup key; the close line's own `ts` is never a turn key). Envelope closes already never forward (`forward: false`); `SessionEnd` and tool-event closes still apply; a stale record, a moved-on record, a newer question or a missing record closes the card as before. Tests: `pkg/event-ingest-record-open_test.go`. Change set: `pkg/event-ingest-store-sink.go`, `manager_wake_wiring.go`, `main.go`, `CHANGELOG.md`. Task: 3d1563a1-5a9e-4609-859d-19e1dbf63b6b
 
