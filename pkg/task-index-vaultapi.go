@@ -66,6 +66,7 @@ func NewVaultAPITaskIndex(
 		client:                client,
 		vaultName:             vaultName,
 		currentDateTimeGetter: currentDateTimeGetter,
+		markers:               newProductionTouchingCache(),
 	}
 	// ⚠️ The build is BOUNDED at its own top, not at the constructor. It reads the
 	// task list and then the goal and topic lists, and those carry the long
@@ -113,6 +114,7 @@ func (t *taskIndex) buildFromAPI(ctx context.Context, full bool) (*taskIndex, bo
 		vaultName:             t.vaultName,
 		ctx:                   t.ctx,
 		currentDateTimeGetter: t.currentDateTimeGetter,
+		markers:               t.markers,
 	}
 	// ⚠️ An empty vault name is the documented "no vault-api read" state: `-vault-dir`
 	// and `-vault-name` are both optional, and main.go's VaultName doc says an empty
@@ -231,8 +233,22 @@ func (t *taskIndex) readTasksFromAPI(ctx context.Context, full bool) bool {
 	// exactly as a failed read already did.
 	markerCtx, cancelMarker := context.WithTimeout(ctx, taskIndexMarkerTimeout)
 	defer cancelMarker()
+	// ⚠️ A COMPLETE read is the only place the cache can be pruned: it has seen
+	// every task, so an entry it does not mention belongs to a task that no
+	// longer exists. A delta read sees only the changed rows and must never
+	// prune the rest.
+	var seen map[string]struct{}
+	if full {
+		seen = make(map[string]struct{}, len(items))
+	}
 	for _, item := range items {
+		if full && item.ID != "" {
+			seen[item.ID] = struct{}{}
+		}
 		t.indexItem(markerCtx, item)
+	}
+	if full {
+		t.markers.retain(seen)
 	}
 	return true
 }
@@ -280,16 +296,30 @@ func (t *taskIndex) indexItem(ctx context.Context, item vaultapi.TaskItem) {
 
 // productionTouching reports whether the task's page body carries the
 // production-touching marker.
+//
+// ⚠️ The verdict is cached by task id and the page's `updated_at`: the marker
+// lives in the page body, which only `GetTask` serves, so without the cache a
+// complete rebuild re-fetched and re-scanned every anchored task page (8,823
+// on the live vault, 2026-12-24) every five minutes from the board render
+// path. A page whose `updated_at` is unchanged answers from the cache with no
+// `GetTask` and no regexp; a changed page is re-read and its new verdict
+// stored. A FAILED read is not cached — the gate is fail-open and the read is
+// retried on the next build.
 func (t *taskIndex) productionTouching(ctx context.Context, item vaultapi.TaskItem) bool {
 	if t.client == nil || item.ID == "" {
 		return false
+	}
+	if touching, ok := t.markers.lookup(item.ID, item.UpdatedAt); ok {
+		return touching
 	}
 	document, err := t.client.GetTask(ctx, item.ID)
 	if err != nil {
 		glog.V(2).Infof("task index: read task %s failed: %v", item.ID, err)
 		return false
 	}
-	return hasProductionTouchingMarker([]byte(document.Body))
+	touching := hasProductionTouchingMarker([]byte(document.Body))
+	t.markers.store(item.ID, item.UpdatedAt, touching)
+	return touching
 }
 
 // itemSessionIDs returns every session a task anchors: its `claude_session_id` and

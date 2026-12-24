@@ -151,6 +151,12 @@ type taskIndex struct {
 	// topics is the set of titles the vault holds as topic pages under
 	// `23 Topics/`. A nil or empty set holds no topic.
 	topics map[string]struct{}
+	// markers remembers each task's production-touching verdict by task id and
+	// page `updated_at`, so a complete rebuild re-reads only the pages that
+	// changed since the verdict was recorded — see production-touching-cache.go.
+	// It is shared across builds (every fresh index carries the serving one's
+	// pointer) and survives an install.
+	markers *productionTouchingCache
 }
 
 // taskEntry is one indexed task: the task itself plus the only other field
