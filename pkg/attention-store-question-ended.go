@@ -371,6 +371,9 @@ func (a *attentionStore) recordQuestionEndedAttempt(
 	carrier string,
 	lastRefusal string,
 ) error {
+	// The count record is written below; the commit hook invalidates the cached
+	// count population once this transaction commits.
+	a.attemptCountsDirty.Store(true)
 	attemptReason := questionEndedAttemptReason(reason, lastRefusal)
 	attempt := DeliveryAttempt{
 		ItemID:      item.ItemID,

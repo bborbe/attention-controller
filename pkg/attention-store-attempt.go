@@ -155,7 +155,7 @@ func (a *attentionStore) recordAttempt(
 	// A delivery arm retrying in a loop (claude-wrapper posts park-gone up to
 	// five times per item, and a settled item's retries keep arriving) paid a
 	// full commit for each identical repeat.
-	if existing, skip, err := a.unchangedAttempt(ctx, &attempt); err != nil {
+	if existing, skip, err := a.unchangedAttempt(ctx, &attempt, expectedAnsweredAt); err != nil {
 		return nil, errors.Wrap(ctx, err, "check attempt unchanged failed")
 	} else if skip {
 		return existing, nil
@@ -252,29 +252,48 @@ func (a *attentionStore) recordAttemptTx(
 // unchangedAttempt reports whether the incoming attempt is an identical repeat
 // of the record already stored, from one short read transaction — the check
 // that keeps the repeat from opening a write transaction at all.
+//
+// ⚠️ The answer compare-and-set/refusal guard runs FIRST, in the same read
+// transaction. A receipt bound to a superseded answer must still be refused
+// (ErrAnswerSuperseded, and its refusal trail written) even when its payload
+// matches the stored record, and a closed card's watcher marker must still take
+// the guard's skip path. Only a write the guard would accept may take the fast
+// path; anything else falls through to the write transaction so the guard
+// produces its own error or skip.
 func (a *attentionStore) unchangedAttempt(
 	ctx context.Context,
 	incoming *DeliveryAttempt,
+	expectedAnsweredAt *libtime.DateTime,
 ) (*DeliveryAttempt, bool, error) {
 	var (
 		existing *DeliveryAttempt
 		skip     bool
 	)
 	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		var err error
-		existing, err = a.existingAttempt(ctx, tx, incoming.ItemID)
-		if err != nil {
-			return err
+		item, itemErr := a.store.Get(ctx, tx, incoming.ItemID.String())
+		if itemErr != nil {
+			// The write path reports not-found and read errors unchanged.
+			return nil
 		}
-		if existing == nil {
+		guardSkip, guardErr := attemptGuard(ctx, item, incoming.Carrier, expectedAnsweredAt)
+		if guardErr != nil || guardSkip {
+			// The write path produces the refusal or the guard's skip.
+			return nil
+		}
+		prev, prevErr := a.existingAttempt(ctx, tx, incoming.ItemID)
+		if prevErr != nil {
+			return prevErr
+		}
+		if prev == nil {
 			return nil
 		}
 		next := *incoming
-		carrySettlement(existing, &next, incoming.Outcome)
-		carryHold(existing, &next, incoming.Outcome)
-		carryAcceptance(existing, &next)
-		skip = attemptRecordUnchanged(existing, &next)
+		carrySettlement(prev, &next, incoming.Outcome)
+		carryHold(prev, &next, incoming.Outcome)
+		carryAcceptance(prev, &next)
+		skip = attemptRecordUnchanged(prev, &next)
 		if skip {
+			existing = prev
 			logSettledKept(incoming.ItemID, incoming.Carrier, &next, incoming.Outcome)
 		}
 		return nil
@@ -666,7 +685,9 @@ func (a *attentionStore) RecordAttemptCount(
 	reason string,
 ) (int, error) {
 	// The count changed, so the cached population no longer answers the watcher.
-	defer a.attemptCountsCache.invalidate()
+	// The count population changed; the commit hook invalidates the cached copy
+	// once the write transaction has committed.
+	a.attemptCountsDirty.Store(true)
 	var count int
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
@@ -719,7 +740,9 @@ func (a *attentionStore) NoteAttemptReason(
 		return nil
 	}
 	// The stored reason changed, so the cached population is stale.
-	defer a.attemptCountsCache.invalidate()
+	// The count population changed; the commit hook invalidates the cached copy
+	// once the write transaction has committed.
+	a.attemptCountsDirty.Store(true)
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		existing, getErr := a.attemptCounts.Get(ctx, tx, itemID.String())
 		if getErr != nil {
@@ -841,7 +864,9 @@ func (a *attentionStore) ParkDelivery(ctx context.Context, park DeliveryPark) er
 func (a *attentionStore) ClearDeliveryPark(ctx context.Context, itemID ItemID) error {
 	// The count was removed, so the cached population must not keep serving it —
 	// otherwise the item re-parks on the stale count the next time round.
-	defer a.attemptCountsCache.invalidate()
+	// The count population changed; the commit hook invalidates the cached copy
+	// once the write transaction has committed.
+	a.attemptCountsDirty.Store(true)
 	// The park was removed, so the cached park population is stale too.
 	defer a.parksCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {

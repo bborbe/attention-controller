@@ -117,4 +117,49 @@ var _ = Describe("attempt record dedupe", func() {
 		Expect(err).To(BeNil())
 		Expect(attempts[itemID].EffectiveOutcome()).To(Equal(DeliveredOutcome))
 	})
+
+	It("still refuses a superseded answer even when the attempt would be identical", func() {
+		gate, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionID),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + sessionID),
+			DedupKey:        "attempt-dedupe-superseded",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		first, err := store.Answer(
+			ctx, gate.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(first.AnsweredAt).NotTo(BeNil())
+
+		// The stored record this attempt will match.
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, carrier, ExpiredOutcome, reason, "", first.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, gate.ItemID, "", "delivery bound exceeded", first.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		second, err := store.Answer(
+			ctx, gate.ItemID, "attention-board", "", DenyDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(second.AnsweredAt.Time().Equal(first.AnsweredAt.Time())).To(BeFalse())
+
+		// The stale receipt is IDENTICAL to the stored record, but it is bound
+		// to the superseded answer: the compare-and-set guard must still refuse
+		// it and record the refusal trail, not take the identical-repeat skip.
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, carrier, ExpiredOutcome, reason, "", first.AnsweredAt,
+		)
+		Expect(err).To(MatchError(ErrAnswerSuperseded))
+		report, err := store.Delivery(ctx, gate.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Refused).To(HaveLen(1))
+	})
 })

@@ -144,15 +144,21 @@ func newCommitHookDB(db libkv.DB, afterUpdate func(committed bool)) *commitHookD
 	return &commitHookDB{DB: db, afterUpdate: afterUpdate}
 }
 
-// pendingWriteCommitted clears the pending-dirty flag and invalidates the
-// cached population when the committed transaction wrote a pending-delivery
-// record. A rolled-back transaction clears the flag without invalidating.
-func (a *attentionStore) pendingWriteCommitted(committed bool) {
-	if !a.pendingDeliveries.dirty.Swap(false) {
-		return
-	}
-	if committed {
+// writeCommitted clears the dirty flags and invalidates the cached
+// populations when the committed transaction wrote a pending-delivery record
+// or an attempt-count record. A rolled-back transaction clears the flags
+// without invalidating.
+//
+// ⚠️ Every attempt-count writer marks attemptCountsDirty — including the two
+// close writers (`recordOperatorDismissal`, `recordQuestionEndedAttempt`) that
+// previously wrote the count bucket with no cache invalidation at all, so
+// DeliveryReports could serve a stale LastReason from the cached population.
+func (a *attentionStore) writeCommitted(committed bool) {
+	if a.pendingDeliveries.dirty.Swap(false) && committed {
 		a.pendingDeliveriesCache.invalidate()
+	}
+	if a.attemptCountsDirty.Swap(false) && committed {
+		a.attemptCountsCache.invalidate()
 	}
 }
 

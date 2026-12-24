@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -109,7 +110,7 @@ func NewAttentionStore(
 	// exist before any Update can fire the commit hook. The hook invalidates the
 	// pending-delivery cache only after a write that touched the pending bucket
 	// has committed.
-	store.db = newCommitHookDB(db, store.pendingWriteCommitted)
+	store.db = newCommitHookDB(db, store.writeCommitted)
 	for _, option := range options {
 		// A nil option is tolerated, as the previous `...LostAnswerCounter`
 		// variadic tolerated a nil counter: a caller passing nil must not panic
@@ -264,6 +265,10 @@ type attentionStore struct {
 	// every-two-seconds read does not re-decode the whole bucket. Every writer
 	// that changes a count invalidates it. See attemptCountsCache.
 	attemptCountsCache *attemptCountsCache
+	// attemptCountsDirty is set by every attempt-count writer and cleared by
+	// the commit hook, which invalidates attemptCountsCache only after the
+	// write transaction has committed.
+	attemptCountsDirty atomic.Bool
 	parks              libkv.StoreTx[string, DeliveryPark]
 	// parksCache holds the decoded park population so the watcher's snapshot
 	// rebuild does not re-scan the bucket. Every park writer invalidates it.
