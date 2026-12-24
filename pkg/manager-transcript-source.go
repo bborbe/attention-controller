@@ -10,6 +10,7 @@ import (
 	"time"
 
 	libtime "github.com/bborbe/time"
+	"github.com/golang/glog"
 )
 
 // managerHeartbeatTTL is how long a session heartbeat reads live. A headless
@@ -56,6 +57,21 @@ type ManagerTranscriptSource interface {
 	) (ManagerGateStates, error)
 }
 
+// ManagerTranscriptSourceOption customises the transcript source at construction.
+type ManagerTranscriptSourceOption func(*managerTranscriptSource)
+
+// WithManagerTranscriptSourceSessionRecords attaches the session-record store
+// the source reads the pending question's stable id from, so a park card carries
+// the same question id as the hook card for the same question. Nil leaves the
+// park card's question id empty (the pre-change behaviour).
+func WithManagerTranscriptSourceSessionRecords(
+	sessionRecords SessionRecordStore,
+) ManagerTranscriptSourceOption {
+	return func(source *managerTranscriptSource) {
+		source.sessionRecords = sessionRecords
+	}
+}
+
 // NewManagerTranscriptSource creates the source over the registry directory, the
 // heartbeat store and the transcript reader.
 func NewManagerTranscriptSource(
@@ -63,13 +79,18 @@ func NewManagerTranscriptSource(
 	heartbeats SessionHeartbeatStore,
 	transcripts TranscriptReader,
 	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+	options ...ManagerTranscriptSourceOption,
 ) ManagerTranscriptSource {
-	return &managerTranscriptSource{
+	source := &managerTranscriptSource{
 		registryDir:           registryDir,
 		heartbeats:            heartbeats,
 		transcripts:           transcripts,
 		currentDateTimeGetter: currentDateTimeGetter,
 	}
+	for _, option := range options {
+		option(source)
+	}
+	return source
 }
 
 type managerTranscriptSource struct {
@@ -77,6 +98,9 @@ type managerTranscriptSource struct {
 	heartbeats            SessionHeartbeatStore
 	transcripts           TranscriptReader
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
+	// sessionRecords is the question-id authority for a tab question, and the
+	// same source the hook card's question id is stamped from.
+	sessionRecords SessionRecordStore
 	// statuses caches readSessionStatuses for managerSessionStatusesTTL. The
 	// clock is the injected one, so the boundary is testable.
 	statusesMu     sync.Mutex
@@ -147,6 +171,7 @@ func (s *managerTranscriptSource) GateStates(
 		states = append(
 			states,
 			s.gateState(
+				ctx,
 				sessionID,
 				paths[sessionID],
 				statuses,
@@ -163,6 +188,7 @@ func (s *managerTranscriptSource) GateStates(
 
 // gateState reads one session's two halves and computes its verdict.
 func (s *managerTranscriptSource) gateState(
+	ctx context.Context,
 	sessionID string,
 	path string,
 	statuses map[string]string,
@@ -209,7 +235,7 @@ func (s *managerTranscriptSource) gateState(
 		OpenItems:     openItems,
 		AnsweredItems: answeredItems,
 	})
-	content := s.parkPrompt(path, sessionID, decision, reason, openItems)
+	content := s.parkPrompt(ctx, path, sessionID, decision, reason, openItems)
 	return ManagerGateState{
 		SessionID:   sessionID,
 		Label:       sessionID,
@@ -220,6 +246,7 @@ func (s *managerTranscriptSource) gateState(
 		AskTool:     content.AskTool,
 		Options:     content.Options,
 		Cardinality: content.Cardinality,
+		QuestionID:  content.QuestionID,
 	}
 }
 
@@ -237,6 +264,10 @@ type managerParkContent struct {
 	// ask declared `multiSelect: true`. Carried so the card and the menu arm
 	// agree; dropping it makes a multi-select answer impossible.
 	Cardinality AnswerCardinality
+	// QuestionID is the pending question's stable id, read from the session
+	// record. The hook card carries the same id, so answering either card closes
+	// the other as a duplicate instead of leaving two delivery attempts.
+	QuestionID string
 }
 
 // parkPrompt renders what an ack-class park is waiting on, for the park card.
@@ -247,6 +278,7 @@ type managerParkContent struct {
 // session is in openItems, and the read stops — so a long park costs one read,
 // not one per pass.
 func (s *managerTranscriptSource) parkPrompt(
+	ctx context.Context,
 	path string,
 	sessionID string,
 	decision ManagerGateDecision,
@@ -263,7 +295,35 @@ func (s *managerTranscriptSource) parkPrompt(
 	if !ok {
 		return managerParkContent{}
 	}
-	return managerPendingContent(pending)
+	content := managerPendingContent(pending)
+	if content.AskTool == AskUserQuestionTool {
+		content.QuestionID = s.pendingQuestionID(ctx, sessionID)
+	}
+	return content
+}
+
+// pendingQuestionID reads the session record's open question id — the same
+// value the hook card for the question carries as its question id. An absent
+// record, a read error, or a record with no open question leaves the id empty:
+// the park card still works, it just cannot join a twin card.
+func (s *managerTranscriptSource) pendingQuestionID(
+	ctx context.Context,
+	sessionID string,
+) string {
+	if s.sessionRecords == nil || sessionID == "" {
+		return ""
+	}
+	record, found, err := s.sessionRecords.Get(ctx, sessionID)
+	if err != nil {
+		glog.V(2).Infof(
+			"manager-transcript: session record read for %s failed: %v", sessionID, err,
+		)
+		return ""
+	}
+	if !found || record.Question == nil || !record.Question.IsOpen() {
+		return ""
+	}
+	return record.Question.ID
 }
 
 // managerRegisteredStatus returns the registry status for a session, or nil when

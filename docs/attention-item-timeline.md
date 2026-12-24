@@ -139,6 +139,18 @@ under carrier `answer:question-ended`, and the answer route returns
 not delivered. A card that already has an operator answer is never overwritten
 by this path; a delivered answer keeps its delivery outcome.
 
+### One question keeps one answerable card
+
+One `AskUserQuestion` can produce two answerable cards for the same question — a
+park card (`park:<sid8>`) and the hook card — and both carry the question's
+stable `question_id` (the park card reads it from the session record at
+creation). Answering either card closes every other open card carrying the same
+`question_id` with `close_reason: duplicate_of_delivered` and records no delivery
+attempt for it: the answer belongs to the answered card only, so a question
+keeps exactly one answerable card and the twin never reads `pane N shows no open
+menu` after the answer already landed. An answer attempted on the closed twin is
+refused, so it can never type a second time into the session.
+
 ## Pending delivery (Phase B)
 
 An accepted answer is also written as a durable **pending-delivery record** in the same transaction as the answer (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`), keyed by `item_id` and carrying `target_session` (`ListPendingBySession` returns the waiting entries for one session). The record carries `item_id`, `target_session`, `status` (`waiting`, `delivered`, `cancelled`, `expired_before_delivery`), `reason_code`, `reason`, `next_attempt_at`, `expires_at` and the answer generation's `answered_at`.
