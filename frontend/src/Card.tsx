@@ -602,7 +602,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
           {SPEAK_ICON}
         </button>
       ) : null}
-      {/* The jump control: live when a pane validated (data-jump carries the
+      {/* The jump control: live when a pane or a session tab resolved (data-jump carries the
           board-relative /jump/{itemID} path), disabled with the same glyph when
           none did, so the corner reads the same on every card. */}
       {view.jump_url ? (

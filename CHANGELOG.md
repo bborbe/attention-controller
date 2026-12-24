@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **a card's Jump button reaches a session whose tab is open outside WezTerm.** When no WezTerm pane resolves for a registered, non-headless session, the button stays enabled and the board calls claude-wrapper's `POST /api/1.0/sessions/{id}/jump`, which focuses the Ghostty or iTerm2 tab on the session's tty (best effort, needs the matching claude-wrapper release). When no terminal shows the session, the card says so. A resolved WezTerm pane still wins and its jump is unchanged.
+
 ## v0.179.2
 
 - fix: **a killed or timed-out dtach process snapshot no longer reads as "not under dtach" and refuses a board answer.** `DtachSocketLookup` reports `found` / `not-wrapped` / `lookup-failed`; a failed or timed-out `ps` snapshot returns a `retry` verdict (`dtach socket lookup failed for session <sid> — retrying`) and the delivery retries within the answer's wait instead of refusing with `no pane on <tty> for session <sid>`. A session genuinely not under dtach still refuses with the same verdict, and the busy, open-menu and draft-text gates are unchanged. Tests: `pkg/dtach-delivery_internal_test.go`, `pkg/pane-carrier-dtach_internal_test.go`. Change set: `pkg/dtach-delivery.go`, `pkg/pane-text-writer.go`, `pkg/pane-carrier.go`, `pkg/pane-carrier-dtach.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: fae28225-c519-4572-a1c0-655105ec1761
