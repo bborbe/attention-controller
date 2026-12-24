@@ -294,7 +294,7 @@ func newProducerHistoryCursor(
 func (c *producerHistoryCursor) advance() {
 	for c.it.Valid() {
 		key := string(c.it.Item().Key())
-		if key == historyByProducerIndexMarkerKey {
+		if key == historyByProducerIndexMarkerKey || key == batchedIndexBuildingKey {
 			c.it.Next()
 			continue
 		}

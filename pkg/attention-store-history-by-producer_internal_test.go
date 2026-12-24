@@ -249,6 +249,72 @@ var _ = Describe("history by producer index", func() {
 		Expect(built).To(BeTrue())
 	})
 
+	interruptBuild := func() {
+		originalBatch := historyByProducerBuildBatchSize
+		originalHook := historyByProducerBatchHook
+		DeferCleanup(func() {
+			historyByProducerBuildBatchSize = originalBatch
+			historyByProducerBatchHook = originalHook
+		})
+		historyByProducerBuildBatchSize = 1
+		readCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		historyByProducerBatchHook = cancel
+		_, err := store.HistoryJSON(
+			readCtx, 10, 0, HistoryFilter{Producers: []ProducerID{"producer-a"}},
+		)
+		Expect(err).To(HaveOccurred())
+		Expect(stderrors.Is(err, context.Canceled)).To(BeTrue())
+		historyByProducerBatchHook = nil
+	}
+
+	dropIndexBucketOnly := func() {
+		err := raw.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			if err := tx.DeleteBucket(
+				ctx,
+				attentionHistoryByProducerIndexBucketName,
+			); err != nil && !isNotFound(err) {
+				return err
+			}
+			return nil
+		})
+		Expect(err).To(BeNil())
+	}
+
+	It("starts the build over when the index bucket is dropped after an interruption", func() {
+		a1 := push("producer-a", "a-1")
+		push("producer-b", "b-1")
+		a2 := push("producer-a", "a-2")
+		push("producer-b", "b-2")
+		dropProducerIndex()
+		interruptBuild()
+		dropIndexBucketOnly()
+
+		rows := history(10, 0, HistoryFilter{Producers: []ProducerID{"producer-a"}})
+		Expect(rows).To(HaveLen(2),
+			"a cursor whose index bucket is gone must restart the build")
+		Expect([]ItemID{rows[0].ItemID, rows[1].ItemID}).To(Equal([]ItemID{a2, a1}))
+	})
+
+	It("starts the build over when a write recreates the index bucket after an interruption", func() {
+		a1 := push("producer-a", "a-1")
+		push("producer-b", "b-1")
+		a2 := push("producer-a", "a-2")
+		push("producer-b", "b-2")
+		dropProducerIndex()
+		interruptBuild()
+		dropIndexBucketOnly()
+		// An ordinary write recreates the index bucket with only the new item: the
+		// surviving cursor must not be trusted (it would skip a1 and a2 for ever).
+		a3 := push("producer-a", "a-3")
+
+		rows := history(10, 0, HistoryFilter{Producers: []ProducerID{"producer-a"}})
+		Expect(rows).To(HaveLen(3),
+			"a recreated index bucket must restart the build, not resume the stale cursor")
+		Expect([]ItemID{rows[0].ItemID, rows[1].ItemID, rows[2].ItemID}).
+			To(Equal([]ItemID{a3, a2, a1}))
+	})
+
 	It("returns ErrHistoryByProducerIndexBuilding to a concurrent caller mid-build", func() {
 		push("producer-a", "a-1")
 		push("producer-b", "b-1")
