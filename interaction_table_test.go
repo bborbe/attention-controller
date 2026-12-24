@@ -53,6 +53,8 @@ var ownRouteAllowList = []string{
 
 	"/api/1.0/attention/{itemID}/cancel",
 	"/api/1.0/attention/{itemID}/claim",
+	"/api/1.0/attention/{itemID}/claim-answer",
+	"/api/1.0/attention/{itemID}/consume-answer",
 	"/api/1.0/attention/{itemID}/flag",
 	"/api/1.0/attention/{itemID}/hide",
 	"/api/1.0/attention/{itemID}/rate",
