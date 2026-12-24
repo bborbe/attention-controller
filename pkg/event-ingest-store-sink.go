@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -83,6 +84,7 @@ type eventIngestStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 	CloseWithReason(ctx context.Context, itemID ItemID, reason CloseReason) (*Item, error)
+	MarkSessionEnded(ctx context.Context, itemID ItemID, at *libtime.DateTime) (*Item, error)
 }
 
 // StoreEventSink writes the ingest's records into the attention store.
@@ -569,6 +571,27 @@ func (s *StoreEventSink) closeMatchedItem(
 		return nil
 	}
 	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
+	// arm has not carried yet. A close event whose `closed_by` is SessionEnd is
+	// the SESSION ending, not the question being answered: the session can be
+	// started again and its SessionStart drain takes the open answer once, so
+	// the card stays open and the wait for the session's return starts here
+	// (measured 2026-12-23 on a card: a restart destroyed an answer the
+	// operator had already given). Every other close source — the menu gone, the
+	// question answered in the session, the gate cleared — still closes it.
+	if heldCard(item) && record.SessionEndedClose() {
+		at := s.sessionEndedAt(record)
+		if _, err := s.store.MarkSessionEnded(ctx, item.ItemID, at); err != nil {
+			return errors.Wrapf(
+				ctx, err, "mark session ended for held card %s failed", item.ItemID,
+			)
+		}
+		glog.V(2).Infof(
+			"job=attention-watcher action=keep_held_answer item=%s reason=session_ended",
+			item.ItemID,
+		)
+		return nil
+	}
+	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
 	// arm has not carried yet. This close event says the question's gate
 	// CLEARED: the question is over, so there is no menu left to type the
 	// answer into and the hold can only retry to the bound and reopen a card
@@ -669,6 +692,48 @@ func (s *StoreEventSink) recordKeepsQuestionOpen(
 	}
 	return record.TS != nil &&
 		read.Question.ID == closerQuestionID(record.SessionID, *record.TS)
+}
+
+// SessionEndedClose reports whether the record is a close written because the
+// asking session ended — the close line attnlog writes with
+// `closed_by: SessionEnd`. The older `event` field is accepted as a fallback so
+// a record that names the event there reads the same way.
+func (r EventIngestRecord) SessionEndedClose() bool {
+	if r.ClosedBy != "" {
+		return r.ClosedBy == "SessionEnd"
+	}
+	return r.Event == "SessionEnd"
+}
+
+// sessionEndedAtSkew is how far ahead of the sink's clock a close record's `ts`
+// may sit before it is rejected as bogus (a clock-skewed writer is within
+// seconds; an hour is generous and still keeps a far-future timestamp from
+// stretching the 24-hour wait).
+const sessionEndedAtSkew = time.Hour
+
+// sessionEndedAt is the instant the session ended: the close record's own `ts`
+// when it carries a usable one, else the sink's clock. It is the start of the
+// wait for the session to come back, so it is the record's time rather than the
+// time the ingest happened to read it. A zero, negative or far-future `ts` is
+// not usable — the wait falls back to the clock rather than a bogus instant.
+func (s *StoreEventSink) sessionEndedAt(record EventIngestRecord) *libtime.DateTime {
+	now := s.clock.Now()
+	if record.TS != nil {
+		// ⚠️ Validate the float BEFORE converting: a value in (0,1) truncates
+		// to epoch 0, a huge value overflows int64, and NaN compares false.
+		// Accept only a finite value in [1, now + skew] seconds.
+		ts := *record.TS
+		limit := float64(now.Time().Add(sessionEndedAtSkew).Unix())
+		if !math.IsNaN(ts) && ts >= 1 && ts <= limit {
+			ended := libtime.DateTime(time.Unix(int64(ts), 0))
+			return &ended
+		}
+		glog.Warningf(
+			"job=attention-watcher action=session_ended_ts_rejected ts=%v using=clock",
+			ts,
+		)
+	}
+	return &now
 }
 
 // pushRequest maps one record onto the store's schema.

@@ -90,6 +90,10 @@ type EventIngestRecord struct {
 	Open bool
 	// Event is the harness event name (`Stop`, `SessionEnd`, …).
 	Event string
+	// ClosedBy is the close record's `closed_by` — the hook event name whose
+	// hook cleared the gate (`SessionEnd`, `Stop`, `PostToolUse`, …). The close
+	// lines attnlog writes carry it; an open line leaves it empty.
+	ClosedBy string
 	// Detail is the human-readable detail the class-3 filter reads.
 	Detail string
 	// ToolUseID is the harness's own id for the tool call the event is about,
@@ -104,11 +108,6 @@ type EventIngestRecord struct {
 	// do not post a close" — a closer panel read while the session keeps
 	// running proves nothing about an answer.
 	Forward bool
-	// ClosedBy is the hook's own close cause (`UserPromptSubmit`,
-	// `SupersededByNewItem`, `SessionEnd`, a tool event, …); empty on an open
-	// record. A `SupersededByNewItem` close is the hook slot moving on, which
-	// the session record can contradict while its question is still open.
-	ClosedBy string
 	// SupersededBy is the item id that replaced this one on a
 	// `SupersededByNewItem` close.
 	SupersededBy string
@@ -1068,10 +1067,10 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		TS           *float64 `json:"ts"`
 		Type         string   `json:"type"`
 		Event        string   `json:"event"`
+		ClosedBy     string   `json:"closed_by"`
 		Detail       string   `json:"detail"`
 		ToolUseID    string   `json:"tool_use_id"`
 		Forward      *bool    `json:"forward"`
-		ClosedBy     string   `json:"closed_by"`
 		SupersededBy string   `json:"superseded_by"`
 	}
 	if err := json.Unmarshal(stripped, &raw); err != nil {
@@ -1091,10 +1090,10 @@ func decodeEventRecord(line []byte) (EventIngestRecord, bool) {
 		TS:           raw.TS,
 		Open:         raw.Type == "open",
 		Event:        raw.Event,
+		ClosedBy:     raw.ClosedBy,
 		Detail:       raw.Detail,
 		ToolUseID:    raw.ToolUseID,
 		Forward:      forward,
-		ClosedBy:     raw.ClosedBy,
 		SupersededBy: raw.SupersededBy,
 		Raw:          append(json.RawMessage(nil), stripped...),
 	}, true
