@@ -377,7 +377,7 @@ func (c *paneCarrier) TypeIntoPane(
 	// diagnosis, and reading the tty costs a `ps` exec.
 	if verdict != DeliveryOK && glog.V(2) {
 		entry, _ := c.writer.SessionEntry(ctx, delivery.SessionID)
-		dtach, terminal := c.DeliveryTarget(ctx, delivery.SessionID)
+		dtach, terminal := c.DeliveryTarget(ctx, delivery.SessionID, verdict)
 		glog.V(2).Infof(
 			"carrier=type-into-pane item=%s session=%s entrypoint=%q tty=%q dtach=%t terminal=%q verdict=%s reason=%q",
 			delivery.StoreItemID, shortID(delivery.SessionID), entry.Entrypoint,
