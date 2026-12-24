@@ -366,15 +366,8 @@ func (a *attentionStore) settleConsumedItem(
 		}
 	}
 	if item.State == OpenState && item.AnsweredAt != nil {
-		if err := ValidateTransition(ctx, OpenState, AnsweredState); err != nil {
+		if err := a.settleConsumedOpenItem(ctx, tx, item); err != nil {
 			return err
-		}
-		item.State = AnsweredState
-		if !itemHasNoDeliverableSession(*item) && !IsCommandApprovalCard(*item) {
-			item.AnswerDelivery = DeliveredAnswerDelivery
-		}
-		if err := a.putItem(ctx, tx, *item); err != nil {
-			return errors.Wrap(ctx, err, "update item failed")
 		}
 	}
 	// The answer arrived: a kept-answer notice raised while the session was gone
@@ -384,25 +377,25 @@ func (a *attentionStore) settleConsumedItem(
 			return err
 		}
 	}
-	pending, err := a.pendingDeliveries.Get(ctx, tx, item.ItemID.String())
-	if err != nil {
-		if isNotFound(err) {
-			return nil
-		}
-		return errors.Wrap(ctx, err, "get pending delivery failed")
+	return a.markPendingDelivered(ctx, tx, item.ItemID, now)
+}
+
+// settleConsumedOpenItem moves a consumed held item to `answered` and records
+// the delivered fate, inside the caller's transaction.
+func (a *attentionStore) settleConsumedOpenItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+) error {
+	if err := ValidateTransition(ctx, OpenState, AnsweredState); err != nil {
+		return err
 	}
-	if pending.Status != PendingWaiting {
-		return nil
+	item.State = AnsweredState
+	if !itemHasNoDeliverableSession(*item) && !IsCommandApprovalCard(*item) {
+		item.AnswerDelivery = DeliveredAnswerDelivery
 	}
-	pending.Status = PendingDelivered
-	pending.ReasonCode = ""
-	pending.Reason = ""
-	pending.UpdatedAt = &now
-	if err := pending.Validate(ctx); err != nil {
-		return errors.Wrap(ctx, err, "validate pending delivery failed")
-	}
-	if err := a.pendingDeliveries.Add(ctx, tx, item.ItemID.String(), *pending); err != nil {
-		return errors.Wrap(ctx, err, "add pending delivery failed")
+	if err := a.putItem(ctx, tx, *item); err != nil {
+		return errors.Wrap(ctx, err, "update item failed")
 	}
 	return nil
 }

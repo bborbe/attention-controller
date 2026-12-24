@@ -189,39 +189,7 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		item = j.clearSessionEndedIfBack(ctx, item)
-		// ⚠️ A held card whose session is LIVE is left to the delivery arms: the
-		// SessionStart drain, the headless message arm and the pane/socket arm
-		// can still deliver its answer, so neither the transcript evidence (a
-		// resumed session carries a synthetic interrupted tool_result for the
-		// menu that was open when it was killed) nor the session record (whose
-		// question may read closed after the restart) may close it.
-		if j.heldAnswerOwnedByLiveSession(ctx, item) {
-			continue
-		}
-		// ⚠️ The session-ended wait runs for EVERY held card that carries
-		// session_ended_at whose session is positively gone — independent of the
-		// ask tool. The transcript checker only speaks for AskUserQuestion cards,
-		// so a closer, park or approval card answered by message would otherwise
-		// get session_ended_at from the SessionEnd record and never be
-		// reconciled: no kept notice, no close at the bound, a silent loss.
-		if candidate, didClose := j.reconcileEndedWait(ctx, item); candidate {
-			checked++
-			if didClose {
-				closed++
-			}
-			continue
-		}
-		if item.State == OpenState && j.questionEnded != nil {
-			if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
-				checked++
-				if didClose {
-					closed++
-				}
-				continue
-			}
-		}
-		candidate, didClose := j.reconcile(ctx, item)
+		candidate, didClose := j.reconcileItem(ctx, item)
 		if candidate {
 			checked++
 		}
@@ -238,6 +206,40 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		checked,
 		closed,
 	)
+}
+
+// reconcileItem runs every reconciler step for ONE item, in order:
+//
+//  1. clear a returned session's wait start (positively live only);
+//  2. leave a held answer of a session that CAME BACK to the drain for its grace;
+//  3. advance the session-ended wait (every held card with session_ended_at,
+//     independent of the ask tool — the transcript checker only speaks for
+//     AskUserQuestion cards, so a closer, park or approval card answered by
+//     message would otherwise never get its notice or its bound close);
+//  4. close on transcript evidence;
+//  5. reconcile against the session record.
+//
+// It reports whether the item was a candidate and whether it was closed.
+func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bool, bool) {
+	item = j.clearSessionEndedIfBack(ctx, item)
+	// ⚠️ A held card whose session is LIVE is left to the delivery arms: the
+	// SessionStart drain, the headless message arm and the pane/socket arm
+	// can still deliver its answer, so neither the transcript evidence (a
+	// resumed session carries a synthetic interrupted tool_result for the
+	// menu that was open when it was killed) nor the session record (whose
+	// question may read closed after the restart) may close it.
+	if j.heldAnswerOwnedByLiveSession(ctx, item) {
+		return false, false
+	}
+	if candidate, didClose := j.reconcileEndedWait(ctx, item); candidate {
+		return candidate, didClose
+	}
+	if item.State == OpenState && j.questionEnded != nil {
+		if candidate, didClose := j.reconcileTranscriptEnded(ctx, item); candidate {
+			return candidate, didClose
+		}
+	}
+	return j.reconcile(ctx, item)
 }
 
 // sessionLivenessProver is the optional POSITIVE form of the liveness checker:
