@@ -226,8 +226,17 @@ no menu left to type the answer into.
   present in the transcript beyond the `transcript_offset` recorded when the question opened
   (the contract's evidence rule; no writer posts `transcript_offset` or `closed.evidence` today —
   see *Known differences*).
-- **`closer`:** the evidence is the transcript entry that started the session's next turn. The
-  answer, or any other prompt arriving, ends the closer question.
+- **`closer`:** the evidence is the transcript entry that started the session's next turn. A real
+  operator prompt arriving (the operator moved on) ends the closer question. A machine message —
+  a task notification, system reminder, hook text, peer-session message, wake text typed by the
+  attention system, or a slash-command envelope — does NOT: the session record keeps the question
+  open (`CS/pkg/tab_record.go` `ReadTabQuestionState`, which walks the events tail back to the
+  newest question open line and asks whether a legitimate ending came after it), so the card stays
+  open and the answer the operator gives is delivered when the session is free. Idle rows and
+  further machine messages in between change nothing; a board-delivered operator answer
+  (`Operator answer, via attention board: …`) is the operator's answer and ends the question. The
+  hook side already treats a system envelope as a local-only close (`closed_by: UserPromptSubmit`,
+  `forward: false`); the record writer reads that close as local-only too.
 - **`closed.by`** names what closed it: an action id (the answer that was delivered), `pane` (an
   answer typed into the pane), `moved-on` (the session started its next turn), `replaced` (a new
   question opened over it), or `exit`.
@@ -237,9 +246,11 @@ no menu left to type the answer into.
 differences*.
 
 ⚠️ **A closer question cannot be observed closed before the next prompt arrives.** There is no
-session-side close event for a closer today; the next turn is the only evidence. A reader that
-needs "is this closer still open" reads it as open until the next turn starts. See *Open
-Questions → claude-supervisor*.
+session-side close event for a closer today; the next turn is the only evidence — and only a turn
+the operator started. A machine message that starts a turn leaves the closer open
+(`CS/pkg/tab_record.go` `ReadTabQuestionState`, `CS/pkg/tab_record_turn.go`
+`TabTurnIsMachineMessage`). A reader that needs "is this closer still open" reads it as open until
+the next operator turn starts. See *Open Questions → claude-supervisor*.
 
 ## The mapping from today's stores
 
