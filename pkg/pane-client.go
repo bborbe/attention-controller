@@ -26,8 +26,8 @@ const paneClientTimeout = 10 * time.Second
 //
 // It replaces the direct pane subprocesses this package used to run:
 // claude-wrapper owns sessions and panes, so exactly one daemon drives a pane.
-// The client implements PaneLister and PaneActivator, and carries the text half
-// the PaneTextWriter needs, so one value serves every consumer.
+// The client implements PaneLister, PaneActivator and SessionJumper, and carries
+// the text half the PaneTextWriter needs, so one value serves every consumer.
 //
 // ⚠️ The base URL is accepted only when it is a LOOPBACK http(s) URL — the same
 // gate the wrapper client applies — because a pane id is only meaningful to the
