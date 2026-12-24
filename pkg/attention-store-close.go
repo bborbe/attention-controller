@@ -615,6 +615,9 @@ func (a *attentionStore) recordOperatorDismissal(
 	item *Item,
 	now libtime.DateTime,
 ) error {
+	// The count record is written below; the commit hook invalidates the cached
+	// count population once this transaction commits.
+	a.attemptCountsDirty.Store(true)
 	attempt := DeliveryAttempt{
 		ItemID:      item.ItemID,
 		Carrier:     operatorDismissedCarrier,

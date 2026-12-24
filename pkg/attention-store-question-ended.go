@@ -102,13 +102,28 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 	if err := reason.Validate(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "validate close reason failed")
 	}
+	// ⚠️ The cheap read-only precheck runs FIRST. The transcript read (file I/O)
+	// and the write transaction (fdatasync) are both pointless when the card is
+	// not closeable — and a held card whose delivery attempt is already
+	// delivered or accepted stays on the board forever, so the reconciler asks
+	// again on every tick. Measured 2026-12-24: the stuck held cards paid a
+	// transcript scan and an fdatasync every 15 s, 1.06 s of a 30 s profile
+	// (18.4%) in CloseUndeliveredQuestionEnded. A non-closeable card now returns
+	// after one short read transaction and opens no write.
+	pre, closeable, err := a.questionEndedCandidateRead(ctx, itemID, expectedAnsweredAt)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "close undelivered question-ended card failed")
+	}
+	if !closeable {
+		return pre, nil
+	}
 	defer a.historyPage.invalidate()
 	// ⚠️ The transcript read is file I/O and runs BEFORE the write transaction,
 	// never under bbolt's single writer lock. A transcript that already holds
 	// the rendered answer line proves the answer arrived by another route.
-	reached := a.answerReachedTranscript(ctx, itemID)
+	reached := a.answerReachedTranscript(pre)
 	var result *Item
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(
 			ctx, tx, itemID, expectedAnsweredAt,
 		)
@@ -136,15 +151,34 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 	return result, nil
 }
 
-// answerReachedTranscript reports whether the session's transcript already
-// carries the rendered board-answer line for itemID. A nil reader answers
-// false (no check wired).
-func (a *attentionStore) answerReachedTranscript(ctx context.Context, itemID ItemID) bool {
-	if a.transcriptLineReader == nil {
-		return false
+// questionEndedCandidateRead answers whether itemID is closeable from one
+// short read transaction, so the caller can skip the transcript read and the
+// write transaction when it is not.
+func (a *attentionStore) questionEndedCandidateRead(
+	ctx context.Context,
+	itemID ItemID,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, bool, error) {
+	var (
+		item      *Item
+		closeable bool
+	)
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		var err error
+		item, closeable, _, err = a.questionEndedCandidate(ctx, tx, itemID, expectedAnsweredAt)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	item, err := a.Get(ctx, itemID)
-	if err != nil || item == nil {
+	return item, closeable, nil
+}
+
+// answerReachedTranscript reports whether the session's transcript already
+// carries the rendered board-answer line for item. A nil reader answers false
+// (no check wired).
+func (a *attentionStore) answerReachedTranscript(item *Item) bool {
+	if a.transcriptLineReader == nil || item == nil {
 		return false
 	}
 	line, ok := renderedBoardAnswerLine(*item)
@@ -362,6 +396,9 @@ func (a *attentionStore) recordQuestionEndedAttempt(
 	carrier string,
 	lastRefusal string,
 ) error {
+	// The count record is written below; the commit hook invalidates the cached
+	// count population once this transaction commits.
+	a.attemptCountsDirty.Store(true)
 	attemptReason := questionEndedAttemptReason(reason, lastRefusal)
 	attempt := DeliveryAttempt{
 		ItemID:      item.ItemID,

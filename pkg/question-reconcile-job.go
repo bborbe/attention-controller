@@ -435,20 +435,7 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		reason = QuestionClosedCloseReason
 	}
 	if heldCard(item) {
-		if _, err := j.store.CloseUndeliveredQuestionEnded(
-			ctx, item.ItemID, reason, item.AnsweredAt,
-		); err != nil {
-			glog.Errorf(
-				"job=%s action=close_undelivered_error item=%s reason=%s error=%v",
-				questionReconcileJobName, item.ItemID, reason, err,
-			)
-			return true, false
-		}
-		glog.V(2).Infof(
-			"job=%s action=close_undelivered item=%s question=%s reason=%s",
-			questionReconcileJobName, item.ItemID, item.QuestionID, reason,
-		)
-		return true, true
+		return j.closeHeldUndelivered(ctx, item, reason)
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
 		// ⚠️ A tier-manager held card's close is DEFERRED until its answer grace
@@ -470,6 +457,44 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	}
 	glog.V(2).Infof(
 		"job=%s action=close item=%s question=%s reason=%s",
+		questionReconcileJobName, item.ItemID, item.QuestionID, reason,
+	)
+	return true, true
+}
+
+// closeHeldUndelivered closes a held card through the question-ended
+// transition, reporting whether it was a candidate and whether it actually
+// closed.
+//
+// ⚠️ The store returns the card UNCHANGED when it is not closeable (a delivered
+// or accepted attempt, a stale answer snapshot). Reading the returned state is
+// what keeps the log and the closed counter honest — logging `close_undelivered`
+// on every tick for a card that never closes hid a stuck loop that re-ran the
+// store's work every pass.
+func (j *questionReconcileJob) closeHeldUndelivered(
+	ctx context.Context,
+	item Item,
+	reason CloseReason,
+) (bool, bool) {
+	closedItem, err := j.store.CloseUndeliveredQuestionEnded(
+		ctx, item.ItemID, reason, item.AnsweredAt,
+	)
+	if err != nil {
+		glog.Errorf(
+			"job=%s action=close_undelivered_error item=%s reason=%s error=%v",
+			questionReconcileJobName, item.ItemID, reason, err,
+		)
+		return true, false
+	}
+	if closedItem == nil || closedItem.State != ClosedState {
+		glog.V(2).Infof(
+			"job=%s action=close_undelivered_skip item=%s question=%s reason=%s",
+			questionReconcileJobName, item.ItemID, item.QuestionID, reason,
+		)
+		return true, false
+	}
+	glog.V(2).Infof(
+		"job=%s action=close_undelivered item=%s question=%s reason=%s",
 		questionReconcileJobName, item.ItemID, item.QuestionID, reason,
 	)
 	return true, true

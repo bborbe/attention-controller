@@ -355,6 +355,7 @@ func seedLedger(base, sessionID, mode string) error {
 	body, err := json.Marshal(map[string]string{
 		"session_id": sessionID,
 		"mode":       mode,
+		"cwd":        tmpRoot,
 		"location":   "local",
 		"spawned_at": time.Now().UTC().Format(time.RFC3339),
 	})

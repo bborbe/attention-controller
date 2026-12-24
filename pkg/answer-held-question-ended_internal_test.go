@@ -41,22 +41,30 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		clock = libtime.NewCurrentDateTime()
 	})
 
-	newStore := func(reader TranscriptReader) (AttentionStore, *testLostAnswers) {
+	newStoreWithDB := func(
+		reader TranscriptReader,
+	) (AttentionStore, *countingUpdateDB, *testLostAnswers) {
 		db, err := libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
 		DeferCleanup(func() {
 			Expect(db.Close()).To(BeNil())
 		})
+		counting := &countingUpdateDB{DB: db}
 		counter := &testLostAnswers{}
 		return NewAttentionStore(
-			db,
+			counting,
 			NewItemIDGenerator(),
 			alwaysLiveChecker{},
 			clock,
 			libtime.Duration(15*60*1e9),
 			WithTranscriptLineReader(reader),
 			WithLostAnswers(counter),
-		), counter
+		), counting, counter
+	}
+
+	newStore := func(reader TranscriptReader) (AttentionStore, *testLostAnswers) {
+		store, _, counter := newStoreWithDB(reader)
+		return store, counter
 	}
 
 	pushHeld := func(store AttentionStore) Item {
@@ -158,6 +166,31 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		Expect(counts).To(Equal(map[string]int{
 			string(UndeliveredNoticeProducerID): 1,
 		}), "the notice is attributed to the controller's non-session producer, not the asking session")
+	})
+
+	It("does not read the transcript or open a write for a card that is not closeable", func() {
+		reader := &fakeTranscriptReader{holdsAny: map[string]bool{sessionID: true}}
+		store, counting, _ := newStoreWithDB(reader)
+		held := pushHeld(store)
+		// A delivered attempt makes the card non-closeable: the answer already
+		// reached the session, so the question-ended close returns it unchanged.
+		_, err := store.RecordAttemptWithReason(
+			ctx, held.ItemID, AttentionWatcherCarrier, DeliveredOutcome, "delivered", sessionID,
+		)
+		Expect(err).To(BeNil())
+		reader.holdCalls = nil
+		before := counting.updates
+
+		got, err := store.CloseUndeliveredQuestionEnded(
+			ctx, held.ItemID, NotOpenQuestionCloseReason, held.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(OpenState),
+			"a card whose answer was delivered is returned unchanged")
+		Expect(reader.holdCalls).To(BeEmpty(),
+			"a non-closeable card must not pay the transcript scan")
+		Expect(counting.updates).To(Equal(before),
+			"a non-closeable card must not open a write transaction (fdatasync)")
 	})
 
 	It("renders the same line the carrier types", func() {

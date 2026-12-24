@@ -38,7 +38,10 @@ var _ = Describe("the headless bound", func() {
 		wrapper = &fakeMessageWrapper{verdicts: []pkg.DeliveryVerdict{pkg.DeliveryRetry}}
 		contexts := &fakeAnswerContext{context: pkg.AnswerContext{Cwd: "/workspace"}}
 		clock = libtime.NewCurrentDateTime()
-		delivery = pkg.NewHeadlessAnswerDelivery(store, wrapper, contexts, clock)
+		delivery = pkg.NewHeadlessAnswerDelivery(
+			store, wrapper, contexts, clock,
+			pkg.ResumeEvidenceOptions(GinkgoT(), headlessSessionID)...,
+		)
 		item = headlessItem("item-1")
 	})
 
@@ -118,16 +121,17 @@ var _ = Describe("a resumable refuse park re-opens", func() {
 		item.AnsweredAt = &answeredAt
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 
-		// The wrapper holds the session (CanResume true) but is failing transiently.
+		// The session can be resumed (CanResume true) but the wrapper is failing
+		// transiently.
 		wrapper := &fakeMessageWrapper{
 			verdicts: []pkg.DeliveryVerdict{pkg.DeliveryRetry},
 			reasons:  []string{"wrapper answered 503 to the message"},
-			mode:     "headless",
 		}
 		headless := pkg.NewHeadlessAnswerDelivery(
 			store, wrapper,
 			&fakeAnswerContext{context: pkg.AnswerContext{Cwd: "/ws"}},
 			libtime.NewCurrentDateTime(),
+			pkg.ResumeEvidenceOptions(GinkgoT(), headlessSessionID)...,
 		)
 		carrier := &recordingCarrier{verdict: pkg.DeliveryRefuse}
 		job := pkg.NewAttentionWatcherJob(

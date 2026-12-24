@@ -330,13 +330,21 @@ function writeSessionRegistry(dir: string): void {
   }
 }
 
-async function seedLedger(baseURL: string, sessionId: string, mode: string): Promise<void> {
+async function seedLedger(
+  baseURL: string,
+  sessionId: string,
+  mode: string,
+  cwd: string,
+): Promise<void> {
   const res = await fetch(`${baseURL}/api/1.0/session-ledger`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       session_id: sessionId,
       mode,
+      // The headless arm resumes in the ledger row's cwd and refuses a row that
+      // carries none, so the fixture row names the run's own temp root.
+      cwd,
       location: "local",
       spawned_at: new Date().toISOString(),
     }),
@@ -449,8 +457,8 @@ export default async function globalSetup(): Promise<void> {
   try {
     await waitHealthy(baseURL);
     await waitReady(baseURL);
-    await seedLedger(baseURL, SESSION_ID, "headless");
-    await seedLedger(baseURL, TAB_SESSION_ID, "interactive");
+    await seedLedger(baseURL, SESSION_ID, "headless", root);
+    await seedLedger(baseURL, TAB_SESSION_ID, "interactive", root);
   } catch (err) {
     try {
       process.kill(-proc.pid, "SIGKILL");

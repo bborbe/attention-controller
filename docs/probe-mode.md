@@ -53,6 +53,14 @@ settles well inside the e2e specs' 1 s `Eventually`. The startup line then omits
 never names a running arm as skipped. Empty keeps the arm skipped and the probe
 fully inert, exactly as before.
 
+The probe's delivery arm reads its resume evidence hermetically too: the spawn
+ledger is the probe's own datadir store (the e2e fixture seeds its ledger rows
+through the running binary's `/api/1.0/session-ledger` endpoint, with a `cwd`),
+and the transcript root is `<datadir>/transcripts`, never the host's
+`~/.claude/projects`. A fixture that wants a resumable session must therefore
+seed a `mode: headless` ledger row with an existing `cwd`; a row without one
+keeps the refusal that names the missing record.
+
 ## The command
 
 ```bash

@@ -145,6 +145,15 @@ type TranscriptReader interface {
 	// no closer": a failed read must not be representable as an empty result.
 	LastAssistantText(sessionID string) (string, bool)
 
+	// LastEntrypoint returns the entrypoint recorded on the LAST transcript
+	// record that carries one — "sdk-cli" for a headless run, "cli" for a tab —
+	// and whether one was found.
+	//
+	// ⚠️ Fail-closed: an absent transcript, an unreadable tail, or a tail that
+	// carries no entrypoint all report ("", false). The caller reads false as
+	// "unknown" and refuses, never as "headless".
+	LastEntrypoint(sessionID string) (string, bool)
+
 	// PendingToolCall returns the name of the last tool_use that has no matching
 	// tool_result, and whether one is pending. It reports the CALL NAME only; it
 	// does not claim the session is parked — the caller supplies that from the
@@ -1382,6 +1391,79 @@ func (r *transcriptReader) LastAssistantText(sessionID string) (string, bool) {
 func lastAssistantTextFromTail(tail []byte) (string, bool) {
 	facts := closerTailFromTail(tail)
 	return facts.LastAssistantText, facts.AssistantTextKnown
+}
+
+// LastEntrypoint returns the entrypoint on the last transcript record that
+// carries one.
+//
+// ⚠️ Fail-closed: an absent transcript, an unreadable tail, a torn FINAL
+// record, or a tail with no entrypoint all report ("", false). A torn final
+// record is unknown — never a reason to fall back to an older entrypoint — and
+// the caller reads false as "unknown" and refuses, never as "headless".
+func (r *transcriptReader) LastEntrypoint(sessionID string) (string, bool) {
+	path := r.Path(sessionID)
+	if path == "" {
+		return "", false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", false
+	}
+	size := info.Size()
+	start := size - transcriptReaderTailBytes
+	midFile := start > 0
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, 0); err != nil {
+		return "", false
+	}
+	buf := make([]byte, size-start)
+	n, err := file.Read(buf)
+	if err != nil && n == 0 {
+		return "", false
+	}
+	return lastEntrypointFromTail(buf[:n], midFile)
+}
+
+// lastEntrypointFromTail walks the tail BACKWARDS and returns the entrypoint of
+// the last record that carries a non-empty one.
+//
+// ⚠️ Backwards because the newest record names the run that just ended: one
+// session keeps one transcript across modes, so a session spawned headless and
+// later opened as a tab (or the reverse) carries both entrypoints, and the
+// FIRST one would name a run that is over.
+//
+// ⚠️ Only the FIRST line of a mid-file window may be skipped (the window starts
+// mid-record). A torn FINAL record — or any other unparseable line — is unknown:
+// it refuses rather than falling back to an older entrypoint, which could
+// resume a dead tab as headless.
+func lastEntrypointFromTail(tail []byte, midFile bool) (string, bool) {
+	lines := bytes.Split(tail, []byte("\n"))
+	if midFile && len(lines) > 0 {
+		lines = lines[1:] // the first line of a mid-file read is partial
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		raw := bytes.TrimSpace(lines[i])
+		if len(raw) == 0 {
+			continue
+		}
+		var record struct {
+			Entrypoint string `json:"entrypoint"`
+		}
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return "", false // torn record: unknown, never an older entrypoint
+		}
+		if entrypoint := strings.TrimSpace(record.Entrypoint); entrypoint != "" {
+			return entrypoint, true
+		}
+	}
+	return "", false
 }
 
 // PendingToolCall returns the name of the last tool_use with no matching

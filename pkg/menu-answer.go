@@ -802,15 +802,26 @@ func (j *menuAnswerJob) handleRefuse(
 	// ⚠️ A refusal is not always undeliverable. When the session is GONE,
 	// the pane carrier cannot tell a reaped headless worker from a reaped
 	// tab session: the discriminator it reads (`Entrypoint`) lives in the
-	// session registry, whose record is deleted on exit. The wrapper can
-	// tell them apart — it keeps the exited record with its spawn mode —
-	// so only a session the wrapper reports as headless is resumed here.
-	// A dead TAB session keeps this refusal, which is what SC3 requires.
-	// Measured 2026-11-16: session 46e673cf, item 76901296…, answered and
-	// settled `failed` with "has no live process with a tty".
-	if j.headless != nil && j.headless.CanResume(ctx, sessionID) {
-		j.deliverHeadless(ctx, item, progress, reason)
-		return
+	// session registry, whose record is deleted on exit. The spawn ledger
+	// (mode) and the transcript's last entrypoint (`cli` vs `sdk-cli`) tell
+	// them apart, so only a session that reads headless is resumed here. A
+	// dead TAB session keeps this refusal, which is what SC3 requires; the
+	// reason names the missing record so the operator sees why on the first
+	// attempt.
+	if j.headless != nil {
+		check := j.headless.CanResume(ctx, sessionID)
+		switch {
+		case check.OK:
+			j.deliverHeadless(ctx, item, progress, reason)
+			return
+		case check.Retry:
+			// The evidence could not be read — unknown, not missing. Retry within
+			// the item's bound rather than refusing the answer for good.
+			j.retry(ctx, item, progress, "headless resume pending: "+check.Reason, sessionID)
+			return
+		default:
+			reason += " — and the session cannot be resumed through the headless path: " + check.Reason
+		}
 	}
 	j.settle(ctx, item, progress, FailedOutcome, reason, sessionID)
 }
