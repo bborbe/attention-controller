@@ -1603,7 +1603,7 @@ func (a *application) addAttentionWatcherJobs(
 	)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
-		sessionRecords, pkg.NewTranscriptReader(transcriptRoot),
+		sessionRecords, sessionRecordWindow, pkg.NewTranscriptReader(transcriptRoot),
 	)
 	// The gate-bind job binds a HELD permission card once its own park
 	// registers, and closes it with a reason when the park never appears within
