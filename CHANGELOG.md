@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: **a headless permission card whose command is longer than 4000 characters binds to its own park, so the board shows Allow and Deny.** The hook cuts the stored detail at 4000 characters, and the creation-time bind, the transcript lookup and the later bind all compared that cut text with the full command, so such a card stayed `gate_held` for its whole life (card `18dfb79f`, a 10156-character command, 2026-12-24). The event id is a hash over the uncut detail; the new `attnlog.FullDetailForItem` recomputes it from the park's or the transcript's full input and accepts only an exact match, never a prefix. The proven full command is also rated by the permission-tier classifier instead of defaulting to the operator. Two related defects are fixed: a cut detail no longer binds to a different park whose whole command equals the cut text, and a command the live Python hook masks differently from `ScrubDetail` (`tokens=$(…)`, `password=…`) binds too. Tests: `pkg/gate-long-command_internal_test.go`, `pkg/attnlog/full-detail_test.go`. Task: 39efa015-88cd-42f3-98ef-5e311725763c
+- docs: rewrite the README introduction: describe the attention board instead of the service template, drop the Kafka and Kubernetes claims, and list the real configuration
 
 ## v0.180.4
 
