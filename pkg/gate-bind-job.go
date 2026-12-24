@@ -202,8 +202,9 @@ func (j *gateBindJob) bindHeld(
 		return gateBindNoMatch
 	}
 	// And the park must be provably the call the card's stored detail
-	// describes, in full, with no truncation or scrubbing.
-	if !gateFullInputMatches(string(item.Payload), question) {
+	// describes, in full: by its stored detail, or by the event id's hash when
+	// that detail was cut.
+	if !gateHeldCardMatches(item, question) {
 		glog.V(2).Infof(
 			"job=%s action=skip_input_mismatch item=%s session=%s",
 			gateBindJobName, item.ItemID, shortID(string(item.ProducerID)),

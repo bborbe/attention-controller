@@ -41,36 +41,68 @@ const (
 
 // resolveGateToolUseIDWithRetry looks the tool_use_id up a few times within a
 // short bound, then gives up (the card is held with no id and closes at its
-// bound).
+// bound). It also returns the call's full detail when the event id proves it.
 func (s *StoreEventSink) resolveGateToolUseIDWithRetry(
 	ctx context.Context,
 	record EventIngestRecord,
-) string {
+) (string, string) {
 	for attempt := 1; attempt <= gateToolUseLookupAttempts; attempt++ {
-		if id, ok := s.resolveGateToolUseID(ctx, record); ok && id != "" {
-			return id
+		if id, full, ok := s.resolveGateToolUseID(ctx, record); ok && id != "" {
+			return id, full
 		}
 		if attempt == gateToolUseLookupAttempts {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return ""
+			return "", ""
 		case <-time.After(gateToolUseLookupInterval):
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // resolveGateToolUseID runs the scripted resolver or the transcript lookup.
 func (s *StoreEventSink) resolveGateToolUseID(
 	ctx context.Context,
 	record EventIngestRecord,
-) (string, bool) {
+) (string, string, bool) {
 	if s.toolUseIDs != nil {
-		return s.toolUseIDs(ctx, record)
+		id, ok := s.toolUseIDs(ctx, record)
+		return id, "", ok
 	}
-	return toolUseIDFromTranscript(s.transcripts, record)
+	return toolUseFromTranscript(s.transcripts, record)
+}
+
+// fullDetailFromInput rebuilds the uncut detail of a tool call and returns it,
+// masked as the hook masked it, when the event's id is the hash of exactly that
+// text.
+func fullDetailFromInput(
+	record EventIngestRecord,
+	toolName string,
+	input json.RawMessage,
+) (string, bool) {
+	if record.Kind != "permission" || toolName == "" {
+		return "", false
+	}
+	subject, ok := toolInputSubject(input)
+	if !ok {
+		return "", false
+	}
+	return attnlog.FullDetailForItem(
+		record.ItemID, record.SessionID, record.Kind, toolName+": "+subject,
+	)
+}
+
+// proveFullPayload carries the proven whole command to the permission-tier
+// classifier when the hook cut the event's detail. A detail that was not cut
+// already reached the classifier whole.
+func (r *PushRequest) proveFullPayload(record EventIngestRecord, full string) {
+	if full == "" || len([]rune(record.Detail)) < attnlog.DetailLimit {
+		return
+	}
+	r.fullPayload = Payload(full)
+	r.fullPayloadProven = true
 }
 
 // transcriptToolUseBlock is one assistant tool_use block.
@@ -80,7 +112,7 @@ type transcriptToolUseBlock struct {
 	input json.RawMessage
 }
 
-// toolUseIDFromTranscript finds the harness tool_use_id of the tool call the
+// toolUseFromTranscript finds the harness tool_use_id of the tool call the
 // permission event describes.
 //
 // ⚠️ The hook's PermissionRequest payload carries no tool_use_id in the common
@@ -88,15 +120,19 @@ type transcriptToolUseBlock struct {
 // tool_use block in the transcript carries the id AND the exact input the hook
 // derived its detail from. The lookup accepts a block only when its name and
 // input content match the event's detail (same scrub both sides) and it has no
-// tool_result yet, and only when EXACTLY ONE such block exists — zero or an
+// tool_result yet, or when the event's id is the hash of the block's whole
+// input — the only proof for a detail the hook cut — and only when EXACTLY ONE such block exists — zero or an
 // ambiguity leaves the card with no id, which is the held/closed direction, not
 // a guess.
-func toolUseIDFromTranscript(
+//
+// The second result is the call's full detail when the event id proves it, else
+// empty.
+func toolUseFromTranscript(
 	locator eventIngestTranscriptLocator,
 	record EventIngestRecord,
-) (string, bool) {
+) (string, string, bool) {
 	if record.SessionID == "" || record.Detail == "" {
-		return "", false
+		return "", "", false
 	}
 	var meta struct {
 		Transcript string `json:"transcript"`
@@ -113,7 +149,7 @@ func toolUseIDFromTranscript(
 		mainPath = meta.Transcript
 	}
 	if mainPath == "" {
-		return "", false
+		return "", "", false
 	}
 	path := mainPath
 	if meta.AgentID != "" {
@@ -123,34 +159,35 @@ func toolUseIDFromTranscript(
 	}
 	toolName, body, ok := splitDetailTool(record.Detail)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	if len([]rune(body)) >= attnlog.DetailLimit {
-		// A cut detail cannot be shown equal to the full input.
-		return "", false
-	}
+	// A cut detail cannot be shown equal to the full input; only the event id can
+	// prove such a call.
+	cut := len([]rune(record.Detail)) >= attnlog.DetailLimit
 	blocks, ok := pendingToolUseBlocks(path)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	matches := make([]string, 0, 1)
+	matchedFull := ""
 	for _, block := range blocks {
 		if block.name != toolName || block.id == "" {
 			continue
 		}
-		subject, ok := toolInputSubject(block.input)
-		if !ok {
-			continue
-		}
-		if body != attnlog.ScrubDetail(subject) {
-			continue
+		full, proven := fullDetailFromInput(record, block.name, block.input)
+		if !proven {
+			subject, ok := toolInputSubject(block.input)
+			if !ok || cut || body != attnlog.ScrubDetail(subject) {
+				continue
+			}
 		}
 		matches = append(matches, block.id)
+		matchedFull = full
 	}
 	if len(matches) != 1 {
-		return "", false
+		return "", "", false
 	}
-	return matches[0], true
+	return matches[0], matchedFull, true
 }
 
 // splitDetailTool splits a hook detail of the form `<tool>: <detail>`.
@@ -253,6 +290,31 @@ func pendingToolUseBlocks(path string) ([]transcriptToolUseBlock, bool) {
 		}
 	}
 	return out, true
+}
+
+// gateHeldCardMatches reports whether the park is provably the call a held card
+// describes: its stored detail equals the full input, or its dedup key — the
+// event id — is the hash of the full input.
+//
+// ⚠️ The hash proof is refused when the input holds anything the hook would
+// mask, the same strictness gateFullInputMatches applies: a masked value is not
+// covered by the hash.
+func gateHeldCardMatches(item Item, question *WrapperQuestion) bool {
+	if gateFullInputMatches(string(item.Payload), question) {
+		return true
+	}
+	if question == nil || question.ToolName == "" {
+		return false
+	}
+	subject, ok := toolInputSubject(question.Input)
+	if !ok {
+		return false
+	}
+	raw := question.ToolName + ": " + subject
+	full, proven := attnlog.FullDetailForItem(
+		string(item.DedupKey), string(item.ProducerID), "permission", raw,
+	)
+	return proven && full == raw
 }
 
 // gateFullInputMatches reports whether the park is provably the call the card's

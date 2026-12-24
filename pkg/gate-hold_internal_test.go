@@ -366,7 +366,7 @@ var _ = Describe("toolInputSubject", func() {
 	})
 })
 
-var _ = Describe("toolUseIDFromTranscript", func() {
+var _ = Describe("toolUseFromTranscript", func() {
 	const sessionID = "11111111-2222-3333-4444-555555555555"
 
 	record := func(detail, raw string) EventIngestRecord {
@@ -379,7 +379,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			sessionID, "",
 			toolUseLine("tu-1", "Bash", `{"command":"ls -la"}`),
 		)
-		id, ok := toolUseIDFromTranscript(locator, record("Bash: ls -la", `{}`))
+		id, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-1"))
 	})
@@ -391,7 +391,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			toolResultLine("tu-old"),
 			toolUseLine("tu-new", "Bash", `{"command":"ls -la"}`),
 		)
-		id, ok := toolUseIDFromTranscript(locator, record("Bash: ls -la", `{}`))
+		id, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-new"))
 	})
@@ -402,7 +402,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			toolUseLine("tu-1", "Bash", `{"command":"ls -la"}`),
 			toolUseLine("tu-2", "Bash", `{"command":"ls -la"}`),
 		)
-		_, ok := toolUseIDFromTranscript(locator, record("Bash: ls -la", `{}`))
+		_, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeFalse())
 	})
 
@@ -411,7 +411,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			sessionID, "",
 			toolUseLine("tu-old", "Bash", `{"command":"ls -la"}`),
 		)
-		id, ok := toolUseIDFromTranscript(locator, record("Bash: ls -la", `{}`))
+		id, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-old"))
 	})
@@ -421,7 +421,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			sessionID, "",
 			toolUseLine("tu-1", "Bash", `{"command":"other"}`),
 		)
-		_, ok := toolUseIDFromTranscript(locator, record("Bash: ls -la", `{}`))
+		_, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeFalse())
 	})
 
@@ -432,7 +432,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			toolUseLine("tu-sub", "Bash", `{"command":"ls -la"}`),
 		)
 		raw := `{"transcript":"` + locator.path + `","agent_id":"` + agentID + `"}`
-		id, ok := toolUseIDFromTranscript(locator, record("Bash: ls -la", raw))
+		id, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", raw))
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-sub"))
 	})
@@ -442,7 +442,7 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			sessionID, "",
 			toolUseLine("tu-1", "Bash", `{"command":"ls -la"}`),
 		)
-		_, ok := toolUseIDFromTranscript(
+		_, _, ok := toolUseFromTranscript(
 			locator,
 			record("Bash: "+strings.Repeat("x", 4000), `{}`),
 		)
@@ -455,12 +455,12 @@ var _ = Describe("toolUseIDFromTranscript", func() {
 			toolUseLine("tu-url", "WebFetch", `{"url":"https://example.test/page"}`),
 			toolUseLine("tu-custom", "Custom", `{"b":2,"a":1}`),
 		)
-		id, ok := toolUseIDFromTranscript(
+		id, _, ok := toolUseFromTranscript(
 			locator, record("WebFetch: https://example.test/page", `{}`),
 		)
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-url"))
-		id, ok = toolUseIDFromTranscript(
+		id, _, ok = toolUseFromTranscript(
 			locator, record(`Custom: {"a":1,"b":2}`, `{}`),
 		)
 		Expect(ok).To(BeTrue())
@@ -732,7 +732,10 @@ var _ = Describe("held permission cards", func() {
 		})
 		clock.SetNow(item.ExpiresAt.Add(libtime.Duration(time.Second)))
 		job := &gateBindJob{
-			store:  &failingBindGateStore{GateBindStore: store, bindErr: errors.New("write failed")},
+			store: &failingBindGateStore{
+				GateBindStore: store,
+				bindErr:       errors.New("write failed"),
+			},
 			prober: prober,
 			clock:  clock,
 		}
@@ -895,7 +898,7 @@ var _ = Describe("resolveGateToolUseIDWithRetry", func() {
 			}
 			return "tu-3", true
 		}}
-		id := sink.resolveGateToolUseIDWithRetry(context.Background(), record)
+		id, _ := sink.resolveGateToolUseIDWithRetry(context.Background(), record)
 		Expect(id).To(Equal("tu-3"))
 		Expect(calls).To(Equal(3))
 	})
@@ -908,7 +911,7 @@ var _ = Describe("resolveGateToolUseIDWithRetry", func() {
 			calls++
 			return "", false
 		}}
-		id := sink.resolveGateToolUseIDWithRetry(context.Background(), record)
+		id, _ := sink.resolveGateToolUseIDWithRetry(context.Background(), record)
 		Expect(id).To(BeEmpty())
 		Expect(calls).To(Equal(gateToolUseLookupAttempts))
 	})

@@ -728,7 +728,9 @@ func (s *StoreEventSink) bindGateRequestID(
 		// record join below; the transcript's pending block is not its question
 		// id, and stamping one lets question-reconcile close the card while its
 		// prompt is still live.
-		request.QuestionID = s.resolveGateToolUseIDWithRetry(ctx, record)
+		id, full := s.resolveGateToolUseIDWithRetry(ctx, record)
+		request.QuestionID = id
+		request.proveFullPayload(record, full)
 	}
 	if request.QuestionID == "" {
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
@@ -945,6 +947,9 @@ func bindQuestionFromPark(
 		return false
 	}
 	request.RequestID = question.RequestID
+	if full, ok := fullDetailFromInput(record, question.ToolName, question.Input); ok {
+		request.proveFullPayload(record, full)
+	}
 	// ⚠️ The park's own `tool_use_id` is the value the record's `question.id` is
 	// derived from, so it fills the question id whenever the hook line carried
 	// none — the case `gateToolUseIDMatches` lets through. A hook line that DID
@@ -1060,7 +1065,15 @@ func gateParkMatches(record EventIngestRecord, question *WrapperQuestion) bool {
 		return gateQuestionTextMatches(record.Detail, question)
 	}
 	return gateToolNameMatches(record.Detail, question.ToolName) &&
-		gateCommandMatches(record.Detail, question.Input)
+		(gateCommandMatches(record.Detail, question.Input) || gateFullDetailProven(record, question))
+}
+
+// gateFullDetailProven reports whether the event's id is the hash of the park's
+// uncut command — the proof for a detail the hook cut, or masked differently
+// than ScrubDetail does.
+func gateFullDetailProven(record EventIngestRecord, question *WrapperQuestion) bool {
+	_, ok := fullDetailFromInput(record, question.ToolName, question.Input)
+	return ok
 }
 
 // gateQuestionTextMatches reports whether the event's detail is a question the
@@ -1220,6 +1233,11 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 	_, detailBody, found := strings.Cut(detail, ": ")
 	if !found {
 		return true
+	}
+	if len([]rune(detail)) >= attnlog.DetailLimit {
+		// The detail was cut, so equality with it proves nothing: a park whose
+		// whole command equals the cut text is a different call.
+		return false
 	}
 	return detailBody == attnlog.ScrubDetail(subject)
 }
