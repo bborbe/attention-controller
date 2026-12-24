@@ -76,6 +76,35 @@ type DtachDelivery interface {
 	SessionStatus(ctx context.Context, sessionID string) (string, bool)
 }
 
+// DtachSocketState is what one dtach socket lookup proved about a session.
+type DtachSocketState string
+
+const (
+	// DtachSocketFound means the session's process chain leads to a dtach server
+	// and its socket was resolved.
+	DtachSocketFound DtachSocketState = "found"
+	// DtachSocketNotWrapped means the lookup PROVED the session is not
+	// dtach-wrapped: no live registry record, or a readable process snapshot
+	// with no dtach ancestor.
+	DtachSocketNotWrapped DtachSocketState = "not-wrapped"
+	// DtachSocketLookupFailed means the lookup itself could not run — an
+	// unreadable session registry, or a `ps` snapshot that errored or timed out.
+	// It is not a statement about the session's process tree and must be retried.
+	DtachSocketLookupFailed DtachSocketState = "lookup-failed"
+)
+
+// DtachSocketResolver is implemented by a DtachDelivery that can tell a failed
+// or timed-out process snapshot from a session that is genuinely not
+// dtach-wrapped.
+//
+// ⚠️ It is a separate optional interface so existing DtachDelivery fakes stay
+// valid: a fake that does not implement it keeps the old DtachSocket answer.
+type DtachSocketResolver interface {
+	// DtachSocketLookup resolves the session's dtach socket and reports what
+	// the lookup proved.
+	DtachSocketLookup(ctx context.Context, sessionID string) (string, DtachSocketState)
+}
+
 // dtachProc is one `ps` row reduced to the fields the dtach join reads.
 type dtachProc struct {
 	PID  int
@@ -245,19 +274,51 @@ func readDtachSnapshot(ctx context.Context) (dtachSnapshot, error) {
 	return parseDtachSnapshot(string(out)), nil
 }
 
-// DtachSocket resolves the dtach socket hosting the session's claude process.
-func (w *wrapperPaneTextWriter) DtachSocket(ctx context.Context, sessionID string) (string, bool) {
-	record, ok, _ := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
-	if !ok || record.PID <= 0 {
-		return "", false
+// readDtachSnapshot reads one `ps` snapshot for the dtach join. A spec can
+// replace the `ps` call through the writer's dtachSnapshotFunc seam.
+func (w *wrapperPaneTextWriter) readDtachSnapshot(
+	ctx context.Context,
+) (dtachSnapshot, error) {
+	if w.dtachSnapshotFunc != nil {
+		return w.dtachSnapshotFunc(ctx)
 	}
-	snap, err := readDtachSnapshot(ctx)
+	return readDtachSnapshot(ctx)
+}
+
+// DtachSocketLookup resolves the dtach socket hosting the session's claude
+// process and reports what the lookup proved.
+//
+// ⚠️ A failed or timed-out `ps` snapshot is DtachSocketLookupFailed, not
+// DtachSocketNotWrapped. Reading it as "not under dtach" refused the delivery
+// with `no pane on …` and lost the board answer (`ps snapshot failed:
+// signal: killed`).
+func (w *wrapperPaneTextWriter) DtachSocketLookup(
+	ctx context.Context,
+	sessionID string,
+) (string, DtachSocketState) {
+	record, ok, err := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
+	if err != nil {
+		return "", DtachSocketLookupFailed
+	}
+	if !ok || record.PID <= 0 {
+		return "", DtachSocketNotWrapped
+	}
+	snap, err := w.readDtachSnapshot(ctx)
 	if err != nil {
 		glog.V(2).Infof("dtach socket for session %s: %v", shortID(sessionID), err)
-		return "", false
+		return "", DtachSocketLookupFailed
 	}
 	socket := snap.socketForPID(record.PID)
-	return socket, socket != ""
+	if socket == "" {
+		return "", DtachSocketNotWrapped
+	}
+	return socket, DtachSocketFound
+}
+
+// DtachSocket resolves the dtach socket hosting the session's claude process.
+func (w *wrapperPaneTextWriter) DtachSocket(ctx context.Context, sessionID string) (string, bool) {
+	socket, state := w.DtachSocketLookup(ctx, sessionID)
+	return socket, state == DtachSocketFound
 }
 
 // SessionStatus returns the session's own live status from the Claude Code
@@ -279,7 +340,7 @@ func (w *wrapperPaneTextWriter) DtachTerminal(ctx context.Context, socket string
 	if socket == "" {
 		return "unknown"
 	}
-	snap, err := readDtachSnapshot(ctx)
+	snap, err := w.readDtachSnapshot(ctx)
 	if err != nil {
 		return "unknown"
 	}
@@ -468,3 +529,5 @@ func ReadPTYUntilQuiet(master *os.File, total, quiet time.Duration) (string, boo
 
 // Compile-time guard: the writer is the production dtach delivery.
 var _ DtachDelivery = (*wrapperPaneTextWriter)(nil)
+
+var _ DtachSocketResolver = (*wrapperPaneTextWriter)(nil)
