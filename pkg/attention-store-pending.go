@@ -340,40 +340,87 @@ func (a *attentionStore) updatePendingDelivery(
 // ⚠️ Only a time-sensitive answer carries a delivery deadline (ExpiresAt); an
 // ordinary message's entry has none and stays waiting past the item's own
 // expires_at.
+//
+// ⚠️ The plan is taken in a READ transaction first, and the write transaction is
+// opened only when there is something to write or prune. bbolt's Update commits
+// a meta page and fdatasyncs on every call even when nothing changed, so an
+// unconditional Update per tick made a no-op expiry pass the largest single CPU
+// consumer of the delivery arm (measured 2026-12-24: 3.10 s of a 180 s profile,
+// 2.50 s of it in the commit).
 func (a *attentionStore) ExpirePendingDeliveries(ctx context.Context) (int, error) {
 	now := a.currentDateTimeGetter.Now()
+	due, err := a.pendingExpiryDue(ctx, now)
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "plan pending delivery expiry failed")
+	}
+	if !due {
+		return 0, nil
+	}
 	expired := 0
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		expired = 0
-		expireKeys, expireRecords, pruneKeys, err := a.pendingExpiryPlan(ctx, tx, now)
-		if err != nil {
-			return err
-		}
-		// ⚠️ Second pass: bbolt does not permit writing or removing a key from
-		// inside the iterator that is walking its bucket.
-		for i, key := range expireKeys {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := a.pendingDeliveries.Add(ctx, tx, key, expireRecords[i]); err != nil {
-				return errors.Wrap(ctx, err, "expire pending delivery failed")
-			}
-			expired++
-		}
-		for _, key := range pruneKeys {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := a.pendingDeliveries.Remove(ctx, tx, key); err != nil {
-				return errors.Wrap(ctx, err, "prune pending delivery failed")
-			}
-		}
-		return nil
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		var applyErr error
+		expired, applyErr = a.applyPendingExpiry(ctx, tx, now)
+		return applyErr
 	})
 	if err != nil {
 		return 0, errors.Wrap(ctx, err, "expire pending deliveries failed")
 	}
 	return expired, nil
+}
+
+// applyPendingExpiry writes and prunes one expiry plan inside a write
+// transaction and returns how many entries expired.
+func (a *attentionStore) applyPendingExpiry(
+	ctx context.Context,
+	tx libkv.Tx,
+	now libtime.DateTime,
+) (int, error) {
+	expireKeys, expireRecords, pruneKeys, err := a.pendingExpiryPlan(ctx, tx, now)
+	if err != nil {
+		return 0, err
+	}
+	expired := 0
+	// ⚠️ Second pass: bbolt does not permit writing or removing a key from
+	// inside the iterator that is walking its bucket.
+	for i, key := range expireKeys {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if err := a.pendingDeliveries.Add(ctx, tx, key, expireRecords[i]); err != nil {
+			return 0, errors.Wrap(ctx, err, "expire pending delivery failed")
+		}
+		expired++
+	}
+	for _, key := range pruneKeys {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if err := a.pendingDeliveries.Remove(ctx, tx, key); err != nil {
+			return 0, errors.Wrap(ctx, err, "prune pending delivery failed")
+		}
+	}
+	return expired, nil
+}
+
+// pendingExpiryDue reports whether one expiry pass has anything to write or
+// prune, from a READ transaction, so a no-op pass opens no write transaction.
+func (a *attentionStore) pendingExpiryDue(
+	ctx context.Context,
+	now libtime.DateTime,
+) (bool, error) {
+	due := false
+	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		expireKeys, _, pruneKeys, err := a.pendingExpiryPlan(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		due = len(expireKeys) > 0 || len(pruneKeys) > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return due, nil
 }
 
 // pendingExpiryPlan collects what one expiry pass must write and prune without

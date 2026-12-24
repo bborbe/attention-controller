@@ -233,6 +233,12 @@ type attentionWatcherJob struct {
 	notifier AttentionChangeNotifier
 	lastGen  uint64
 
+	// snapshot caches the last successful store reading for the notifier
+	// generation it was taken at, so a tick where the store did not change
+	// re-reads nothing. It is nil until the first read and is only used when a
+	// notifier is wired: without one there is no change signal to key on.
+	snapshot *deliverySnapshot
+
 	mu sync.Mutex
 	// pending keeps each card's in-flight delivery across cycles.
 	//
@@ -327,45 +333,112 @@ func (j *attentionWatcherJob) deliverOnce(ctx context.Context, force bool) error
 	if _, err := j.store.ExpirePendingDeliveries(ctx); err != nil {
 		return errors.Wrap(ctx, err, "expire pending deliveries failed")
 	}
+	snap, err := j.storeSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	now := j.currentDateTimeGetter.Now()
+	for _, item := range snap.items {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		pending := snap.pending[item.ItemID]
+		if pendingBlocksDelivery(pending, now, force) {
+			continue
+		}
+		if !j.deliverable(ctx, item, snap.reports) {
+			continue
+		}
+		if !j.eligible(ctx, item, snap.counts, snap.parks) {
+			continue
+		}
+		j.deliver(ctx, item, snap.reports[item.ItemID], snap.counts[item.ItemID].Count)
+	}
+	// ⚠️ The snapshot's reports are only current while the notifier generation
+	// has not moved. A delivery in the loop above writes the store, so an overdue
+	// held card delivered THIS cycle must not be judged by the pre-cycle report —
+	// it would read as undelivered and be marked undeliverable and reopened,
+	// clearing the delivered answer. Hand the nil map (the per-card Delivery
+	// read) whenever the cycle wrote anything, and always when no notifier is
+	// wired — without one there is no way to tell whether this cycle wrote.
+	var overdueReports map[ItemID]*DeliveryReport
+	if j.notifier != nil && j.notifier.Generation() == snap.generation {
+		overdueReports = snap.reports
+	}
+	j.closeOverdueHeld(ctx, snap.items, overdueReports)
+	j.prunePending(snap.items)
+	return nil
+}
+
+// deliverySnapshot is one cycle's store reading: the board items and their
+// delivery reports, attempt counts, parks and pending entries. It is cached
+// across cycles against the notifier generation, so a tick where the store did
+// not change re-reads nothing.
+type deliverySnapshot struct {
+	generation uint64
+	items      Items
+	reports    map[ItemID]*DeliveryReport
+	counts     map[ItemID]DeliveryAttemptCount
+	parks      map[ItemID]DeliveryPark
+	pending    map[ItemID]*PendingDelivery
+}
+
+// storeSnapshot returns the cycle's store reading, reusing the cached one when
+// the notifier generation has not moved since it was taken.
+//
+// ⚠️ The generation is read BEFORE the reads, never after: a write that lands
+// while the reads are in flight bumps the generation past the recorded value,
+// so the next cycle re-reads instead of trusting a snapshot that may straddle
+// the write. Recording the post-read generation would cache a torn read.
+func (j *attentionWatcherJob) storeSnapshot(ctx context.Context) (*deliverySnapshot, error) {
+	if j.notifier == nil {
+		return j.readSnapshot(ctx, 0)
+	}
+	generation := j.notifier.Generation()
+	if j.snapshot != nil && j.snapshot.generation == generation {
+		return j.snapshot, nil
+	}
+	snap, err := j.readSnapshot(ctx, generation)
+	if err != nil {
+		return nil, err
+	}
+	j.snapshot = snap
+	return snap, nil
+}
+
+// readSnapshot reads the whole per-cycle store state: attempt counts, parks,
+// the board with its delivery reports, and the pending entries for those items.
+func (j *attentionWatcherJob) readSnapshot(
+	ctx context.Context,
+	generation uint64,
+) (*deliverySnapshot, error) {
 	counts, err := j.store.DeliveryAttemptCounts(ctx)
 	if err != nil {
-		return errors.Wrap(ctx, err, "read delivery attempt counts failed")
+		return nil, errors.Wrap(ctx, err, "read delivery attempt counts failed")
 	}
 	parks, err := j.store.DeliveryParks(ctx)
 	if err != nil {
-		return errors.Wrap(ctx, err, "read delivery parks failed")
+		return nil, errors.Wrap(ctx, err, "read delivery parks failed")
 	}
 	items, reports, err := j.readBoard(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// ⚠️ One bulk read for the whole board, not one read transaction per row.
 	// ⚠️ Fail CLOSED: a failed pending read is not "no pending entry" — it must
 	// not bypass the delivery deadline or the waiting backoff gate.
 	pendingByItem, err := j.store.PendingDeliveriesFor(ctx, items)
 	if err != nil {
-		return errors.Wrap(ctx, err, "read pending deliveries failed")
+		return nil, errors.Wrap(ctx, err, "read pending deliveries failed")
 	}
-	now := j.currentDateTimeGetter.Now()
-	for _, item := range items {
-		if err := ctx.Err(); err != nil {
-			return nil
-		}
-		pending := pendingByItem[item.ItemID]
-		if pendingBlocksDelivery(pending, now, force) {
-			continue
-		}
-		if !j.deliverable(ctx, item, reports) {
-			continue
-		}
-		if !j.eligible(ctx, item, counts, parks) {
-			continue
-		}
-		j.deliver(ctx, item, reports[item.ItemID], counts[item.ItemID].Count)
-	}
-	j.closeOverdueHeld(ctx, items)
-	j.prunePending(items)
-	return nil
+	return &deliverySnapshot{
+		generation: generation,
+		items:      items,
+		reports:    reports,
+		counts:     counts,
+		parks:      parks,
+		pending:    pendingByItem,
+	}, nil
 }
 
 // pendingBlocksDelivery reports whether the pending-delivery entry stops this
@@ -430,7 +503,11 @@ func (j *attentionWatcherJob) prunePending(items Items) {
 // arrive and answer again. The settle survives only for the delivered-but-still-
 // open case, where the answer DID land and the card only needs to leave the open
 // set. See [[Attention Item Schema]] § Delivery attempts → The reopen contract.
-func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items) {
+func (j *attentionWatcherJob) closeOverdueHeld(
+	ctx context.Context,
+	items Items,
+	reports map[ItemID]*DeliveryReport,
+) {
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return
@@ -446,24 +523,35 @@ func (j *attentionWatcherJob) closeOverdueHeld(ctx context.Context, items Items)
 		) {
 			continue
 		}
-		j.resolveOverdueHeld(ctx, item)
+		j.resolveOverdueHeld(ctx, item, reports[item.ItemID])
 	}
 }
 
-// resolveOverdueHeld settles, marks or reopens ONE overdue held card: it reads
-// the card's delivery report and applies the bound's outcome.
+// resolveOverdueHeld settles, marks or reopens ONE overdue held card: it applies
+// the bound's outcome to the card's delivery report.
+//
+// The report comes from the cycle's already-read DeliveryReports map; only a
+// card the map does not carry (a federated row) falls back to the per-card
+// Delivery read, which re-opened a store transaction per overdue card per tick.
 //
 // Extracted from closeOverdueHeld to keep that function inside the gocognit
 // ceiling; the decision logic is unchanged.
-func (j *attentionWatcherJob) resolveOverdueHeld(ctx context.Context, item Item) {
-	report, err := j.store.Delivery(ctx, item.ItemID)
-	if err != nil {
-		glog.Warningf(
-			"job=attention-watcher action=bound_read_error item=%s error=%v",
-			item.ItemID,
-			err,
-		)
-		return
+func (j *attentionWatcherJob) resolveOverdueHeld(
+	ctx context.Context,
+	item Item,
+	report *DeliveryReport,
+) {
+	if report == nil {
+		var err error
+		report, err = j.store.Delivery(ctx, item.ItemID)
+		if err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=bound_read_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return
+		}
 	}
 	// ⚠️ A CONFIRMED delivery settles the card before the pending guard: a card
 	// whose delivered record exists but whose settle was missed (crash, or a

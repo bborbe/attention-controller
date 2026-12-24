@@ -77,6 +77,9 @@ type managerGateTracker struct {
 	// manager absent from the map has never been polled, which is why its first
 	// pass emits no transition.
 	pending map[string][]string
+	// files caches each manager's state and park-age files against their
+	// (size, mtime) stamp, so a pass whose files did not change re-reads none.
+	files managerGateFileCache
 }
 
 // Observe runs one pass.
@@ -95,8 +98,8 @@ func (t *managerGateTracker) Observe(
 
 	statePath := managerStatePath(t.stateDir, in.Manager)
 	parkPath := managerParkPath(t.stateDir, in.Manager)
-	prev, _ := managerLoadPrevState(statePath)
-	loaded, _ := managerLoadParkAges(parkPath)
+	prev, _ := t.loadPrevState(statePath)
+	loaded, _ := t.loadParkAges(parkPath)
 
 	gatedNow := managerGatedSessions(in.States)
 	parkedNow := managerParkedSessions(in.States)
