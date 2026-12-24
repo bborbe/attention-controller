@@ -155,15 +155,34 @@ func (j *routineGateSettleJob) SettleOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read delivery reports failed")
 	}
+	// ⚠️ One registry lookup per distinct session per cycle: SessionEntry and
+	// SessionTTY each scan the session registry directory, and the settle arm
+	// runs every two seconds over every open permission card. A card-per-card
+	// lookup repeated the whole-directory scan for every item on every tick
+	// (0.12 s of a 30 s profile on v0.180.5); the facts are read once per
+	// session per cycle and are at most one tick old.
+	facts := routineGateSessionCache{}
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		j.settle(ctx, item, reports)
+		j.settle(ctx, item, reports, facts)
 	}
 	j.retainOpen(items)
 	return nil
 }
+
+// routineGateSessionFacts is one session's registry facts, read once per
+// settle cycle.
+type routineGateSessionFacts struct {
+	entry    SessionEntry
+	hasEntry bool
+	tty      string
+	ttyRead  bool
+}
+
+// routineGateSessionCache keys one cycle's session facts by session id.
+type routineGateSessionCache map[string]*routineGateSessionFacts
 
 // retainOpen lets an item-aware policy drop the verdicts of items that are no
 // longer open, so its cache holds only what the next cycle can still ask about.
@@ -199,6 +218,7 @@ func (j *routineGateSettleJob) settle(
 	ctx context.Context,
 	item Item,
 	reports map[ItemID]*DeliveryReport,
+	facts routineGateSessionCache,
 ) {
 	// ⚠️ A HELD card (open + AnsweredAt != nil) is already answered and awaiting
 	// delivery; settling it here would re-answer a gate the operator already
@@ -211,12 +231,22 @@ func (j *routineGateSettleJob) settle(
 	if !ok {
 		return
 	}
-	entry, ok := j.sessions.SessionEntry(ctx, sessionID)
-	if !ok || !processAlive(entry.PID) {
+	fact, cached := facts[sessionID]
+	if !cached {
+		entry, ok := j.sessions.SessionEntry(ctx, sessionID)
+		fact = &routineGateSessionFacts{entry: entry, hasEntry: ok}
+		facts[sessionID] = fact
+	}
+	entry := fact.entry
+	if !fact.hasEntry || !processAlive(entry.PID) {
 		return
 	}
 	// A session with a tty is answered by the pane carrier, not here.
-	if j.sessions.SessionTTY(ctx, sessionID) != "" {
+	if !fact.ttyRead {
+		fact.tty = j.sessions.SessionTTY(ctx, sessionID)
+		fact.ttyRead = true
+	}
+	if fact.tty != "" {
 		return
 	}
 	state, session := j.wrapper.Probe(ctx, sessionID)

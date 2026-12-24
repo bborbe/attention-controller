@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -142,6 +143,7 @@ func (a *application) addProbeModeJobs(
 	tasks pkg.TaskIndex,
 	provenance pkg.ProvenanceResolver,
 	claims pkg.ClaimStore,
+	ledger pkg.SessionLedgerStore,
 ) {
 	delivery := a.ProbeDeliveryURL != ""
 	glog.V(0).Infof(
@@ -156,6 +158,12 @@ func (a *application) addProbeModeJobs(
 			pkg.NewProvenanceAnswerContext(provenance),
 			libtime.NewCurrentDateTime(),
 			pkg.WithHeadlessAnswerSignaller(signaller),
+			pkg.WithHeadlessAnswerLedger(ledger),
+			// The probe's own datadir, never the host's ~/.claude/projects: a
+			// probe must read nothing outside its own datadir.
+			pkg.WithHeadlessAnswerTranscripts(
+				pkg.NewTranscriptReader(filepath.Join(a.DataDir, "transcripts")),
+			),
 		)
 		addAttentionWatcherDeliveryJob(
 			ctx,

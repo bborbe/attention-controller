@@ -126,14 +126,10 @@ func (w *gateTestWrapper) AwaitRelease(_ context.Context, _ string, _ string) bo
 func (w *gateTestWrapper) DeliverMessage(
 	_ context.Context,
 	_ string,
-	_ string,
+	_ ResumeCwdFunc,
 	_ string,
 ) (DeliveryVerdict, string) {
 	return DeliveryOK, "message turn sent"
-}
-
-func (w *gateTestWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
-	return "headless", true
 }
 
 type gateTestContexts struct{}

@@ -899,14 +899,18 @@ func (a *application) createProvenanceResolver(
 	// ⚠️ The SAME checker the store prunes with, so a session the store reads
 	// as live is the session coverage counts as a live manager — two checkers
 	// would be two answers to "is this manager alive".
+	// ⚠️ ONE clock for the resolver and its coverage cache, so the host
+	// snapshot window and the coverage snapshot window are measured against the
+	// same clock.
+	clock := libtime.NewCurrentDateTime()
 	return pkg.NewProvenanceResolverWithCoverage(
 		pkg.NewEventLogReader(stateDir),
 		sessionsDir,
 		sessionLedger,
 		panes,
 		tasks,
-		pkg.NewWorkerCoverage(tasks, liveness),
-		libtime.NewCurrentDateTime(),
+		pkg.NewWorkerCoverage(tasks, liveness, clock),
+		clock,
 	)
 }
 
@@ -1464,7 +1468,7 @@ func (a *application) addInProcessJobs(
 	claims pkg.ClaimStore,
 ) error {
 	if a.ProbeMode {
-		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims)
+		a.addProbeModeJobs(ctx, runner, store, tasks, provenance, claims, sessionLedger)
 		return nil
 	}
 	runner.Add(ctx, pkg.NewMetricsPushJob(
@@ -1624,7 +1628,7 @@ func (a *application) addAttentionWatcherJobs(
 	// both back so the menu arm wires the same instances.
 	signaller, headless := addAnswerDeliveryArms(
 		ctx, runner, store, wrapper, provenance, carrier, claims,
-		pkg.NewTranscriptReader(transcriptRoot), notifier, a.deliveryWaker,
+		pkg.NewTranscriptReader(transcriptRoot), sessionLedger, notifier, a.deliveryWaker,
 	)
 	runner.Add(ctx, pkg.NewMenuAnswerJob(
 		store,
