@@ -555,6 +555,7 @@ func CreateEventIngestSink(
 	store pkg.AttentionStore,
 	ledger pkg.SessionLedgerStore,
 	stateDir string,
+	fleet pkg.FleetManagerRegistry,
 	sessionRecords pkg.SessionRecordStore,
 	options ...pkg.StoreEventSinkOption,
 ) pkg.EventIngestSink {
@@ -562,7 +563,7 @@ func CreateEventIngestSink(
 		store,
 		ledger,
 		stateDir,
-		pkg.NewSessionProducerKindResolver(sessionRecords),
+		pkg.NewSessionProducerKindResolver(sessionRecords, fleet),
 		options...,
 	)
 }
@@ -574,10 +575,11 @@ func CreateEventIngestSink(
 // drift.
 func CreateContextCrossingSink(
 	store pkg.AttentionStore,
+	fleet pkg.FleetManagerRegistry,
 	sessionRecords pkg.SessionRecordStore,
 ) pkg.ContextCrossingSink {
 	return pkg.NewStoreContextCrossingSink(
 		store,
-		pkg.NewSessionProducerKindResolver(sessionRecords),
+		pkg.NewSessionProducerKindResolver(sessionRecords, fleet),
 	)
 }

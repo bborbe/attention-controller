@@ -1565,6 +1565,9 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 		// recordWorker is a worker whose ledger row reads manager; the record's
 		// worker role must win.
 		recordWorker = "abcdef10-0000-4000-8000-000000000010"
+		// rolelessFleet is a plain-tab Fleet Manager whose record carries no role;
+		// the registry fallback must still file it as a manager.
+		rolelessFleet = "abcdef11-1111-4111-8111-111111111111"
 	)
 
 	BeforeEach(func() {
@@ -1632,9 +1635,9 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 			{SessionID: prefixWorker, Role: pkg.WorkerSessionRecordRole, Owner: "goal:Some Goal"},
 			{SessionID: endedManager, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
 			{SessionID: secondManager, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
-			{SessionID: plainFleetManager, Role: pkg.ManagerSessionRecordRole, Owner: "fleet"},
 			{SessionID: recordManagerNoRow, Role: pkg.ManagerSessionRecordRole, Owner: "goal:Some Goal"},
 			{SessionID: recordWorker, Role: pkg.WorkerSessionRecordRole, Owner: "goal:Some Goal"},
+			{SessionID: rolelessFleet, Owner: "fleet"},
 		} {
 			_, writeErr := recordStore.WriteObserved(ctx, record)
 			Expect(writeErr).To(BeNil())
@@ -1657,7 +1660,12 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 				},
 			}, records)),
 		)
-		sink = factory.CreateEventIngestSink(store, ledger, stateDir, records)
+		sink = factory.CreateEventIngestSink(store, ledger, stateDir, &stubFleetRegistry{
+			registrations: []pkg.FleetManagerRegistration{
+				{SessionID: plainFleetManager},
+				{SessionID: rolelessFleet},
+			},
+		}, records)
 	})
 
 	AfterEach(func() {
@@ -1775,6 +1783,13 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 			sink.Open(ctx, closer(recordWorker, "record-worker", "Which task should I pick up?")),
 		).To(Succeed())
 		Expect(stored("record-worker").ProducerKind).To(Equal(pkg.SessionProducerKind))
+	})
+
+	It("falls back to the Fleet Manager registry when the record carries no role", func() {
+		Expect(
+			sink.Open(ctx, closer(rolelessFleet, "fleet-roleless", "Approve the follow-up task?")),
+		).To(Succeed())
+		Expect(stored("fleet-roleless").ProducerKind).To(Equal(pkg.ManagerProducerKind))
 	})
 
 	It("files a plain-tab Fleet Manager with no ledger row as a manager", func() {

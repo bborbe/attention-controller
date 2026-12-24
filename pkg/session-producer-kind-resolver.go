@@ -8,17 +8,18 @@ import "context"
 
 // NewSessionProducerKindResolver derives a producer's kind from the session
 // record: a record whose role is `manager` is a manager, and a record whose
-// role is `worker` or absent — or no record at all — is a session.
+// role is `worker` is a session even when a stale ledger row says otherwise.
 //
-// ⚠️ The record is the one authority for who a session is. The spawn ledger and
-// the Fleet Manager registry are deliberately not consulted here: a session
-// whose record says manager is a manager whichever way it was opened, and a
-// record saying worker is a worker even if a stale ledger row says otherwise.
+// ⚠️ A record that is absent, unreadable, or carries no role falls back to the
+// Fleet Manager registry, because a plain-tab Fleet Manager is known there and
+// its record may predate the role field. Missing data under-claims: an
+// unregistered session with no record resolves to `session`.
 func NewSessionProducerKindResolver(
 	records SessionRecordStore,
+	fleet FleetManagerRegistry,
 ) EventIngestProducerKindResolver {
 	return func(ctx context.Context, sessionID string) ProducerKind {
-		return resolveSessionProducerKind(ctx, records, sessionID)
+		return resolveSessionProducerKind(ctx, records, fleet, sessionID)
 	}
 }
 
@@ -26,17 +27,47 @@ func NewSessionProducerKindResolver(
 func resolveSessionProducerKind(
 	ctx context.Context,
 	records SessionRecordStore,
+	fleet FleetManagerRegistry,
 	sessionID string,
 ) ProducerKind {
-	if sessionID == "" || records == nil {
+	if sessionID == "" {
 		return SessionProducerKind
 	}
-	record, found, err := records.Get(ctx, sessionID)
-	if err != nil || !found {
-		return SessionProducerKind
+	if records != nil {
+		record, found, err := records.Get(ctx, sessionID)
+		if err == nil && found {
+			switch record.Role {
+			case ManagerSessionRecordRole:
+				return ManagerProducerKind
+			case WorkerSessionRecordRole:
+				return SessionProducerKind
+			}
+		}
 	}
-	if record.Role == ManagerSessionRecordRole {
+	if isRegisteredFleetManager(ctx, fleet, sessionID) {
 		return ManagerProducerKind
 	}
 	return SessionProducerKind
+}
+
+// isRegisteredFleetManager reports whether the registry names this session as
+// the Fleet Manager.
+//
+// ⚠️ It is a fallback, not a liveness check: a plain-tab Fleet Manager writes no
+// ledger row, and a registration that outlives its session promotes nothing,
+// because that session cannot push.
+func isRegisteredFleetManager(
+	ctx context.Context,
+	fleet FleetManagerRegistry,
+	sessionID string,
+) bool {
+	if fleet == nil || sessionID == "" {
+		return false
+	}
+	for _, registration := range fleet.Registrations(ctx) {
+		if registration.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
 }

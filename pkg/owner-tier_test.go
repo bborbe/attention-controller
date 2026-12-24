@@ -515,6 +515,35 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		Expect(item.Target).To(Equal(pkg.Target("goal:G")))
 	})
 
+	It("does not lift a manager's card whose target is another tier", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+				"worker-1": {goal: "Other", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T", "Other": "T2"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{
+				{SessionID: "goal-mgr", Role: "manager"},
+				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
+			},
+			scope, nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+				sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Other"),
+			),
+		)
+
+		raised := push("goal-mgr", pkg.SessionProducerKind, "d-other")
+		raised.LivenessRef = "session:worker-1"
+		item, err := store.Push(ctx, raised)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("goal:Other")),
+			"a manager lifts only its own tier's card")
+	})
+
 	It("lifts a goal manager's card straight to the fleet when no topic declares the goal", func() {
 		scope := &managerScope{
 			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{

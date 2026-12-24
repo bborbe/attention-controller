@@ -60,14 +60,15 @@ func (a *application) attentionSink(
 	sessionRecords pkg.SessionRecordStore,
 	transcripts pkg.TranscriptReader,
 ) pkg.EventIngestSink {
+	fleet := ownerTierFleetRegistry()
 	sink := factory.CreateEventIngestSink(
-		store, sessionLedger, stateDir, sessionRecords,
+		store, sessionLedger, stateDir, fleet, sessionRecords,
 		pkg.WithEventIngestGateProber(wrapper),
 		pkg.WithEventIngestSessionRecordReader(sessionRecords),
 		pkg.WithEventIngestTranscriptLocator(transcripts),
 	)
 	a.addContextCrossingJob(
-		ctx, runner, store, sessionRecords, liveness, stateDir, contextDir,
+		ctx, runner, store, fleet, sessionRecords, liveness, stateDir, contextDir,
 	)
 	return sink
 }
@@ -185,6 +186,7 @@ func (a *application) addContextCrossingJob(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
+	fleet pkg.FleetManagerRegistry,
 	sessionRecords pkg.SessionRecordStore,
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
@@ -192,7 +194,7 @@ func (a *application) addContextCrossingJob(
 ) {
 	runner.Add(ctx, pkg.NewContextCrossingJob(
 		contextDir,
-		factory.CreateContextCrossingSink(store, sessionRecords),
+		factory.CreateContextCrossingSink(store, fleet, sessionRecords),
 		liveness,
 		pkg.ContextCrossingTokens,
 		pkg.ContextCrossingInterval,

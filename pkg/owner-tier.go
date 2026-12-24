@@ -97,13 +97,9 @@ func NewOwnerTier(
 	ledger SessionLedgerStore,
 	scope GoalScope,
 	records SessionRecordStore,
-	fleets ...FleetManagerRegistry,
+	_ ...FleetManagerRegistry,
 ) OwnerTier {
-	var fleet FleetManagerRegistry
-	if len(fleets) > 0 {
-		fleet = fleets[0]
-	}
-	return &ownerTier{ledger: ledger, scope: scope, records: records, fleet: fleet}
+	return &ownerTier{ledger: ledger, scope: scope, records: records}
 }
 
 // TierManager answers whether a session is ITSELF the manager of a target tier,
@@ -130,7 +126,6 @@ type ownerTier struct {
 	ledger  SessionLedgerStore
 	scope   GoalScope
 	records SessionRecordStore
-	fleet   FleetManagerRegistry
 }
 
 // NextTier returns the rung above target when sessionID is itself the manager
@@ -142,61 +137,23 @@ type ownerTier struct {
 // answer. `ownerTierOf` must not change — the wake job's `ownsTier` reads it —
 // so the lift happens here, on the push path only.
 //
-// ⚠️ An UNREADABLE tier page lifts too. "The page could not be read" cannot
-// prove the producer is a worker of that tier, and the two error directions are
-// not symmetric: a card lifted one rung too high is still answerable, while a
-// card on its producer's own tier has no answerer — the wake pass drops it
-// (`wakePass.keeps`) and it sits out the whole escalation window. Measured
-// 2026-12-06T23:29:12Z: the goal page read failed with `operation not permitted`
-// and a goal manager's re-registered park card was stored on `goal:<its own>`.
+// ⚠️ The session record is the one authority for role and owner. A manager lifts
+// a card only when its record's owner names the SAME tier the card is targeted
+// at: a goal manager lifts its own goal's card one rung, while a manager raising
+// a card about another tier does not inherit that tier's answerer.
 func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Target) (Target, bool) {
-	if sessionID == "" || target.IsOperator() {
+	if sessionID == "" || target.IsOperator() || o.records == nil {
 		return "", false
 	}
-	if o.records != nil {
-		record, found, err := o.records.Get(ctx, sessionID)
-		if err == nil && found && record.Role != "" {
-			if record.Role != ManagerSessionRecordRole {
-				return "", false
-			}
-			return nextTarget(target, o.scope)
-		}
-	}
-	if target == FleetTarget {
-		if !o.isFleetManager(ctx, sessionID) {
-			return "", false
-		}
-		return nextTarget(target, o.scope)
-	}
-	manager, ok := o.scope.(TierManager)
-	if !ok {
+	record, found, err := o.records.Get(ctx, sessionID)
+	if err != nil || !found || record.Role != ManagerSessionRecordRole {
 		return "", false
 	}
-	isManager, known := manager.IsManagerOf(sessionID, target)
-	if !known {
-		return nextTarget(target, o.scope)
-	}
-	if !isManager {
+	owned, ok := targetForSessionRecordOwner(record.Owner)
+	if !ok || owned != target {
 		return "", false
 	}
 	return nextTarget(target, o.scope)
-}
-
-// isFleetManager reports whether sessionID is registered as a Fleet Manager.
-//
-// ⚠️ Any registration counts, not only the newest live one: this is the
-// STRUCTURAL half (the store never reads liveness), and the wake job's
-// newest-live selection is a routing concern.
-func (o *ownerTier) isFleetManager(ctx context.Context, sessionID string) bool {
-	if o.fleet == nil || sessionID == "" {
-		return false
-	}
-	for _, registration := range o.fleet.Registrations(ctx) {
-		if registration.SessionID == sessionID {
-			return true
-		}
-	}
-	return false
 }
 
 // OwnerTier implements OwnerTier.
