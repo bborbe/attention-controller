@@ -410,6 +410,7 @@ func (a *application) initAndServe(
 				vaultapi.NewClient(a.VaultAPIURL, a.VaultAPISecret),
 				vaultName(a.VaultDir, a.VaultName),
 				libtime.NewCurrentDateTime(),
+				pkg.WithMarkerCacheDir(a.DataDir),
 			)
 			return nil
 		})
