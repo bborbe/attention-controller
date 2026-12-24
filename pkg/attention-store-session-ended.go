@@ -489,3 +489,36 @@ func (a *attentionStore) closeKeptAnswerNotice(
 	)
 	return nil
 }
+
+// closeKeptNoticeOnTerminalState closes the open kept-answer notice of a card
+// that reached a CLOSED or ANSWERED (settled) state, inside the same
+// transaction as the write.
+//
+// ⚠️ It is called from putItem because that is the ONE place every transition to
+// a closed or settled state passes through — the board's corner-X close, the
+// duplicate close, the question-ended and final-bound closes, the expiry/sweep
+// closes and every settle path alike — so a new close path cannot forget it.
+//
+// ⚠️ A question-ended close (answer_delivery failed_closed) is the ONE
+// exception: its own transaction updates the open kept notice in place to the
+// final "did not arrive" wording (mintUndeliveredNotice), so closing it here
+// first would turn that update into a second notice.
+func (a *attentionStore) closeKeptNoticeOnTerminalState(
+	ctx context.Context,
+	tx libkv.Tx,
+	item Item,
+) error {
+	if item.State != ClosedState && item.State != AnsweredState {
+		return nil
+	}
+	if item.AnswerDelivery == FailedClosedAnswerDelivery {
+		return nil
+	}
+	reason := CloseReason("")
+	if item.AnswerDelivery == DeliveredAnswerDelivery {
+		reason = AnswerDeliveredCloseReason
+	}
+	return a.closeKeptAnswerNotice(
+		ctx, tx, item.ItemID, a.currentDateTimeGetter.Now(), reason,
+	)
+}
