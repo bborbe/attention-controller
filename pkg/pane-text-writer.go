@@ -188,6 +188,14 @@ type wrapperPaneTextWriter struct {
 	// dtachSnapshotFunc replaces the real `ps` process snapshot in specs; nil
 	// runs `ps`. A field so a spec can model a killed or timed-out snapshot.
 	dtachSnapshotFunc func(ctx context.Context) (dtachSnapshot, error)
+	// dtachProcFunc replaces the real single-pid `ps` read in specs; nil runs
+	// `ps`. A field so a spec can model a timeout, a failed read or a replaced
+	// process without a real one.
+	dtachProcFunc func(ctx context.Context, pid int) (dtachProcRow, error)
+	// dtachIdentitiesMu guards dtachIdentities, the identity the last lookup
+	// resolved per session, which the pre-write check compares against.
+	dtachIdentitiesMu sync.Mutex
+	dtachIdentities   map[string]dtachIdentity
 	// registry caches the session registry's parsed files and each session's
 	// tty lookup, so a lookup for an unchanged registry re-reads no file.
 	registryOnce sync.Once
@@ -781,6 +789,9 @@ type sessionProcessRecord struct {
 	// Status is Claude Code's own live status for the session (`idle`, `busy`,
 	// `shell`, `waiting`), written by the CLI itself.
 	Status string `json:"status"`
+	// ProcStart is the session process's start time in UTC (`Wed Dec 23
+	// 23:50:08 2026`); a pid whose start time differs names another process.
+	ProcStart string `json:"procStart"`
 }
 
 // sessionRegistryCache caches the session registry directory's parsed files

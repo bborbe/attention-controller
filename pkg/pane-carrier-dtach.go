@@ -20,12 +20,25 @@ import (
 // ⚠️ It is a separate optional interface so the existing PaneCarrier fakes stay
 // valid: a fake that does not implement it simply logs no dtach fields.
 type DeliveryTargetDescriber interface {
-	DeliveryTarget(ctx context.Context, sessionID string) (dtach bool, terminal string)
+	DeliveryTarget(
+		ctx context.Context,
+		sessionID string,
+		verdict DeliveryVerdict,
+	) (dtach bool, terminal string)
 }
 
 // DeliveryTarget reports whether sessionID runs under dtach and which terminal
-// holds its attach client.
-func (c *paneCarrier) DeliveryTarget(ctx context.Context, sessionID string) (bool, string) {
+// holds its attach client, for the delivery log.
+//
+// ⚠️ The terminal needs a full `ps` snapshot (3 s bound), and this runs inside
+// the delivery loop on every attempt. Only a refused attempt (`refuse` /
+// `no-pane`) pays for it; every other verdict logs `skipped`, so a waiting
+// retry or a delivered answer never delays the next attempt with the snapshot.
+func (c *paneCarrier) DeliveryTarget(
+	ctx context.Context,
+	sessionID string,
+	verdict DeliveryVerdict,
+) (bool, string) {
 	dd := c.dtachDelivery()
 	if dd == nil {
 		return false, ""
@@ -33,6 +46,9 @@ func (c *paneCarrier) DeliveryTarget(ctx context.Context, sessionID string) (boo
 	socket, ok := dd.DtachSocket(ctx, sessionID)
 	if !ok {
 		return false, ""
+	}
+	if verdict != DeliveryRefuse && verdict != DeliveryNoPane {
+		return true, "skipped"
 	}
 	return true, dd.DtachTerminal(ctx, socket)
 }
@@ -362,6 +378,33 @@ func dtachComposerGuard(
 		" — no socket write sent"
 }
 
+// dtachVerifyBeforeWrite re-proves the socket still belongs to the session's
+// current process identity, immediately before a socket write.
+//
+// ⚠️ It runs LAST, after every gate and after the submit intent is recorded: a
+// process replaced after the resolve (a reused pid, a re-created socket) must
+// lead to a retry with zero bytes written. A delivery that is not a
+// DtachSocketVerifier keeps the old behaviour.
+func (c *paneCarrier) dtachVerifyBeforeWrite(
+	ctx context.Context,
+	sessionID string,
+	socket string,
+) (DeliveryVerdict, string) {
+	dd := c.dtachDelivery()
+	if dd == nil {
+		return DeliveryRefuse, "no dtach delivery configured"
+	}
+	verifier, ok := dd.(DtachSocketVerifier)
+	if !ok {
+		return "", ""
+	}
+	if verifier.DtachSocketVerify(ctx, sessionID, socket) {
+		return "", ""
+	}
+	return DeliveryRetry, "dtach session " + shortID(sessionID) +
+		" socket identity changed before the write — no socket write sent"
+}
+
 // dtachSend types the line through the socket and waits for it to be drawn.
 func (c *paneCarrier) dtachSend(
 	ctx context.Context,
@@ -410,6 +453,12 @@ func (c *paneCarrier) dtachSend(
 	if dd == nil {
 		return DeliveryRefuse, "no dtach delivery configured"
 	}
+	if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
+		delivery.clearPending()
+		c.clearSubmitIntent(ctx, delivery)
+		c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
+		return verdict, why
+	}
 	if err := dd.DtachSendText(ctx, socket, line); err != nil {
 		glog.V(2).Infof(
 			"carrier=dtach-send item=%s session=%s error=%v", delivery.StoreItemID, short, err,
@@ -445,6 +494,47 @@ func (c *paneCarrier) dtachWaitForDrawn(
 	return busy
 }
 
+// dtachEnterGuard re-reads the state and the composer immediately before an
+// Enter: the operator can start typing or open a menu after the text was typed.
+// The composer must hold EXACTLY this line — never a draft plus our text — and
+// nothing is deleted when it does not.
+func (c *paneCarrier) dtachEnterGuard(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	socket string,
+	line string,
+	attempt int,
+) (DeliveryVerdict, string) {
+	short := shortID(delivery.SessionID)
+	if verdict, why := c.dtachStateGuard(ctx, delivery.SessionID); verdict != "" {
+		return verdict, why
+	}
+	obs, ok := c.dtachComposer(ctx, delivery.SessionID, socket)
+	if !ok || obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
+		glog.V(2).Infof(
+			"carrier=dtach-race item=%s session=%s attempt=%d state=%s live=%t — Enter not sent",
+			delivery.StoreItemID, short, attempt, obs.State, obs.Live,
+		)
+		return DeliveryRetry, "dtach session " + short + " changed before Enter " +
+			strconv.Itoa(attempt) + " (" + describeComposer(obs) +
+			") — no Enter sent, delivery uncertain"
+	}
+	return "", ""
+}
+
+// dtachSubmitted clears the pending state and reports the delivered verdict.
+func (c *paneCarrier) dtachSubmitted(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	line string,
+	attempt int,
+) (DeliveryVerdict, string) {
+	delivery.clearPending()
+	c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
+	return DeliveryOK, "typed through dtach socket and submitted (Enter attempt " +
+		strconv.Itoa(attempt) + ")"
+}
+
 // dtachSubmit presses Enter through the socket until the transcript proves the
 // line landed, re-reading the screen before every Enter.
 func (c *paneCarrier) dtachSubmit(
@@ -464,28 +554,14 @@ func (c *paneCarrier) dtachSubmit(
 			return DeliveryRetry, "dtach session " + short +
 				" delivery cancelled — delivery uncertain"
 		}
-		// ⚠️ Re-read the state and the composer immediately before the Enter: the
-		// operator can start typing or open a menu after the text was typed. The
-		// composer must hold EXACTLY this line — never a draft plus our text —
-		// and nothing is deleted when it does not.
-		if verdict, why := c.dtachStateGuard(ctx, delivery.SessionID); verdict != "" {
+		if verdict, why := c.dtachEnterGuard(ctx, delivery, socket, line, attempt); verdict != "" {
 			return verdict, why
 		}
-		obs, ok := c.dtachComposer(ctx, delivery.SessionID, socket)
-		if !ok || obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
-			glog.V(2).Infof(
-				"carrier=dtach-race item=%s session=%s attempt=%d state=%s live=%t — Enter not sent",
-				delivery.StoreItemID, short, attempt, obs.State, obs.Live,
-			)
-			return DeliveryRetry, "dtach session " + short + " changed before Enter " +
-				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
-				") — no Enter sent, delivery uncertain"
-		}
 		if attempt > 1 && c.dtachDelivered(ctx, delivery, socket, line, bare) {
-			delivery.clearPending()
-			c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
-			return DeliveryOK, "typed through dtach socket and submitted (Enter attempt " +
-				strconv.Itoa(attempt-1) + ")"
+			return c.dtachSubmitted(ctx, delivery, line, attempt-1)
+		}
+		if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
+			return verdict, why
 		}
 		if err := dd.DtachSendText(ctx, socket, "\r"); err != nil {
 			glog.V(2).Infof(
@@ -494,10 +570,7 @@ func (c *paneCarrier) dtachSubmit(
 		}
 		time.Sleep(c.submitPollInterval * 2)
 		if c.dtachDelivered(ctx, delivery, socket, line, bare) {
-			delivery.clearPending()
-			c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
-			return DeliveryOK, "typed through dtach socket and submitted (Enter attempt " +
-				strconv.Itoa(attempt) + ")"
+			return c.dtachSubmitted(ctx, delivery, line, attempt)
 		}
 		if attempt < c.submitAttempts {
 			time.Sleep(c.enterSettle)
@@ -535,6 +608,9 @@ func (c *paneCarrier) dtachSubmitStranded(
 	if consumed, prefix := composerPrefixLen(obs, typed.line); prefix &&
 		consumed < len(typed.line) {
 		rest := typed.line[consumed:]
+		if verdict, why := c.dtachVerifyBeforeWrite(ctx, typed.sessionID, socket); verdict != "" {
+			return verdict, why
+		}
 		if err := dd.DtachSendText(ctx, socket, rest); err != nil {
 			return DeliveryRetry, "send-text through dtach socket failed completing a " +
 				"short draft — delivery uncertain"
