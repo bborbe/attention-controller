@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.0
 
 - fix: **a menu answer for a dtach-attached session whose pane resolution refuses "no pane on <tty>" now reaches the socket route instead of settling failed.** `paneCarrier.Locate` still returns `DeliveryRefuse` for a cli session with a tty but no WezTerm pane; the menu arm now asks `DtachFallbackSocket` (the carrier's existing fallback test reused by the prose socket route) whether that refusal is the tty-present/no-pane shape, and only then calls the socket route. A malformed target or a session not under dtach keeps the same refusal, and a failed dtach lookup retries (`dtach socket lookup failed for session <sid> — retrying`). Tests: `pkg/menu-answer_test.go` (attached tty/no-pane delivers through the socket, not-under-dtach still refuses with the same reason, lookup-failed retries), `pkg/pane-carrier-dtach_internal_test.go` (`DtachFallbackSocket` found/not-wrapped/malformed/lookup-failed). Task: 446da978-c7c6-4219-9bef-010a0d1f2251
 - feat: **a card's Jump button reaches a session whose tab is open outside WezTerm.** When no WezTerm pane resolves for a registered, non-headless session, the button stays enabled and the board calls claude-wrapper's `POST /api/1.0/sessions/{id}/jump`, which focuses the Ghostty or iTerm2 tab on the session's tty (best effort, needs the matching claude-wrapper release). When no terminal shows the session, the card says so. A resolved WezTerm pane still wins and its jump is unchanged.
