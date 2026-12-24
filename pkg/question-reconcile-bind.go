@@ -24,9 +24,12 @@ const parkCardQuestionMarker = "\n\nQuestion: "
 // bindQuestionID fills an open card's empty question id from the session record
 // once the record names the card's question, and reports whether it bound one.
 //
-// ⚠️ Only an exact match binds: the hook card's question id is its own dedup
-// key, and the park card's payload names the question text. A card whose
-// question cannot be proved is left empty — an unmatched card never joins
+// ⚠️ Only a proved match binds: the record must be the card's own session, name
+// one open question, and the card must not predate that question. A hook card
+// matches on its own dedup key being the record's question id; a park card
+// matches on the question text its payload names (or, when the prompt was cut,
+// on the prefix and only while the session has had no earlier question). A card
+// whose question cannot be proved is left empty — an unmatched card never joins
 // another card's question, so no duplicate close can retire a card of a
 // different question.
 func (j *questionReconcileJob) bindQuestionID(ctx context.Context, item Item) bool {
@@ -50,7 +53,8 @@ func (j *questionReconcileJob) bindQuestionID(ctx context.Context, item Item) bo
 
 // recordQuestionIDFor resolves the card's question id from the session record's
 // open question, returning ok=false when the record is absent, has no open
-// question, or names a question this card cannot be proved to stand for.
+// question, belongs to another session, or names a question this card cannot be
+// proved to stand for.
 func (j *questionReconcileJob) recordQuestionIDFor(
 	ctx context.Context,
 	item Item,
@@ -70,13 +74,38 @@ func (j *questionReconcileJob) recordQuestionIDFor(
 		record.Question.ID == "" {
 		return "", false
 	}
+	// ⚠️ Same session only: a record for another session proves nothing about
+	// this card.
+	if record.SessionID != string(item.ProducerID) {
+		return "", false
+	}
+	// ⚠️ The card must not predate the open question: a card older than the open
+	// question belongs to an earlier question — two questions starting with the
+	// same words, or the same text asked again later. No opened_at means the
+	// record cannot date the question, so nothing binds.
+	if record.Question.OpenedAt == nil ||
+		item.CreatedAt.Time().Before(record.Question.OpenedAt.Time()) {
+		return "", false
+	}
 	// A hook card's question id is the open line's item id, its own dedup key.
 	if item.DedupKey != "" && record.Question.ID == string(item.DedupKey) {
 		return record.Question.ID, true
 	}
-	// A park card names the question text in its payload.
-	if text, ok := parkCardQuestionText(item); ok &&
-		parkQuestionTextMatches(record.Question.Text, text) {
+	text, ok := parkCardQuestionText(item)
+	if !ok {
+		return "", false
+	}
+	if record.Question.Text == text {
+		return record.Question.ID, true
+	}
+	// ⚠️ A cut prompt matches on its prefix only, and only while the session has
+	// had no earlier question: with a closed question in the record more than one
+	// question could match the prefix, so the bind is refused.
+	if record.Closed != nil && record.Closed.QuestionID != "" {
+		return "", false
+	}
+	if trimmed, cut := strings.CutSuffix(text, "…"); cut && trimmed != "" &&
+		strings.HasPrefix(record.Question.Text, trimmed) {
 		return record.Question.ID, true
 	}
 	return "", false
@@ -93,21 +122,4 @@ func parkCardQuestionText(item Item) (string, bool) {
 		return "", false
 	}
 	return text, true
-}
-
-// parkQuestionTextMatches reports whether the record's open question text is
-// the text the card names. A park card's prompt is bounded by
-// managerBoundPrompt and ends with an ellipsis when cut, so a truncated card
-// text matches on its prefix.
-func parkQuestionTextMatches(recordText, cardText string) bool {
-	if recordText == "" || cardText == "" {
-		return false
-	}
-	if recordText == cardText {
-		return true
-	}
-	if trimmed, cut := strings.CutSuffix(cardText, "…"); cut && trimmed != "" {
-		return strings.HasPrefix(recordText, trimmed)
-	}
-	return false
 }

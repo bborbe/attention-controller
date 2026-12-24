@@ -60,6 +60,27 @@ describe("answerFailureMessage", () => {
     expect(failure.text).toContain("question_timed_out");
   });
 
+  it("re-reads and names the used answer when another card holds the answer", () => {
+    const failure = answerFailureMessage(
+      409,
+      JSON.stringify({
+        error: {
+          code: "QUESTION_ANSWERED_ELSEWHERE",
+          details: {
+            reason: "duplicate_of_delivered",
+            answer: "Apply all",
+          },
+        },
+      }),
+    );
+    expect(failure.stale).toBe(true);
+    expect(failure.reload).toBe(false);
+    expect(failure.answered).toBe(false);
+    expect(failure.text).toContain("Apply all");
+    expect(failure.text).toContain("duplicate_of_delivered");
+    expect(failure.text).toContain("not used");
+  });
+
   it("leaves an unrelated failure to the raw body", () => {
     const failure = answerFailureMessage(500, "boom");
     expect(failure.stale).toBe(false);

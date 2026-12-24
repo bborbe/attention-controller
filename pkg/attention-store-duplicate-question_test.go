@@ -11,8 +11,10 @@ package pkg_test
 
 import (
 	"context"
+	stderrors "errors"
 
 	libboltkv "github.com/bborbe/boltkv"
+	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -92,6 +94,19 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 
 	answer := func(itemID pkg.ItemID) *pkg.Item {
 		return answerWith(itemID, "Apply all")
+	}
+
+	answerDuplicate := func(itemID pkg.ItemID, value string) (*pkg.Item, error) {
+		return store.Answer(
+			ctx,
+			itemID,
+			"operator",
+			"",
+			"",
+			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: value},
+			nil,
+			nil,
+		)
 	}
 
 	// SC1: answering the first card closes the second as a duplicate of the
@@ -205,7 +220,14 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 		answerWith(hook.ItemID, "Apply all")
 		park := pushCard("park:11111111", pkg.CronProducerKind, questionID)
 
-		answered := answerWith(park.ItemID, "Apply all")
+		answered, err := answerDuplicate(park.ItemID, "Apply all")
+		Expect(err).To(HaveOccurred(),
+			"the operator is told the twin's answer is the one that counts")
+		Expect(errors.Is(err, pkg.ErrQuestionAnsweredElsewhere)).To(BeTrue())
+		var elsewhereErr *pkg.QuestionAnsweredElsewhereError
+		Expect(stderrors.As(err, &elsewhereErr)).To(BeTrue())
+		Expect(elsewhereErr.Answer).To(Equal("Apply all"))
+		Expect(answered).NotTo(BeNil())
 
 		Expect(answered.State).To(Equal(pkg.ClosedState))
 		Expect(answered.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))
@@ -244,7 +266,14 @@ var _ = Describe("AttentionStore duplicate question cards", func() {
 		answerWith(park.ItemID, "Leave unchanged")
 		hook := pushCard("hook-question", pkg.SessionProducerKind, questionID)
 
-		answered := answerWith(hook.ItemID, "Apply all")
+		answered, err := answerDuplicate(hook.ItemID, "Apply all")
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, pkg.ErrQuestionAnsweredElsewhere)).To(BeTrue())
+		var elsewhereErr *pkg.QuestionAnsweredElsewhereError
+		Expect(stderrors.As(err, &elsewhereErr)).To(BeTrue())
+		Expect(elsewhereErr.Answer).To(Equal("Leave unchanged"),
+			"the operator is told which answer is used")
+		Expect(answered).NotTo(BeNil())
 
 		Expect(answered.State).To(Equal(pkg.ClosedState))
 		Expect(answered.CloseReason).To(Equal(pkg.DuplicateDeliveredCloseReason))

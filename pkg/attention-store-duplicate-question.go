@@ -31,22 +31,24 @@ import (
 //
 // ⚠️ A twin that already holds an answer keeps it: a recorded answer is never
 // dropped and a question never gets two deliveries. It is returned as
-// answeredElsewhere=true, so the caller closes the newly answered card instead
-// of starting its delivery. Every unanswered open twin is closed as a duplicate
-// of the delivered answer, with no delivery attempt recorded and no lost-answer
-// candidate counted — nothing was attempted on it and its answer (if any) is
-// the same answer the surviving card carries.
+// answeredElsewhere=true together with the answer text that counts, so the
+// caller closes the newly answered card instead of starting its delivery and
+// tells the operator which answer is used. Every unanswered open twin is closed
+// as a duplicate of the delivered answer, with no delivery attempt recorded and
+// no lost-answer candidate counted — nothing was attempted on it and its answer
+// (if any) is the same answer the surviving card carries.
 func (a *attentionStore) closeDuplicateQuestionCards(
 	ctx context.Context,
 	tx libkv.Tx,
 	answered Item,
 	now libtime.DateTime,
-) (bool, error) {
+) (bool, string, error) {
 	if answered.QuestionID == "" {
-		return false, nil
+		return false, "", nil
 	}
 	var unansweredTwins []Item
 	answeredElsewhere := false
+	twinAnswer := ""
 	err := a.liveIndex.Map(ctx, tx, func(
 		_ context.Context,
 		key string,
@@ -62,7 +64,10 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 			return nil
 		}
 		if item.AnsweredAt != nil {
-			answeredElsewhere = true
+			if !answeredElsewhere {
+				answeredElsewhere = true
+				twinAnswer, _ = answerText(item)
+			}
 			return nil
 		}
 		if item.State == OpenState {
@@ -71,7 +76,9 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 		return nil
 	})
 	if err != nil {
-		return false, errors.Wrap(ctx, err, "scan live index for duplicate question cards failed")
+		return false, "", errors.Wrap(
+			ctx, err, "scan live index for duplicate question cards failed",
+		)
 	}
 	for i := range unansweredTwins {
 		duplicate := unansweredTwins[i]
@@ -79,13 +86,15 @@ func (a *attentionStore) closeDuplicateQuestionCards(
 		duplicate.ClosedAt = &now
 		duplicate.CloseReason = DuplicateDeliveredCloseReason
 		if err := a.putItem(ctx, tx, duplicate); err != nil {
-			return false, errors.Wrap(ctx, err, "close duplicate question card failed")
+			return false, "", errors.Wrap(ctx, err, "close duplicate question card failed")
 		}
 		if err := a.cancelPendingDelivery(ctx, tx, duplicate.ItemID); err != nil {
-			return false, errors.Wrap(ctx, err, "cancel duplicate pending delivery failed")
+			return false, "", errors.Wrap(
+				ctx, err, "cancel duplicate pending delivery failed",
+			)
 		}
 	}
-	return answeredElsewhere, nil
+	return answeredElsewhere, twinAnswer, nil
 }
 
 // closeDuplicateAnsweredItem closes the newly answered card when a twin already

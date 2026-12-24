@@ -6,7 +6,6 @@ package pkg
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -1354,27 +1353,6 @@ func (a *attentionStore) stillRemovable(
 	return *item, isExpired(item, now), nil
 }
 
-// decodeHistoryIndexEntry unmarshals one history index entry into an Item.
-//
-// ⚠️ It exists because History reads the bucket directly instead of going through
-// `storeTx.Map`, and the reason is the cursor rather than the decode: Map always
-// rewinds FORWARD and always visits every entry, while this read needs reverse
-// order and an early stop. Keeping the unmarshal here — rather than inlining it —
-// is what stops the two decoders disagreeing about the encoding later.
-func decodeHistoryIndexEntry(ctx context.Context, it libkv.Item) (Item, error) {
-	var item Item
-	err := it.Value(func(v []byte) error {
-		if err := json.Unmarshal(v, &item); err != nil {
-			return errors.Wrapf(ctx, err, "unmarshal history index entry failed")
-		}
-		return nil
-	})
-	if err != nil {
-		return Item{}, errors.Wrap(ctx, err, "read history index entry failed")
-	}
-	return item, nil
-}
-
 // Answer applies open -> answered as an atomic compare-and-set. The read, the
 // compare and the write all happen inside one write transaction, so exactly one
 // of two concurrent answers transitions the item.
@@ -1409,6 +1387,7 @@ func (a *attentionStore) Answer(
 	answerRoute := firstRoute(route)
 	questionEndedReason := a.questionEndedReasonAtAnswer(ctx, itemID)
 	var result *Item
+	var duplicateOf *string
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// The item, the clock and the claim binding, resolved together: the claim
 		// guard belongs to THIS transaction (a separate check can be overtaken by
@@ -1514,9 +1493,10 @@ func (a *attentionStore) Answer(
 		if err := a.putItem(ctx, tx, *item); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
 		}
-		if err := a.finishAnsweredItem(
+		duplicateOf, err = a.finishAnsweredItem(
 			ctx, tx, item, now, firstWrite, questionEndedReason,
-		); err != nil {
+		)
+		if err != nil {
 			return errors.Wrap(ctx, err, "finish answered item failed")
 		}
 		result = item
@@ -1527,6 +1507,9 @@ func (a *attentionStore) Answer(
 	}
 	if questionEndedReason != "" {
 		return result, &QuestionEndedError{Reason: questionEndedReason}
+	}
+	if duplicateOf != nil {
+		return result, &QuestionAnsweredElsewhereError{Answer: *duplicateOf}
 	}
 	return result, nil
 }

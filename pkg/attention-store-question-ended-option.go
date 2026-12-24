@@ -69,7 +69,8 @@ func (a *attentionStore) questionEndedReasonAtAnswer(
 // same question: unanswered twins close as duplicates, and when a twin already
 // holds an answer this card closes as the duplicate and starts no delivery
 // (see closeDuplicateQuestionCards), so one question keeps one answer and never
-// gets two deliveries.
+// gets two deliveries. It returns a non-nil duplicateOf when this card closed as
+// a duplicate, carrying the answer of the twin that counts.
 func (a *attentionStore) finishAnsweredItem(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -77,18 +78,24 @@ func (a *attentionStore) finishAnsweredItem(
 	now libtime.DateTime,
 	firstWrite bool,
 	questionEndedReason CloseReason,
-) error {
+) (*string, error) {
 	if questionEndedReason != "" {
-		return a.applyQuestionEndedClose(
+		return nil, a.applyQuestionEndedClose(
 			ctx, tx, item, questionEndedReason, AnswerQuestionEndedCarrier,
 		)
 	}
-	answeredElsewhere, err := a.closeDuplicateQuestionCards(ctx, tx, *item, now)
+	answeredElsewhere, twinAnswer, err := a.closeDuplicateQuestionCards(ctx, tx, *item, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if answeredElsewhere {
-		return a.closeDuplicateAnsweredItem(ctx, tx, item, now)
+		if err := a.closeDuplicateAnsweredItem(ctx, tx, item, now); err != nil {
+			return nil, err
+		}
+		return &twinAnswer, nil
 	}
-	return a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite)
+	if err := a.writePendingDeliveryForAnswer(ctx, tx, *item, now, firstWrite); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }

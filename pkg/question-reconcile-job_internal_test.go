@@ -360,17 +360,28 @@ var _ = Describe("questionReconcileJob", func() {
 			"a deferred close is retried on the next pass, not recorded as closed")
 	})
 
+	now := writeClock.Now()
+	openedAt := now.Add(-libtime.Duration(time.Second))
 	choiceRecord := func(questionID, text string) SessionRecord {
 		return SessionRecord{
 			SessionID: sessionID,
 			Activity:  IdleSessionRecordActivity,
 			Question: &SessionRecordQuestion{
-				ID:      questionID,
-				Kind:    ChoiceSessionRecordQuestionKind,
-				Text:    text,
-				Channel: PermissionToolSessionRecordQuestionChannel,
+				ID:       questionID,
+				Kind:     ChoiceSessionRecordQuestionKind,
+				Text:     text,
+				OpenedAt: &openedAt,
+				Channel:  PermissionToolSessionRecordQuestionChannel,
 			},
 		}
+	}
+
+	parkCard := func(createdAt libtime.DateTime, questionText string) Item {
+		card := openCard("")
+		card.CreatedAt = createdAt
+		card.DedupKey = "park:11111111"
+		card.Payload = "this session is parked on a question.\n\nQuestion: " + questionText
+		return card
 	}
 
 	// A park card can be created while the session record lags; once the record
@@ -378,11 +389,7 @@ var _ = Describe("questionReconcileJob", func() {
 	// question text the card carries, so the twin cards can join at answer time.
 	It("binds the question id on a park card when the record names its question", func() {
 		writeRecord(choiceRecord("question-1", "Apply three label fixes?"))
-		card := openCard("")
-		card.DedupKey = "park:11111111"
-		card.Payload = "this session is parked on a question.\n\n" +
-			"Question: Apply three label fixes?"
-		store.board = Items{card}
+		store.board = Items{parkCard(now, "Apply three label fixes?")}
 
 		job(writeClock).cycle(ctx)
 
@@ -392,11 +399,7 @@ var _ = Describe("questionReconcileJob", func() {
 
 	It("does not bind a park card whose question text differs from the record's", func() {
 		writeRecord(choiceRecord("question-1", "A different question"))
-		card := openCard("")
-		card.DedupKey = "park:11111111"
-		card.Payload = "this session is parked on a question.\n\n" +
-			"Question: Apply three label fixes?"
-		store.board = Items{card}
+		store.board = Items{parkCard(now, "Apply three label fixes?")}
 
 		job(writeClock).cycle(ctx)
 
@@ -407,6 +410,7 @@ var _ = Describe("questionReconcileJob", func() {
 	It("binds the question id on a hook card whose dedup key is the record's question id", func() {
 		writeRecord(choiceRecord("question-1", "Apply three label fixes?"))
 		card := openCard("")
+		card.CreatedAt = now
 		card.DedupKey = "question-1"
 		card.Payload = "Apply three label fixes?"
 		store.board = Items{card}
@@ -414,6 +418,73 @@ var _ = Describe("questionReconcileJob", func() {
 		job(writeClock).cycle(ctx)
 
 		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
+	})
+
+	It("does not bind a card older than the record's open question", func() {
+		// The same question text asked again later: the card predates the open
+		// question, so it belongs to the earlier ask and must not join this one.
+		record := choiceRecord("question-2", "Apply three label fixes?")
+		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "answer"}
+		writeRecord(record)
+		store.board = Items{parkCard(openedAt.Add(-libtime.Duration(time.Second)),
+			"Apply three label fixes?")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"a card older than the open question never binds to it")
+	})
+
+	It("does not bind a card to a later question that starts with the same words", func() {
+		// Two questions in one session that start with the same words: the card
+		// was created while the first was open, so the second must not claim it.
+		record := choiceRecord("question-2",
+			"Apply three label fixes to the task list on the goal page — second pass")
+		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "moved-on"}
+		writeRecord(record)
+		store.board = Items{parkCard(openedAt.Add(-libtime.Duration(time.Second)),
+			"Apply three label fixes to the task list on the goal page — first pass")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"a later question starting with the same words must not claim an older card")
+	})
+
+	It("does not bind a cut prompt when the session has had an earlier question", func() {
+		record := choiceRecord("question-2",
+			"Apply three label fixes to the task list on the goal page — second pass")
+		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "moved-on"}
+		writeRecord(record)
+		store.board = Items{parkCard(now,
+			"Apply three label fixes to the task list on the goal page — first pass…")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"a cut prompt could match more than one question and must not bind")
+	})
+
+	It("binds a cut prompt on its prefix while the session has had no earlier question", func() {
+		writeRecord(choiceRecord("question-1",
+			"Apply three label fixes to the task list on the goal page — long question text"))
+		store.board = Items{parkCard(now,
+			"Apply three label fixes to the task list on the goal page — long question…")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
+	})
+
+	It("does not bind when the record cannot date the open question", func() {
+		record := choiceRecord("question-1", "Apply three label fixes?")
+		record.Question.OpenedAt = nil
+		writeRecord(record)
+		store.board = Items{parkCard(now, "Apply three label fixes?")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty())
 	})
 })
 
