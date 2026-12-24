@@ -259,8 +259,10 @@ func (a *attentionStore) walkHistoryByProducerPage(
 	skipped := 0
 	kept := 0
 	for {
-		if err := ctx.Err(); err != nil {
-			return libtime.DateTime{}, err
+		select {
+		case <-ctx.Done():
+			return libtime.DateTime{}, ctx.Err()
+		default:
 		}
 		cursor := newestProducerHistoryCursor(cursors)
 		if cursor == nil {
