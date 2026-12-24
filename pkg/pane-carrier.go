@@ -361,7 +361,14 @@ func (c *paneCarrier) typeIntoPane(
 	c.restoreSubmitIntent(ctx, delivery)
 	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
 	if verdict != DeliveryOK {
-		if socket, ok := c.dtachFallbackSocket(ctx, verdict, why, delivery.SessionID); ok {
+		socket, ok, lookupFailed := c.dtachFallbackSocket(
+			ctx, verdict, why, delivery.SessionID,
+		)
+		if lookupFailed {
+			return DeliveryRetry, "dtach socket lookup failed for session " +
+				shortID(delivery.SessionID) + " — retrying"
+		}
+		if ok {
 			return c.typeIntoDtach(ctx, delivery, socket, text, bare)
 		}
 		return verdict, why

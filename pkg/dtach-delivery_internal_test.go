@@ -6,7 +6,11 @@ package pkg
 
 import (
 	"context"
+	"errors"
+	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -99,6 +103,71 @@ var _ = Describe("dtach delivery", func() {
 					" 103    50 ttys007  launchd\n",
 			)
 			Expect(snap.terminalForSocket("/tmp/a.sock")).To(Equal("unknown"))
+		})
+	})
+
+	Describe("DtachSocketLookup", func() {
+		const sessionID = "11111111-2222-3333-4444-555555555555"
+
+		It("reports a failed lookup when the ps snapshot errors", func() {
+			writeSessionRegistry(sessionID, os.Getpid())
+			writer := &wrapperPaneTextWriter{
+				dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+					return nil, errors.New("ps snapshot failed: signal: killed")
+				},
+			}
+			socket, state := writer.DtachSocketLookup(context.Background(), sessionID)
+			Expect(state).To(Equal(DtachSocketLookupFailed))
+			Expect(socket).To(BeEmpty())
+		})
+
+		It("reports a failed lookup when the ps snapshot times out", func() {
+			writeSessionRegistry(sessionID, os.Getpid())
+			var snapshotErr error
+			writer := &wrapperPaneTextWriter{
+				dtachSnapshotFunc: func(ctx context.Context) (dtachSnapshot, error) {
+					<-ctx.Done()
+					snapshotErr = ctx.Err()
+					return nil, snapshotErr
+				},
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			socket, state := writer.DtachSocketLookup(ctx, sessionID)
+			Expect(state).To(Equal(DtachSocketLookupFailed))
+			Expect(socket).To(BeEmpty())
+			Expect(snapshotErr).To(MatchError(context.DeadlineExceeded))
+		})
+
+		It("reports not-wrapped when the snapshot has no dtach ancestor", func() {
+			writeSessionRegistry(sessionID, os.Getpid())
+			pid := strconv.Itoa(os.Getpid())
+			writer := &wrapperPaneTextWriter{
+				dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+					return parseDtachSnapshot(
+						" " + pid + " 1 ttys010 claude --model opus\n",
+					), nil
+				},
+			}
+			socket, state := writer.DtachSocketLookup(context.Background(), sessionID)
+			Expect(state).To(Equal(DtachSocketNotWrapped))
+			Expect(socket).To(BeEmpty())
+		})
+
+		It("reports the socket when the snapshot has a dtach ancestor", func() {
+			writeSessionRegistry(sessionID, os.Getpid())
+			pid := strconv.Itoa(os.Getpid())
+			writer := &wrapperPaneTextWriter{
+				dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+					return parseDtachSnapshot(
+						" 100 1 ?? dtach -n /tmp/cc.sock -r winch claude\n" +
+							" " + pid + " 100 ttys010 claude --model opus\n",
+					), nil
+				},
+			}
+			socket, state := writer.DtachSocketLookup(context.Background(), sessionID)
+			Expect(state).To(Equal(DtachSocketFound))
+			Expect(socket).To(Equal("/tmp/cc.sock"))
 		})
 	})
 
