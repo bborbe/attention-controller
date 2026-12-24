@@ -105,6 +105,9 @@ type StoreEventSink struct {
 	transcripts eventIngestTranscriptLocator
 	// toolUseIDs is the test seam replacing the transcript lookup.
 	toolUseIDs eventIngestToolUseIDResolver
+	// permissionDecisions reports whether the wrapper's permissions log already
+	// records a decision for a permission prompt whose park is gone.
+	permissionDecisions EventIngestPermissionDecider
 }
 
 // eventIngestSessionRecordReader is the slice of the session-record store the
@@ -282,6 +285,26 @@ func (o eventIngestToolUseIDOption) applyStoreEventSinkOption(sink *StoreEventSi
 	}
 }
 
+// WithEventIngestPermissionDecider attaches the reader that reports whether the
+// wrapper's permissions log already records a decision for a permission prompt.
+// A nil decider leaves every permission card published, the pre-change
+// behaviour.
+func WithEventIngestPermissionDecider(
+	decider EventIngestPermissionDecider,
+) StoreEventSinkOption {
+	return eventIngestPermissionDeciderOption{decider: decider}
+}
+
+type eventIngestPermissionDeciderOption struct {
+	decider EventIngestPermissionDecider
+}
+
+func (o eventIngestPermissionDeciderOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.permissionDecisions == nil && o.decider != nil {
+		sink.permissionDecisions = o.decider
+	}
+}
+
 func (o eventIngestSessionRecordOption) applyStoreEventSinkOption(sink *StoreEventSink) {
 	if sink.sessionRecords == nil && o.reader != nil {
 		sink.sessionRecords = o.reader
@@ -341,7 +364,19 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 		}
 		answerMechanism = PermissionAnswerMechanism
 	}
-	request := s.pushRequest(ctx, record, answerMechanism)
+	request, decided := s.pushRequest(ctx, record, answerMechanism)
+	if decided {
+		// The wrapper's permissions log already records a decision for this
+		// prompt (the policy or a manager answered it before the card existed).
+		// Publishing a card would wake someone for a decision that is over, so
+		// the event is consumed without one.
+		glog.V(2).Infof(
+			"job=attention-watcher action=ingest_skip_decided item=%s kind=%s",
+			record.ItemID,
+			record.Kind,
+		)
+		return nil
+	}
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
 	}
@@ -648,11 +683,15 @@ func (s *StoreEventSink) sessionEndedAt(record EventIngestRecord) *libtime.DateT
 }
 
 // pushRequest maps one record onto the store's schema.
+//
+// decided is true when the wrapper's permissions log already records a decision
+// for this permission prompt: the caller consumes the event without publishing
+// a card.
 func (s *StoreEventSink) pushRequest(
 	ctx context.Context,
 	record EventIngestRecord,
 	answerMechanism AnswerMechanism,
-) PushRequest {
+) (PushRequest, bool) {
 	// ⚠️ The manager kind applies to CLOSER questions only. A permission gate is
 	// tiered by the permission-tier classifier, and relabelling a manager's
 	// permission card `manager` would change the board's manager-kind view for a
@@ -727,7 +766,7 @@ func (s *StoreEventSink) pushRequest(
 	if record.Kind == "question" && answerMechanism == PermissionAnswerMechanism {
 		request.AskTool = AskUserQuestionTool
 	}
-	s.bindGateRequestID(ctx, record, &request)
+	decided := s.bindGateRequestID(ctx, record, &request)
 	// ⚠️ A headless permission card whose park did not match at creation is
 	// HELD: its prompt is queued behind another permission prompt of the same
 	// session, so no answer can be bound to it until its own park registers.
@@ -736,7 +775,7 @@ func (s *StoreEventSink) pushRequest(
 		request.RequestID == "" && request.WorkerMode == HeadlessWorkerMode {
 		request.GateHeld = true
 	}
-	return request
+	return request, decided
 }
 
 // gateAskSkew is how far a park may PREDATE the event's own ask time and still
@@ -782,13 +821,15 @@ func (s *StoreEventSink) bindGateRequestID(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
-) {
+) bool {
 	// ⚠️ One deadline shared by both binds: the wrapper probe and the tab
 	// record re-read run in sequence on the serial ingest pass, so separate
 	// windows would hold it for up to twice gateBindRetryBound on an event whose
 	// park and record are both absent.
 	deadline := s.clock.Now().Time().Add(gateBindRetryBound)
-	s.bindGateRequestIDFromWrapper(ctx, record, request, deadline)
+	if s.bindGateRequestIDFromWrapper(ctx, record, request, deadline) {
+		return true
+	}
 	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" &&
 		request.WorkerMode == HeadlessWorkerMode {
 		// ⚠️ Only a WRAPPER-MANAGED headless permission card resolves its exact
@@ -804,6 +845,7 @@ func (s *StoreEventSink) bindGateRequestID(
 	if request.QuestionID == "" {
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
+	return false
 }
 
 // bindQuestionIDFromRecord stamps the question id a tab session's record
@@ -940,12 +982,18 @@ const gateBindRetryBound = 15 * time.Second
 
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
+//
+// decided is true when the wrapper answered and its permissions log already
+// records a decision for this prompt — the prompt is over, so no card may be
+// created. An unreachable wrapper, a nil prober, or a park that belongs to a
+// different ask never sets it: a card is only dropped on positive evidence that
+// the prompt was decided.
 func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
 	deadline time.Time,
-) {
+) bool {
 	// The harness's own id for the gated call is the question's stable id, and
 	// it is the same value the session record carries as `question.id`
 	// (`docs/session-record.md` § The question id). It is stamped for EVERY kind
@@ -960,12 +1008,12 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		request.QuestionID = closerQuestionID(record.SessionID, *record.TS)
 	}
 	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
-		return
+		return false
 	}
 	for {
 		state, session := s.prober.Probe(ctx, record.SessionID)
 		if state != WrapperProbeOK || session == nil {
-			return
+			return false
 		}
 		// The wrapper's own statement about the session is a declaration, not a
 		// guess: stamp it whenever the wrapper knows the session at all, so the
@@ -973,7 +1021,16 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// cannot be bound.
 		s.stampWorkerMode(session, request)
 		if bindQuestionFromPark(record, request, session.Question) {
-			return
+			return false
+		}
+		// The wrapper answered and holds no park for this ask. A prompt the
+		// policy or a manager already decided has no park to wait for — the
+		// decision is in the wrapper's permissions log. Checking before the
+		// retry sleep both stops the 15 s bind wait that would delay every later
+		// card in the serial ingest pass and keeps a card for a decision that is
+		// over off the board.
+		if s.permissionDecided(ctx, record) {
+			return true
 		}
 		// The park may still be registering — the wrapper's permission tool
 		// registers it right after the hook event — so re-probe for a short
@@ -981,14 +1038,26 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// no ask time, has no park to wait for.
 		if !gateBindRetryWorthwhile(record, s.clock.Now().Time()) ||
 			!s.clock.Now().Time().Before(deadline) || ctx.Err() != nil {
-			return
+			return false
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(gateBindRetryInterval):
 		}
 	}
+}
+
+// permissionDecided reports whether the wrapper's permissions log already
+// records a decision for this permission prompt. A nil reader answers false.
+func (s *StoreEventSink) permissionDecided(
+	ctx context.Context,
+	record EventIngestRecord,
+) bool {
+	if s.permissionDecisions == nil {
+		return false
+	}
+	return s.permissionDecisions.Decided(ctx, record)
 }
 
 // bindQuestionFromPark stamps the wrapper's request id and harness tool-use id

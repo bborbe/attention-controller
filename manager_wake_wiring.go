@@ -84,6 +84,9 @@ func (a *application) attentionSink(
 		pkg.WithEventIngestGateProber(wrapper),
 		pkg.WithEventIngestSessionRecordReader(sessionRecords),
 		pkg.WithEventIngestTranscriptLocator(transcripts),
+		pkg.WithEventIngestPermissionDecider(
+			pkg.NewPermissionDecisionLog("", libtime.NewCurrentDateTime()),
+		),
 	)
 	a.addContextCrossingJob(
 		ctx, runner, store, sessionLedger, fleet, liveness, stateDir, contextDir,
