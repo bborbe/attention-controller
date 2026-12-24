@@ -190,13 +190,23 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	if err := reason.Validate(ctx); err != nil {
 		return nil, errors.Wrap(ctx, err, "validate close reason failed")
 	}
+	// ⚠️ The cheap read-only precheck runs FIRST: the transcript read (file I/O)
+	// and the write transaction are pointless when the card is not closeable
+	// (same shape as CloseUndeliveredQuestionEnded).
+	pre, closeable, err := a.questionEndedCandidateRead(ctx, itemID, expectedAnsweredAt)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "reconcile session ended held card failed")
+	}
+	if !closeable {
+		return pre, nil
+	}
 	defer a.historyPage.invalidate()
 	// ⚠️ The transcript read is file I/O and runs BEFORE the write transaction,
 	// never under bbolt's single writer lock (same rule as
 	// CloseUndeliveredQuestionEnded).
-	reached := a.answerReachedTranscript(ctx, itemID)
+	reached := a.answerReachedTranscript(pre)
 	var result *Item
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(
 			ctx, tx, itemID, expectedAnsweredAt,
 		)
