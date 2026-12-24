@@ -69,6 +69,12 @@ type ManagerGateState struct {
 	// Cardinality is the pending question's pick count (`multiple` for a
 	// `multiSelect: true` ask). Empty means single.
 	Cardinality AnswerCardinality
+	// QuestionID is the stable id of the pending question, read from the
+	// session record — the same value the hook card carries. It lets the park
+	// card join the hook card for one question so answering either closes the
+	// other as a duplicate. Empty when the park is not an answerable question or
+	// the record names no open question.
+	QuestionID string
 }
 
 // ManagerGateStates is a collection of ManagerGateState.

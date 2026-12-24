@@ -27,6 +27,7 @@ type recordingReconcileStore struct {
 	closeErr          error
 	closed            map[ItemID]CloseReason
 	closedUndelivered map[ItemID]CloseReason
+	bound             map[ItemID]string
 }
 
 func (s *recordingReconcileStore) ReadBoard(_ context.Context) (Items, error) {
@@ -65,6 +66,18 @@ func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
 	}
 	s.closedUndelivered[itemID] = reason
 	return &Item{ItemID: itemID, State: ClosedState, CloseReason: reason}, nil
+}
+
+func (s *recordingReconcileStore) BindQuestionID(
+	_ context.Context,
+	itemID ItemID,
+	questionID string,
+) (*Item, error) {
+	if s.bound == nil {
+		s.bound = map[ItemID]string{}
+	}
+	s.bound[itemID] = questionID
+	return &Item{ItemID: itemID, QuestionID: questionID}, nil
 }
 
 var _ = Describe("questionReconcileJob", func() {
@@ -341,6 +354,130 @@ var _ = Describe("questionReconcileJob", func() {
 		Expect(func() { job(writeClock).cycle(ctx) }).NotTo(Panic())
 		Expect(store.closed).To(BeEmpty(),
 			"a deferred close is retried on the next pass, not recorded as closed")
+	})
+
+	var (
+		now          libtime.DateTime
+		openedAt     libtime.DateTime
+		choiceRecord func(questionID, text string) SessionRecord
+		parkCard     func(createdAt libtime.DateTime, questionText string) Item
+	)
+	BeforeEach(func() {
+		now = writeClock.Now()
+		openedAt = now.Add(-libtime.Duration(time.Second))
+		choiceRecord = func(questionID, text string) SessionRecord {
+			return SessionRecord{
+				SessionID: sessionID,
+				Activity:  IdleSessionRecordActivity,
+				Question: &SessionRecordQuestion{
+					ID:       questionID,
+					Kind:     ChoiceSessionRecordQuestionKind,
+					Text:     text,
+					OpenedAt: &openedAt,
+					Channel:  PermissionToolSessionRecordQuestionChannel,
+				},
+			}
+		}
+		parkCard = func(createdAt libtime.DateTime, questionText string) Item {
+			card := openCard("")
+			card.CreatedAt = createdAt
+			card.DedupKey = "park:11111111"
+			card.Payload = Payload(
+				"this session is parked on a question.\n\nQuestion: " + questionText,
+			)
+			return card
+		}
+	})
+
+	// A park card can be created while the session record lags; once the record
+	// names the question, the reconciler binds its question id by the exact
+	// question text the card carries, so the twin cards can join at answer time.
+	It("binds the question id on a park card when the record names its question", func() {
+		writeRecord(choiceRecord("question-1", "Apply three label fixes?"))
+		store.board = Items{parkCard(now, "Apply three label fixes?")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
+		Expect(store.closed).To(BeEmpty())
+	})
+
+	It("does not bind a park card whose question text differs from the record's", func() {
+		writeRecord(choiceRecord("question-1", "A different question"))
+		store.board = Items{parkCard(now, "Apply three label fixes?")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"an unmatched card never joins another card's question")
+	})
+
+	It("binds the question id on a hook card whose dedup key is the record's question id", func() {
+		writeRecord(choiceRecord("question-1", "Apply three label fixes?"))
+		card := openCard("")
+		card.CreatedAt = now
+		card.DedupKey = "question-1"
+		card.Payload = "Apply three label fixes?"
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
+	})
+
+	It("does not bind a card older than the record's open question", func() {
+		// The same question text asked again later: the card predates the open
+		// question, so it belongs to the earlier ask and must not join this one.
+		// The text matches exactly, so only the age rule rejects it.
+		record := choiceRecord("question-2", "Apply three label fixes?")
+		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "answer"}
+		writeRecord(record)
+		store.board = Items{parkCard(openedAt.Add(-libtime.Duration(time.Second)),
+			"Apply three label fixes?")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"a card older than the open question never binds to it")
+	})
+
+	It("does not bind a cut prompt when two questions start with the same words", func() {
+		// Two questions in one session that start with the same words: the cut
+		// prompt's prefix is a prefix of the open question's text, so only the
+		// earlier-question rule rejects it.
+		record := choiceRecord("question-2",
+			"Apply three label fixes to the task list on the goal page — second pass")
+		record.Closed = &SessionRecordClosed{QuestionID: "question-1", By: "moved-on"}
+		writeRecord(record)
+		store.board = Items{parkCard(now,
+			"Apply three label fixes to the task list on the goal page — …")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty(),
+			"a cut prompt could match more than one question and must not bind")
+	})
+
+	It("binds a cut prompt on its prefix while the session has had no earlier question", func() {
+		writeRecord(choiceRecord("question-1",
+			"Apply three label fixes to the task list on the goal page — long question text"))
+		store.board = Items{parkCard(now,
+			"Apply three label fixes to the task list on the goal page — long question…")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(HaveKeyWithValue(ItemID("card-1"), "question-1"))
+	})
+
+	It("does not bind when the record cannot date the open question", func() {
+		record := choiceRecord("question-1", "Apply three label fixes?")
+		record.Question.OpenedAt = nil
+		writeRecord(record)
+		store.board = Items{parkCard(now, "Apply three label fixes?")}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.bound).To(BeEmpty())
 	})
 })
 

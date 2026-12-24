@@ -5,11 +5,37 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// parkPromptSessionRecordStore scripts the session record the transcript source
+// reads the pending question's id from.
+type parkPromptSessionRecordStore struct {
+	record SessionRecord
+	found  bool
+}
+
+func (s *parkPromptSessionRecordStore) WriteObserved(
+	context.Context,
+	SessionRecord,
+) (SessionRecord, error) {
+	return SessionRecord{}, nil
+}
+
+func (s *parkPromptSessionRecordStore) Get(
+	context.Context,
+	string,
+) (SessionRecord, bool, error) {
+	return s.record, s.found, nil
+}
+
+func (s *parkPromptSessionRecordStore) List(context.Context) (SessionRecords, error) {
+	return nil, nil
+}
 
 // The park card names what the parked pane is waiting on, so the operator can
 // decide from the board without opening the pane. Measured 2026-12-10: four
@@ -149,6 +175,84 @@ var _ = Describe("manager park prompt", func() {
 		})
 	})
 
+	// The park card carries the same question id the hook card for the same
+	// question carries, so the store can close the twin when one card is
+	// answered — but only when the record's open question is provably the
+	// pending AskUserQuestion (same session, exact question text).
+	Describe("parkPrompt question id", func() {
+		parkPrompt := func(record SessionRecord) managerParkContent {
+			transcripts := &fakeTranscriptReader{
+				pathBySess: map[string]string{"s1": "/tmp/s1.jsonl"},
+				pendingToolInput: map[string]PendingToolInput{
+					"s1": {Name: AskUserQuestionTool, Input: askInput},
+				},
+			}
+			records := &parkPromptSessionRecordStore{record: record, found: true}
+			source := &managerTranscriptSource{
+				transcripts:    transcripts,
+				sessionRecords: records,
+			}
+			return source.parkPrompt(
+				context.Background(),
+				"/tmp/s1.jsonl",
+				"s1",
+				ManagerGateGated,
+				"registry:waiting",
+				map[string]struct{}{},
+			)
+		}
+
+		It("stamps the session record's open question id when the text matches exactly", func() {
+			content := parkPrompt(SessionRecord{
+				SessionID: "s1",
+				Question: &SessionRecordQuestion{
+					ID:   "question-1",
+					Kind: ChoiceSessionRecordQuestionKind,
+					Text: "Which fix ships first?",
+				},
+			})
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.QuestionID).To(Equal("question-1"))
+		})
+
+		It("leaves the question id empty when the record's question text differs", func() {
+			content := parkPrompt(SessionRecord{
+				SessionID: "s1",
+				Question: &SessionRecordQuestion{
+					ID:   "question-1",
+					Kind: ChoiceSessionRecordQuestionKind,
+					Text: "A different question",
+				},
+			})
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.QuestionID).To(BeEmpty(),
+				"a wrong id would close a card of a different question")
+		})
+
+		It("leaves the question id empty when the record belongs to another session", func() {
+			content := parkPrompt(SessionRecord{
+				SessionID: "other-session",
+				Question: &SessionRecordQuestion{
+					ID:   "question-1",
+					Kind: ChoiceSessionRecordQuestionKind,
+					Text: "Which fix ships first?",
+				},
+			})
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.QuestionID).To(BeEmpty())
+		})
+
+		It("leaves the question id empty when the record names no open question", func() {
+			content := parkPrompt(SessionRecord{SessionID: "s1"})
+
+			Expect(content.AskTool).To(Equal(AskUserQuestionTool))
+			Expect(content.QuestionID).To(BeEmpty())
+		})
+	})
+
 	Describe("ack park card payload", func() {
 		for _, reason := range []string{"busy+parked-modal", "registry:waiting"} {
 			It("carries the prompt for "+reason, func() {
@@ -189,6 +293,7 @@ var _ = Describe("manager park prompt", func() {
 						{Label: "Hook (Recommended)"},
 						{Label: "Card text"},
 					},
+					QuestionID: "question-1",
 				}},
 				Open:     &ManagerOpenView{},
 				Answered: &ManagerAnswerView{},
@@ -206,6 +311,7 @@ var _ = Describe("manager park prompt", func() {
 			Expect(push.AskTool).To(Equal(AskUserQuestionTool))
 			Expect(push.Options).To(HaveLen(2))
 			Expect(push.AnswerMechanism).To(Equal(MessageAnswerMechanism))
+			Expect(push.QuestionID).To(Equal("question-1"))
 		})
 
 		It("keeps the ack shape for a permission park under the same reason", func() {

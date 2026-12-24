@@ -118,6 +118,21 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	BindQuestionIDStub        func(context.Context, pkg.ItemID, string) (*pkg.Item, error)
+	bindQuestionIDMutex       sync.RWMutex
+	bindQuestionIDArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+	}
+	bindQuestionIDReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	bindQuestionIDReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	ClaimAnswerStub        func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaimGrant, error)
 	claimAnswerMutex       sync.RWMutex
 	claimAnswerArgsForCall []struct {
@@ -1545,6 +1560,72 @@ func (fake *AttentionStore) BindGateReturnsOnCall(i int, result1 *pkg.Item, resu
 		})
 	}
 	fake.bindGateReturnsOnCall[i] = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) BindQuestionID(arg1 context.Context, arg2 pkg.ItemID, arg3 string) (*pkg.Item, error) {
+	fake.bindQuestionIDMutex.Lock()
+	ret, specificReturn := fake.bindQuestionIDReturnsOnCall[len(fake.bindQuestionIDArgsForCall)]
+	fake.bindQuestionIDArgsForCall = append(fake.bindQuestionIDArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 string
+	}{arg1, arg2, arg3})
+	stub := fake.BindQuestionIDStub
+	fakeReturns := fake.bindQuestionIDReturns
+	fake.recordInvocation("BindQuestionID", []interface{}{arg1, arg2, arg3})
+	fake.bindQuestionIDMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) BindQuestionIDCallCount() int {
+	fake.bindQuestionIDMutex.RLock()
+	defer fake.bindQuestionIDMutex.RUnlock()
+	return len(fake.bindQuestionIDArgsForCall)
+}
+
+func (fake *AttentionStore) BindQuestionIDCalls(stub func(context.Context, pkg.ItemID, string) (*pkg.Item, error)) {
+	fake.bindQuestionIDMutex.Lock()
+	defer fake.bindQuestionIDMutex.Unlock()
+	fake.BindQuestionIDStub = stub
+}
+
+func (fake *AttentionStore) BindQuestionIDArgsForCall(i int) (context.Context, pkg.ItemID, string) {
+	fake.bindQuestionIDMutex.RLock()
+	defer fake.bindQuestionIDMutex.RUnlock()
+	argsForCall := fake.bindQuestionIDArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *AttentionStore) BindQuestionIDReturns(result1 *pkg.Item, result2 error) {
+	fake.bindQuestionIDMutex.Lock()
+	defer fake.bindQuestionIDMutex.Unlock()
+	fake.BindQuestionIDStub = nil
+	fake.bindQuestionIDReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) BindQuestionIDReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.bindQuestionIDMutex.Lock()
+	defer fake.bindQuestionIDMutex.Unlock()
+	fake.BindQuestionIDStub = nil
+	if fake.bindQuestionIDReturnsOnCall == nil {
+		fake.bindQuestionIDReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.bindQuestionIDReturnsOnCall[i] = struct {
 		result1 *pkg.Item
 		result2 error
 	}{result1, result2}

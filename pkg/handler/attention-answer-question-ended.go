@@ -26,7 +26,37 @@ func wrapStoreAnswerError(
 	if errors.Is(err, pkg.ErrQuestionEnded) {
 		return wrapQuestionEndedAnswerError(ctx, err, itemID)
 	}
+	if errors.Is(err, pkg.ErrQuestionAnsweredElsewhere) {
+		return wrapQuestionAnsweredElsewhereAnswerError(ctx, err, itemID)
+	}
 	return wrapAnswerError(ctx, err, itemID, store)
+}
+
+// wrapQuestionAnsweredElsewhereAnswerError maps an answer that closed its card
+// as a duplicate because another card for the same question already holds the
+// answer. The operator's answer stays recorded on the closed card; the response
+// names the reason and the answer that is used so the board tells the operator.
+func wrapQuestionAnsweredElsewhereAnswerError(
+	ctx context.Context,
+	err error,
+	itemID pkg.ItemID,
+) error {
+	answer := ""
+	var elsewhereErr *pkg.QuestionAnsweredElsewhereError
+	if stderrors.As(err, &elsewhereErr) {
+		answer = elsewhereErr.Answer
+	}
+	return libhttp.WrapWithDetails(
+		errors.Wrap(ctx, err, "answer failed"),
+		pkg.ErrorCodeQuestionAnsweredElsewhere,
+		http.StatusConflict,
+		map[string]any{
+			"item_id":      itemID.String(),
+			"reason":       pkg.DuplicateDeliveredCloseReason.String(),
+			"close_reason": pkg.DuplicateDeliveredCloseReason.String(),
+			"answer":       answer,
+		},
+	)
 }
 
 // wrapQuestionEndedAnswerError maps an answer refused because its question
