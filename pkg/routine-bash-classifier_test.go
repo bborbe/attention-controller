@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -532,8 +533,17 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 	It("kills a grandchild that holds stdout open, within the deadline", func() {
 		timeout = 500 * time.Millisecond
 		pidFile := filepath.Join(dir, "grandchild.pid")
-		job := newJob(writeFakeClassifier(dir, marker, fmt.Sprintf(
-			`cat >/dev/null; sleep 30 & echo $! > '%s'; wait`, pidFile)))
+		script := writeFakeClassifier(dir, marker, fmt.Sprintf(
+			`if [ "${WD_WARMUP:-}" = "1" ]; then exit 0; fi
+cat >/dev/null; sleep 30 & echo $! > '%s'; wait`, pidFile))
+		// Warm-up: macOS can take seconds to start a freshly written script under
+		// load (measured 2026-12-24: 0.4–2.2 s with eight parallel runs), so the
+		// 500 ms deadline could kill the script before it wrote the pid file. One
+		// warm-up start makes the measured start ~15 ms.
+		warmUp := exec.Command(script)
+		warmUp.Env = append(os.Environ(), "WD_WARMUP=1")
+		Expect(warmUp.Run()).To(Succeed())
+		job := newJob(script)
 		started := time.Now()
 		Expect(job.SettleOnce(ctx)).To(Succeed())
 		Expect(time.Since(started)).To(BeNumerically("<", timeout+time.Second))
@@ -561,6 +571,19 @@ var _ = Describe("routine gate settle job Bash rule", func() {
 			Expect(heldCarrier()).To(Equal("tier-error"))
 		},
 	)
+
+	It("waits for stdout that closes within the deadline after the classifier exits", func() {
+		timeout = 5 * time.Second
+		job := newJob(writeFakeClassifier(dir, marker,
+			`cat >/dev/null; ( sleep 0.6 ) & echo '{"tier":"allowlist"}'`))
+		started := time.Now()
+		output := captureGlog(func() {
+			Expect(job.SettleOnce(ctx)).To(Succeed())
+		})
+		Expect(time.Since(started)).To(BeNumerically("<", timeout))
+		Expect(wrapper.answered).To(Equal([]string{bashSessionID + ":allow"}),
+			"the classifier exited with a verdict; a short WaitDelay must not discard it:\n%s", output)
+	})
 
 	It("holds a glob with too many wildcard segments without walking the disk", func() {
 		job := newJob(writeFakeClassifier(dir, marker,
