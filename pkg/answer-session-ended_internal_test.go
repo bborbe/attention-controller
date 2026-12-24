@@ -790,32 +790,35 @@ var _ = Describe("a held answer when its session ends", func() {
 		},
 	)
 
-	It("runs the session-ended wait for a closer card whose ask tool is not AskUserQuestion", func() {
-		item := answerCard(pushCloserCard("closer-wait-1"))
-		Expect(item.AskTool).To(BeEmpty(), "a closer card carries no ask tool")
-		sink := NewStoreEventSink(store, nil)
-		ts := float64(baseAt.Add(2 * time.Minute).Unix())
-		Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
+	It(
+		"runs the session-ended wait for a closer card whose ask tool is not AskUserQuestion",
+		func() {
+			item := answerCard(pushCloserCard("closer-wait-1"))
+			Expect(item.AskTool).To(BeEmpty(), "a closer card carries no ask tool")
+			sink := NewStoreEventSink(store, nil)
+			ts := float64(baseAt.Add(2 * time.Minute).Unix())
+			Expect(sink.Close(ctx, sessionEndedRecord(item, ts))).To(Succeed())
 
-		// 30 minutes after the end: the ONE kept-answer notice, card still open.
-		clock.SetNow(at(2*time.Minute + 30*time.Minute))
-		job().cycle(ctx)
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(OpenState), "the closer card is kept deliverable")
-		Expect(notices()).To(HaveLen(1))
+			// 30 minutes after the end: the ONE kept-answer notice, card still open.
+			clock.SetNow(at(2*time.Minute + 30*time.Minute))
+			job().cycle(ctx)
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState), "the closer card is kept deliverable")
+			Expect(notices()).To(HaveLen(1))
 
-		// At the final bound: closed failed_closed, the one notice updated.
-		clock.SetNow(at(2*time.Minute + 24*time.Hour))
-		job().cycle(ctx)
-		got, err = store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(ClosedState))
-		Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
-		found := notices()
-		Expect(found).To(HaveLen(1), "one notice in total for the closer card")
-		Expect(string(found[0].Payload)).To(ContainSubstring("Answer not delivered"))
-	})
+			// At the final bound: closed failed_closed, the one notice updated.
+			clock.SetNow(at(2*time.Minute + 24*time.Hour))
+			job().cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(ClosedState))
+			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+			found := notices()
+			Expect(found).To(HaveLen(1), "one notice in total for the closer card")
+			Expect(string(found[0].Payload)).To(ContainSubstring("Answer not delivered"))
+		},
+	)
 
 	It("delivers a closer card's kept answer once after the session returns", func() {
 		item := answerCard(pushCloserCard("closer-return-1"))
@@ -861,8 +864,8 @@ var _ = Describe("a held answer when its session ends", func() {
 			"but it does not PROVE the session live")
 
 		unknown := &questionReconcileJob{
-			store:         store,
-			records:       NewSessionRecordStore(
+			store: store,
+			records: NewSessionRecordStore(
 				tempRecordDir(),
 				clock,
 				libtime.Duration(time.Hour),
