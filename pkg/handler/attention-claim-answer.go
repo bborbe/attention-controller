@@ -76,13 +76,13 @@ func handleAttentionClaimAnswer(
 			map[string]any{"reason": "session_id is required"},
 		)
 	}
-	claim, err := store.ClaimAnswer(ctx, itemID, request.AnswerID, request.SessionID)
+	// ⚠️ The grant carries the lease AND the answer content read in the same
+	// store transaction. Reading the item again here in a second transaction
+	// could pair a lease for generation G with the content of a revision G+1
+	// committed in between.
+	grant, err := store.ClaimAnswer(ctx, itemID, request.AnswerID, request.SessionID)
 	if err != nil {
 		return wrapClaimAnswerError(ctx, err, itemID)
-	}
-	item, err := store.Get(ctx, itemID)
-	if err != nil {
-		return errors.Wrap(ctx, err, "get item failed")
 	}
 	body := struct {
 		ItemID         pkg.ItemID        `json:"item_id"`
@@ -96,16 +96,16 @@ func handleAttentionClaimAnswer(
 		Decision       pkg.Decision      `json:"decision,omitempty"`
 		AnsweredAt     *libtime.DateTime `json:"answered_at,omitempty"`
 	}{
-		ItemID:         claim.ItemID,
-		AnswerID:       claim.AnswerID,
-		SessionID:      claim.SessionID,
-		ClaimToken:     claim.ClaimToken,
-		ClaimedAt:      claim.ClaimedAt,
-		LeaseExpiresAt: claim.LeaseExpiresAt,
-		Answer:         item.Answer,
-		Answers:        item.Answers,
-		Decision:       item.Decision,
-		AnsweredAt:     item.AnsweredAt,
+		ItemID:         grant.Claim.ItemID,
+		AnswerID:       grant.Claim.AnswerID,
+		SessionID:      grant.Claim.SessionID,
+		ClaimToken:     grant.Claim.ClaimToken,
+		ClaimedAt:      grant.Claim.ClaimedAt,
+		LeaseExpiresAt: grant.Claim.LeaseExpiresAt,
+		Answer:         grant.Answer,
+		Answers:        grant.Answers,
+		Decision:       grant.Decision,
+		AnsweredAt:     grant.AnsweredAt,
 	}
 	if err := libhttp.SendJSONResponse(ctx, resp, body, http.StatusOK); err != nil {
 		return errors.Wrap(ctx, err, "send response failed")

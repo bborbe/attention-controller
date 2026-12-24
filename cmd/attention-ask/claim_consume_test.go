@@ -98,4 +98,21 @@ var _ = Describe("attention-ask claim and consume", func() {
 		Expect(buf.String()).To(ContainSubstring("CONSUMED: item_id=" + itemID))
 		Expect(buf.String()).To(ContainSubstring("carrier=claim-consume"))
 	})
+
+	It("refuses a flag whose value is missing or misplaced", func() {
+		var buf bytes.Buffer
+		code := run([]string{"poll", itemID, "--session", "--claim"}, &buf)
+		Expect(code).To(Equal(2))
+		Expect(buf.String()).To(ContainSubstring("--session needs a session id"))
+
+		buf.Reset()
+		code = run([]string{"poll", itemID, "--session", "s1"}, &buf)
+		Expect(code).To(Equal(2))
+		Expect(buf.String()).To(ContainSubstring("--session is only valid with --claim"))
+
+		buf.Reset()
+		code = run([]string{"consume", itemID, "--answer-id", answerID, "--claim-token"}, &buf)
+		Expect(code).To(Equal(2))
+		Expect(buf.String()).To(ContainSubstring("--claim-token needs a token"))
+	})
 })

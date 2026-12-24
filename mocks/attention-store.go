@@ -103,7 +103,7 @@ type AttentionStore struct {
 		result1 pkg.StageDeltaBackfillResult
 		result2 error
 	}
-	ClaimAnswerStub        func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaim, error)
+	ClaimAnswerStub        func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaimGrant, error)
 	claimAnswerMutex       sync.RWMutex
 	claimAnswerArgsForCall []struct {
 		arg1 context.Context
@@ -112,11 +112,11 @@ type AttentionStore struct {
 		arg4 string
 	}
 	claimAnswerReturns struct {
-		result1 *pkg.AnswerClaim
+		result1 *pkg.AnswerClaimGrant
 		result2 error
 	}
 	claimAnswerReturnsOnCall map[int]struct {
-		result1 *pkg.AnswerClaim
+		result1 *pkg.AnswerClaimGrant
 		result2 error
 	}
 	ClearDeliveryParkStub        func(context.Context, pkg.ItemID) error
@@ -1469,7 +1469,7 @@ func (fake *AttentionStore) BackfillStageDeltaObservationsReturnsOnCall(i int, r
 	}{result1, result2}
 }
 
-func (fake *AttentionStore) ClaimAnswer(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.AnswerID, arg4 string) (*pkg.AnswerClaim, error) {
+func (fake *AttentionStore) ClaimAnswer(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.AnswerID, arg4 string) (*pkg.AnswerClaimGrant, error) {
 	fake.claimAnswerMutex.Lock()
 	ret, specificReturn := fake.claimAnswerReturnsOnCall[len(fake.claimAnswerArgsForCall)]
 	fake.claimAnswerArgsForCall = append(fake.claimAnswerArgsForCall, struct {
@@ -1497,7 +1497,7 @@ func (fake *AttentionStore) ClaimAnswerCallCount() int {
 	return len(fake.claimAnswerArgsForCall)
 }
 
-func (fake *AttentionStore) ClaimAnswerCalls(stub func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaim, error)) {
+func (fake *AttentionStore) ClaimAnswerCalls(stub func(context.Context, pkg.ItemID, pkg.AnswerID, string) (*pkg.AnswerClaimGrant, error)) {
 	fake.claimAnswerMutex.Lock()
 	defer fake.claimAnswerMutex.Unlock()
 	fake.ClaimAnswerStub = stub
@@ -1510,28 +1510,28 @@ func (fake *AttentionStore) ClaimAnswerArgsForCall(i int) (context.Context, pkg.
 	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
 }
 
-func (fake *AttentionStore) ClaimAnswerReturns(result1 *pkg.AnswerClaim, result2 error) {
+func (fake *AttentionStore) ClaimAnswerReturns(result1 *pkg.AnswerClaimGrant, result2 error) {
 	fake.claimAnswerMutex.Lock()
 	defer fake.claimAnswerMutex.Unlock()
 	fake.ClaimAnswerStub = nil
 	fake.claimAnswerReturns = struct {
-		result1 *pkg.AnswerClaim
+		result1 *pkg.AnswerClaimGrant
 		result2 error
 	}{result1, result2}
 }
 
-func (fake *AttentionStore) ClaimAnswerReturnsOnCall(i int, result1 *pkg.AnswerClaim, result2 error) {
+func (fake *AttentionStore) ClaimAnswerReturnsOnCall(i int, result1 *pkg.AnswerClaimGrant, result2 error) {
 	fake.claimAnswerMutex.Lock()
 	defer fake.claimAnswerMutex.Unlock()
 	fake.ClaimAnswerStub = nil
 	if fake.claimAnswerReturnsOnCall == nil {
 		fake.claimAnswerReturnsOnCall = make(map[int]struct {
-			result1 *pkg.AnswerClaim
+			result1 *pkg.AnswerClaimGrant
 			result2 error
 		})
 	}
 	fake.claimAnswerReturnsOnCall[i] = struct {
-		result1 *pkg.AnswerClaim
+		result1 *pkg.AnswerClaimGrant
 		result2 error
 	}{result1, result2}
 }

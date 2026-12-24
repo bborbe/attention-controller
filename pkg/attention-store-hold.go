@@ -587,7 +587,7 @@ func (a *attentionStore) SettleAnswer(
 			if isNotFound(err) {
 				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
 			}
-			return errors.Wrap(ctx, err, "get item failed")
+			return err
 		}
 		if err := a.settleAnswerItem(ctx, tx, item); err != nil {
 			return err
@@ -644,7 +644,7 @@ func (a *attentionStore) settleAnswerItem(
 		item.AnswerDelivery = DeliveredAnswerDelivery
 	}
 	if err := a.putItem(ctx, tx, *item); err != nil {
-		return errors.Wrap(ctx, err, "update item failed")
+		return err
 	}
 	return a.recordDeliveryConsumption(ctx, tx, *item, now)
 }

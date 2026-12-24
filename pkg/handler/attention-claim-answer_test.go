@@ -183,4 +183,66 @@ var _ = Describe("AttentionClaimAnswerHandler", func() {
 		Expect(err).To(BeNil())
 		Expect(got.State).To(Equal(pkg.OpenState))
 	})
+
+	It("returns the claimed answer generation's content even when a revision races", func() {
+		item := pushPick("claim-consume-race")
+		answered := answer(item.ItemID)
+
+		// ⚠️ The revising store reproduces the second-transaction read the old
+		// claim handler made after ClaimAnswer committed: the read triggers a
+		// revision (reopen + re-answer with "the tab", a new answer id). A
+		// handler that reads the item separately would pair the lease for the
+		// old generation with the new generation's answer text.
+		revising := &revisingStore{
+			AttentionStore: store,
+			ctx:            ctx,
+			itemID:         item.ItemID,
+		}
+		racingClaimHandler := handler.NewAttentionClaimAnswerHandler(revising)
+
+		rec := post(
+			racingClaimHandler,
+			item.ItemID,
+			fmt.Sprintf(`{"answer_id":%q,"session_id":%q}`, answered.AnswerID, sessionID),
+		)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		var resp struct {
+			AnswerID string      `json:"answer_id"`
+			Answer   *pkg.Answer `json:"answer"`
+		}
+		Expect(json.Unmarshal(rec.Body.Bytes(), &resp)).To(BeNil())
+		Expect(resp.AnswerID).To(Equal(string(answered.AnswerID)))
+		Expect(resp.Answer).NotTo(BeNil())
+		Expect(resp.Answer.Value).To(Equal("the board"),
+			"the lease and the answer content must come from the same transaction")
+		Expect(revising.revised).To(BeFalse(),
+			"the claim handler must not read the item in a second transaction")
+	})
 })
+
+// revisingStore revises the item's answer on the first Get — the second
+// transaction the old claim handler made after ClaimAnswer committed.
+type revisingStore struct {
+	pkg.AttentionStore
+	ctx     context.Context
+	itemID  pkg.ItemID
+	revised bool
+}
+
+func (s *revisingStore) Get(ctx context.Context, itemID pkg.ItemID) (*pkg.Item, error) {
+	if !s.revised && itemID == s.itemID {
+		s.revised = true
+		item, err := s.AttentionStore.Get(ctx, itemID)
+		if err == nil {
+			if _, err := s.AttentionStore.ReopenAfterFailedDelivery(
+				ctx, itemID, "attempt-race", "delivery failed", item.AnsweredAt,
+			); err == nil {
+				_, _ = s.AttentionStore.Answer(
+					ctx, itemID, "attention-board", "", "",
+					&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "the tab"}, nil, nil,
+				)
+			}
+		}
+	}
+	return s.AttentionStore.Get(ctx, itemID)
+}

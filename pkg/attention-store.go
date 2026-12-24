@@ -256,18 +256,20 @@ type AttentionStore interface {
 	SettleAnswer(ctx context.Context, itemID ItemID) (*Item, error)
 
 	// ClaimAnswer grants sessionID a lease on the item's current answer
-	// generation identified by answerID and returns the claim token. The check
-	// and the write are one transaction, so concurrent claims yield exactly one
-	// lease; a repeated claim by the same session for the same generation
-	// returns the live lease. A claim whose answer id is not the item's current
-	// generation is refused (ErrAnswerSuperseded), as is one from a session
-	// other than the answer's target (ErrAnswerClaimSession).
+	// generation identified by answerID and returns the claim token together
+	// with the answer content it covers, both read in ONE transaction — so a
+	// lease can never name one answer generation while its content describes
+	// another. Concurrent claims yield exactly one lease; a repeated claim by
+	// the same session for the same generation returns the live lease. A claim
+	// whose answer id is not the item's current generation is refused
+	// (ErrAnswerSuperseded), as is one from a session other than the answer's
+	// target (ErrAnswerClaimSession).
 	ClaimAnswer(
 		ctx context.Context,
 		itemID ItemID,
 		answerID AnswerID,
 		sessionID string,
-	) (*AnswerClaim, error)
+	) (*AnswerClaimGrant, error)
 
 	// ConsumeAnswer records the durable consumption receipt for the claimed
 	// answer and settles the card — the item's open→answered transition and the

@@ -110,6 +110,16 @@ func run(args []string, out io.Writer) int {
 // flag is pulled out first and the remainder treated as positionals — stdlib
 // flag.Parse stops at the first non-flag argument, which would refuse the
 // documented `poll <id> --answered-at` form with a spurious two-arg error.
+// takeFlagValue returns the value following a flag at args[i]. ok is false when
+// the value is missing or looks like another flag, so a bare `--session` is
+// refused instead of silently swallowing the next argument.
+func takeFlagValue(args []string, i int) (value string, next int, ok bool) {
+	if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+		return "", i, false
+	}
+	return args[i+1], i + 1, true
+}
+
 func runPoll(args []string, out io.Writer) int {
 	answeredAt := false
 	claim := false
@@ -122,13 +132,20 @@ func runPoll(args []string, out io.Writer) int {
 		case "--claim", "-claim":
 			claim = true
 		case "--session", "-session":
-			if i+1 < len(args) {
-				session = args[i+1]
-				i++
+			value, next, ok := takeFlagValue(args, i)
+			if !ok {
+				fmt.Fprintln(out, "REFUSED: --session needs a session id")
+				return 2
 			}
+			session = value
+			i = next
 		default:
 			positional = append(positional, args[i])
 		}
+	}
+	if session != "" && !claim {
+		fmt.Fprintln(out, "REFUSED: --session is only valid with --claim")
+		return 2
 	}
 	if len(positional) != 1 {
 		fmt.Fprintln(os.Stderr, "attention-ask poll: exactly one item id is required")
@@ -223,15 +240,21 @@ func runConsume(args []string, out io.Writer) int {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--answer-id", "-answer-id":
-			if i+1 < len(args) {
-				answerID = args[i+1]
-				i++
+			value, next, ok := takeFlagValue(args, i)
+			if !ok {
+				fmt.Fprintln(out, "REFUSED: --answer-id needs an answer id")
+				return 2
 			}
+			answerID = value
+			i = next
 		case "--claim-token", "-claim-token":
-			if i+1 < len(args) {
-				claimToken = args[i+1]
-				i++
+			value, next, ok := takeFlagValue(args, i)
+			if !ok {
+				fmt.Fprintln(out, "REFUSED: --claim-token needs a token")
+				return 2
 			}
+			claimToken = value
+			i = next
 		default:
 			positional = append(positional, args[i])
 		}

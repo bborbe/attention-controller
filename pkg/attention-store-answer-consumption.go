@@ -15,18 +15,20 @@ import (
 // ClaimAnswer grants sessionID a lease on the item's current answer
 // generation identified by answerID.
 //
-// The check and the write run in one transaction, so two concurrent claims
-// yield exactly one lease: the loser gets ErrAnswerClaimHeld. A claim repeated
-// by the same session for the same answer generation returns the live lease
-// rather than a second one. A claim whose answer id is not the item's current
-// generation is refused (ErrAnswerSuperseded) — a revised answer has a new id.
+// The check, the write and the answer content read run in ONE transaction, so
+// two concurrent claims yield exactly one lease (the loser gets
+// ErrAnswerClaimHeld) and the returned grant always pairs the lease with the
+// answer text of the same answer generation. A claim repeated by the same
+// session for the same answer generation returns the live lease rather than a
+// second one. A claim whose answer id is not the item's current generation is
+// refused (ErrAnswerSuperseded) — a revised answer has a new id.
 func (a *attentionStore) ClaimAnswer(
 	ctx context.Context,
 	itemID ItemID,
 	answerID AnswerID,
 	sessionID string,
-) (*AnswerClaim, error) {
-	var result *AnswerClaim
+) (*AnswerClaimGrant, error) {
+	var result *AnswerClaimGrant
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, err := a.answerForConsumption(ctx, tx, itemID, answerID)
 		if err != nil {
@@ -42,7 +44,7 @@ func (a *attentionStore) ClaimAnswer(
 		}
 		if live {
 			if existing.SessionID == sessionID {
-				result = existing
+				result = answerClaimGrant(item, *existing)
 				return nil
 			}
 			return errors.Wrapf(ctx, ErrAnswerClaimHeld, "item %s answer is already claimed", itemID)
@@ -54,13 +56,25 @@ func (a *attentionStore) ClaimAnswer(
 		if err := a.answerClaims.Add(ctx, tx, itemID.String(), claim); err != nil {
 			return errors.Wrap(ctx, err, "add answer claim failed")
 		}
-		result = &claim
+		result = answerClaimGrant(item, claim)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return result, nil
+}
+
+// answerClaimGrant pairs the lease with the answer content read in the same
+// transaction, so the two can never describe different generations.
+func answerClaimGrant(item *Item, claim AnswerClaim) *AnswerClaimGrant {
+	return &AnswerClaimGrant{
+		Claim:      claim,
+		Answer:     item.Answer,
+		Answers:    item.Answers,
+		Decision:   item.Decision,
+		AnsweredAt: item.AnsweredAt,
+	}
 }
 
 // ConsumeAnswer records the consumption receipt for the claimed answer and

@@ -139,6 +139,21 @@ func (c AnswerClaim) Live(now libtime.DateTime) bool {
 	return c.LeaseExpiresAt.Time().After(now.Time())
 }
 
+// AnswerClaimGrant is one claim result: the lease and the answer content it
+// covers, both read in the SAME store transaction.
+//
+// ⚠️ It exists so the lease and the answer text can never describe different
+// answer generations: a handler that claimed the lease and then read the item
+// in a second transaction could pair a lease for generation G with the content
+// of a revision G+1 committed in between.
+type AnswerClaimGrant struct {
+	Claim      AnswerClaim       `json:"claim"`
+	Answer     *Answer           `json:"answer,omitempty"`
+	Answers    Answers           `json:"answers,omitempty"`
+	Decision   Decision          `json:"decision,omitempty"`
+	AnsweredAt *libtime.DateTime `json:"answered_at,omitempty"`
+}
+
 // AnswerConsumption is the durable receipt that one answer generation was
 // consumed — by a claim/consume or by a pane delivery, whichever recorded it
 // first. It is the authoritative record for the answer-generation id.

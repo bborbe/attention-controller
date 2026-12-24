@@ -84,7 +84,7 @@ var _ = Describe("AnswerConsumption", func() {
 		answered := answer(item.ItemID, "the board")
 
 		const workers = 8
-		claims := make([]*pkg.AnswerClaim, workers)
+		claims := make([]*pkg.AnswerClaimGrant, workers)
 		errs := make([]error, workers)
 		var wg sync.WaitGroup
 		for i := 0; i < workers; i++ {
@@ -102,7 +102,7 @@ var _ = Describe("AnswerConsumption", func() {
 		for i := 0; i < workers; i++ {
 			Expect(errs[i]).To(BeNil())
 			Expect(claims[i]).NotTo(BeNil())
-			tokens[claims[i].ClaimToken] = struct{}{}
+			tokens[claims[i].Claim.ClaimToken] = struct{}{}
 		}
 		Expect(tokens).To(HaveLen(1), "concurrent claims must yield exactly one lease")
 	})
@@ -126,10 +126,10 @@ var _ = Describe("AnswerConsumption", func() {
 
 		claim, err := store.ClaimAnswer(ctx, item.ItemID, answered.AnswerID, sessionID)
 		Expect(err).To(BeNil())
-		Expect(claim.ClaimToken).NotTo(BeEmpty())
+		Expect(claim.Claim.ClaimToken).NotTo(BeEmpty())
 
 		receipt, err := store.ConsumeAnswer(
-			ctx, item.ItemID, answered.AnswerID, claim.ClaimToken,
+			ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
 		)
 		Expect(err).To(BeNil())
 		Expect(receipt.AnswerID).To(Equal(answered.AnswerID))
@@ -153,7 +153,7 @@ var _ = Describe("AnswerConsumption", func() {
 
 		// A repeat consume returns the previous receipt and changes nothing.
 		repeat, err := store.ConsumeAnswer(
-			ctx, item.ItemID, answered.AnswerID, claim.ClaimToken,
+			ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
 		)
 		Expect(err).To(BeNil())
 		Expect(repeat.AnswerID).To(Equal(receipt.AnswerID))
@@ -194,7 +194,7 @@ var _ = Describe("AnswerConsumption", func() {
 		Expect(revised.AnswerID).NotTo(Equal(answered.AnswerID))
 
 		// The old receipt cannot settle the revised answer.
-		_, err = store.ConsumeAnswer(ctx, item.ItemID, answered.AnswerID, claim.ClaimToken)
+		_, err = store.ConsumeAnswer(ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken)
 		Expect(err).To(MatchError(pkg.ErrAnswerSuperseded))
 		// Nor can a claim name the superseded generation.
 		_, err = store.ClaimAnswer(ctx, item.ItemID, answered.AnswerID, sessionID)
@@ -203,9 +203,9 @@ var _ = Describe("AnswerConsumption", func() {
 		// The revised answer can be claimed and consumed with a new token.
 		revisedClaim, err := store.ClaimAnswer(ctx, item.ItemID, revised.AnswerID, sessionID)
 		Expect(err).To(BeNil())
-		Expect(revisedClaim.ClaimToken).NotTo(Equal(claim.ClaimToken))
+		Expect(revisedClaim.Claim.ClaimToken).NotTo(Equal(claim.Claim.ClaimToken))
 		receipt, err := store.ConsumeAnswer(
-			ctx, item.ItemID, revised.AnswerID, revisedClaim.ClaimToken,
+			ctx, item.ItemID, revised.AnswerID, revisedClaim.Claim.ClaimToken,
 		)
 		Expect(err).To(BeNil())
 		Expect(receipt.AnswerID).To(Equal(revised.AnswerID))
@@ -219,14 +219,14 @@ var _ = Describe("AnswerConsumption", func() {
 
 		now = libtime.DateTime(now.Time().Add(10 * time.Minute))
 
-		_, err = store.ConsumeAnswer(ctx, item.ItemID, answered.AnswerID, first.ClaimToken)
+		_, err = store.ConsumeAnswer(ctx, item.ItemID, answered.AnswerID, first.Claim.ClaimToken)
 		Expect(err).To(MatchError(pkg.ErrAnswerClaimExpired))
 
 		second, err := store.ClaimAnswer(ctx, item.ItemID, answered.AnswerID, sessionID)
 		Expect(err).To(BeNil())
-		Expect(second.ClaimToken).NotTo(Equal(first.ClaimToken))
+		Expect(second.Claim.ClaimToken).NotTo(Equal(first.Claim.ClaimToken))
 		receipt, err := store.ConsumeAnswer(
-			ctx, item.ItemID, answered.AnswerID, second.ClaimToken,
+			ctx, item.ItemID, answered.AnswerID, second.Claim.ClaimToken,
 		)
 		Expect(err).To(BeNil())
 		Expect(receipt.AnswerID).To(Equal(answered.AnswerID))
@@ -259,7 +259,7 @@ var _ = Describe("AnswerConsumption", func() {
 		go func() {
 			defer wg.Done()
 			_, consumeErr = store.ConsumeAnswer(
-				ctx, item.ItemID, answered.AnswerID, claim.ClaimToken,
+				ctx, item.ItemID, answered.AnswerID, claim.Claim.ClaimToken,
 			)
 		}()
 		go func() {

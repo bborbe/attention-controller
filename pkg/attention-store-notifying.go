@@ -600,7 +600,7 @@ func (n *notifyingAttentionStore) ClaimAnswer(
 	itemID ItemID,
 	answerID AnswerID,
 	sessionID string,
-) (*AnswerClaim, error) {
+) (*AnswerClaimGrant, error) {
 	return n.store.ClaimAnswer(ctx, itemID, answerID, sessionID)
 }
 
