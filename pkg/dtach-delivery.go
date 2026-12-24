@@ -373,17 +373,23 @@ func readDtachProc(ctx context.Context, pid int) (dtachProcRow, error) {
 	)
 	cmd.Env = dtachProcEnv()
 	out, err := cmd.Output()
+	glog.V(2).Infof("dtach ps lookup pid=%d error=%v", pid, err)
 	if err != nil {
 		return dtachProcRow{}, errors.Wrapf(ctx, err, "ps -p %d failed", pid)
 	}
-	return parseDtachProc(string(out), pid)
+	return parseDtachProc(ctx, string(out), pid)
 }
 
 // parseDtachProc reads one `ps -ww -o pid=,ppid=,tty=,lstart=,args= -p <pid>`
 // row. The lstart column is five space-separated tokens and args is last
 // because it contains spaces. An error names only the pid — never the args.
-func parseDtachProc(output string, pid int) (dtachProcRow, error) {
+func parseDtachProc(ctx context.Context, output string, pid int) (dtachProcRow, error) {
 	for _, line := range strings.Split(output, "\n") {
+		select {
+		case <-ctx.Done():
+			return dtachProcRow{}, errors.Wrap(ctx, ctx.Err(), "parse dtach proc cancelled")
+		default:
+		}
 		fields := strings.Fields(line)
 		if len(fields) < 8 {
 			continue
@@ -394,15 +400,11 @@ func parseDtachProc(output string, pid int) (dtachProcRow, error) {
 		}
 		ppid, err := strconv.Atoi(fields[1])
 		if err != nil {
-			return dtachProcRow{}, errors.Errorf(
-				context.Background(), "parse ppid for pid %d failed", pid,
-			)
+			return dtachProcRow{}, errors.Errorf(ctx, "parse ppid for pid %d failed", pid)
 		}
 		started, ok := parseDtachProcStart(strings.Join(fields[3:8], " "))
 		if !ok {
-			return dtachProcRow{}, errors.Errorf(
-				context.Background(), "parse start time for pid %d failed", pid,
-			)
+			return dtachProcRow{}, errors.Errorf(ctx, "parse start time for pid %d failed", pid)
 		}
 		tty := fields[2]
 		switch {
@@ -419,9 +421,7 @@ func parseDtachProc(output string, pid int) (dtachProcRow, error) {
 			Args:    strings.TrimSpace(strings.Join(fields[8:], " ")),
 		}, nil
 	}
-	return dtachProcRow{}, errors.Errorf(
-		context.Background(), "ps returned no row for pid %d", pid,
-	)
+	return dtachProcRow{}, errors.Errorf(ctx, "ps returned no row for pid %d", pid)
 }
 
 // isUnixSocket reports whether path exists and is a unix-domain socket.
@@ -492,6 +492,11 @@ func (w *wrapperPaneTextWriter) fastDtachIdentity(
 	pid := record.PID
 	var sessionStart time.Time
 	for hop := 0; hop < dtachAncestorHops; hop++ {
+		select {
+		case <-ctx.Done():
+			return dtachIdentity{}, DtachSocketLookupFailed, false
+		default:
+		}
 		if pid <= 1 {
 			return dtachIdentity{}, DtachSocketNotWrapped, false
 		}

@@ -134,6 +134,7 @@ var _ = Describe("dtach delivery", func() {
 	Describe("parseDtachProc", func() {
 		It("parses pid, ppid, tty, UTC start time and args from one ps row", func() {
 			row, err := parseDtachProc(
+				context.Background(),
 				" 101 100 ttys042 Wed Dec 23 23:50:08 2026 claude --model opus\n", 101,
 			)
 			Expect(err).NotTo(HaveOccurred())
@@ -147,6 +148,7 @@ var _ = Describe("dtach delivery", func() {
 
 		It("names only the pid when a row cannot be parsed and never echoes the argv", func() {
 			_, err := parseDtachProc(
+				context.Background(),
 				" 100 1 ?? not a date secret-argv-token x y\n", 100,
 			)
 			Expect(err).To(HaveOccurred())
@@ -155,7 +157,7 @@ var _ = Describe("dtach delivery", func() {
 		})
 
 		It("names only the pid when ps returns no row for it", func() {
-			_, err := parseDtachProc("", 100)
+			_, err := parseDtachProc(context.Background(), "", 100)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("pid 100"))
 		})
