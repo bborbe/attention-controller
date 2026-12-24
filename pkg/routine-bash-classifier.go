@@ -94,6 +94,17 @@ type PermissionTierer interface {
 	ClassifyPayload(ctx context.Context, payload string) (string, error)
 }
 
+// fullPayloadPermissionTierer rates a permission payload the caller holds in
+// full, not cut at the store cap. It is optional and unexported so a tierer that
+// implements only PermissionTierer keeps the capped call and fails closed on a
+// cut payload.
+type fullPayloadPermissionTierer interface {
+	// ClassifyFullPayload returns the tier the classifier assigned to the full
+	// payload. The payload goes on stdin, never argv, so it does not appear in
+	// the process list.
+	ClassifyFullPayload(ctx context.Context, payload string) (string, error)
+}
+
 // NewRoutineBashClassifier creates the exec client.
 //
 // The binary and its fixed leading arguments (the `permission-tier` subcommand)
@@ -147,6 +158,19 @@ func (c *routineBashClassifier) ClassifyPayload(
 	payload string,
 ) (string, error) {
 	return c.run(ctx, []string{"--payload", payload}, "")
+}
+
+// ClassifyFullPayload runs `<binary> <binaryArgs…> --payload-full --payload -`
+// with the full payload on stdin.
+//
+// ⚠️ The full text can be up to the producer's 4,000-rune detail, so it reaches
+// the classifier only on stdin — never in argv, where the process list would
+// show it. The classifier's capped `--payload <text>` path is unchanged.
+func (c *routineBashClassifier) ClassifyFullPayload(
+	ctx context.Context,
+	payload string,
+) (string, error) {
+	return c.run(ctx, []string{"--payload-full", "--payload", "-"}, payload)
 }
 
 // run executes the classifier with argv after the binary and its fixed leading
@@ -353,3 +377,5 @@ func NewDefaultPermissionTierer(setting string) PermissionTierer {
 var _ RoutineBashClassifier = (*routineBashClassifier)(nil)
 
 var _ PermissionTierer = (*routineBashClassifier)(nil)
+
+var _ fullPayloadPermissionTierer = (*routineBashClassifier)(nil)

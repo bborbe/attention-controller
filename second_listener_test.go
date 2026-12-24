@@ -49,6 +49,8 @@ var businessRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/api/1.0/attention/misroutes"},
 	{http.MethodPost, "/api/1.0/attention/item-1/answer"},
 	{http.MethodPost, "/api/1.0/attention/item-1/retry-delivery"},
+	{http.MethodPost, "/api/1.0/attention/item-1/claim-answer"},
+	{http.MethodPost, "/api/1.0/attention/item-1/consume-answer"},
 	// The claim pair is part of the inventory: registerAttentionAPIRoutes serves
 	// them on both listeners, so a listener that dropped them would leave the
 	// hook's claim unanswered on the gated surface while this sweep stayed green.
