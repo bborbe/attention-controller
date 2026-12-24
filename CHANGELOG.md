@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.9
 
 - perf: **worker coverage reuses one snapshot per 2 s window instead of rebuilding it on every board render.** Every render called `workerCoverage.Uncovered`, which rebuilt the subject index (two maps over every goal and topic title, NFKC-normalised), walked the whole registry calling the liveness checker, and resolved every page session's name again — several times a second, because a store write wakes every stream. Measured 2026-12-24 on v0.180.7 (400 s profile, pid 87100): `workerCoverage.Uncovered` 2.03 s = 0.51% of one core (`SubjectTitles` 0.34 s, `newSubjectIndex` 0.27 s, `liveManagerSubjects` 0.65 s, `workerUncovered` 0.64 s, `liveFleetManagerSessionID` 0.10 s). `workerCoverage` now caches the subject index, the live manager set, the Fleet Manager id and each session's verdict for `workerCoverageWindow` (2 s — the same window `provenanceCacheWindow` and the liveness checker's `sessionRegistryCacheWindow` use), so an unchanged render rebuilds nothing and a manager exit still reads uncovered within one window; a verdict computed from an older snapshot is not stored into a newer one. Tests: `pkg/worker-coverage-cache_internal_test.go`. Change set: `pkg/worker-coverage.go`, `main.go`, `pkg/worker-coverage-parity_internal_test.go`, `CHANGELOG.md`. Task: 5059C074-9A8B-4164-93F0-4942DC0191D8
 
