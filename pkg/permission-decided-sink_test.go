@@ -165,6 +165,56 @@ var _ = Describe("StoreEventSink decided permission prompts", func() {
 		Expect(store.requests[0].GateHeld).To(BeTrue())
 	})
 
+	It("keeps the held card for a queued prompt when the log holds a stale decision row", func() {
+		ts := float64(time.Now().Add(-60 * time.Second).Unix())
+		record := pkg.EventIngestRecord{
+			ItemID: "iid-queued-stale", SessionID: "sid-1", Kind: "permission",
+			TS: &ts, Open: true, Detail: "Bash: ls", Raw: []byte(`{}`),
+		}
+		prober := &sessionGateProber{sessions: map[string]*pkg.WrapperSession{
+			"sid-1": {Mode: "headless", Question: &pkg.WrapperQuestion{
+				RequestID:   "req-old",
+				Kind:        "permission",
+				ToolName:    "Bash",
+				ToolUseID:   "tu-old",
+				RequestedAt: time.Unix(int64(ts), 0).Add(-5 * time.Minute),
+				Input:       json.RawMessage(`{"command":"echo old"}`),
+			}},
+		}}
+		decider := &fakePermissionDecider{decided: true}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestGateProber(prober),
+			pkg.WithEventIngestPermissionDecider(decider),
+		)
+
+		Expect(sink.Open(ctx, record)).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1),
+			"a queued prompt is undecided by construction: a matching log row is stale, never proof")
+		Expect(store.requests[0].GateHeld).To(BeTrue())
+		Expect(decider.calls).To(Equal(0),
+			"the decision log is consulted only when the wrapper holds no park at all")
+	})
+
+	It("keeps the card when the wrapper's question field is unreadable", func() {
+		prober := &sessionGateProber{sessions: map[string]*pkg.WrapperSession{
+			"sid-1": {Mode: "headless", QuestionUnreadable: true},
+		}}
+		decider := &fakePermissionDecider{decided: true}
+		sink := pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestGateProber(prober),
+			pkg.WithEventIngestPermissionDecider(decider),
+		)
+
+		Expect(sink.Open(ctx, freshPermissionRecord("sid-1"))).To(Succeed())
+
+		Expect(store.requests).To(HaveLen(1),
+			"an undecodable question field cannot prove the wrapper holds no park, so the card is kept")
+		Expect(decider.calls).To(Equal(0))
+	})
+
 	It("never drops the card when the wrapper probe is unreachable", func() {
 		prober := &sessionGateProber{states: map[string]pkg.WrapperProbeState{
 			"sid-1": pkg.WrapperProbeUnreachable,

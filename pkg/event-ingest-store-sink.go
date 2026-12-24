@@ -1023,13 +1023,19 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		if bindQuestionFromPark(record, request, session.Question) {
 			return false
 		}
-		// The wrapper answered and holds no park for this ask. A prompt the
-		// policy or a manager already decided has no park to wait for — the
-		// decision is in the wrapper's permissions log. Checking before the
-		// retry sleep both stops the 15 s bind wait that would delay every later
-		// card in the serial ingest pass and keeps a card for a decision that is
-		// over off the board.
-		if s.permissionDecided(ctx, record) {
+		// ⚠️ Suppress ONLY when the wrapper holds NO park at all: a prompt
+		// queued behind another park has not registered its own park yet, so it
+		// cannot have been decided — a permissions-log row matching its command
+		// is a STALE row from an earlier identical ask, not proof of this one.
+		// An unreadable question field is treated the same way: we cannot tell
+		// whether a park is held, so the card is kept (fail-closed). When the
+		// wrapper holds no park, a decision row for this exact prompt proves the
+		// policy or a manager already decided it — no park will ever appear, so
+		// the card is suppressed and the retry sleep is skipped (which also
+		// stops the 15 s bind wait that would delay every later card in the
+		// serial ingest pass).
+		if session.Question == nil && !session.QuestionUnreadable &&
+			s.permissionDecided(ctx, record) {
 			return true
 		}
 		// The park may still be registering — the wrapper's permission tool
