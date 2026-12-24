@@ -709,14 +709,15 @@ func (a *application) createAttentionStore(
 				resolveErr,
 			)
 		} else {
-			options = append(options, pkg.WithQuestionEndedChecker(
-				pkg.NewQuestionTranscriptChecker(
-					pkg.NewTranscriptReaderWithStatCache(
-						transcriptRoot, libtime.NewCurrentDateTime(),
-					),
-					livenessChecker,
+			transcripts := pkg.NewTranscriptReaderWithStatCache(
+				transcriptRoot, libtime.NewCurrentDateTime(),
+			)
+			options = append(options,
+				pkg.WithQuestionEndedChecker(
+					pkg.NewQuestionTranscriptChecker(transcripts, livenessChecker),
 				),
-			))
+				pkg.WithTranscriptLineReader(transcripts),
+			)
 		}
 	}
 	return pkg.NewAttentionStore(
@@ -1243,7 +1244,7 @@ func (a *application) createHTTPServer(
 		// navigation rather than a business call.
 		router.Path("/jump/{itemID}").
 			Methods(http.MethodGet, http.MethodHead).
-			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator))
+			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator, panes))
 		if err := a.registerBoardRoutes(ctx, router, deps, provenance, buildIdentity); err != nil {
 			return err
 		}

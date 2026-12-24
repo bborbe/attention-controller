@@ -49,6 +49,7 @@ var _ = Describe("Attention jump handover", func() {
 	var store pkg.AttentionStore
 	var provenance *mocks.ProvenanceResolver
 	var activator *mocks.PaneActivator
+	var sessions *mocks.SessionJumper
 	var tokenDir string
 	var tokenPath string
 
@@ -74,6 +75,7 @@ var _ = Describe("Attention jump handover", func() {
 
 		provenance = &mocks.ProvenanceResolver{}
 		activator = &mocks.PaneActivator{}
+		sessions = &mocks.SessionJumper{}
 
 		// A real readable token file, so the readable-token cases exercise the
 		// same read path production does. The sentinel is what the leak
@@ -168,6 +170,19 @@ var _ = Describe("Attention jump handover", func() {
 			Expect(view.NoJump).NotTo(BeEmpty())
 		})
 
+		It("carries the jump path, without a pane command, for a session outside WezTerm", func() {
+			item := pushItem(nonMessageRequest())
+			provenance.ResolveReturns(pkg.Provenances{
+				item.ItemID: pkg.Provenance{JumpSessionID: "session-a"},
+			})
+
+			view := viewOf(item.ItemID)
+
+			Expect(view.JumpURL).To(Equal("/jump/" + item.ItemID.String()))
+			Expect(view.JumpCommand).To(BeEmpty())
+			Expect(view.NoJump).To(BeEmpty())
+		})
+
 		It("carries the jump path on a message row without the command", func() {
 			item := pushItem(messageRequest())
 			resolvedPane(item.ItemID, "1907")
@@ -210,6 +225,7 @@ var _ = Describe("Attention jump handover", func() {
 				store,
 				provenance,
 				activator,
+				sessions,
 			)
 		})
 
@@ -259,6 +275,43 @@ var _ = Describe("Attention jump handover", func() {
 			Expect(activator.ActivateCallCount()).To(Equal(1))
 			_, pane := activator.ActivateArgsForCall(0)
 			Expect(pane).To(Equal("1907"))
+		})
+
+		It("jumps by session id when no pane resolved", func() {
+			item := pushItem(messageRequest())
+			provenance.ResolveReturns(pkg.Provenances{
+				item.ItemID: pkg.Provenance{JumpSessionID: "session-b"},
+			})
+
+			resp := jump(item.ItemID, "same-origin")
+
+			Expect(resp.Code).To(Equal(http.StatusNoContent))
+			Expect(activator.ActivateCallCount()).To(Equal(0))
+			Expect(sessions.JumpSessionCallCount()).To(Equal(1))
+			_, sessionID := sessions.JumpSessionArgsForCall(0)
+			Expect(sessionID).To(Equal("session-b"))
+		})
+
+		It("reports a session jump that found no tab", func() {
+			item := pushItem(messageRequest())
+			provenance.ResolveReturns(pkg.Provenances{
+				item.ItemID: pkg.Provenance{JumpSessionID: "session-b"},
+			})
+			sessions.JumpSessionReturns(errors.New(ctx, "no terminal shows session session-b"))
+
+			resp := jump(item.ItemID, "same-origin")
+
+			Expect(resp.Code).To(Equal(http.StatusBadGateway))
+			Expect(resp.Body.String()).To(ContainSubstring("no terminal shows session"))
+		})
+
+		It("prefers a resolved pane over the session jump", func() {
+			item := pushItem(messageRequest())
+			resolvedPane(item.ItemID, "1907")
+
+			Expect(jump(item.ItemID, "same-origin").Code).To(Equal(http.StatusNoContent))
+			Expect(activator.ActivateCallCount()).To(Equal(1))
+			Expect(sessions.JumpSessionCallCount()).To(Equal(0))
 		})
 
 		// ⚠️ THE BLOCKING FINDING on PR #115, pinned. The page renders the control

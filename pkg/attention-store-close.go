@@ -840,3 +840,18 @@ func (a *attentionStore) cancelPendingDelivery(
 	}
 	return a.pendingDeliveries.Add(ctx, tx, itemID.String(), *pending)
 }
+
+// WithLostAnswers attaches the lost-answer counter the store moves on a close.
+func WithLostAnswers(counter LostAnswerCounter) AttentionStoreOption {
+	return lostAnswersOption{counter: counter}
+}
+
+type lostAnswersOption struct {
+	counter LostAnswerCounter
+}
+
+func (o lostAnswersOption) applyAttentionStoreOption(store *attentionStore) {
+	if store.lostAnswers == nil {
+		store.lostAnswers = o.counter
+	}
+}

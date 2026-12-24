@@ -361,7 +361,14 @@ func (c *paneCarrier) typeIntoPane(
 	c.restoreSubmitIntent(ctx, delivery)
 	verdict, pane, why := c.resolveDeliveryPane(ctx, delivery)
 	if verdict != DeliveryOK {
-		if socket, ok := c.dtachFallbackSocket(ctx, verdict, why, delivery.SessionID); ok {
+		socket, ok, lookupFailed := c.dtachFallbackSocket(
+			ctx, verdict, why, delivery.SessionID,
+		)
+		if lookupFailed {
+			return DeliveryRetry, "dtach socket lookup failed for session " +
+				shortID(delivery.SessionID) + " — retrying"
+		}
+		if ok {
 			return c.typeIntoDtach(ctx, delivery, socket, text, bare)
 		}
 		return verdict, why
@@ -425,6 +432,13 @@ func (c *paneCarrier) resetBoundForAnswer(delivery *PaneDelivery, text string) {
 
 // renderLine builds the exact line to type.
 func (c *paneCarrier) renderLine(delivery *PaneDelivery, text string, bare bool) string {
+	return renderBoardAnswerLine(delivery, text, bare)
+}
+
+// renderBoardAnswerLine builds the exact line a carrier types for a delivery.
+// It is a package function so the store's question-ended close can check the
+// transcript for the same rendered line without a carrier.
+func renderBoardAnswerLine(delivery *PaneDelivery, text string, bare bool) string {
 	if bare {
 		return strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
 	}

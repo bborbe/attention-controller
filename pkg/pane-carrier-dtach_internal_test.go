@@ -29,6 +29,10 @@ type fakeDtachWriter struct {
 	// screen updating as the text is drawn or the composer clearing on Enter.
 	onSend      func(text string)
 	screenCalls int
+	// socketStates, when set, is a queue of lookup states the resolver returns
+	// in order; the last entry repeats. Empty means a found socket whenever
+	// sockets[sessionID] is set.
+	socketStates []DtachSocketState
 }
 
 type dtachSent struct {
@@ -39,6 +43,27 @@ type dtachSent struct {
 func (f *fakeDtachWriter) DtachSocket(_ context.Context, sessionID string) (string, bool) {
 	socket, ok := f.sockets[sessionID]
 	return socket, ok && socket != ""
+}
+
+func (f *fakeDtachWriter) DtachSocketLookup(
+	_ context.Context,
+	sessionID string,
+) (string, DtachSocketState) {
+	if len(f.socketStates) > 0 {
+		state := f.socketStates[0]
+		if len(f.socketStates) > 1 {
+			f.socketStates = f.socketStates[1:]
+		}
+		if state == DtachSocketFound {
+			return f.sockets[sessionID], state
+		}
+		return "", state
+	}
+	socket, ok := f.sockets[sessionID]
+	if !ok || socket == "" {
+		return "", DtachSocketNotWrapped
+	}
+	return socket, DtachSocketFound
 }
 
 func (f *fakeDtachWriter) SessionStatus(_ context.Context, sessionID string) (string, bool) {
@@ -184,6 +209,40 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: line}))
 		Expect(writer.sends[1]).To(Equal(dtachSent{socket: socket, text: "\r"}))
 		Expect(delivery.PendingLine).To(BeEmpty())
+	})
+
+	// A killed or timed-out `ps` snapshot used to read as "not under dtach" and
+	// refuse the answer with `no pane on …`. It retries within the answer's wait
+	// and delivers exactly once when the snapshot succeeds.
+	It("retries instead of refusing when the dtach snapshot fails once", func() {
+		writer.socketStates = []DtachSocketState{DtachSocketLookupFailed, DtachSocketFound}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("dtach socket lookup failed"))
+		Expect(reason).NotTo(ContainSubstring("no pane on"))
+		Expect(writer.sends).To(BeEmpty())
+
+		verdict, reason = carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2), "exactly one text and one Enter")
+		Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: line}))
+		Expect(writer.sends[1]).To(Equal(dtachSent{socket: socket, text: "\r"}))
+	})
+
+	It("still refuses a session genuinely not under dtach with the no-pane verdict", func() {
+		writer.sockets = map[string]string{}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(Equal("no pane on " + claudeTTY + " for session 11111111"))
+		Expect(writer.sends).To(BeEmpty())
 	})
 
 	It("never types into a busy session", func() {
@@ -451,5 +510,54 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		dtach, terminal := carrier.DeliveryTarget(ctx, sessionID)
 		Expect(dtach).To(BeTrue())
 		Expect(terminal).To(Equal("ghostty"))
+	})
+
+	Describe("DtachFallbackSocket", func() {
+		It("returns the socket for a tty-present session with no pane", func() {
+			got, ok, failed := carrier.DtachFallbackSocket(
+				ctx,
+				DeliveryRefuse,
+				"no pane on "+claudeTTY+" for session "+sessionID,
+				sessionID,
+			)
+			Expect(ok).To(BeTrue())
+			Expect(failed).To(BeFalse())
+			Expect(got).To(Equal(socket))
+		})
+
+		It("leaves a malformed target refusal as not-wrapped", func() {
+			_, ok, failed := carrier.DtachFallbackSocket(
+				ctx,
+				DeliveryRefuse,
+				`target "keeper-census" is not a session id — no pane to deliver to`,
+				"keeper-census",
+			)
+			Expect(ok).To(BeFalse())
+			Expect(failed).To(BeFalse())
+		})
+
+		It("leaves a session not under dtach as not-wrapped", func() {
+			writer.sockets = map[string]string{}
+			_, ok, failed := carrier.DtachFallbackSocket(
+				ctx,
+				DeliveryRefuse,
+				"no pane on "+claudeTTY+" for session "+sessionID,
+				sessionID,
+			)
+			Expect(ok).To(BeFalse())
+			Expect(failed).To(BeFalse())
+		})
+
+		It("reports a failed dtach lookup so the caller retries", func() {
+			writer.socketStates = []DtachSocketState{DtachSocketLookupFailed}
+			_, ok, failed := carrier.DtachFallbackSocket(
+				ctx,
+				DeliveryRefuse,
+				"no pane on "+claudeTTY+" for session "+sessionID,
+				sessionID,
+			)
+			Expect(ok).To(BeFalse())
+			Expect(failed).To(BeTrue())
+		})
 	})
 })
