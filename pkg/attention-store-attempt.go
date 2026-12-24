@@ -287,6 +287,14 @@ func (a *attentionStore) unchangedAttempt(
 		if prev == nil {
 			return nil
 		}
+		// ⚠️ The stored record must belong to the CURRENT answer: a record
+		// written before the item was last answered is ignored by the retry
+		// backoff and per-answer freshness checks (`retryDue` treats
+		// AttemptedAt < AnsweredAt as due). After a reopen + re-answer an
+		// identical repeat must write to refresh AttemptedAt, never skip.
+		if item.AnsweredAt != nil && prev.AttemptedAt.Time().Before(item.AnsweredAt.Time()) {
+			return nil
+		}
 		next := *incoming
 		carrySettlement(prev, &next, incoming.Outcome)
 		carryHold(prev, &next, incoming.Outcome)
@@ -312,7 +320,9 @@ func (a *attentionStore) unchangedAttempt(
 // outcome, reason, target, executor, settlement, hold, acceptance) is equal.
 // AttemptID and AttemptedAt are excluded — they are the write's own identity
 // and timestamp, and a repeat with nothing new to say is exactly what this
-// skip exists to drop.
+// skip exists to drop. The caller checks separately that the stored
+// AttemptedAt is not older than the item's current answer (see
+// unchangedAttempt), so a post-reopen repeat still writes.
 func attemptRecordUnchanged(existing *DeliveryAttempt, next *DeliveryAttempt) bool {
 	if existing == nil {
 		return false

@@ -9,6 +9,7 @@ package pkg
 
 import (
 	"context"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -161,5 +162,62 @@ var _ = Describe("attempt record dedupe", func() {
 		report, err := store.Delivery(ctx, gate.ItemID)
 		Expect(err).To(BeNil())
 		Expect(report.Refused).To(HaveLen(1))
+	})
+
+	It("writes an identical repeat after reopen and re-answer so AttemptedAt is refreshed", func() {
+		gate, err := store.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionID),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + sessionID),
+			DedupKey:        "attempt-dedupe-reanswer",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		first, err := store.Answer(
+			ctx, gate.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, carrier, ExpiredOutcome, reason, "", first.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+
+		// Move the clock so the second answer is strictly after the stored
+		// attempt's AttemptedAt.
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Second)))
+		_, err = store.ReopenAfterFailedDelivery(
+			ctx, gate.ItemID, "", "delivery bound exceeded", first.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		second, err := store.Answer(
+			ctx, gate.ItemID, "attention-board", "", DenyDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(second.AnsweredAt.Time().After(first.AnsweredAt.Time())).To(BeTrue())
+
+		// The identical payload is now bound to the CURRENT answer: the stored
+		// record predates that answer, so the write must run to refresh
+		// AttemptedAt (the retry backoff ignores a record older than the answer).
+		updates := db.updates
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, carrier, ExpiredOutcome, reason, "", second.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		Expect(db.updates).To(Equal(updates+1),
+			"a record older than the current answer must not take the identical-repeat skip")
+		attempts, err := store.DeliveryAttempts(ctx)
+		Expect(err).To(BeNil())
+		Expect(attempts[gate.ItemID].AttemptedAt.Time().Before(second.AnsweredAt.Time())).To(BeFalse(),
+			"the written record is current for the new answer")
+
+		// Once current, the same repeat is identical and skips again.
+		updates = db.updates
+		_, err = store.RecordAttemptForAnswer(
+			ctx, gate.ItemID, carrier, ExpiredOutcome, reason, "", second.AnsweredAt,
+		)
+		Expect(err).To(BeNil())
+		Expect(db.updates).To(Equal(updates))
 	})
 })
