@@ -340,20 +340,43 @@ var _ = Describe("dtach delivery", func() {
 			Expect(socket).To(Equal(socketPath))
 		})
 
-		It("rejects a record whose ps row shows the local-offset start time", func() {
-			writeSessionRegistryProcStart(sessionID, os.Getpid(), "Wed Dec 23 23:50:08 2026")
+		It("parses the ps start time as UTC whatever the local zone is", func() {
+			original := time.Local
+			time.Local = time.FixedZone("TEST+01", 3600)
+			DeferCleanup(func() { time.Local = original })
+			row, err := parseDtachProc(
+				context.Background(),
+				" 101 100 ttys042 Wed Dec 23 23:50:08 2026 claude --model opus\n", 101,
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(row.Started).To(Equal(time.Date(2026, 12, 23, 23, 50, 8, 0, time.UTC)))
+			Expect(row.Started.Location()).To(Equal(time.UTC))
+		})
+
+		It("falls back to the snapshot when the ancestor hop bound is reached", func() {
+			socketPath := newTestUnixSocket()
+			writeSessionRegistry(sessionID, os.Getpid())
+			snapshotCalls := 0
 			writer := &wrapperPaneTextWriter{
 				dtachProcFunc: func(_ context.Context, pid int) (dtachProcRow, error) {
+					// A parent chain deeper than dtachAncestorHops with no dtach
+					// ancestor inside the bound.
 					return dtachProcRow{
-						PID: pid, PPID: 100,
-						// The same instant rendered at a +01:00 local offset — not the
-						// UTC start time the record carries.
-						Started: time.Date(2026, 12, 24, 0, 50, 8, 0, time.UTC),
+						PID: pid, PPID: pid + 1, Started: time.Now().UTC(),
 					}, nil
+				},
+				dtachSnapshotFunc: func(context.Context) (dtachSnapshot, error) {
+					snapshotCalls++
+					return parseDtachSnapshot(
+						" 100 1 ?? Wed Dec 23 23:50:08 2026 dtach -n " + socketPath +
+							" -r winch claude\n",
+					), nil
 				},
 			}
 			socket, state := writer.DtachSocketLookup(context.Background(), sessionID)
-			Expect(state).To(Equal(DtachSocketNotWrapped))
+			Expect(snapshotCalls).To(Equal(1), "the snapshot is consulted once on the hop bound")
+			Expect(state).To(Equal(DtachSocketNotWrapped),
+				"the snapshot uses the same hop bound, so it finds no dtach ancestor either")
 			Expect(socket).To(BeEmpty())
 		})
 
@@ -409,6 +432,62 @@ var _ = Describe("dtach delivery", func() {
 					"a reused pid with a new start time must not receive the write")
 			},
 		)
+
+		It("is false when the dtach server is replaced by another pid", func() {
+			socketPath := newTestUnixSocket()
+			writeSessionRegistry(sessionID, os.Getpid())
+			started := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+			serverPID := 100
+			writer := &wrapperPaneTextWriter{
+				dtachProcFunc: func(_ context.Context, pid int) (dtachProcRow, error) {
+					if pid == os.Getpid() {
+						return dtachProcRow{PID: pid, PPID: serverPID, Started: started}, nil
+					}
+					return dtachProcRow{
+						PID: serverPID, PPID: 1, Started: started,
+						Args: "dtach -A " + socketPath + " -r winch claude",
+					}, nil
+				},
+			}
+			_, state := writer.DtachSocketLookup(context.Background(), sessionID)
+			Expect(state).To(Equal(DtachSocketFound))
+			Expect(
+				writer.DtachSocketVerify(context.Background(), sessionID, socketPath),
+			).To(BeTrue())
+
+			serverPID = 101
+			Expect(
+				writer.DtachSocketVerify(context.Background(), sessionID, socketPath),
+			).To(BeFalse(), "a replaced dtach server pid must not receive the write")
+		})
+
+		It("is false when the dtach server's start time changes", func() {
+			socketPath := newTestUnixSocket()
+			writeSessionRegistry(sessionID, os.Getpid())
+			started := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+			serverStarted := started
+			writer := &wrapperPaneTextWriter{
+				dtachProcFunc: func(_ context.Context, pid int) (dtachProcRow, error) {
+					if pid == os.Getpid() {
+						return dtachProcRow{PID: pid, PPID: 100, Started: started}, nil
+					}
+					return dtachProcRow{
+						PID: 100, PPID: 1, Started: serverStarted,
+						Args: "dtach -A " + socketPath + " -r winch claude",
+					}, nil
+				},
+			}
+			_, state := writer.DtachSocketLookup(context.Background(), sessionID)
+			Expect(state).To(Equal(DtachSocketFound))
+			Expect(
+				writer.DtachSocketVerify(context.Background(), sessionID, socketPath),
+			).To(BeTrue())
+
+			serverStarted = serverStarted.Add(time.Second)
+			Expect(
+				writer.DtachSocketVerify(context.Background(), sessionID, socketPath),
+			).To(BeFalse(), "a remembered identity with a new server start must not receive the write")
+		})
 
 		It("is false when the socket no longer matches the session's resolved socket", func() {
 			socketPath := newTestUnixSocket()

@@ -659,6 +659,7 @@ func (w *wrapperPaneTextWriter) DtachSocketLookup(
 	ctx context.Context,
 	sessionID string,
 ) (string, DtachSocketState) {
+	started := time.Now()
 	record, ok, err := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
 	if err != nil {
 		return "", DtachSocketLookupFailed
@@ -669,9 +670,18 @@ func (w *wrapperPaneTextWriter) DtachSocketLookup(
 	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
 	defer cancel()
 	identity, state, fallback := w.fastDtachIdentity(lookupCtx, record)
+	path := "fast"
 	if fallback {
+		path = "snapshot"
 		identity, state = w.snapshotDtachIdentity(ctx, record)
 	}
+	// Success-path evidence: `path=fast` proves the full process snapshot did not
+	// run at answer time (SC4), and `duration_ms` is the reading the 24 h
+	// percentile is taken from (SC3).
+	glog.V(2).Infof(
+		"dtach socket lookup session=%s path=%s state=%s duration_ms=%d",
+		shortID(sessionID), path, state, time.Since(started).Milliseconds(),
+	)
 	if state != DtachSocketFound {
 		return "", state
 	}

@@ -31,9 +31,9 @@ type DeliveryTargetDescriber interface {
 // holds its attach client, for the delivery log.
 //
 // ⚠️ The terminal needs a full `ps` snapshot (3 s bound), and this runs inside
-// the delivery loop on every non-ok attempt. On a waiting retry it is skipped
-// (`skipped`): the snapshot would delay the next attempt on every retry. Only a
-// refused attempt pays for the terminal.
+// the delivery loop on every attempt. Only a refused attempt (`refuse` /
+// `no-pane`) pays for it; every other verdict logs `skipped`, so a waiting
+// retry or a delivered answer never delays the next attempt with the snapshot.
 func (c *paneCarrier) DeliveryTarget(
 	ctx context.Context,
 	sessionID string,
@@ -47,7 +47,7 @@ func (c *paneCarrier) DeliveryTarget(
 	if !ok {
 		return false, ""
 	}
-	if verdict == DeliveryRetry {
+	if verdict != DeliveryRefuse && verdict != DeliveryNoPane {
 		return true, "skipped"
 	}
 	return true, dd.DtachTerminal(ctx, socket)
