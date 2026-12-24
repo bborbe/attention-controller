@@ -58,8 +58,13 @@ var _ = Describe("OwnerTier cold/stale task index", func() {
 
 			// POSITIVE CONTROL: over the same vault with a warm index the producer's
 			// task resolves its goal and the walk settles on the goal tier.
+			//
+			// ⚠️ The walk session's record names the TOPIC, not the goal: a record
+			// already naming `goal:Cold Stale Goal` would settle the target from the
+			// record alone and never consult the producer's task, making this fixture
+			// vacuous.
 			records := sessionRecordStoreWith(
-				sessionRecord("walk-session", pkg.WorkerSessionRecordRole, "goal:Cold Stale Goal"),
+				sessionRecord("walk-session", pkg.WorkerSessionRecordRole, "topic:Cold Stale Topic"),
 			)
 			warmAware, warmAwareOK := pkg.NewOwnerTier(ledger, pkg.NewGoalScope(
 				scopeCtx, pagesOfVault(vault), fixtureTaskIndex(vault, clock),
