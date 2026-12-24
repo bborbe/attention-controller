@@ -8,8 +8,11 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
+	libtime "github.com/bborbe/time"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -78,15 +81,132 @@ type WorkerCoverage interface {
 	Uncovered(ctx context.Context, registry map[string]string, sessionIDs []string) map[string]bool
 }
 
+// workerCoverageWindow is how long one derived coverage snapshot — the subject
+// index, the live manager set, the Fleet Manager id and the per-session
+// verdicts — is reused before it is rebuilt from the registry and the liveness
+// checker.
+//
+// ⚠️ Every board render called `Uncovered`, and every call rebuilt the subject
+// index (two maps over every goal and topic title, NFKC-normalised), walked
+// the whole registry calling the liveness checker, and resolved every page
+// session's name again — several times a second, because a store write wakes
+// every stream. Measured 2026-12-24 on v0.180.7 (400 s profile, pid 87100):
+// `workerCoverage.Uncovered` 2.03 s = 0.51% of one core — `SubjectTitles`
+// 0.34 s, `newSubjectIndex` 0.27 s, `liveManagerSubjects` 0.65 s,
+// `workerUncovered` 0.64 s, `liveFleetManagerSessionID` 0.10 s.
+//
+// ⚠️ 2 s matches `provenanceCacheWindow` and the liveness checker's own
+// `sessionRegistryCacheWindow`: the registry snapshot the resolver passes in is
+// itself at most 2 s old, so this window adds no staleness class the path does
+// not already accept, and a session whose manager exits still reads uncovered
+// within one window.
+const workerCoverageWindow = libtime.Duration(2 * time.Second)
+
 // NewWorkerCoverage returns a WorkerCoverage over the vault's task index and
 // the store's liveness checker.
 func NewWorkerCoverage(tasks TaskIndex, liveness SessionLivenessChecker) WorkerCoverage {
-	return &workerCoverage{tasks: tasks, liveness: liveness}
+	return NewWorkerCoverageWithClock(tasks, liveness, libtime.NewCurrentDateTime())
+}
+
+// NewWorkerCoverageWithClock returns a WorkerCoverage whose coverage snapshot
+// window is measured against now. Injected so the window is testable, the same
+// shape NewSessionLivenessCheckerWithClock uses.
+func NewWorkerCoverageWithClock(
+	tasks TaskIndex,
+	liveness SessionLivenessChecker,
+	now libtime.CurrentDateTimeGetter,
+) WorkerCoverage {
+	return &workerCoverage{tasks: tasks, liveness: liveness, now: now}
 }
 
 type workerCoverage struct {
 	tasks    TaskIndex
 	liveness SessionLivenessChecker
+	now      libtime.CurrentDateTimeGetter
+
+	// mu guards the snapshot and verdicts below. It is held only across the
+	// local snapshot rebuild and the map lookups — never across a caller's
+	// Lookup, which can trigger a vault-api refresh.
+	mu sync.Mutex
+	// gen identifies the current snapshot; a verdict computed from an older
+	// snapshot is not stored into a newer snapshot's verdicts map.
+	gen uint64
+	// cachedAt is the clock reading at which the snapshot was built.
+	cachedAt libtime.DateTime
+	// index is the subject index built from the task index's titles.
+	index subjectIndex
+	// managers is the lowered subject title of every live manager, keyed by
+	// session id.
+	managers map[string]string
+	// fleetID is the live Fleet Manager's session id, or "".
+	fleetID string
+	// verdicts is each session's uncovered verdict computed against the current
+	// snapshot. Cleared on every rebuild, so it stays bounded by the sessions
+	// seen in one window.
+	verdicts map[string]bool
+}
+
+// coverageSnapshot is the snapshot a caller computes its verdicts against.
+type coverageSnapshot struct {
+	gen      uint64
+	index    subjectIndex
+	managers map[string]string
+	fleetID  string
+}
+
+// snapshot returns the coverage snapshot for this call, rebuilding it when the
+// window has lapsed. The rebuild runs under the lock; it makes no caller-side
+// Lookup, so it cannot block on a vault-api refresh.
+func (c *workerCoverage) snapshot(
+	ctx context.Context,
+	registry map[string]string,
+) coverageSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now.Now()
+	if !c.cachedAt.IsZero() && now.Sub(c.cachedAt) < workerCoverageWindow {
+		return coverageSnapshot{
+			gen:      c.gen,
+			index:    c.index,
+			managers: c.managers,
+			fleetID:  c.fleetID,
+		}
+	}
+	c.gen++
+	c.index = newSubjectIndex(c.tasks.SubjectTitles())
+	c.managers = liveManagerSubjects(ctx, registry, c.index, c.liveness.IsLive)
+	c.fleetID = liveFleetManagerSessionID(ctx, registry, c.liveness.IsLive)
+	c.verdicts = map[string]bool{}
+	c.cachedAt = now
+	return coverageSnapshot{
+		gen:      c.gen,
+		index:    c.index,
+		managers: c.managers,
+		fleetID:  c.fleetID,
+	}
+}
+
+// cachedVerdict returns the cached verdict for sessionID against snapshot gen.
+// ok is false when the snapshot has been rebuilt since or the session is new.
+func (c *workerCoverage) cachedVerdict(sessionID string, gen uint64) (bool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return false, false
+	}
+	verdict, ok := c.verdicts[sessionID]
+	return verdict, ok
+}
+
+// storeVerdict records a verdict against snapshot gen, unless the snapshot has
+// been rebuilt in the meantime.
+func (c *workerCoverage) storeVerdict(sessionID string, gen uint64, verdict bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return
+	}
+	c.verdicts[sessionID] = verdict
 }
 
 // Uncovered returns the members of sessionIDs that no live manager covers.
@@ -99,12 +219,23 @@ func (c *workerCoverage) Uncovered(
 	if c == nil || c.tasks == nil || c.liveness == nil || len(sessionIDs) == 0 {
 		return uncovered
 	}
-	index := newSubjectIndex(c.tasks.SubjectTitles())
-	managers := liveManagerSubjects(ctx, registry, index, c.liveness.IsLive)
-	fleetSessionID := liveFleetManagerSessionID(ctx, registry, c.liveness.IsLive)
+	snapshot := c.snapshot(ctx, registry)
 	for _, sessionID := range sessionIDs {
-		task, hasTask := c.tasks.Lookup(sessionID)
-		if workerUncovered(sessionID, task, hasTask, registry, index, managers, fleetSessionID) {
+		verdict, ok := c.cachedVerdict(sessionID, snapshot.gen)
+		if !ok {
+			task, hasTask := c.tasks.Lookup(sessionID)
+			verdict = workerUncovered(
+				sessionID,
+				task,
+				hasTask,
+				registry,
+				snapshot.index,
+				snapshot.managers,
+				snapshot.fleetID,
+			)
+			c.storeVerdict(sessionID, snapshot.gen, verdict)
+		}
+		if verdict {
 			uncovered[sessionID] = true
 		}
 	}
