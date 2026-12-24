@@ -207,10 +207,6 @@ func (f *questionWrapper) DeliverMessage(
 	return pkg.DeliveryRefuse, "not used by the settle arm"
 }
 
-func (f *questionWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
-	return "", false
-}
-
 // AwaitRelease is part of the client surface this arm never routes through.
 func (f *questionWrapper) AwaitRelease(_ context.Context, _ string, _ string) bool {
 	return true

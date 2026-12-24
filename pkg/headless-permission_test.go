@@ -57,10 +57,6 @@ func (f *fakeGateWrapper) Probe(
 	return pkg.WrapperProbeOK, f.probe
 }
 
-func (f *fakeGateWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
-	return f.mode, f.mode != ""
-}
-
 // AwaitRelease reports the scripted release state, so a spec can hold the
 // wrapper on the accepted-but-still-pending case.
 func (f *fakeGateWrapper) AwaitRelease(_ context.Context, _ string, _ string) bool {
@@ -139,7 +135,10 @@ var _ = Describe("headless permission answer delivery", func() {
 			context: pkg.AnswerContext{Cwd: "/workspace/attention-controller"},
 		}
 		now = time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC)
-		delivery = pkg.NewHeadlessAnswerDelivery(store, wrapper, contexts, fakeClock(now))
+		delivery = pkg.NewHeadlessAnswerDelivery(
+			store, wrapper, contexts, fakeClock(now),
+			pkg.ResumeEvidenceOptions(GinkgoT(), gateSessionID)...,
+		)
 	})
 
 	// The verdict reaches the wrapper ONLY through the park-answer route, bound

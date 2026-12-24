@@ -41,7 +41,9 @@ func (nopHeadless) DeliverHeadless(context.Context, pkg.Item) pkg.HeadlessDelive
 	return pkg.HeadlessDeliveryResult{}
 }
 
-func (nopHeadless) CanResume(context.Context, string) bool { return false }
+func (nopHeadless) CanResume(context.Context, string) (bool, string) {
+	return false, "no session-ledger record for this session"
+}
 
 var _ = Describe("an answer whose pane composer holds foreign text", func() {
 	var (

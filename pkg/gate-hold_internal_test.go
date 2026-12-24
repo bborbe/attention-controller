@@ -132,10 +132,6 @@ func (w *gateTestWrapper) DeliverMessage(
 	return DeliveryOK, "message turn sent"
 }
 
-func (w *gateTestWrapper) SessionMode(_ context.Context, _ string) (string, bool) {
-	return "headless", true
-}
-
 type gateTestContexts struct{}
 
 func (gateTestContexts) AnswerContext(_ context.Context, _ Item) AnswerContext {
