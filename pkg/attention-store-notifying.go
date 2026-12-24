@@ -735,6 +735,22 @@ func (n *notifyingAttentionStore) AnswerConsumptionFor(
 	return n.store.AnswerConsumptionFor(ctx, itemID)
 }
 
+// AnswerClaimFor delegates: a read-only lookup, the pointer route's at-most-once
+// guard. ⚠️ It is NOT part of AttentionStore (it is the optional
+// answerClaimReader), so the decorator must forward it explicitly: production
+// wraps the raw store in the notifying and emitting decorators, and a type
+// assertion on the outer store succeeds only when every decorator forwards it.
+func (n *notifyingAttentionStore) AnswerClaimFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*AnswerClaim, error) {
+	reader, ok := n.store.(answerClaimReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.AnswerClaimFor(ctx, itemID)
+}
+
 // ReopenAfterFailedDelivery delegates and signals on success: a card returning
 // to the answerable set is a board-visible change.
 func (n *notifyingAttentionStore) ReopenAfterFailedDelivery(

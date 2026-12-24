@@ -5,6 +5,9 @@
 package pkg
 
 import (
+	"context"
+
+	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -78,5 +81,67 @@ var _ = Describe("PointerReady", func() {
 		items := MarkPointerReady(Items{held(), other})
 		Expect(items[0].PointerReady).To(BeTrue())
 		Expect(items[1].PointerReady).To(BeFalse())
+	})
+})
+
+// ⚠️ The production store is the emitting decorator wrapping the notifying
+// decorator wrapping the raw store. Both decorators must forward the optional
+// AnswerClaimFor read, or the type assertion on the outer store fails and the
+// pointer route's at-most-once guard never runs (bot review finding 1).
+var _ = Describe("pointer route through the store decorator chain", func() {
+	It("forwards AnswerClaimFor through the notifying and emitting decorators", func() {
+		ctx := context.Background()
+		clock := libtime.NewCurrentDateTime()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() { _ = db.Close() })
+		raw := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			&sessionEndedLiveness{live: true},
+			clock,
+			libtime.Duration(15*60*1e9),
+		)
+		const sessionID = "11111111-2222-3333-4444-555555555555"
+		pushed, err := raw.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionID),
+			ProducerKind:    SessionProducerKind,
+			ProvenanceClass: ExplicitProvenanceClass,
+			LivenessRef:     LivenessRef("session:" + sessionID),
+			DedupKey:        DedupKey("decorator-chain-1"),
+			InterruptClass:  "pick",
+			Payload:         "pick — 1. Option A · 2. Option B",
+			AnswerMechanism: MessageAnswerMechanism,
+			Options: AnswerOptions{
+				{Label: "Option A", Recommended: true},
+				{Label: "Option B"},
+			},
+		})
+		Expect(err).To(BeNil())
+		answered, err := raw.Answer(
+			ctx, pushed.ItemID, "attention-board", "", "",
+			&Answer{Kind: OptionAnswerKind, Value: "Option B"}, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		_, err = raw.ClaimAnswer(ctx, answered.ItemID, answered.AnswerID, sessionID)
+		Expect(err).To(BeNil())
+
+		decorated := NewEmittingAttentionStore(
+			NewNotifyingAttentionStore(raw, NewAttentionChangeNotifier()), nil, clock,
+		)
+		reader, ok := decorated.(answerClaimReader)
+		Expect(ok).To(BeTrue(),
+			"the production decorator chain must expose AnswerClaimFor")
+		claim, err := reader.AnswerClaimFor(ctx, answered.ItemID)
+		Expect(err).To(BeNil())
+		Expect(claim).NotTo(BeNil())
+		Expect(claim.AnswerID).To(Equal(answered.AnswerID))
+
+		job := &attentionWatcherJob{
+			store:                 decorated,
+			currentDateTimeGetter: clock,
+		}
+		Expect(job.pointerRouteOwns(ctx, *answered)).To(BeTrue(),
+			"a live claim through the decorator chain owns the answer")
 	})
 })

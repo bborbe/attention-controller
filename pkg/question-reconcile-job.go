@@ -438,31 +438,12 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		read.Question.ID == item.QuestionID {
 		return true, false
 	}
-	reason := NotOpenQuestionCloseReason
-	if read.Closed != nil && read.Closed.QuestionID == item.QuestionID {
-		// The record names this question as the last one that closed, so the card
-		// is retired with the more precise reason.
-		reason = QuestionClosedCloseReason
-		if read.Closed.By == "moved-on" {
-			// ⚠️ The operator's own newer prompt ended the question: the click had
-			// no effect on purpose, so the card says so with this reason instead
-			// of waiting on an answer that will never arrive (SC3). The reconciler
-			// runs every 15 s, so the reason lands well inside the one-minute bound.
-			reason = MovedOnCloseReason
-		}
-	}
+	reason := closeReasonForRecord(item, read)
 	if heldCard(item) {
-		if reason == MovedOnCloseReason {
-			return j.closeHeldUndelivered(ctx, item, reason)
+		if heldReason, close := heldCardCloseAction(item, reason); close {
+			return j.closeHeldUndelivered(ctx, item, heldReason)
 		}
-		// ⚠️ The Stop-hook pointer route delivers a held answer at the next turn
-		// boundary — the turn that ended the question is exactly when the hook
-		// runs — so the card stays OPEN and pointer-ready instead of being closed
-		// as undeliverable. It is bounded by reconcilePointerFallback (2 h).
-		if PointerReady(item) {
-			return true, false
-		}
-		return j.closeHeldUndelivered(ctx, item, reason)
+		return true, false
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
 		// ⚠️ A tier-manager held card's close is DEFERRED until its answer grace
@@ -489,6 +470,37 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	return true, true
 }
 
+// closeReasonForRecord names why a card's question is no longer the record's
+// open question. A held card moved on by the operator's own newer prompt gets
+// MovedOnCloseReason (SC3): the click had no effect on purpose.
+func closeReasonForRecord(item Item, read SessionRecordRead) CloseReason {
+	reason := NotOpenQuestionCloseReason
+	if read.Closed != nil && read.Closed.QuestionID == item.QuestionID {
+		// The record names this question as the last one that closed, so the card
+		// is retired with the more precise reason.
+		reason = QuestionClosedCloseReason
+		if read.Closed.By == "moved-on" {
+			reason = MovedOnCloseReason
+		}
+	}
+	return reason
+}
+
+// heldCardCloseAction decides whether a held card closes on the record's
+// verdict. A moved-on card closes with its reason; a pointer-ready held card
+// stays OPEN — the Stop-hook pointer delivers it at the turn boundary, the turn
+// that ended the question is exactly when the hook runs — and is bounded by
+// reconcilePointerFallback (2 h).
+func heldCardCloseAction(item Item, reason CloseReason) (CloseReason, bool) {
+	if reason == MovedOnCloseReason {
+		return reason, true
+	}
+	if PointerReady(item) {
+		return "", false
+	}
+	return reason, true
+}
+
 // reconcilePointerFallback closes a pointer-ready held card no Stop hook has
 // claimed or consumed within PointerDeliveryFallback (2 h). A claim or a
 // consumption receipt means the pointer route is delivering or delivered it,
@@ -500,10 +512,15 @@ func (j *questionReconcileJob) reconcilePointerFallback(
 	if !heldCard(item) || !PointerReady(item) || item.AnsweredAt == nil {
 		return false, false
 	}
-	// ⚠️ The session-ended wait owns a card whose session is gone (or came back
-	// and has its return grace): the 2 h pointer fallback applies only to a card
-	// whose session is still live and never ended.
-	if item.SessionEndedAt != nil || item.SessionReturnedAt != nil {
+	// ⚠️ The session-ended wait owns a card whose session is gone, and a session
+	// that came back keeps its return grace: the 2 h pointer fallback applies
+	// only to a live session past any return grace.
+	if item.SessionEndedAt != nil {
+		return false, false
+	}
+	if item.SessionReturnedAt != nil && j.clock.Now().Time().Before(
+		item.SessionReturnedAt.Time().Add(HeldAnswerReturnGrace),
+	) {
 		return false, false
 	}
 	if j.liveness != nil {
@@ -526,17 +543,34 @@ func (j *questionReconcileJob) reconcilePointerFallback(
 // pointerClaimedOrConsumed reports whether the pointer route holds a live claim
 // on the item's current answer or a consumption receipt for it. The store
 // reads are optional: a fake that implements neither answers false.
+//
+// ⚠️ A read ERROR answers TRUE: closing the card on an unreadable claim or
+// receipt would lose an answer the pointer route may be delivering; the next
+// pass retries the read.
 func (j *questionReconcileJob) pointerClaimedOrConsumed(ctx context.Context, item Item) bool {
 	if consumer, ok := j.store.(answerConsumptionReader); ok {
 		receipt, err := consumer.AnswerConsumptionFor(ctx, item.ItemID)
-		if err == nil && receipt != nil && receipt.AnswerID == item.AnswerID {
+		if err != nil {
+			glog.Warningf(
+				"job=%s action=pointer_consumption_read_error item=%s error=%v",
+				questionReconcileJobName, item.ItemID, err,
+			)
+			return true
+		}
+		if receipt != nil && receipt.AnswerID == item.AnswerID {
 			return true
 		}
 	}
 	if reader, ok := j.store.(answerClaimReader); ok {
 		claim, err := reader.AnswerClaimFor(ctx, item.ItemID)
-		if err == nil && claim != nil && claim.AnswerID == item.AnswerID &&
-			claim.Live(j.clock.Now()) {
+		if err != nil {
+			glog.Warningf(
+				"job=%s action=pointer_claim_read_error item=%s error=%v",
+				questionReconcileJobName, item.ItemID, err,
+			)
+			return true
+		}
+		if claim != nil && claim.AnswerID == item.AnswerID && claim.Live(j.clock.Now()) {
 			return true
 		}
 	}
