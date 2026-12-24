@@ -71,6 +71,17 @@ var _ = Describe("Notifying attention store", func() {
 		Expect(changes).Should(HaveLen(1))
 	})
 
+	It("signals when an answer closes its card as a duplicate", func() {
+		item := &pkg.Item{State: pkg.ClosedState}
+		inner.AnswerReturns(item, &pkg.QuestionAnsweredElsewhereError{Answer: "Red"})
+
+		_, err := store.Answer(ctx, "item-1", "board", "session-1", "", nil, nil, nil)
+
+		Expect(err).Should(HaveOccurred())
+		Expect(changes).Should(HaveLen(1),
+			"the duplicate close committed, so the board must be woken")
+	})
+
 	// ⚠️ Load-bearing, not cosmetic: `route` is variadic, so a decorator that
 	// silently drops it still compiles — and this decorator sits in the
 	// production Answer chain, so every local answer passes through it.

@@ -155,6 +155,42 @@ under carrier `answer:question-ended`, and the answer route returns
 not delivered. A card that already has an operator answer is never overwritten
 by this path; a delivered answer keeps its delivery outcome.
 
+### One question keeps one answerable card
+
+One `AskUserQuestion` can produce two answerable cards for the same question — a
+park card (`park:<sid8>`) and the hook card — and both carry the question's
+stable `question_id` (the park card reads it from the session record at
+creation, only when the record's open question is the pending AskUserQuestion —
+same session and exact question text; when the record lagged and the card was
+created without one, the question reconciler binds it once the record names the
+card's question — only when the record is the card's own session, names one open
+question, and the card is not older than that question, and a cut prompt binds
+only while the session has had no earlier question).
+Answering either card closes every other open card carrying the same
+`question_id` with `close_reason: duplicate_of_delivered` and records no delivery
+attempt for it: the answer belongs to the answered card only, so a question
+keeps exactly one answerable card and the twin never reads `pane N shows no open
+menu` after the answer already landed. An answer attempted on the closed twin is
+refused, so it can never type a second time into the session.
+
+A recorded answer is never dropped and a question never gets two deliveries:
+when a twin already holds an answer (held or answered), that twin keeps the
+question's answer and the newly answered card closes as `duplicate_of_delivered`
+instead, with its own answer preserved on the closed card and no delivery
+started. The answer route returns `409 QUESTION_ANSWERED_ELSEWHERE` naming the
+reason and the answer that is used, and the board tells the operator their
+answer was not used. A card whose `question_id` is empty never joins another
+card's question.
+
+Only an answer that carries a delivery (`answerCarriesDelivery` — including a
+multi-pick `values` answer and a multi-question `answers` list) closes a twin or
+counts as the question's answer; a `skip` counts — it is a decline the session
+should get. A dismissal — a `hidden` answer or a `hidden_at` hide stamp
+— carries no answer: it closes nothing, counts for nothing, and is ignored on a
+twin in both directions, staying as it is. Dismissing one of two cards
+therefore leaves the other answerable, and a dismissed twin never refuses a
+real answer on the other card.
+
 ## Pending delivery (Phase B)
 
 An accepted answer is also written as a durable **pending-delivery record** in the same transaction as the answer (`pkg/pending-delivery.go`, `pkg/attention-store-pending.go`), keyed by `item_id` and carrying `target_session` (`ListPendingBySession` returns the waiting entries for one session). The record carries `item_id`, `target_session`, `status` (`waiting`, `delivered`, `cancelled`, `expired_before_delivery`), `reason_code`, `reason`, `next_attempt_at`, `expires_at` and the answer generation's `answered_at`.

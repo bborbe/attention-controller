@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -585,4 +586,25 @@ func (a *attentionStore) removeDedupIndexEntry(
 		return errors.Wrapf(ctx, err, "remove dedup index entry %s failed", key)
 	}
 	return nil
+}
+
+// decodeHistoryIndexEntry unmarshals one history index entry into an Item.
+//
+// ⚠️ It exists because History reads the bucket directly instead of going through
+// `storeTx.Map`, and the reason is the cursor rather than the decode: Map always
+// rewinds FORWARD and always visits every entry, while this read needs reverse
+// order and an early stop. Keeping the unmarshal here — rather than inlining it —
+// is what stops the two decoders disagreeing about the encoding later.
+func decodeHistoryIndexEntry(ctx context.Context, it libkv.Item) (Item, error) {
+	var item Item
+	err := it.Value(func(v []byte) error {
+		if err := json.Unmarshal(v, &item); err != nil {
+			return errors.Wrapf(ctx, err, "unmarshal history index entry failed")
+		}
+		return nil
+	})
+	if err != nil {
+		return Item{}, errors.Wrap(ctx, err, "read history index entry failed")
+	}
+	return item, nil
 }

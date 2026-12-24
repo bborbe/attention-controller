@@ -75,6 +75,9 @@ type QuestionReconcileStore interface {
 	// ClearSessionEnded drops the session-ended time when the session is seen
 	// alive again, so a later end starts a new wait.
 	ClearSessionEnded(ctx context.Context, itemID ItemID) (*Item, error)
+	// BindQuestionID stamps the question's stable id on an open card created
+	// without one because the session record lagged at creation.
+	BindQuestionID(ctx context.Context, itemID ItemID, questionID string) (*Item, error)
 }
 
 // NewQuestionReconcileJob builds the reconciler.
@@ -370,6 +373,17 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	if item.GateWaiting() {
 		return false, false
 	}
+	// ⚠️ An empty question id is NOT a mismatch. It means the producer could not
+	// prove which question this card is about, and absence is not a
+	// contradiction — the same rule the creation-time gate applies to a missing
+	// `tool_use_id`. It is still bound once the session record names the
+	// question: a park card can be created while the record writer lags. The
+	// bind is not gated by the grace window below — it closes nothing, and its
+	// own rules (same session, one open question, card not older than it) are
+	// what keep it safe.
+	if item.QuestionID == "" {
+		return j.bindQuestionID(ctx, item), false
+	}
 	// ⚠️ A card younger than the grace window is NOT evidence yet. The card and
 	// the record are written by two producers whose order is not guaranteed: the
 	// hook event that creates the card can reach the store before the session's
@@ -379,13 +393,6 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// grace is the record's own freshness window (two writer ticks), so a card that
 	// outlives it has had a full window in which its writer could speak.
 	if j.grace > 0 && j.clock.Now().Time().Before(item.CreatedAt.Time().Add(j.grace.Duration())) {
-		return false, false
-	}
-	// ⚠️ An empty question id is NOT a mismatch. It means the producer could not
-	// prove which question this card is about, and absence is not a
-	// contradiction — the same rule the creation-time gate applies to a missing
-	// `tool_use_id`.
-	if item.QuestionID == "" {
 		return false, false
 	}
 	record, ok, err := j.records.Get(ctx, string(item.ProducerID))

@@ -61,6 +61,8 @@ type managerTrackedEntry struct {
 	Options AnswerOptions
 	// Cardinality is that question's pick count (ManagerGateState.Cardinality).
 	Cardinality AnswerCardinality
+	// QuestionID is that question's stable id (ManagerGateState.QuestionID).
+	QuestionID string
 }
 
 // managerRepostInput is one pass's re-post decision input.
@@ -95,6 +97,10 @@ type ManagerRepostRequest struct {
 	// Cardinality is the pending question's pick count. It must travel with the
 	// options: a multi-select menu answered with one digit never submits.
 	Cardinality AnswerCardinality
+	// QuestionID is the question's stable id, the same value the hook card
+	// carries, so the store can close the twin card when one of the two is
+	// answered.
+	QuestionID string
 }
 
 // ManagerRetractRequest is one open `park:<sid8>` card to close because its
@@ -210,6 +216,7 @@ func managerRepostRequest(
 		request.Options = candidate.entry.Options
 		request.AskTool = candidate.entry.AskTool
 		request.Cardinality = candidate.entry.Cardinality
+		request.QuestionID = candidate.entry.QuestionID
 	}
 	return request
 }
@@ -407,6 +414,7 @@ func managerAskContent(input json.RawMessage) managerParkContent {
 	if withControls && len(options) > 0 {
 		content.AskTool = AskUserQuestionTool
 		content.Options = options
+		content.QuestionText = ask.Questions[0].Question
 		// ⚠️ The cardinality travels with the options. Without it the board
 		// renders a pick-one list and the arm sends a single digit into a
 		// multi-select menu, where that digit only toggles a box and never

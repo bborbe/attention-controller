@@ -26,6 +26,11 @@ const (
 	// QuestionEndedCloseReason is a question card whose question provably ended
 	// without a recognisable outcome text.
 	QuestionEndedCloseReason CloseReason = "question_ended"
+	// DuplicateDeliveredCloseReason is a second open card for the same question,
+	// closed when the operator answered the other card (one AskUserQuestion can
+	// produce a park card and a hook card carrying the same question id). The
+	// answer belongs to the surviving card; no delivery is attempted on this one.
+	DuplicateDeliveredCloseReason CloseReason = "duplicate_of_delivered"
 )
 
 func init() {
@@ -37,5 +42,6 @@ func init() {
 		QuestionAnsweredElsewhereCloseReason,
 		QuestionSessionEndedCloseReason,
 		QuestionEndedCloseReason,
+		DuplicateDeliveredCloseReason,
 	)
 }

@@ -262,12 +262,13 @@ func failedAnswerValue(item Item) string {
 		return text
 	}
 	// Multi-question items carry their content in Answers, which answerText does
-	// not read. Join the non-empty values so a multi-question failure is not
-	// preserved as a blank.
+	// not read. Join the rendered answers (answerLine handles single values and
+	// multi-pick values alike) so a multi-question failure is not preserved as a
+	// blank.
 	parts := make([]string, 0, len(item.Answers))
-	for _, qa := range item.Answers {
-		if qa.Value != "" {
-			parts = append(parts, qa.Value)
+	for i := range item.Answers {
+		if line, ok := answerLine(&item.Answers[i].Answer); ok && line != "" {
+			parts = append(parts, line)
 		}
 	}
 	if len(parts) > 0 {

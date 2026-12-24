@@ -43,6 +43,12 @@ const (
 	// attempt record carries the refusal with its reason.
 	ErrorCodeQuestionEnded = "QUESTION_ENDED"
 
+	// ErrorCodeQuestionAnsweredElsewhere is the code a caller receives when it
+	// answers a card that closed as a duplicate because another card for the
+	// same question already holds the answer. The operator's answer stays
+	// recorded on the closed card; the details name the answer that is used.
+	ErrorCodeQuestionAnsweredElsewhere = "QUESTION_ANSWERED_ELSEWHERE"
+
 	// ErrorCodeItemClosed is the code an arm receives when it answers an item
 	// that left the queue between the render and the answer — the
 	// render-snapshot race. The item was real and open when the arm drew it; the
