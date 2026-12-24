@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.178.0
 
 - feat: **a producer claims the item's current answer generation and consumes it through two new endpoints, recording a durable consumption receipt that settles the card atomically.** `POST /api/1.0/attention/{itemID}/claim-answer` returns a lease token and the answer for the current `answer_id` (one lease under concurrent claims; a revised answer supersedes the old generation's claim; a claim from another session or for a superseded answer is refused). `POST /api/1.0/attention/{itemID}/consume-answer` records the receipt and settles the card — open→answered, `answer_delivery=delivered`, pending delivery delivered — in one store transaction; a repeat returns the previous receipt, and a stale token, expired lease or superseded answer is refused. A pane delivery settle records the same single receipt, so concurrent claim/consume and pane delivery converge on one receipt. `attention-ask poll` stays read-only; `poll --claim [--session …]` claims and prints `CLAIMED: …`, and `attention-ask consume <item-id> --answer-id … --claim-token …` prints `CONSUMED: …`. Tests: `pkg/answer-consumption_test.go`, `pkg/handler/attention-claim-answer_test.go`, `cmd/attention-ask/claim_consume_test.go`. Task: 4f738530-d2bf-4f27-bc78-bb61c7571e04
 
