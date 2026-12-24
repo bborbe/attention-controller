@@ -150,12 +150,17 @@ hash so a drift is auditable:
 The session record is the authority for a session's `role` and `owner`
 (`docs/session-record.md`). `pkg/owner-tier.go` `OwnerTierReason` reads the record
 (`ownerFromRecord`): `goal:<title>`, `topic:<title>`, `fleet` and `operator` map to
-the matching target, and a record missing `role` or `owner` routes the card to the
-operator and writes one `action=owner_tier_record_incomplete` line naming the
-session id and the missing field (a complete record writes none). A ledger read
-error still logs `action=owner_tier_ledger_unreadable`. `NextTier` lifts a
-manager's card only when the manager's record `role` is `manager` and its record
-`owner` names the same tier the card is targeted at.
+the matching target, and a PRESENT record missing `role` or `owner` routes the card
+to the operator and writes one `action=owner_tier_record_incomplete` line naming the
+session id and the missing field (a complete record writes none). A session with no
+record yet, no record store wired, or a record read error
+(`action=owner_tier_record_unreadable`) degrades to the ledger-and-vault walk the
+pre-record routing used, rather than sending the card to the terminal operator. A
+ledger read error still logs `action=owner_tier_ledger_unreadable`. `NextTier` lifts
+a manager's card when the manager's record `role` is `manager` and its record
+`owner` names the same tier the card is targeted at; an unreadable record is
+"unknown" and lifts too (a card one rung too high is still answerable, one on its
+producer's own tier is not).
 
 ## A card is never targeted at its producer's own tier
 

@@ -865,6 +865,65 @@ var _ = Describe("OwnerTier reads the session record", func() {
 		Expect(incompleteLines(output)).To(BeEmpty())
 	})
 
+	It("degrades to the ledger walk when the session has no record", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "w-1", Role: "agent"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith())
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.Target("goal:Goal One")))
+		Expect(incompleteLines(output)).To(BeEmpty())
+	})
+
+	It("degrades to the ledger walk when the record read fails and logs it", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "w-1", Role: "agent"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		records := &mocks.SessionRecordStore{}
+		records.GetReturns(pkg.SessionRecord{}, false, errors.New("bbolt: timeout"))
+		tiers := pkg.NewOwnerTier(ledger, scope, records)
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.Target("goal:Goal One")))
+		Expect(output).To(ContainSubstring("action=owner_tier_record_unreadable"))
+		Expect(incompleteLines(output)).To(BeEmpty())
+	})
+
+	It("degrades to the ledger walk when no record store is wired", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "w-1", Role: "agent"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		tiers := pkg.NewOwnerTier(ledger, scope, nil)
+
+		target, ok := tiers.OwnerTier(ctx, "w-1")
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:Goal One")))
+	})
+
+	It("lifts a manager's own-tier card when the record read fails (unknown lifts)", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+		scope.subjects["mgr-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		records := &mocks.SessionRecordStore{}
+		records.GetReturns(pkg.SessionRecord{}, false, errors.New("bbolt: timeout"))
+		tiers := pkg.NewOwnerTier(ledger, scope, records)
+
+		next, ok := tiers.(interface {
+			NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
+		}).NextTier(ctx, "mgr-1", pkg.Target("goal:Goal One"))
+		Expect(ok).To(BeTrue())
+		Expect(next).To(Equal(pkg.FleetTarget))
+	})
+
 	It("still logs the ledger read error", func() {
 		ledger.ListReturns(nil, errors.New("ledger down"))
 		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(

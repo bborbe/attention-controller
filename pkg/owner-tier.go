@@ -145,7 +145,19 @@ func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Targe
 		return "", false
 	}
 	record, found, err := o.records.Get(ctx, sessionID)
-	if err != nil || !found || record.Role != ManagerSessionRecordRole {
+	if err != nil {
+		// An unreadable record is "unknown", not "not the manager": the two error
+		// directions are not symmetric — a card lifted one rung too high is still
+		// answerable, while a card on its producer's own tier has no answerer and
+		// sits out the whole escalation window.
+		glog.Warningf(
+			"action=owner_tier_record_unreadable session=%q error=%v",
+			sessionID,
+			err,
+		)
+		return nextTarget(target, o.scope)
+	}
+	if !found || record.Role != ManagerSessionRecordRole {
 		return "", false
 	}
 	owned, ok := targetForSessionRecordOwner(record.Owner)
@@ -196,8 +208,10 @@ func (o *ownerTier) OwnerTierReason(
 	producerID string,
 ) (Target, bool, RoutingReason) {
 	ledgerErr := false
+	var entries SessionLedgerEntries
 	if o.ledger != nil {
-		if _, err := o.ledger.List(ctx); err != nil {
+		list, err := o.ledger.List(ctx)
+		if err != nil {
 			glog.Warningf(
 				"action=owner_tier_ledger_unreadable session=%q producer=%q error=%v",
 				sessionID,
@@ -205,6 +219,8 @@ func (o *ownerTier) OwnerTierReason(
 				err,
 			)
 			ledgerErr = true
+		} else {
+			entries = list
 		}
 	}
 	if o.scope == nil {
@@ -216,7 +232,20 @@ func (o *ownerTier) OwnerTierReason(
 	if sessionID == "" {
 		return FleetTarget, true, RoutingReasonResolved
 	}
-	target := o.ownerFromRecord(ctx, sessionID, producerID)
+	target, decided := o.ownerFromRecord(ctx, sessionID, producerID)
+	if !decided {
+		// No record, no record store, or a record read error is "cannot tell",
+		// not "unowned": fall back to the ledger-and-vault walk the pre-record
+		// routing used, rather than sending every record-less session's card to
+		// the terminal operator. An unreadable ledger still reports itself.
+		walkTarget, ok, reason := ownerTierOf(
+			sessionID, producerID, ledgerEntriesBySession(entries), o.scope,
+		)
+		if ledgerErr {
+			return walkTarget, ok, RoutingReasonOwnershipLedgerError
+		}
+		return walkTarget, ok, reason
+	}
 	if ledgerErr && target.IsOperator() {
 		return target, true, RoutingReasonOwnershipLedgerError
 	}
@@ -224,11 +253,13 @@ func (o *ownerTier) OwnerTierReason(
 }
 
 // ownerFromRecord resolves the session's structural owner from its session
-// record.
+// record. decided is false when there is no record to read — no record store
+// wired, the session has no record yet, or the store failed — so the caller
+// degrades to the ledger-and-vault walk.
 //
-// ⚠️ A record missing either field is a writer defect, not a silent misroute:
-// the card goes to the operator and exactly one log line names the session and
-// the missing field. A complete record writes no such line.
+// ⚠️ A PRESENT record missing either field is a writer defect, not a silent
+// misroute: the card goes to the operator and exactly one log line names the
+// session and the missing field. A complete record writes no such line.
 //
 // ⚠️ The PRODUCING task outranks a topic the record names: ownership resolves
 // from the liveness ref, which may name a topic manager, while the producer is
@@ -238,10 +269,9 @@ func (o *ownerTier) OwnerTierReason(
 func (o *ownerTier) ownerFromRecord(
 	ctx context.Context,
 	sessionID, producerID string,
-) Target {
+) (Target, bool) {
 	if o.records == nil {
-		logOwnerTierMissingFields(sessionID, []string{"role", "owner"})
-		return OperatorTarget
+		return OperatorTarget, false
 	}
 	record, found, err := o.records.Get(ctx, sessionID)
 	if err != nil {
@@ -250,11 +280,10 @@ func (o *ownerTier) ownerFromRecord(
 			sessionID,
 			err,
 		)
-		return OperatorTarget
+		return OperatorTarget, false
 	}
 	if !found {
-		logOwnerTierMissingFields(sessionID, []string{"role", "owner"})
-		return OperatorTarget
+		return OperatorTarget, false
 	}
 	var missing []string
 	if record.Role == "" {
@@ -265,7 +294,7 @@ func (o *ownerTier) ownerFromRecord(
 	}
 	if len(missing) > 0 {
 		logOwnerTierMissingFields(sessionID, missing)
-		return OperatorTarget
+		return OperatorTarget, true
 	}
 	target, ok := targetForSessionRecordOwner(record.Owner)
 	if !ok {
@@ -274,14 +303,23 @@ func (o *ownerTier) ownerFromRecord(
 			sessionID,
 			record.Owner,
 		)
-		return OperatorTarget
+		return OperatorTarget, true
 	}
 	if strings.HasPrefix(string(target), TopicTargetPrefix) {
 		if pGoal := producerGoal(o.scope, producerID, sessionID); pGoal != "" {
-			return Target(GoalTargetPrefix + pGoal)
+			return Target(GoalTargetPrefix + pGoal), true
 		}
 	}
-	return target
+	return target, true
+}
+
+// ledgerEntriesBySession indexes the ledger rows by session id for the walk.
+func ledgerEntriesBySession(entries SessionLedgerEntries) map[string]SessionLedgerEntry {
+	out := make(map[string]SessionLedgerEntry, len(entries))
+	for _, entry := range entries {
+		out[entry.SessionID] = entry
+	}
+	return out
 }
 
 // logOwnerTierMissingFields writes the one line a record missing role or owner
