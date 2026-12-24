@@ -16,6 +16,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
@@ -23,6 +24,43 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// failingDeliveredStore wraps the real store and fails the Delivered outcome
+// write while failDelivered is set.
+type failingDeliveredStore struct {
+	AttentionStore
+	failDelivered bool
+}
+
+func (s *failingDeliveredStore) RecordAttemptWithReason(
+	ctx context.Context,
+	itemID ItemID,
+	carrier string,
+	outcome DeliveryOutcome,
+	reason string,
+	targetSession string,
+) (*DeliveryAttempt, error) {
+	if s.failDelivered && outcome == DeliveredOutcome {
+		return nil, errors.New("injected delivered write failure")
+	}
+	return s.AttentionStore.RecordAttemptWithReason(
+		ctx, itemID, carrier, outcome, reason, targetSession,
+	)
+}
+
+// failingClearStore wraps the real store and fails ClearSubmitIntent while
+// failClear is set.
+type failingClearStore struct {
+	AttentionStore
+	failClear bool
+}
+
+func (s *failingClearStore) ClearSubmitIntent(ctx context.Context, itemID ItemID) error {
+	if s.failClear {
+		return errors.New("injected clear failure")
+	}
+	return s.AttentionStore.ClearSubmitIntent(ctx, itemID)
+}
 
 var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", func() {
 	const (
@@ -315,6 +353,160 @@ var _ = Describe("a persisted submit intent with no recorded outcome (SC6)", fun
 		Expect(err).To(BeNil())
 		Expect(report.Outcome).To(Equal(DeliveredOutcome),
 			"after the turn ends the recorded outcome: %q", report.Outcome)
+	})
+
+	// ⚠️ A record written BEFORE the current answer generation describes an
+	// earlier answer and must not suppress the reconciliation.
+	It("reconciles when the only attempt record predates the current answer", func() {
+		pushed, err := store.Push(ctx, PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + intentReconcileSessionID),
+			DedupKey:        "submit-intent-pre-answer",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		// A pre-answer attempt record (an earlier generation / retry) at T0.
+		_, err = store.RecordAttempt(
+			ctx, pushed.ItemID, "pane", RetriedOutcome, intentReconcileSessionID,
+		)
+		Expect(err).To(BeNil())
+		// The answer lands later, at T1.
+		clock.SetNow(libtime.DateTime(clock.Now().Time().Add(time.Minute)))
+		answered, err := store.Answer(
+			ctx, pushed.ItemID, "attention-board", "", AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		seed := &PaneDelivery{
+			StoreItemID: string(pushed.ItemID),
+			AnswerStamp: answered.AnsweredAt.Time().UTC().Format(time.RFC3339),
+		}
+		line := carrier.renderLine(seed, "allow", false)
+		Expect(store.RecordSubmitIntent(ctx, pushed.ItemID, line, 0, true)).To(Succeed())
+		transcript.offsets[intentReconcileSessionID] = transcriptLagBytes
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		typed := false
+		for _, send := range writer.sent {
+			if send.text == line {
+				typed = true
+			}
+		}
+		Expect(typed).To(BeTrue(),
+			"a pre-answer record must not suppress the reconciliation and its resend")
+		report, err := store.Delivery(ctx, pushed.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	// ⚠️ Fail closed: the delivered outcome is recorded FIRST. When that write
+	// fails the intent must stay (not cleared) and the card must not settle, or
+	// the next cycle could resend an answer that already landed.
+	It("does not clear the intent or settle when the delivered outcome write fails", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		transcript.holdsAny[intentReconcileSessionID] = true
+		wrapped := &failingDeliveredStore{AttentionStore: store, failDelivered: true}
+		j := NewAttentionWatcherJob(
+			wrapped, carrier, nil, time.Hour, clock,
+			WithAttentionWatcherTranscripts(transcript),
+		)
+
+		Expect(j.DeliverOnce(ctx)).To(Succeed())
+
+		intent, err := store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil(),
+			"the intent must stay while the delivered outcome is unrecorded")
+		got, err := store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(OpenState),
+			"the card must not settle on a failed delivered write")
+		Expect(writer.sent).To(BeEmpty())
+
+		wrapped.failDelivered = false
+		Expect(j.DeliverOnce(ctx)).To(Succeed())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"after the write succeeds the recorded outcome: %q", report.Outcome)
+		intent, err = store.SubmitIntent(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(intent).To(BeNil())
+	})
+
+	// ⚠️ A failing clear must not strand the resend: the delivery ignores the
+	// stored intent so the carrier types the line instead of reporting the
+	// delivery uncertain.
+	It("resends even when clearing the intent fails", func() {
+		item, line := pushAnsweredAndSeedIntent()
+		transcript.offsets[intentReconcileSessionID] = transcriptLagBytes
+		wrapped := &failingClearStore{AttentionStore: store, failClear: true}
+		j := NewAttentionWatcherJob(
+			wrapped, carrier, nil, time.Hour, clock,
+			WithAttentionWatcherTranscripts(transcript),
+		)
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+
+		Expect(j.DeliverOnce(ctx)).To(Succeed())
+
+		typed := false
+		for _, send := range writer.sent {
+			if send.text == line {
+				typed = true
+			}
+		}
+		Expect(typed).To(BeTrue(), "a failing clear must not strand the resend")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	// ⚠️ A truncated or missing transcript size cannot prove absence: the wait is
+	// bounded, and past the bound the composer decides instead of waiting for ever.
+	It("bounds the wait when the transcript size is unknown and resolves from the composer", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		delete(transcript.offsets, intentReconcileSessionID)
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+		Expect(writer.sent).To(BeEmpty(), "inside the bound the answer waits")
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Status).To(Equal(NeverAttemptedStatus))
+
+		advancePastSubmitIntentBound()
+		writer.onEnter = func() { transcript.holdsAny[intentReconcileSessionID] = true }
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).NotTo(BeEmpty(),
+			"past the bound with an empty composer the answer is resent")
+		report, err = store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(DeliveredOutcome),
+			"recorded outcome: %q", report.Outcome)
+	})
+
+	// ⚠️ At the bound an unreadable composer must end with a visible reason on the
+	// card, never a silent wait.
+	It("shows a visible reason at the bound when the composer cannot be read", func() {
+		item, _ := pushAnsweredAndSeedIntent()
+		delete(writer.sessionTTY, intentReconcileSessionID)
+		delete(writer.panes, 7)
+		advancePastSubmitIntentBound()
+
+		Expect(job.DeliverOnce(ctx)).To(Succeed())
+
+		Expect(writer.sent).To(BeEmpty())
+		report, err := store.Delivery(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(report.Outcome).To(Equal(FailedOutcome),
+			"the visible outcome: %q", report.Outcome)
+		Expect(report.Reason).To(ContainSubstring("the composer could not be read"))
 	})
 
 	It("leaves a recorded-outcome intent to the carrier's uncertain path (no reconcile)", func() {

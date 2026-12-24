@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -214,6 +215,29 @@ var _ = Describe("pane carrier dtach socket route", func() {
 	// A killed or timed-out `ps` snapshot used to read as "not under dtach" and
 	// refuse the answer with `no pane on …`. It retries within the answer's wait
 	// and delivers exactly once when the snapshot succeeds.
+	// SC6: failure to persist the submit intent prevents the keystroke on the
+	// dtach socket route too — no socket write is sent and the in-process marker
+	// is cleared.
+	It("sends no socket write when the submit intent cannot be recorded", func() {
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		carrier.intents = &fakeSubmitIntents{recordErr: errors.New("store unavailable")}
+
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no keystroke sent"))
+		Expect(writer.sends).To(BeEmpty(),
+			"a failed intent write must not be followed by any socket write")
+		Expect(delivery.PendingLine).To(BeEmpty(),
+			"nothing was typed, so the in-process marker is cleared")
+	})
+
 	It("retries instead of refusing when the dtach snapshot fails once", func() {
 		writer.socketStates = []DtachSocketState{DtachSocketLookupFailed, DtachSocketFound}
 		writer.onSend = func(text string) {

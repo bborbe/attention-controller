@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bborbe/errors"
 	"github.com/bborbe/run"
 	"github.com/golang/glog"
 )
@@ -98,6 +99,11 @@ type PaneDelivery struct {
 	PendingAt int64
 	// HasPendingAt reports whether PendingAt is meaningful.
 	HasPendingAt bool
+	// IgnoreSubmitIntent reports that the arm's reconciliation already recorded
+	// this delivery's persisted submit intent as NOT DELIVERED, so the carrier
+	// must not restore it as a pending marker: the resend proceeds even when
+	// clearing the stored intent failed.
+	IgnoreSubmitIntent bool
 	// BoundText is the answer text the delivery clock was started for.
 	BoundText string
 	// Answerer is whose answer the text is. A manager's answer is typed in its
@@ -738,7 +744,7 @@ func (c *paneCarrier) send(
 // transcript is checked from the recorded offset, and when it does not hold the
 // line the carrier reports "delivery uncertain" instead of typing a second copy.
 func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDelivery) {
-	if c.intents == nil || delivery.PendingLine != "" {
+	if c.intents == nil || delivery.PendingLine != "" || delivery.IgnoreSubmitIntent {
 		return
 	}
 	intent, err := c.intents.SubmitIntent(ctx, ItemID(delivery.StoreItemID))
@@ -778,7 +784,7 @@ func (c *paneCarrier) recordSubmitIntent(
 		glog.V(2).Infof(
 			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
-		return err
+		return errors.Wrap(ctx, err, "record submit intent failed")
 	}
 	return nil
 }

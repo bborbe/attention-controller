@@ -13,6 +13,7 @@ package pkg
 import (
 	"context"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -29,11 +30,22 @@ func WithAttentionWatcherTranscripts(transcripts TranscriptReader) AttentionWatc
 }
 
 // hasRecordedOutcome reports whether the delivery report already carries an
-// outcome for this answer. never_attempted and pre_trail_unknown are derived
+// outcome FOR THIS ANSWER. never_attempted and pre_trail_unknown are derived
 // absences, not outcomes.
-func hasRecordedOutcome(report *DeliveryReport) bool {
-	return report != nil && report.Status != "" &&
-		report.Status != NeverAttemptedStatus && report.Status != PreTrailUnknownStatus
+//
+// ⚠️ A record written BEFORE the current answer generation describes an earlier
+// answer (or a pre-answer attempt): it is not an outcome for this answer and
+// must not suppress its reconciliation.
+func hasRecordedOutcome(report *DeliveryReport, item Item) bool {
+	if report == nil || report.Status == "" ||
+		report.Status == NeverAttemptedStatus || report.Status == PreTrailUnknownStatus {
+		return false
+	}
+	if item.AnsweredAt != nil &&
+		(report.AttemptedAt == nil || report.AttemptedAt.Time().Before(item.AnsweredAt.Time())) {
+		return false
+	}
+	return true
 }
 
 // submitIntentWaitBound is how long a persisted submit intent with no recorded
@@ -50,7 +62,8 @@ const submitIntentWaitBound = AttentionDeliveryBound
 // the evidence, and the outcome is recorded BEFORE any resend:
 //
 //   - the transcript holds the typed line → the delivery landed; record it
-//     DELIVERED, settle the card and clear the intent; no keystroke is typed;
+//     DELIVERED (and only when that write succeeds clear the intent, settle the
+//     card and signal), no keystroke is typed;
 //   - the transcript lacks the line and has NOT yet moved past the
 //     transcript-lag window from the intent's byte mark → WAIT: the harness
 //     appends asynchronously, so a line submitted just before the restart may
@@ -58,8 +71,8 @@ const submitIntentWaitBound = AttentionDeliveryBound
 //     until submitIntentWaitBound, after which the composer decides (see
 //     resolveSubmitIntentFromComposer);
 //   - the transcript has moved past the lag window and lacks the line → record
-//     it NOT DELIVERED (a failed attempt), clear the intent, and only then let
-//     the caller resend.
+//     it NOT DELIVERED (a failed attempt), clear the intent, mark the delivery
+//     to ignore any stale intent and let the caller resend.
 //
 // It returns true when the caller must NOT deliver this cycle: the answer was
 // proven delivered, the wait is still inside its bound, or the intent could not
@@ -70,8 +83,9 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	item Item,
 	sessionID string,
 	report *DeliveryReport,
+	delivery *PaneDelivery,
 ) bool {
-	if j.transcripts == nil || hasRecordedOutcome(report) {
+	if j.transcripts == nil || hasRecordedOutcome(report, item) {
 		return false
 	}
 	intent, err := j.store.SubmitIntent(ctx, item.ItemID)
@@ -81,6 +95,14 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 			item.ItemID,
 			err,
 		)
+		// ⚠️ Fail closed on the read — never resend while the intent cannot be
+		// read — but the wait is bounded by the answer's age so a persistent read
+		// error ends with a visible reason instead of a silent wait.
+		if j.submitIntentWaitExpiredSince(item.AnsweredAt) {
+			return j.recordSubmitIntentUnproven(
+				ctx, item, sessionID, "the submit intent could not be read",
+			)
+		}
 		return true
 	}
 	if intent == nil || intent.Line == "" {
@@ -93,11 +115,27 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 		return false
 	}
 	if j.transcripts.HoldsLine(sessionID, intent.Line, submitIntentSince(intent)) {
-		j.recordAttempt(
-			ctx, item, DeliveredOutcome,
+		// ⚠️ FAIL CLOSED: the delivered outcome is recorded FIRST. Clearing the
+		// intent and settling before that write succeeded would let a failed write
+		// leave no delivered record while the intent is gone — the next cycle
+		// would then resend an answer that already landed.
+		if _, err := j.store.RecordAttemptWithReason(
+			ctx, item.ItemID, attentionWatcherCarrier, DeliveredOutcome,
 			"submit intent reconciled: the transcript holds the typed line", sessionID,
-		)
-		j.clearSubmitIntent(ctx, item.ItemID)
+		); err != nil {
+			glog.Warningf(
+				"job=attention-watcher action=submit_intent_record_error item=%s error=%v",
+				item.ItemID,
+				err,
+			)
+			return true
+		}
+		if err := j.clearSubmitIntent(ctx, item.ItemID); err != nil {
+			// The outcome is recorded; the next cycle's carrier retries the clear.
+			glog.V(2).Infof(
+				"job=attention-watcher action=submit_intent_clear_deferred item=%s", item.ItemID,
+			)
+		}
 		j.settleAnswer(ctx, item)
 		if j.signaller != nil {
 			j.signaller.Signal(ctx, sessionID, item)
@@ -110,7 +148,7 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	// here would type a second copy of an answer that already landed.
 	if !j.submitIntentTranscriptBehind(sessionID, intent) {
 		return j.recordSubmitIntentNotDelivered(
-			ctx, item, sessionID,
+			ctx, item, sessionID, delivery,
 			"submit intent reconciled: not delivered — the transcript does not hold the typed line",
 		)
 	}
@@ -120,7 +158,7 @@ func (j *attentionWatcherJob) reconcileSubmitIntent(
 	if !j.submitIntentWaitExpired(intent) {
 		return true
 	}
-	return j.resolveSubmitIntentFromComposer(ctx, item, sessionID, intent, report)
+	return j.resolveSubmitIntentFromComposer(ctx, item, sessionID, intent, delivery)
 }
 
 // submitIntentWaitExpired reports whether the intent has waited past
@@ -130,12 +168,25 @@ func (j *attentionWatcherJob) submitIntentWaitExpired(intent *SubmitIntent) bool
 	return !j.currentDateTimeGetter.Now().Time().Before(deadline)
 }
 
+// submitIntentWaitExpiredSince reports whether the wait past
+// submitIntentWaitBound has elapsed since the answer was committed. It bounds
+// the wait of an intent that cannot be read (its RecordedAt is unknown).
+func (j *attentionWatcherJob) submitIntentWaitExpiredSince(answeredAt *libtime.DateTime) bool {
+	if answeredAt == nil {
+		return false
+	}
+	deadline := answeredAt.Time().Add(submitIntentWaitBound)
+	return !j.currentDateTimeGetter.Now().Time().Before(deadline)
+}
+
 // resolveSubmitIntentFromComposer decides an intent whose transcript-lag wait
 // has expired. The composer is the second proof:
 //   - empty and live → the line did not land: record it NOT DELIVERED, clear
 //     the intent and let the resend proceed;
 //   - busy holding exactly the typed line → the line sits unsubmitted: leave the
 //     intent and let the carrier submit it (Enter only, no retype);
+//   - a running turn (`!obs.Live`) → wait, record nothing, observe again next
+//     cycle;
 //   - anything else → the state cannot be proven: record a failed attempt with
 //     the composer state as the visible reason and do not resend (the carrier's
 //     own guards resume from the recorded outcome).
@@ -144,7 +195,7 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 	item Item,
 	sessionID string,
 	intent *SubmitIntent,
-	report *DeliveryReport,
+	delivery *PaneDelivery,
 ) bool {
 	observer, ok := j.carrier.(PaneComposerObserver)
 	if !ok {
@@ -152,7 +203,7 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 			ctx, item, sessionID, "the carrier cannot observe the composer",
 		)
 	}
-	obs, ok := observer.ObserveDeliveryComposer(ctx, j.deliveryFor(item, sessionID, report))
+	obs, ok := observer.ObserveDeliveryComposer(ctx, delivery)
 	if !ok {
 		return j.recordSubmitIntentUnproven(
 			ctx, item, sessionID, "the composer could not be read",
@@ -175,7 +226,7 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 	switch obs.State {
 	case ComposerEmpty:
 		return j.recordSubmitIntentNotDelivered(
-			ctx, item, sessionID,
+			ctx, item, sessionID, delivery,
 			"submit intent reconciled: not delivered — the session is idle and its composer is empty",
 		)
 	case ComposerBusy:
@@ -198,10 +249,15 @@ func (j *attentionWatcherJob) resolveSubmitIntentFromComposer(
 // recordSubmitIntentNotDelivered records the not-delivered outcome, clears the
 // intent, and returns false so the caller resends. A failed record write keeps
 // the answer held (fail closed — never resend without the record).
+//
+// ⚠️ A failing clear must not strand the resend: the delivery is marked to
+// ignore the stored intent, so the carrier does not restore it as a pending
+// marker and type nothing. The delivered path retries the clear.
 func (j *attentionWatcherJob) recordSubmitIntentNotDelivered(
 	ctx context.Context,
 	item Item,
 	sessionID string,
+	delivery *PaneDelivery,
 	reason string,
 ) bool {
 	if _, err := j.store.RecordAttemptWithReason(
@@ -214,7 +270,12 @@ func (j *attentionWatcherJob) recordSubmitIntentNotDelivered(
 		)
 		return true
 	}
-	j.clearSubmitIntent(ctx, item.ItemID)
+	if err := j.clearSubmitIntent(ctx, item.ItemID); err != nil {
+		glog.V(2).Infof(
+			"job=attention-watcher action=submit_intent_clear_deferred item=%s", item.ItemID,
+		)
+	}
+	delivery.IgnoreSubmitIntent = true
 	return false
 }
 
@@ -273,13 +334,16 @@ func submitIntentSince(intent *SubmitIntent) *int64 {
 
 // clearSubmitIntent drops the durable intent, logging rather than failing: the
 // outcome is already recorded and a leftover intent is ignored once an outcome
-// exists.
-func (j *attentionWatcherJob) clearSubmitIntent(ctx context.Context, itemID ItemID) {
+// exists (the delivered path retries the clear; a stale intent is cleared by
+// the carrier when a later answer generation's line differs).
+func (j *attentionWatcherJob) clearSubmitIntent(ctx context.Context, itemID ItemID) error {
 	if err := j.store.ClearSubmitIntent(ctx, itemID); err != nil {
 		glog.Warningf(
 			"job=attention-watcher action=submit_intent_clear_error item=%s error=%v",
 			itemID,
 			err,
 		)
+		return err
 	}
+	return nil
 }

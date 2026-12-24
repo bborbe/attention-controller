@@ -608,11 +608,11 @@ var _ = Describe("PendingDelivery", func() {
 			))
 		})
 
-		// The receipt is the authoritative consumption evidence: a command
-		// approval card consumed by claim/consume settles WITHOUT stamping
-		// answer_delivery, so only the receipt for its current answer id marks it
-		// consumed.
-		It("skips a consumed command-approval card by its receipt when answer_delivery is unset", func() {
+		// A command-approval card consumed by claim/consume settles WITHOUT
+		// stamping answer_delivery, so its consumption evidence is the receipt for
+		// its current answer id (together with the delivered pending entry). The
+		// answer-id keying itself is pinned by the superseded-answer spec above.
+		It("skips a consumed command-approval card whose answer_delivery is unset", func() {
 			approval, err := store.Push(ctx, pkg.PushRequest{
 				ProducerID:      pkg.ProducerID(pendingSession),
 				ProducerKind:    pkg.SessionProducerKind,

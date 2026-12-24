@@ -1112,13 +1112,13 @@ func (j *attentionWatcherJob) deliver(
 	if !ok {
 		return
 	}
+	delivery := j.deliveryFor(item, sessionID, report)
 	// ⚠️ A persisted submit intent with NO recorded outcome is reconciled BEFORE
 	// any resend: the transcript decides delivered (settle, no keystroke) or not
 	// delivered (recorded first, then the resend proceeds). See SC6.
-	if j.reconcileSubmitIntent(ctx, item, sessionID, report) {
+	if j.reconcileSubmitIntent(ctx, item, sessionID, report, delivery) {
 		return
 	}
-	delivery := j.deliveryFor(item, sessionID, report)
 	verdict, reason := j.carrier.TypeIntoPane(ctx, delivery, text, false)
 	j.logDelivery(ctx, item, sessionID, verdict, reason)
 	// Zero-send conditions: an ambiguous or reused TTY, or an unreadable hold
