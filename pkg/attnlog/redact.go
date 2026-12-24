@@ -55,8 +55,8 @@ func ScrubDetail(text string) string {
 	return scrubDetail(text)
 }
 
-// The Python hook's `redact()` patterns (`~/.claude/hooks/attention-log.py`
-// `_SECRET` and `_BEARER`). That hook masks more header names than redact()
+// The `redact()` patterns (`_SECRET` and `_BEARER`) of the Python hook
+// `attention-log.py`, the writer this package was ported from. That hook masks more header names than redact()
 // does, and its event ids hash its own masked text, so the id of an event it
 // wrote can only be recomputed with the same patterns.
 var (

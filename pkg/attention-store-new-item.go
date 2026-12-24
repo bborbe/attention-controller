@@ -384,8 +384,8 @@ func (a *attentionStore) permissionTierManagerVerdict(
 
 // permissionTierPayload picks the text the classifier rates and whether it is
 // the uncut full text. ok=false means the full text is present but invalid — it
-// is already cut at the producer's limit and not proven whole, or it does not start with the stored
-// payload — so the card keeps the operator, the fail-closed direction.
+// is already cut at the producer's limit and not proven whole, or it does not
+// start with the stored payload — so the card keeps the operator, the fail-closed direction.
 //
 // A payload the store did not cut keeps today's capped call, so a shorter
 // payload is unchanged and an older classifier that does not know the full-text

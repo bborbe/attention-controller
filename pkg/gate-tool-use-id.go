@@ -121,9 +121,9 @@ type transcriptToolUseBlock struct {
 // derived its detail from. The lookup accepts a block only when its name and
 // input content match the event's detail (same scrub both sides) and it has no
 // tool_result yet, or when the event's id is the hash of the block's whole
-// input — the only proof for a detail the hook cut — and only when EXACTLY ONE such block exists — zero or an
-// ambiguity leaves the card with no id, which is the held/closed direction, not
-// a guess.
+// input (the only proof for a detail the hook cut), and only when EXACTLY ONE
+// such block exists. Zero or an ambiguity leaves the card with no id, which is
+// the held/closed direction, not a guess.
 //
 // The second result is the call's full detail when the event id proves it, else
 // empty.
