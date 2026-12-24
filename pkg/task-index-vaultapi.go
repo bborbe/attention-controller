@@ -50,6 +50,25 @@ const taskIndexBuildTimeout = 5 * time.Second
 // always did.
 const taskIndexMarkerTimeout = 15 * time.Second
 
+// TaskIndexOption configures optional task index behaviour.
+type TaskIndexOption func(*taskIndexOptions)
+
+// taskIndexOptions collects the optional dependencies a TaskIndexOption sets.
+type taskIndexOptions struct {
+	// markerCacheDir is the DATADIR the production-touching verdict cache
+	// persists to. Empty keeps the cache in memory only.
+	markerCacheDir string
+}
+
+// WithMarkerCacheDir persists the production-touching verdict cache under dir
+// (DATADIR), so a restart warms from disk instead of re-reading every anchored
+// task page through GetTask.
+func WithMarkerCacheDir(dir string) TaskIndexOption {
+	return func(options *taskIndexOptions) {
+		options.markerCacheDir = dir
+	}
+}
+
 // NewVaultAPITaskIndex builds the vault-api-backed task index.
 //
 // ⚠️ It is the ONLY index: the file-backed reader it replaced was deleted once
@@ -60,13 +79,20 @@ func NewVaultAPITaskIndex(
 	client vaultapi.Client,
 	vaultName string,
 	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+	options ...TaskIndexOption,
 ) TaskIndex {
+	indexOptions := taskIndexOptions{}
+	for _, option := range options {
+		if option != nil {
+			option(&indexOptions)
+		}
+	}
 	index := &taskIndex{
 		ctx:                   ctx,
 		client:                client,
 		vaultName:             vaultName,
 		currentDateTimeGetter: currentDateTimeGetter,
-		markers:               newProductionTouchingCache(),
+		markers:               newProductionTouchingCache(indexOptions.markerCacheDir),
 	}
 	// ⚠️ The build is BOUNDED at its own top, not at the constructor. It reads the
 	// task list and then the goal and topic lists, and those carry the long
@@ -323,6 +349,11 @@ func (t *taskIndex) readTasksFromAPI(ctx context.Context, full bool) bool {
 	if full {
 		t.markers.retain(seen)
 	}
+	// ⚠️ Persist AFTER the read: the cache is keyed on the page's updated_at,
+	// so a warm restart answers from disk with zero GetTask reads, and a
+	// changed page misses on its new stamp. A full read's prune of deleted
+	// tasks is written here too.
+	t.markers.persist(markerCtx)
 	return true
 }
 
