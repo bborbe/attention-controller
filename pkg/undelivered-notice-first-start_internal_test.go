@@ -65,6 +65,32 @@ var _ = Describe("kept-answer flood T1 one stored backlog decision", func() {
 		}),
 	)
 
+	DescribeTable("neither shortens nor restarts a running wait it cannot date",
+		func(prepare func()) {
+			item := w.question(-72*time.Hour, floodSession(1))
+			ended := w.at(-23 * time.Hour)
+			_, err := w.store.MarkSessionEnded(w.ctx, item.ItemID, &ended)
+			Expect(err).To(BeNil())
+			prepare()
+
+			w.pass(0)
+			w.pass(59 * time.Minute)
+			got := w.get(item.ItemID)
+			Expect(got.State).To(Equal(OpenState))
+			Expect(got.SessionEndedAt.Time()).To(BeTemporally("==", ended.Time()))
+			Expect(w.notice().Payload.String()).To(ContainSubstring("Answer kept"))
+
+			w.pass(time.Hour)
+			w.expectLost(item.ItemID)
+			Expect(w.notice().UndeliveredMembers.Count(LostUndeliveredStage)).To(Equal(1))
+		},
+		Entry("lookup error", func() { w.ends.err = errors.New("ledger unreadable") }),
+		Entry("a turn was running", func() { w.ends.running[floodSession(1)] = true }),
+		Entry("turn end in the future", func() {
+			w.ends.ends[floodSession(1)] = w.at(time.Hour)
+		}),
+	)
+
 	DescribeTable("counts a card without a usable turn end from its last return",
 		func(prepare func()) {
 			item := w.question(-72*time.Hour, floodSession(1))

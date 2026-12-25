@@ -117,6 +117,10 @@ func (a *attentionStore) goneHeldCards(ctx context.Context, open []storedItem) [
 // the later of the answer and the last return.
 func (c goneCard) date(cutoff libtime.DateTime) (*libtime.DateTime, bool) {
 	stamp := c.item.SessionEndedAt
+	// ⚠️ A card that cannot be dated keeps the wait it is already in. Its stamp is
+	// the SessionEnd record's time or the first sighting of the gone session, so
+	// the wait is never shorter than HeldAnswerSessionReturnBound from the real
+	// end. Starting it over would report the same kept answer a second time.
 	if !c.known || (c.turnEnd != nil && c.turnEnd.After(cutoff)) {
 		return stamp, false
 	}

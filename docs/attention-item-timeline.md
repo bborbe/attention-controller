@@ -143,7 +143,7 @@ A card is listed when its session was POSITIVELY gone at that instant, by the re
 | no row, or a turn end not later than those | the later of `answered_at` and `session_returned_at` |
 | lookup failed, a turn was running (row without an end), or an end in the future | unknown — never backlog |
 
-The ledger's `ended_at` is the last recorded TURN end, not the session's end; for a session known to be gone it is the best lower bound. The same transaction corrects the wait starts: a gone card whose usable turn end is earlier than its stored `session_ended_at` — an earlier version's first sighting — or that has none, starts at the turn end; a listed card with neither starts at the instant of the decision, so a later return is visible. Every other card keeps what it has.
+The ledger's `ended_at` is the last recorded TURN end, not the session's end; for a session known to be gone it is the best lower bound. The same transaction corrects the wait starts: a gone card whose usable turn end is earlier than its stored `session_ended_at` — an earlier version's first sighting — or that has none, starts at the turn end; a listed card with neither starts at the instant of the decision, so a later return is visible. Every other card keeps what it has: a card the ledger cannot date stays in the wait it is already in, which an upgrade neither shortens nor starts over, and its loss is reported.
 
 A listed card closes `failed_closed` with no notice and one log line (`action=close_held_without_notice item=… reason=upgrade_backlog`), after the transcript check, and only while it still holds the same answer and its session has not returned since. Every other card, whatever its age, takes the normal 30-minute / 24-hour path.
 
