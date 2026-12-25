@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -109,6 +110,25 @@ type StoreEventSink struct {
 	// permissionDecisions reports whether the wrapper's permissions log already
 	// records a decision for a permission prompt whose park is gone.
 	permissionDecisions EventIngestPermissionDecider
+	// itemHistory remembers, per session+item id, whether an earlier record was
+	// seen and the latest close timestamp. A repeat identical ask's decision row
+	// must be newer than the previous prompt's close, or it is a stale row from
+	// that earlier ask (the hook writes the same item id for an identical
+	// command, so identity alone cannot tell the two asks apart).
+	itemHistoryMu sync.Mutex
+	itemHistory   map[string]permissionItemHistory
+}
+
+// permissionItemHistory is what the sink remembers about one event item id.
+type permissionItemHistory struct {
+	// records counts the open/close records observed for the item. One record is
+	// the ask being processed now; more means an earlier ask existed.
+	records int
+	// closeTS is the latest close timestamp observed (epoch seconds), 0 when no
+	// close was seen.
+	closeTS float64
+	// lastTS is the latest record timestamp observed, used to prune old entries.
+	lastTS float64
 }
 
 // eventIngestSessionRecordReader is the slice of the session-record store the
@@ -375,6 +395,7 @@ func NewEventIngestSink(
 // unbound card, which would invite an answer the delivery-time rebind could
 // attach to the wrong park.
 func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) error {
+	s.noteItemRecord(record, false)
 	answerMechanism := eventIngestAnswerMechanism[record.Kind]
 	if s.paneLessQuestion(ctx, record) {
 		park := s.wrapperQuestionPark(ctx, record)
@@ -557,6 +578,7 @@ func (s *StoreEventSink) recordPaneLessSuppression(record EventIngestRecord) {
 // possible. A close with no matching open item is a no-op: the item may already
 // have been closed by its producer, and that is not an error.
 func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) error {
+	s.noteItemRecord(record, true)
 	items, err := s.store.ReadBoard(ctx)
 	if err != nil {
 		return errors.Wrap(ctx, err, "read board failed")
@@ -1148,6 +1170,11 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 
 // permissionDecided reports whether the wrapper's permissions log already
 // records a decision for this permission prompt. A nil reader answers false.
+//
+// ⚠️ When an earlier record for the same item id was seen (an identical command
+// was asked before), a matching row must be newer than that prompt's close; if
+// no close was seen, the earlier prompt may still be open and the card is kept
+// (fail-closed). A first-seen ask has no earlier record to bound it.
 func (s *StoreEventSink) permissionDecided(
 	ctx context.Context,
 	record EventIngestRecord,
@@ -1155,7 +1182,82 @@ func (s *StoreEventSink) permissionDecided(
 	if s.permissionDecisions == nil {
 		return false
 	}
-	return s.permissionDecisions.Decided(ctx, record)
+	notBefore, ok := s.permissionNotBefore(record)
+	if !ok {
+		return false
+	}
+	return s.permissionDecisions.Decided(ctx, record, notBefore)
+}
+
+// permissionNotBefore returns the instant a matching decision row must not
+// predate: the previous identical prompt's close. ok is false when an earlier
+// record for this item id was seen but no close was (fail-closed).
+func (s *StoreEventSink) permissionNotBefore(record EventIngestRecord) (time.Time, bool) {
+	if record.SessionID == "" || record.ItemID == "" {
+		return time.Time{}, true
+	}
+	key := permissionItemKey(record)
+	s.itemHistoryMu.Lock()
+	history, seen := s.itemHistory[key]
+	s.itemHistoryMu.Unlock()
+	if !seen || (history.records <= 1 && history.closeTS == 0) {
+		// No earlier record for this item: this is a first ask.
+		return time.Time{}, true
+	}
+	if history.closeTS == 0 {
+		// An earlier record exists but no close was seen: the earlier prompt may
+		// still be open, so a matching row cannot be proven to be this ask's.
+		return time.Time{}, false
+	}
+	return time.Unix(0, int64(history.closeTS*float64(time.Second))), true
+}
+
+// noteItemRecord remembers an open or close record for its item id.
+func (s *StoreEventSink) noteItemRecord(record EventIngestRecord, closeRecord bool) {
+	if record.SessionID == "" || record.ItemID == "" {
+		return
+	}
+	key := permissionItemKey(record)
+	s.itemHistoryMu.Lock()
+	defer s.itemHistoryMu.Unlock()
+	if s.itemHistory == nil {
+		s.itemHistory = make(map[string]permissionItemHistory)
+	}
+	history := s.itemHistory[key]
+	history.records++
+	if record.TS != nil {
+		if *record.TS > history.lastTS {
+			history.lastTS = *record.TS
+		}
+		if closeRecord && *record.TS > history.closeTS {
+			history.closeTS = *record.TS
+		}
+	}
+	s.itemHistory[key] = history
+	if len(s.itemHistory) > permissionItemHistoryLimit {
+		s.pruneItemHistoryLocked()
+	}
+}
+
+// permissionItemHistoryLimit bounds the in-memory item history; past it, entries
+// older than permissionDecisionRetention are dropped.
+const permissionItemHistoryLimit = 4096
+
+// pruneItemHistoryLocked drops entries whose latest record is older than the
+// decision retention window.
+func (s *StoreEventSink) pruneItemHistoryLocked() {
+	cutoff := s.clock.Now().Time().Add(-permissionDecisionRetention).
+		UnixNano()
+	for key, history := range s.itemHistory {
+		if int64(history.lastTS*float64(time.Second)) < cutoff {
+			delete(s.itemHistory, key)
+		}
+	}
+}
+
+// permissionItemKey identifies one event item in the sink's history map.
+func permissionItemKey(record EventIngestRecord) string {
+	return record.SessionID + "\x00" + record.ItemID
 }
 
 // bindQuestionFromPark stamps the wrapper's request id and harness tool-use id

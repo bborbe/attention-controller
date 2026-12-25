@@ -77,14 +77,14 @@ var _ = Describe("PermissionDecisionLog", func() {
 		writeRow(decisionRow("ls -la", now))
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeTrue())
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeTrue())
 	})
 
 	It("matches a manager decision recorded after the ask", func() {
 		writeRow(decisionRow("ls -la", now.Add(30*time.Second)))
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeTrue())
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeTrue())
 	})
 
 	It("ignores an escalated row that carries no decision", func() {
@@ -94,7 +94,7 @@ var _ = Describe("PermissionDecisionLog", func() {
 		writeRow(row)
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeFalse(),
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeFalse(),
 			"an escalated prompt is still waiting for a manager, not decided")
 	})
 
@@ -102,7 +102,7 @@ var _ = Describe("PermissionDecisionLog", func() {
 		writeRow(decisionRow("ls -la", now))
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 
-		Expect(log.Decided(ctx, permissionRecord("rm -rf /tmp/x"))).To(BeFalse())
+		Expect(log.Decided(ctx, permissionRecord("rm -rf /tmp/x"), time.Time{})).To(BeFalse())
 	})
 
 	It("ignores a decision for another session", func() {
@@ -111,14 +111,14 @@ var _ = Describe("PermissionDecisionLog", func() {
 		writeRow(row)
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeFalse())
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeFalse())
 	})
 
 	It("ignores a decision recorded long before the ask", func() {
 		writeRow(decisionRow("ls -la", now.Add(-10*time.Minute)))
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeFalse())
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeFalse())
 	})
 
 	It("proves a cut command by the event's item id", func() {
@@ -128,7 +128,7 @@ var _ = Describe("PermissionDecisionLog", func() {
 		record := permissionRecord(command)
 
 		Expect(len([]rune(record.Detail))).To(Equal(attnlog.DetailLimit))
-		Expect(log.Decided(ctx, record)).To(BeTrue(),
+		Expect(log.Decided(ctx, record, time.Time{})).To(BeTrue(),
 			"the full command is proven against the event's dedup key, never a prefix")
 	})
 
@@ -138,17 +138,17 @@ var _ = Describe("PermissionDecisionLog", func() {
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 		other := "echo " + strings.Repeat("a", 4000) + "b"
 
-		Expect(log.Decided(ctx, permissionRecord(other))).To(BeFalse(),
+		Expect(log.Decided(ctx, permissionRecord(other), time.Time{})).To(BeFalse(),
 			"two commands sharing their first 4000 characters must not match")
 	})
 
 	It("reads a decision appended after the first read", func() {
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
 		record := permissionRecord("ls -la")
-		Expect(log.Decided(ctx, record)).To(BeFalse())
+		Expect(log.Decided(ctx, record, time.Time{})).To(BeFalse())
 
 		writeRow(decisionRow("ls -la", now))
-		Expect(log.Decided(ctx, record)).To(BeTrue(),
+		Expect(log.Decided(ctx, record, time.Time{})).To(BeTrue(),
 			"the reader tails the log and sees a row appended after its first read")
 	})
 
@@ -156,11 +156,11 @@ var _ = Describe("PermissionDecisionLog", func() {
 		long := "echo old " + strings.Repeat("x", 200)
 		writeRow(decisionRow(long, now))
 		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
-		Expect(log.Decided(ctx, permissionRecord(long))).To(BeTrue())
+		Expect(log.Decided(ctx, permissionRecord(long), time.Time{})).To(BeTrue())
 
 		Expect(os.WriteFile(path, nil, 0o600)).To(Succeed())
 		writeRow(decisionRow("ls -la", now))
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeTrue())
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeTrue())
 	})
 
 	It("answers not decided when the log file is missing", func() {
@@ -169,6 +169,30 @@ var _ = Describe("PermissionDecisionLog", func() {
 			libtime.NewCurrentDateTime(),
 		)
 
-		Expect(log.Decided(ctx, permissionRecord("ls -la"))).To(BeFalse())
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeFalse())
+	})
+
+	It("ignores a decision row older than the hook-write lag", func() {
+		writeRow(decisionRow("ls -la", now.Add(-3*time.Second)))
+		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
+
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeFalse(),
+			"a row recorded long before the ask belongs to an earlier identical prompt")
+	})
+
+	It("matches a decision row within the hook-write lag", func() {
+		writeRow(decisionRow("ls -la", now.Add(-1*time.Second)))
+		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
+
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), time.Time{})).To(BeTrue(),
+			"the wrapper decides before the hook writes its event line")
+	})
+
+	It("ignores a decision row recorded before the previous identical prompt's close", func() {
+		writeRow(decisionRow("ls -la", now.Add(-1*time.Second)))
+		log := pkg.NewPermissionDecisionLog(path, libtime.NewCurrentDateTime())
+
+		Expect(log.Decided(ctx, permissionRecord("ls -la"), now)).To(BeFalse(),
+			"a row older than the previous ask's close is a stale row from that ask")
 	})
 })

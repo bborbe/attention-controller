@@ -31,8 +31,10 @@ import (
 type EventIngestPermissionDecider interface {
 	// Decided reports whether a permission prompt was already decided by the
 	// wrapper (policy, manager, store, timeout or standing grant) at or after
-	// its ask.
-	Decided(ctx context.Context, record EventIngestRecord) bool
+	// its ask and, when notBefore is non-zero, at or after that instant (the
+	// close of the previous identical prompt, so a stale row from that earlier
+	// ask cannot suppress this one).
+	Decided(ctx context.Context, record EventIngestRecord, notBefore time.Time) bool
 }
 
 // PermissionLogEnv names the wrapper's permissions log, the same variable the
@@ -50,6 +52,17 @@ const permissionDecisionTailBytes = 8 << 20
 // being created: the bind only waits for asks younger than gateAskLag.
 const permissionDecisionRetention = time.Hour
 
+// permissionDecisionAskSkew is how far BEFORE the recorded ask a decision row
+// may sit and still belong to that ask.
+//
+// ⚠️ It is the hook-write lag, not gateAskSkew: the wrapper's permission tool
+// decides before the PermissionRequest hook process writes its event line, so
+// the recorded ask ts trails the decision. Measured over 262 policy-decided
+// rows (2026-12-23..25): worst -0.987 s, median -0.065 s. gateAskSkew (5 s)
+// was the park-registration window and let a stale row from an earlier
+// identical ask suppress a live prompt.
+const permissionDecisionAskSkew = 2 * time.Second
+
 // permissionDecisionRow is one line of `permissions.jsonl`, narrowed to the
 // fields the join reads. The log is written by claude-supervisor; the key set is
 // its `PermissionRecord` (see `pkg/permissions_log.go`).
@@ -63,8 +76,9 @@ type permissionDecisionRow struct {
 
 // NewPermissionDecisionLog creates a reader over the wrapper's permissions log.
 //
-// An empty path resolves SUPERVISOR_PERMISSION_LOG, then the supervisor's own
-// default `~/.local/state/claude-supervisor/permissions.jsonl`. A missing or
+// An empty path resolves SUPERVISOR_PERMISSION_LOG, then the supervisor's
+// default path under the user state directory (`XDG_STATE_HOME`, else
+// `.local/state`) — `claude-supervisor/permissions.jsonl`. A missing or
 // unreadable file answers "not decided" — the fail-closed direction that keeps
 // the card rather than dropping a real decision.
 func NewPermissionDecisionLog(
@@ -125,10 +139,13 @@ type permissionDecisionLog struct {
 }
 
 // Decided reports whether the permissions log already records a decision for
-// this permission event.
+// this permission event. notBefore, when non-zero, is the close of the previous
+// identical prompt: a row older than it belongs to that earlier ask and never
+// matches.
 func (l *permissionDecisionLog) Decided(
 	ctx context.Context,
 	record EventIngestRecord,
+	notBefore time.Time,
 ) bool {
 	if l.path == "" || record.Kind != "permission" || record.SessionID == "" ||
 		record.TS == nil || record.ItemID == "" {
@@ -155,7 +172,7 @@ func (l *permissionDecisionLog) Decided(
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for i := range l.rows {
-		if permissionDecisionMatches(l.rows[i], record, ask) {
+		if permissionDecisionMatches(l.rows[i], record, ask, notBefore) {
 			return true
 		}
 	}
@@ -252,6 +269,7 @@ func permissionDecisionMatches(
 	row permissionDecisionRow,
 	record EventIngestRecord,
 	ask time.Time,
+	notBefore time.Time,
 ) bool {
 	if row.Decision == nil || *row.Decision == "" {
 		return false
@@ -263,7 +281,12 @@ func permissionDecisionMatches(
 	if err != nil {
 		return false
 	}
-	if ts.Before(ask.Add(-gateAskSkew)) {
+	if ts.Before(ask.Add(-permissionDecisionAskSkew)) {
+		return false
+	}
+	// ⚠️ A row recorded before the previous identical prompt closed belongs to
+	// that earlier ask, not this one — never suppress on it.
+	if !notBefore.IsZero() && ts.Before(notBefore) {
 		return false
 	}
 	rawDetail := row.Tool + ": " + row.Key
