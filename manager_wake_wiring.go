@@ -91,6 +91,9 @@ func (a *application) attentionSink(
 			pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), sessionRecordWindow),
 		),
 		pkg.WithEventIngestTranscriptLocator(transcripts),
+		pkg.WithEventIngestPermissionDecider(
+			pkg.NewPermissionDecisionLog("", libtime.NewCurrentDateTime()),
+		),
 	)
 	a.addContextCrossingJob(
 		ctx, runner, store, sessionLedger, fleet, liveness, stateDir, contextDir,
