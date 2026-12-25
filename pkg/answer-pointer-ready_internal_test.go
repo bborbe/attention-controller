@@ -7,6 +7,7 @@ package pkg
 import (
 	"context"
 	stderrors "errors"
+	"time"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -159,6 +160,17 @@ var _ = Describe("pointer route through the store decorator chain", func() {
 		Expect(claim.AnswerID).To(Equal(answered.AnswerID))
 		Expect(job.pointerRouteOwns(ctx, *answered)).To(BeTrue(),
 			"a live claim through the decorator chain owns the answer")
+
+		stale := *answered
+		stale.AnswerID = AnswerID("answer-2")
+		Expect(job.pointerRouteOwns(ctx, stale)).To(BeFalse(),
+			"a claim on an older answer generation does not own a newer one")
+
+		now := clock.Now()
+		clock.SetNow(now.Add(libtime.Duration(AnswerClaimLeaseTTL + time.Minute)))
+		Expect(job.pointerRouteOwns(ctx, *answered)).To(BeFalse(),
+			"an expired claim lease does not own the answer")
+		clock.SetNow(now)
 
 		_, err = raw.ConsumeAnswer(ctx, answered.ItemID, answered.AnswerID, grant.Claim.ClaimToken)
 		Expect(err).To(BeNil())

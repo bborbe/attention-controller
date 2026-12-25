@@ -118,6 +118,25 @@ var _ = Describe("pane carrier dtach enter-never-sent path", func() {
 		Expect(writer.sends[2]).To(Equal(dtachSent{socket: socket, text: "\r"}))
 	})
 
+	It("does not prove non-delivery when the Enter guard refuses after an Enter was sent", func() {
+		// The first Enter is sent and the pane then shows other text: attempt 2's
+		// guard refuses, but an Enter already went out — the answer may be in the
+		// session, so the marker must stay uncertain.
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("some other text")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no Enter sent"))
+		Expect(delivery.PendingEnterProven).To(BeFalse())
+		Expect(delivery.PendingLine).NotTo(BeEmpty())
+		Expect(writer.sends).To(HaveLen(2), "the line and one Enter")
+	})
+
 	It("keeps the pending line uncertain after a draw timeout and never retypes", func() {
 		// The draw wait never sees the text in the composer: the line may still
 		// be in the pane, so the next attempt must stay uncertain, not clear the

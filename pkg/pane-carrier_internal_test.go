@@ -867,7 +867,28 @@ var _ = Describe("pane carrier", func() {
 			Expect(writer.sent).To(BeEmpty())
 		})
 
-		It("stays uncertain when the composer was unreadable at the Enter guard", func() {
+		It("does not prove non-delivery when the Enter guard refuses on a later attempt", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			// The first Enter is swallowed and the pane then shows other text:
+			// attempt 2's guard refuses, but an Enter was already sent.
+			writer.swallowEnter = true
+			writer.flipAfterSends = 1
+			writer.flipState = ComposerBusy
+			writer.flipLine = "other text"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(delivery.PendingEnterProven).To(BeFalse(),
+				"an Enter was already sent — the answer may be in the session")
+			Expect(delivery.PendingLine).NotTo(BeEmpty())
+		})
+
+		It("stays uncertain when the composer is unreadable at the Enter guard", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
 			delivery.PendingAt = 50
@@ -875,12 +896,10 @@ var _ = Describe("pane carrier", func() {
 			// The composer cannot be read at the Enter guard: no proof the line
 			// is not in the pane, so PendingEnterProven must stay false.
 			writer.composer[7] = ComposerUnknown
-			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
 			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
 			Expect(delivery.PendingEnterProven).To(BeFalse())
-			Expect(delivery.PendingLine).NotTo(BeEmpty(),
-				"the marker stays so the next attempt stays uncertain")
-			Expect(reason).NotTo(BeEmpty())
 		})
 
 		It("retries the Enter when the first Enter send fails", func() {

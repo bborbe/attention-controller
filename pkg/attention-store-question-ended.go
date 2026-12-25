@@ -159,8 +159,7 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 // already committed before the close is honoured and the card stays open (a
 // read-then-close in the reconciler would have closed it failed_closed). It
 // does not stop a claim that arrives AFTER this transaction commits —
-// ClaimAnswer does not reject a closed card — but that claim finds the card
-// closed and no answer left to deliver. It otherwise behaves exactly like
+// ClaimAnswer does not reject a closed card. It otherwise behaves exactly like
 // CloseUndeliveredQuestionEnded.
 func (a *attentionStore) CloseUndeliveredPointerFallback(
 	ctx context.Context,

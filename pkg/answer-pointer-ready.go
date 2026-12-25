@@ -24,9 +24,10 @@ import (
 // that is not owned by another route.
 //
 // ⚠️ Permission cards are released by their own hook, command-approval cards are
-// consumed by the approve-run helper, hidden answers carry nothing to read, and
-// a headless worker has no Stop hook — all four are excluded here and again by
-// the hook's own pointable().
+// consumed by the approve-run helper, approved compact cards are executed by the
+// compact trio, hidden answers carry nothing to read, a headless worker has no
+// Stop hook, and a `sent_unrecorded` answer may already be in the session — all
+// excluded here (the hook re-checks the first four in its own pointable()).
 func PointerReady(item Item) bool {
 	if item.State != OpenState || item.AnsweredAt == nil || item.AnswerID == "" {
 		return false

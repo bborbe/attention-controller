@@ -867,12 +867,13 @@ func (c *paneCarrier) submit(
 				"carrier=enter-guard pane=%d attempt=%d state=%s live=%t want_len=%d rows=%q",
 				pane, attempt, obs.State, obs.Live, len(line), obs.Rows,
 			)
-			// ⚠️ Only a live, readable composer that does not hold the line proves
-			// the line was never submitted (no Enter was sent). An unreadable or
-			// stale composer proves nothing — leave PendingEnterProven false so the
-			// next attempt stays uncertain and never retypes a duplicate.
-			delivery.PendingEnterProven = obs.State != ComposerUnknown && obs.Live &&
-				!composerHoldsLine(obs, line)
+			// ⚠️ Only a live, readable composer that does not hold the line on the
+			// FIRST attempt proves the line was never submitted (no Enter was sent
+			// yet). After an Enter was sent (attempt 2+) the answer may already be
+			// in the session: leave PendingEnterProven false. An unreadable or
+			// stale composer proves nothing either.
+			delivery.PendingEnterProven = attempt == 1 &&
+				obs.State != ComposerUnknown && obs.Live && !composerHoldsLine(obs, line)
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 				") — no Enter sent, delivery uncertain"

@@ -467,9 +467,9 @@ func composerRows(lines []string, composerAt int) []string {
 // spaces and non-breaking spaces (U+00A0).
 const composerPadding = " \u00a0"
 
-// composerHintPrefix is the leading glyph of the TUI's own mode hint rows,
+// composerHintPrefix is the leading text of the TUI's own mode hint rows,
 // e.g. `⏵⏵ auto mode on (shift+tab to cycle)`.
-const composerHintPrefix = "⏵⏵"
+const composerHintPrefix = "⏵⏵ auto mode on"
 
 // isComposerHintRow reports whether a row is one of the TUI's own hint rows.
 func isComposerHintRow(row string) bool {

@@ -8,6 +8,7 @@ import (
 	"context"
 
 	libboltkv "github.com/bborbe/boltkv"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -88,19 +89,25 @@ var _ = Describe("CloseUndeliveredPointerFallback", func() {
 			"a claimed answer is left to the pointer route")
 	})
 
-	It("refuses the close when a consumption receipt exists", func() {
-		grant, err := store.ClaimAnswer(ctx, item.ItemID, answer.AnswerID, sessionID)
-		Expect(err).To(BeNil())
-		_, err = store.ConsumeAnswer(
-			ctx, item.ItemID, answer.AnswerID, grant.Claim.ClaimToken,
-		)
+	It("refuses the close when a consumption receipt exists for the current answer", func() {
+		// Write the receipt directly on the still-open held card: a real
+		// ConsumeAnswer settles the card, which would make the close a no-op for
+		// a different reason (vacuous spec).
+		err := store.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+			return store.writeConsumption(ctx, tx, AnswerConsumption{
+				ItemID:     item.ItemID,
+				AnswerID:   answer.AnswerID,
+				Carrier:    AnswerConsumedByClaim,
+				ConsumedAt: clock.Now(),
+			})
+		})
 		Expect(err).To(BeNil())
 
 		got, err := store.CloseUndeliveredPointerFallback(
 			ctx, item.ItemID, QuestionClosedCloseReason, answer.AnsweredAt,
 		)
 		Expect(err).To(BeNil())
-		Expect(got.State).NotTo(Equal(ClosedState),
+		Expect(got.State).To(Equal(OpenState),
 			"a consumed answer is never closed failed_closed")
 	})
 })
