@@ -76,6 +76,7 @@ func (a *application) attentionSink(
 	contextDir string,
 	wrapper pkg.ClaudeWrapperClient,
 	sessionRecords pkg.SessionRecordStore,
+	sessionRecordWindow libtime.Duration,
 	transcripts pkg.TranscriptReader,
 ) pkg.EventIngestSink {
 	fleet := fleetManagerRegistryOrNil()
@@ -83,6 +84,12 @@ func (a *application) attentionSink(
 		store, sessionLedger, stateDir, fleet,
 		pkg.WithEventIngestGateProber(wrapper),
 		pkg.WithEventIngestSessionRecordReader(sessionRecords),
+		// The same freshness window the reconciler reads: a live record that
+		// still names the question open keeps a SupersededByNewItem close from
+		// ending the card.
+		pkg.WithEventIngestSessionRecordProjector(
+			pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), sessionRecordWindow),
+		),
 		pkg.WithEventIngestTranscriptLocator(transcripts),
 	)
 	a.addContextCrossingJob(
