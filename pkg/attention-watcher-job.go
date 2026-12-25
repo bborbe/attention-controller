@@ -1123,6 +1123,12 @@ func (j *attentionWatcherJob) deliver(
 		return
 	}
 	delivery := j.deliveryFor(item, sessionID, report)
+	// ⚠️ The session may already have READ this answer through the Stop-hook
+	// pointer's `attention-ask poll <id>`: settle on the transcript's poll
+	// ANSWERED result and type nothing (see settlePointerPoll).
+	if j.settlePointerPoll(ctx, item, sessionID) {
+		return
+	}
 	// ⚠️ A persisted submit intent with NO recorded outcome is reconciled BEFORE
 	// any resend: the transcript decides delivered (settle, no keystroke) or not
 	// delivered (recorded first, then the resend proceeds). See SC6.

@@ -282,6 +282,15 @@ type fakeTranscriptReader struct {
 	pendingToolInput map[string]PendingToolInput
 	// lastEntrypoint scripts the transcript's last entrypoint, keyed by session.
 	lastEntrypoint map[string]string
+	// pollAnswered scripts the pointer-poll read: a session absent from the map
+	// has no poll ANSWERED result in its transcript.
+	pollAnswered map[string]bool
+}
+
+// PollAnswered reports the scripted pointer-poll read, or false for a session
+// absent from the map — the fail-closed direction the real reader takes.
+func (f *fakeTranscriptReader) PollAnswered(sessionID string, _ string, _ time.Time) bool {
+	return f.pollAnswered[sessionID]
 }
 
 // LastEntrypoint reports the scripted entrypoint, or ("", false) for a session
