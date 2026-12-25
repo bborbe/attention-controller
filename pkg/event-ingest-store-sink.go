@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -106,6 +107,28 @@ type StoreEventSink struct {
 	transcripts eventIngestTranscriptLocator
 	// toolUseIDs is the test seam replacing the transcript lookup.
 	toolUseIDs eventIngestToolUseIDResolver
+	// permissionDecisions reports whether the wrapper's permissions log already
+	// records a decision for a permission prompt whose park is gone.
+	permissionDecisions EventIngestPermissionDecider
+	// itemHistory remembers, per session+item id, whether an earlier record was
+	// seen and the latest close timestamp. A repeat identical ask's decision row
+	// must be newer than the previous prompt's close, or it is a stale row from
+	// that earlier ask (the hook writes the same item id for an identical
+	// command, so identity alone cannot tell the two asks apart).
+	itemHistoryMu sync.Mutex
+	itemHistory   map[string]permissionItemHistory
+}
+
+// permissionItemHistory is what the sink remembers about one event item id.
+type permissionItemHistory struct {
+	// records counts the open/close records observed for the item. One record is
+	// the ask being processed now; more means an earlier ask existed.
+	records int
+	// closeTS is the latest close timestamp observed (epoch seconds), 0 when no
+	// close was seen.
+	closeTS float64
+	// lastTS is the latest record timestamp observed, used to prune old entries.
+	lastTS float64
 }
 
 // eventIngestSessionRecordReader is the slice of the session-record store the
@@ -302,6 +325,26 @@ func (o eventIngestToolUseIDOption) applyStoreEventSinkOption(sink *StoreEventSi
 	}
 }
 
+// WithEventIngestPermissionDecider attaches the reader that reports whether the
+// wrapper's permissions log already records a decision for a permission prompt.
+// A nil decider leaves every permission card published, the pre-change
+// behaviour.
+func WithEventIngestPermissionDecider(
+	decider EventIngestPermissionDecider,
+) StoreEventSinkOption {
+	return eventIngestPermissionDeciderOption{decider: decider}
+}
+
+type eventIngestPermissionDeciderOption struct {
+	decider EventIngestPermissionDecider
+}
+
+func (o eventIngestPermissionDeciderOption) applyStoreEventSinkOption(sink *StoreEventSink) {
+	if sink.permissionDecisions == nil && o.decider != nil {
+		sink.permissionDecisions = o.decider
+	}
+}
+
 func (o eventIngestSessionRecordOption) applyStoreEventSinkOption(sink *StoreEventSink) {
 	if sink.sessionRecords == nil && o.reader != nil {
 		sink.sessionRecords = o.reader
@@ -352,6 +395,7 @@ func NewEventIngestSink(
 // unbound card, which would invite an answer the delivery-time rebind could
 // attach to the wrong park.
 func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) error {
+	s.noteItemRecord(record, false)
 	answerMechanism := eventIngestAnswerMechanism[record.Kind]
 	if s.paneLessQuestion(ctx, record) {
 		park := s.wrapperQuestionPark(ctx, record)
@@ -361,7 +405,19 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 		}
 		answerMechanism = PermissionAnswerMechanism
 	}
-	request := s.pushRequest(ctx, record, answerMechanism)
+	request, decided := s.pushRequest(ctx, record, answerMechanism)
+	if decided {
+		// The wrapper's permissions log already records a decision for this
+		// prompt (the policy or a manager answered it before the card existed).
+		// Publishing a card would wake someone for a decision that is over, so
+		// the event is consumed without one.
+		glog.V(2).Infof(
+			"job=attention-watcher action=ingest_skip_decided item=%s kind=%s",
+			record.ItemID,
+			record.Kind,
+		)
+		return nil
+	}
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
 	}
@@ -522,6 +578,7 @@ func (s *StoreEventSink) recordPaneLessSuppression(record EventIngestRecord) {
 // possible. A close with no matching open item is a no-op: the item may already
 // have been closed by its producer, and that is not an error.
 func (s *StoreEventSink) Close(ctx context.Context, record EventIngestRecord) error {
+	s.noteItemRecord(record, true)
 	items, err := s.store.ReadBoard(ctx)
 	if err != nil {
 		return errors.Wrap(ctx, err, "read board failed")
@@ -740,11 +797,15 @@ func (s *StoreEventSink) sessionEndedAt(record EventIngestRecord) *libtime.DateT
 }
 
 // pushRequest maps one record onto the store's schema.
+//
+// decided is true when the wrapper's permissions log already records a decision
+// for this permission prompt: the caller consumes the event without publishing
+// a card.
 func (s *StoreEventSink) pushRequest(
 	ctx context.Context,
 	record EventIngestRecord,
 	answerMechanism AnswerMechanism,
-) PushRequest {
+) (PushRequest, bool) {
 	// ⚠️ The manager kind applies to CLOSER questions only. A permission gate is
 	// tiered by the permission-tier classifier, and relabelling a manager's
 	// permission card `manager` would change the board's manager-kind view for a
@@ -819,7 +880,7 @@ func (s *StoreEventSink) pushRequest(
 	if record.Kind == "question" && answerMechanism == PermissionAnswerMechanism {
 		request.AskTool = AskUserQuestionTool
 	}
-	s.bindGateRequestID(ctx, record, &request)
+	decided := s.bindGateRequestID(ctx, record, &request)
 	// ⚠️ A headless permission card whose park did not match at creation is
 	// HELD: its prompt is queued behind another permission prompt of the same
 	// session, so no answer can be bound to it until its own park registers.
@@ -828,7 +889,7 @@ func (s *StoreEventSink) pushRequest(
 		request.RequestID == "" && request.WorkerMode == HeadlessWorkerMode {
 		request.GateHeld = true
 	}
-	return request
+	return request, decided
 }
 
 // gateAskSkew is how far a park may PREDATE the event's own ask time and still
@@ -874,13 +935,15 @@ func (s *StoreEventSink) bindGateRequestID(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
-) {
+) bool {
 	// ⚠️ One deadline shared by both binds: the wrapper probe and the tab
 	// record re-read run in sequence on the serial ingest pass, so separate
 	// windows would hold it for up to twice gateBindRetryBound on an event whose
 	// park and record are both absent.
 	deadline := s.clock.Now().Time().Add(gateBindRetryBound)
-	s.bindGateRequestIDFromWrapper(ctx, record, request, deadline)
+	if s.bindGateRequestIDFromWrapper(ctx, record, request, deadline) {
+		return true
+	}
 	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" &&
 		request.WorkerMode == HeadlessWorkerMode {
 		// ⚠️ Only a WRAPPER-MANAGED headless permission card resolves its exact
@@ -896,6 +959,7 @@ func (s *StoreEventSink) bindGateRequestID(
 	if request.QuestionID == "" {
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
+	return false
 }
 
 // bindQuestionIDFromRecord stamps the question id a tab session's record
@@ -1032,12 +1096,18 @@ const gateBindRetryBound = 15 * time.Second
 
 // bindGateRequestIDFromWrapper stamps the wrapper's pending-request id and the
 // harness tool-use id on the request from the wrapper's own park state.
+//
+// decided is true when the wrapper answered and its permissions log already
+// records a decision for this prompt — the prompt is over, so no card may be
+// created. An unreachable wrapper, a nil prober, or a park that belongs to a
+// different ask never sets it: a card is only dropped on positive evidence that
+// the prompt was decided.
 func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
 	deadline time.Time,
-) {
+) bool {
 	// The harness's own id for the gated call is the question's stable id, and
 	// it is the same value the session record carries as `question.id`
 	// (`docs/session-record.md` § The question id). It is stamped for EVERY kind
@@ -1052,12 +1122,12 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		request.QuestionID = closerQuestionID(record.SessionID, *record.TS)
 	}
 	if request.AnswerMechanism != PermissionAnswerMechanism || s.prober == nil {
-		return
+		return false
 	}
 	for {
 		state, session := s.prober.Probe(ctx, record.SessionID)
 		if state != WrapperProbeOK || session == nil {
-			return
+			return false
 		}
 		// The wrapper's own statement about the session is a declaration, not a
 		// guess: stamp it whenever the wrapper knows the session at all, so the
@@ -1065,7 +1135,22 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// cannot be bound.
 		s.stampWorkerMode(session, request)
 		if bindQuestionFromPark(record, request, session.Question) {
-			return
+			return false
+		}
+		// ⚠️ Suppress ONLY when the wrapper holds NO park at all: a prompt
+		// queued behind another park has not registered its own park yet, so it
+		// cannot have been decided — a permissions-log row matching its command
+		// is a STALE row from an earlier identical ask, not proof of this one.
+		// An unreadable question field is treated the same way: we cannot tell
+		// whether a park is held, so the card is kept (fail-closed). When the
+		// wrapper holds no park, a decision row for this exact prompt proves the
+		// policy or a manager already decided it — no park will ever appear, so
+		// the card is suppressed and the retry sleep is skipped (which also
+		// stops the 15 s bind wait that would delay every later card in the
+		// serial ingest pass).
+		if session.Question == nil && !session.QuestionUnreadable &&
+			s.permissionDecided(ctx, record) {
+			return true
 		}
 		// The park may still be registering — the wrapper's permission tool
 		// registers it right after the hook event — so re-probe for a short
@@ -1073,14 +1158,106 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// no ask time, has no park to wait for.
 		if !gateBindRetryWorthwhile(record, s.clock.Now().Time()) ||
 			!s.clock.Now().Time().Before(deadline) || ctx.Err() != nil {
-			return
+			return false
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(gateBindRetryInterval):
 		}
 	}
+}
+
+// permissionDecided reports whether the wrapper's permissions log already
+// records a decision for this permission prompt. A nil reader answers false.
+//
+// ⚠️ When an earlier record for the same item id was seen (an identical command
+// was asked before), a matching row must be newer than that prompt's close; if
+// no close was seen, the earlier prompt may still be open and the card is kept
+// (fail-closed). A first-seen ask has no earlier record to bound it.
+func (s *StoreEventSink) permissionDecided(
+	ctx context.Context,
+	record EventIngestRecord,
+) bool {
+	if s.permissionDecisions == nil {
+		return false
+	}
+	notBefore, ok := s.permissionNotBefore(record)
+	if !ok {
+		return false
+	}
+	return s.permissionDecisions.Decided(ctx, record, notBefore)
+}
+
+// permissionNotBefore returns the instant a matching decision row must not
+// predate: the previous identical prompt's close. ok is false when an earlier
+// record for this item id was seen but no close was (fail-closed).
+func (s *StoreEventSink) permissionNotBefore(record EventIngestRecord) (time.Time, bool) {
+	if record.SessionID == "" || record.ItemID == "" {
+		return time.Time{}, true
+	}
+	key := permissionItemKey(record)
+	s.itemHistoryMu.Lock()
+	history, seen := s.itemHistory[key]
+	s.itemHistoryMu.Unlock()
+	if !seen || (history.records <= 1 && history.closeTS == 0) {
+		// No earlier record for this item: this is a first ask.
+		return time.Time{}, true
+	}
+	if history.closeTS == 0 {
+		// An earlier record exists but no close was seen: the earlier prompt may
+		// still be open, so a matching row cannot be proven to be this ask's.
+		return time.Time{}, false
+	}
+	return time.Unix(0, int64(history.closeTS*float64(time.Second))), true
+}
+
+// noteItemRecord remembers an open or close record for its item id.
+func (s *StoreEventSink) noteItemRecord(record EventIngestRecord, closeRecord bool) {
+	if record.SessionID == "" || record.ItemID == "" {
+		return
+	}
+	key := permissionItemKey(record)
+	s.itemHistoryMu.Lock()
+	defer s.itemHistoryMu.Unlock()
+	if s.itemHistory == nil {
+		s.itemHistory = make(map[string]permissionItemHistory)
+	}
+	history := s.itemHistory[key]
+	history.records++
+	if record.TS != nil {
+		if *record.TS > history.lastTS {
+			history.lastTS = *record.TS
+		}
+		if closeRecord && *record.TS > history.closeTS {
+			history.closeTS = *record.TS
+		}
+	}
+	s.itemHistory[key] = history
+	if len(s.itemHistory) > permissionItemHistoryLimit {
+		s.pruneItemHistoryLocked()
+	}
+}
+
+// permissionItemHistoryLimit bounds the in-memory item history; past it, entries
+// older than permissionDecisionRetention are dropped.
+const permissionItemHistoryLimit = 4096
+
+// pruneItemHistoryLocked drops entries whose latest record is older than the
+// decision retention window.
+func (s *StoreEventSink) pruneItemHistoryLocked() {
+	cutoff := s.clock.Now().Time().Add(-permissionDecisionRetention).
+		UnixNano()
+	for key, history := range s.itemHistory {
+		if int64(history.lastTS*float64(time.Second)) < cutoff {
+			delete(s.itemHistory, key)
+		}
+	}
+}
+
+// permissionItemKey identifies one event item in the sink's history map.
+func permissionItemKey(record EventIngestRecord) string {
+	return record.SessionID + "\x00" + record.ItemID
 }
 
 // bindQuestionFromPark stamps the wrapper's request id and harness tool-use id
