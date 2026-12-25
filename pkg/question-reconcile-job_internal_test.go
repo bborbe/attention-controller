@@ -440,6 +440,36 @@ var _ = Describe("questionReconcileJob", func() {
 		), "moved-on wins over the transcript evidence")
 	})
 
+	// ⚠️ Regression: a pointer-ready held card PAST the 2 h pointer fallback with
+	// a moved-on record must still close with MovedOnCloseReason — the fallback
+	// must not close it first as question_closed.
+	It("keeps the moved-on reason past the 2 h pointer fallback when the transcript shows the question ended", func() {
+		writeRecord(SessionRecord{
+			SessionID: sessionID,
+			Activity:  IdleSessionRecordActivity,
+			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
+		})
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now().Add(
+			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
+		)
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+		movedOnJob := job(writeClock)
+		movedOnJob.questionEnded = scriptedQuestionEnded{
+			reason: QuestionEndedCloseReason,
+			ended:  true,
+		}
+
+		movedOnJob.cycle(ctx)
+
+		Expect(store.closedUndelivered).To(HaveKeyWithValue(
+			ItemID("card-1"), MovedOnCloseReason,
+		), "moved-on wins over the 2 h fallback")
+	})
+
 	// The transcript arm's pointer-ready branch: when only the transcript shows
 	// the question ended (the record still shows it open), the pointer-ready held
 	// card stays open for the Stop-hook pointer.

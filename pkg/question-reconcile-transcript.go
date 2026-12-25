@@ -44,6 +44,20 @@ func (j *questionReconcileJob) reconcileSessionEndedHeld(
 	return true, false
 }
 
+// reconcileTranscriptPointer runs the pointer-ready branch of the transcript
+// arm: a moved-on record falls through to reconcile() so it closes with
+// MovedOnCloseReason (never as question_closed from the 2 h fallback), every
+// other pointer-ready held card runs the 2 h pointer fallback.
+func (j *questionReconcileJob) reconcileTranscriptPointer(
+	ctx context.Context,
+	item Item,
+) (bool, bool) {
+	if j.recordSaysMovedOn(ctx, item) {
+		return false, false
+	}
+	return j.reconcilePointerFallback(ctx, item)
+}
+
 // reconcileTranscriptEnded closes an open question card whose question is
 // provably over by the transcript evidence: the session's transcript holds a
 // tool_result for the card's AskUserQuestion call, or the session is
@@ -77,11 +91,9 @@ func (j *questionReconcileJob) reconcileTranscriptEnded(
 		// ⚠️ A pointer-ready held answer is delivered by the Stop-hook pointer at
 		// the turn boundary — the transcript evidence that the question ended IS
 		// that boundary — so it stays open here instead of closing failed_closed.
-		// The 2 h pointer fallback closes it when no hook ever claims it; it
-		// falls through to reconcile() (candidate=false) so a moved-on record
-		// still closes it with MovedOnCloseReason.
+		// The 2 h pointer fallback closes it when no hook ever claims it.
 		if PointerReady(item) {
-			return j.reconcilePointerFallback(ctx, item)
+			return j.reconcileTranscriptPointer(ctx, item)
 		}
 		closedItem, err := j.store.CloseUndeliveredQuestionEnded(
 			ctx, item.ItemID, reason, item.AnsweredAt,

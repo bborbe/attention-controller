@@ -509,6 +509,26 @@ func closeReasonForRecord(item Item, read SessionRecordRead) CloseReason {
 	return reason
 }
 
+// recordSaysMovedOn reports whether the session record closes this card's
+// question moved-on (the operator's own newer prompt). The transcript arm
+// checks it so the moved_on close in reconcile() is never shadowed by the 2 h
+// pointer fallback closing the card as question_closed first.
+func (j *questionReconcileJob) recordSaysMovedOn(ctx context.Context, item Item) bool {
+	if j.records == nil || j.projector == nil || item.QuestionID == "" {
+		return false
+	}
+	record, ok, err := j.records.Get(ctx, string(item.ProducerID))
+	if err != nil || !ok {
+		return false
+	}
+	read := j.projector.Project(record)
+	if !read.Live {
+		return false
+	}
+	return read.Closed != nil && read.Closed.QuestionID == item.QuestionID &&
+		read.Closed.By == "moved-on"
+}
+
 // heldCardCloseAction decides whether a held card closes on the record's
 // verdict. A moved-on card closes with its reason; a pointer-ready held card
 // stays OPEN — the Stop-hook pointer delivers it at the turn boundary, the turn
