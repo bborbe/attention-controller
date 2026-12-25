@@ -56,8 +56,9 @@ const (
 	// because the held answer was delivered — the loss the notice warned about
 	// did not happen.
 	AnswerDeliveredCloseReason CloseReason = "answer_delivered"
-	// NoticeGroupedCloseReason is a per-item undelivered-answer notice retired
-	// because one grouped notice reports every undelivered answer.
+	// NoticeGroupedCloseReason is an undelivered-answer notice replaced by the
+	// current grouped one: a per-item notice of an earlier version, or a grouped
+	// one that was flagged or hidden when a new undelivered answer arrived.
 	NoticeGroupedCloseReason CloseReason = "notice_grouped"
 )
 

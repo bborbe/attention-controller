@@ -50,9 +50,33 @@ func (a *attentionStore) openNoticeGroup(ctx context.Context, tx libkv.Tx) (*Ite
 	return group, nil
 }
 
+// noticeSetAside reports whether the operator took the notice off their board
+// without acknowledging it.
+func noticeSetAside(group Item) bool {
+	return group.FlaggedAt != nil || group.HiddenAt != nil
+}
+
+// unreportedMembers returns the members that tell the operator something the
+// notice does not say yet: a card it does not hold, or a kept answer now lost.
+func unreportedMembers(reported, members UndeliveredMembers) UndeliveredMembers {
+	var result UndeliveredMembers
+	for _, member := range members {
+		index := reported.Index(member.ItemID)
+		if index < 0 || (reported[index].Stage == KeptUndeliveredStage &&
+			member.Stage == LostUndeliveredStage) {
+			result = append(result, member)
+		}
+	}
+	return result
+}
+
 // addNoticeMembers adds the members to the open grouped notice, or moves the
 // ones it already holds to their new stage. It creates the notice when none is
 // open.
+//
+// ⚠️ A flagged or hidden notice is not on the operator's board, so news added to
+// it would never be seen. It is closed like an acknowledged one, keeping its
+// flag, and the news goes to a new notice.
 func (a *attentionStore) addNoticeMembers(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -68,6 +92,16 @@ func (a *attentionStore) addNoticeMembers(
 	group, err := a.openNoticeGroup(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if group != nil && noticeSetAside(*group) {
+		if unreported := unreportedMembers(
+			group.UndeliveredMembers, members,
+		); len(unreported) > 0 {
+			if err := a.closeNoticeGroup(ctx, tx, group, now, NoticeGroupedCloseReason); err != nil {
+				return err
+			}
+			group, members = nil, unreported
+		}
 	}
 	if group == nil {
 		return a.createNoticeGroup(ctx, tx, now, members)
@@ -156,6 +190,17 @@ func (a *attentionStore) removeNoticeMember(
 		return a.putNoticeGroup(ctx, tx, group, members)
 	}
 	group.UndeliveredMembers = nil
+	return a.closeNoticeGroup(ctx, tx, group, now, reason)
+}
+
+// closeNoticeGroup closes the grouped notice.
+func (a *attentionStore) closeNoticeGroup(
+	ctx context.Context,
+	tx libkv.Tx,
+	group *Item,
+	now libtime.DateTime,
+	reason CloseReason,
+) error {
 	group.State = ClosedState
 	group.ClosedAt = &now
 	group.CloseReason = reason
@@ -163,8 +208,8 @@ func (a *attentionStore) removeNoticeMember(
 		return errors.Wrap(ctx, err, "close undelivered notice failed")
 	}
 	glog.V(2).Infof(
-		"job=attention-store action=undelivered_notice_closed item=%s notice=%s reason=%s",
-		itemID, group.ItemID, reason,
+		"job=attention-store action=undelivered_notice_closed notice=%s reason=%s",
+		group.ItemID, reason,
 	)
 	return nil
 }
@@ -172,9 +217,9 @@ func (a *attentionStore) removeNoticeMember(
 // moveNoticeMemberToLost records on the grouped notice that a card closed
 // without its answer arriving.
 //
-// ⚠️ A card the open notice already holds is always moved, eligible or not: a
-// card hidden during its wait must not leave "your answer is kept" standing. A
-// card it does not hold joins only when eligible.
+// ⚠️ An ineligible card is no news, but one the open notice already holds is
+// still updated in place: a card hidden during its wait must not leave "your
+// answer is kept" standing.
 func (a *attentionStore) moveNoticeMemberToLost(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -183,16 +228,16 @@ func (a *attentionStore) moveNoticeMemberToLost(
 	lastRefusal string,
 	now libtime.DateTime,
 ) error {
-	if !undeliveredNoticeEligible(*item) {
-		group, err := a.openNoticeGroup(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if group == nil || group.UndeliveredMembers.Index(item.ItemID) < 0 {
-			return nil
-		}
+	member := undeliveredMemberOf(*item, LostUndeliveredStage, reason, lastRefusal, now)
+	if undeliveredNoticeEligible(*item) {
+		return a.addNoticeMembers(ctx, tx, now, UndeliveredMembers{member})
 	}
-	return a.addNoticeMembers(ctx, tx, now, UndeliveredMembers{
-		undeliveredMemberOf(*item, LostUndeliveredStage, reason, lastRefusal, now),
-	})
+	group, err := a.openNoticeGroup(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if group == nil || group.UndeliveredMembers.Index(item.ItemID) < 0 {
+		return nil
+	}
+	return a.putNoticeGroup(ctx, tx, group, group.UndeliveredMembers.With(member))
 }

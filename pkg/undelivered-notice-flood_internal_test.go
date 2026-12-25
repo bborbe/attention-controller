@@ -32,13 +32,13 @@ func (s *recordingReconcileStore) PrepareUndeliveredNotices(_ context.Context) (
 	return false, nil
 }
 
-// scriptedSessionEnds answers the ledger's `ended_at` per session.
+// scriptedSessionEnds answers the last recorded turn end per session.
 type scriptedSessionEnds struct {
 	ends map[string]libtime.DateTime
 	err  error
 }
 
-func (s *scriptedSessionEnds) SessionEndedAt(
+func (s *scriptedSessionEnds) LastTurnEndedAt(
 	_ context.Context,
 	sessionID string,
 ) (*libtime.DateTime, error) {
@@ -93,7 +93,7 @@ func newFloodWorld() *floodWorld {
 func (w *floodWorld) start() {
 	w.store = NewAttentionStore(
 		w.db, NewItemIDGenerator(), w.live, w.clock, libtime.Duration(15*time.Minute),
-		WithSessionEndLookup(w.ends), WithTranscriptLineReader(w.reader),
+		WithLastTurnEndLookup(w.ends), WithTranscriptLineReader(w.reader),
 	)
 }
 
@@ -346,7 +346,7 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 
 	BeforeEach(func() { w = newFloodWorld() })
 
-	It("starts the wait at the ledger end", func() {
+	It("starts the wait at the first sighting, not at the last recorded turn end", func() {
 		w.pass(-time.Minute) // the version runs before the card is answered
 		item := w.question(0, floodSession(1))
 		w.ends.ends[floodSession(1)] = w.at(10 * time.Minute)
@@ -354,17 +354,20 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 		w.pass(39 * time.Minute)
 		Expect(w.get(item.ItemID).SessionEndedAt).NotTo(BeNil())
 		Expect(w.get(item.ItemID).SessionEndedAt.Time()).To(
-			BeTemporally("==", w.at(10*time.Minute).Time()))
+			BeTemporally("==", w.at(39*time.Minute).Time()))
+		w.pass(68 * time.Minute)
 		Expect(w.notices()).To(BeEmpty())
 
-		w.pass(40 * time.Minute)
+		w.pass(69 * time.Minute)
 		Expect(w.notice().Payload.String()).To(ContainSubstring("Answer kept"))
 
-		w.pass(10*time.Minute + 24*time.Hour)
+		w.pass(38*time.Minute + 24*time.Hour)
+		Expect(w.get(item.ItemID).State).To(Equal(OpenState))
+		w.pass(39*time.Minute + 24*time.Hour)
 		w.expectLost(item.ItemID)
 	})
 
-	DescribeTable("falls back to the first sighting without a usable ledger end",
+	DescribeTable("falls back to the first sighting without a SessionEnd record",
 		func(prepare func()) {
 			w.pass(-time.Minute)
 			item := w.question(0, floodSession(1))
@@ -392,7 +395,7 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 		Entry("lookup error", func() { w.ends.err = errors.New("ledger unreadable") }),
 	)
 
-	It("ignores a ledger end that is not later than the session's return", func() {
+	It("starts a new wait at the first sighting after a return", func() {
 		w.pass(-time.Minute)
 		item := w.question(0, floodSession(1))
 		w.ends.ends[floodSession(1)] = w.at(time.Minute)
@@ -419,7 +422,7 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 			w.legacyNotice(-5*time.Hour, item)
 			backlog = append(backlog, item)
 		}
-		// One more whose real end is known, and one never seen gone before.
+		// One more whose last turn end is known, and one never seen gone before.
 		known := w.question(-72*time.Hour, floodSession(6))
 		w.ends.ends[floodSession(6)] = w.at(-71 * time.Hour)
 		unseen := w.question(-72*time.Hour, floodSession(7))
@@ -437,7 +440,7 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 		}
 	})
 
-	It("corrects a held card's first-sighting stamp to the real end", func() {
+	It("corrects a recorded card's old first-sighting stamp to its last turn end", func() {
 		item := w.question(-3*time.Hour, floodSession(1))
 		stamp := w.at(-time.Minute)
 		w.set(-time.Minute)
@@ -452,7 +455,7 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 		Expect(got.SessionEndedAt.Time()).To(BeTemporally("==", w.at(-2*time.Hour).Time()))
 	})
 
-	It("keeps a pre-upgrade card whose real end is recent on the normal path", func() {
+	It("keeps a recorded card whose last turn end is recent on the normal path", func() {
 		item := w.question(-72*time.Hour, floodSession(1))
 		w.ends.ends[floodSession(1)] = w.at(-time.Hour)
 
@@ -469,7 +472,8 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 		w.ends.ends[floodSession(1)] = w.at(-98 * time.Hour)
 
 		w.pass(0)
-		w.pass(time.Minute)
+		Expect(w.get(item.ItemID).State).To(Equal(OpenState))
+		w.pass(24 * time.Hour)
 
 		w.expectLost(item.ItemID)
 		Expect(w.notice().Payload.String()).To(ContainSubstring("Answer not delivered"),
@@ -481,11 +485,13 @@ var _ = Describe("kept-answer flood SC2 wait start and backlog", func() {
 		item := w.question(-99*time.Hour, floodSession(1))
 		w.live[floodSession(1)] = true
 
-		// The controller restarts long after the answer; were the marker moved
-		// here, this card would count as pre-upgrade backlog and close at once.
-		w.start()
-		w.pass(-time.Minute)
+		w.pass(-98 * time.Hour)
+
+		// The controller restarts long after the answer, with the session gone;
+		// were the marker written again here, this card would count as upgrade
+		// backlog and close at once.
 		delete(w.live, floodSession(1))
+		w.start()
 		w.pass(0)
 
 		Expect(w.get(item.ItemID).State).To(Equal(OpenState))

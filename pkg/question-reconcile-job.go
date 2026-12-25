@@ -355,11 +355,7 @@ func (j *questionReconcileJob) reconcileEndedWait(
 	ctx context.Context,
 	item Item,
 ) (bool, bool) {
-	if !heldCard(item) || j.liveness == nil {
-		return false, false
-	}
-	sessionID := itemSessionIDOf(item)
-	if sessionID == "" || j.liveness.IsLive(ctx, sessionID) {
+	if !heldCard(item) || !askingSessionGone(ctx, j.liveness, item) {
 		// A live (or unknown, which reads live) session is not "gone": the wait
 		// does not advance.
 		return false, false

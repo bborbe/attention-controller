@@ -97,7 +97,7 @@ func NewAttentionStore(
 		wakeEvents: libkv.NewStoreTx[string, WakeEvent](
 			wakeEventBucketName,
 		),
-		storeMarkers: libkv.NewStoreTx[string, storeMarker](
+		noticeCutoffs: libkv.NewStoreTx[string, noticeCutoff](
 			storeMarkerBucketName,
 		),
 		db:                     db,
@@ -326,11 +326,11 @@ type attentionStore struct {
 	// no undelivered notice is raised for an answer that did arrive by another
 	// route. Nil skips the check.
 	transcriptLineReader TranscriptReader
-	// sessionEndLookup answers when a held card's session really ended. Nil
-	// starts the session-ended wait at the first sighting.
-	sessionEndLookup SessionEndLookup
-	// storeMarkers holds one-time facts about the store. See ensureNoticeCutoff.
-	storeMarkers libkv.StoreTx[string, storeMarker]
+	// lastTurnEndLookup dates the held cards an upgrade found with their session
+	// already gone. Nil dates them from their answer.
+	lastTurnEndLookup LastTurnEndLookup
+	// noticeCutoffs holds the one record of the first start. See noticeCutoff.
+	noticeCutoffs libkv.StoreTx[string, noticeCutoff]
 	// undeliveredNoticesPrepared ends PrepareUndeliveredNotices' one run per
 	// process.
 	undeliveredNoticesPrepared atomic.Bool
@@ -792,7 +792,7 @@ func (a *attentionStore) putItem(ctx context.Context, tx libkv.Tx, item Item) er
 	if err := a.reconcileIndexes(ctx, tx, item, previous); err != nil {
 		return err
 	}
-	return a.closeKeptNoticeOnTerminalState(ctx, tx, item)
+	return a.closeKeptNoticeOnTerminalState(ctx, tx, item, previous)
 }
 
 // storedItem returns the item currently stored under key, or nil when there is

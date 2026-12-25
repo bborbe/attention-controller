@@ -42,12 +42,12 @@ var _ = Describe("kept-answer flood collaborators", func() {
 		Entry("failed", false, errors.New("write failed"), 0),
 	)
 
-	DescribeTable("reads the session end from the ledger row",
+	DescribeTable("reads the last turn end from the ledger row",
 		func(ended *libtime.DateTime, found bool, err error, expected *libtime.DateTime) {
 			ledger := &mocks.SessionLedgerRowReader{}
 			ledger.GetReturns(pkg.SessionLedgerEntry{EndedAt: ended}, found, err)
 
-			got, gotErr := pkg.NewLedgerSessionEndLookup(ledger).SessionEndedAt(ctx, "session-1")
+			got, gotErr := pkg.NewLedgerLastTurnEndLookup(ledger).LastTurnEndedAt(ctx, "session-1")
 
 			Expect(got).To(Equal(expected))
 			Expect(gotErr != nil).To(Equal(err != nil))

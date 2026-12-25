@@ -165,10 +165,11 @@ func (a *attentionStore) ClearSessionEnded(
 // ReconcileSessionEndedHeld applies the session-ended wait to ONE held card
 // whose session is positively gone:
 //
-//   - a permission prompt, and a card whose wait was over before this version
-//     first ran, closes `failed_closed` without a notice;
-//   - the first sighting stores `session_ended_at` on the item — the ledger's end
-//     when it is known, else now — and keeps the card open;
+//   - a permission prompt closes `failed_closed` without a notice, and so does a
+//     card whose session was already gone, and whose wait was over, when this
+//     version first ran;
+//   - the first sighting stores `session_ended_at` on the item and keeps the card
+//     open;
 //   - past HeldAnswerNoticeDelay the answer joins the grouped notice as kept and
 //     the card stays open with the answer deliverable;
 //   - past the final bound (the later of the card's expiry and
@@ -206,15 +207,19 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	// never under bbolt's single writer lock (same rule as
 	// CloseUndeliveredQuestionEnded).
 	reached := a.answerReachedTranscript(pre)
-	// ⚠️ Same rule for the ledger: it lives in this Bolt DB, so reading it under
-	// the write transaction would nest a read inside the writer lock.
-	ledgerEnd := a.ledgerSessionEnd(ctx, *pre)
+	// ⚠️ Same rule for the cutoff and the ledger: both live in this Bolt DB, so
+	// reading them under the write transaction would nest a read inside the
+	// writer lock. The cutoff never changes once written.
+	cutoff, err := a.readNoticeCutoff(ctx)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "reconcile session ended held card failed")
+	}
+	var turnEnd *libtime.DateTime
+	if cutoff.recordedGone(*pre) {
+		turnEnd = a.lastTurnEnd(ctx, *pre)
+	}
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		cutoff, err := a.ensureNoticeCutoff(ctx, tx)
-		if err != nil {
-			return err
-		}
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(
 			ctx, tx, itemID, expectedAnsweredAt,
 		)
@@ -235,8 +240,8 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 		return a.advanceEndedWait(ctx, tx, item, endedWait{
 			reason:      reason,
 			lastRefusal: lastRefusal,
-			ledgerEnd:   ledgerEnd,
 			cutoff:      cutoff,
+			turnEnd:     turnEnd,
 			now:         now,
 		})
 	})
@@ -347,7 +352,8 @@ func keptAnswerNoticeContext(
 
 // closeKeptNoticeOnTerminalState takes a card that reached a CLOSED or ANSWERED
 // (settled) state off the grouped notice, inside the same transaction as the
-// write.
+// write. A card whose answer was cleared (a reopen after a failed delivery) leaves
+// it too: there is no answer left to report.
 //
 // ⚠️ It is called from putItem because that is the ONE place every transition to
 // a closed or settled state passes through — the board's corner-X close, the
@@ -362,8 +368,10 @@ func (a *attentionStore) closeKeptNoticeOnTerminalState(
 	ctx context.Context,
 	tx libkv.Tx,
 	item Item,
+	previous *Item,
 ) error {
-	if item.State != ClosedState && item.State != AnsweredState {
+	answerCleared := previous != nil && previous.AnsweredAt != nil && item.AnsweredAt == nil
+	if item.State != ClosedState && item.State != AnsweredState && !answerCleared {
 		return nil
 	}
 	if item.AnswerDelivery == FailedClosedAnswerDelivery {

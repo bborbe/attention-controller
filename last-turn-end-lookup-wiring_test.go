@@ -17,7 +17,7 @@ import (
 )
 
 var _ = Describe("kept-answer flood wiring", func() {
-	It("starts a held card's wait at the end the session ledger recorded", func() {
+	It("dates a card held at the first start from the session ledger", func() {
 		ctx := context.Background()
 		db, err := libboltkv.OpenTemp(ctx)
 		Expect(err).To(BeNil())
@@ -32,7 +32,7 @@ var _ = Describe("kept-answer flood wiring", func() {
 			ProbeMode:         true, // reads nothing of this host
 		}
 		store, err := app.createAttentionStore(
-			ctx, db, &mocks.SessionLivenessChecker{}, nil, ledger,
+			ctx, db, &mocks.SessionLivenessChecker{}, nil, ledger, // every session gone
 			pkg.NewVaultAPITaskIndex(ctx, emptyVaultClient{}, "", libtime.NewCurrentDateTime()),
 		)
 		Expect(err).To(BeNil())
@@ -41,7 +41,7 @@ var _ = Describe("kept-answer flood wiring", func() {
 			ProducerKind:    pkg.SessionProducerKind,
 			ProvenanceClass: pkg.ExplicitProvenanceClass,
 			LivenessRef:     "session:" + sessionID,
-			DedupKey:        "wired-session-end",
+			DedupKey:        "wired-last-turn-end",
 			InterruptClass:  pkg.PickInterruptClass,
 			Payload:         "which way?",
 			AnswerMechanism: pkg.MessageAnswerMechanism,
@@ -53,13 +53,18 @@ var _ = Describe("kept-answer flood wiring", func() {
 			&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "right"}, nil, nil,
 		)
 		Expect(err).To(BeNil())
-		ended := libtime.NewCurrentDateTime().Now()
+		turnEnd := libtime.NewCurrentDateTime().Now()
 		Expect(ledger.Post(ctx, pkg.SessionLedgerEntry{
 			SessionID: sessionID,
 			Location:  pkg.LocalSessionHeartbeatLocation,
 			SpawnedAt: item.CreatedAt,
-			EndedAt:   &ended,
+			EndedAt:   &turnEnd,
 		})).To(Succeed())
+		firstSighting := libtime.NewCurrentDateTime().Now()
+		_, err = store.MarkSessionEnded(ctx, item.ItemID, &firstSighting)
+		Expect(err).To(BeNil())
+		_, err = store.PrepareUndeliveredNotices(ctx)
+		Expect(err).To(BeNil())
 
 		got, err := store.ReconcileSessionEndedHeld(
 			ctx, item.ItemID, pkg.QuestionSessionEndedCloseReason, answered.AnsweredAt,
@@ -67,6 +72,6 @@ var _ = Describe("kept-answer flood wiring", func() {
 
 		Expect(err).To(BeNil())
 		Expect(got.SessionEndedAt).NotTo(BeNil())
-		Expect(got.SessionEndedAt.Time()).To(BeTemporally("==", ended.Time()))
+		Expect(got.SessionEndedAt.Time()).To(BeTemporally("==", turnEnd.Time()))
 	})
 })

@@ -19,13 +19,14 @@ import (
 
 // legacyNotice is one per-item notice with the facts read before the write.
 type legacyNotice struct {
-	noticeID  ItemID
-	itemID    ItemID
-	ledgerEnd *libtime.DateTime
+	noticeID ItemID
+	itemID   ItemID
+	turnEnd  *libtime.DateTime
 }
 
-// PrepareUndeliveredNotices records when this version first ran on the store and
-// retires the per-item notices of an earlier version, once per process.
+// PrepareUndeliveredNotices runs the notice's upgrade step, once per process: on
+// the first start on a store it records the cutoff, and on every start it retires
+// the open per-item notices of an earlier version.
 //
 // ⚠️ It runs before the reconciler reads the board, so the cutoff is the start
 // of this version rather than the first time a held card happens to need it.
@@ -33,15 +34,28 @@ func (a *attentionStore) PrepareUndeliveredNotices(ctx context.Context) (bool, e
 	if a.undeliveredNoticesPrepared.Load() {
 		return false, nil
 	}
-	legacy, err := a.legacyNotices(ctx)
+	open, err := a.readOpenItems(ctx)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read open items failed")
+	}
+	cutoff, err := a.readNoticeCutoff(ctx)
+	if err != nil {
+		return false, err
+	}
+	firstStart := cutoff == nil
+	if firstStart {
+		cutoff = a.snapshotNoticeCutoff(ctx, open)
+	}
+	legacy, err := a.legacyNotices(ctx, open, cutoff)
 	if err != nil {
 		return false, err
 	}
 	defer a.historyPage.invalidate()
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		cutoff, err := a.ensureNoticeCutoff(ctx, tx)
-		if err != nil {
-			return err
+		if firstStart {
+			if err := a.addNoticeCutoff(ctx, tx, *cutoff); err != nil {
+				return err
+			}
 		}
 		return a.retireLegacyNotices(ctx, tx, legacy, cutoff)
 	})
@@ -52,13 +66,13 @@ func (a *attentionStore) PrepareUndeliveredNotices(ctx context.Context) (bool, e
 	return len(legacy) > 0, nil
 }
 
-// legacyNotices lists the open per-item notices and looks up when the session of
-// each reported card ended.
-func (a *attentionStore) legacyNotices(ctx context.Context) ([]legacyNotice, error) {
-	open, err := a.readOpenItems(ctx)
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "list per-item undelivered notices failed")
-	}
+// legacyNotices picks the open per-item notices and looks up the last recorded
+// turn end for each reported card the cutoff recorded.
+func (a *attentionStore) legacyNotices(
+	ctx context.Context,
+	open []storedItem,
+	cutoff *noticeCutoff,
+) ([]legacyNotice, error) {
 	var result []legacyNotice
 	for _, stored := range open {
 		if !legacyUndeliveredNotice(stored.item) {
@@ -74,8 +88,8 @@ func (a *attentionStore) legacyNotices(ctx context.Context) ([]legacyNotice, err
 		if err != nil && !errors.Is(err, ErrItemNotFound) {
 			return nil, errors.Wrap(ctx, err, "get item of undelivered notice failed")
 		}
-		if err == nil {
-			notice.ledgerEnd = a.ledgerSessionEnd(ctx, *item)
+		if err == nil && cutoff.recordedGone(*item) {
+			notice.turnEnd = a.lastTurnEnd(ctx, *item)
 		}
 		result = append(result, notice)
 	}
@@ -88,7 +102,7 @@ func (a *attentionStore) retireLegacyNotices(
 	ctx context.Context,
 	tx libkv.Tx,
 	legacy []legacyNotice,
-	cutoff libtime.DateTime,
+	cutoff *noticeCutoff,
 ) error {
 	now := a.currentDateTimeGetter.Now()
 	var members UndeliveredMembers
@@ -129,7 +143,7 @@ func (a *attentionStore) legacyNoticeMember(
 	ctx context.Context,
 	tx libkv.Tx,
 	entry legacyNotice,
-	cutoff libtime.DateTime,
+	cutoff *noticeCutoff,
 	now libtime.DateTime,
 ) (*UndeliveredMember, error) {
 	item, err := a.storedItem(ctx, tx, entry.itemID.String())
@@ -143,11 +157,12 @@ func (a *attentionStore) legacyNoticeMember(
 	if !lost && !heldCard(*item) {
 		return nil, nil
 	}
-	end := usableSessionEnd(*item, entry.ledgerEnd, now)
-	// Only a wait on a gone session can be backlog; a question that ended while
-	// its session was alive is a loss like any other.
-	if item.SessionEndedAt != nil && endedBacklog(*item, end, cutoff) {
-		return nil, nil
+	if cutoff.recordedGone(*item) {
+		end := usableTurnEnd(*item, entry.turnEnd, now)
+		if endedBacklog(*item, end, cutoff.At) {
+			return nil, nil
+		}
+		correctWaitStart(item, end)
 	}
 	attempt, attemptErr := a.attempts.Get(ctx, tx, item.ItemID.String())
 	if attemptErr != nil && !isNotFound(attemptErr) {
@@ -164,9 +179,6 @@ func (a *attentionStore) legacyNoticeMember(
 			refusalOfAttemptReason(refusal), closedAt,
 		)
 		return &member, nil
-	}
-	if corrected := correctedSessionEnd(*item, end, cutoff); corrected != nil {
-		item.SessionEndedAt = corrected
 	}
 	member := undeliveredMemberOf(
 		*item, KeptUndeliveredStage, QuestionSessionEndedCloseReason,

@@ -23,11 +23,12 @@ import (
 type endedWait struct {
 	reason      CloseReason
 	lastRefusal string
-	// ledgerEnd is the session's recorded end, nil when unknown.
-	ledgerEnd *libtime.DateTime
-	// cutoff is when this version first ran on the store.
-	cutoff libtime.DateTime
-	now    libtime.DateTime
+	// cutoff is this version's first start on the store, nil before it.
+	cutoff *noticeCutoff
+	// turnEnd is the session's last recorded turn end, nil when unknown. Only a
+	// card recorded at the cutoff uses it.
+	turnEnd *libtime.DateTime
+	now     libtime.DateTime
 }
 
 // permissionPromptCard reports whether the card stands for a permission prompt.
@@ -41,22 +42,30 @@ func permissionPromptCard(item Item) bool {
 		!strings.HasPrefix(item.Payload.String(), questionCardPayloadPrefix)
 }
 
-// ledgerSessionEnd looks up when the card's session really ended.
+// askingSessionGone reports whether the item's asking session is POSITIVELY
+// gone. Unknown (no checker, no session id, an unreadable registry, which reads
+// live) is false.
+func askingSessionGone(ctx context.Context, liveness SessionLivenessChecker, item Item) bool {
+	sessionID := itemSessionIDOf(item)
+	return liveness != nil && sessionID != "" && !liveness.IsLive(ctx, sessionID)
+}
+
+// lastTurnEnd looks up when the last recorded turn of the card's session ended.
 //
 // ⚠️ It opens its own read transaction, so it must run outside the store's
 // write transaction. A failed lookup is an unknown end, never a failed pass.
-func (a *attentionStore) ledgerSessionEnd(ctx context.Context, item Item) *libtime.DateTime {
-	if a.sessionEndLookup == nil {
+func (a *attentionStore) lastTurnEnd(ctx context.Context, item Item) *libtime.DateTime {
+	if a.lastTurnEndLookup == nil {
 		return nil
 	}
 	sessionID := itemSessionIDOf(item)
 	if sessionID == "" {
 		return nil
 	}
-	end, err := a.sessionEndLookup.SessionEndedAt(ctx, sessionID)
+	end, err := a.lastTurnEndLookup.LastTurnEndedAt(ctx, sessionID)
 	if err != nil {
 		glog.Warningf(
-			"job=attention-store action=session_end_lookup_error item=%s error=%v",
+			"job=attention-store action=last_turn_end_lookup_error item=%s error=%v",
 			item.ItemID, err,
 		)
 		return nil
@@ -64,64 +73,46 @@ func (a *attentionStore) ledgerSessionEnd(ctx context.Context, item Item) *libti
 	return end
 }
 
-// usableSessionEnd returns the ledger end when it can be the end THIS answer
-// waits on, else nil.
-//
-// ⚠️ An end before the answer, or not later than the last known return, belongs
-// to an earlier run of the session: it was alive again afterwards.
-func usableSessionEnd(
+// usableTurnEnd returns the last recorded turn end when it can date the wait of
+// THIS answer, else nil: a turn that ended before the answer was given says
+// nothing about how long the session lived after it.
+func usableTurnEnd(
 	item Item,
-	ledgerEnd *libtime.DateTime,
+	turnEnd *libtime.DateTime,
 	now libtime.DateTime,
 ) *libtime.DateTime {
-	if ledgerEnd == nil || item.AnsweredAt == nil ||
-		ledgerEnd.After(now) || !ledgerEnd.After(*item.AnsweredAt) {
+	if turnEnd == nil || item.AnsweredAt == nil ||
+		turnEnd.After(now) || !turnEnd.After(*item.AnsweredAt) {
 		return nil
 	}
-	if item.SessionReturnedAt != nil && !ledgerEnd.After(*item.SessionReturnedAt) {
+	if item.SessionReturnedAt != nil && !turnEnd.After(*item.SessionReturnedAt) {
 		return nil
 	}
-	return ledgerEnd
+	return turnEnd
 }
 
-// endedBacklog reports whether the card was held before this version first ran
-// and its wait was already over by then.
+// endedBacklog reports whether a card recorded at the cutoff had its whole wait
+// behind it by then.
 //
-// ⚠️ The stored `session_ended_at` is not trusted here: an earlier version
-// stamped it at its first sighting, which for a backlog is its own start. With
-// no recorded end the wait counts from the answer — unless the item shows the
-// session was around after the cutoff.
-func endedBacklog(item Item, ledgerEnd *libtime.DateTime, cutoff libtime.DateTime) bool {
-	if item.AnsweredAt == nil || item.AnsweredAt.After(cutoff) {
-		return false
+// ⚠️ Its stored `session_ended_at` is not used: an earlier version stamped that
+// at its own first sighting. The wait counts from the last recorded turn end,
+// or from the answer when there is none.
+func endedBacklog(item Item, turnEnd *libtime.DateTime, cutoff libtime.DateTime) bool {
+	item.SessionEndedAt = turnEnd
+	if turnEnd == nil {
+		item.SessionEndedAt = item.AnsweredAt
 	}
-	start := ledgerEnd
-	if start == nil {
-		if afterCutoff(item.SessionEndedAt, cutoff) || afterCutoff(item.SessionReturnedAt, cutoff) {
-			return false
-		}
-		start = item.AnsweredAt
-	}
-	item.SessionEndedAt = start
 	return cutoff.After(sessionEndedFinalBound(item))
 }
 
-func afterCutoff(at *libtime.DateTime, cutoff libtime.DateTime) bool {
-	return at != nil && at.After(cutoff)
-}
-
-// correctedSessionEnd returns the real end a pre-upgrade stamp has to be
-// replaced with, or nil when the stored wait start stands.
-func correctedSessionEnd(
-	item Item,
-	ledgerEnd *libtime.DateTime,
-	cutoff libtime.DateTime,
-) *libtime.DateTime {
-	if ledgerEnd == nil || item.SessionEndedAt == nil ||
-		item.SessionEndedAt.After(cutoff) || !ledgerEnd.Before(*item.SessionEndedAt) {
-		return nil
+// correctWaitStart moves the wait start of a card recorded at the cutoff back to
+// the last recorded turn end, and reports whether it changed.
+func correctWaitStart(item *Item, turnEnd *libtime.DateTime) bool {
+	if turnEnd == nil || item.SessionEndedAt == nil || !turnEnd.Before(*item.SessionEndedAt) {
+		return false
 	}
-	return ledgerEnd
+	item.SessionEndedAt = turnEnd
+	return true
 }
 
 // advanceEndedWait moves one held card of a gone session along its wait: close
@@ -137,21 +128,14 @@ func (a *attentionStore) advanceEndedWait(
 	if permissionPromptCard(*item) {
 		return a.closeEndedQuietly(ctx, tx, item, wait, "permission_prompt")
 	}
-	end := usableSessionEnd(*item, wait.ledgerEnd, wait.now)
-	if endedBacklog(*item, end, wait.cutoff) {
-		return a.closeEndedQuietly(ctx, tx, item, wait, "upgrade_backlog")
-	}
 	if item.SessionEndedAt == nil {
 		item.SessionEndedAt = &wait.now
-		if end != nil {
-			item.SessionEndedAt = end
-		}
 		item.KeptAnswerNoticeAt = nil
 		return a.putEndedWait(ctx, tx, item)
 	}
-	if corrected := correctedSessionEnd(*item, end, wait.cutoff); corrected != nil {
-		item.SessionEndedAt = corrected
-		if err := a.putEndedWait(ctx, tx, item); err != nil {
+	if wait.cutoff.recordedGone(*item) {
+		closed, err := a.dateRecordedCard(ctx, tx, item, wait)
+		if err != nil || closed {
 			return err
 		}
 	}
@@ -164,6 +148,25 @@ func (a *attentionStore) advanceEndedWait(
 		return a.raiseKeptAnswerNotice(ctx, tx, item, wait)
 	}
 	return nil
+}
+
+// dateRecordedCard applies the upgrade rules to a card recorded at the cutoff:
+// it closes a backlog card quietly, reporting true, and otherwise corrects the
+// start of the wait.
+func (a *attentionStore) dateRecordedCard(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	wait endedWait,
+) (bool, error) {
+	turnEnd := usableTurnEnd(*item, wait.turnEnd, wait.now)
+	if endedBacklog(*item, turnEnd, wait.cutoff.At) {
+		return true, a.closeEndedQuietly(ctx, tx, item, wait, "upgrade_backlog")
+	}
+	if !correctWaitStart(item, turnEnd) {
+		return false, nil
+	}
+	return false, a.putEndedWait(ctx, tx, item)
 }
 
 // putEndedWait stores a changed wait start.
