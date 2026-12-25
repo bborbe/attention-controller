@@ -549,7 +549,7 @@ func CreateBearerTokenHandler(next http.Handler, token string) http.Handler {
 // the tests inject would let production stay nil and pass a test that proves
 // nothing.
 //
-// The resolver is derived from the session ledger, which is the authoritative
+// The resolver is derived from the session record, which is the authoritative
 // answer to "is this session a manager" — see
 // pkg.NewSessionProducerKindResolver.
 func CreateEventIngestSink(
@@ -557,13 +557,14 @@ func CreateEventIngestSink(
 	ledger pkg.SessionLedgerStore,
 	stateDir string,
 	fleet pkg.FleetManagerRegistry,
+	sessionRecords pkg.SessionRecordStore,
 	options ...pkg.StoreEventSinkOption,
 ) pkg.EventIngestSink {
 	return pkg.NewEventIngestSink(
 		store,
 		ledger,
 		stateDir,
-		pkg.NewSessionProducerKindResolver(ledger, fleet),
+		pkg.NewSessionProducerKindResolver(sessionRecords, fleet),
 		options...,
 	)
 }
@@ -575,11 +576,11 @@ func CreateEventIngestSink(
 // drift.
 func CreateContextCrossingSink(
 	store pkg.AttentionStore,
-	ledger pkg.SessionLedgerStore,
 	fleet pkg.FleetManagerRegistry,
+	sessionRecords pkg.SessionRecordStore,
 ) pkg.ContextCrossingSink {
 	return pkg.NewStoreContextCrossingSink(
 		store,
-		pkg.NewSessionProducerKindResolver(ledger, fleet),
+		pkg.NewSessionProducerKindResolver(sessionRecords, fleet),
 	)
 }

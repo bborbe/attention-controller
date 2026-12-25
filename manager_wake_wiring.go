@@ -18,35 +18,6 @@ import (
 	"github.com/bborbe/attention-controller/pkg/factory"
 )
 
-// managerWakeFleetOption builds the wake job's Fleet Manager registry option.
-//
-// ⚠️ The directory is `~/.claude/state/worker-manager`, a SIBLING of the
-// attention state dir, never `<stateDir>/worker-manager`. `stateDir` is
-// `~/.claude/state/attention`, so joining `worker-manager` onto it names a
-// directory that does not exist — the registry is then always empty,
-// `isFleetManager` is always false, and the unowned class is DROPPED for every
-// goal-resolved manager instead of being routed. That is the opposite of the
-// intent and completely silent, which is why the path is resolved from home here
-// rather than from a caller's state dir.
-//
-// ⚠️ An unresolvable home returns the nil-resolver option, which keeps the
-// pre-change behaviour: every manager keeps the unowned class.
-// fleetManagerRegistryOrNil builds the Fleet Manager registry the ingest sink
-// shares with the wake job. A plain-tab Fleet Manager writes no ledger row, so
-// the registry is the only evidence the sink has for it; a nil registry simply
-// drops that fallback and leaves the ledger as the sole source.
-func fleetManagerRegistryOrNil() pkg.FleetManagerRegistry {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		glog.Warningf("resolve home dir for fleet registry failed: %v", err)
-		return nil
-	}
-	return pkg.NewFleetManagerRegistry(
-		pkg.DefaultWorkerManagerDir(home),
-		libtime.NewCurrentDateTime(),
-	)
-}
-
 // attentionWrapperClient builds the ONE wrapper client the settle arm, the
 // delivery arms and the ingest sink share.
 //
@@ -79,9 +50,9 @@ func (a *application) attentionSink(
 	sessionRecordWindow libtime.Duration,
 	transcripts pkg.TranscriptReader,
 ) pkg.EventIngestSink {
-	fleet := fleetManagerRegistryOrNil()
+	fleet := ownerTierFleetRegistry()
 	sink := factory.CreateEventIngestSink(
-		store, sessionLedger, stateDir, fleet,
+		store, sessionLedger, stateDir, fleet, sessionRecords,
 		pkg.WithEventIngestGateProber(wrapper),
 		pkg.WithEventIngestSessionRecordReader(sessionRecords),
 		// The same freshness window the reconciler reads: a live record that
@@ -96,7 +67,7 @@ func (a *application) attentionSink(
 		),
 	)
 	a.addContextCrossingJob(
-		ctx, runner, store, sessionLedger, fleet, liveness, stateDir, contextDir,
+		ctx, runner, store, fleet, sessionRecords, liveness, stateDir, contextDir,
 	)
 	return sink
 }
@@ -129,6 +100,16 @@ func (a *application) managerWakeOptions(
 	}
 }
 
+// managerWakeFleetOption builds the wake job's Fleet Manager registry option.
+//
+// ⚠️ The directory is `~/.claude/state/worker-manager`, a SIBLING of the
+// attention state dir, never `<stateDir>/worker-manager`. `stateDir` is
+// `~/.claude/state/attention`, so joining `worker-manager` onto it names a
+// directory that does not exist — the registry is then always empty,
+// `isFleetManager` is always false, and the unowned class is DROPPED for every
+// goal-resolved manager instead of being routed. That is the opposite of the
+// intent and completely silent, which is why the path is resolved from home here
+// rather than from a caller's state dir.
 func managerWakeFleetOption() pkg.ManagerWakeOption {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -219,15 +200,15 @@ func (a *application) addContextCrossingJob(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
 	store pkg.AttentionStore,
-	sessionLedger pkg.SessionLedgerStore,
 	fleet pkg.FleetManagerRegistry,
+	sessionRecords pkg.SessionRecordStore,
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
 	contextDir string,
 ) {
 	runner.Add(ctx, pkg.NewContextCrossingJob(
 		contextDir,
-		factory.CreateContextCrossingSink(store, sessionLedger, fleet),
+		factory.CreateContextCrossingSink(store, fleet, sessionRecords),
 		liveness,
 		pkg.ContextCrossingTokens,
 		pkg.ContextCrossingInterval,

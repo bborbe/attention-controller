@@ -35,9 +35,10 @@ var _ = Describe("createStoreDeps", func() {
 		// heartbeat window is set because the store parses it — an application built
 		// by hand carries the struct's zero values, not the flag defaults.
 		app := &application{
-			SessionLiveness: "off",
-			HeartbeatWindow: "15m",
-			DataDir:         GinkgoT().TempDir(),
+			SessionLiveness:           "off",
+			HeartbeatWindow:           "15m",
+			SessionHeartbeatRetention: "168h",
+			DataDir:                   GinkgoT().TempDir(),
 		}
 		tasks := pkg.NewVaultAPITaskIndex(
 			ctx, emptyVaultClient{}, "", libtime.NewCurrentDateTime(),

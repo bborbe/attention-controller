@@ -62,7 +62,8 @@ var _ = Describe("AttentionStore permission-tier full-text routing", func() {
 			checker,
 			libtime.NewCurrentDateTime(),
 			libtime.Duration(15*60*1e9),
-			pkg.WithOwnerTier(pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), scope())),
+			pkg.WithOwnerTier(pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), scope(),
+				sessionRecordStoreWith(sessionRecord(worker, pkg.WorkerSessionRecordRole, "goal:Some Goal")))),
 			pkg.WithPermissionTier(tierer),
 		)
 	}

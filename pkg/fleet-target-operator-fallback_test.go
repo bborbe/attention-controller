@@ -56,7 +56,18 @@ var _ = Describe("fleet-resolving answerable cards reach the operator", func() {
 			checker,
 			clock,
 			libtime.Duration(15*60*1e9),
-			pkg.WithOwnerTier(pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), scope)),
+			pkg.WithOwnerTier(pkg.NewOwnerTier(
+				pkg.NewSessionLedgerStore(db),
+				scope,
+				sessionRecordStoreWith(
+					sessionRecord(
+						approveWorkerSession,
+						pkg.WorkerSessionRecordRole,
+						"goal:Some Goal",
+					),
+					sessionRecord(fleetResolvingProducer, pkg.WorkerSessionRecordRole, "fleet"),
+				),
+			)),
 		)
 	}
 

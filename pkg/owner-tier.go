@@ -87,23 +87,23 @@ type OwnershipReasoner interface {
 // than any real spawn chain (operator → fleet → topic → goal → worker).
 const ownerTierMaxDepth = 8
 
-// NewOwnerTier returns an OwnerTier backed by the process's session ledger and
-// the vault's goal scope.
+// NewOwnerTier returns an OwnerTier backed by the session record store.
 //
-// ⚠️ It reads the ledger per call rather than holding a snapshot. The store
-// calls it once per push, which is exactly when the freshest spawn edge
-// matters; a cached copy would resolve a card against the ledger as it stood
-// when the process booted.
+// ⚠️ The session record is the authority for a session's role and owner. A
+// record saying `owner: goal:X` wins over a ledger that says otherwise; a
+// record missing `role` or `owner` routes the card to the operator and writes
+// one log line naming the session id and the missing field.
 func NewOwnerTier(
 	ledger SessionLedgerStore,
 	scope GoalScope,
-	fleets ...FleetManagerRegistry,
+	records SessionRecordStore,
+	fleet ...FleetManagerRegistry,
 ) OwnerTier {
-	var fleet FleetManagerRegistry
-	if len(fleets) > 0 {
-		fleet = fleets[0]
+	tier := &ownerTier{ledger: ledger, scope: scope, records: records}
+	if len(fleet) > 0 {
+		tier.fleet = fleet[0]
 	}
-	return &ownerTier{ledger: ledger, scope: scope, fleet: fleet}
+	return tier
 }
 
 // TierManager answers whether a session is ITSELF the manager of a target tier,
@@ -127,9 +127,13 @@ type TierManager interface {
 }
 
 type ownerTier struct {
-	ledger SessionLedgerStore
-	scope  GoalScope
-	fleet  FleetManagerRegistry
+	ledger  SessionLedgerStore
+	scope   GoalScope
+	records SessionRecordStore
+	// fleet answers whether a session is a registered Fleet Manager, for the
+	// absent-record fallback in NextTier. The record is the authority whenever
+	// it exists.
+	fleet FleetManagerRegistry
 }
 
 // NextTier returns the rung above target when sessionID is itself the manager
@@ -141,17 +145,50 @@ type ownerTier struct {
 // answer. `ownerTierOf` must not change — the wake job's `ownsTier` reads it —
 // so the lift happens here, on the push path only.
 //
-// ⚠️ An UNREADABLE tier page lifts too. "The page could not be read" cannot
-// prove the producer is a worker of that tier, and the two error directions are
-// not symmetric: a card lifted one rung too high is still answerable, while a
-// card on its producer's own tier has no answerer — the wake pass drops it
-// (`wakePass.keeps`) and it sits out the whole escalation window. Measured
-// 2026-12-06T23:29:12Z: the goal page read failed with `operation not permitted`
-// and a goal manager's re-registered park card was stored on `goal:<its own>`.
+// ⚠️ The session record is the one authority for role and owner. A manager lifts
+// a card only when its record's owner names the SAME tier the card is targeted
+// at: a goal manager lifts its own goal's card one rung, while a manager raising
+// a card about another tier does not inherit that tier's answerer.
 func (o *ownerTier) NextTier(ctx context.Context, sessionID string, target Target) (Target, bool) {
-	if sessionID == "" || target.IsOperator() {
+	if sessionID == "" || target.IsOperator() || o.records == nil {
 		return "", false
 	}
+	record, found, err := o.records.Get(ctx, sessionID)
+	if err != nil {
+		// An unreadable record is "unknown", not "not the manager": the two error
+		// directions are not symmetric — a card lifted one rung too high is still
+		// answerable, while a card on its producer's own tier has no answerer and
+		// sits out the whole escalation window.
+		glog.Warningf(
+			"action=owner_tier_record_unreadable session=%q error=%v",
+			sessionID,
+			err,
+		)
+		return nextTarget(target, o.scope)
+	}
+	if !found {
+		// No record yet (a session whose writer has not posted, or a pre-record
+		// session): fall back to the pre-record manager check so a manager's own
+		// card is still lifted off its own tier.
+		return o.nextTierWithoutRecord(ctx, sessionID, target)
+	}
+	if record.Role != ManagerSessionRecordRole {
+		return "", false
+	}
+	owned, ok := targetForSessionRecordOwner(record.Owner)
+	if !ok || owned != target {
+		return "", false
+	}
+	return nextTarget(target, o.scope)
+}
+
+// nextTierWithoutRecord is the pre-record own-tier check, used only when the
+// session has no record. It is master's NextTier: the vault's TierManager
+// answers whether the session is the tier's manager (unknown lifts), and the
+// Fleet Manager registry answers the fleet rung.
+func (o *ownerTier) nextTierWithoutRecord(
+	ctx context.Context, sessionID string, target Target,
+) (Target, bool) {
 	if target == FleetTarget {
 		if !o.isFleetManager(ctx, sessionID) {
 			return "", false
@@ -229,21 +266,146 @@ func (o *ownerTier) OwnerTierReason(
 	sessionID string,
 	producerID string,
 ) (Target, bool, RoutingReason) {
-	if o.ledger == nil {
-		return ownerTierOf(sessionID, producerID, nil, o.scope)
+	ledgerErr := false
+	var entries SessionLedgerEntries
+	if o.ledger != nil {
+		list, err := o.ledger.List(ctx)
+		if err != nil {
+			glog.Warningf(
+				"action=owner_tier_ledger_unreadable session=%q producer=%q error=%v",
+				sessionID,
+				producerID,
+				err,
+			)
+			ledgerErr = true
+		} else {
+			entries = list
+		}
 	}
-	entries, err := o.ledger.List(ctx)
+	if o.scope == nil {
+		if ledgerErr {
+			return OperatorTarget, false, RoutingReasonOwnershipLedgerError
+		}
+		return OperatorTarget, false, RoutingReasonOwnershipNoScope
+	}
+	if sessionID == "" {
+		return FleetTarget, true, RoutingReasonResolved
+	}
+	target, decided := o.ownerFromRecord(ctx, sessionID, producerID)
+	if !decided {
+		// No record, no record store, or a record read error is "cannot tell",
+		// not "unowned": fall back to the ledger-and-vault walk the pre-record
+		// routing used, rather than sending every record-less session's card to
+		// the terminal operator. An unreadable ledger still reports itself.
+		walkTarget, ok, reason := ownerTierOf(
+			sessionID, producerID, ledgerEntriesBySession(entries), o.scope,
+		)
+		if ledgerErr {
+			return walkTarget, ok, RoutingReasonOwnershipLedgerError
+		}
+		return walkTarget, ok, reason
+	}
+	if ledgerErr {
+		return target, true, RoutingReasonOwnershipLedgerError
+	}
+	return target, true, RoutingReasonResolved
+}
+
+// ownerFromRecord resolves the session's structural owner from its session
+// record. decided is false when there is no record to read — no record store
+// wired, the session has no record yet, or the store failed — so the caller
+// degrades to the ledger-and-vault walk.
+//
+// ⚠️ A PRESENT record missing either field is a writer defect, not a silent
+// misroute: the card goes to the operator and exactly one log line names the
+// session and the missing field. A complete record writes no such line.
+//
+// ⚠️ The PRODUCING task outranks a topic the record names: ownership resolves
+// from the liveness ref, which may name a topic manager, while the producer is
+// the session that did the work. A topic manager cannot answer a card targeted
+// at its own topic, so when the record names a topic and the producer's task
+// declares a goal, the goal wins — the same rule the ledger walk applied.
+func (o *ownerTier) ownerFromRecord(
+	ctx context.Context,
+	sessionID, producerID string,
+) (Target, bool) {
+	if o.records == nil {
+		return OperatorTarget, false
+	}
+	record, found, err := o.records.Get(ctx, sessionID)
 	if err != nil {
 		glog.Warningf(
-			"action=owner_tier_ledger_unreadable session=%q producer=%q error=%v",
+			"action=owner_tier_record_unreadable session=%q error=%v",
 			sessionID,
-			producerID,
 			err,
 		)
-		target, ok, _ := ownerTierOf(sessionID, producerID, nil, o.scope)
-		return target, ok, RoutingReasonOwnershipLedgerError
+		return OperatorTarget, false
 	}
-	return ownerTierOf(sessionID, producerID, ledgerBySession(entries), o.scope)
+	if !found {
+		return OperatorTarget, false
+	}
+	var missing []string
+	if record.Role == "" {
+		missing = append(missing, "role")
+	}
+	if record.Owner == "" {
+		missing = append(missing, "owner")
+	}
+	if len(missing) > 0 {
+		logOwnerTierMissingFields(sessionID, missing)
+		return OperatorTarget, true
+	}
+	target, ok := targetForSessionRecordOwner(record.Owner)
+	if !ok {
+		glog.Warningf(
+			"action=owner_tier_record_invalid_owner session=%q owner=%q",
+			sessionID,
+			record.Owner,
+		)
+		return OperatorTarget, true
+	}
+	if strings.HasPrefix(string(target), TopicTargetPrefix) {
+		if pGoal := producerGoal(o.scope, producerID, sessionID); pGoal != "" {
+			return Target(GoalTargetPrefix + pGoal), true
+		}
+	}
+	return target, true
+}
+
+// ledgerEntriesBySession indexes the ledger rows by session id for the walk.
+func ledgerEntriesBySession(entries SessionLedgerEntries) map[string]SessionLedgerEntry {
+	out := make(map[string]SessionLedgerEntry, len(entries))
+	for _, entry := range entries {
+		out[entry.SessionID] = entry
+	}
+	return out
+}
+
+// logOwnerTierMissingFields writes the one line a record missing role or owner
+// produces.
+func logOwnerTierMissingFields(sessionID string, fields []string) {
+	glog.Warningf(
+		"action=owner_tier_record_incomplete session=%q missing=%s",
+		sessionID,
+		strings.Join(fields, ","),
+	)
+}
+
+// targetForSessionRecordOwner maps a record's owner onto the target tier.
+func targetForSessionRecordOwner(owner string) (Target, bool) {
+	switch owner {
+	case "fleet":
+		return FleetTarget, true
+	case "operator":
+		return OperatorTarget, true
+	}
+	if title, ok := strings.CutPrefix(owner, "goal:"); ok && title != "" {
+		return Target(GoalTargetPrefix + title), true
+	}
+	if title, ok := strings.CutPrefix(owner, "topic:"); ok && title != "" {
+		return Target(TopicTargetPrefix + title), true
+	}
+	return "", false
 }
 
 // ownerTierOf is the one implementation of the chain, shared by the store's
