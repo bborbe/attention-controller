@@ -146,6 +146,25 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const parkHeld = ack && parkCard;
   const view = boardViewOf(item);
   const prov = view.provenance;
+  // A card served from the session record carries its question channel and
+  // kind. Its controls follow the channel (R12): only a permission channel
+  // renders Allow/Deny, a `pane` choice or closer renders the answer form, a
+  // `pane` permission renders the pane notice, and `none` renders no answer
+  // control at all. A card without a channel (an attention-store item) keeps
+  // the pre-record controls.
+  const recordCard = !!view.question_channel;
+  const channel = view.question_channel || "";
+  const questionKind = view.question_kind || "";
+  const allowDeny = recordCard
+    ? (channel === "permission-tool" || channel === "hook-permission") &&
+      (questionKind === "" || questionKind === "permission")
+    : permission && view.can_release;
+  const answerForm = recordCard
+    ? channel === "pane" && questionKind !== "permission"
+    : message;
+  const paneNotice = recordCard
+    ? channel === "pane" && questionKind === "permission"
+    : permission && !view.can_release;
   // The risk the card RENDERS is the server-derived level, which may be raised
   // above the producer's declaration by the production-touching marker and the
   // payload's consequence class (pkg.RiskOf) — so a producer that under-declares
@@ -344,6 +363,13 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
     }
     if (ack) {
       void closeCard(true);
+      return;
+    }
+    // A record card whose channel cannot be answered from the board (none, or a
+    // permission prompt with no live hook) offers no answer control, the corner
+    // included: dismissing closes the card without answering it.
+    if (recordCard && !allowDeny && !answerForm) {
+      void closeCard(false);
       return;
     }
     void submitAnswer("hidden");
@@ -563,6 +589,8 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       data-risk={risk}
       data-blast-radius={blastRadius || undefined}
       data-producer-kind={item.producer_kind}
+      data-question-channel={view.question_channel || undefined}
+      data-question-kind={view.question_kind || undefined}
       data-uncovered={view.uncovered ? "true" : undefined}
       // The same field the board's Hide-flagged filter reads (App.tsx).
       data-flagged={item.flagged_at ? "true" : "false"}
@@ -679,9 +707,17 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
 
       {/* A message card's ask renders inside its answer form, below the
           context, as on the server-rendered board. */}
-      {dimmed || message ? null : <div className="payload card-title">{renderCardText(item.payload)}</div>}
+      {dimmed || answerForm ? null : <div className="payload card-title">{renderCardText(item.payload)}</div>}
 
       {item.context ? <div className="context">{renderCardText(item.context)}</div> : null}
+
+      {/* The record's projected activity: the session's real activity inside
+          the freshness window, or `unknown` when the record is stale. */}
+      {view.activity ? (
+        <div className="activity" data-activity={view.activity}>
+          {view.activity}
+        </div>
+      ) : null}
 
       {/* The consequence class's blast radius, stated on the card even when the
           producer wrote none of its own (pkg.BlastRadiusOf). Empty for a routine
@@ -702,7 +738,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && message ? (
+      {!dimmed && answerForm ? (
         <form
           className="answer"
           data-multi={multi}
@@ -811,7 +847,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && permission && view.can_release ? (
+      {!dimmed && allowDeny ? (
         <div className="actions">
           <button
             type="button"
@@ -835,7 +871,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       {/* No live invocation: the board cannot release this prompt, so it offers
           no answer control at all and says where the answer belongs. The jump
           control below carries the link. */}
-      {!dimmed && permission && !view.can_release ? (
+      {!dimmed && paneNotice ? (
         <div className="pane-answer" data-pane-answer>
           {view.gate_hold_reason || "This prompt can only be answered in the pane."}
         </div>

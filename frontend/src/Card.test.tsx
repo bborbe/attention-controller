@@ -519,3 +519,149 @@ describe("Card answer lock on the POST result", () => {
     expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBeNull();
   });
 });
+
+// SC2: a card served from the session record renders only the controls its
+// `question.channel` can execute. Each case asserts the card's own subtree is
+// present and non-empty first, so an empty render cannot pass the absence check.
+function recordCardItem(
+  itemID: string,
+  kind: string,
+  channel: string,
+  activity: string,
+  canRelease: boolean,
+): BoardItem {
+  const base = { item_id: itemID } as BoardItem;
+  return {
+    ...base,
+    producer_id: "e2e",
+    producer_kind: "session",
+    payload: "Which surface?",
+    state: "open",
+    answer_mechanism: kind === "permission" ? "permission" : "message",
+    created_at: "2026-11-28T10:00:00Z",
+    board: {
+      ...boardViewOf(base),
+      can_release: canRelease,
+      question_channel: channel,
+      question_kind: kind,
+      activity,
+      jump_url: "/jump/" + itemID,
+      jump_command: "/supervisor:jump 693",
+    },
+  } as BoardItem;
+}
+
+describe("Card controls follow question.channel", () => {
+  const cases: {
+    name: string;
+    kind: string;
+    channel: string;
+    allowDeny: boolean;
+    answerForm: boolean;
+    paneNotice: boolean;
+  }[] = [
+    {
+      name: "permission-tool permission renders Allow and Deny",
+      kind: "permission",
+      channel: "permission-tool",
+      allowDeny: true,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "hook-permission permission renders Allow and Deny",
+      kind: "permission",
+      channel: "hook-permission",
+      allowDeny: true,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "pane permission renders the jump link and pane notice alone",
+      kind: "permission",
+      channel: "pane",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: true,
+    },
+    {
+      name: "pane choice renders the answer form",
+      kind: "choice",
+      channel: "pane",
+      allowDeny: false,
+      answerForm: true,
+      paneNotice: false,
+    },
+    {
+      name: "pane closer renders the answer form",
+      kind: "closer",
+      channel: "pane",
+      allowDeny: false,
+      answerForm: true,
+      paneNotice: false,
+    },
+    {
+      name: "none permission renders no answer control",
+      kind: "permission",
+      channel: "none",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "none choice renders no answer control",
+      kind: "choice",
+      channel: "none",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "ask-hook renders as none until a writer exists",
+      kind: "choice",
+      channel: "ask-hook",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "stdin renders as none until a writer exists",
+      kind: "permission",
+      channel: "stdin",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+  ];
+
+  for (const c of cases) {
+    it(c.name, () => {
+      // The none fixture sets can_release: true so a card that ignored
+      // question.channel would render Allow and Deny and fail here.
+      const { container } = renderCard(recordCardItem("rec-" + c.kind + "-" + c.channel, c.kind, c.channel, "busy", true));
+      const row = container.querySelector("li.item");
+      expect(row).not.toBeNull();
+      expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+      expect(row?.querySelector("button[data-decision]") !== null).toBe(c.allowDeny);
+      expect(row?.querySelector("form.answer") !== null).toBe(c.answerForm);
+      expect(row?.querySelector("[data-pane-answer]") !== null).toBe(c.paneNotice);
+      expect(row?.querySelector(".jump")?.textContent).toContain("/supervisor:jump 693");
+    });
+  }
+});
+
+describe("Card activity from the session record", () => {
+  it("renders unknown for a stale record", () => {
+    const { container } = renderCard(recordCardItem("stale", "permission", "none", "unknown", false));
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-activity]")?.textContent).toBe("unknown");
+  });
+
+  it("renders the record's activity inside the freshness window", () => {
+    const { container } = renderCard(recordCardItem("fresh", "permission", "none", "busy", false));
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-activity]")?.textContent).toBe("busy");
+  });
+});

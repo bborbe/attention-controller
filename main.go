@@ -64,7 +64,7 @@ type application struct {
 	// ReportBacklog runs the READ-ONLY failed-backlog report once at startup:
 	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
 	// on stdout, re-arming nothing — the report to read before bulk redelivery.
-	ReportBacklog bool `required:"false" arg:"report-backlog"              env:"REPORT_BACKLOG"              usage:"report the failed-delivery backlog at startup without re-arming anything: one disposition line per item"                                                       default:"false"`
+	ReportBacklog bool `required:"false" arg:"report-backlog"              env:"REPORT_BACKLOG"              usage:"report the failed-delivery backlog at startup without re-arming anything: one disposition line per item"                                         default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -833,6 +833,22 @@ func (a *application) sessionLivenessChecker(
 	}
 }
 
+// attachSessionRecordsToLiveness gives the liveness checker the session records
+// so its read is served from them. A checker that does not accept records (the
+// always-live cluster checker) is left as it is.
+func (a *application) attachSessionRecordsToLiveness(
+	checker pkg.SessionLivenessChecker,
+	records pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) {
+	setter, ok := checker.(interface {
+		SetSessionRecords(pkg.SessionRecordStore, pkg.SessionRecordProjector)
+	})
+	if ok {
+		setter.SetSessionRecords(records, projector)
+	}
+}
+
 // defaultSessionsDir resolves ~/.claude/sessions.
 func defaultSessionsDir(ctx context.Context) (string, error) {
 	home, err := os.UserHomeDir()
@@ -1221,7 +1237,20 @@ func (a *application) createHTTPServer(
 		router.Path("/jump/{itemID}").
 			Methods(http.MethodGet, http.MethodHead).
 			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator, panes))
-		if err := a.registerBoardRoutes(ctx, router, deps, provenance, buildIdentity); err != nil {
+		// The session stores are built before the board routes: the board's
+		// session-question cards and its stream render them from the session
+		// records, and the liveness read consults them too.
+		heartbeat, records, window, err := a.addSessionSurfaces(
+			ctx, router, deps.childTokens, notifier,
+		)
+		if err != nil {
+			return err
+		}
+		recordProjector := pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window)
+		a.attachSessionRecordsToLiveness(livenessChecker, records, recordProjector)
+		if err := a.registerBoardRoutes(
+			ctx, router, deps, provenance, buildIdentity, records, recordProjector,
+		); err != nil {
 			return err
 		}
 
@@ -1253,11 +1282,6 @@ func (a *application) createHTTPServer(
 		router.Path("/api/1.0/metrics/watcher-cycle").
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
-
-		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
-		if err != nil {
-			return err
-		}
 
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what
@@ -1634,7 +1658,9 @@ func (a *application) addAttentionWatcherJobs(
 		writer,
 		pkg.MenuAnswerInterval,
 		pkg.WithMenuAnswerHeadlessDelivery(headless),
-		pkg.WithMenuAnswerSocketDelivery(pkg.NewMenuSocketDeliverer(writer, pkg.DefaultMenuSocketStateDir())),
+		pkg.WithMenuAnswerSocketDelivery(
+			pkg.NewMenuSocketDeliverer(writer, pkg.DefaultMenuSocketStateDir()),
+		),
 		pkg.WithMenuAnswerSignaller(signaller),
 	).Run)
 	// ⚠️ An empty wrapper URL leaves the arm unregistered rather than failing

@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package handler
+
+import (
+	"context"
+
+	"github.com/bborbe/errors"
+
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+// recordCardInfo is the record-derived part of a board card: the channel that
+// can release the question, the question kind, and the projected activity
+// (`unknown` when the record is stale).
+type recordCardInfo struct {
+	channel  string
+	kind     string
+	activity string
+}
+
+// recordBoardItems builds the board's session-question cards from the session
+// records and keeps the plain attention-store items that carry no session.
+//
+// ⚠️ A card exists iff a record shows an open question routed to the operator
+// (R9, R16): a closed question has no card, and a question routed to a manager
+// stays on that manager's feed. Every attention-store item that stands for a
+// session question (a hook-ingested card, or any card carrying a question id)
+// is replaced by its record's card, so the two id sets cannot disagree. A plain
+// item with no session — a cron card — is kept unchanged.
+func recordBoardItems(
+	ctx context.Context,
+	items pkg.Items,
+	records pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) (pkg.Items, map[pkg.ItemID]recordCardInfo, error) {
+	all, err := records.List(ctx)
+	if err != nil {
+		return nil, nil, errors.Wrap(ctx, err, "list session records failed")
+	}
+	plain := make(pkg.Items, 0, len(items))
+	matches := make(map[string]pkg.Item, len(items))
+	for _, item := range items {
+		if isSessionQuestionCard(item) {
+			if item.QuestionID != "" {
+				matches[item.QuestionID] = item
+			}
+			continue
+		}
+		plain = append(plain, item)
+	}
+	out := make(pkg.Items, 0, len(plain)+len(all))
+	out = append(out, plain...)
+	cards := make(map[pkg.ItemID]recordCardInfo, len(all))
+	for _, record := range all {
+		read := projector.Project(record)
+		question := read.Question
+		if question == nil || !question.IsOpen() || !record.RoutesToOperator() {
+			continue
+		}
+		match := matchRecordQuestion(matches, question.ID)
+		item := recordBoardItem(read, match)
+		if item.ItemID == "" {
+			continue
+		}
+		out = append(out, item)
+		cards[item.ItemID] = recordCardInfo{
+			channel:  string(question.Channel),
+			kind:     string(question.Kind),
+			activity: string(read.Activity),
+		}
+	}
+	return out, cards, nil
+}
+
+// isSessionQuestionCard reports whether an attention-store item stands for a
+// session's own open question, so the record owns its card instead.
+func isSessionQuestionCard(item pkg.Item) bool {
+	return item.QuestionID != "" || item.ProvenanceClass == pkg.HookProvenanceClass
+}
+
+// matchRecordQuestion finds the attention-store card for a record's open
+// question, joining on the stable question id (or the card's dedup/item id when
+// the question id was not stamped).
+func matchRecordQuestion(matches map[string]pkg.Item, questionID string) *pkg.Item {
+	if questionID == "" {
+		return nil
+	}
+	if item, ok := matches[questionID]; ok {
+		return &item
+	}
+	for _, item := range matches {
+		if string(item.DedupKey) == questionID || string(item.ItemID) == questionID {
+			found := item
+			return &found
+		}
+	}
+	return nil
+}
+
+// recordBoardItem builds the card a record's open question renders as. A
+// matching attention-store card lends its item id and richer payload so an
+// answer still reaches the store item; a question with no store card gets the
+// question id as its item id.
+func recordBoardItem(read pkg.SessionRecordRead, match *pkg.Item) pkg.Item {
+	question := read.Question
+	var item pkg.Item
+	if match != nil {
+		item = *match
+	} else {
+		item = pkg.Item{ItemID: pkg.ItemID(question.ID)}
+	}
+	item.QuestionID = question.ID
+	if item.ProducerID == "" {
+		item.ProducerID = pkg.ProducerID(read.SessionID)
+	}
+	if item.ProducerKind == "" {
+		item.ProducerKind = pkg.SessionProducerKind
+	}
+	if item.LivenessRef == "" {
+		item.LivenessRef = pkg.LivenessRef("session:" + read.SessionID)
+	}
+	if item.ProvenanceClass == "" {
+		item.ProvenanceClass = pkg.ExplicitProvenanceClass
+	}
+	item.State = pkg.OpenState
+	item.Target = pkg.OperatorTarget
+	if question.Text != "" || item.Payload == "" {
+		item.Payload = pkg.Payload(question.Text)
+	}
+	if question.Kind == pkg.PermissionSessionRecordQuestionKind {
+		item.AnswerMechanism = pkg.PermissionAnswerMechanism
+		if item.InterruptClass == "" {
+			item.InterruptClass = pkg.InterruptClass("approve")
+		}
+	} else {
+		item.AnswerMechanism = pkg.MessageAnswerMechanism
+		if item.InterruptClass == "" {
+			item.InterruptClass = pkg.InterruptClass("pick")
+		}
+	}
+	if len(item.Options) == 0 && len(question.Options) > 0 {
+		options := make(pkg.AnswerOptions, 0, len(question.Options))
+		for _, label := range question.Options {
+			options = append(options, pkg.AnswerOption{Label: label})
+		}
+		item.Options = options
+	}
+	if item.CreatedAt.Time().IsZero() {
+		openedAt := read.ObservedAt
+		if question.OpenedAt != nil {
+			openedAt = *question.OpenedAt
+		}
+		item.CreatedAt = openedAt
+		if item.FirstSeenAt == nil {
+			firstSeen := openedAt
+			item.FirstSeenAt = &firstSeen
+		}
+	}
+	if item.AskedAt == nil && question.OpenedAt != nil {
+		askedAt := *question.OpenedAt
+		item.AskedAt = &askedAt
+	}
+	return item
+}

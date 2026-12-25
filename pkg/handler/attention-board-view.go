@@ -167,7 +167,7 @@ func newBoardView(row boardRow) pkg.BoardView {
 	if row.CanRelease() && row.Claim != nil {
 		invocationID = row.Claim.InvocationID
 	}
-	return pkg.BoardView{
+	view := pkg.BoardView{
 		JumpURL:                   row.JumpURL,
 		JumpCommand:               row.Jump,
 		NoJump:                    row.NoJump,
@@ -189,6 +189,18 @@ func newBoardView(row boardRow) pkg.BoardView {
 		GateHoldReason:            row.Item.GateHoldReason(),
 		InvocationID:              invocationID,
 	}
+	if row.Record != nil {
+		view.QuestionChannel = row.Record.channel
+		view.QuestionKind = row.Record.kind
+		view.Activity = row.Record.activity
+		// A record-derived permission card offers Allow/Deny only on a channel
+		// that can release it; `pane` and `none` carry no board answer control.
+		view.CanRelease = row.Record.kind == string(pkg.PermissionSessionRecordQuestionKind) &&
+			pkg.QuestionChannelCarriesPermissionControls(
+				pkg.SessionRecordQuestionChannel(row.Record.channel),
+			)
+	}
+	return view
 }
 
 // newBoardProvenance carries the navigation line and the info panel's machine

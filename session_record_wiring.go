@@ -74,6 +74,7 @@ func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
 	tokens *handler.ChildTokenRegistry,
+	attentionNotifier pkg.AttentionChangeNotifier,
 ) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
 	if err != nil {
@@ -84,7 +85,7 @@ func (a *application) addSessionSurfaces(
 	// One sampler set for this process: the refusal line is capped per session,
 	// so a writer retrying forever cannot fill the service log.
 	recordStore, err := a.createSessionRecordStore(
-		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router,
+		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router, attentionNotifier,
 	)
 	if err != nil {
 		return nil, nil, libtime.Duration(0), err
@@ -113,17 +114,21 @@ func (a *application) createSessionRecordStore(
 	tokens *handler.ChildTokenRegistry,
 	samplers *handler.SessionRefusalSamplers,
 	router *mux.Router,
+	attentionNotifier pkg.AttentionChangeNotifier,
 ) (pkg.SessionRecordService, error) {
 	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
 	if err != nil {
 		return nil, err
 	}
 	notifier := pkg.NewAttentionChangeNotifier()
+	// A record write wakes the board stream too, so a card served from the
+	// record updates without waiting for an attention-store write.
+	storeNotifier := pkg.NewFanoutAttentionChangeNotifier(notifier, attentionNotifier)
 	store := pkg.NewSessionRecordStore(
 		filepath.Join(a.DataDir, "session-record"),
 		libtime.NewCurrentDateTime(),
 		*retention,
-		notifier,
+		storeNotifier,
 	)
 	registerSessionRecordRoutes(
 		router,

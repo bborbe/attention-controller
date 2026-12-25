@@ -90,6 +90,10 @@ type boardRow struct {
 	// invocation is waiting. It is what lets the board offer a decision only
 	// where the decision can actually be released.
 	Claim *pkg.Claim
+	// Record is the record-derived part of a card served from the session
+	// record: the question channel, the question kind and the projected
+	// activity. Nil for a card that is not record-derived.
+	Record *recordCardInfo
 }
 
 // CanRelease reports whether the board may offer a decision for this row: an
@@ -191,6 +195,35 @@ func newBoardRow(
 	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) boardRow {
+	return newBoardRowWithRecord(
+		ctx,
+		item,
+		provenance,
+		delivery,
+		pending,
+		claim,
+		nil,
+		speak,
+		vaultName,
+		lookup,
+		pages,
+	)
+}
+
+// newBoardRowWithRecord is newBoardRow with the record-derived card info.
+func newBoardRowWithRecord(
+	ctx context.Context,
+	item pkg.Item,
+	provenance pkg.Provenance,
+	delivery *pkg.DeliveryReport,
+	pending *pkg.PendingDelivery,
+	claim *pkg.Claim,
+	record *recordCardInfo,
+	speak bool,
+	vaultName string,
+	lookup SubjectPageLookup,
+	pages *pkg.SessionPageIndex,
+) boardRow {
 	subjectName, subjectPath := resolveSubject(ctx, vaultName, lookup, item)
 	return newBoardRowWithSubject(
 		item,
@@ -198,6 +231,7 @@ func newBoardRow(
 		delivery,
 		pending,
 		claim,
+		record,
 		speak,
 		vaultName,
 		subjectName,
@@ -220,6 +254,7 @@ func newBoardRowWithSubject(
 	delivery *pkg.DeliveryReport,
 	pending *pkg.PendingDelivery,
 	claim *pkg.Claim,
+	record *recordCardInfo,
 	speak bool,
 	vaultName string,
 	subjectName string,
@@ -260,6 +295,7 @@ func newBoardRowWithSubject(
 		Risk:        pkg.RiskOf(item, provenance.ProductionTouching),
 		BlastRadius: pkg.BlastRadiusOf(item),
 		Claim:       claim,
+		Record:      record,
 	}
 	if delivery != nil {
 		row.DeliveryStatus = delivery.Status

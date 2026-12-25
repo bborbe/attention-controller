@@ -5,6 +5,7 @@
 package handler
 
 import (
+	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/vaultapi"
 )
 
@@ -20,9 +21,11 @@ type Option func(*handlerOptions)
 
 // handlerOptions is what the options accumulate.
 type handlerOptions struct {
-	pages         *vaultapi.Pages
-	subjectLookup SubjectPageLookup
-	vaultName     string
+	pages           *vaultapi.Pages
+	subjectLookup   SubjectPageLookup
+	vaultName       string
+	records         pkg.SessionRecordStore
+	recordProjector pkg.SessionRecordProjector
 }
 
 // WithVaultPages gives the handler the goal/topic snapshot its session→page
@@ -48,6 +51,20 @@ func WithSubjectPageLookup(lookup SubjectPageLookup) Option {
 func WithVaultName(name string) Option {
 	return func(o *handlerOptions) {
 		o.vaultName = name
+	}
+}
+
+// WithSessionRecords serves the board's session-question cards from the session
+// records: the open questions routed to the operator, each with its projected
+// activity, question channel and kind. Without it the board keeps serving the
+// attention store's items — the pre-switch behaviour.
+func WithSessionRecords(
+	records pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) Option {
+	return func(o *handlerOptions) {
+		o.records = records
+		o.recordProjector = projector
 	}
 }
 

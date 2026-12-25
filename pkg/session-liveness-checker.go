@@ -77,6 +77,30 @@ type SessionLivenessChecker interface {
 	IsLive(ctx context.Context, sessionID string) bool
 }
 
+// SessionLiveness is the three-valued verdict of the liveness read: the
+// session is live, its record is stale so the answer is unknown, or it is
+// exited.
+type SessionLiveness string
+
+const (
+	// LiveSessionLiveness is a fresh record whose activity is not exited, or a
+	// registry listing that holds the session.
+	LiveSessionLiveness SessionLiveness = "live"
+	// UnknownSessionLiveness is a stale record (past the freshness window) or
+	// a source that could not be read.
+	UnknownSessionLiveness SessionLiveness = "unknown"
+	// ExitedSessionLiveness is a record whose activity is exited, or a readable
+	// registry that no longer holds the session.
+	ExitedSessionLiveness SessionLiveness = "exited"
+)
+
+// SessionLivenessReader is the tri-state liveness read served from the session
+// record. A SessionLivenessChecker that implements it answers unknown for a
+// stale record instead of folding it into live or gone.
+type SessionLivenessReader interface {
+	Liveness(ctx context.Context, sessionID string) SessionLiveness
+}
+
 // NewSessionLivenessChecker creates a checker reading the given registry
 // directory.
 func NewSessionLivenessChecker(sessionsDir string) SessionLivenessChecker {
@@ -143,6 +167,14 @@ func (a *alwaysLiveSessionLivenessChecker) PositivelyLive(
 	return true
 }
 
+// Liveness reports live for every id, matching IsLive.
+func (a *alwaysLiveSessionLivenessChecker) Liveness(
+	_ context.Context,
+	_ string,
+) SessionLiveness {
+	return LiveSessionLiveness
+}
+
 type sessionLivenessChecker struct {
 	sessionsDir string
 	now         libtime.CurrentDateTimeGetter
@@ -172,6 +204,20 @@ type sessionLivenessChecker struct {
 	freshAt     libtime.DateTime
 	freshDirMod int64
 	haveFresh   bool
+	// records and recordProjector serve the liveness read from the session
+	// record. Nil keeps the registry-only behaviour.
+	records         SessionRecordStore
+	recordProjector SessionRecordProjector
+}
+
+// SetSessionRecords attaches the session-record store the liveness read is
+// served from. It is called once at startup, before the checker is used.
+func (s *sessionLivenessChecker) SetSessionRecords(
+	records SessionRecordStore,
+	projector SessionRecordProjector,
+) {
+	s.records = records
+	s.recordProjector = projector
 }
 
 // registryEntryStamp is one registry file's size, modification time and the
@@ -220,16 +266,47 @@ func (s *sessionLivenessChecker) IsLive(ctx context.Context, sessionID string) b
 	if sessionID == "" {
 		return false
 	}
+	return s.Liveness(ctx, sessionID) != ExitedSessionLiveness
+}
+
+// Liveness is the tri-state liveness read. The session record is the source:
+// a fresh record whose activity is not exited reads live, a stale record reads
+// unknown, and an exited record reads exited — even when the registry, the
+// pane and the transcript cannot be read. Only a session with no record falls
+// back to the registry listing.
+func (s *sessionLivenessChecker) Liveness(
+	ctx context.Context,
+	sessionID string,
+) SessionLiveness {
+	if sessionID == "" {
+		return UnknownSessionLiveness
+	}
+	if s.records != nil && s.recordProjector != nil {
+		record, ok, err := s.records.Get(ctx, sessionID)
+		if err != nil {
+			return UnknownSessionLiveness
+		}
+		if ok {
+			read := s.recordProjector.Project(record)
+			if read.Activity == ExitedSessionRecordActivity {
+				return ExitedSessionLiveness
+			}
+			if !read.Live {
+				return UnknownSessionLiveness
+			}
+			return LiveSessionLiveness
+		}
+	}
 	ids, readable := s.LiveSessions(ctx)
 	if !readable {
 		// An unreadable registry cannot prove a session is dead. Reporting
 		// "gone" here would sweep every legitimate item the moment the store
 		// ran somewhere the registry is absent — so an unreadable registry
-		// reads as live, and the failure is logged rather than acted on.
-		return true
+		// reads as unknown, never exited.
+		return UnknownSessionLiveness
 	}
 	if ids.Contains(sessionID) {
-		return true
+		return LiveSessionLiveness
 	}
 	// The listing above may be a cached one up to sessionRegistryCacheWindow
 	// old, and a session that registered inside that window is absent from it.
@@ -237,9 +314,12 @@ func (s *sessionLivenessChecker) IsLive(ctx context.Context, sessionID string) b
 	// could produce, so a miss re-lists fresh before it commits to it.
 	fresh, freshReadable := s.LiveSessionsFresh(ctx)
 	if !freshReadable {
-		return true
+		return UnknownSessionLiveness
 	}
-	return fresh.Contains(sessionID)
+	if fresh.Contains(sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
 }
 
 // PositivelyLive reports whether the registry PROVES the session live: the

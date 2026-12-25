@@ -93,6 +93,18 @@ type BoardView struct {
 	// the board sends back with a decision so a delayed click releases the prompt
 	// it was made on and never its replacement. Empty when no claim is live.
 	InvocationID string `json:"invocation_id"`
+	// QuestionChannel is the record's `question.channel` for a card served from
+	// the session record: the channel that can release the question right now.
+	// The board renders only the controls that channel can execute. Empty for a
+	// card that is not record-derived.
+	QuestionChannel string `json:"question_channel,omitempty"`
+	// QuestionKind is the record's `question.kind` for a record-derived card:
+	// `permission`, `choice` or `closer`.
+	QuestionKind string `json:"question_kind,omitempty"`
+	// Activity is the record's projected activity for a record-derived card:
+	// the stored activity inside the freshness window, or `unknown` when the
+	// record is stale.
+	Activity string `json:"activity,omitempty"`
 }
 
 // BoardProvenance is the subset of a resolved Provenance the board renders.

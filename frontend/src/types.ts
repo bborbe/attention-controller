@@ -960,6 +960,13 @@ export interface Item {
    */
   answer_delivery?: AnswerDelivery;
   /**
+   * PointerReady is the capability flag the Stop-hook pointer route reads: set
+   * on the arms' read (GET /api/1.0/attention) for a held answer the pointer
+   * may deliver. Absent on every other item and on an old controller, which
+   * keeps the hook inert until this half is live. Derived, never stored.
+   */
+  pointer_ready?: boolean;
+  /**
    * FailedAnswer preserves the answer a failed delivery could not carry, so a
    * reopened card keeps the failed answer's value, answerer and time and the id
    * of the attempt that failed. Absent unless the delivery layer reopened the
@@ -1418,6 +1425,24 @@ export interface BoardView {
    * it was made on and never its replacement. Empty when no claim is live.
    */
   invocation_id: string;
+  /**
+   * QuestionChannel is the record's `question.channel` for a card served from
+   * the session record: the channel that can release the question right now.
+   * The board renders only the controls that channel can execute. Empty for a
+   * card that is not record-derived.
+   */
+  question_channel?: string;
+  /**
+   * QuestionKind is the record's `question.kind` for a record-derived card:
+   * `permission`, `choice` or `closer`.
+   */
+  question_kind?: string;
+  /**
+   * Activity is the record's projected activity for a record-derived card:
+   * the stored activity inside the freshness window, or `unknown` when the
+   * record is stale.
+   */
+  activity?: string;
 }
 /**
  * BoardProvenance is the subset of a resolved Provenance the board renders.

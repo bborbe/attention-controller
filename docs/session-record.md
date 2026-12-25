@@ -43,7 +43,7 @@ absent from the wire, never a zero value standing in for one.
 | `question.text` | The prompt's own text, or empty | `Question.Questions[0].Question` for an `AskUserQuestion`; empty for a permission prompt (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | The `.open.json` `detail` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
 | `question.options` | The choices offered, as a list, or empty | `Question.Questions[0]` option labels (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | `.open.json` `options` / `questions[0].options` (`CS/pkg/tab_record.go` `tabOptionLabels`) |
 | `question.opened_at` | RFC3339, when the question opened | `Question.RequestedAt` (`CS/pkg/session_record_writer.go` `observedQuestionFor`) | The `.open.json` `ts` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
-| `question.channel` | The channel that can release this question right now: `permission-tool`, `hook-permission`, `ask-hook`, `stdin`, `pane`, or `none` | `Session.Controls` → `permission-tool` when the `answer` control is present, `none` otherwise (`CS/pkg/session_record_writer.go` `observedChannelFor`) | **`pane`** for every tab question (`CS/pkg/tab_record.go` `tabQuestionFor`) |
+| `question.channel` | The channel that can release this question right now: `permission-tool`, `hook-permission`, `ask-hook`, `stdin`, `pane`, or `none` | `Session.Controls` → `permission-tool` when the `answer` control is present, `none` otherwise (`CS/pkg/session_record_writer.go` `observedChannelFor`) | `hook-permission` while a live `PermissionRequest` hook holds the permission prompt (its claim is live), **`pane`** for every other tab question (`CS/pkg/tab_record.go` `tabQuestionFor`, `CS/pkg/tab_record_writer.go` `hookClaimFor`) |
 | `closed.question_id` | The id of the last question that closed, or empty | `Question.ToolUseID` of the question that closed (`CS/pkg/supervisor.go` `closeQuestionLocked`) | The open line's `tool_use_id` / closer id / item id (`CS/pkg/tab_record.go` `tabQuestionIDForOpen`) |
 | `closed.by` | An action id, `pane`, `moved-on`, `replaced`, `exit`, or — headless — the close path that fired: `answer`, `forget`, `rejected` | The close path: `answer`, `forget`, `rejected`, `replaced`, `exit` (`CS/pkg/session_record_writer.go`) | The close line's event mapped to `pane`, `moved-on`, `replaced`, `exit` (`CS/pkg/tab_record.go` `tabClosedByFor`) |
 | `closed.evidence` | A transcript offset or a tool result; for a `closer`, the transcript entry that started the next turn | **`open`** — no code reads the tool result after an answer (`CS/pkg/supervisor.go`), so the field is left empty | **`open`** — the tab writer posts no evidence (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
@@ -280,7 +280,7 @@ needs.
 | `question.kind` | none | none | `permission` / `question` / `idle` | none | `Question.Kind` | `question` → `choice` or `closer` by the tool name; `idle` → `none` |
 | `question.text`, `.options` | none | none | `detail`, `options`, `questions` | `detail` | `Question.Input`, `.Questions[]` | none |
 | `question.opened_at` | none | none | `ts` | `asked_at` | `Question.RequestedAt` | none |
-| `question.channel` | none | none | none | `answer_mechanism` (board-rendered) | `Session.Controls` | headless `answer` → `permission-tool`, else `none`; `answer_mechanism` is a board control, not a channel — tab `pane` (`CS/pkg/tab_record.go` `tabQuestionFor`) |
+| `question.channel` | none | none | none | `answer_mechanism` (board-rendered) | `Session.Controls` | headless `answer` → `permission-tool`, else `none`; `answer_mechanism` is a board control, not a channel — tab `pane`, or `hook-permission` while a live hook holds the prompt (`CS/pkg/tab_record.go` `tabQuestionFor`) |
 | `closed.*` | none | none | close line in `.events.jsonl` | `closed_at`, `close_reason` | the last close the child recorded | headless `closed.by` is the close path that fired; `close_reason` → `closed.by`; evidence `open` |
 | `composer` | none | none | none | none | n/a | a pane read at delivery time only; `dialog` has no source today; no writer posts `composer` (see *Known differences*) |
 | `transcript_offset` | none | none | none | none | event `seq` (in memory) | headless `seq` → bytes read; tab `open`; no writer posts `transcript_offset` (see *Known differences*) |
@@ -315,6 +315,13 @@ The contract's intended source and the shipped writers, at `bborbe/attention-con
   the item id (a content hash), so an identical re-ask can reuse an id in that case.
 - `closed.evidence` is posted by neither writer (`CS/pkg/session_record_writer.go`,
   `CS/pkg/tab_record.go`).
+- The board and the liveness read are served from the record: the board's
+  session-question cards come from records with an open question routed to the
+  operator, its controls follow `question.channel`, a stale record renders
+  `unknown` as its activity, and `SessionLivenessChecker.Liveness` answers
+  `live` / `unknown` / `exited` from the record (`AC/pkg/handler/attention-board-record.go`,
+  `AC/pkg/session-liveness-checker.go`). Plain attention items with no session
+  (a cron card) stay on the board from the attention store.
 
 ## Open Questions
 
@@ -324,8 +331,9 @@ written; each blocks a reader relying on that field without a fallback.
 ### bborbe/attention-controller
 
 1. **What writes `owner` for a tab?** Nothing does today: the owner is resolved at answer time
-   (`AC/pkg/owner-tier.go`). The channel is answered — the tab writer posts `question.channel:
-   pane` for every tab question (`CS/pkg/tab_record.go` `tabQuestionFor`). *Decides:* the
+   (`AC/pkg/owner-tier.go`). The channel is answered — the tab writer posts
+   `question.channel: hook-permission` while a live `PermissionRequest` hook holds the prompt
+   and `pane` otherwise (`CS/pkg/tab_record.go` `tabQuestionFor`). *Decides:* the
    attention-controller owner. Until it is answered, a tab record carries no owner and a reader
    falls back to routing its card to the operator.
 2. **What is the source of `composer` for a tab?** No hook reports composer state, and the target
