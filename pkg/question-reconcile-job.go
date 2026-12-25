@@ -75,6 +75,9 @@ type QuestionReconcileStore interface {
 	// ClearSessionEnded drops the session-ended time when the session is seen
 	// alive again, so a later end starts a new wait.
 	ClearSessionEnded(ctx context.Context, itemID ItemID) (*Item, error)
+	// PrepareUndeliveredNotices runs the undelivered notice's one-time upgrade
+	// step.
+	PrepareUndeliveredNotices(ctx context.Context) (bool, error)
 	// BindQuestionID stamps the question's stable id on an open card created
 	// without one because the session record lagged at creation.
 	BindQuestionID(ctx context.Context, itemID ItemID, questionID string) (*Item, error)
@@ -182,6 +185,9 @@ func (j *questionReconcileJob) run(ctx context.Context) error {
 // cycle runs one pass: read the open cards, and reconcile each against its
 // session's record.
 func (j *questionReconcileJob) cycle(ctx context.Context) {
+	if _, err := j.store.PrepareUndeliveredNotices(ctx); err != nil {
+		glog.Errorf("job=%s action=prepare_notices_error error=%v", questionReconcileJobName, err)
+	}
 	items, err := j.store.ReadBoard(ctx)
 	if err != nil {
 		glog.Errorf("job=%s action=read_board_error error=%v", questionReconcileJobName, err)
@@ -349,11 +355,7 @@ func (j *questionReconcileJob) reconcileEndedWait(
 	ctx context.Context,
 	item Item,
 ) (bool, bool) {
-	if !heldCard(item) || j.liveness == nil {
-		return false, false
-	}
-	sessionID := itemSessionIDOf(item)
-	if sessionID == "" || j.liveness.IsLive(ctx, sessionID) {
+	if !heldCard(item) || !askingSessionGone(ctx, j.liveness, item) {
 		// A live (or unknown, which reads live) session is not "gone": the wait
 		// does not advance.
 		return false, false

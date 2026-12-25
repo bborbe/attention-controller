@@ -6,9 +6,9 @@ package pkg
 
 import (
 	"context"
-	"strings"
 
 	"github.com/bborbe/errors"
+	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
 	"github.com/bborbe/validation"
 )
@@ -27,10 +27,33 @@ func validateReconcileCloseReason(ctx context.Context, reason CloseReason) error
 }
 
 // sessionEndedWaitIdlePass reports whether this pass has nothing to write for a
-// closeable held card: the transcript check did not settle it, and the wait is
-// idle (see sessionEndedWaitIdle).
-func (a *attentionStore) sessionEndedWaitIdlePass(pre *Item, reached bool) bool {
-	return !reached && pre != nil && sessionEndedWaitIdle(*pre, a.currentDateTimeGetter.Now())
+// closeable held card: the transcript check did not settle it, the wait is idle
+// (see sessionEndedWaitIdle), and the card is not upgrade backlog.
+//
+// ⚠️ A backlog card already waits, so by its own fields it looks idle, but the
+// next pass closes it. Only the stored first-start record tells them apart. When
+// that record cannot be read the pass is not idle: the write transaction reads
+// it again and reports the error.
+func (a *attentionStore) sessionEndedWaitIdlePass(
+	ctx context.Context,
+	pre *Item,
+	reached bool,
+) bool {
+	if reached || pre == nil || !sessionEndedWaitIdle(*pre, a.currentDateTimeGetter.Now()) {
+		return false
+	}
+	backlog := true
+	if err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		cutoff, err := a.storedNoticeCutoff(ctx, tx)
+		if err != nil {
+			return err
+		}
+		backlog = cutoff.backlog(*pre)
+		return nil
+	}); err != nil {
+		return false
+	}
+	return !backlog
 }
 
 // sessionEndedWaitIdle reports whether the session-ended wait for item has
@@ -52,7 +75,7 @@ func sessionEndedWaitIdle(item Item, now libtime.DateTime) bool {
 	}
 	// A permission prompt dies with the process that asked: it has no wait to
 	// advance (its close path is the quiet one, never skipped here).
-	if sessionEndedWaitPromptCard(item) {
+	if permissionPromptCard(item) {
 		return false
 	}
 	if !now.Time().Before(sessionEndedFinalBound(item).Time()) {
@@ -64,15 +87,7 @@ func sessionEndedWaitIdle(item Item, now libtime.DateTime) bool {
 		return true
 	}
 	// Past the notice delay the only write is raising the one kept notice,
-	// which mintKeptAnswerNotice skips when it was already raised or the card
+	// which raiseKeptAnswerNotice skips when it was already raised or the card
 	// is not notice-eligible.
 	return item.KeptAnswerNoticeAt != nil || !undeliveredNoticeEligible(item)
-}
-
-// sessionEndedWaitPromptCard reports whether the card stands for a permission
-// prompt: a permission-mechanism card that is not an AskUserQuestion park.
-func sessionEndedWaitPromptCard(item Item) bool {
-	return item.AnswerMechanism == PermissionAnswerMechanism &&
-		item.AskTool != AskUserQuestionTool &&
-		!strings.HasPrefix(item.Payload.String(), questionCardPayloadPrefix)
 }

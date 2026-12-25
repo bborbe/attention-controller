@@ -199,6 +199,9 @@ func reopenItem(
 	// Clear the live answer so the card is answerable and does not render a
 	// stale answer. The failed answer is preserved in FailedAnswer.
 	item.AnsweredAt = nil
+	// The kept-answer stage told the operator about THIS answer; the next one
+	// gets its own.
+	item.KeptAnswerNoticeAt = nil
 	item.AnswerID = ""
 	item.AnsweredBy = ""
 	item.AnsweredClient = nil

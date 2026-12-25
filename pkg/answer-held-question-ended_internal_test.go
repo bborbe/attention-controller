@@ -145,7 +145,8 @@ var _ = Describe("undelivered notice transcript and census", func() {
 		Expect(err).To(BeNil())
 		notices := 0
 		for _, item := range board {
-			if string(item.DedupKey) == string(UndeliveredNoticeDedupPrefix)+held.ItemID.String() {
+			if item.DedupKey == UndeliveredNoticeGroupDedupKey &&
+				item.UndeliveredMembers.Index(held.ItemID) >= 0 {
 				notices++
 			}
 		}
