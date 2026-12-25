@@ -417,6 +417,18 @@ func (n *notifyingAttentionStore) ReconcileSessionEndedHeld(
 	return item, nil
 }
 
+// PrepareUndeliveredNotices delegates and signals only when it retired a notice.
+func (n *notifyingAttentionStore) PrepareUndeliveredNotices(ctx context.Context) (bool, error) {
+	changed, err := n.store.PrepareUndeliveredNotices(ctx)
+	if err != nil {
+		return false, err
+	}
+	if changed {
+		n.notifier.Notify()
+	}
+	return changed, nil
+}
+
 // BindGate delegates and signals only when the card actually changed — an
 // idempotent no-op on a card already bound is not a write.
 func (n *notifyingAttentionStore) BindGate(

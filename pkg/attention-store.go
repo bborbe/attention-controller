@@ -618,6 +618,11 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// PrepareUndeliveredNotices records when this version first ran on the store
+	// and retires the per-item undelivered notices of an earlier version into the
+	// grouped one. Idempotent; it reports whether it retired any.
+	PrepareUndeliveredNotices(ctx context.Context) (bool, error)
+
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.
 	//

@@ -700,6 +700,19 @@ type AttentionStore struct {
 		result1 pkg.Items
 		result2 error
 	}
+	PrepareUndeliveredNoticesStub        func(context.Context) (bool, error)
+	prepareUndeliveredNoticesMutex       sync.RWMutex
+	prepareUndeliveredNoticesArgsForCall []struct {
+		arg1 context.Context
+	}
+	prepareUndeliveredNoticesReturns struct {
+		result1 bool
+		result2 error
+	}
+	prepareUndeliveredNoticesReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
+	}
 	PruneWakeEventsStub        func(context.Context, time.DateTime) (int, error)
 	pruneWakeEventsMutex       sync.RWMutex
 	pruneWakeEventsArgsForCall []struct {
@@ -4339,6 +4352,70 @@ func (fake *AttentionStore) PendingWakesReturnsOnCall(i int, result1 pkg.Items, 
 	}
 	fake.pendingWakesReturnsOnCall[i] = struct {
 		result1 pkg.Items
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PrepareUndeliveredNotices(arg1 context.Context) (bool, error) {
+	fake.prepareUndeliveredNoticesMutex.Lock()
+	ret, specificReturn := fake.prepareUndeliveredNoticesReturnsOnCall[len(fake.prepareUndeliveredNoticesArgsForCall)]
+	fake.prepareUndeliveredNoticesArgsForCall = append(fake.prepareUndeliveredNoticesArgsForCall, struct {
+		arg1 context.Context
+	}{arg1})
+	stub := fake.PrepareUndeliveredNoticesStub
+	fakeReturns := fake.prepareUndeliveredNoticesReturns
+	fake.recordInvocation("PrepareUndeliveredNotices", []interface{}{arg1})
+	fake.prepareUndeliveredNoticesMutex.Unlock()
+	if stub != nil {
+		return stub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) PrepareUndeliveredNoticesCallCount() int {
+	fake.prepareUndeliveredNoticesMutex.RLock()
+	defer fake.prepareUndeliveredNoticesMutex.RUnlock()
+	return len(fake.prepareUndeliveredNoticesArgsForCall)
+}
+
+func (fake *AttentionStore) PrepareUndeliveredNoticesCalls(stub func(context.Context) (bool, error)) {
+	fake.prepareUndeliveredNoticesMutex.Lock()
+	defer fake.prepareUndeliveredNoticesMutex.Unlock()
+	fake.PrepareUndeliveredNoticesStub = stub
+}
+
+func (fake *AttentionStore) PrepareUndeliveredNoticesArgsForCall(i int) context.Context {
+	fake.prepareUndeliveredNoticesMutex.RLock()
+	defer fake.prepareUndeliveredNoticesMutex.RUnlock()
+	argsForCall := fake.prepareUndeliveredNoticesArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *AttentionStore) PrepareUndeliveredNoticesReturns(result1 bool, result2 error) {
+	fake.prepareUndeliveredNoticesMutex.Lock()
+	defer fake.prepareUndeliveredNoticesMutex.Unlock()
+	fake.PrepareUndeliveredNoticesStub = nil
+	fake.prepareUndeliveredNoticesReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) PrepareUndeliveredNoticesReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.prepareUndeliveredNoticesMutex.Lock()
+	defer fake.prepareUndeliveredNoticesMutex.Unlock()
+	fake.PrepareUndeliveredNoticesStub = nil
+	if fake.prepareUndeliveredNoticesReturnsOnCall == nil {
+		fake.prepareUndeliveredNoticesReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.prepareUndeliveredNoticesReturnsOnCall[i] = struct {
+		result1 bool
 		result2 error
 	}{result1, result2}
 }

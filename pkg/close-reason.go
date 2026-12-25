@@ -56,6 +56,10 @@ const (
 	// because the held answer was delivered — the loss the notice warned about
 	// did not happen.
 	AnswerDeliveredCloseReason CloseReason = "answer_delivered"
+	// NoticeGroupedCloseReason is an undelivered-answer notice replaced by the
+	// current grouped one: a per-item notice of an earlier version, or a grouped
+	// one that was flagged or hidden when a new undelivered answer arrived.
+	NoticeGroupedCloseReason CloseReason = "notice_grouped"
 )
 
 // CloseReasons is a collection of CloseReason.
@@ -71,6 +75,7 @@ var AvailableCloseReasons = CloseReasons{
 	GateEndedCloseReason,
 	WorkerExitedCloseReason,
 	AnswerDeliveredCloseReason,
+	NoticeGroupedCloseReason,
 }
 
 // String returns the close reason as a string.
