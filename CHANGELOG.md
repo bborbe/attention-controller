@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.180.18
 
 - fix: **a late-ingested headless permission card takes its `question_id` from a completed `tool_use` block when that block's record timestamp sits in the ask window.** The 2026-12-24 24 h SC5 reading (v0.176.0 window) found 50 empty-`question_id` cards (36 `gate_held`): the ingest consumed the open line 15–30 s after the ask, by which time the gate had been answered and the tool had run, so the matching transcript block already carried a `tool_result` and the pending-only lookup returned nothing (card 90d61f9f: ask 23:41:39.93Z, card 23:41:55.90Z, 4 matching subagent blocks all with a `tool_result`; the one at 23:41:39.677Z is 0.25 s before the ask). `toolUseFromTranscript` now reads every block with its record timestamp and `resolved` flag: a pending block still wins; a completed block is accepted only when no pending match exists and exactly one completed match falls in `[ask − gateAskLag, ask + gateAskSkew]`. Tests: `pkg/gate-hold_internal_test.go` (4 new specs). Change set: `pkg/gate-tool-use-id.go`, `pkg/gate-hold_internal_test.go`, `docs/session-record.md`, `CHANGELOG.md`. Task: cc50d510-2eef-4ae3-845f-e6dab73aae4d
 
