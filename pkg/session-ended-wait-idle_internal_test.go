@@ -105,6 +105,33 @@ var _ = Describe("session-ended wait idle pass", func() {
 		Expect(err).To(BeNil())
 	}
 
+	// historyGen reads the cached history page's generation, which every
+	// invalidate advances.
+	historyGen := func() uint64 {
+		concrete, ok := store.(*attentionStore)
+		Expect(ok).To(BeTrue())
+		concrete.historyPage.mu.Lock()
+		defer concrete.historyPage.mu.Unlock()
+		return concrete.historyPage.gen
+	}
+
+	It("drops no cached history page while the wait is idle", func() {
+		item := waitStarted("idle-history-cache")
+		clock.SetNow(libtime.DateTime(baseAt.Add(5 * time.Minute)))
+		before := historyGen()
+		reconcile(item)
+		Expect(historyGen()).To(Equal(before),
+			"an idle wait pass invalidated the cached history page")
+	})
+
+	It("drops the cached history page when the pass writes", func() {
+		item := pushHeldCard(MessageAnswerMechanism, AskUserQuestionTool, "write-history-cache")
+		before := historyGen()
+		reconcile(item)
+		Expect(historyGen()).To(BeNumerically(">", before),
+			"a pass that opened the write transaction must drop the cached history page")
+	})
+
 	It("opens no write transaction while the wait is idle before the notice delay", func() {
 		item := waitStarted("idle-before-notice")
 		clock.SetNow(libtime.DateTime(baseAt.Add(5 * time.Minute)))

@@ -78,6 +78,26 @@ var _ = Describe("bulk directory scan", func() {
 		}
 	})
 
+	It("marks a symlink and reports the link's own lstat size", func() {
+		target := filepath.Join(GinkgoT().TempDir(), "target.jsonl")
+		Expect(os.WriteFile(target, []byte("target content\n"), 0o600)).To(Succeed())
+		Expect(os.Symlink(target, filepath.Join(dir, "link.jsonl"))).To(Succeed())
+
+		bulk, err := bulkScanDirPlatform(ctx, dir)
+		Expect(err).NotTo(HaveOccurred())
+		stat, err := statDirEntries(ctx, dir)
+		Expect(err).NotTo(HaveOccurred())
+
+		bulkEntry, ok := entriesByName(bulk)["link.jsonl"]
+		Expect(ok).To(BeTrue())
+		statEntry, ok := entriesByName(stat)["link.jsonl"]
+		Expect(ok).To(BeTrue())
+		Expect(bulkEntry.Symlink).To(BeTrue())
+		Expect(statEntry.Symlink).To(BeTrue())
+		Expect(bulkEntry.Size).To(Equal(statEntry.Size))
+		Expect(bulkEntry.Size).To(Equal(int64(len(target))))
+	})
+
 	It("lists only event logs directly beneath the dir, skipping subdirs and nested files", func() {
 		logs, err := scanEventLogEntries(ctx, dir)
 		Expect(err).NotTo(HaveOccurred())

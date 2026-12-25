@@ -38,6 +38,7 @@ type recordingIngestStore struct {
 	gateClosed        []pkg.ItemID
 	gateClosedReasons []pkg.CloseReason
 	pushErr           error
+	claim             *pkg.AnswerClaim
 }
 
 func (s *recordingIngestStore) Push(
@@ -94,6 +95,13 @@ func (s *recordingIngestStore) MarkSessionEnded(
 	s.sessionEnded = append(s.sessionEnded, itemID)
 	s.sessionEndedAt = append(s.sessionEndedAt, at)
 	return &pkg.Item{ItemID: itemID}, nil
+}
+
+func (s *recordingIngestStore) AnswerClaimFor(
+	_ context.Context,
+	_ pkg.ItemID,
+) (*pkg.AnswerClaim, error) {
+	return s.claim, nil
 }
 
 // fakeGateProber is a scripted wrapper probe.
@@ -934,6 +942,151 @@ var _ = Describe("StoreEventSink", func() {
 		Expect(store.closed).To(BeEmpty())
 		Expect(store.questionEnded).To(Equal([]pkg.ItemID{"store-9"}))
 		Expect(store.questionEndedReas).To(Equal([]pkg.CloseReason{pkg.QuestionClosedCloseReason}))
+	})
+
+	// ⚠️ A pointer-ready held card belongs to the Stop-hook pointer route: the
+	// turn that ended the question is exactly when the hook runs, and the
+	// reconciler keeps the card open (heldCardCloseAction) and bounds it with
+	// the 2 h pointer fallback. This close path is the second closer and used to
+	// close the card on the hook's close record, racing the pointer the hook had
+	// already claimed (measured 2026-12-25 on item 0373809b: the hook pointed
+	// and claimed at 09:36:26, this close landed 09:36:34 and the session's poll
+	// at 09:36:34.87 still read the answer — the card was recorded lost and a
+	// false notice raised).
+	pointerReadyItem := func() pkg.Item {
+		answeredAt := libtime.DateTime(time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC))
+		return pkg.Item{
+			ItemID:          "store-9",
+			DedupKey:        pkg.DedupKey("iid-1"),
+			State:           pkg.OpenState,
+			AnsweredAt:      &answeredAt,
+			AnswerID:        pkg.AnswerID("answer-1"),
+			QuestionID:      "sid-1:closer:1700000000.000000",
+			AnswerMechanism: pkg.AnswerMechanism("message"),
+		}
+	}
+	closeRec := func() pkg.EventIngestRecord {
+		ts := float64(1700000000)
+		return pkg.EventIngestRecord{
+			ItemID:    "iid-1",
+			SessionID: "sid-1",
+			Kind:      "question",
+			TS:        &ts,
+			Detail:    "👤 You: pick — 1. go · 2. stop",
+			Raw:       []byte(`{}`),
+		}
+	}
+	sinkWithRecord := func(rec pkg.SessionRecord) pkg.EventIngestSink {
+		recordStore := &mocks.SessionRecordStore{}
+		recordStore.GetReturns(rec, true, nil)
+		return pkg.NewStoreEventSink(
+			store, nil,
+			pkg.WithEventIngestSessionRecordReader(recordStore),
+			pkg.WithEventIngestSessionRecordProjector(
+				pkg.NewSessionRecordProjector(
+					libtime.NewCurrentDateTime(),
+					libtime.Duration(60*time.Second),
+				),
+			),
+		)
+	}
+	liveRecord := func(closed *pkg.SessionRecordClosed) pkg.SessionRecord {
+		return pkg.SessionRecord{
+			SessionID:   "sid-1",
+			SessionType: pkg.TabSessionRecordSessionType,
+			Closed:      closed,
+			ObservedAt:  libtime.DateTime(time.Now()),
+		}
+	}
+
+	It("keeps a pointer-ready held card open when the turn ended the question", func() {
+		store.board = pkg.Items{pointerReadyItem()}
+		sink := sinkWithRecord(liveRecord(&pkg.SessionRecordClosed{
+			QuestionID: "sid-1:closer:1700000000.000000",
+			By:         "replaced",
+		}))
+
+		Expect(sink.Close(ctx, closeRec())).To(Succeed())
+
+		Expect(store.questionEnded).To(BeEmpty(),
+			"the Stop-hook pointer delivers a held answer whose turn ended the question; closing it here races the hook")
+		Expect(store.closed).To(BeEmpty())
+	})
+
+	It("leaves a moved-on pointer-ready card to the reconciler", func() {
+		store.board = pkg.Items{pointerReadyItem()}
+		sink := sinkWithRecord(liveRecord(&pkg.SessionRecordClosed{
+			QuestionID: "sid-1:closer:1700000000.000000",
+			By:         "moved-on",
+		}))
+
+		Expect(sink.Close(ctx, closeRec())).To(Succeed())
+
+		Expect(store.questionEnded).To(BeEmpty(),
+			"the reconciler closes a moved-on pointer-ready card with the moved_on reason; a question_closed close here would drop the reason")
+	})
+
+	It("keeps a held card open while a live answer claim exists", func() {
+		item := pointerReadyItem()
+		item.WorkerMode = pkg.HeadlessWorkerMode // not pointer-ready: the claim alone keeps it open
+		store.board = pkg.Items{item}
+		store.claim = &pkg.AnswerClaim{
+			ItemID:         item.ItemID,
+			AnswerID:       item.AnswerID,
+			SessionID:      "sid-1",
+			ClaimToken:     "claim-token",
+			LeaseExpiresAt: libtime.DateTime(time.Now().Add(time.Minute)),
+		}
+		sink := sinkWithRecord(liveRecord(nil))
+
+		Expect(sink.Close(ctx, closeRec())).To(Succeed())
+
+		Expect(store.questionEnded).To(BeEmpty(),
+			"the hook claims before it points; the session may be polling the answer right now")
+	})
+
+	It("closes a held card whose answer claim lease expired", func() {
+		item := pointerReadyItem()
+		item.WorkerMode = pkg.HeadlessWorkerMode
+		store.board = pkg.Items{item}
+		store.claim = &pkg.AnswerClaim{
+			ItemID:         item.ItemID,
+			AnswerID:       item.AnswerID,
+			SessionID:      "sid-1",
+			ClaimToken:     "claim-token",
+			LeaseExpiresAt: libtime.DateTime(time.Now().Add(-time.Minute)),
+		}
+		sink := sinkWithRecord(liveRecord(nil))
+
+		Expect(sink.Close(ctx, closeRec())).To(Succeed())
+
+		Expect(store.questionEnded).To(Equal([]pkg.ItemID{"store-9"}))
+	})
+
+	It("still closes a pointer-ready held card when the session record is not live", func() {
+		store.board = pkg.Items{pointerReadyItem()}
+		rec := liveRecord(nil)
+		rec.ObservedAt = libtime.DateTime(time.Now().Add(-time.Hour))
+		sink := sinkWithRecord(rec)
+
+		Expect(sink.Close(ctx, closeRec())).To(Succeed())
+
+		Expect(store.questionEnded).To(Equal([]pkg.ItemID{"store-9"}),
+			"without a live record the pointer hook cannot point, so the close applies as before")
+	})
+
+	It("still closes a held card that is not pointer-ready", func() {
+		item := pointerReadyItem()
+		item.AnswerID = ""
+		store.board = pkg.Items{item}
+		sink := sinkWithRecord(liveRecord(&pkg.SessionRecordClosed{
+			QuestionID: item.QuestionID,
+			By:         "replaced",
+		}))
+
+		Expect(sink.Close(ctx, closeRec())).To(Succeed())
+
+		Expect(store.questionEnded).To(Equal([]pkg.ItemID{"store-9"}))
 	})
 
 	It("is a no-op when no open item matches", func() {

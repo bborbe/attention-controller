@@ -130,14 +130,55 @@ var _ = Describe("pendingDeliveriesCache", func() {
 		after, err := a.pendingDeliveriesSnapshot(ctx)
 		Expect(err).To(BeNil())
 		Expect(after).To(HaveKey(itemID.String()),
-			"the committed pending write invalidated the cache and the next read sees it")
+			"the committed pending write is folded into the cache and the next read sees it")
 		Expect(after[itemID.String()].Status).To(Equal(PendingWaiting))
+		Expect(db.views).To(Equal(views),
+			"a committed pending write is applied to the cached map with no read transaction")
 
 		views = db.views
 		cached, err := a.pendingDeliveriesSnapshot(ctx)
 		Expect(err).To(BeNil())
 		Expect(cached).To(HaveKey(itemID.String()))
 		Expect(db.views).To(Equal(views))
+	})
+
+	It("applies add and remove deltas to the cached map without a read transaction", func() {
+		a, ok := store.(*attentionStore)
+		Expect(ok).To(BeTrue())
+		first, err := a.pendingDeliveriesSnapshot(ctx)
+		Expect(err).To(BeNil())
+		Expect(first).To(BeEmpty())
+
+		kept := PendingDelivery{ItemID: ItemID("item-kept"), Status: PendingWaiting}
+		removed := PendingDelivery{ItemID: ItemID("item-removed"), Status: PendingWaiting}
+		a.pendingDeliveriesCache.apply([]pendingDeliveryDelta{
+			{key: "item-kept", pending: &kept},
+			{key: "item-removed", pending: &removed},
+		})
+		updated := kept
+		updated.Status = PendingDelivered
+		views := db.views
+		a.pendingDeliveriesCache.apply([]pendingDeliveryDelta{
+			{key: "item-kept", pending: &updated},
+			{key: "item-removed"},
+		})
+		after, err := a.pendingDeliveriesSnapshot(ctx)
+		Expect(err).To(BeNil())
+		Expect(db.views).To(Equal(views), "the applied deltas served the read from the cache")
+		Expect(after).To(HaveKey("item-kept"))
+		Expect(after["item-kept"].Status).To(Equal(PendingDelivered))
+		Expect(after).NotTo(HaveKey("item-removed"))
+	})
+
+	It("keeps a never-read cache empty when a delta lands before the first read", func() {
+		a, ok := store.(*attentionStore)
+		Expect(ok).To(BeTrue())
+		item := PendingDelivery{ItemID: ItemID("item-early"), Status: PendingWaiting}
+		a.pendingDeliveriesCache.apply([]pendingDeliveryDelta{{key: "item-early", pending: &item}})
+		after, err := a.pendingDeliveriesSnapshot(ctx)
+		Expect(err).To(BeNil())
+		Expect(after).To(BeEmpty(),
+			"an unread cache rebuilds from the store, which the committed write did not change here")
 	})
 
 	It("reflects an expiry written by ExpirePendingDeliveries on the next read", func() {

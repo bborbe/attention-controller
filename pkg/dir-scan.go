@@ -22,6 +22,10 @@ type dirScanEntry struct {
 	IsDir   bool
 	Size    int64
 	ModTime time.Time
+	// Symlink is true when the entry is a symbolic link. Size and ModTime are
+	// then the LINK's own (lstat) values, not the target's, so a caller that
+	// needs the target's size must stat through the link.
+	Symlink bool
 	// sizeKnown is false when the platform bulk scan returned no size for the
 	// entry (e.g. a symlink); the darwin scan fills those few entries with a
 	// single lstat so the result matches a per-entry stat.
@@ -86,6 +90,7 @@ func statDirEntries(ctx context.Context, dir string) ([]dirScanEntry, error) {
 			IsDir:     entry.IsDir(),
 			Size:      info.Size(),
 			ModTime:   info.ModTime(),
+			Symlink:   entry.Type()&os.ModeSymlink != 0,
 			sizeKnown: true,
 		})
 	}
