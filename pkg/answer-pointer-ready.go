@@ -31,6 +31,13 @@ func PointerReady(item Item) bool {
 	if item.State != OpenState || item.AnsweredAt == nil || item.AnswerID == "" {
 		return false
 	}
+	// ⚠️ A `sent_unrecorded` answer may already be inside the session: the pane
+	// arm never resends it, and the pointer route must not advertise it either —
+	// the session may already hold the answer and a second pointer would deliver
+	// it twice.
+	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
+		return false
+	}
 	if item.AnswerMechanism == PermissionAnswerMechanism {
 		return false
 	}

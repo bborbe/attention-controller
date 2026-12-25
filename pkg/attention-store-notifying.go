@@ -326,6 +326,30 @@ func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
 	return item, nil
 }
 
+// CloseUndeliveredPointerFallback delegates and signals only when the item
+// actually changed state — the atomic claim/receipt refusal leaves it open.
+func (n *notifyingAttentionStore) CloseUndeliveredPointerFallback(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.CloseUndeliveredPointerFallback(
+		ctx, itemID, reason, expectedAnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && item.State != before.State {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // MarkSessionEnded delegates and signals only when the session-ended time was
 // actually written.
 func (n *notifyingAttentionStore) MarkSessionEnded(

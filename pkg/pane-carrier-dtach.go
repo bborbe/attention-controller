@@ -265,6 +265,11 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 		// again instead of the answer ending as sent_unrecorded.
 		if delivery.PendingEnterKnown && !delivery.PendingEnterSent {
 			delivery.clearPending()
+			// ⚠️ The line was typed once: before typing it again, the next
+			// attempt must search the WHOLE transcript (PriorAttempt → wide tail),
+			// not only the narrow tail, because a lagging transcript could still
+			// reveal the line and a retype would duplicate it.
+			delivery.PriorAttempt = true
 			c.clearSubmitIntent(ctx, delivery)
 			c.forgetTyped(ctx, dtachTypedKey(delivery.SessionID), line)
 			return DeliveryRetry, "dtach session " + short +

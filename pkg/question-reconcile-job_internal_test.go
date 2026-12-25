@@ -30,6 +30,9 @@ type recordingReconcileStore struct {
 	sessionEndedHeld  map[ItemID]CloseReason
 	clearedEnded      []ItemID
 	bound             map[ItemID]string
+	// pointerClaimed makes the atomic pointer-fallback close refuse (a claim or
+	// receipt exists for the item's current answer).
+	pointerClaimed bool
 }
 
 func (s *recordingReconcileStore) ReconcileSessionEndedHeld(
@@ -86,6 +89,27 @@ func (s *recordingReconcileStore) CloseUndeliveredQuestionEnded(
 ) (*Item, error) {
 	if s.closeErr != nil {
 		return nil, s.closeErr
+	}
+	if s.closedUndelivered == nil {
+		s.closedUndelivered = map[ItemID]CloseReason{}
+	}
+	s.closedUndelivered[itemID] = reason
+	return &Item{ItemID: itemID, State: ClosedState, CloseReason: reason}, nil
+}
+
+// CloseUndeliveredPointerFallback records the fallback close unless the fake is
+// set to report a pointer claim (the atomic guard refusing the close).
+func (s *recordingReconcileStore) CloseUndeliveredPointerFallback(
+	_ context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	_ *libtime.DateTime,
+) (*Item, error) {
+	if s.closeErr != nil {
+		return nil, s.closeErr
+	}
+	if s.pointerClaimed {
+		return &Item{ItemID: itemID, State: OpenState}, nil
 	}
 	if s.closedUndelivered == nil {
 		s.closedUndelivered = map[ItemID]CloseReason{}
@@ -375,7 +399,7 @@ var _ = Describe("questionReconcileJob", func() {
 		), "the card carries the moved-on reason instead of waiting on a lost answer")
 	})
 
-	// ⚠️ Regression (bot review round 2, chunk 3): a moved-on pointer-ready held
+	// ⚠️ Regression: a moved-on pointer-ready held
 	// card with the normal transcript tool_result must still close with
 	// MovedOnCloseReason — the transcript arm must not shadow the moved-on close
 	// and leave it to the 2 h fallback as question_closed.
@@ -465,6 +489,27 @@ var _ = Describe("questionReconcileJob", func() {
 		Expect(store.closedUndelivered).To(HaveKeyWithValue(
 			ItemID("card-1"), QuestionClosedCloseReason,
 		), "an unclaimed pointer answer ends failed_closed at the fallback bound")
+	})
+
+	// ⚠️ The fallback close refuses atomically when the pointer route holds a
+	// live claim or a receipt: the store method returns the card open and the
+	// reconciler records no close.
+	It("leaves a pointer-ready held card open at the fallback bound when the pointer route claimed it", func() {
+		writeRecord(permissionRecord("tu-1"))
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now().Add(
+			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
+		)
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+		store.pointerClaimed = true
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closedUndelivered).To(BeEmpty(),
+			"a claimed answer is left to the pointer route")
 	})
 
 	It("leaves a closed card alone", func() {

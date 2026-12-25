@@ -70,6 +70,15 @@ type QuestionReconcileStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	// CloseUndeliveredPointerFallback closes a pointer-ready held card after the
+	// pointer fallback bound, refusing atomically when the pointer route holds a
+	// live answer claim or a consumption receipt for its current answer.
+	CloseUndeliveredPointerFallback(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
 	// ReconcileSessionEndedHeld applies the session-ended wait to a held card
 	// whose session is gone: stores session_ended_at, raises the kept-answer
 	// notice past HeldAnswerNoticeDelay, and closes the card at the final bound.
@@ -515,9 +524,10 @@ func heldCardCloseAction(item Item, reason CloseReason) (CloseReason, bool) {
 }
 
 // reconcilePointerFallback closes a pointer-ready held card no Stop hook has
-// claimed or consumed within PointerDeliveryFallback (2 h). A claim or a
-// consumption receipt means the pointer route is delivering or delivered it,
-// so the card is left to that route.
+// claimed or consumed within PointerDeliveryFallback (2 h). The claim and
+// consumption-receipt guard runs inside the store's close transaction
+// (CloseUndeliveredPointerFallback), so a claim landing between this check and
+// the close cannot be closed failed_closed.
 func (j *questionReconcileJob) reconcilePointerFallback(
 	ctx context.Context,
 	item Item,
@@ -547,52 +557,28 @@ func (j *questionReconcileJob) reconcilePointerFallback(
 	) {
 		return false, false
 	}
-	if j.pointerClaimedOrConsumed(ctx, item) {
-		return false, false
+	closedItem, err := j.store.CloseUndeliveredPointerFallback(
+		ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+	)
+	if err != nil {
+		glog.Errorf(
+			"job=%s action=close_pointer_fallback_error item=%s error=%v",
+			questionReconcileJobName, item.ItemID, err,
+		)
+		return true, false
 	}
-	return j.closeHeldUndelivered(ctx, item, QuestionClosedCloseReason)
-}
-
-// pointerClaimedOrConsumed reports whether the pointer route holds a live claim
-// on the item's current answer or a consumption receipt for it. The store
-// reads are optional: a fake that implements neither answers false.
-//
-// ⚠️ A read ERROR answers TRUE: closing the card on an unreadable claim or
-// receipt would lose an answer the pointer route may be delivering; the next
-// pass retries the read.
-func (j *questionReconcileJob) pointerClaimedOrConsumed(ctx context.Context, item Item) bool {
-	if consumer, ok := j.store.(answerConsumptionReader); ok {
-		receipt, err := consumer.AnswerConsumptionFor(ctx, item.ItemID)
-		if err != nil {
-			glog.Warningf(
-				"job=%s action=pointer_consumption_read_error item=%s error=%v",
-				questionReconcileJobName, item.ItemID, err,
-			)
-			return true
-		}
-		if receipt != nil && receipt.AnswerID == item.AnswerID {
-			return true
-		}
+	if closedItem == nil || closedItem.State != ClosedState {
+		glog.V(2).Infof(
+			"job=%s action=close_pointer_fallback_skip item=%s",
+			questionReconcileJobName, item.ItemID,
+		)
+		return true, false
 	}
-	if reader, ok := j.store.(answerClaimReader); ok {
-		claim, err := reader.AnswerClaimFor(ctx, item.ItemID)
-		if err != nil {
-			glog.Warningf(
-				"job=%s action=pointer_claim_read_error item=%s error=%v",
-				questionReconcileJobName, item.ItemID, err,
-			)
-			return true
-		}
-		if claim != nil && claim.AnswerID == item.AnswerID && claim.Live(j.clock.Now()) {
-			return true
-		}
-	}
-	return false
-}
-
-// answerConsumptionReader is the optional store read for the pointer fallback.
-type answerConsumptionReader interface {
-	AnswerConsumptionFor(ctx context.Context, itemID ItemID) (*AnswerConsumption, error)
+	glog.V(2).Infof(
+		"job=%s action=close_pointer_fallback item=%s reason=%s",
+		questionReconcileJobName, item.ItemID, QuestionClosedCloseReason,
+	)
+	return true, true
 }
 
 // closeHeldUndelivered closes a held card through the question-ended

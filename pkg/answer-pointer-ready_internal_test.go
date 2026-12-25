@@ -56,6 +56,13 @@ var _ = Describe("PointerReady", func() {
 		Expect(PointerReady(card)).To(BeFalse())
 	})
 
+	It("is false for a sent_unrecorded answer", func() {
+		card := held()
+		card.AnswerDelivery = SentUnrecordedAnswerDelivery
+		Expect(PointerReady(card)).To(BeFalse(),
+			"an ambiguous answer may already be inside the session")
+	})
+
 	It("is false for a command-approval card", func() {
 		card := held()
 		card.DedupKey = DedupKey(CommandApprovalDedupPrefix + "abc")
@@ -88,7 +95,7 @@ var _ = Describe("PointerReady", func() {
 // ⚠️ The production store is the emitting decorator wrapping the notifying
 // decorator wrapping the raw store. Both decorators must forward the optional
 // AnswerClaimFor read, or the type assertion on the outer store fails and the
-// pointer route's at-most-once guard never runs (bot review finding 1).
+// pointer route's at-most-once guard never runs.
 var _ = Describe("pointer route through the store decorator chain", func() {
 	It("forwards AnswerClaimFor through the notifying and emitting decorators", func() {
 		ctx := context.Background()
