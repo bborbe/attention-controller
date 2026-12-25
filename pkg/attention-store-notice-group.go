@@ -193,7 +193,7 @@ func (a *attentionStore) removeNoticeMember(
 	return a.closeNoticeGroup(ctx, tx, group, now, reason)
 }
 
-// closeNoticeGroup closes the grouped notice.
+// closeNoticeGroup closes an undelivered-answer notice.
 func (a *attentionStore) closeNoticeGroup(
 	ctx context.Context,
 	tx libkv.Tx,

@@ -25,10 +25,7 @@ type endedWait struct {
 	lastRefusal string
 	// cutoff is this version's first start on the store, nil before it.
 	cutoff *noticeCutoff
-	// turnEnd is the session's last recorded turn end, nil when unknown. Only a
-	// card recorded at the cutoff uses it.
-	turnEnd *libtime.DateTime
-	now     libtime.DateTime
+	now    libtime.DateTime
 }
 
 // permissionPromptCard reports whether the card stands for a permission prompt.
@@ -50,71 +47,6 @@ func askingSessionGone(ctx context.Context, liveness SessionLivenessChecker, ite
 	return liveness != nil && sessionID != "" && !liveness.IsLive(ctx, sessionID)
 }
 
-// lastTurnEnd looks up when the last recorded turn of the card's session ended.
-//
-// ⚠️ It opens its own read transaction, so it must run outside the store's
-// write transaction. A failed lookup is an unknown end, never a failed pass.
-func (a *attentionStore) lastTurnEnd(ctx context.Context, item Item) *libtime.DateTime {
-	if a.lastTurnEndLookup == nil {
-		return nil
-	}
-	sessionID := itemSessionIDOf(item)
-	if sessionID == "" {
-		return nil
-	}
-	end, err := a.lastTurnEndLookup.LastTurnEndedAt(ctx, sessionID)
-	if err != nil {
-		glog.Warningf(
-			"job=attention-store action=last_turn_end_lookup_error item=%s error=%v",
-			item.ItemID, err,
-		)
-		return nil
-	}
-	return end
-}
-
-// usableTurnEnd returns the last recorded turn end when it can date the wait of
-// THIS answer, else nil: a turn that ended before the answer was given says
-// nothing about how long the session lived after it.
-func usableTurnEnd(
-	item Item,
-	turnEnd *libtime.DateTime,
-	now libtime.DateTime,
-) *libtime.DateTime {
-	if turnEnd == nil || item.AnsweredAt == nil ||
-		turnEnd.After(now) || !turnEnd.After(*item.AnsweredAt) {
-		return nil
-	}
-	if item.SessionReturnedAt != nil && !turnEnd.After(*item.SessionReturnedAt) {
-		return nil
-	}
-	return turnEnd
-}
-
-// endedBacklog reports whether a card recorded at the cutoff had its whole wait
-// behind it by then.
-//
-// ⚠️ Its stored `session_ended_at` is not used: an earlier version stamped that
-// at its own first sighting. The wait counts from the last recorded turn end,
-// or from the answer when there is none.
-func endedBacklog(item Item, turnEnd *libtime.DateTime, cutoff libtime.DateTime) bool {
-	item.SessionEndedAt = turnEnd
-	if turnEnd == nil {
-		item.SessionEndedAt = item.AnsweredAt
-	}
-	return cutoff.After(sessionEndedFinalBound(item))
-}
-
-// correctWaitStart moves the wait start of a card recorded at the cutoff back to
-// the last recorded turn end, and reports whether it changed.
-func correctWaitStart(item *Item, turnEnd *libtime.DateTime) bool {
-	if turnEnd == nil || item.SessionEndedAt == nil || !turnEnd.Before(*item.SessionEndedAt) {
-		return false
-	}
-	item.SessionEndedAt = turnEnd
-	return true
-}
-
 // advanceEndedWait moves one held card of a gone session along its wait: close
 // quietly, start the wait, tell the operator, or close at the final bound.
 func (a *attentionStore) advanceEndedWait(
@@ -128,16 +60,16 @@ func (a *attentionStore) advanceEndedWait(
 	if permissionPromptCard(*item) {
 		return a.closeEndedQuietly(ctx, tx, item, wait, "permission_prompt")
 	}
+	if wait.cutoff.backlog(*item) {
+		return a.closeEndedQuietly(ctx, tx, item, wait, "upgrade_backlog")
+	}
 	if item.SessionEndedAt == nil {
 		item.SessionEndedAt = &wait.now
 		item.KeptAnswerNoticeAt = nil
-		return a.putEndedWait(ctx, tx, item)
-	}
-	if wait.cutoff.recordedGone(*item) {
-		closed, err := a.dateRecordedCard(ctx, tx, item, wait)
-		if err != nil || closed {
-			return err
+		if err := a.putItem(ctx, tx, *item); err != nil {
+			return errors.Wrap(ctx, err, "update item failed")
 		}
+		return nil
 	}
 	if !wait.now.Before(sessionEndedFinalBound(*item)) {
 		return a.applyQuestionEndedClose(
@@ -146,33 +78,6 @@ func (a *attentionStore) advanceEndedWait(
 	}
 	if !wait.now.Before(item.SessionEndedAt.Add(libtime.Duration(HeldAnswerNoticeDelay))) {
 		return a.raiseKeptAnswerNotice(ctx, tx, item, wait)
-	}
-	return nil
-}
-
-// dateRecordedCard applies the upgrade rules to a card recorded at the cutoff:
-// it closes a backlog card quietly, reporting true, and otherwise corrects the
-// start of the wait.
-func (a *attentionStore) dateRecordedCard(
-	ctx context.Context,
-	tx libkv.Tx,
-	item *Item,
-	wait endedWait,
-) (bool, error) {
-	turnEnd := usableTurnEnd(*item, wait.turnEnd, wait.now)
-	if endedBacklog(*item, turnEnd, wait.cutoff.At) {
-		return true, a.closeEndedQuietly(ctx, tx, item, wait, "upgrade_backlog")
-	}
-	if !correctWaitStart(item, turnEnd) {
-		return false, nil
-	}
-	return false, a.putEndedWait(ctx, tx, item)
-}
-
-// putEndedWait stores a changed wait start.
-func (a *attentionStore) putEndedWait(ctx context.Context, tx libkv.Tx, item *Item) error {
-	if err := a.putItem(ctx, tx, *item); err != nil {
-		return errors.Wrap(ctx, err, "update item failed")
 	}
 	return nil
 }

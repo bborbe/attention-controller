@@ -17,32 +17,36 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// expectFullWait asserts a wait that started at start: open, then the kept stage
+// at 30 minutes, then one delivery when the session returns.
+func (w *floodWorld) expectFullWait(item Item, start time.Duration) {
+	got := w.get(item.ItemID)
+	ExpectWithOffset(1, got.State).To(Equal(OpenState), "the answer is kept, not lost")
+	ExpectWithOffset(1, got.SessionEndedAt).NotTo(BeNil())
+	ExpectWithOffset(1, got.SessionEndedAt.Time()).To(BeTemporally("==", w.at(start).Time()))
+
+	w.pass(start + 29*time.Minute)
+	ExpectWithOffset(1, w.notices()).To(BeEmpty())
+	w.pass(start + 30*time.Minute)
+	ExpectWithOffset(1, w.notice().Payload.String()).To(ContainSubstring("Answer kept"))
+	w.expectDeliveredOnReturn(item)
+}
+
+// expectDeliveredOnReturn asserts that the returning session still takes the
+// answer once, which closes the notice.
+func (w *floodWorld) expectDeliveredOnReturn(item Item) {
+	w.live[string(item.ProducerID)] = true
+	w.consume(item)
+	got := w.get(item.ItemID)
+	ExpectWithOffset(2, got.State).To(Equal(AnsweredState))
+	ExpectWithOffset(2, got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
+	ExpectWithOffset(2, w.notices()).To(BeEmpty())
+}
+
 var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 	var w *floodWorld
 
 	BeforeEach(func() { w = newFloodWorld() })
-
-	// expectFullWait asserts a wait that started at start: open, then the kept
-	// stage at 30 minutes, then one delivery when the session returns.
-	expectFullWait := func(item Item, start time.Duration) {
-		got := w.get(item.ItemID)
-		ExpectWithOffset(1, got.State).To(Equal(OpenState), "the answer is kept, not lost")
-		ExpectWithOffset(1, got.SessionEndedAt).NotTo(BeNil())
-		ExpectWithOffset(1, got.SessionEndedAt.Time()).To(
-			BeTemporally("==", w.at(start).Time()))
-
-		w.pass(start + 29*time.Minute)
-		ExpectWithOffset(1, w.notices()).To(BeEmpty())
-		w.pass(start + 30*time.Minute)
-		ExpectWithOffset(1, w.notice().Payload.String()).To(ContainSubstring("Answer kept"))
-
-		w.live[string(item.ProducerID)] = true
-		w.consume(item)
-		got = w.get(item.ItemID)
-		ExpectWithOffset(1, got.State).To(Equal(AnsweredState))
-		ExpectWithOffset(1, got.AnswerDelivery).To(Equal(DeliveredAnswerDelivery))
-		ExpectWithOffset(1, w.notices()).To(BeEmpty())
-	}
 
 	It("gives an old answer a full wait when its session outlived the cutoff", func() {
 		w.live[floodSession(1)] = true
@@ -53,7 +57,7 @@ var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 		delete(w.live, floodSession(1))
 		w.pass(72 * time.Hour)
 
-		expectFullWait(item, 72*time.Hour)
+		w.expectFullWait(item, 72*time.Hour)
 	})
 
 	It("starts at the SessionEnd record even when the ledger holds an old turn end", func() {
@@ -69,7 +73,7 @@ var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 		Expect(err).To(BeNil())
 		w.pass(time.Hour + time.Minute)
 
-		expectFullWait(item, time.Hour)
+		w.expectFullWait(item, time.Hour)
 	})
 
 	It("does not shorten the wait to the last turn end of a session that idled", func() {
@@ -82,7 +86,7 @@ var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 		delete(w.live, floodSession(1))
 		w.pass(20 * time.Hour)
 
-		expectFullWait(item, 20*time.Hour)
+		w.expectFullWait(item, 20*time.Hour)
 	})
 
 	It("records nothing while the session registry is unreadable", func() {
@@ -101,7 +105,7 @@ var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 		w.start()
 		w.pass(time.Minute)
 
-		expectFullWait(item, time.Minute)
+		w.expectFullWait(item, time.Minute)
 	})
 
 	It("no longer counts a recorded card whose session returned since", func() {
@@ -119,7 +123,7 @@ var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 		delete(w.live, floodSession(1))
 		w.pass(2 * time.Hour)
 
-		expectFullWait(item, 2*time.Hour)
+		w.expectFullWait(item, 2*time.Hour)
 	})
 
 	It("sees a return that comes right after the snapshot", func() {
@@ -133,7 +137,7 @@ var _ = Describe("kept-answer flood R1 backlog snapshot", func() {
 		delete(w.live, floodSession(1))
 		w.pass(time.Hour)
 
-		expectFullWait(item, time.Hour)
+		w.expectFullWait(item, time.Hour)
 	})
 
 	It("treats nothing as backlog before the snapshot, and does not block it", func() {

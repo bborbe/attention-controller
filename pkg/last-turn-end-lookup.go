@@ -17,8 +17,9 @@ import (
 // nobody writes to it. It is a lower bound for the end of a session that is
 // already known to be gone, and says nothing about one that is not.
 type LastTurnEndLookup interface {
-	// LastTurnEndedAt returns the recorded turn end, or nil when none is recorded.
-	LastTurnEndedAt(ctx context.Context, sessionID string) (*libtime.DateTime, error)
+	// LastTurnEndedAt returns the recorded turn end and whether the session has a
+	// record at all. A record without an end means a turn was running.
+	LastTurnEndedAt(ctx context.Context, sessionID string) (*libtime.DateTime, bool, error)
 }
 
 // NewLedgerLastTurnEndLookup reads the turn end from the spawn ledger's
@@ -36,19 +37,19 @@ type ledgerLastTurnEndLookup struct {
 func (l *ledgerLastTurnEndLookup) LastTurnEndedAt(
 	ctx context.Context,
 	sessionID string,
-) (*libtime.DateTime, error) {
+) (*libtime.DateTime, bool, error) {
 	entry, found, err := l.ledger.Get(ctx, sessionID)
 	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "read ledger row of session %s failed", sessionID)
+		return nil, false, errors.Wrapf(ctx, err, "read ledger row of session %s failed", sessionID)
 	}
 	if !found || entry.EndedAt == nil || entry.EndedAt.Time().IsZero() {
-		return nil, nil
+		return nil, found, nil
 	}
-	return entry.EndedAt, nil
+	return entry.EndedAt, true, nil
 }
 
 // WithLastTurnEndLookup attaches the lookup that dates the upgrade backlog.
-// Without one a backlog card's wait counts from its answer.
+// Without one no card can be dated, so none is backlog.
 func WithLastTurnEndLookup(lookup LastTurnEndLookup) AttentionStoreOption {
 	return lastTurnEndLookupOption{lookup: lookup}
 }

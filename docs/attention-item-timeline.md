@@ -133,11 +133,19 @@ A card with `answer_mechanism: permission` that is not an AskUserQuestion park s
 
 #### The backlog from before an upgrade closes quietly
 
-On its first start on a store, this version records once (bucket `attention-store-marker`, key `undelivered-notice-cutoff`) the instant and the ids of the held cards whose session was POSITIVELY gone at that moment, by the reconciler's own liveness rule; an unknown liveness answer records nothing. The record never changes, and before it exists nothing is backlog.
+The first start of this version on a store decides ONCE which held cards are backlog, and stores the instant and their ids (bucket `attention-store-marker`, key `undelivered-notice-cutoff`). Nothing decides it again: later passes and later starts never consult the ledger, and a card the record does not list is ordinary for good. Before the record exists nothing is backlog.
 
-Only a recorded card can be backlog, and only while it holds the same answer and its session has not returned since. Its wait counts from the last recorded turn end (the ledger's `ended_at`, via `WithLastTurnEndLookup`, when it is later than the answer and the last return and not in the future), or from `answered_at` when there is none: the session is known to be gone, so that is the best lower bound for its end. When the final bound computed from there was already over at the recorded instant, the card closes `failed_closed` with no notice and one log line (`action=close_held_without_notice item=… reason=upgrade_backlog`). When it was not, the card takes the normal path; a stored `session_ended_at` later than the last recorded turn end — an earlier version's first sighting — is moved back to it. A missing ledger row or a failed lookup is an unknown turn end, never a failed pass, and the lookup runs outside the write transaction.
+A card is listed when its session was POSITIVELY gone at that instant, by the reconciler's own liveness rule (unknown liveness lists nothing), and there is proof that its wait was already over. The proof is the start of the wait plus 24 hours, or the card's own expiry when that is later (`sessionEndedFinalBound`), with the start taken from the spawn ledger (`WithLastTurnEndLookup`):
 
-Every other card, whatever its age, takes the normal 30-minute / 24-hour path: a card whose session was alive at the first start gets its full wait from the moment that session ends.
+| Ledger answer for the session | Start of the wait |
+|---|---|
+| last recorded turn end after the answer and the last return | that turn end |
+| no row, or a turn end not later than those | the later of `answered_at` and `session_returned_at` |
+| lookup failed, a turn was running (row without an end), or an end in the future | unknown — never backlog |
+
+The ledger's `ended_at` is the last recorded TURN end, not the session's end; for a session known to be gone it is the best lower bound. The same transaction corrects the wait starts: a gone card whose usable turn end is earlier than its stored `session_ended_at` — an earlier version's first sighting — or that has none, starts at the turn end; a listed card with neither starts at the instant of the decision, so a later return is visible. Every other card keeps what it has.
+
+A listed card closes `failed_closed` with no notice and one log line (`action=close_held_without_notice item=… reason=upgrade_backlog`), after the transcript check, and only while it still holds the same answer and its session has not returned since. Every other card, whatever its age, takes the normal 30-minute / 24-hour path.
 
 #### The grouped undelivered-answer notice
 
@@ -148,7 +156,7 @@ At most one undelivered-answer notice is open. Its members are stored in `undeli
 - A flagged or hidden notice is off the operator's board, so it takes no news: when a card it does not hold becomes undelivered, or a kept answer on it is lost, it closes (`close_reason: notice_grouped`, its flag or hide record stays) and a new notice opens with only that news. A delivery still just removes the entry.
 - A card reopened after a failed delivery (`failed_returned`, answer cleared) leaves the notice, and its next answer gets its own kept stage.
 - Its text repeats whenever the counts do, so the notice is exempt from the answered-ask record that withholds a repeated ask (`answeredAskWorthy`).
-- Per-item notices (`answer-undelivered:<item id>`) of an earlier version are retired once per controller start, before the first pass: each closes with `close_reason: notice_grouped`, and the answers still worth reporting — eligible, not settled, not backlog — join the grouped notice. An answer that was already lost before the upgrade joins as `lost`.
+- Per-item notices (`answer-undelivered:<item id>`) of an earlier version are retired once per controller start, before the first pass: each closes with `close_reason: notice_grouped`, and the answers still worth reporting — eligible, not settled, not backlog — join the grouped notice. An answer that was already lost before the upgrade joins as `lost`. A per-item notice the operator had flagged or hidden is retired with that record and its card does not join; if the kept answer is lost later, that is news and joins then.
 
 ### Question cards close on transcript evidence when no hook event fires
 

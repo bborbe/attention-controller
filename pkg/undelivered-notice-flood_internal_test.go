@@ -35,20 +35,25 @@ func (s *recordingReconcileStore) PrepareUndeliveredNotices(_ context.Context) (
 // scriptedSessionEnds answers the last recorded turn end per session.
 type scriptedSessionEnds struct {
 	ends map[string]libtime.DateTime
-	err  error
+	// running holds the sessions whose row carries no end: a turn was running.
+	running map[string]bool
+	err     error
 }
 
 func (s *scriptedSessionEnds) LastTurnEndedAt(
 	_ context.Context,
 	sessionID string,
-) (*libtime.DateTime, error) {
+) (*libtime.DateTime, bool, error) {
 	if s.err != nil {
-		return nil, s.err
+		return nil, false, s.err
+	}
+	if s.running[sessionID] {
+		return nil, true, nil
 	}
 	if end, ok := s.ends[sessionID]; ok {
-		return &end, nil
+		return &end, true, nil
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 // scriptedLiveSessions reads the listed sessions live and every other one gone.
@@ -76,10 +81,12 @@ func newFloodWorld() *floodWorld {
 	Expect(err).To(BeNil())
 	DeferCleanup(func() { Expect(db.Close()).To(BeNil()) })
 	w := &floodWorld{
-		ctx:    ctx,
-		db:     db,
-		clock:  libtime.NewCurrentDateTime(),
-		ends:   &scriptedSessionEnds{ends: map[string]libtime.DateTime{}},
+		ctx:   ctx,
+		db:    db,
+		clock: libtime.NewCurrentDateTime(),
+		ends: &scriptedSessionEnds{
+			ends: map[string]libtime.DateTime{}, running: map[string]bool{},
+		},
 		live:   scriptedLiveSessions{},
 		reader: &fakeTranscriptReader{holdsAny: map[string]bool{}},
 		base:   time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC),

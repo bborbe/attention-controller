@@ -166,8 +166,7 @@ func (a *attentionStore) ClearSessionEnded(
 // whose session is positively gone:
 //
 //   - a permission prompt closes `failed_closed` without a notice, and so does a
-//     card whose session was already gone, and whose wait was over, when this
-//     version first ran;
+//     card the first start listed as upgrade backlog;
 //   - the first sighting stores `session_ended_at` on the item and keeps the card
 //     open;
 //   - past HeldAnswerNoticeDelay the answer joins the grouped notice as kept and
@@ -207,17 +206,6 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	// never under bbolt's single writer lock (same rule as
 	// CloseUndeliveredQuestionEnded).
 	reached := a.answerReachedTranscript(pre)
-	// ⚠️ Same rule for the cutoff and the ledger: both live in this Bolt DB, so
-	// reading them under the write transaction would nest a read inside the
-	// writer lock. The cutoff never changes once written.
-	cutoff, err := a.readNoticeCutoff(ctx)
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "reconcile session ended held card failed")
-	}
-	var turnEnd *libtime.DateTime
-	if cutoff.recordedGone(*pre) {
-		turnEnd = a.lastTurnEnd(ctx, *pre)
-	}
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(
@@ -237,11 +225,14 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 		if reached {
 			return a.settleReachedAnswer(ctx, tx, item, now)
 		}
+		cutoff, err := a.storedNoticeCutoff(ctx, tx)
+		if err != nil {
+			return err
+		}
 		return a.advanceEndedWait(ctx, tx, item, endedWait{
 			reason:      reason,
 			lastRefusal: lastRefusal,
 			cutoff:      cutoff,
-			turnEnd:     turnEnd,
 			now:         now,
 		})
 	})

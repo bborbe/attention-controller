@@ -330,8 +330,8 @@ type attentionStore struct {
 	// no undelivered notice is raised for an answer that did arrive by another
 	// route. Nil skips the check.
 	transcriptLineReader TranscriptReader
-	// lastTurnEndLookup dates the held cards an upgrade found with their session
-	// already gone. Nil dates them from their answer.
+	// lastTurnEndLookup dates the held cards the first start finds with their
+	// session already gone. Nil dates none of them.
 	lastTurnEndLookup LastTurnEndLookup
 	// noticeCutoffs holds the one record of the first start. See noticeCutoff.
 	noticeCutoffs libkv.StoreTx[string, noticeCutoff]
