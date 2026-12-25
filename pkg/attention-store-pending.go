@@ -572,24 +572,57 @@ func (a *attentionStore) ReconcileBacklog(
 	return reconciled, nil
 }
 
-// reconcileBacklogItem reconciles one failed-backlog item: it reports the
-// item's disposition and re-arms the pending-delivery entry of an unconsumed
-// item. It reports whether the item belonged to the backlog.
-func (a *attentionStore) reconcileBacklogItem(
+// ReportBacklog walks the existing failed-delivery backlog and reports one
+// line per item: `item=<id> disposition=<redeliver|skip>`. It is READ-ONLY:
+// it re-arms no pending-delivery entry and writes nothing to the store, so the
+// operator can read every backlog item's disposition before any bulk
+// redelivery. ReconcileBacklog is the write path that re-arms the unconsumed
+// items.
+func (a *attentionStore) ReportBacklog(
+	ctx context.Context,
+	w io.Writer,
+) (int, error) {
+	items, err := a.allStoredItems(ctx)
+	if err != nil {
+		return 0, errors.Wrap(ctx, err, "read items failed")
+	}
+	reported := 0
+	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return reported, err
+		}
+		disposition, inBacklog, err := a.backlogDisposition(ctx, item)
+		if err != nil {
+			return reported, err
+		}
+		if !inBacklog {
+			continue
+		}
+		if _, err := fmt.Fprintf(w, "item=%s disposition=%s\n", item.ItemID, disposition); err != nil {
+			return reported, errors.Wrap(ctx, err, "write reconciliation line failed")
+		}
+		reported++
+	}
+	return reported, nil
+}
+
+// backlogDisposition reports whether an item belongs to the failed-delivery
+// backlog and, when it does, its disposition: `redeliver` when the item is
+// unconsumed, `skip` when the store already holds evidence the answer reached
+// its producer. It reads only — it writes nothing and re-arms nothing.
+func (a *attentionStore) backlogDisposition(
 	ctx context.Context,
 	item Item,
-	now libtime.DateTime,
-	w io.Writer,
-) (bool, error) {
+) (string, bool, error) {
 	report, err := a.Delivery(ctx, item.ItemID)
 	if err != nil {
 		if errors.Is(err, ErrItemNotFound) {
-			return false, nil
+			return "", false, nil
 		}
-		return false, errors.Wrapf(ctx, err, "read delivery for %s failed", item.ItemID)
+		return "", false, errors.Wrapf(ctx, err, "read delivery for %s failed", item.ItemID)
 	}
 	if report == nil || report.Status != FailedStatus {
-		return false, nil
+		return "", false, nil
 	}
 	// A card with no current answer, or one no arm can deliver to, is not
 	// re-armed: a waiting entry for it could never be delivered or expired.
@@ -608,7 +641,7 @@ func (a *attentionStore) reconcileBacklogItem(
 	if !consumed {
 		receipt, receiptErr := a.AnswerConsumptionFor(ctx, item.ItemID)
 		if receiptErr != nil {
-			return false, errors.Wrapf(
+			return "", false, errors.Wrapf(
 				ctx, receiptErr, "read answer consumption for %s failed", item.ItemID,
 			)
 		}
@@ -618,7 +651,7 @@ func (a *attentionStore) reconcileBacklogItem(
 	}
 	pending, pendingErr := a.PendingDeliveryFor(ctx, item.ItemID)
 	if pendingErr != nil {
-		return false, errors.Wrapf(
+		return "", false, errors.Wrapf(
 			ctx,
 			pendingErr,
 			"read pending delivery for %s failed",
@@ -631,14 +664,32 @@ func (a *attentionStore) reconcileBacklogItem(
 		// set.
 		consumed = true
 	}
-	disposition := "redeliver"
 	if consumed {
-		disposition = "skip"
+		return "skip", true, nil
+	}
+	return "redeliver", true, nil
+}
+
+// reconcileBacklogItem reconciles one failed-backlog item: it reports the
+// item's disposition and re-arms the pending-delivery entry of an unconsumed
+// item. It reports whether the item belonged to the backlog.
+func (a *attentionStore) reconcileBacklogItem(
+	ctx context.Context,
+	item Item,
+	now libtime.DateTime,
+	w io.Writer,
+) (bool, error) {
+	disposition, inBacklog, err := a.backlogDisposition(ctx, item)
+	if err != nil {
+		return false, err
+	}
+	if !inBacklog {
+		return false, nil
 	}
 	if _, err := fmt.Fprintf(w, "item=%s disposition=%s\n", item.ItemID, disposition); err != nil {
 		return false, errors.Wrap(ctx, err, "write reconciliation line failed")
 	}
-	if consumed {
+	if disposition == "skip" {
 		return true, nil
 	}
 	if err := a.rearmPendingDelivery(ctx, item, now); err != nil {

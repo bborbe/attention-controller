@@ -1000,6 +1000,13 @@ type AttentionStore interface {
 	// now), and writes one `item=<id> disposition=<redeliver|skip>` line per
 	// backlog item to w. It returns how many backlog items it reported.
 	ReconcileBacklog(ctx context.Context, w io.Writer) (int, error)
+
+	// ReportBacklog walks the failed-delivery backlog and writes one
+	// `item=<id> disposition=<redeliver|skip>` line per backlog item to w,
+	// re-arming nothing and writing nothing to the store. It returns how many
+	// backlog items it reported — the read-only report the operator reads
+	// before any bulk redelivery.
+	ReportBacklog(ctx context.Context, w io.Writer) (int, error)
 }
 
 // Items is a collection of Item.

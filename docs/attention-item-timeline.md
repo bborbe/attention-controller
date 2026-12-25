@@ -246,6 +246,7 @@ An accepted answer is also written as a durable **pending-delivery record** in t
 - **Zero-send conditions** — an ambiguous or reused TTY (`tty_ambiguous`) and an unreadable hold state (`hold_unverifiable`) — send nothing and keep the decision with the named reason code. `expired_before_delivery` is distinct from the attempt-record outcome `expired` (an arm found the park already gone).
 - The board row exposes `pending_delivery_status`, `pending_delivery_reason` (the board presentation text for the reason code) and `pending_delivery_reason_code`; `POST /api/1.0/attention/<item-id>/retry-delivery` resets `next_attempt_at` to now when the previous attempt ended on a recoverable blocker and no receipt exists, without re-posting the answer.
 - `ReconcileBacklog` walks the failed-delivery backlog and writes `item=<id> disposition=<redeliver|skip>` per item: an unconsumed item is re-armed, a consumed one (attempt outcome `delivered`, `answer_delivery: delivered`, or a closed item) is skipped.
+- `ReportBacklog` (startup flag `-report-backlog` / `REPORT_BACKLOG`) is the READ-ONLY form: the same disposition lines over the existing failed backlog, re-arming nothing and writing nothing to the store — the report the operator reads before any bulk redelivery.
 
 ## Menu answers for a session with no WezTerm pane
 
