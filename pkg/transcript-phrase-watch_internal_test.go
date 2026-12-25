@@ -249,6 +249,56 @@ var _ = Describe("transcript phrase tailer", func() {
 		Expect(confirmCacheOffset(tailer, path)).To(BeNumerically(">", withPartial.Size()))
 	})
 
+	It("resumes the confirm walk when the scan window starts before the cached offset", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		writeTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		first, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(first).To(HaveLen(1))
+
+		path := filepath.Join(root, "session-a", "session-a.jsonl")
+		info, err := os.Stat(path)
+		Expect(err).To(BeNil())
+		inner, ok := tailer.(*transcriptPhraseTailer)
+		Expect(ok).To(BeTrue())
+
+		// The transcript grew between the scan's read and the confirm's walk, so
+		// the next scan's window starts before the cached offset. The walk must
+		// resume from the cache instead of re-reading the file from zero.
+		offset, _ := inner.confirmStart(path, info.Size()-10)
+		Expect(offset).To(Equal(info.Size()))
+	})
+
+	It("restarts the confirm walk from zero when the transcript shrank", func() {
+		writeTranscript("session-a", transcriptHandoverRecord)
+		_, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		writeTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		_, err = tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+
+		path := filepath.Join(root, "session-a", "session-a.jsonl")
+		inner, ok := tailer.(*transcriptPhraseTailer)
+		Expect(ok).To(BeTrue())
+
+		// A rotated transcript shorter than the cached offset rebuilds the window.
+		Expect(os.WriteFile(path, []byte(transcriptHandoverRecord), 0o600)).To(Succeed())
+		offset, _ := inner.confirmStart(path, 0)
+		Expect(offset).To(Equal(int64(0)))
+
+		// A scan that restarted at zero (state reset) also rebuilds the window.
+		Expect(os.WriteFile(path, []byte(transcriptTrigger("2026-10-05T10:01:05Z",
+			classDRefusalWatchPhraseRefusal)), 0o600)).To(Succeed())
+		offset, _ = inner.confirmStart(path, 0)
+		Expect(offset).To(Equal(int64(0)))
+	})
+
 	It("drops a cached transcript once it is no longer a target", func() {
 		writeTranscript("session-a", transcriptHandoverRecord)
 		_, err := tailer.Scan(ctx)

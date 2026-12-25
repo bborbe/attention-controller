@@ -594,14 +594,11 @@ func (a *attentionStore) RecordAttemptCount(
 	verdict DeliveryVerdict,
 	reason string,
 ) (int, error) {
-	// ⚠️ The dirty flag is set INSIDE the write closure, never before the
-	// Update: the commit hook holds the Update mutex and consumes the flag after
-	// the transaction commits, so a flag set before acquiring the mutex could be
-	// consumed by a concurrent transaction's hook and this committed count would
-	// never invalidate the cache.
+	// The count is written inside the transaction, so the tracked store's dirty
+	// flag and delta belong to this transaction and the commit hook folds them
+	// into the cached population after it commits.
 	var count int
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		a.attemptCountsDirty.Store(true)
 		if _, err := a.store.Get(ctx, tx, itemID.String()); err != nil {
 			if isNotFound(err) {
 				return errors.Wrapf(ctx, ErrItemNotFound, "item %s not found", itemID)
@@ -651,11 +648,9 @@ func (a *attentionStore) NoteAttemptReason(
 	if reason == "" {
 		return nil
 	}
-	// The stored reason changed; the dirty flag is set inside the write closure
-	// so the commit hook that consumes it belongs to this transaction (see
-	// RecordAttemptCount).
+	// The stored reason changed; the tracked store records the write inside the
+	// transaction, so the commit hook folds it in after this transaction commits.
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		a.attemptCountsDirty.Store(true)
 		existing, getErr := a.attemptCounts.Get(ctx, tx, itemID.String())
 		if getErr != nil {
 			if isNotFound(getErr) {
@@ -777,10 +772,8 @@ func (a *attentionStore) ClearDeliveryPark(ctx context.Context, itemID ItemID) e
 	// The park was removed, so the cached park population is stale too.
 	defer a.parksCache.invalidate()
 	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		// The count was removed; the dirty flag is set inside the write closure
-		// so the commit hook that consumes it belongs to this transaction (see
-		// RecordAttemptCount).
-		a.attemptCountsDirty.Store(true)
+		// The count was removed; the tracked store records the removal inside the
+		// transaction, so the commit hook folds it in after this transaction commits.
 		if err := a.parks.Remove(ctx, tx, itemID.String()); err != nil {
 			return errors.Wrap(ctx, err, "delete delivery park failed")
 		}

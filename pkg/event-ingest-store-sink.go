@@ -648,6 +648,24 @@ func (s *StoreEventSink) closeMatchedItem(
 		)
 		return nil
 	}
+	// ⚠️ A HELD card the Stop-hook pointer route owns stays OPEN for the hook:
+	// the turn that ended the question is exactly when the hook runs. The
+	// question reconciler keeps a pointer-ready held card open too
+	// (heldCardCloseAction) and bounds the wait with the 2 h pointer fallback;
+	// this close path is the second closer and used to close the card on the
+	// hook's close record, racing the pointer the hook had already claimed
+	// (measured 2026-12-25 on item 0373809b: the hook pointed and claimed at
+	// 09:36:26, this close landed 09:36:34 and the session's poll at 09:36:34.87
+	// still read the answer — the card was recorded lost and a false notice
+	// raised). Leaving it open hands the card to the reconciler, which closes a
+	// moved-on card with MovedOnCloseReason, settles a read answer as delivered
+	// from the transcript, and closes an unclaimed one after the 2 h fallback.
+	if heldCard(item) && s.pointerCardKeepsOpen(ctx, record, item) {
+		glog.V(2).Infof(
+			"job=attention-watcher action=keep_pointer_ready item=%s", item.ItemID,
+		)
+		return nil
+	}
 	// ⚠️ A HELD card — open with answered_at set — is an answer the delivery
 	// arm has not carried yet. This close event says the question's gate
 	// CLEARED: the question is over, so there is no menu left to type the
@@ -752,6 +770,50 @@ func (s *StoreEventSink) recordKeepsQuestionOpen(
 		return true
 	}
 	return read.Question.ID == string(item.DedupKey)
+}
+
+// pointerCardKeepsOpen reports whether a held card is one the Stop-hook pointer
+// route owns, so this question-ended close must leave it open.
+//
+// A live answer claim is enough on its own: the hook claims the answer
+// generation before it prints the pointer, so the session may be polling it
+// right now. A pointer-ready card without a claim needs a live session record,
+// because the reconciler — which owns the card once this close is skipped: it
+// closes a moved-on card with MovedOnCloseReason, settles a read answer from
+// the transcript, and closes an unclaimed one after the 2 h pointer fallback —
+// only acts on a live record, and the hook only points when the record is
+// readable. Without a live record the close applies as before.
+func (s *StoreEventSink) pointerCardKeepsOpen(
+	ctx context.Context,
+	record EventIngestRecord,
+	item Item,
+) bool {
+	if claimer, ok := s.store.(answerClaimReader); ok && s.clock != nil {
+		claim, err := claimer.AnswerClaimFor(ctx, item.ItemID)
+		if err == nil && claim != nil && claim.AnswerID == item.AnswerID &&
+			claim.Live(s.clock.Now()) {
+			return true
+		}
+	}
+	if !PointerReady(item) {
+		return false
+	}
+	return s.liveSessionRecord(ctx, record.SessionID)
+}
+
+// liveSessionRecord reports whether a live session record exists for the
+// session — the precondition both the Stop-hook pointer (its sessionType read
+// fails open on an unreadable record) and the reconciler's held-card branch
+// need before they can act on a pointer-ready card.
+func (s *StoreEventSink) liveSessionRecord(ctx context.Context, sessionID string) bool {
+	if s.sessionRecords == nil || s.recordProjector == nil {
+		return false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, sessionID)
+	if err != nil || !found {
+		return false
+	}
+	return s.recordProjector.Project(rec).Live
 }
 
 // SessionEndedClose reports whether the record is a close written because the
