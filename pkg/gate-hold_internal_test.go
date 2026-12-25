@@ -167,6 +167,14 @@ func toolUseLine(id, name, input string) string {
 		id + `","name":"` + name + `","input":` + input + `}]}}`
 }
 
+// toolUseLineAt is toolUseLine with the assistant record's own timestamp — the
+// field the completed-call join reads.
+func toolUseLineAt(id, name, input string, at time.Time) string {
+	return `{"type":"assistant","timestamp":"` + at.UTC().Format(time.RFC3339Nano) +
+		`","message":{"content":[{"type":"tool_use","id":"` +
+		id + `","name":"` + name + `","input":` + input + `}]}}`
+}
+
 func toolResultLine(id string) string {
 	return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` +
 		id + `"}]}}`
@@ -390,6 +398,85 @@ var _ = Describe("toolUseFromTranscript", func() {
 		id, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-new"))
+	})
+
+	It("returns a completed call's id when its record timestamp is at the ask", func() {
+		// Measured 2026-12-24 (24 h SC5 reading, v0.176.0 window): the ingest can
+		// consume the open line 15–30 s after the ask, by which time the gate has
+		// been answered and the tool has run — the call's block already carries a
+		// tool_result. Card 90d61f9f: ask 23:41:39.93Z, its matching subagent block
+		// stamped 23:41:39.677Z (0.25 s before the ask).
+		ask := time.Date(2026, 12, 23, 23, 41, 39, 930000000, time.UTC)
+		ts := float64(ask.Unix())
+		rec := EventIngestRecord{
+			ItemID: "iid-1", SessionID: sessionID, Kind: "permission", TS: &ts, Open: true,
+			Detail: "Bash: ls -la", Raw: []byte(`{}`),
+		}
+		locator := writeGateTranscript(
+			sessionID,
+			"",
+			toolUseLineAt(
+				"tu-done",
+				"Bash",
+				`{"command":"ls -la"}`,
+				ask.Add(-250*time.Millisecond),
+			),
+			toolResultLine("tu-done"),
+		)
+		id, _, ok := toolUseFromTranscript(locator, rec)
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-done"))
+	})
+
+	It("takes the completed call at the ask over an older one with the same command", func() {
+		ask := time.Date(2026, 12, 23, 23, 41, 39, 930000000, time.UTC)
+		ts := float64(ask.Unix())
+		rec := EventIngestRecord{
+			ItemID: "iid-1", SessionID: sessionID, Kind: "permission", TS: &ts, Open: true,
+			Detail: "Bash: ls -la", Raw: []byte(`{}`),
+		}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLineAt("tu-old", "Bash", `{"command":"ls -la"}`, ask.Add(-15*time.Minute)),
+			toolResultLine("tu-old"),
+			toolUseLineAt("tu-new", "Bash", `{"command":"ls -la"}`, ask.Add(-250*time.Millisecond)),
+			toolResultLine("tu-new"),
+		)
+		id, _, ok := toolUseFromTranscript(locator, rec)
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-new"))
+	})
+
+	It("ignores a completed call whose record timestamp predates the ask window", func() {
+		ask := time.Date(2026, 12, 23, 23, 41, 39, 930000000, time.UTC)
+		ts := float64(ask.Unix())
+		rec := EventIngestRecord{
+			ItemID: "iid-1", SessionID: sessionID, Kind: "permission", TS: &ts, Open: true,
+			Detail: "Bash: ls -la", Raw: []byte(`{}`),
+		}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLineAt("tu-old", "Bash", `{"command":"ls -la"}`, ask.Add(-15*time.Minute)),
+			toolResultLine("tu-old"),
+		)
+		_, _, ok := toolUseFromTranscript(locator, rec)
+		Expect(ok).To(BeFalse())
+	})
+
+	It("ignores a completed call whose record timestamp is after the ask window", func() {
+		ask := time.Date(2026, 12, 23, 23, 41, 39, 930000000, time.UTC)
+		ts := float64(ask.Unix())
+		rec := EventIngestRecord{
+			ItemID: "iid-1", SessionID: sessionID, Kind: "permission", TS: &ts, Open: true,
+			Detail: "Bash: ls -la", Raw: []byte(`{}`),
+		}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLineAt("tu-later", "Bash", `{"command":"ls -la"}`, ask.Add(52*time.Second)),
+			toolResultLine("tu-later"),
+		)
+		_, _, ok := toolUseFromTranscript(locator, rec)
+		Expect(ok).To(BeFalse())
 	})
 
 	It("returns nothing when two identical commands are pending at once", func() {
