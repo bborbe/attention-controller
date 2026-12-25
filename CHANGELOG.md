@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.182.0
 
 - feat: **the failed-delivery backlog gets a read-only report (`-report-backlog` / `REPORT_BACKLOG`): one `item=<id> disposition=<redeliver|skip>` line per backlog item on stdout, re-arming nothing and writing nothing to the store.** `ReportBacklog` shares the disposition rule with `ReconcileBacklog` (`backlogDisposition`) and differs only in never re-arming a pending-delivery entry, so an operator can read every backlog item's disposition before any bulk redelivery. Tests: `pkg/pending-delivery_test.go` (report lines for a consumed and an unconsumed item; no pending-delivery entry created for the unconsumed one). Change set: `pkg/attention-store-pending.go`, `pkg/attention-store.go`, `pkg/attention-store-notifying.go`, `backlog_report_wiring.go`, `main.go`, `mocks/attention-store.go`, `pkg/pending-delivery_test.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: 4f738530-d2bf-4f27-bc78-bb61c7571e04
 
