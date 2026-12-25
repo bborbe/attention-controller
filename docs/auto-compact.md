@@ -1,0 +1,32 @@
+# Automatic compaction
+
+When a session's context crosses the threshold, the controller compacts it itself. No operator card is raised on a crossing: the compact trio (`/vault-cli:prepare-compact`, `/compact`, `/vault-cli:post-compact`) is typed into the session by the compact job, three separate messages in that order.
+
+## The threshold
+
+`ContextCrossingTokens` is **500,000 tokens**, read from the statusline's `total_input_tokens`. It is an absolute count, not a percentage: a 200k-window session at 90 % (180k) must not be compacted while a 1M-window session at 50 % (500k) must. A zero reading is "nothing measured yet", never a drop.
+
+A crossing is detected only for a **live** session. A dead session's last state file can sit above the threshold indefinitely, so file presence alone raises nothing.
+
+## The three states that delay a compaction
+
+The sequence advances only when the session is idle and reachable. It is left alone and tried again on a later tick when any of these holds:
+
+1. **Busy** — the session transcript was written within the quiet window (`CompactTrioQuiet`, 90 s). The signal is the transcript's mtime, not the registry's `status`: the registry reads `busy` for a session merely holding a background shell, so a shell-holder could never be compacted.
+2. **An open question** — the session's live session record names an open question (`question.kind` is not `none`). A stale or absent record does not block; a record read error does, so the controller never types into a session parked on a prompt.
+3. **Text in the input line** — the pane's composer is not empty. Typing would submit the operator's half-typed input.
+
+A busy or blocked step is bounded by the idle ceiling (`CompactTrioIdleCeiling`, 180 s, restarted at most `CompactTrioRestarts` = 3 times while nothing has been sent) and by the boundary ceiling after `/compact` (`CompactTrioBoundaryCeiling`, 600 s). Once `/compact` has been sent the sequence never restarts.
+
+## At most once per crossing
+
+A crossing is recorded in the **auto-compact book** (`auto-compact-book.json` under the attention state dir), one entry per session: `pending` → `delivered` or `failed`. The book is persisted, so a controller restart reads it and never re-runs a delivered or failed crossing. `delivered` is written when the third command is sent; `failed` is terminal for the crossing. A real sub-threshold reading ends the crossing, clears the entry, and lets the next crossing start fresh. The crossing book (`context-crossing-book.json`) keeps its own one-entry-per-crossing guard, so a session that stays above the threshold is enqueued once.
+
+## Who gets the failure card
+
+When automatic compaction fails — the sequence gives up at a ceiling, abandons after its restarts, or the session cannot be reached (`no-pane` / `refuse`) — the entry is marked `failed` and **one** card is pushed with dedup key `compact-failed:<session>` and class `ack`.
+
+- The card goes to **the manager that owns the session** when one is live: the manager session stamped on the goal page of the session's task goal, else the manager stamped on the topic page that declares that goal. The store's ownership target routes the card to that manager's tier.
+- The card is pushed **operator-only** (`operator_only: true`) only when no owning manager is live.
+
+The dedup key does not start with `compact:`, so a failure card is not counted by the operator-answered compact-notice census.

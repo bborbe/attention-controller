@@ -83,6 +83,19 @@ type GoalScope interface {
 	TopicOf(goal string) (topic string, ok bool)
 }
 
+// TopicOwner is the OPTIONAL extension of GoalScope that names the manager
+// session stamped on a topic page.
+//
+// ⚠️ It is a separate, optional interface rather than a GoalScope method for
+// the same reason `TierManager` is: adding a method to GoalScope would break
+// every existing fake for a fact most of them never need. A caller that needs
+// it type-asserts and treats a missing implementation as "cannot resolve".
+type TopicOwner interface {
+	// TopicOwner returns the session stamped on the topic page titled topic,
+	// and ok=false when the page cannot be read or carries no stamp.
+	TopicOwner(topic string) (managerSession string, ok bool)
+}
+
 // NewGoalScope returns a GoalScope reading vaultDir's goal and task pages.
 //
 // ⚠️ The goal pages' stamps come from the shared page-stamp cache, keyed on each
@@ -256,6 +269,25 @@ func (s *goalScope) TopicOf(goal string) (string, bool) {
 		return "", false
 	}
 	return topic.Title, true
+}
+
+// TopicOwner implements TopicOwner.
+//
+// ⚠️ `ok` is false when the topics cannot be read at all, and the returned
+// manager is empty for a page read with no stamp — the same split
+// `managerOfGoal` keeps: an unstamped page is "no owner", an unreadable
+// snapshot is "cannot tell".
+func (s *goalScope) TopicOwner(topic string) (string, bool) {
+	topics, known := s.topicPages()
+	if !known {
+		return "", false
+	}
+	for _, page := range topics {
+		if page.Title == topic {
+			return sweepGateOwnerID(page.ClaudeSessionID), true
+		}
+	}
+	return "", false
 }
 
 // IsManagerOf reports whether session is ITSELF the manager of target's tier —

@@ -1,0 +1,350 @@
+// Copyright (c) 2026 Benjamin Borbe All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package pkg_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	stdtime "time"
+
+	libtime "github.com/bborbe/time"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/mocks"
+	"github.com/bborbe/attention-controller/pkg"
+)
+
+// autoCompactLiveness scripts per-session liveness for the crossing job and the
+// failure notifier.
+type autoCompactLiveness struct {
+	live map[string]bool
+}
+
+func (l *autoCompactLiveness) IsLive(_ context.Context, sessionID string) bool {
+	return l.live[sessionID]
+}
+
+// autoCompactSubject is one session's scripted structural subject.
+type autoCompactSubject struct {
+	goal  string
+	topic string
+}
+
+// autoCompactScope is a GoalScope plus TopicOwner, scripted per session.
+type autoCompactScope struct {
+	goalOwners  map[string]string
+	subjects    map[string]autoCompactSubject
+	topicOwners map[string]string
+}
+
+func (s *autoCompactScope) Subject(session string) (string, string, bool) {
+	if v, ok := s.subjects[session]; ok {
+		return v.goal, v.topic, true
+	}
+	return "", "", false
+}
+
+func (s *autoCompactScope) Foreign(_, _ string) (string, bool, bool) {
+	return "", false, false
+}
+
+func (s *autoCompactScope) SessionResolved(_ string) bool { return true }
+
+func (s *autoCompactScope) GoalOwner(session string) (string, bool) {
+	if owner, ok := s.goalOwners[session]; ok {
+		return owner, true
+	}
+	return "", false
+}
+
+func (s *autoCompactScope) TopicOf(goal string) (string, bool) {
+	for _, v := range s.subjects {
+		if v.goal == goal && v.topic != "" {
+			return v.topic, true
+		}
+	}
+	return "", false
+}
+
+func (s *autoCompactScope) TopicOwner(topic string) (string, bool) {
+	if owner, ok := s.topicOwners[topic]; ok {
+		return owner, true
+	}
+	return "", false
+}
+
+var _ = Describe("auto compact", func() {
+	const (
+		sessionID = "11111111-2222-3333-4444-555555555555"
+		pane      = 4242
+	)
+
+	var (
+		ctx            context.Context
+		store          *mocks.AttentionStore
+		records        *mocks.SessionRecordStore
+		carrier        *trioCarrier
+		writer         *trioWriter
+		transcripts    pkg.TranscriptReader
+		transcriptPath string
+		contextDir     string
+		bookPath       string
+		book           *pkg.AutoCompactBook
+		scope          *autoCompactScope
+		liveness       *autoCompactLiveness
+		now            stdtime.Time
+		clock          libtime.CurrentDateTimeGetter
+		crossing       pkg.ContextCrossingJob
+		job            pkg.CompactTrioJob
+	)
+
+	writeTranscript := func(body string, modified stdtime.Time) {
+		Expect(os.WriteFile(transcriptPath, []byte(body), 0o600)).To(Succeed())
+		Expect(os.Chtimes(transcriptPath, modified, modified)).To(Succeed())
+	}
+
+	writeState := func(sessionID string, tokens int) {
+		body := fmt.Sprintf(
+			`{"session_id":%q,"session_name":"worker","total_input_tokens":%d}`,
+			sessionID,
+			tokens,
+		)
+		Expect(
+			os.WriteFile(filepath.Join(contextDir, sessionID+".json"), []byte(body), 0o600),
+		).To(Succeed())
+	}
+
+	// newCompactJob builds a compact job over the shared book — a second call
+	// after a spec has run is a controller restart.
+	newCompactJob := func() pkg.CompactTrioJob {
+		return pkg.NewCompactTrioJob(
+			store,
+			carrier,
+			writer,
+			transcripts,
+			pkg.CompactTrioInterval,
+			clock,
+			pkg.WithCompactTrioAutoBook(book),
+			pkg.WithCompactTrioSessionRecords(
+				records,
+				pkg.NewSessionRecordProjector(clock, libtime.Duration(stdtime.Hour)),
+			),
+			pkg.WithCompactTrioFailureNotifier(
+				pkg.NewStoreAutoCompactFailureNotifier(store, scope, liveness),
+			),
+		)
+	}
+
+	// driveTrio runs the three commands to delivery, advancing the clock past
+	// the quiet window and writing the compaction boundary `/compact` produces.
+	driveTrio := func(j pkg.CompactTrioJob) {
+		for i := 0; i < len(pkg.CompactTrioCommands); i++ {
+			Expect(j.AdvanceOnce(ctx)).To(Succeed())
+			now = now.Add(pkg.CompactTrioQuiet)
+			if i == 1 {
+				writeTranscript(
+					"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+					now.Add(-2*stdtime.Minute),
+				)
+			}
+		}
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		store = &mocks.AttentionStore{}
+		records = &mocks.SessionRecordStore{}
+		carrier = &trioCarrier{pane: pane}
+		writer = &trioWriter{composer: pkg.ComposerEmpty}
+		now = stdtime.Date(2026, 12, 25, 12, 0, 0, 0, stdtime.UTC)
+		clock = libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime {
+			return libtime.DateTime(now)
+		})
+
+		root := GinkgoT().TempDir()
+		transcriptPath = filepath.Join(root, "project", sessionID+".jsonl")
+		Expect(os.MkdirAll(filepath.Dir(transcriptPath), 0o750)).To(Succeed())
+		writeTranscript("{\"type\":\"user\"}\n", now.Add(-2*stdtime.Minute))
+		transcripts = pkg.NewTranscriptReader(root)
+
+		contextDir = filepath.Join(root, "context")
+		Expect(os.MkdirAll(contextDir, 0o750)).To(Succeed())
+		writeState(sessionID, 600000)
+
+		bookPath = filepath.Join(root, "state", pkg.AutoCompactBookFileName)
+		book = pkg.NewAutoCompactBook(bookPath)
+		scope = &autoCompactScope{
+			goalOwners:  map[string]string{},
+			subjects:    map[string]autoCompactSubject{},
+			topicOwners: map[string]string{},
+		}
+		liveness = &autoCompactLiveness{live: map[string]bool{sessionID: true}}
+
+		crossing = pkg.NewContextCrossingJob(
+			contextDir,
+			pkg.NewAutoCompactSink(book),
+			liveness,
+			500000,
+			stdtime.Hour,
+			filepath.Join(root, "state", pkg.ContextCrossingBookFileName),
+		)
+		job = newCompactJob()
+	})
+
+	It(
+		"TestAutoCompactIdleCrossingCompactsWithoutAnOperatorCard — three commands, no card",
+		func() {
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+			pending, err := book.Pending(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pending).To(Equal([]string{sessionID}))
+
+			driveTrio(job)
+
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+			Expect(carrier.bare).To(Equal([]bool{true, true, true}))
+			Expect(store.PushCallCount()).To(Equal(0), "no card targets the operator or anyone")
+		},
+	)
+
+	It("TestAutoCompactBusySessionIsLeftAloneThenCompactedOnce", func() {
+		writeTranscript("{\"type\":\"user\"}\n", now.Add(-stdtime.Second))
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty(), "a running turn is not typed into")
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		driveTrio(job)
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "exactly once")
+	})
+
+	It("TestAutoCompactOpenQuestionIsLeftAloneThenCompactedOnce", func() {
+		records.GetReturns(pkg.SessionRecord{
+			SessionID:  sessionID,
+			ObservedAt: libtime.DateTime(now),
+			Question: &pkg.SessionRecordQuestion{
+				ID:   "q-1",
+				Kind: pkg.ChoiceSessionRecordQuestionKind,
+			},
+		}, true, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty(), "a session holding an open question is not typed into")
+
+		records.GetReturns(pkg.SessionRecord{
+			SessionID:  sessionID,
+			ObservedAt: libtime.DateTime(now),
+		}, true, nil)
+		now = now.Add(pkg.CompactTrioQuiet)
+		driveTrio(job)
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+	})
+
+	It("TestAutoCompactComposerTextIsLeftAloneThenCompactedOnce", func() {
+		writer.composer = pkg.ComposerBusy
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty(), "text in the input line is never submitted")
+
+		writer.composer = pkg.ComposerEmpty
+		now = now.Add(pkg.CompactTrioQuiet)
+		driveTrio(job)
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+	})
+
+	It("TestAutoCompactRestartAfterDeliveryDoesNotCompactTwice", func() {
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		driveTrio(job)
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+
+		restarted := newCompactJob()
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "no second run after a restart")
+	})
+
+	It(
+		"TestAutoCompactFailureCardsTheLiveOwningManager — exactly one card, not operator-only",
+		func() {
+			scope.goalOwners[sessionID] = "mgr-1"
+			scope.subjects[sessionID] = autoCompactSubject{goal: "Goal A"}
+			liveness.live["mgr-1"] = true
+			carrier.verdict = pkg.DeliveryNoPane
+
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+			Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+			Expect(store.PushCallCount()).To(Equal(1))
+			_, request := store.PushArgsForCall(0)
+			Expect(request.OperatorOnly).To(BeFalse(), "a live manager owns the failure")
+			Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
+
+			now = now.Add(pkg.CompactTrioQuiet)
+			Expect(job.AdvanceOnce(ctx)).To(Succeed())
+			Expect(store.PushCallCount()).To(Equal(1), "exactly one card per failed crossing")
+		},
+	)
+
+	It("TestAutoCompactFailureCardsTheOperatorWhenNoManagerIsLive — operator-only", func() {
+		carrier.verdict = pkg.DeliveryNoPane
+
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+		Expect(store.PushCallCount()).To(Equal(1))
+		_, request := store.PushArgsForCall(0)
+		Expect(request.OperatorOnly).To(BeTrue(), "no live manager owns the failure")
+	})
+
+	It("TestAutoCompactFailureCardsTheLiveTopicManagerWhenNoGoalManagerIsLive", func() {
+		scope.subjects[sessionID] = autoCompactSubject{goal: "Goal A", topic: "Topic A"}
+		scope.topicOwners["Topic A"] = "mgr-topic"
+		liveness.live["mgr-topic"] = true
+		carrier.verdict = pkg.DeliveryNoPane
+
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+		Expect(store.PushCallCount()).To(Equal(1))
+		_, request := store.PushArgsForCall(0)
+		Expect(request.OperatorOnly).To(BeFalse(), "a live topic manager owns the failure")
+	})
+
+	It(
+		"TestAutoCompactReArmsOnSubThresholdReading — a dropped crossing clears the pending entry",
+		func() {
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+			pending, err := book.Pending(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pending).To(Equal([]string{sessionID}))
+
+			writeState(sessionID, 100000)
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+			pending, err = book.Pending(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pending).To(BeEmpty())
+		},
+	)
+
+	It("TestAutoCompactBookSurvivesARestart — the pending entry is read from disk", func() {
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		reloaded := pkg.NewAutoCompactBook(bookPath)
+		pending, err := reloaded.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(Equal([]string{sessionID}))
+	})
+})

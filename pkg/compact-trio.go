@@ -99,6 +99,38 @@ type CompactTrioJob interface {
 	AdvanceOnce(ctx context.Context) error
 }
 
+// CompactTrioOption configures a compact trio job.
+type CompactTrioOption func(*compactTrioJob)
+
+// WithCompactTrioAutoBook attaches the auto-compact book. Without it the job
+// runs only the card-approval path — the behaviour before the crossing started
+// automatic compactions.
+func WithCompactTrioAutoBook(book *AutoCompactBook) CompactTrioOption {
+	return func(job *compactTrioJob) {
+		job.autoBook = book
+	}
+}
+
+// WithCompactTrioSessionRecords attaches the session-record store and projector
+// the open-question gate reads. Without them the gate is skipped.
+func WithCompactTrioSessionRecords(
+	records SessionRecordStore,
+	projector SessionRecordProjector,
+) CompactTrioOption {
+	return func(job *compactTrioJob) {
+		job.sessionRecords = records
+		job.sessionProjector = projector
+	}
+}
+
+// WithCompactTrioFailureNotifier attaches the notifier that raises the one
+// failure card when an automatic compaction fails.
+func WithCompactTrioFailureNotifier(notifier AutoCompactFailureNotifier) CompactTrioOption {
+	return func(job *compactTrioJob) {
+		job.failureNotifier = notifier
+	}
+}
+
 // NewCompactTrioJob creates the trio job.
 //
 // currentDateTimeGetter is injected rather than reached for, because every wait
@@ -111,17 +143,24 @@ func NewCompactTrioJob(
 	transcripts TranscriptReader,
 	interval time.Duration,
 	currentDateTimeGetter libtime.CurrentDateTimeGetter,
+	options ...CompactTrioOption,
 ) CompactTrioJob {
-	return &compactTrioJob{
+	job := &compactTrioJob{
 		store:                 store,
 		carrier:               carrier,
 		writer:                writer,
 		transcripts:           transcripts,
 		interval:              interval,
 		currentDateTimeGetter: currentDateTimeGetter,
-		progress:              map[ItemID]*compactTrioProgress{},
-		finished:              map[ItemID]struct{}{},
+		progress:              map[string]*compactTrioProgress{},
+		finished:              map[string]struct{}{},
 	}
+	for _, option := range options {
+		if option != nil {
+			option(job)
+		}
+	}
+	return job
 }
 
 type compactTrioJob struct {
@@ -132,15 +171,29 @@ type compactTrioJob struct {
 	interval              time.Duration
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 
-	// progress is per-card state. Run drives AdvanceOnce serially, so it needs
-	// no lock; a spec that calls AdvanceOnce directly is single-goroutine too.
-	progress map[ItemID]*compactTrioProgress
-	// finished records cards whose sequence is over — delivered, refused, or
+	// autoBook is the durable queue of sessions whose crossing started an
+	// automatic compaction. Nil disables the auto path.
+	autoBook *AutoCompactBook
+	// sessionRecords and sessionProjector feed the open-question gate: a session
+	// whose live record holds an open question is left alone until it closes.
+	sessionRecords   SessionRecordStore
+	sessionProjector SessionRecordProjector
+	// failureNotifier raises the one card an automatic compaction failure
+	// produces. Nil drops the card (the book still marks the entry failed).
+	failureNotifier AutoCompactFailureNotifier
+
+	// progress is per-target state, keyed by `string(item.ItemID)` for a card
+	// and `autoCompactProgressKey(sessionID)` for an automatic compaction. Run
+	// drives AdvanceOnce serially, so it needs no lock; a spec that calls
+	// AdvanceOnce directly is single-goroutine too.
+	progress map[string]*compactTrioProgress
+	// finished records targets whose sequence is over — delivered, refused, or
 	// abandoned at a ceiling. Without it, forgetting the progress record would
 	// make the NEXT tick create a fresh one and re-run the sequence from command
 	// one, which after a compaction means compacting the session a second time.
-	// A card that leaves the board is dropped from both maps.
-	finished map[ItemID]struct{}
+	// A card that leaves the board — or an auto entry that leaves the pending
+	// set — is dropped from both maps.
+	finished map[string]struct{}
 }
 
 // compactTrioProgress is one card's position in the sequence.
@@ -190,13 +243,13 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read board failed")
 	}
-	seen := make(map[ItemID]struct{}, len(items))
+	seen := make(map[string]struct{}, len(items))
 	live := make(Items, 0, len(items))
 	for _, item := range items {
 		if !compactTrioOwns(item) {
 			continue
 		}
-		seen[item.ItemID] = struct{}{}
+		seen[string(item.ItemID)] = struct{}{}
 		live = append(live, item)
 	}
 	// ⚠️ The attempt reports are read for EVERY trio card, because they are the
@@ -207,21 +260,13 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read delivery reports failed")
 	}
-	for _, item := range live {
-		if err := ctx.Err(); err != nil {
-			return nil
-		}
-		if _, done := j.finished[item.ItemID]; done {
-			continue
-		}
-		if trioAlreadySettled(reports[item.ItemID]) {
-			j.finish(item.ItemID)
-			continue
-		}
-		j.advance(ctx, item)
+	j.advanceCards(ctx, live, reports)
+	if err := j.advanceAuto(ctx, seen); err != nil {
+		return err
 	}
-	// A card that left the board is finished, closed elsewhere, or answered by
-	// another arm: its sequence is over and its state must not outlive it.
+	// A card that left the board — or an auto entry that left the pending set —
+	// is finished, closed elsewhere, or answered by another arm: its sequence is
+	// over and its state must not outlive it.
 	for id := range j.progress {
 		if _, ok := seen[id]; !ok {
 			delete(j.progress, id)
@@ -233,6 +278,153 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// advanceCards advances every approved compact card by at most one step.
+func (j *compactTrioJob) advanceCards(
+	ctx context.Context,
+	live Items,
+	reports map[ItemID]*DeliveryReport,
+) {
+	for _, item := range live {
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		key := string(item.ItemID)
+		if _, done := j.finished[key]; done {
+			continue
+		}
+		if trioAlreadySettled(reports[item.ItemID]) {
+			j.finish(key)
+			continue
+		}
+		target, ok := j.cardTarget(ctx, item)
+		if !ok {
+			glog.V(2).Infof("job=compact-trio action=no_session item=%s", item.ItemID)
+			j.finish(key)
+			continue
+		}
+		j.advance(ctx, target)
+	}
+}
+
+// advanceAuto advances every pending automatic compaction by at most one step.
+// seen collects the keys so the end-of-pass cleanup keeps their state.
+func (j *compactTrioJob) advanceAuto(ctx context.Context, seen map[string]struct{}) error {
+	if j.autoBook == nil {
+		return nil
+	}
+	pending, err := j.autoBook.Pending(ctx)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact book failed")
+	}
+	for _, sessionID := range pending {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		key := autoCompactProgressKey(sessionID)
+		seen[key] = struct{}{}
+		if _, done := j.finished[key]; done {
+			continue
+		}
+		j.advance(ctx, j.autoTarget(sessionID))
+	}
+	return nil
+}
+
+// autoCompactProgressKey is the progress-map key of one automatic compaction.
+func autoCompactProgressKey(sessionID string) string {
+	return "auto:" + sessionID
+}
+
+// compactTrioTarget is the sequence's work item: an approved card or an
+// automatic compaction. The two paths share one advance/step/gate body; only
+// the terminal actions differ.
+type compactTrioTarget struct {
+	// key is the progress-map key: `string(item.ItemID)` or `auto:<session>`.
+	key string
+	// sessionID is the session the commands are typed into.
+	sessionID string
+	// storeItemID is the delivery marker the carrier carries. For an automatic
+	// compaction it is the progress key: no card exists, so it names nothing on
+	// the board.
+	storeItemID string
+	// failOnUnreachable reports whether a NoPane/Refuse verdict is a terminal
+	// failure that calls onFailed. The card path leaves it false so a temporarily
+	// missing pane does not settle an operator's approval.
+	failOnUnreachable bool
+	// onDelivered runs when the third command was sent.
+	onDelivered func(ctx context.Context)
+	// onFailed runs when the sequence ended without delivering.
+	onFailed func(ctx context.Context, reason string)
+}
+
+// cardTarget builds the target for an approved compact card.
+func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrioTarget, bool) {
+	sessionID, ok := itemSessionID(ctx, item)
+	if !ok {
+		return compactTrioTarget{}, false
+	}
+	return compactTrioTarget{
+		key:         string(item.ItemID),
+		sessionID:   sessionID,
+		storeItemID: string(item.ItemID),
+		onDelivered: func(ctx context.Context) {
+			j.record(ctx, item, DeliveredOutcome, "", sessionID)
+			// ⚠️ Settle the HELD card: since 2026-12-12 a deliverable answer stays
+			// open (held) until an arm observes delivery, and this arm is the one
+			// that typed the sequence. Without this the compacted card would sit
+			// open and be reopened at the delivery bound.
+			j.settleHeld(ctx, item)
+		},
+		onFailed: func(ctx context.Context, reason string) {
+			j.record(ctx, item, FailedOutcome, reason, sessionID)
+		},
+	}, true
+}
+
+// autoTarget builds the target for a crossing's automatic compaction.
+//
+// ⚠️ `failOnUnreachable` is true here: a pane-less or refused session cannot be
+// compacted automatically, and SC4 wants that failure reported once to the
+// owning manager instead of retried in silence.
+func (j *compactTrioJob) autoTarget(sessionID string) compactTrioTarget {
+	key := autoCompactProgressKey(sessionID)
+	fail := func(ctx context.Context, reason string) {
+		if err := j.autoBook.MarkFailed(ctx, sessionID, reason); err != nil {
+			glog.Warningf(
+				"job=compact-trio action=auto_mark_failed_error session=%s error=%v",
+				sessionID,
+				err,
+			)
+		}
+		if j.failureNotifier == nil {
+			return
+		}
+		if err := j.failureNotifier.Notify(ctx, sessionID, reason); err != nil {
+			glog.Warningf(
+				"job=compact-trio action=auto_notify_error session=%s error=%v",
+				sessionID,
+				err,
+			)
+		}
+	}
+	return compactTrioTarget{
+		key:               key,
+		sessionID:         sessionID,
+		storeItemID:       key,
+		failOnUnreachable: true,
+		onDelivered: func(ctx context.Context) {
+			if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
+				glog.Warningf(
+					"job=compact-trio action=auto_mark_delivered_error session=%s error=%v",
+					sessionID,
+					err,
+				)
+			}
+		},
+		onFailed: fail,
+	}
 }
 
 // trioAlreadySettled reports whether this card's sequence already ended, read
@@ -305,36 +497,28 @@ func compactApproved(item Item) bool {
 	return ok
 }
 
-// advance moves one card at most one step.
-func (j *compactTrioJob) advance(ctx context.Context, item Item) {
-	sessionID, ok := itemSessionID(ctx, item)
-	if !ok {
-		glog.V(2).Infof(
-			"job=compact-trio action=no_session item=%s", item.ItemID,
-		)
-		j.finish(item.ItemID)
-		return
-	}
-	progress := j.progressOf(item.ItemID)
+// advance moves one target at most one step.
+func (j *compactTrioJob) advance(ctx context.Context, target compactTrioTarget) {
+	progress := j.progressOf(target.key)
 	if progress.step >= len(CompactTrioCommands) {
-		j.finish(item.ItemID)
+		j.finish(target.key)
 		return
 	}
 	// Pane 0 makes the carrier resolve the pane from the session's own tty; the
 	// resolved id is kept so the gates can read the composer without resolving
 	// again on every tick.
 	delivery := &PaneDelivery{
-		SessionID:   sessionID,
-		StoreItemID: string(item.ItemID),
+		SessionID:   target.sessionID,
+		StoreItemID: target.storeItemID,
 	}
-	pane, verdict := j.resolvePane(ctx, item, delivery)
+	pane, verdict := j.resolvePane(ctx, target, delivery)
 	if verdict != DeliveryOK {
 		// ⚠️ A transient resolution failure must not bypass the ceiling. Left
 		// unbounded, a session whose panes cannot be listed is re-probed every
 		// tick forever — the same "gate that can never open" the ceiling exists
 		// to bound. Restarting is safe here: nothing has been sent.
 		if verdict == DeliveryRetry && j.overdue(progress) {
-			j.giveUp(ctx, item, progress, "pane could not be resolved", sessionID)
+			j.giveUp(ctx, target, progress, "pane could not be resolved")
 		}
 		return
 	}
@@ -342,15 +526,15 @@ func (j *compactTrioJob) advance(ctx context.Context, item Item) {
 		progress.pane = pane
 		progress.waitingSince = j.currentDateTimeGetter.Now()
 	}
-	j.step(ctx, item, sessionID, pane, delivery, progress)
+	j.step(ctx, target, pane, delivery, progress)
 }
 
-// resolvePane resolves the card's pane, reporting whether the sequence may
-// proceed this tick. It also finishes the card on a terminal verdict, so the
+// resolvePane resolves the target's pane, reporting whether the sequence may
+// proceed this tick. It also finishes the target on a terminal verdict, so the
 // caller never has to.
 func (j *compactTrioJob) resolvePane(
 	ctx context.Context,
-	item Item,
+	target compactTrioTarget,
 	delivery *PaneDelivery,
 ) (int, DeliveryVerdict) {
 	verdict, pane, reason := j.carrier.Locate(ctx, delivery)
@@ -362,41 +546,43 @@ func (j *compactTrioJob) resolvePane(
 		return 0, DeliveryRetry
 	case DeliveryNoPane:
 		glog.V(2).Infof(
-			"job=compact-trio action=no-pane item=%s reason=%q", item.ItemID, reason,
+			"job=compact-trio action=no-pane item=%s reason=%q", target.key, reason,
 		)
 	default:
 		glog.V(2).Infof(
 			"job=compact-trio action=refuse item=%s verdict=%s reason=%q",
-			item.ItemID,
+			target.key,
 			verdict,
 			reason,
 		)
 	}
-	j.finish(item.ItemID)
+	if target.failOnUnreachable && target.onFailed != nil {
+		target.onFailed(ctx, "session unreachable: "+string(verdict)+": "+reason)
+	}
+	j.finish(target.key)
 	return 0, verdict
 }
 
 // step sends the next command when its gate is open, or records why it waited.
 func (j *compactTrioJob) step(
 	ctx context.Context,
-	item Item,
-	sessionID string,
+	target compactTrioTarget,
 	pane int,
 	delivery *PaneDelivery,
 	progress *compactTrioProgress,
 ) {
 	command := CompactTrioCommands[progress.step]
-	open, why := j.gateOpen(ctx, sessionID, pane, progress)
+	open, why := j.gateOpen(ctx, target.sessionID, pane, progress)
 	if !open {
 		if j.overdue(progress) {
-			j.giveUp(ctx, item, progress, why, sessionID)
+			j.giveUp(ctx, target, progress, why)
 		}
 		return
 	}
 	// ⚠️ The boundary count is read immediately BEFORE `/compact` is sent, so
 	// the wait after it counts only the boundary that command produces.
 	if progress.step == 1 {
-		boundaries, ok := j.transcripts.CompactionBoundaries(sessionID)
+		boundaries, ok := j.transcripts.CompactionBoundaries(target.sessionID)
 		if !ok {
 			return
 		}
@@ -409,7 +595,7 @@ func (j *compactTrioJob) step(
 		// artifact that tells an automated run from a hand-typed one.
 		glog.V(2).Infof(
 			"job=compact-trio action=send item=%s command=%s pane=%d step=%d/%d",
-			item.ItemID,
+			target.key,
 			command,
 			pane,
 			progress.step+1,
@@ -420,17 +606,14 @@ func (j *compactTrioJob) step(
 		if progress.step >= len(CompactTrioCommands) {
 			glog.Infof(
 				"job=compact-trio action=delivered item=%s pane=%d steps=%d",
-				item.ItemID,
+				target.key,
 				pane,
 				len(CompactTrioCommands),
 			)
-			j.record(ctx, item, DeliveredOutcome, "", sessionID)
-			// ⚠️ Settle the HELD card: since 2026-12-12 a deliverable answer stays
-			// open (held) until an arm observes delivery, and this arm is the one
-			// that typed the sequence. Without this the compacted card would sit
-			// open and be reopened at the delivery bound.
-			j.settleHeld(ctx, item)
-			j.finish(item.ItemID)
+			if target.onDelivered != nil {
+				target.onDelivered(ctx)
+			}
+			j.finish(target.key)
 		}
 	case DeliveryRetry:
 		// Nothing was sent, so the position is unchanged and the ceiling applies
@@ -438,15 +621,17 @@ func (j *compactTrioJob) step(
 	default:
 		glog.V(2).Infof(
 			"job=compact-trio action=stop item=%s command=%s step=%d/%d verdict=%s reason=%q",
-			item.ItemID,
+			target.key,
 			command,
 			progress.step+1,
 			len(CompactTrioCommands),
 			verdict,
 			why,
 		)
-		j.record(ctx, item, FailedOutcome, why, sessionID)
-		j.finish(item.ItemID)
+		if target.onFailed != nil {
+			target.onFailed(ctx, why)
+		}
+		j.finish(target.key)
 	}
 }
 
@@ -518,6 +703,9 @@ func (j *compactTrioJob) gateOpen(
 	if j.writer.ComposerState(ctx, pane) != ComposerEmpty {
 		return false, "composer not empty"
 	}
+	if j.holdsOpenQuestion(ctx, sessionID) {
+		return false, "open question"
+	}
 	modified, ok := j.transcripts.ModifiedAt(sessionID)
 	if !ok {
 		return false, "transcript unreadable"
@@ -526,6 +714,37 @@ func (j *compactTrioJob) gateOpen(
 		return false, "transcript still being written"
 	}
 	return true, "idle"
+}
+
+// holdsOpenQuestion reports whether the session's live record names an open
+// question.
+//
+// ⚠️ Only a LIVE record blocks: a stale or absent record is a snapshot that
+// cannot speak for the session now, and treating it as "open" would stall
+// compaction on every session whose writer stopped. A read error is treated as
+// "may hold an open question" — the safe direction is not typing into a session
+// parked on a prompt.
+func (j *compactTrioJob) holdsOpenQuestion(ctx context.Context, sessionID string) bool {
+	if j.sessionRecords == nil || j.sessionProjector == nil {
+		return false
+	}
+	record, ok, err := j.sessionRecords.Get(ctx, sessionID)
+	if err != nil {
+		glog.Warningf(
+			"job=compact-trio action=record_read_error session=%s error=%v",
+			sessionID,
+			err,
+		)
+		return true
+	}
+	if !ok {
+		return false
+	}
+	read := j.sessionProjector.Project(record)
+	if !read.Live {
+		return false
+	}
+	return read.Question != nil && read.Question.IsOpen()
 }
 
 // overdue reports whether the current step has waited past its ceiling.
@@ -550,40 +769,43 @@ func (j *compactTrioJob) overdue(progress *compactTrioProgress) bool {
 // session that was busy at the moment the card was approved ever makes progress.
 func (j *compactTrioJob) giveUp(
 	ctx context.Context,
-	item Item,
+	target compactTrioTarget,
 	progress *compactTrioProgress,
 	why string,
-	sessionID string,
 ) {
 	if progress.step > 1 {
 		glog.Warningf(
 			"job=compact-trio action=compact_failed item=%s step=%d/%d reason=%q",
-			item.ItemID,
+			target.key,
 			progress.step+1,
 			len(CompactTrioCommands),
 			why,
 		)
-		j.record(ctx, item, FailedOutcome, why, sessionID)
-		j.finish(item.ItemID)
+		if target.onFailed != nil {
+			target.onFailed(ctx, why)
+		}
+		j.finish(target.key)
 		return
 	}
 	progress.restarts++
 	if progress.restarts > CompactTrioRestarts {
 		glog.Warningf(
 			"job=compact-trio action=abandon item=%s step=%d/%d restarts=%d reason=%q",
-			item.ItemID,
+			target.key,
 			progress.step+1,
 			len(CompactTrioCommands),
 			progress.restarts-1,
 			why,
 		)
-		j.record(ctx, item, FailedOutcome, why, sessionID)
-		j.finish(item.ItemID)
+		if target.onFailed != nil {
+			target.onFailed(ctx, why)
+		}
+		j.finish(target.key)
 		return
 	}
 	glog.V(2).Infof(
 		"job=compact-trio action=restart item=%s step=%d/%d restarts=%d reason=%q",
-		item.ItemID,
+		target.key,
 		progress.step+1,
 		len(CompactTrioCommands),
 		progress.restarts,
@@ -594,26 +816,27 @@ func (j *compactTrioJob) giveUp(
 	progress.waitingSince = j.currentDateTimeGetter.Now()
 }
 
-// progressOf returns the card's progress record, creating it on first sighting.
-func (j *compactTrioJob) progressOf(id ItemID) *compactTrioProgress {
-	if progress, ok := j.progress[id]; ok {
+// progressOf returns the target's progress record, creating it on first
+// sighting.
+func (j *compactTrioJob) progressOf(key string) *compactTrioProgress {
+	if progress, ok := j.progress[key]; ok {
 		return progress
 	}
 	progress := &compactTrioProgress{waitingSince: j.currentDateTimeGetter.Now()}
-	j.progress[id] = progress
+	j.progress[key] = progress
 	return progress
 }
 
-// finish ends a card's sequence for good.
+// finish ends a target's sequence for good.
 //
-// ⚠️ It records the card in `finished` rather than only forgetting its progress,
-// because a forgotten progress record is indistinguishable from a card never
-// seen — and the next tick would create a fresh one and re-run the sequence from
-// `prepare-compact`. After a compaction that means compacting the session a
-// second time, which is the one outcome the ceiling exists to prevent.
-func (j *compactTrioJob) finish(id ItemID) {
-	delete(j.progress, id)
-	j.finished[id] = struct{}{}
+// ⚠️ It records the target in `finished` rather than only forgetting its
+// progress, because a forgotten progress record is indistinguishable from one
+// never seen — and the next tick would create a fresh one and re-run the
+// sequence from `prepare-compact`. After a compaction that means compacting the
+// session a second time, which is the one outcome the ceiling exists to prevent.
+func (j *compactTrioJob) finish(key string) {
+	delete(j.progress, key)
+	j.finished[key] = struct{}{}
 }
 
 // Compile-time guard: the job must satisfy its own interface.
