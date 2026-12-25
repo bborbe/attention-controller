@@ -22,6 +22,9 @@ import (
 // answerable state untouched: it does NOT reopen, does NOT settle, and does NOT
 // clear answered_at — an ambiguous delivery is not a failure.
 //
+// The first mark also raises ONE operator-visible notice for the card (see
+// mintSentUnrecordedNotice); a repeated mark raises none.
+//
 // ⚠️ It is a compare-and-set on answered_at, exactly like
 // ReopenAfterFailedDelivery: a stale delivery cycle that observed an OLDER
 // answer must not stamp a fresher one. A nil expectedAnsweredAt means "any" and
@@ -57,6 +60,11 @@ func (a *attentionStore) MarkSentUnrecorded(
 		}
 		if err := a.putItem(ctx, tx, *marked); err != nil {
 			return errors.Wrap(ctx, err, "update item failed")
+		}
+		if err := a.mintSentUnrecordedNotice(
+			ctx, tx, *marked, a.currentDateTimeGetter.Now(),
+		); err != nil {
+			return errors.Wrap(ctx, err, "mint sent-unrecorded notice failed")
 		}
 		result = marked
 		return nil
