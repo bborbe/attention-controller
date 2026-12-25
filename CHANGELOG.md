@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.181.1
 
 - fix: **old undelivered answers no longer flood the board with one kept-answer notice each.** All undelivered answers now share ONE grouped notice that states how many are kept and how many are lost, follows deliveries, and closes with its last entry; open per-item notices are retired into it (close reason `notice_grouped`), except those already flagged or hidden, which are only closed. Permission prompts never raise a notice and close as soon as their session is gone. The first start decides once which held answers are leftovers — session already gone and 24-hour wait provably over — and those close without a notice; every other held answer still gets its kept notice after 30 minutes and is reported when it is lost.
 
