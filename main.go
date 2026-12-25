@@ -531,10 +531,7 @@ func (a *application) createStoreDeps(
 		store, pkg.NewManagerWakeEmissionLog(), libtime.NewCurrentDateTime(),
 	)
 
-	if err := a.reconcileBacklogIfRequested(ctx, store); err != nil {
-		return storeDeps{}, err
-	}
-	if err := a.reportBacklogIfRequested(ctx, store); err != nil {
+	if err := a.runBacklogReporters(ctx, store); err != nil {
 		return storeDeps{}, err
 	}
 

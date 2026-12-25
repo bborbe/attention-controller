@@ -33,3 +33,19 @@ func (a *application) reportBacklogIfRequested(
 	glog.Infof("job=report-backlog action=done items=%d", reported)
 	return nil
 }
+
+// runBacklogReporters runs the startup backlog steps in order: the reconcile
+// pass (-reconcile-backlog), then the read-only report (-report-backlog). One
+// call site keeps createStoreDeps under its funlen bound.
+func (a *application) runBacklogReporters(
+	ctx context.Context,
+	store pkg.AttentionStore,
+) error {
+	if err := a.reconcileBacklogIfRequested(ctx, store); err != nil {
+		return errors.Wrap(ctx, err, "run reconcile backlog failed")
+	}
+	if err := a.reportBacklogIfRequested(ctx, store); err != nil {
+		return errors.Wrap(ctx, err, "run report backlog failed")
+	}
+	return nil
+}
