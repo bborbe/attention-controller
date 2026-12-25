@@ -966,6 +966,14 @@ func (j *attentionWatcherJob) deliverable(
 	if _, ok := MenuQuestionsOf(ctx, item); ok {
 		return false
 	}
+	// ⚠️ The Stop-hook pointer route owns an answer it has claimed or consumed:
+	// the session reads it through `attention-ask poll`, so the idle typed route
+	// must not type the same answer as well (at most once across routes). Checked
+	// LAST — the store reads behind it cost a View per item, so only items that
+	// would otherwise be delivered pay for them.
+	if j.pointerRouteOwns(ctx, item) {
+		return false
+	}
 	_, ok := deliveryText(item)
 	return ok
 }

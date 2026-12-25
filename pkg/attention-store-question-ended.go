@@ -154,6 +154,97 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 	return result, nil
 }
 
+// CloseUndeliveredPointerFallback closes a pointer-ready held card after the
+// pointer fallback bound, ONLY when no live answer claim and no consumption
+// receipt for its current answer generation exists.
+//
+// ⚠️ The claim and receipt checks run INSIDE the close transaction, so a claim
+// already committed before the close is honoured and the card stays open (a
+// read-then-close in the reconciler would have closed it failed_closed). It
+// does not stop a claim that arrives AFTER this transaction commits —
+// ClaimAnswer does not reject a closed card. It otherwise behaves exactly like
+// CloseUndeliveredQuestionEnded.
+func (a *attentionStore) CloseUndeliveredPointerFallback(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	if reason == "" {
+		return nil, errors.Wrapf(ctx, validation.Error, "close reason is required")
+	}
+	if err := reason.Validate(ctx); err != nil {
+		return nil, errors.Wrap(ctx, err, "validate close reason failed")
+	}
+	pre, closeable, err := a.questionEndedCandidateRead(ctx, itemID, expectedAnsweredAt)
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "close pointer fallback card failed")
+	}
+	if !closeable {
+		return pre, nil
+	}
+	defer a.historyPage.invalidate()
+	reached := a.answerReachedTranscript(pre)
+	var result *Item
+	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
+		item, closeable, lastRefusal, err := a.questionEndedCandidate(
+			ctx, tx, itemID, expectedAnsweredAt,
+		)
+		if err != nil {
+			return err
+		}
+		result = item
+		if !closeable {
+			return nil
+		}
+		claimed, err := a.answerClaimedOrConsumed(ctx, tx, item)
+		if err != nil {
+			return err
+		}
+		if claimed {
+			// The pointer route owns the answer: leave the card open.
+			return nil
+		}
+		if reached {
+			return a.settleReachedAnswer(ctx, tx, item, a.currentDateTimeGetter.Now())
+		}
+		return a.applyQuestionEndedClose(
+			ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal,
+		)
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "close pointer fallback card failed")
+	}
+	return result, nil
+}
+
+// answerClaimedOrConsumed reports whether the pointer route holds a live answer
+// claim on the item's current answer generation or a consumption receipt for it,
+// read in the caller's transaction.
+func (a *attentionStore) answerClaimedOrConsumed(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+) (bool, error) {
+	if item.AnswerID == "" {
+		return false, nil
+	}
+	_, live, err := a.liveAnswerClaim(
+		ctx, tx, item.ItemID, item.AnswerID, a.currentDateTimeGetter.Now(),
+	)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read answer claim failed")
+	}
+	if live {
+		return true, nil
+	}
+	_, found, err := a.existingConsumption(ctx, tx, item.ItemID, item.AnswerID)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read answer consumption failed")
+	}
+	return found, nil
+}
+
 // questionEndedCandidateRead answers whether itemID is closeable from one
 // short read transaction, so the caller can skip the transcript read and the
 // write transaction when it is not.

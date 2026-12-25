@@ -75,6 +75,9 @@ type fakePaneWriter struct {
 	sent   []sentText
 	// sendErr, when set, makes every SendText fail.
 	sendErr error
+	// enterErrs is how many Enter sends fail before succeeding — a TUI that
+	// dropped the carriage return.
+	enterErrs int
 	// appendOnSend, when set, appends a non-Enter send to the composer's current
 	// text instead of replacing it — modelling a carrier that types the missing
 	// remainder of a draft the TUI drew short.
@@ -91,6 +94,10 @@ func (f *fakePaneWriter) Activate(_ context.Context, _ string) error { return ni
 func (f *fakePaneWriter) SendText(_ context.Context, pane int, text string) error {
 	if f.sendErr != nil {
 		return f.sendErr
+	}
+	if text == "\r" && f.enterErrs > 0 {
+		f.enterErrs--
+		return errors.New("enter send failed")
 	}
 	if f.composerLine == nil {
 		f.composerLine = map[int]string{}
@@ -843,6 +850,104 @@ var _ = Describe("pane carrier", func() {
 				Expect(delivery.PendingLine).NotTo(BeEmpty())
 			},
 		)
+
+		It("keeps the pane-route answer retryable when no Enter was sent and the line left the composer", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			delivery.PendingEnterProven = true
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(isUncertainDelivery(reason)).To(BeFalse())
+			Expect(delivery.PendingLine).To(BeEmpty())
+			Expect(delivery.PriorAttempt).To(BeTrue(),
+				"the next attempt searches the whole transcript before retyping")
+			Expect(writer.sent).To(BeEmpty())
+		})
+
+		It("does not prove non-delivery when the Enter guard refuses on a later attempt", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			// The first Enter is swallowed and the pane then shows other text:
+			// attempt 2's guard refuses, but an Enter was already sent.
+			writer.swallowEnter = true
+			writer.flipAfterSends = 1
+			writer.flipState = ComposerBusy
+			writer.flipLine = "other text"
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).NotTo(ContainSubstring("no Enter sent"),
+				"an Enter was already sent — never a safe-non-delivery marker")
+			Expect(isUncertainDelivery(reason)).To(BeTrue())
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+			Expect(delivery.PendingLine).NotTo(BeEmpty())
+		})
+
+		It("does not prove non-delivery when an earlier submit call already sent an Enter", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			delivery.PendingEnterSent = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = "other text"
+			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).NotTo(ContainSubstring("no Enter sent"))
+			Expect(isUncertainDelivery(reason)).To(BeTrue())
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+		})
+
+		It("does not prove non-delivery when the composer holds a short prefix of the line", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			// A short draft is the line still drawing: clearing and retyping it
+			// would duplicate the text.
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line[:len(line)/2]
+			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+		})
+
+		It("stays uncertain when the composer is unreadable at the Enter guard", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			// The composer cannot be read at the Enter guard: no proof the line
+			// is not in the pane, so PendingEnterProven must stay false.
+			writer.composer[7] = ComposerUnknown
+			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+		})
+
+		It("retries the Enter when the first Enter send fails", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line
+			writer.enterErrs = 1
+			writer.onEnter = func() { transcript.holds[sessionID] = true }
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryOK))
+			Expect(reason).To(ContainSubstring("submitted"))
+			Expect(writer.sent).To(HaveLen(1), "only the successful Enter is recorded")
+			Expect(writer.sent[0].text).To(Equal("\r"))
+		})
 
 		It("refuses Enter when the composer holds our line plus one edge space", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"

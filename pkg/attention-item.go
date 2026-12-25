@@ -470,6 +470,11 @@ type Item struct {
 	// AnswerDelivery and [[Attention Item Schema]] § Delivery attempts → The
 	// reopen contract. Empty when the item has no answer or predates the field.
 	AnswerDelivery AnswerDelivery `json:"answer_delivery,omitempty"`
+	// PointerReady is the capability flag the Stop-hook pointer route reads: set
+	// on the arms' read (GET /api/1.0/attention) for a held answer the pointer
+	// may deliver. Absent on every other item and on an old controller, which
+	// keeps the hook inert until this half is live. Derived, never stored.
+	PointerReady bool `json:"pointer_ready,omitempty"`
 	// FailedAnswer preserves the answer a failed delivery could not carry, so a
 	// reopened card keeps the failed answer's value, answerer and time and the id
 	// of the attempt that failed. Absent unless the delivery layer reopened the

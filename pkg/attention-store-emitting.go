@@ -52,6 +52,22 @@ type emittingAttentionStore struct {
 	currentDateTimeGetter libtime.CurrentDateTimeGetter
 }
 
+// AnswerClaimFor delegates: a read-only lookup, the pointer route's at-most-once
+// guard. ⚠️ The embedded AttentionStore interface does not carry this optional
+// method (answerClaimReader), so it is forwarded explicitly — otherwise a type
+// assertion on the production decorator chain fails and the live-claim check
+// never runs.
+func (e *emittingAttentionStore) AnswerClaimFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*AnswerClaim, error) {
+	reader, ok := e.AttentionStore.(answerClaimReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.AnswerClaimFor(ctx, itemID)
+}
+
 // DrainPendingWakes delegates, then records one emission naming every card the
 // drain delivered.
 //

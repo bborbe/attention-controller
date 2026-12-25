@@ -242,6 +242,22 @@ type AttentionStore struct {
 		result1 bool
 		result2 error
 	}
+	CloseUndeliveredPointerFallbackStub        func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)
+	closeUndeliveredPointerFallbackMutex       sync.RWMutex
+	closeUndeliveredPointerFallbackArgsForCall []struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}
+	closeUndeliveredPointerFallbackReturns struct {
+		result1 *pkg.Item
+		result2 error
+	}
+	closeUndeliveredPointerFallbackReturnsOnCall map[int]struct {
+		result1 *pkg.Item
+		result2 error
+	}
 	CloseUndeliveredQuestionEndedStub        func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)
 	closeUndeliveredQuestionEndedMutex       sync.RWMutex
 	closeUndeliveredQuestionEndedArgsForCall []struct {
@@ -2203,6 +2219,73 @@ func (fake *AttentionStore) CloseIfOpenReturnsOnCall(i int, result1 bool, result
 	}
 	fake.closeIfOpenReturnsOnCall[i] = struct {
 		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseUndeliveredPointerFallback(arg1 context.Context, arg2 pkg.ItemID, arg3 pkg.CloseReason, arg4 *time.DateTime) (*pkg.Item, error) {
+	fake.closeUndeliveredPointerFallbackMutex.Lock()
+	ret, specificReturn := fake.closeUndeliveredPointerFallbackReturnsOnCall[len(fake.closeUndeliveredPointerFallbackArgsForCall)]
+	fake.closeUndeliveredPointerFallbackArgsForCall = append(fake.closeUndeliveredPointerFallbackArgsForCall, struct {
+		arg1 context.Context
+		arg2 pkg.ItemID
+		arg3 pkg.CloseReason
+		arg4 *time.DateTime
+	}{arg1, arg2, arg3, arg4})
+	stub := fake.CloseUndeliveredPointerFallbackStub
+	fakeReturns := fake.closeUndeliveredPointerFallbackReturns
+	fake.recordInvocation("CloseUndeliveredPointerFallback", []interface{}{arg1, arg2, arg3, arg4})
+	fake.closeUndeliveredPointerFallbackMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) CloseUndeliveredPointerFallbackCallCount() int {
+	fake.closeUndeliveredPointerFallbackMutex.RLock()
+	defer fake.closeUndeliveredPointerFallbackMutex.RUnlock()
+	return len(fake.closeUndeliveredPointerFallbackArgsForCall)
+}
+
+func (fake *AttentionStore) CloseUndeliveredPointerFallbackCalls(stub func(context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) (*pkg.Item, error)) {
+	fake.closeUndeliveredPointerFallbackMutex.Lock()
+	defer fake.closeUndeliveredPointerFallbackMutex.Unlock()
+	fake.CloseUndeliveredPointerFallbackStub = stub
+}
+
+func (fake *AttentionStore) CloseUndeliveredPointerFallbackArgsForCall(i int) (context.Context, pkg.ItemID, pkg.CloseReason, *time.DateTime) {
+	fake.closeUndeliveredPointerFallbackMutex.RLock()
+	defer fake.closeUndeliveredPointerFallbackMutex.RUnlock()
+	argsForCall := fake.closeUndeliveredPointerFallbackArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *AttentionStore) CloseUndeliveredPointerFallbackReturns(result1 *pkg.Item, result2 error) {
+	fake.closeUndeliveredPointerFallbackMutex.Lock()
+	defer fake.closeUndeliveredPointerFallbackMutex.Unlock()
+	fake.CloseUndeliveredPointerFallbackStub = nil
+	fake.closeUndeliveredPointerFallbackReturns = struct {
+		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) CloseUndeliveredPointerFallbackReturnsOnCall(i int, result1 *pkg.Item, result2 error) {
+	fake.closeUndeliveredPointerFallbackMutex.Lock()
+	defer fake.closeUndeliveredPointerFallbackMutex.Unlock()
+	fake.CloseUndeliveredPointerFallbackStub = nil
+	if fake.closeUndeliveredPointerFallbackReturnsOnCall == nil {
+		fake.closeUndeliveredPointerFallbackReturnsOnCall = make(map[int]struct {
+			result1 *pkg.Item
+			result2 error
+		})
+	}
+	fake.closeUndeliveredPointerFallbackReturnsOnCall[i] = struct {
+		result1 *pkg.Item
 		result2 error
 	}{result1, result2}
 }
