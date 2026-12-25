@@ -11,6 +11,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - fix: **old undelivered answers no longer flood the board with one kept-answer notice each.** All undelivered answers now share ONE grouped notice that states how many are kept and how many are lost, follows deliveries, and closes with its last entry; open per-item notices are retired into it (close reason `notice_grouped`), except those already flagged or hidden, which are only closed. Permission prompts never raise a notice and close as soon as their session is gone. The first start decides once which held answers are leftovers — session already gone and 24-hour wait provably over — and those close without a notice; every other held answer still gets its kept notice after 30 minutes and is reported when it is lost.
+- feat: **opt this repo into the in-cluster build dispatcher so every release tag publishes its image.** `.maintainer.yaml` gains `dockerBuild: {autoBuild: true, destinations: [dockerhub]}` — `github-release-watcher` reads it directly and, on `refs/tags/*`, dispatches a build Job that pushes `docker.io/bborbe/attention-controller:<tag>` with the `buildkit-push` secret. No workflow on the release path builds a Docker image today, so only hand-built tags (`v0.100.0`, `v0.110.0`, `v0.173.0`) have one and `v0.108.0` / `v0.180.17` have none. Change set: `.maintainer.yaml`, `CHANGELOG.md`. Task: 9e44d8e4-b4a9-4f4b-abf5-8ed0f4ef7ded
 
 ## v0.180.18
 
