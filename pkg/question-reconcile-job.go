@@ -268,17 +268,11 @@ func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bo
 			return candidate, didClose
 		}
 	}
-	// ⚠️ reconcile runs BEFORE the pointer fallback: a moved-on card must close
-	// with MovedOnCloseReason, not sit until the 2 h fallback closes it as
-	// question_closed. The fallback only runs when the record did not close.
-	candidate, didClose := j.reconcile(ctx, item)
-	if didClose {
-		return candidate, didClose
-	}
-	if fallbackCandidate, fallbackClosed := j.reconcilePointerFallback(ctx, item); fallbackCandidate {
-		return fallbackCandidate, fallbackClosed
-	}
-	return candidate, didClose
+	// ⚠️ The 2 h pointer fallback is NOT run here: a held card whose question is
+	// still the record's open question is a live question, not a lost pointer
+	// answer. reconcile() runs it only for a pointer-ready card whose question
+	// ended (and reconcileTranscriptEnded for a transcript-ended one).
+	return j.reconcile(ctx, item)
 }
 
 // sessionLivenessProver is the optional POSITIVE form of the liveness checker:
@@ -467,6 +461,11 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		if heldReason, close := heldCardCloseAction(item, reason); close {
 			return j.closeHeldUndelivered(ctx, item, heldReason)
 		}
+		// Pointer-ready held card whose question ended: kept open for the
+		// Stop-hook pointer until the 2 h fallback closes it unclaimed.
+		if candidate, closed := j.reconcilePointerFallback(ctx, item); closed {
+			return candidate, closed
+		}
 		return true, false
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
@@ -567,14 +566,14 @@ func (j *questionReconcileJob) reconcilePointerFallback(
 			"job=%s action=close_pointer_fallback_error item=%s error=%v",
 			questionReconcileJobName, item.ItemID, err,
 		)
-		return true, false
+		return false, false
 	}
 	if closedItem == nil || closedItem.State != ClosedState {
 		glog.V(2).Infof(
 			"job=%s action=close_pointer_fallback_skip item=%s",
 			questionReconcileJobName, item.ItemID,
 		)
-		return true, false
+		return false, false
 	}
 	glog.V(2).Infof(
 		"job=%s action=close_pointer_fallback item=%s reason=%s",

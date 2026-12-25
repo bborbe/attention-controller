@@ -486,7 +486,7 @@ var _ = Describe("questionReconcileJob", func() {
 
 	// The 2 h fallback bounds a held answer no Stop hook ever claimed.
 	It("closes a pointer-ready held card after the 2 h pointer fallback", func() {
-		writeRecord(permissionRecord("tu-1"))
+		writeRecord(closedRecord("replaced"))
 		card := openCard("tu-1")
 		answeredAt := writeClock.Now().Add(
 			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
@@ -506,7 +506,7 @@ var _ = Describe("questionReconcileJob", func() {
 	// ⚠️ IsLive is fail-open: a liveness answer that is not PROVEN live must
 	// leave the card to the session-ended wait, not close it at the 2 h fallback.
 	It("does not close a pointer-ready held card when liveness is not positively proven", func() {
-		writeRecord(permissionRecord("tu-1"))
+		writeRecord(closedRecord("replaced"))
 		card := openCard("tu-1")
 		answeredAt := writeClock.Now().Add(
 			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
@@ -528,7 +528,7 @@ var _ = Describe("questionReconcileJob", func() {
 	// live claim or a receipt: the store method returns the card open and the
 	// reconciler records no close.
 	It("leaves a pointer-ready held card open at the fallback bound when the pointer route claimed it", func() {
-		writeRecord(permissionRecord("tu-1"))
+		writeRecord(closedRecord("replaced"))
 		card := openCard("tu-1")
 		answeredAt := writeClock.Now().Add(
 			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),

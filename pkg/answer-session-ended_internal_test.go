@@ -773,6 +773,14 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(notices()).To(BeEmpty(), "nothing is lost while the pointer route can deliver it")
 
 			// Past the 2 h pointer fallback no hook claimed it: close failed_closed.
+			// The record is refreshed so it is fresh at the second cycle.
+			clock.SetNow(at(2*time.Hour + 6*time.Minute - 3*time.Second))
+			_, err = records.WriteObserved(ctx, SessionRecord{
+				SessionID: sessionEndedID,
+				Activity:  IdleSessionRecordActivity,
+				Closed:    &SessionRecordClosed{QuestionID: item.QuestionID, By: "answer"},
+			})
+			Expect(err).To(BeNil())
 			clock.SetNow(at(2*time.Hour + 6*time.Minute))
 			recJob.cycle(ctx)
 			got, err = store.Get(ctx, item.ItemID)
