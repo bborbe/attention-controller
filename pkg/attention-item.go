@@ -270,6 +270,9 @@ type Item struct {
 	// the SessionStart drain gets its chance to take the answer and the normal
 	// close applies afterwards. A session that never ended has no returned-at.
 	SessionReturnedAt *libtime.DateTime `json:"session_returned_at,omitempty"`
+	// UndeliveredMembers are the undelivered answers this card reports. Written
+	// by the store, and present only on its grouped undelivered-answer notice.
+	UndeliveredMembers UndeliveredMembers `json:"undelivered_members,omitempty"`
 	// AnswerID is the immutable identity of the item's current answer
 	// generation. It is generated in the same write that stamps AnsweredAt and
 	// is kept unchanged through every delivery retry and transport; a revised

@@ -46,9 +46,12 @@ const AnswerQuestionEndedCarrier = "answer:question-ended"
 // session the lost answer belonged to.
 const UndeliveredNoticeProducerID ProducerID = "attention-controller-undelivered"
 
-// UndeliveredNoticeDedupPrefix prefixes an undelivered notice's dedup key; the
-// lost item's id follows it, so one lost answer can only ever raise one notice.
+// UndeliveredNoticeDedupPrefix prefixes an undelivered notice's dedup key. The
+// per-item notices of an earlier version carry the lost item's id after it.
 const UndeliveredNoticeDedupPrefix = "answer-undelivered:"
+
+// UndeliveredNoticeGroupDedupKey is the one dedup key of the grouped notice.
+const UndeliveredNoticeGroupDedupKey DedupKey = UndeliveredNoticeDedupPrefix + "grouped"
 
 // undeliveredNoticeQuestionLimit bounds the question text the notice names.
 const undeliveredNoticeQuestionLimit = 120
@@ -86,7 +89,7 @@ func (o transcriptLineReaderOption) applyAttentionStoreOption(store *attentionSt
 // It records answer_delivery=failed_closed, preserves the answer fields on the
 // closed card, writes a `failed` attempt under QuestionEndedCarrier carrying
 // the last safety-gate refusal that held the answer, and raises ONE operator
-// notice card for the lost answer (see mintUndeliveredNotice). It is idempotent:
+// notice for the lost answer (see moveNoticeMemberToLost). It is idempotent:
 // an already-closed, already-delivered, already-accepted, un-answered, or
 // ambiguous (`sent_unrecorded`) card is returned unchanged. expectedAnsweredAt
 // is a compare-and-set so a fresher answer is never closed by a stale snapshot.
@@ -229,11 +232,15 @@ func renderedBoardAnswerLine(item Item) (string, bool) {
 	return renderBoardAnswerLine(delivery, text, false), true
 }
 
-// undeliveredNoticeEligible reports whether a held card closed by the
-// question-ended transition should raise an operator notice: it must carry an
-// operator's answer that was not a dismissal, the answer must not have reached
-// the session by another route, and there must be text to carry.
+// undeliveredNoticeEligible reports whether an undelivered answer, kept or
+// lost, should raise an operator notice: it must carry an operator's answer that
+// was not a dismissal, the answer must not have reached the session by another
+// route, and there must be text to carry. A permission prompt never does: it
+// ended with its process, so the operator has nothing left to give again.
 func undeliveredNoticeEligible(item Item) bool {
+	if permissionPromptCard(item) {
+		return false
+	}
 	if item.AnsweredAt == nil || !operatorArm(item.AnsweredBy) {
 		return false
 	}
@@ -323,13 +330,12 @@ func lastRefusalReason(
 	return ""
 }
 
-// applyQuestionEndedClose performs the close write for a candidate item.
+// applyQuestionEndedClose closes a candidate item and tells the operator its
+// answer did not arrive.
 //
-// ⚠️ Order matters: State and ClosedAt are set and persisted BEFORE
-// countLostAnswer, because that helper returns early while ClosedAt is nil (it
-// keys the pending candidate on the close time) — calling it first silently
-// recorded no lost-answer candidate. countLostAnswer then runs BEFORE the
-// attempt record is written, because its condition is the ABSENCE of a record.
+// The notice rides the same transaction as the close, so a lost answer and its
+// notice can never disagree: a committed close always has its entry, and a
+// rolled-back close has none.
 func (a *attentionStore) applyQuestionEndedClose(
 	ctx context.Context,
 	tx libkv.Tx,
@@ -339,6 +345,33 @@ func (a *attentionStore) applyQuestionEndedClose(
 	lastRefusal string,
 ) error {
 	now := a.currentDateTimeGetter.Now()
+	if err := a.closeQuestionEndedItem(
+		ctx, tx, item, reason, now, carrier, lastRefusal,
+	); err != nil {
+		return err
+	}
+	if carrier != QuestionEndedCarrier {
+		return nil
+	}
+	return a.moveNoticeMemberToLost(ctx, tx, item, reason, lastRefusal, now)
+}
+
+// closeQuestionEndedItem performs the close write for a candidate item.
+//
+// ⚠️ Order matters: State and ClosedAt are set and persisted BEFORE
+// countLostAnswer, because that helper returns early while ClosedAt is nil (it
+// keys the pending candidate on the close time) — calling it first silently
+// recorded no lost-answer candidate. countLostAnswer then runs BEFORE the
+// attempt record is written, because its condition is the ABSENCE of a record.
+func (a *attentionStore) closeQuestionEndedItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+	reason CloseReason,
+	now libtime.DateTime,
+	carrier string,
+	lastRefusal string,
+) error {
 	item.AnswerDelivery = FailedClosedAnswerDelivery
 	item.CloseReason = reason
 	item.State = ClosedState
@@ -356,25 +389,9 @@ func (a *attentionStore) applyQuestionEndedClose(
 	if err := a.countLostAnswer(ctx, tx, item); err != nil {
 		return err
 	}
-	if err := a.recordQuestionEndedAttempt(
+	return a.recordQuestionEndedAttempt(
 		ctx, tx, item, reason, now, carrier, lastRefusal,
-	); err != nil {
-		return err
-	}
-	// The notice rides the same transaction as the close, so a lost answer and
-	// its notice can never disagree: a committed close always has its one
-	// notice, and a rolled-back close has none. ⚠️ It is called for every
-	// question-ended close, not only the eligible ones: an OPEN kept-answer
-	// notice is always updated to the final wording (a hidden or dismissed card
-	// must not leave "your answer is kept" standing after its card closed); a
-	// NEW notice is minted only when the card is eligible (see
-	// undeliveredNoticeEligible inside mintUndeliveredNotice).
-	if carrier == QuestionEndedCarrier {
-		if err := a.mintUndeliveredNotice(ctx, tx, item, reason, lastRefusal, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	)
 }
 
 // recordQuestionEndedAttempt writes the terminal delivery record for a held
@@ -442,87 +459,17 @@ func questionEndedAttemptReason(reason CloseReason, lastRefusal string) string {
 		strings.Contains(refusal, "question ended before the answer was delivered") {
 		return reasonText
 	}
-	return reasonText + "; last refusal: " + refusal
+	return reasonText + questionEndedRefusalSeparator + refusal
 }
 
-// mintUndeliveredNotice raises the ONE operator-visible notice card for a lost
-// answer inside the close transaction.
-//
-// The notice is an ack card (it reports and asks nothing), keyed by the lost
-// item's id in its dedup key so a lost answer can only ever have one notice,
-// across restarts too. It names the asking session, the question in short and
-// the last refusal reason, and says the answer did not arrive. It NEVER carries
-// the answer text. It is produced by the controller's own non-session producer
-// id with an owner liveness ref, so the open-card census does not count it as a
-// question of the asking session.
-func (a *attentionStore) mintUndeliveredNotice(
-	ctx context.Context,
-	tx libkv.Tx,
-	item *Item,
-	reason CloseReason,
-	lastRefusal string,
-	now libtime.DateTime,
-) error {
-	sessionID := sessionIDFromRef(string(item.LivenessRef))
-	if sessionID == "" {
-		sessionID = string(item.ProducerID)
-	}
-	request := PushRequest{
-		ProducerID:      UndeliveredNoticeProducerID,
-		ProducerKind:    CronProducerKind,
-		ProvenanceClass: ExplicitProvenanceClass,
-		LivenessRef:     LivenessRef("owner:" + UndeliveredNoticeProducerID.String()),
-		DedupKey:        DedupKey(UndeliveredNoticeDedupPrefix + item.ItemID.String()),
-		InterruptClass:  AckInterruptClass,
-		Payload: Payload(
-			undeliveredNoticePayload(sessionID, string(item.Payload), lastRefusal),
-		),
-		Context: ItemContext(undeliveredNoticeContext(
-			sessionID, item.ItemID, reason, lastRefusal,
-		)),
-		AnswerMechanism: AckAnswerMechanism,
-		OperatorOnly:    true,
-	}
-	if err := request.Validate(ctx); err != nil {
-		return errors.Wrap(ctx, err, "validate undelivered notice request failed")
-	}
-	if err := a.ensureDedupIndex(ctx, tx); err != nil {
-		return err
-	}
-	if existing, err := a.findOpenByDedupKey(ctx, tx, request); err != nil {
-		return errors.Wrap(ctx, err, "check existing undelivered notice failed")
-	} else if existing != nil {
-		// A kept-answer notice raised earlier in the wait now turns into the
-		// final "did not arrive" notice — the same card updated, never a second
-		// notice for one lost answer.
-		existing.Payload = request.Payload
-		existing.Context = request.Context
-		if err := a.putItem(ctx, tx, *existing); err != nil {
-			return errors.Wrap(ctx, err, "update undelivered notice failed")
-		}
-		return nil
-	}
-	// Only a NEW notice is gated on eligibility: an acknowledged kept notice
-	// (no open one left) is not re-minted for a hidden/dismissed card, while the
-	// open kept notice above is always updated.
-	if !undeliveredNoticeEligible(*item) {
-		return nil
-	}
-	notice, err := a.newItem(
-		ctx, request, now, OperatorTarget, RoutingReasonOperatorOnlyRequest, nil,
-	)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create undelivered notice failed")
-	}
-	if err := a.putItem(ctx, tx, *notice); err != nil {
-		return errors.Wrap(ctx, err, "add undelivered notice failed")
-	}
-	glog.V(2).Infof(
-		"job=attention-watcher action=undelivered_notice item=%s notice=%s",
-		item.ItemID,
-		notice.ItemID,
-	)
-	return nil
+// questionEndedRefusalSeparator joins the last refusal onto a terminal reason.
+const questionEndedRefusalSeparator = "; last refusal: "
+
+// refusalOfAttemptReason takes the last refusal back out of a terminal reason
+// composed by questionEndedAttemptReason, or "" when it carries none.
+func refusalOfAttemptReason(reason string) string {
+	_, refusal, _ := strings.Cut(reason, questionEndedRefusalSeparator)
+	return refusal
 }
 
 // undeliveredNoticePayload renders the notice's one-line ask. It names the

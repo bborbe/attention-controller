@@ -7,11 +7,11 @@ package pkg
 // This file holds the SESSION-ENDED wait for a HELD card: the answer an
 // operator gave stays deliverable while the session that asked is gone, so a
 // session restart does not destroy it. The wait starts when the session ends
-// (`session_ended_at` on the item), the operator is told at
-// HeldAnswerNoticeDelay that the answer is still kept, and the card closes
-// `failed_closed` at the final bound. It lives beside attention-store-hold.go
-// rather than inside it because that file is near the repository's line
-// ceiling.
+// (`session_ended_at` on the item; attention-store-ended-wait.go decides where it
+// starts), the operator is told at HeldAnswerNoticeDelay that the answer is still
+// kept, and the card closes `failed_closed` at the final bound. It lives beside
+// attention-store-hold.go rather than inside it because that file is near the
+// repository's line ceiling.
 
 import (
 	"context"
@@ -164,14 +164,15 @@ func (a *attentionStore) ClearSessionEnded(
 // ReconcileSessionEndedHeld applies the session-ended wait to ONE held card
 // whose session is positively gone:
 //
-//   - the first sighting stores `session_ended_at` on the item and keeps the
-//     card open;
-//   - past HeldAnswerNoticeDelay the ONE kept-answer notice is raised and the
-//     card stays open with the answer deliverable;
+//   - a permission prompt closes `failed_closed` without a notice, and so does a
+//     card the first start listed as upgrade backlog;
+//   - the first sighting stores `session_ended_at` on the item and keeps the card
+//     open;
+//   - past HeldAnswerNoticeDelay the answer joins the grouped notice as kept and
+//     the card stays open with the answer deliverable;
 //   - past the final bound (the later of the card's expiry and
 //     session_ended_at + HeldAnswerSessionReturnBound) the card closes
-//     `failed_closed` and the existing notice is updated to say the answer did
-//     not arrive — never a second notice.
+//     `failed_closed` and its entry on that notice moves to lost.
 //
 // A transcript that already holds the rendered answer line settles the card
 // delivered instead of closing it undelivered: the answer did reach its
@@ -204,12 +205,13 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	// ⚠️ An IDLE wait opens no write transaction. bbolt commits the transaction
 	// even when the closure writes nothing (meta page + fdatasync), and the
 	// closure's idle branches (the notice is not due yet, the notice was
-	// already raised, or the card is not notice-eligible) all write nothing:
+	// already raised, or the card is not notice-eligible) all write nothing
+	// for a card that is not upgrade backlog:
 	// measured on the v0.180.16 profile 2026-12-25, 53 held cards in the wait
 	// each paid an empty commit on every 15 s tick — 12.35 s of 13.37 % of one
 	// core. The closure re-checks everything it writes, so skipping the pass
 	// here only defers a write the closure would not have made anyway.
-	if a.sessionEndedWaitIdlePass(pre, reached) {
+	if a.sessionEndedWaitIdlePass(ctx, pre, reached) {
 		return pre, nil
 	}
 	var result *Item
@@ -231,23 +233,16 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 		if reached {
 			return a.settleReachedAnswer(ctx, tx, item, now)
 		}
-		if item.SessionEndedAt == nil {
-			item.SessionEndedAt = &now
-			item.KeptAnswerNoticeAt = nil
-			if err := a.putItem(ctx, tx, *item); err != nil {
-				return errors.Wrap(ctx, err, "update item failed")
-			}
-			return nil
+		cutoff, err := a.storedNoticeCutoff(ctx, tx)
+		if err != nil {
+			return err
 		}
-		if !now.Time().Before(sessionEndedFinalBound(*item).Time()) {
-			return a.applyQuestionEndedClose(
-				ctx, tx, item, reason, QuestionEndedCarrier, lastRefusal,
-			)
-		}
-		if !now.Time().Before(item.SessionEndedAt.Time().Add(HeldAnswerNoticeDelay)) {
-			return a.mintKeptAnswerNotice(ctx, tx, item, reason, lastRefusal, now)
-		}
-		return nil
+		return a.advanceEndedWait(ctx, tx, item, endedWait{
+			reason:      reason,
+			lastRefusal: lastRefusal,
+			cutoff:      cutoff,
+			now:         now,
+		})
 	})
 	if err != nil {
 		return nil, errors.Wrap(ctx, err, "reconcile session ended held card failed")
@@ -354,152 +349,10 @@ func keptAnswerNoticeContext(
 	return text
 }
 
-// mintKeptAnswerNotice raises the ONE operator notice for a held answer whose
-// session has not come back within HeldAnswerNoticeDelay, leaving the card OPEN
-// and the answer deliverable. Same dedup key as the undelivered notice, so a
-// lost answer can only ever have one notice across both stages.
-func (a *attentionStore) mintKeptAnswerNotice(
-	ctx context.Context,
-	tx libkv.Tx,
-	item *Item,
-	reason CloseReason,
-	lastRefusal string,
-	now libtime.DateTime,
-) error {
-	if !undeliveredNoticeEligible(*item) {
-		return nil
-	}
-	// ⚠️ The notice is an ack card: once the operator acknowledges it the open
-	// check below finds nothing, so the item's own kept-notice time is what
-	// keeps this wait from raising a fresh notice on every pass. One kept notice
-	// per wait; cleared with session_ended_at so a second end may raise a new one.
-	if item.KeptAnswerNoticeAt != nil {
-		return nil
-	}
-	sessionID := sessionIDFromRef(string(item.LivenessRef))
-	if sessionID == "" {
-		sessionID = string(item.ProducerID)
-	}
-	request := PushRequest{
-		ProducerID:      UndeliveredNoticeProducerID,
-		ProducerKind:    CronProducerKind,
-		ProvenanceClass: ExplicitProvenanceClass,
-		LivenessRef:     LivenessRef("owner:" + UndeliveredNoticeProducerID.String()),
-		DedupKey:        DedupKey(UndeliveredNoticeDedupPrefix + item.ItemID.String()),
-		InterruptClass:  AckInterruptClass,
-		Payload: Payload(
-			keptAnswerNoticePayload(sessionID, string(item.Payload)),
-		),
-		Context: ItemContext(keptAnswerNoticeContext(
-			sessionID, item.ItemID, reason, lastRefusal, sessionEndedFinalBound(*item),
-		)),
-		AnswerMechanism: AckAnswerMechanism,
-		OperatorOnly:    true,
-	}
-	if err := request.Validate(ctx); err != nil {
-		return err
-	}
-	if err := a.ensureDedupIndex(ctx, tx); err != nil {
-		return err
-	}
-	existing, err := a.findOpenByDedupKey(ctx, tx, request)
-	if err != nil {
-		return errors.Wrap(ctx, err, "check existing kept-answer notice failed")
-	}
-	if err := a.upsertKeptAnswerNotice(ctx, tx, item, existing, request, now); err != nil {
-		return err
-	}
-	item.KeptAnswerNoticeAt = &now
-	if err := a.putItem(ctx, tx, *item); err != nil {
-		return errors.Wrap(ctx, err, "record kept-answer notice time failed")
-	}
-	return nil
-}
-
-// upsertKeptAnswerNotice creates the kept-answer notice, or re-points an
-// already-open one at the NEW wait's close bound (and its refusal), so a second
-// end after a return does not leave the prior wait's bound standing in the text.
-func (a *attentionStore) upsertKeptAnswerNotice(
-	ctx context.Context,
-	tx libkv.Tx,
-	item *Item,
-	existing *Item,
-	request PushRequest,
-	now libtime.DateTime,
-) error {
-	if existing != nil {
-		existing.Payload = request.Payload
-		existing.Context = request.Context
-		if err := a.putItem(ctx, tx, *existing); err != nil {
-			return errors.Wrap(ctx, err, "update kept-answer notice failed")
-		}
-		return nil
-	}
-	notice, err := a.newItem(
-		ctx, request, now, OperatorTarget, RoutingReasonOperatorOnlyRequest, nil,
-	)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create kept-answer notice failed")
-	}
-	if err := a.putItem(ctx, tx, *notice); err != nil {
-		return errors.Wrap(ctx, err, "add kept-answer notice failed")
-	}
-	glog.V(2).Infof(
-		"job=attention-watcher action=kept_answer_notice item=%s notice=%s",
-		item.ItemID,
-		notice.ItemID,
-	)
-	return nil
-}
-
-// closeKeptAnswerNotice closes the open kept-answer notice for an item whose
-// card settled or closed — the loss the notice warned about did not happen (or
-// the card was closed by the operator). ⚠️ It is called from putItem, the ONE
-// place every transition to a closed or settled state passes through (see
-// closeKeptNoticeOnTerminalState), inside the caller's transaction; a missing
-// or already-closed notice is a no-op.
-func (a *attentionStore) closeKeptAnswerNotice(
-	ctx context.Context,
-	tx libkv.Tx,
-	itemID ItemID,
-	now libtime.DateTime,
-	reason CloseReason,
-) error {
-	notice, err := a.dedupIndex.Get(
-		ctx,
-		tx,
-		dedupIndexKeyOf(
-			UndeliveredNoticeProducerID,
-			DedupKey(UndeliveredNoticeDedupPrefix+itemID.String()),
-		),
-	)
-	if err != nil {
-		if isNotFound(err) {
-			return nil
-		}
-		return errors.Wrap(ctx, err, "get kept-answer notice failed")
-	}
-	if notice == nil || notice.State != OpenState {
-		return nil
-	}
-	notice.State = ClosedState
-	notice.ClosedAt = &now
-	notice.CloseReason = reason
-	if err := a.putItem(ctx, tx, *notice); err != nil {
-		return errors.Wrap(ctx, err, "close kept-answer notice failed")
-	}
-	glog.V(2).Infof(
-		"job=attention-store action=kept_answer_notice_closed item=%s notice=%s reason=%s",
-		itemID,
-		notice.ItemID,
-		reason.String(),
-	)
-	return nil
-}
-
-// closeKeptNoticeOnTerminalState closes the open kept-answer notice of a card
-// that reached a CLOSED or ANSWERED (settled) state, inside the same
-// transaction as the write.
+// closeKeptNoticeOnTerminalState takes a card that reached a CLOSED or ANSWERED
+// (settled) state off the grouped notice, inside the same transaction as the
+// write. A card whose answer was cleared (a reopen after a failed delivery) leaves
+// it too: there is no answer left to report.
 //
 // ⚠️ It is called from putItem because that is the ONE place every transition to
 // a closed or settled state passes through — the board's corner-X close, the
@@ -507,15 +360,17 @@ func (a *attentionStore) closeKeptAnswerNotice(
 // closes and every settle path alike — so a new close path cannot forget it.
 //
 // ⚠️ A question-ended close (answer_delivery failed_closed) is the ONE
-// exception: its own transaction updates the open kept notice in place to the
-// final "did not arrive" wording (mintUndeliveredNotice), so closing it here
-// first would turn that update into a second notice.
+// exception: its own transaction moves the entry to lost (see
+// moveNoticeMemberToLost), so removing it here first would close the notice and
+// open a second one.
 func (a *attentionStore) closeKeptNoticeOnTerminalState(
 	ctx context.Context,
 	tx libkv.Tx,
 	item Item,
+	previous *Item,
 ) error {
-	if item.State != ClosedState && item.State != AnsweredState {
+	answerCleared := previous != nil && previous.AnsweredAt != nil && item.AnsweredAt == nil
+	if item.State != ClosedState && item.State != AnsweredState && !answerCleared {
 		return nil
 	}
 	if item.AnswerDelivery == FailedClosedAnswerDelivery {
@@ -525,7 +380,7 @@ func (a *attentionStore) closeKeptNoticeOnTerminalState(
 	if item.AnswerDelivery == DeliveredAnswerDelivery {
 		reason = AnswerDeliveredCloseReason
 	}
-	return a.closeKeptAnswerNotice(
+	return a.removeNoticeMember(
 		ctx, tx, item.ItemID, a.currentDateTimeGetter.Now(), reason,
 	)
 }
