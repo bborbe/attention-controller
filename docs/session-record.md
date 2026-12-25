@@ -204,6 +204,15 @@ deadline until it names the event's item — a record that already shows a quest
 ask is the record moving on, not lag, and stops the retry at once. One deadline bounds both binds,
 so the serial ingest pass is held at most once per event.
 
+A headless permission card whose hook line carries no `tool_use_id` and whose park did not match
+takes its id from the session transcript: the assistant `tool_use` block whose name and input
+match the event's detail, and whose id is the harness's `tool_use_id`. A pending block (no
+`tool_result` yet) is preferred; when the ingest consumes the open line late — 15–30 s after the
+ask, by which time the gate has been answered and the tool has run — the matching block already
+carries its `tool_result`, so a completed block is accepted when its own record timestamp sits in
+the ask window (`[ask − gateAskLag, ask + gateAskSkew]`). Only one matching block is accepted; zero
+or an ambiguity leaves the id empty and the card `gate_held`.
+
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the

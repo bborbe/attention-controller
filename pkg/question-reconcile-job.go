@@ -41,6 +41,13 @@ const (
 	// case short without reading the board more often than the managers already
 	// do.
 	QuestionReconcileDefaultInterval = libtime.Duration(15 * time.Second)
+
+	// PointerDeliveryFallback is how long a pointer-ready held answer stays
+	// deliverable without a claim or consumption receipt before the reconcile
+	// closes it failed_closed with its one notice. It is above the longest
+	// hook-continued chain measured in the fleet's transcripts (3,565.8 s ≈ 59.4
+	// min; p95 142 s) and below the 24 h session-ended bound.
+	PointerDeliveryFallback = 2 * time.Hour
 )
 
 // QuestionReconcileStore is the slice of the attention store this job reads and
@@ -63,6 +70,15 @@ type QuestionReconcileStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+	// CloseUndeliveredPointerFallback closes a pointer-ready held card after the
+	// pointer fallback bound, refusing atomically when the pointer route holds a
+	// live answer claim or a consumption receipt for its current answer.
+	CloseUndeliveredPointerFallback(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
 	// ReconcileSessionEndedHeld applies the session-ended wait to a held card
 	// whose session is gone: stores session_ended_at, raises the kept-answer
 	// notice past HeldAnswerNoticeDelay, and closes the card at the final bound.
@@ -75,6 +91,9 @@ type QuestionReconcileStore interface {
 	// ClearSessionEnded drops the session-ended time when the session is seen
 	// alive again, so a later end starts a new wait.
 	ClearSessionEnded(ctx context.Context, itemID ItemID) (*Item, error)
+	// PrepareUndeliveredNotices runs the undelivered notice's one-time upgrade
+	// step.
+	PrepareUndeliveredNotices(ctx context.Context) (bool, error)
 	// BindQuestionID stamps the question's stable id on an open card created
 	// without one because the session record lagged at creation.
 	BindQuestionID(ctx context.Context, itemID ItemID, questionID string) (*Item, error)
@@ -182,6 +201,9 @@ func (j *questionReconcileJob) run(ctx context.Context) error {
 // cycle runs one pass: read the open cards, and reconcile each against its
 // session's record.
 func (j *questionReconcileJob) cycle(ctx context.Context) {
+	if _, err := j.store.PrepareUndeliveredNotices(ctx); err != nil {
+		glog.Errorf("job=%s action=prepare_notices_error error=%v", questionReconcileJobName, err)
+	}
 	items, err := j.store.ReadBoard(ctx)
 	if err != nil {
 		glog.Errorf("job=%s action=read_board_error error=%v", questionReconcileJobName, err)
@@ -220,7 +242,8 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 //     AskUserQuestion cards, so a closer, park or approval card answered by
 //     message would otherwise never get its notice or its bound close);
 //  4. close on transcript evidence;
-//  5. reconcile against the session record.
+//  5. reconcile against the session record (the moved-on close lives here);
+//  6. the 2 h pointer fallback, only for a card the record did not close.
 //
 // It reports whether the item was a candidate and whether it was closed.
 func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bool, bool) {
@@ -245,6 +268,10 @@ func (j *questionReconcileJob) reconcileItem(ctx context.Context, item Item) (bo
 			return candidate, didClose
 		}
 	}
+	// ⚠️ The 2 h pointer fallback is NOT run here: a held card whose question is
+	// still the record's open question is a live question, not a lost pointer
+	// answer. reconcile() runs it only for a pointer-ready card whose question
+	// ended (and reconcileTranscriptEnded for a transcript-ended one).
 	return j.reconcile(ctx, item)
 }
 
@@ -349,11 +376,7 @@ func (j *questionReconcileJob) reconcileEndedWait(
 	ctx context.Context,
 	item Item,
 ) (bool, bool) {
-	if !heldCard(item) || j.liveness == nil {
-		return false, false
-	}
-	sessionID := itemSessionIDOf(item)
-	if sessionID == "" || j.liveness.IsLive(ctx, sessionID) {
+	if !heldCard(item) || !askingSessionGone(ctx, j.liveness, item) {
 		// A live (or unknown, which reads live) session is not "gone": the wait
 		// does not advance.
 		return false, false
@@ -402,6 +425,11 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	if j.grace > 0 && j.clock.Now().Time().Before(item.CreatedAt.Time().Add(j.grace.Duration())) {
 		return false, false
 	}
+	// ⚠️ A job wired without the session-record store or projector (a test job
+	// for the transcript arm) has no record to read: leave the card alone.
+	if j.records == nil || j.projector == nil {
+		return false, false
+	}
 	record, ok, err := j.records.Get(ctx, string(item.ProducerID))
 	if err != nil {
 		glog.Errorf(
@@ -428,14 +456,17 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		read.Question.ID == item.QuestionID {
 		return true, false
 	}
-	reason := NotOpenQuestionCloseReason
-	if read.Closed != nil && read.Closed.QuestionID == item.QuestionID {
-		// The record names this question as the last one that closed, so the card
-		// is retired with the more precise reason.
-		reason = QuestionClosedCloseReason
-	}
+	reason := closeReasonForRecord(item, read)
 	if heldCard(item) {
-		return j.closeHeldUndelivered(ctx, item, reason)
+		if heldReason, close := heldCardCloseAction(item, reason); close {
+			return j.closeHeldUndelivered(ctx, item, heldReason)
+		}
+		// Pointer-ready held card whose question ended: kept open for the
+		// Stop-hook pointer until the 2 h fallback closes it unclaimed.
+		if candidate, closed := j.reconcilePointerFallback(ctx, item); closed {
+			return candidate, closed
+		}
+		return true, false
 	}
 	if _, err := j.store.CloseWithReason(ctx, item.ItemID, reason); err != nil {
 		// ⚠️ A tier-manager held card's close is DEFERRED until its answer grace
@@ -458,6 +489,115 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	glog.V(2).Infof(
 		"job=%s action=close item=%s question=%s reason=%s",
 		questionReconcileJobName, item.ItemID, item.QuestionID, reason,
+	)
+	return true, true
+}
+
+// closeReasonForRecord names why a card's question is no longer the record's
+// open question. A held card moved on by the operator's own newer prompt gets
+// MovedOnCloseReason (SC3): the click had no effect on purpose.
+func closeReasonForRecord(item Item, read SessionRecordRead) CloseReason {
+	reason := NotOpenQuestionCloseReason
+	if read.Closed != nil && read.Closed.QuestionID == item.QuestionID {
+		// The record names this question as the last one that closed, so the card
+		// is retired with the more precise reason.
+		reason = QuestionClosedCloseReason
+		if read.Closed.By == "moved-on" {
+			reason = MovedOnCloseReason
+		}
+	}
+	return reason
+}
+
+// recordSaysMovedOn reports whether the session record closes this card's
+// question moved-on (the operator's own newer prompt). The transcript arm
+// checks it so the moved_on close in reconcile() is never shadowed by the 2 h
+// pointer fallback closing the card as question_closed first.
+func (j *questionReconcileJob) recordSaysMovedOn(ctx context.Context, item Item) bool {
+	if j.records == nil || j.projector == nil || item.QuestionID == "" {
+		return false
+	}
+	record, ok, err := j.records.Get(ctx, string(item.ProducerID))
+	if err != nil || !ok {
+		return false
+	}
+	read := j.projector.Project(record)
+	if !read.Live {
+		return false
+	}
+	return read.Closed != nil && read.Closed.QuestionID == item.QuestionID &&
+		read.Closed.By == "moved-on"
+}
+
+// heldCardCloseAction decides whether a held card closes on the record's
+// verdict. A moved-on card closes with its reason; a pointer-ready held card
+// stays OPEN — the Stop-hook pointer delivers it at the turn boundary, the turn
+// that ended the question is exactly when the hook runs — and is bounded by
+// reconcilePointerFallback (2 h).
+func heldCardCloseAction(item Item, reason CloseReason) (CloseReason, bool) {
+	if reason == MovedOnCloseReason {
+		return reason, true
+	}
+	if PointerReady(item) {
+		return "", false
+	}
+	return reason, true
+}
+
+// reconcilePointerFallback closes a pointer-ready held card no Stop hook has
+// claimed or consumed within PointerDeliveryFallback (2 h). The claim and
+// consumption-receipt guard runs inside the store's close transaction
+// (CloseUndeliveredPointerFallback), so a claim landing between this check and
+// the close cannot be closed failed_closed.
+func (j *questionReconcileJob) reconcilePointerFallback(
+	ctx context.Context,
+	item Item,
+) (bool, bool) {
+	if !heldCard(item) || !PointerReady(item) || item.AnsweredAt == nil {
+		return false, false
+	}
+	// ⚠️ The session-ended wait owns a card whose session is gone, and a session
+	// that came back keeps its return grace: the 2 h pointer fallback applies
+	// only to a live session past any return grace.
+	if item.SessionEndedAt != nil {
+		return false, false
+	}
+	if item.SessionReturnedAt != nil && j.clock.Now().Time().Before(
+		item.SessionReturnedAt.Time().Add(HeldAnswerReturnGrace),
+	) {
+		return false, false
+	}
+	// ⚠️ IsLive is fail-open (an unreadable registry reads as live): the fallback
+	// must close only a session PROVEN live. An unknown liveness leaves the card
+	// to the session-ended wait (positivelyLive is false for unknown).
+	if j.liveness != nil && !j.positivelyLive(ctx, item) {
+		return false, false
+	}
+	if j.clock.Now().Time().Before(
+		item.AnsweredAt.Time().Add(PointerDeliveryFallback),
+	) {
+		return false, false
+	}
+	closedItem, err := j.store.CloseUndeliveredPointerFallback(
+		ctx, item.ItemID, QuestionClosedCloseReason, item.AnsweredAt,
+	)
+	if err != nil {
+		glog.Errorf(
+			"job=%s action=close_pointer_fallback_error item=%s error=%v",
+			questionReconcileJobName, item.ItemID, err,
+		)
+		return false, false
+	}
+	if closedItem == nil || closedItem.State != ClosedState {
+		glog.V(2).Infof(
+			"job=%s action=close_pointer_fallback_skip item=%s",
+			questionReconcileJobName, item.ItemID,
+		)
+		return false, false
+	}
+	glog.V(2).Infof(
+		"job=%s action=close_pointer_fallback item=%s reason=%s",
+		questionReconcileJobName, item.ItemID, QuestionClosedCloseReason,
 	)
 	return true, true
 }

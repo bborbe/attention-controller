@@ -99,6 +99,23 @@ type PaneDelivery struct {
 	PendingAt int64
 	// HasPendingAt reports whether PendingAt is meaningful.
 	HasPendingAt bool
+	// PendingEnterSent records that THIS delivery object has sent at least one
+	// Enter for PendingLine — across every submit call, not only the current
+	// attempt loop. It starts true for a marker restored from the durable store
+	// (another process typed the line and may have sent an Enter).
+	PendingEnterSent bool
+	// PendingEnterProven records that THIS process typed PendingLine and an Enter
+	// guard then observed a live, readable composer that did NOT hold the line or
+	// any prefix of it — so the line was provably never submitted, and the
+	// pending marker may be cleared and the answer retried instead of ending as
+	// sent_unrecorded.
+	//
+	// ⚠️ It stays false when an Enter was ever sent (PendingEnterSent), when the
+	// composer was unreadable or stale (not drawn at the bottom), when the draw
+	// wait timed out, or when a marker was restored from the durable store: there
+	// the line may have been submitted, so clearing the marker could duplicate
+	// the answer.
+	PendingEnterProven bool
 	// IgnoreSubmitIntent reports that the arm's reconciliation already recorded
 	// this delivery's persisted submit intent as NOT DELIVERED, so the carrier
 	// must not restore it as a pending marker: the resend proceeds even when
@@ -564,6 +581,23 @@ func (c *paneCarrier) retypeGuard(
 	// than a late confirmation. Bare sends (manager wakes, the compact trio) keep
 	// the retype path: their delivery has no transcript proof at all.
 	if !bare {
+		// ⚠️ A line this process typed and never sent an Enter for was never
+		// submitted: its absence from the transcript proves non-delivery, so the
+		// marker is cleared and the next attempt types it again instead of the
+		// answer ending as sent_unrecorded.
+		if delivery.PendingEnterProven && !delivery.PendingEnterSent {
+			delivery.clearPending()
+			// ⚠️ The line was typed once: before typing it again, the next
+			// attempt must search the WHOLE transcript (PriorAttempt → wide tail),
+			// not only the narrow tail, because a lagging transcript could still
+			// reveal the line and a retype would duplicate it.
+			delivery.PriorAttempt = true
+			c.clearSubmitIntent(ctx, delivery)
+			c.forgetTyped(ctx, pane, line)
+			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+				" no longer holds the typed line and the transcript does not show it — " +
+				"no Enter sent"
+		}
 		return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 			" no longer holds the typed line and the transcript does not show it — " +
 			"delivery uncertain"
@@ -700,6 +734,8 @@ func (c *paneCarrier) send(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	delivery.PendingEnterSent = false
+	delivery.PendingEnterProven = false
 	// ⚠️ Persist the intent BEFORE any keystroke, so a crash cannot lose it. The
 	// in-memory fields above die with the process; this is the durable copy a
 	// restart restores.
@@ -771,6 +807,11 @@ func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDel
 	delivery.PendingLine = intent.Line
 	delivery.PendingAt = intent.Offset
 	delivery.HasPendingAt = intent.HasOffset
+	// ⚠️ A marker restored from the durable store was typed by another process,
+	// which may already have sent an Enter: treat an Enter as sent and keep the
+	// conservative uncertain path.
+	delivery.PendingEnterSent = true
+	delivery.PendingEnterProven = false
 }
 
 // recordSubmitIntent writes the durable intent before a keystroke.
@@ -836,9 +877,26 @@ func (c *paneCarrier) submit(
 				"carrier=enter-guard pane=%d attempt=%d state=%s live=%t want_len=%d rows=%q",
 				pane, attempt, obs.State, obs.Live, len(line), obs.Rows,
 			)
+			// ⚠️ Only a live, readable composer that holds NOT EVEN A PREFIX of the
+			// line on the FIRST attempt proves the line was never submitted (no
+			// Enter was sent yet; a short draft is the line still drawing). After
+			// an Enter was sent (attempt 2+) the answer may already be in the
+			// session: leave PendingEnterProven false. An unreadable or stale
+			// composer proves nothing either.
+			_, prefix := composerPrefixLen(obs, line)
+			delivery.PendingEnterProven = attempt == 1 && !delivery.PendingEnterSent &&
+				obs.State != ComposerUnknown && obs.Live && !prefix &&
+				!composerHoldsLine(obs, line)
+			if attempt == 1 && !delivery.PendingEnterSent {
+				return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
+					strconv.Itoa(attempt) + " (" + describeComposer(obs) +
+					") — no Enter sent, delivery uncertain"
+			}
+			// ⚠️ An Enter was already sent: the answer may have been submitted, so
+			// the reason must NOT carry a safe-non-delivery marker.
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
-				") — no Enter sent, delivery uncertain"
+				") — delivery uncertain"
 		}
 		// ⚠️ Before a REPEAT Enter, prove the previous one was not consumed: the
 		// transcript must still lack the line after the settle. Without this a
@@ -849,6 +907,8 @@ func (c *paneCarrier) submit(
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
 		}
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterProven = false
 		if err := c.writer.SendText(ctx, pane, "\r"); err != nil {
 			glog.V(2).Infof("send Enter into pane %d failed: %v", pane, err)
 		}
@@ -1230,6 +1290,8 @@ func (d *PaneDelivery) clearPending() {
 	d.PendingLine = ""
 	d.PendingAt = 0
 	d.HasPendingAt = false
+	d.PendingEnterSent = false
+	d.PendingEnterProven = false
 }
 
 // Compile-time guard: the carrier must satisfy its own interface, and the

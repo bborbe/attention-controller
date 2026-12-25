@@ -326,6 +326,30 @@ func (n *notifyingAttentionStore) CloseUndeliveredQuestionEnded(
 	return item, nil
 }
 
+// CloseUndeliveredPointerFallback delegates and signals only when the item
+// actually changed state — the atomic claim/receipt refusal leaves it open.
+func (n *notifyingAttentionStore) CloseUndeliveredPointerFallback(
+	ctx context.Context,
+	itemID ItemID,
+	reason CloseReason,
+	expectedAnsweredAt *libtime.DateTime,
+) (*Item, error) {
+	before, err := n.store.Get(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := n.store.CloseUndeliveredPointerFallback(
+		ctx, itemID, reason, expectedAnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if item != nil && before != nil && item.State != before.State {
+		n.notifier.Notify()
+	}
+	return item, nil
+}
+
 // MarkSessionEnded delegates and signals only when the session-ended time was
 // actually written.
 func (n *notifyingAttentionStore) MarkSessionEnded(
@@ -391,6 +415,18 @@ func (n *notifyingAttentionStore) ReconcileSessionEndedHeld(
 		n.notifier.Notify()
 	}
 	return item, nil
+}
+
+// PrepareUndeliveredNotices delegates and signals only when it retired a notice.
+func (n *notifyingAttentionStore) PrepareUndeliveredNotices(ctx context.Context) (bool, error) {
+	changed, err := n.store.PrepareUndeliveredNotices(ctx)
+	if err != nil {
+		return false, err
+	}
+	if changed {
+		n.notifier.Notify()
+	}
+	return changed, nil
 }
 
 // BindGate delegates and signals only when the card actually changed — an
@@ -733,6 +769,22 @@ func (n *notifyingAttentionStore) AnswerConsumptionFor(
 	itemID ItemID,
 ) (*AnswerConsumption, error) {
 	return n.store.AnswerConsumptionFor(ctx, itemID)
+}
+
+// AnswerClaimFor delegates: a read-only lookup, the pointer route's at-most-once
+// guard. ⚠️ It is NOT part of AttentionStore (it is the optional
+// answerClaimReader), so the decorator must forward it explicitly: production
+// wraps the raw store in the notifying and emitting decorators, and a type
+// assertion on the outer store succeeds only when every decorator forwards it.
+func (n *notifyingAttentionStore) AnswerClaimFor(
+	ctx context.Context,
+	itemID ItemID,
+) (*AnswerClaim, error) {
+	reader, ok := n.store.(answerClaimReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.AnswerClaimFor(ctx, itemID)
 }
 
 // ReopenAfterFailedDelivery delegates and signals on success: a card returning

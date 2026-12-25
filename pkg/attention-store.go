@@ -583,6 +583,16 @@ type AttentionStore interface {
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
 
+	// CloseUndeliveredPointerFallback closes a pointer-ready HELD card after the
+	// pointer fallback bound, refusing atomically when the pointer route holds a
+	// live answer claim or a consumption receipt for its current answer.
+	CloseUndeliveredPointerFallback(
+		ctx context.Context,
+		itemID ItemID,
+		reason CloseReason,
+		expectedAnsweredAt *libtime.DateTime,
+	) (*Item, error)
+
 	// MarkSessionEnded records that the asking session ended while this card
 	// held an answer — the start of the wait for the session to come back.
 	// First-write-wins for one end; a card that is not held is unchanged.
@@ -607,6 +617,11 @@ type AttentionStore interface {
 		reason CloseReason,
 		expectedAnsweredAt *libtime.DateTime,
 	) (*Item, error)
+
+	// PrepareUndeliveredNotices records when this version first ran on the store
+	// and retires the per-item undelivered notices of an earlier version into the
+	// grouped one. Idempotent; it reports whether it retired any.
+	PrepareUndeliveredNotices(ctx context.Context) (bool, error)
 
 	// RecordAttempt stores what an attempting arm observed about one item's
 	// answer — which arm tried, and whether it delivered.

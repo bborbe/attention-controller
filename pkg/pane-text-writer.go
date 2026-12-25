@@ -431,13 +431,17 @@ func applySGR(params string, faint bool) bool {
 func composerRows(lines []string, composerAt int) []string {
 	first := composerContent(lines[composerAt])
 	// ⚠️ Strip the row's padding, but never down to nothing: a draft of a single
-	// space is a human's input and must stay busy, not read as empty.
-	if trimmed := strings.TrimRight(first, " "); trimmed != "" {
+	// space is a human's input and must stay busy, not read as empty. The TUI's
+	// own padding can be non-breaking spaces (U+00A0) as well as ASCII spaces —
+	// the composer draws `❯` + U+00A0 and pads the row with them, and trimming
+	// only ASCII spaces left a 109-character answer line with three trailing
+	// U+00A0 bytes that matched no wanted line (composerHoldsLine false).
+	if trimmed := strings.TrimRight(first, composerPadding); trimmed != "" {
 		first = trimmed
 	}
 	rows := []string{first}
 	for i := composerAt + 1; i < len(lines); i++ {
-		row := strings.TrimRight(lines[i], " ")
+		row := strings.TrimRight(lines[i], composerPadding)
 		if row == "" || isSeparatorRow(strings.TrimSpace(row)) {
 			break
 		}
@@ -445,9 +449,33 @@ func composerRows(lines []string, composerAt int) []string {
 			// Column 0: a suggestion, a footer or a status row — not the draft.
 			break
 		}
-		rows = append(rows, strings.TrimLeft(row, " \t"))
+		content := strings.TrimLeft(row, " \t")
+		if isComposerHintRow(content) {
+			// ⚠️ The TUI can draw its own mode hint directly under the composer
+			// row, above the separator rule, indented like a wrapped continuation
+			// (`  ⏵⏵ auto mode on (shift+tab to cycle)`). It is the TUI's line,
+			// never a continuation of the draft — absorbing it made a complete
+			// answer line read as a draft plus foreign text.
+			break
+		}
+		rows = append(rows, content)
 	}
 	return rows
+}
+
+// composerPadding is the whitespace the TUI pads a composer row with: ASCII
+// spaces and non-breaking spaces (U+00A0).
+const composerPadding = " \u00a0"
+
+// composerHintPrefix is the leading text of the TUI's own mode hint rows
+// (`⏵⏵ auto mode on (shift+tab to cycle)`, `⏵⏵ accept edits on`, `⏵⏵ plan mode
+// on`, `⏵⏵ bypass permissions on`): the glyph pair and its space. A draft
+// continuation never starts with the double-glyph prompt.
+const composerHintPrefix = "⏵⏵ "
+
+// isComposerHintRow reports whether a row is one of the TUI's own hint rows.
+func isComposerHintRow(row string) bool {
+	return strings.HasPrefix(strings.TrimSpace(row), composerHintPrefix)
 }
 
 // composerPlaceholders are the hints the TUI draws INSIDE the composer when it
@@ -515,6 +543,11 @@ func composerIsLive(lines []string, composerAt int, draftRows int) bool {
 			continue
 		}
 		if !seenRule {
+			if isComposerHintRow(row) {
+				// The TUI's own mode hint drawn between the composer and the rule
+				// is not part of the draft and not a barrier to the rule.
+				continue
+			}
 			if !isSeparatorRow(row) {
 				return false
 			}

@@ -699,11 +699,11 @@ var _ = Describe("a held answer when its session ends", func() {
 		},
 	)
 
-	It("closes a held card of a live session that never ended when its question is over", func() {
-		// The normal #769 case: the session stayed alive, its question was
-		// answered in the session (or moved on), the operator's board answer is
-		// still held. No session-end happened, so no protection applies and the
-		// card closes failed_closed with exactly one notice.
+	It("keeps a held card of a live session that never ended open for the Stop-hook pointer and closes it at the 2 h fallback", func() {
+		// The session stayed alive, its question ended in the session, the
+		// operator's board answer is still held. The Stop-hook pointer delivers it
+		// at the turn boundary, so the card stays open; with no hook ever claiming
+		// it, the 2 h pointer fallback closes it failed_closed with one notice.
 		item := answerCard(pushCard("never-ended-1"))
 		live.live = true
 		clock.SetNow(at(3 * time.Minute))
@@ -721,15 +721,21 @@ var _ = Describe("a held answer when its session ends", func() {
 
 		got, err := store.Get(ctx, item.ItemID)
 		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(ClosedState),
-			"a session that never ended gets no protection from the question-ended close")
+		Expect(got.State).To(Equal(OpenState),
+			"the pointer route delivers the held answer at the turn boundary")
+		Expect(notices()).To(BeEmpty())
+
+		clock.SetNow(at(2*time.Hour + 6*time.Minute))
+		neverEndedJob.cycle(ctx)
+		got, err = store.Get(ctx, item.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.State).To(Equal(ClosedState))
 		Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
-		Expect(got.CloseReason).To(Equal(QuestionCancelledCloseReason))
 		Expect(notices()).To(HaveLen(1))
 	})
 
 	It(
-		"closes a held card of a live session that never ended when its record reads the question closed",
+		"keeps a held card of a live session that never ended open for the Stop-hook pointer and closes it at the 2 h fallback",
 		func() {
 			item := answerCard(pushCard("never-ended-record-1"))
 			live.live = true
@@ -761,6 +767,23 @@ var _ = Describe("a held answer when its session ends", func() {
 			clock.SetNow(at(5 * time.Minute))
 			recJob.cycle(ctx)
 			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState),
+				"the turn that ended the question is exactly when the Stop-hook pointer runs")
+			Expect(notices()).To(BeEmpty(), "nothing is lost while the pointer route can deliver it")
+
+			// Past the 2 h pointer fallback no hook claimed it: close failed_closed.
+			// The record is refreshed so it is fresh at the second cycle.
+			clock.SetNow(at(2*time.Hour + 6*time.Minute - 3*time.Second))
+			_, err = records.WriteObserved(ctx, SessionRecord{
+				SessionID: sessionEndedID,
+				Activity:  IdleSessionRecordActivity,
+				Closed:    &SessionRecordClosed{QuestionID: item.QuestionID, By: "answer"},
+			})
+			Expect(err).To(BeNil())
+			clock.SetNow(at(2*time.Hour + 6*time.Minute))
+			recJob.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(ClosedState))
 			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
@@ -804,9 +827,16 @@ var _ = Describe("a held answer when its session ends", func() {
 				got.State,
 			).To(Equal(OpenState), "inside the grace the drain still has its chance")
 
-			// Past the grace: the normal question-ended rule applies — closed
-			// failed_closed with exactly one notice.
+			// Past the grace: the pointer-ready held card stays open for the
+			// Stop-hook pointer until the 2 h pointer fallback closes it.
 			clock.SetNow(at(3*time.Minute + HeldAnswerReturnGrace))
+			cancelled.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState),
+				"the Stop-hook pointer route delivers the held answer at the turn boundary")
+
+			clock.SetNow(at(2*time.Hour + 6*time.Minute))
 			cancelled.cycle(ctx)
 			got, err = store.Get(ctx, item.ItemID)
 			Expect(err).To(BeNil())

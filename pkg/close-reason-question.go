@@ -31,6 +31,11 @@ const (
 	// produce a park card and a hook card carrying the same question id). The
 	// answer belongs to the surviving card; no delivery is attempted on this one.
 	DuplicateDeliveredCloseReason CloseReason = "duplicate_of_delivered"
+	// MovedOnCloseReason is a held card whose question the operator's own newer
+	// prompt ended (`closed.by: moved-on` in the session record). The click had
+	// no effect on purpose: the card says so with this reason instead of waiting
+	// on an answer that will never arrive (SC3).
+	MovedOnCloseReason CloseReason = "moved_on"
 )
 
 func init() {
@@ -43,5 +48,6 @@ func init() {
 		QuestionSessionEndedCloseReason,
 		QuestionEndedCloseReason,
 		DuplicateDeliveredCloseReason,
+		MovedOnCloseReason,
 	)
 }

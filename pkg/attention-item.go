@@ -270,6 +270,9 @@ type Item struct {
 	// the SessionStart drain gets its chance to take the answer and the normal
 	// close applies afterwards. A session that never ended has no returned-at.
 	SessionReturnedAt *libtime.DateTime `json:"session_returned_at,omitempty"`
+	// UndeliveredMembers are the undelivered answers this card reports. Written
+	// by the store, and present only on its grouped undelivered-answer notice.
+	UndeliveredMembers UndeliveredMembers `json:"undelivered_members,omitempty"`
 	// AnswerID is the immutable identity of the item's current answer
 	// generation. It is generated in the same write that stamps AnsweredAt and
 	// is kept unchanged through every delivery retry and transport; a revised
@@ -467,6 +470,11 @@ type Item struct {
 	// AnswerDelivery and [[Attention Item Schema]] § Delivery attempts → The
 	// reopen contract. Empty when the item has no answer or predates the field.
 	AnswerDelivery AnswerDelivery `json:"answer_delivery,omitempty"`
+	// PointerReady is the capability flag the Stop-hook pointer route reads: set
+	// on the arms' read (GET /api/1.0/attention) for a held answer the pointer
+	// may deliver. Absent on every other item and on an old controller, which
+	// keeps the hook inert until this half is live. Derived, never stored.
+	PointerReady bool `json:"pointer_ready,omitempty"`
 	// FailedAnswer preserves the answer a failed delivery could not carry, so a
 	// reopened card keeps the failed answer's value, answerer and time and the id
 	// of the attempt that failed. Absent unless the delivery layer reopened the
