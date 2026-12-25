@@ -250,6 +250,10 @@ type attentionStore struct {
 	answeredByProducerIndex libkv.StoreTx[string, Item]
 	answeredAtIndex         libkv.StoreTx[string, Item]
 	historyByProducerIndex  libkv.StoreTx[string, Item]
+	// historyByProducerBuild is the single-builder guard for the batched,
+	// resumable producer-keyed history index build. See
+	// attention-store-history-by-producer.go.
+	historyByProducerBuild historyByProducerBuild
 	// answeredAtIndexBuild guards the one-time lazy build of the answered-at
 	// index so two callers never build it concurrently and a caller that arrives
 	// mid-build answers a retryable error instead of a partial page.
