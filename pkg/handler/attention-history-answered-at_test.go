@@ -174,4 +174,19 @@ var _ = Describe("Attention history answered_at filter over HTTP", func() {
 		Expect(rec.Code).To(Equal(http.StatusServiceUnavailable))
 		Expect(rec.Header().Get("Retry-After")).To(Equal("2"))
 	})
+
+	It("answers 503 with Retry-After while the history-by-producer index is building", func() {
+		fake := &mocks.AttentionStore{}
+		fake.HistoryJSONReturns(nil, pkg.ErrHistoryByProducerIndexBuilding)
+		h := handler.NewAttentionHistoryHandler(fake)
+		req := httptest.NewRequest(
+			http.MethodGet,
+			"/api/1.0/attention/history?producer_id=session-a",
+			strings.NewReader(""),
+		)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(rec.Header().Get("Retry-After")).To(Equal("2"))
+	})
 })

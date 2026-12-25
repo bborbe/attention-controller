@@ -11,7 +11,10 @@ package pkg
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -100,55 +103,145 @@ func (a *attentionStore) reconcileHistoryByProducerIndex(
 	)
 }
 
+// ErrHistoryByProducerIndexBuilding is returned by a producer-filtered history
+// read while the producer-keyed history index is being built; the caller
+// retries after Retry-After instead of waiting on a lock for the whole walk.
+var ErrHistoryByProducerIndexBuilding = stderrors.New(
+	"history-by-producer index is building",
+)
+
+// historyByProducerBuildStateBucketName holds the resume cursor of an
+// interrupted producer-keyed history index build.
+var historyByProducerBuildStateBucketName = libkv.NewBucketName(
+	"attention-history-by-producer-build-state",
+)
+
+// historyByProducerBuildCursorKey is the one key in the build-state bucket.
+const historyByProducerBuildCursorKey = "cursor"
+
+// historyByProducerBuildBatchSize is how many items one build transaction scans
+// and indexes before releasing the write lock for the next batch.
+//
+// ⚠️ The build MUST be batched and resumable. A single transaction over the
+// whole items bucket measured ~6 s on the live store, and every caller that
+// triggers the build is an HTTP request whose context is cancelled long before
+// that — the first deployed build rolled back on every attempt with `context
+// canceled` and served 500s for ever. A batch commits its cursor, so a
+// cancelled request loses at most the current batch and the next call resumes.
+var historyByProducerBuildBatchSize = 2000
+
+// historyByProducerBatchHook, when non-nil, runs after each build batch outside
+// the write transaction. Production never sets it; a spec uses it to pause the
+// build and cancel mid-way.
+var historyByProducerBatchHook func()
+
+// historyByProducerBuild is the in-process guard that lets exactly one caller
+// build the index; a second caller sees ErrHistoryByProducerIndexBuilding
+// instead of waiting on a lock for the whole walk.
+type historyByProducerBuild struct {
+	running atomic.Bool
+}
+
 // ensureHistoryByProducerIndex builds the producer-keyed history index if it has
 // not been built, and is a no-op otherwise.
 //
-// Same shape and the same reason as its siblings: the steady-state path is a
-// `View`, so an ordinary read takes no writer lock. Only the first
-// producer-filtered read after the index is created, or after it is lost, opens
-// an `Update`.
+// Same shape as ensureAnsweredAtIndex: batches that each take and release the
+// write lock, a persisted resume cursor, and a single builder — a concurrent
+// caller arriving mid-build gets ErrHistoryByProducerIndexBuilding rather than
+// waiting or starting a second build.
 func (a *attentionStore) ensureHistoryByProducerIndex(ctx context.Context) error {
-	built, err := a.historyByProducerIndexBuilt(ctx)
-	if err != nil || built {
-		return err
-	}
-	return a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.ensureHistoryByProducerIndexTx(ctx, tx)
-	})
+	return ensureBatchedIndexBuild(
+		ctx,
+		&a.historyByProducerBuild.running,
+		ErrHistoryByProducerIndexBuilding,
+		a.historyByProducerIndexBuilt,
+		a.buildHistoryByProducerBatch,
+		func() {
+			if hook := historyByProducerBatchHook; hook != nil {
+				hook()
+			}
+		},
+	)
 }
 
-// ensureHistoryByProducerIndexTx builds the index inside the CALLER'S write
-// transaction, re-checking the marker so a concurrent first read that lost the
-// race does no work rather than rebuilding twice.
-func (a *attentionStore) ensureHistoryByProducerIndexTx(
+// historyByProducerBuildSpec describes the producer-keyed history index build
+// to the shared batched builder.
+func (a *attentionStore) historyByProducerBuildSpec() batchedIndexSpec {
+	return batchedIndexSpec{
+		name:        "history-by-producer",
+		indexBucket: attentionHistoryByProducerIndexBucketName,
+		index:       a.historyByProducerIndex,
+		markerKey:   historyByProducerIndexMarkerKey,
+		stateBucket: historyByProducerBuildStateBucketName,
+		cursorKey:   historyByProducerBuildCursorKey,
+		scan:        a.scanHistoryByProducerBatch,
+	}
+}
+
+// buildHistoryByProducerBatch scans one batch of the items bucket and indexes
+// it, persisting the next cursor — or, on the last batch, writing the built
+// marker and clearing the cursor in the same transaction.
+func (a *attentionStore) buildHistoryByProducerBatch(ctx context.Context) (bool, error) {
+	return a.buildBatchedIndexBatch(ctx, a.historyByProducerBuildSpec())
+}
+
+// scanHistoryByProducerBatch indexes up to historyByProducerBuildBatchSize
+// items starting at cursor, and returns the next key to resume from
+// (exhausted=false) or exhausted=true when the items bucket ended.
+func (a *attentionStore) scanHistoryByProducerBatch(
 	ctx context.Context,
 	tx libkv.Tx,
+	bucket libkv.Bucket,
+	cursor string,
+) (string, bool, error) {
+	it := bucket.Iterator()
+	defer it.Close()
+	if cursor == "" {
+		it.Rewind()
+	} else {
+		it.Seek([]byte(cursor))
+	}
+	scanned := 0
+	for ; it.Valid() && scanned < historyByProducerBuildBatchSize; it.Next() {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		if err := a.indexOneHistoryByProducerItem(ctx, tx, it.Item()); err != nil {
+			return "", false, err
+		}
+		scanned++
+	}
+	if it.Valid() {
+		return string(it.Item().Key()), false, nil
+	}
+	return "", true, nil
+}
+
+// indexOneHistoryByProducerItem decodes one items-bucket entry and adds it to
+// the producer-keyed history index. Every item belongs: the index serves a
+// producer-filtered History page, which reports every state of that producer's
+// items.
+func (a *attentionStore) indexOneHistoryByProducerItem(
+	ctx context.Context,
+	tx libkv.Tx,
+	entry libkv.Item,
 ) error {
-	built, err := a.historyByProducerIndex.Exists(
+	key := string(entry.Key())
+	var item Item
+	if err := entry.Value(func(v []byte) error {
+		return json.Unmarshal(v, &item)
+	}); err != nil {
+		return errors.Wrapf(ctx, err, "decode item %s failed", key)
+	}
+	if err := a.historyByProducerIndex.Add(
 		ctx,
 		tx,
-		historyByProducerIndexMarkerKey,
-	)
-	if err != nil {
-		return errors.Wrap(ctx, err, "check history-by-producer index failed")
-	}
-	if built {
-		return nil
-	}
-	if err := a.rebuildIndex(
-		ctx,
-		tx,
-		a.historyByProducerIndex,
-		historyByProducerIndexMarkerKey,
-		"history-by-producer",
-		// Every item belongs: the index serves a producer-filtered History page,
-		// which reports every state of that producer's items.
-		func(Item) bool { return true },
-		historyByProducerIndexKeyFunc,
+		historyByProducerIndexKey(item.ProducerID, item),
+		item,
 	); err != nil {
-		return err
+		return errors.Wrapf(ctx, err, "add history-by-producer index entry %s failed", key)
 	}
-	return a.historyByProducerIndex.Add(ctx, tx, historyByProducerIndexMarkerKey, Item{})
+	return nil
 }
 
 // historyByProducerIndexBuilt reports whether the marker is present, in a
@@ -201,7 +294,7 @@ func newProducerHistoryCursor(
 func (c *producerHistoryCursor) advance() {
 	for c.it.Valid() {
 		key := string(c.it.Item().Key())
-		if key == historyByProducerIndexMarkerKey {
+		if key == historyByProducerIndexMarkerKey || key == batchedIndexBuildingKey {
 			c.it.Next()
 			continue
 		}
