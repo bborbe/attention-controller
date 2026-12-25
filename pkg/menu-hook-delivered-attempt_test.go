@@ -17,7 +17,7 @@ import (
 )
 
 var _ = Describe("delivered attempt settles a held menu answer", func() {
-	const sessionID = "5537e816-a008-4c6a-896e-fb2b3a8d11ea"
+	const sessionID = "11111111-2222-4333-8444-555555555555"
 
 	var ctx context.Context
 	var store pkg.AttentionStore
