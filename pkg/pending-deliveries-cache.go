@@ -21,17 +21,17 @@ import (
 // decoded every one of them. Measured 2026-12-24 on v0.180.5: 0.73 s of a 180 s
 // CPU profile (4.50 %) in pendingExpiryPlan, on a tick that almost always had
 // nothing to expire. The bucket changes only when a pending-delivery record is
-// written, so the decoded population is cached and rebuilt only after such a
-// write commits.
+// written, so the decoded population is cached and a committed write's deltas
+// are folded into it.
 //
 // ⚠️ The map it hands out is IMMUTABLE once published: a writer never mutates a
-// stored map, invalidate drops the pointer and the next read rebuilds. A reader
-// that already holds a map therefore keeps a consistent snapshot for its whole
-// pass.
+// stored map — apply copies it, folds the deltas in and publishes the copy. A
+// reader that already holds a map therefore keeps a consistent snapshot for its
+// whole pass.
 //
-// ⚠️ Invalidation is by generation, exactly as attemptCountsCache does it: a
-// build that started before a write is never stored, so a racing write costs
-// one cache miss, never a stale cache entry.
+// ⚠️ Updates are by generation, exactly as attemptCountsCache does it: a build
+// that started before a write is never stored, so a racing write costs one
+// cache miss, never a stale cache entry.
 type pendingDeliveriesCache struct {
 	mu      sync.Mutex
 	gen     uint64
@@ -63,19 +63,49 @@ func (c *pendingDeliveriesCache) store(gen uint64, entries map[string]PendingDel
 	c.current = entries
 }
 
-// invalidate drops the cached population and advances the generation.
-func (c *pendingDeliveriesCache) invalidate() {
+// pendingDeliveryDelta is one pending-delivery write a committed transaction
+// made: a key and its new value, or a nil value for a removal.
+type pendingDeliveryDelta struct {
+	key     string
+	pending *PendingDelivery
+}
+
+// apply folds a committed transaction's pending-delivery writes into the cached
+// population instead of dropping it, so the next read opens no read transaction
+// and decodes no record.
+//
+// ⚠️ The published map is immutable, so the delta is applied to a copy and the
+// copy is published: a reader holding the previous map is unaffected. A nil
+// cache (never read yet) stays nil — the next read rebuilds it from the store.
+// The generation advances either way, so a rebuild that started before this
+// write never stores its pre-write map.
+func (c *pendingDeliveriesCache) apply(deltas []pendingDeliveryDelta) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gen++
-	c.current = nil
+	if c.current == nil {
+		return
+	}
+	next := make(map[string]PendingDelivery, len(c.current)+len(deltas))
+	for key, pending := range c.current {
+		next[key] = pending
+	}
+	for _, delta := range deltas {
+		if delta.pending == nil {
+			delete(next, delta.key)
+			continue
+		}
+		next[delta.key] = *delta.pending
+	}
+	c.current = next
 }
 
 // trackedPendingDeliveries wraps the pending-delivery store so a write marks
-// the cache dirty, and the DB wrapper invalidates the cache once the enclosing
-// write transaction has committed (or rolled back).
+// the cache dirty and records its delta, which the DB wrapper folds into the
+// cache once the enclosing write transaction has committed (or drops on
+// rollback).
 //
-// ⚠️ The invalidation must run AFTER the enclosing Update returns, never from
+// ⚠️ The delta must be applied AFTER the enclosing Update returns, never from
 // the inner Add/Remove: those helpers run inside a caller's transaction, and a
 // reader that rebuilt the snapshot between the inner write and the commit would
 // publish pre-commit state under the post-write generation — a stale cache that
@@ -83,6 +113,11 @@ func (c *pendingDeliveriesCache) invalidate() {
 type trackedPendingDeliveries struct {
 	inner libkv.StoreTx[string, PendingDelivery]
 	dirty atomic.Bool
+	// deltas records the pending-delivery writes of the transaction in flight.
+	// It is written and consumed under the commitHookDB's Update mutex (the
+	// hook runs before the next Update can start), so no lock of its own is
+	// needed.
+	deltas []pendingDeliveryDelta
 }
 
 func newTrackedPendingDeliveries() *trackedPendingDeliveries {
@@ -98,6 +133,8 @@ func (t *trackedPendingDeliveries) Add(
 	pending PendingDelivery,
 ) error {
 	t.dirty.Store(true)
+	copied := pending
+	t.deltas = append(t.deltas, pendingDeliveryDelta{key: key, pending: &copied})
 	return t.inner.Add(ctx, tx, key, pending)
 }
 
@@ -107,7 +144,15 @@ func (t *trackedPendingDeliveries) Remove(
 	key string,
 ) error {
 	t.dirty.Store(true)
+	t.deltas = append(t.deltas, pendingDeliveryDelta{key: key})
 	return t.inner.Remove(ctx, tx, key)
+}
+
+// takeDeltas returns and clears the transaction's recorded deltas.
+func (t *trackedPendingDeliveries) takeDeltas() []pendingDeliveryDelta {
+	deltas := t.deltas
+	t.deltas = nil
+	return deltas
 }
 
 func (t *trackedPendingDeliveries) Get(
@@ -126,9 +171,9 @@ func (t *trackedPendingDeliveries) Map(
 	return t.inner.Map(ctx, tx, fn)
 }
 
-// commitHookDB wraps the store's DB so the pending-delivery cache is
-// invalidated after a write transaction that touched the pending bucket has
-// committed.
+// commitHookDB wraps the store's DB so a write transaction that touched the
+// pending-delivery bucket folds its deltas into the cached population once it
+// commits.
 //
 // ⚠️ The mutex serialises Update calls so the dirty flag belongs to the
 // transaction that set it: bbolt already admits one writer at a time, and
@@ -144,21 +189,27 @@ func newCommitHookDB(db libkv.DB, afterUpdate func(committed bool)) *commitHookD
 	return &commitHookDB{DB: db, afterUpdate: afterUpdate}
 }
 
-// writeCommitted clears the dirty flags and invalidates the cached
-// populations when the committed transaction wrote a pending-delivery record
-// or an attempt-count record. A rolled-back transaction clears the flags
-// without invalidating.
+// writeCommitted clears the dirty flags and folds the committed transaction's
+// deltas into the cached pending-delivery and attempt-count populations. A
+// rolled-back transaction clears the flags and drops its deltas without
+// touching either cache.
 //
-// ⚠️ Every attempt-count writer marks attemptCountsDirty — including the two
-// close writers (`recordOperatorDismissal`, `recordQuestionEndedAttempt`) that
-// previously wrote the count bucket with no cache invalidation at all, so
+// ⚠️ The delta is recorded by the tracked store on every Add/Remove, including
+// the two close writers (`recordOperatorDismissal`, `recordQuestionEndedAttempt`)
+// that previously wrote the count bucket with no cache invalidation at all, so
 // DeliveryReports could serve a stale LastReason from the cached population.
 func (a *attentionStore) writeCommitted(committed bool) {
-	if a.pendingDeliveries.dirty.Swap(false) && committed {
-		a.pendingDeliveriesCache.invalidate()
+	if a.pendingDeliveries.dirty.Swap(false) {
+		deltas := a.pendingDeliveries.takeDeltas()
+		if committed {
+			a.pendingDeliveriesCache.apply(deltas)
+		}
 	}
-	if a.attemptCountsDirty.Swap(false) && committed {
-		a.attemptCountsCache.invalidate()
+	if a.attemptCounts.dirty.Swap(false) {
+		deltas := a.attemptCounts.takeDeltas()
+		if committed {
+			a.attemptCountsCache.apply(deltas)
+		}
 	}
 }
 

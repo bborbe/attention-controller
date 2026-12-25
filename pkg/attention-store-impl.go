@@ -61,9 +61,7 @@ func NewAttentionStore(
 		stageDeltaObservations: libkv.NewStoreTx[string, StageDeltaObservation](
 			attentionStageDeltaObservationsBucketName,
 		),
-		attemptCounts: libkv.NewStoreTx[string, DeliveryAttemptCount](
-			deliveryAttemptCountBucketName,
-		),
+		attemptCounts: newTrackedAttemptCounts(),
 		// The watcher reads this population every two seconds; the cache is what
 		// keeps that from re-decoding a bucket that grows with every card ever
 		// attempted. See attemptCountsCache.
@@ -271,15 +269,11 @@ type attentionStore struct {
 	// stageDeltaObservations holds one record per completed leg; DERIVED data,
 	// rebuilt by BackfillStageDeltaObservations (its boot job) when absent.
 	stageDeltaObservations libkv.StoreTx[string, StageDeltaObservation]
-	attemptCounts          libkv.StoreTx[string, DeliveryAttemptCount]
+	attemptCounts          *trackedAttemptCounts
 	// attemptCountsCache holds the decoded population so the watcher's
-	// every-two-seconds read does not re-decode the whole bucket. Every writer
-	// that changes a count invalidates it. See attemptCountsCache.
+	// every-two-seconds read does not re-decode the whole bucket. Every write
+	// folds its delta into it once committed. See attemptCountsCache.
 	attemptCountsCache *attemptCountsCache
-	// attemptCountsDirty is set by every attempt-count writer and cleared by
-	// the commit hook, which invalidates attemptCountsCache only after the
-	// write transaction has committed.
-	attemptCountsDirty atomic.Bool
 	parks              libkv.StoreTx[string, DeliveryPark]
 	// parksCache holds the decoded park population so the watcher's snapshot
 	// rebuild does not re-scan the bucket. Every park writer invalidates it.
