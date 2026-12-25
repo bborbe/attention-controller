@@ -94,12 +94,6 @@ const (
 	ExitedSessionLiveness SessionLiveness = "exited"
 )
 
-// SessionLivenessReader is the tri-state liveness read served from the session
-// record. A SessionLivenessChecker that implements it answers unknown for a
-// stale record instead of folding it into live or gone.
-type SessionLivenessReader interface {
-	Liveness(ctx context.Context, sessionID string) SessionLiveness
-}
 
 // NewSessionLivenessChecker creates a checker reading the given registry
 // directory.

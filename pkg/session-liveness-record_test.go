@@ -31,7 +31,9 @@ var _ = Describe("session liveness from the session record", func() {
 		window   libtime.Duration
 		records  *mocks.SessionRecordStore
 		checker  pkg.SessionLivenessChecker
-		reader   pkg.SessionLivenessReader
+		reader   interface {
+			Liveness(context.Context, string) pkg.SessionLiveness
+		}
 		sessions string
 	)
 
@@ -54,7 +56,9 @@ var _ = Describe("session liveness from the session record", func() {
 		Expect(ok).To(BeTrue())
 		setter.SetSessionRecords(records, projector)
 		var isReader bool
-		reader, isReader = checker.(pkg.SessionLivenessReader)
+		reader, isReader = checker.(interface {
+			Liveness(context.Context, string) pkg.SessionLiveness
+		})
 		Expect(isReader).To(BeTrue())
 	})
 
