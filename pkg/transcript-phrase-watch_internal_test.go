@@ -390,6 +390,51 @@ var _ = Describe("transcript phrase tailer", func() {
 			Equal("HIT session-a 2026-10-05T10:00:05Z :: That is not an answer"),
 		)
 	})
+
+	It("follows symlinked transcripts and symlinked session directories", func() {
+		realDir := GinkgoT().TempDir()
+		fileTarget := filepath.Join(realDir, "session-file.jsonl")
+		Expect(os.WriteFile(fileTarget, []byte(transcriptHandoverRecord), 0o600)).To(Succeed())
+		Expect(os.MkdirAll(filepath.Join(root, "session-file"), 0o750)).To(Succeed())
+		Expect(os.Symlink(fileTarget,
+			filepath.Join(root, "session-file", "session-file.jsonl"))).To(Succeed())
+		dirTarget := filepath.Join(realDir, "session-dir")
+		Expect(os.MkdirAll(dirTarget, 0o750)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dirTarget, "session-dir.jsonl"),
+			[]byte(transcriptHandoverRecord), 0o600)).To(Succeed())
+		Expect(os.Symlink(dirTarget, filepath.Join(root, "session-dir"))).To(Succeed())
+
+		armed, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(armed).To(BeEmpty())
+
+		// Armed at the TARGET's size, not the symlink's own length.
+		state, err := loadTranscriptPhraseWatchState(ctx, statePath)
+		Expect(err).To(BeNil())
+		Expect(state.Offsets[filepath.Join(root, "session-file", "session-file.jsonl")]).To(
+			Equal(int64(len(transcriptHandoverRecord))),
+			"a symlinked transcript must be armed at its target's size")
+		Expect(state.Offsets[filepath.Join(root, "session-dir", "session-dir.jsonl")]).To(
+			Equal(int64(len(transcriptHandoverRecord))),
+			"a symlinked session directory must be followed")
+
+		appendFile := func(path, content string) {
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			Expect(err).To(BeNil())
+			defer file.Close()
+			_, err = file.WriteString(content)
+			Expect(err).To(BeNil())
+		}
+		appendFile(fileTarget, transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
+		appendFile(filepath.Join(dirTarget, "session-dir.jsonl"),
+			transcriptTrigger("2026-10-05T10:01:05Z",
+				classDRefusalWatchPhraseKeystroke))
+
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(HaveLen(2))
+	})
 })
 
 var _ = Describe("newestClassDRefusalVersionDir", func() {
@@ -541,6 +586,66 @@ var _ = Describe("transcript phrase tailer state save failure", func() {
 		// With the disk restored the next scan reloads the persisted state and
 		// reports the hit that the failed save could not persist.
 		transcriptWatchStateWriteFile = originalWrite
+		hits, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(hits).To(HaveLen(1))
+		Expect(hits[0].Excerpt).To(ContainSubstring(classDRefusalWatchPhraseRefusal))
+	})
+
+	It("reads transcript sizes from one bulk directory scan, not one stat per file", func() {
+		ctx := context.Background()
+		root := GinkgoT().TempDir()
+		statePath := filepath.Join(GinkgoT().TempDir(), "offsets.json")
+		tailer := NewTranscriptPhraseTailer(
+			root,
+			statePath,
+			[]string{
+				classDRefusalWatchPhraseRefusal,
+				classDRefusalWatchPhraseKeystroke,
+			},
+			libtime.NewCurrentDateTime(),
+		)
+		appendTranscript := func(session string, content string) {
+			dir := filepath.Join(root, session)
+			Expect(os.MkdirAll(dir, 0o750)).To(Succeed())
+			file, err := os.OpenFile(
+				filepath.Join(dir, session+".jsonl"),
+				os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
+			)
+			Expect(err).To(BeNil())
+			defer file.Close()
+			_, err = file.WriteString(content)
+			Expect(err).To(BeNil())
+		}
+		appendTranscript("session-a", transcriptHandoverRecord)
+		appendTranscript("session-b", transcriptHandoverRecord)
+
+		originalStat := transcriptStat
+		DeferCleanup(func() { transcriptStat = originalStat })
+		statCalls := 0
+		transcriptStat = func(path string) (os.FileInfo, error) {
+			statCalls++
+			return os.Stat(path)
+		}
+		originalBulk := bulkScanDir
+		DeferCleanup(func() { bulkScanDir = originalBulk })
+		bulkCalls := 0
+		bulkScanDir = func(ctx context.Context, dir string) ([]dirScanEntry, error) {
+			bulkCalls++
+			return bulkScanDirPlatform(ctx, dir)
+		}
+
+		armed, err := tailer.Scan(ctx)
+		Expect(err).To(BeNil())
+		Expect(armed).To(BeEmpty())
+		Expect(bulkCalls).To(Equal(2), "one bulk scan per session directory")
+		Expect(statCalls).To(Equal(0),
+			"a transcript size must come from the bulk scan, not a per-file stat")
+
+		// The armed offsets are the scanned sizes, so an appended record is
+		// still read on the next scan.
+		appendTranscript("session-a", transcriptTrigger("2026-10-05T10:00:05Z",
+			classDRefusalWatchPhraseRefusal))
 		hits, err := tailer.Scan(ctx)
 		Expect(err).To(BeNil())
 		Expect(hits).To(HaveLen(1))
