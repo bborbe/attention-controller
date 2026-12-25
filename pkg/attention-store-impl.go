@@ -78,6 +78,9 @@ func NewAttentionStore(
 		// cache keeps that from re-decoding a bucket that keeps terminal records
 		// for seven days. See pendingDeliveriesCache.
 		pendingDeliveriesCache: newPendingDeliveriesCache(),
+		// Every board read decodes the live index; the snapshot keeps that from
+		// re-decoding the same items between writes. See readSnapshotCache.
+		readSnapshot: newReadSnapshotCache(),
 		// The live-invocation claim, read inside the answer's own transaction so
 		// admission and the write cannot be split by a release or an expiry.
 		claims: libkv.NewStoreTx[string, Claim](claimBucketName),
@@ -286,6 +289,10 @@ type attentionStore struct {
 	// two-second expiry pass does not re-decode the whole bucket. See
 	// pendingDeliveriesCache.
 	pendingDeliveriesCache *pendingDeliveriesCache
+	// readSnapshot holds the decoded live-index and open-index item lists so
+	// repeated board reads between writes do not re-decode the indexes. Every
+	// committed write drops it. See readSnapshotCache.
+	readSnapshot           *readSnapshotCache
 	pendingWakes           libkv.StoreTx[string, pendingWakeRecord]
 	claims                 libkv.StoreTx[string, Claim]
 	answerClaims           libkv.StoreTx[string, AnswerClaim]
@@ -1169,66 +1176,6 @@ func (a *attentionStore) ensureDedupIndex(ctx context.Context, tx libkv.Tx) erro
 	// can never be marked built while half-populated — and a crash mid-build
 	// leaves it unset, so the next push rebuilds rather than trusting it.
 	return a.dedupIndex.Add(ctx, tx, dedupIndexMarkerKey, Item{})
-}
-
-// readOpenItems decodes the OPEN items inside a read-only transaction.
-//
-// It is readItems' open-only twin: same shape, different index. Read uses this
-// one, so the JSON API every supervisor polls never decodes an answered item —
-// the cost the answered max age bounds, and the dependence this index removes.
-func (a *attentionStore) readOpenItems(ctx context.Context) ([]storedItem, error) {
-	if err := a.ensureOpenIndex(ctx); err != nil {
-		return nil, err
-	}
-	items := make([]storedItem, 0)
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.openIndex.Map(ctx, tx, func(ctx context.Context, key string, item Item) error {
-			if key == openIndexMarkerKey {
-				return nil
-			}
-			items = append(items, storedItem{key: key, item: item})
-			return nil
-		})
-	})
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "read open items failed")
-	}
-	return items, nil
-}
-
-// readItems decodes the LIVE items inside a read-only transaction.
-//
-// It scans the live index rather than the items bucket, so what it decodes
-// tracks the live population instead of the whole store. On the census this
-// task was filed from that is ~131 items decoded to return ~46, against 12,472
-// for the same 46 — the ~270× the task exists to remove.
-//
-// It is deliberately a `View` and not an `Update`: the scan itself mutates
-// nothing, and taking a writer lock for it is what let a list read block every
-// Push behind it.
-//
-// ⚠️ The `key` it returns is the index key, which IS the item id — the same key
-// the items bucket uses — so `pruneExpired` still removes exactly the key the scan
-// enumerated, and the property `storedItem` documents is preserved rather than
-// weakened.
-func (a *attentionStore) readItems(ctx context.Context) ([]storedItem, error) {
-	if err := a.ensureLiveIndex(ctx); err != nil {
-		return nil, err
-	}
-	items := make([]storedItem, 0)
-	err := a.db.View(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		return a.liveIndex.Map(ctx, tx, func(ctx context.Context, key string, item Item) error {
-			if key == liveIndexMarkerKey {
-				return nil
-			}
-			items = append(items, storedItem{key: key, item: item})
-			return nil
-		})
-	})
-	if err != nil {
-		return nil, errors.Wrap(ctx, err, "map live index failed")
-	}
-	return items, nil
 }
 
 // pruneExpired removes the items a read classified as expired, in one short
