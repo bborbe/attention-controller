@@ -139,6 +139,37 @@ var _ = Describe("pane carrier dtach enter-never-sent path", func() {
 		Expect(writer.sends).To(HaveLen(2), "the line and one Enter")
 	})
 
+	It("does not prove non-delivery when a re-entered submit refuses after an earlier Enter", func() {
+		// dtachSubmit re-entered at attempt 1 (e.g. from dtachSubmitOwnLine) after
+		// an earlier call already sent an Enter: the per-call attempt index must
+		// not read as "no Enter was sent".
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		writer.screens = []string{dtachScreen("some other text")}
+		verdict, reason := carrier.dtachSubmit(ctx, delivery, socket, line, false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).NotTo(ContainSubstring("no Enter sent"))
+		Expect(isUncertainDelivery(reason)).To(BeTrue())
+		Expect(delivery.PendingEnterProven).To(BeFalse())
+	})
+
+	It("keeps the pending marker when the composer holds a late-drawing prefix", func() {
+		// A proven marker is not proof when the composer now holds a prefix of
+		// the line: the draft is still drawing, so the marker must stay.
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterProven = true
+		writer.screens = []string{dtachScreen(line[:len(line)/2])}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("did not type"))
+		Expect(delivery.PendingLine).NotTo(BeEmpty())
+		Expect(writer.sends).To(BeEmpty())
+	})
+
 	It("keeps the pending line uncertain after a draw timeout and never retypes", func() {
 		// The draw wait never sees the text in the composer: the line may still
 		// be in the pane, so the next attempt must stay uncertain, not clear the

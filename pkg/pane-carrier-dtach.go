@@ -160,7 +160,7 @@ func (c *paneCarrier) typeIntoDtach(
 	); verdict != "" {
 		return verdict, why
 	}
-	if verdict, why = c.dtachPendingLineVerdict(ctx, delivery, line, bare, short); verdict != "" {
+	if verdict, why = c.dtachPendingLineVerdict(ctx, delivery, line, bare, short, obs); verdict != "" {
 		return verdict, why
 	}
 	if verdict, why = dtachComposerGuard(short, obs, false, line); verdict != "" {
@@ -254,16 +254,23 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 	line string,
 	bare bool,
 	short string,
+	obs ComposerObservation,
 ) (DeliveryVerdict, string) {
 	if delivery.PendingLine != line {
 		return "", ""
 	}
 	if !bare {
+		// ⚠️ A late-drawing draft that holds a prefix of the line is NOT proof
+		// the line is gone: never clear the marker over it — fall through to
+		// dtachComposerGuard, which refuses without a socket write.
+		if _, prefix := composerPrefixLen(obs, line); prefix {
+			return "", ""
+		}
 		// ⚠️ A line this process typed and never sent an Enter for was never
 		// submitted: its absence from the composer and the transcript proves
 		// non-delivery, so the marker is cleared and the next attempt types it
 		// again instead of the answer ending as sent_unrecorded.
-		if delivery.PendingEnterProven {
+		if delivery.PendingEnterProven && !delivery.PendingEnterSent {
 			delivery.clearPending()
 			// ⚠️ The line was typed once: before typing it again, the next
 			// attempt must search the WHOLE transcript (PriorAttempt → wide tail),
@@ -457,6 +464,7 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
+	delivery.PendingEnterSent = false
 	delivery.PendingEnterProven = false
 	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
 	// no intent loses the evidence of whether Enter was sent if the process dies.
@@ -541,10 +549,10 @@ func (c *paneCarrier) dtachEnterGuard(
 		// PendingEnterProven false. An unreadable or stale composer proves
 		// nothing either.
 		_, prefix := composerPrefixLen(obs, line)
-		delivery.PendingEnterProven = attempt == 1 && ok &&
+		delivery.PendingEnterProven = attempt == 1 && !delivery.PendingEnterSent && ok &&
 			obs.State != ComposerUnknown && obs.Live && !prefix &&
 			!composerHoldsLine(obs, line)
-		if attempt == 1 {
+		if attempt == 1 && !delivery.PendingEnterSent {
 			return DeliveryRetry, "dtach session " + short + " changed before Enter " +
 				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 				") — no Enter sent, delivery uncertain"
@@ -599,6 +607,7 @@ func (c *paneCarrier) dtachSubmit(
 		if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
 			return verdict, why
 		}
+		delivery.PendingEnterSent = true
 		delivery.PendingEnterProven = false
 		if err := dd.DtachSendText(ctx, socket, "\r"); err != nil {
 			glog.V(2).Infof(

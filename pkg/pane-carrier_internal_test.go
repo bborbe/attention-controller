@@ -889,6 +889,21 @@ var _ = Describe("pane carrier", func() {
 			Expect(delivery.PendingLine).NotTo(BeEmpty())
 		})
 
+		It("does not prove non-delivery when an earlier submit call already sent an Enter", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			delivery.PendingEnterSent = true
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = "other text"
+			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).NotTo(ContainSubstring("no Enter sent"))
+			Expect(isUncertainDelivery(reason)).To(BeTrue())
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+		})
+
 		It("does not prove non-delivery when the composer holds a short prefix of the line", func() {
 			line := "Operator answer, via attention board: allow [" + storeID + "]"
 			delivery.PendingLine = line
