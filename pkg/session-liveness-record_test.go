@@ -26,12 +26,12 @@ import (
 // answered live for all three.
 var _ = Describe("session liveness from the session record", func() {
 	var (
-		ctx      context.Context
-		now      libtime.DateTime
-		window   libtime.Duration
-		records  *mocks.SessionRecordStore
-		checker  pkg.SessionLivenessChecker
-		reader   interface {
+		ctx     context.Context
+		now     libtime.DateTime
+		window  libtime.Duration
+		records *mocks.SessionRecordStore
+		checker pkg.SessionLivenessChecker
+		reader  interface {
 			Liveness(context.Context, string) pkg.SessionLiveness
 		}
 		sessions string

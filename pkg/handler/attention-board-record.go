@@ -105,13 +105,26 @@ func matchRecordQuestion(matches map[string]pkg.Item, questionID string) *pkg.It
 // answer still reaches the store item; a question with no store card gets the
 // question id as its item id.
 func recordBoardItem(read pkg.SessionRecordRead, match *pkg.Item) pkg.Item {
-	question := read.Question
-	var item pkg.Item
+	item := recordItemBase(read, match)
+	applyRecordQuestion(&item, read)
+	applyRecordTiming(&item, read, read.Question)
+	return item
+}
+
+// recordItemBase starts from the matching attention-store card when one exists,
+// else from the question id as the item id.
+func recordItemBase(read pkg.SessionRecordRead, match *pkg.Item) pkg.Item {
 	if match != nil {
-		item = *match
-	} else {
-		item = pkg.Item{ItemID: pkg.ItemID(question.ID)}
+		return *match
 	}
+	return pkg.Item{ItemID: pkg.ItemID(read.Question.ID)}
+}
+
+// applyRecordQuestion copies the record's identity and question fields onto the
+// card: the session producer, the stable question id, the operator target, the
+// answer mechanism and interrupt class, the options and the payload.
+func applyRecordQuestion(item *pkg.Item, read pkg.SessionRecordRead) {
+	question := read.Question
 	item.QuestionID = question.ID
 	if item.ProducerID == "" {
 		item.ProducerID = pkg.ProducerID(read.SessionID)
@@ -130,17 +143,7 @@ func recordBoardItem(read pkg.SessionRecordRead, match *pkg.Item) pkg.Item {
 	if question.Text != "" || item.Payload == "" {
 		item.Payload = pkg.Payload(question.Text)
 	}
-	if question.Kind == pkg.PermissionSessionRecordQuestionKind {
-		item.AnswerMechanism = pkg.PermissionAnswerMechanism
-		if item.InterruptClass == "" {
-			item.InterruptClass = pkg.InterruptClass("approve")
-		}
-	} else {
-		item.AnswerMechanism = pkg.MessageAnswerMechanism
-		if item.InterruptClass == "" {
-			item.InterruptClass = pkg.InterruptClass("pick")
-		}
-	}
+	applyRecordMechanism(item, question)
 	if len(item.Options) == 0 && len(question.Options) > 0 {
 		options := make(pkg.AnswerOptions, 0, len(question.Options))
 		for _, label := range question.Options {
@@ -148,6 +151,31 @@ func recordBoardItem(read pkg.SessionRecordRead, match *pkg.Item) pkg.Item {
 		}
 		item.Options = options
 	}
+}
+
+// applyRecordMechanism sets the answer mechanism and interrupt class from the
+// question kind: a permission prompt is a verdict, anything else a message.
+func applyRecordMechanism(item *pkg.Item, question *pkg.SessionRecordQuestion) {
+	if question.Kind == pkg.PermissionSessionRecordQuestionKind {
+		item.AnswerMechanism = pkg.PermissionAnswerMechanism
+		if item.InterruptClass == "" {
+			item.InterruptClass = pkg.InterruptClass("approve")
+		}
+		return
+	}
+	item.AnswerMechanism = pkg.MessageAnswerMechanism
+	if item.InterruptClass == "" {
+		item.InterruptClass = pkg.InterruptClass("pick")
+	}
+}
+
+// applyRecordTiming fills the arrival and ask timestamps from the question's
+// open time (or the record's observed time) when the card carries none.
+func applyRecordTiming(
+	item *pkg.Item,
+	read pkg.SessionRecordRead,
+	question *pkg.SessionRecordQuestion,
+) {
 	if item.CreatedAt.Time().IsZero() {
 		openedAt := read.ObservedAt
 		if question.OpenedAt != nil {
@@ -163,5 +191,4 @@ func recordBoardItem(read pkg.SessionRecordRead, match *pkg.Item) pkg.Item {
 		askedAt := *question.OpenedAt
 		item.AskedAt = &askedAt
 	}
-	return item
 }

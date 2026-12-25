@@ -195,35 +195,6 @@ func newBoardRow(
 	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) boardRow {
-	return newBoardRowWithRecord(
-		ctx,
-		item,
-		provenance,
-		delivery,
-		pending,
-		claim,
-		nil,
-		speak,
-		vaultName,
-		lookup,
-		pages,
-	)
-}
-
-// newBoardRowWithRecord is newBoardRow with the record-derived card info.
-func newBoardRowWithRecord(
-	ctx context.Context,
-	item pkg.Item,
-	provenance pkg.Provenance,
-	delivery *pkg.DeliveryReport,
-	pending *pkg.PendingDelivery,
-	claim *pkg.Claim,
-	record *recordCardInfo,
-	speak bool,
-	vaultName string,
-	lookup SubjectPageLookup,
-	pages *pkg.SessionPageIndex,
-) boardRow {
 	subjectName, subjectPath := resolveSubject(ctx, vaultName, lookup, item)
 	return newBoardRowWithSubject(
 		item,
@@ -231,7 +202,7 @@ func newBoardRowWithRecord(
 		delivery,
 		pending,
 		claim,
-		record,
+		nil,
 		speak,
 		vaultName,
 		subjectName,

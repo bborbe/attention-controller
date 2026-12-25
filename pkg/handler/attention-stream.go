@@ -561,19 +561,19 @@ func (a *attentionStreamHandler) render(
 				continue
 			}
 		}
-		row := newBoardRowWithRecord(
+		row := newBoardRow(
 			ctx,
 			item,
 			input.provenance,
 			input.report,
 			input.pending,
 			input.claim,
-			record,
 			a.speakEnabled,
 			a.vaultName,
 			a.subjectLookup,
 			pages,
 		)
+		row.Record = record
 		view, err := json.Marshal(pkg.BoardItem{Item: item, Board: newBoardView(row)})
 		if err != nil {
 			return renderedBoard{}, errors.Wrap(ctx, err, "render row failed")

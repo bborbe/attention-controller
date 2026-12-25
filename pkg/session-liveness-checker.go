@@ -94,7 +94,6 @@ const (
 	ExitedSessionLiveness SessionLiveness = "exited"
 )
 
-
 // NewSessionLivenessChecker creates a checker reading the given registry
 // directory.
 func NewSessionLivenessChecker(sessionsDir string) SessionLivenessChecker {
@@ -275,21 +274,8 @@ func (s *sessionLivenessChecker) Liveness(
 	if sessionID == "" {
 		return UnknownSessionLiveness
 	}
-	if s.records != nil && s.recordProjector != nil {
-		record, ok, err := s.records.Get(ctx, sessionID)
-		if err != nil {
-			return UnknownSessionLiveness
-		}
-		if ok {
-			read := s.recordProjector.Project(record)
-			if read.Activity == ExitedSessionRecordActivity {
-				return ExitedSessionLiveness
-			}
-			if !read.Live {
-				return UnknownSessionLiveness
-			}
-			return LiveSessionLiveness
-		}
+	if verdict, ok := s.livenessFromRecord(ctx, sessionID); ok {
+		return verdict
 	}
 	ids, readable := s.LiveSessions(ctx)
 	if !readable {
@@ -314,6 +300,33 @@ func (s *sessionLivenessChecker) Liveness(
 		return LiveSessionLiveness
 	}
 	return ExitedSessionLiveness
+}
+
+// livenessFromRecord answers the liveness verdict from the session record when
+// a record exists. ok is false when no record store is wired or the session has
+// no record, so the caller falls back to the registry listing.
+func (s *sessionLivenessChecker) livenessFromRecord(
+	ctx context.Context,
+	sessionID string,
+) (SessionLiveness, bool) {
+	if s.records == nil || s.recordProjector == nil {
+		return UnknownSessionLiveness, false
+	}
+	record, ok, err := s.records.Get(ctx, sessionID)
+	if err != nil {
+		return UnknownSessionLiveness, true
+	}
+	if !ok {
+		return UnknownSessionLiveness, false
+	}
+	read := s.recordProjector.Project(record)
+	if read.Activity == ExitedSessionRecordActivity {
+		return ExitedSessionLiveness, true
+	}
+	if !read.Live {
+		return UnknownSessionLiveness, true
+	}
+	return LiveSessionLiveness, true
 }
 
 // PositivelyLive reports whether the registry PROVES the session live: the

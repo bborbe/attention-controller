@@ -833,22 +833,6 @@ func (a *application) sessionLivenessChecker(
 	}
 }
 
-// attachSessionRecordsToLiveness gives the liveness checker the session records
-// so its read is served from them. A checker that does not accept records (the
-// always-live cluster checker) is left as it is.
-func (a *application) attachSessionRecordsToLiveness(
-	checker pkg.SessionLivenessChecker,
-	records pkg.SessionRecordStore,
-	projector pkg.SessionRecordProjector,
-) {
-	setter, ok := checker.(interface {
-		SetSessionRecords(pkg.SessionRecordStore, pkg.SessionRecordProjector)
-	})
-	if ok {
-		setter.SetSessionRecords(records, projector)
-	}
-}
-
 // defaultSessionsDir resolves ~/.claude/sessions.
 func defaultSessionsDir(ctx context.Context) (string, error) {
 	home, err := os.UserHomeDir()
@@ -1240,17 +1224,10 @@ func (a *application) createHTTPServer(
 		// The session stores are built before the board routes: the board's
 		// session-question cards and its stream render them from the session
 		// records, and the liveness read consults them too.
-		heartbeat, records, window, err := a.addSessionSurfaces(
-			ctx, router, deps.childTokens, notifier,
+		heartbeat, records, window, err := a.registerBoardWithSessionSurfaces(
+			ctx, router, deps, provenance, buildIdentity, notifier, livenessChecker,
 		)
 		if err != nil {
-			return err
-		}
-		recordProjector := pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window)
-		a.attachSessionRecordsToLiveness(livenessChecker, records, recordProjector)
-		if err := a.registerBoardRoutes(
-			ctx, router, deps, provenance, buildIdentity, records, recordProjector,
-		); err != nil {
 			return err
 		}
 
