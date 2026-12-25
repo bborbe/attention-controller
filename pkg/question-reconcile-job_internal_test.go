@@ -19,6 +19,18 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// failOpenLiveness is IsLive=true (fail-open) while PositivelyLive reports the
+// scripted answer, modelling an unreadable registry.
+type failOpenLiveness struct {
+	positively bool
+}
+
+func (l failOpenLiveness) IsLive(_ context.Context, _ string) bool { return true }
+
+func (l failOpenLiveness) PositivelyLive(_ context.Context, _ string) bool {
+	return l.positively
+}
+
 // recordingReconcileStore records the reconciler's closes instead of performing
 // them, so a spec asserts the DECISION without a store round-trip.
 type recordingReconcileStore struct {
@@ -489,6 +501,27 @@ var _ = Describe("questionReconcileJob", func() {
 		Expect(store.closedUndelivered).To(HaveKeyWithValue(
 			ItemID("card-1"), QuestionClosedCloseReason,
 		), "an unclaimed pointer answer ends failed_closed at the fallback bound")
+	})
+
+	// ⚠️ IsLive is fail-open: a liveness answer that is not PROVEN live must
+	// leave the card to the session-ended wait, not close it at the 2 h fallback.
+	It("does not close a pointer-ready held card when liveness is not positively proven", func() {
+		writeRecord(permissionRecord("tu-1"))
+		card := openCard("tu-1")
+		answeredAt := writeClock.Now().Add(
+			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
+		)
+		card.AnsweredAt = &answeredAt
+		card.AnswerID = AnswerID("answer-1")
+		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+		store.board = Items{card}
+		unprovenJob := job(writeClock)
+		unprovenJob.liveness = failOpenLiveness{positively: false}
+
+		unprovenJob.cycle(ctx)
+
+		Expect(store.closedUndelivered).To(BeEmpty(),
+			"fail-open liveness is not proof the session is live")
 	})
 
 	// ⚠️ The fallback close refuses atomically when the pointer route holds a

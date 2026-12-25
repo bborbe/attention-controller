@@ -882,10 +882,26 @@ var _ = Describe("pane carrier", func() {
 			writer.flipLine = "other text"
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(verdict).To(Equal(DeliveryRetry))
-			Expect(reason).To(ContainSubstring("no Enter sent"))
-			Expect(delivery.PendingEnterProven).To(BeFalse(),
-				"an Enter was already sent — the answer may be in the session")
+			Expect(reason).NotTo(ContainSubstring("no Enter sent"),
+				"an Enter was already sent — never a safe-non-delivery marker")
+			Expect(isUncertainDelivery(reason)).To(BeTrue())
+			Expect(delivery.PendingEnterProven).To(BeFalse())
 			Expect(delivery.PendingLine).NotTo(BeEmpty())
+		})
+
+		It("does not prove non-delivery when the composer holds a short prefix of the line", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			// A short draft is the line still drawing: clearing and retyping it
+			// would duplicate the text.
+			writer.composer[7] = ComposerBusy
+			writer.composerLine[7] = line[:len(line)/2]
+			verdict, reason := carrier.submit(ctx, delivery, 7, line, false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(reason).To(ContainSubstring("no Enter sent"))
+			Expect(delivery.PendingEnterProven).To(BeFalse())
 		})
 
 		It("stays uncertain when the composer is unreadable at the Enter guard", func() {

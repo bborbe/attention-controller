@@ -131,7 +131,9 @@ var _ = Describe("pane carrier dtach enter-never-sent path", func() {
 		}
 		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
 		Expect(verdict).To(Equal(DeliveryRetry))
-		Expect(reason).To(ContainSubstring("no Enter sent"))
+		Expect(reason).NotTo(ContainSubstring("no Enter sent"),
+			"an Enter was already sent — never a safe-non-delivery marker")
+		Expect(isUncertainDelivery(reason)).To(BeTrue())
 		Expect(delivery.PendingEnterProven).To(BeFalse())
 		Expect(delivery.PendingLine).NotTo(BeEmpty())
 		Expect(writer.sends).To(HaveLen(2), "the line and one Enter")

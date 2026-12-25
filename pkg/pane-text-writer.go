@@ -467,9 +467,11 @@ func composerRows(lines []string, composerAt int) []string {
 // spaces and non-breaking spaces (U+00A0).
 const composerPadding = " \u00a0"
 
-// composerHintPrefix is the leading text of the TUI's own mode hint rows,
-// e.g. `⏵⏵ auto mode on (shift+tab to cycle)`.
-const composerHintPrefix = "⏵⏵ auto mode on"
+// composerHintPrefix is the leading text of the TUI's own mode hint rows
+// (`⏵⏵ auto mode on (shift+tab to cycle)`, `⏵⏵ accept edits on`, `⏵⏵ plan mode
+// on`, `⏵⏵ bypass permissions on`): the glyph pair and its space. A draft
+// continuation never starts with the double-glyph prompt.
+const composerHintPrefix = "⏵⏵ "
 
 // isComposerHintRow reports whether a row is one of the TUI's own hint rows.
 func isComposerHintRow(row string) bool {

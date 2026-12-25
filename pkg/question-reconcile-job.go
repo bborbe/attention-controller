@@ -546,11 +546,11 @@ func (j *questionReconcileJob) reconcilePointerFallback(
 	) {
 		return false, false
 	}
-	if j.liveness != nil {
-		sessionID := itemSessionIDOf(item)
-		if sessionID == "" || !j.liveness.IsLive(ctx, sessionID) {
-			return false, false
-		}
+	// ⚠️ IsLive is fail-open (an unreadable registry reads as live): the fallback
+	// must close only a session PROVEN live. An unknown liveness leaves the card
+	// to the session-ended wait (positivelyLive is false for unknown).
+	if j.liveness != nil && !j.positivelyLive(ctx, item) {
+		return false, false
 	}
 	if j.clock.Now().Time().Before(
 		item.AnsweredAt.Time().Add(PointerDeliveryFallback),
