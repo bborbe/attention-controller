@@ -19,7 +19,7 @@ type AutoCompactSink struct {
 }
 
 // NewAutoCompactSink creates the crossing sink over the auto-compact book.
-func NewAutoCompactSink(book *AutoCompactBook) *AutoCompactSink {
+func NewAutoCompactSink(book *AutoCompactBook) ContextCrossingSink {
 	return &AutoCompactSink{book: book}
 }
 

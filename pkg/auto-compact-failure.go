@@ -42,17 +42,17 @@ func NewStoreAutoCompactFailureNotifier(
 	scope GoalScope,
 	liveness SessionLivenessChecker,
 ) AutoCompactFailureNotifier {
-	return &storeAutoCompactFailureNotifier{store: store, scope: scope, liveness: liveness}
+	return &autoCompactFailureNotifier{store: store, scope: scope, liveness: liveness}
 }
 
-type storeAutoCompactFailureNotifier struct {
+type autoCompactFailureNotifier struct {
 	store    AttentionStore
 	scope    GoalScope
 	liveness SessionLivenessChecker
 }
 
 // Notify pushes the failure card for the session.
-func (n *storeAutoCompactFailureNotifier) Notify(
+func (n *autoCompactFailureNotifier) Notify(
 	ctx context.Context,
 	sessionID string,
 	reason string,
@@ -95,7 +95,7 @@ func (n *storeAutoCompactFailureNotifier) Notify(
 // task goal (`GoalScope.GoalOwner`), else the manager stamped on the topic page
 // that declares that goal. Liveness is read here because SC4 asks whether a
 // manager is live NOW, not whether one is structurally stamped.
-func (n *storeAutoCompactFailureNotifier) liveOwnerManager(
+func (n *autoCompactFailureNotifier) liveOwnerManager(
 	ctx context.Context,
 	sessionID string,
 ) string {
@@ -116,7 +116,7 @@ func (n *storeAutoCompactFailureNotifier) liveOwnerManager(
 // topicManager returns the manager session stamped on the topic page that
 // declares the session's goal, or "" when the topic or its stamp cannot be
 // resolved.
-func (n *storeAutoCompactFailureNotifier) topicManager(
+func (n *autoCompactFailureNotifier) topicManager(
 	sessionID string,
 ) string {
 	goal, _, ok := n.scope.Subject(sessionID)
