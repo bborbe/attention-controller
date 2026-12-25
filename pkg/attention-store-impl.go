@@ -418,6 +418,16 @@ func (a *attentionStore) Push(ctx context.Context, request PushRequest) (*Item, 
 	// `updateExistingIfLive` consumes the same resolution — one read, both paths.
 	createdAt := a.currentDateTimeGetter.Now()
 	target, escalateAt, routingReason := a.resolveTarget(ctx, request, createdAt)
+	// ⚠️ A cancelled context must not mint a card. A permission card whose
+	// classifier call was cut short by shutdown (the deploy's SIGTERM cancels
+	// ctx) resolves to the operator fail-closed target; writing it would leave a
+	// manager-rated card on the operator, and a later dedup re-push cannot lower
+	// it (`updateExistingIfLive` is raise-only). Returning the error instead
+	// leaves the ingest record unconsumed, so the next process re-ingests it and
+	// creates the card with the right target.
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Wrap(ctx, err, "push aborted: context done")
+	}
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		// ⚠️ FIRST, before `updateExistingIfLive`, because that is what reads the
