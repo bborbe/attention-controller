@@ -297,4 +297,45 @@ esac`,
 			marker,
 		).NotTo(BeAnExistingFile(), "a non-permission class never reaches the classifier")
 	})
+
+	// A deploy's SIGTERM cancels the push context while the classifier call is in
+	// flight; the failed classification would otherwise mint an operator-target
+	// card that a later dedup re-push cannot lower (updateExistingIfLive is
+	// raise-only). The push must fail so the ingest record stays unconsumed and
+	// the next process re-ingests it.
+	It(
+		"does not mint an operator card when the context is cancelled during classification",
+		func() {
+			cancelCtx, cancel := context.WithCancel(ctx)
+			store := newStore(&cancellingTierer{cancel: cancel})
+
+			_, err := store.Push(cancelCtx, pkg.PushRequest{
+				ProducerID:      worker,
+				ProducerKind:    pkg.SessionProducerKind,
+				LivenessRef:     pkg.LivenessRef("session:" + worker),
+				DedupKey:        "dedup-cancelled-classification",
+				InterruptClass:  "permission",
+				Payload:         pkg.Payload("Bash: ls -la"),
+				AnswerMechanism: pkg.PermissionAnswerMechanism,
+			})
+			Expect(err).To(HaveOccurred())
+
+			items, err := store.Read(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(
+				items,
+			).To(BeEmpty(), "a cancelled classification must not write an operator card")
+		},
+	)
 })
+
+// cancellingTierer cancels the push context and fails, as a shutdown-interrupted
+// classifier call does.
+type cancellingTierer struct {
+	cancel context.CancelFunc
+}
+
+func (t *cancellingTierer) ClassifyPayload(_ context.Context, _ string) (string, error) {
+	t.cancel()
+	return "", context.Canceled
+}
