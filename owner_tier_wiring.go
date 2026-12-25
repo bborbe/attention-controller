@@ -31,14 +31,15 @@ func ownerTierStoreOption(
 			sessionLedger,
 			pkg.NewGoalScope(ctx, pages, tasks),
 			sessionRecords,
+			ownerTierFleetRegistry(),
 		),
 	)
 }
 
-// ownerTierFleetRegistry returns the Fleet Manager registry the ingest sink's
-// producer-kind resolver and the wake job read, or nil when home cannot be
-// resolved. The store's target resolver reads role and owner from the session
-// record instead.
+// ownerTierFleetRegistry returns the Fleet Manager registry the store's
+// absent-record fallback, the ingest sink's producer-kind resolver and the wake
+// job read, or nil when home cannot be resolved. A present session record is
+// the authority; the registry is consulted only when a session has no record.
 //
 // ⚠️ It resolves the SAME directory as the wake job
 // (`~/.claude/state/worker-manager`), so the session the sink recognises as the

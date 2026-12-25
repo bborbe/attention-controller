@@ -937,6 +937,87 @@ var _ = Describe("OwnerTier reads the session record", func() {
 		})
 		Expect(output).To(ContainSubstring("action=owner_tier_ledger_unreadable"))
 	})
+
+	It("reports the ledger read error even when the record names a non-operator target", func() {
+		ledger.ListReturns(nil, errors.New("ledger down"))
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Record Goal"),
+		))
+		reasoner, ok := tiers.(pkg.OwnershipReasoner)
+		Expect(ok).To(BeTrue())
+
+		target, resolved, reason := reasoner.OwnerTierReason(ctx, "w-1", "")
+		Expect(resolved).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:Record Goal")))
+		Expect(reason).To(Equal(pkg.RoutingReasonOwnershipLedgerError))
+	})
+})
+
+var _ = Describe("NextTier with an absent record", func() {
+	var (
+		ctx    context.Context
+		ledger *mocks.SessionLedgerStore
+	)
+	BeforeEach(func() {
+		ctx = context.Background()
+		ledger = &mocks.SessionLedgerStore{}
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+	})
+
+	nextTierOf := func(tiers pkg.OwnerTier) interface {
+		NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
+	} {
+		aware, ok := tiers.(interface {
+			NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
+		})
+		Expect(ok).To(BeTrue(), "the concrete owner tier must implement NextTier")
+		return aware
+	}
+
+	It("lifts a manager's own-tier card via the vault check when the record is absent", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{
+				subjects: map[string]stubSubject{"mgr-1": {goal: "G", ok: true}},
+			},
+			managers: map[string][]pkg.Target{"mgr-1": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith())
+
+		next, lifted := nextTierOf(tiers).NextTier(ctx, "mgr-1", pkg.Target("goal:G"))
+		Expect(lifted).To(BeTrue())
+		Expect(next).To(Equal(pkg.Target("topic:T")))
+	})
+
+	It("does not lift a worker's card when the record is absent", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{
+				subjects: map[string]stubSubject{"w-1": {goal: "G", ok: true}},
+			},
+			managers: map[string][]pkg.Target{},
+			topics:   map[string]string{"G": "T"},
+		}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith())
+
+		_, lifted := nextTierOf(tiers).NextTier(ctx, "w-1", pkg.Target("goal:G"))
+		Expect(lifted).To(BeFalse())
+	})
+
+	It("lifts a fleet manager's fleet-target card via the registry when the record is absent", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{}},
+			managers:      map[string][]pkg.Target{},
+			topics:        map[string]string{},
+		}
+		tiers := pkg.NewOwnerTier(
+			ledger, scope, sessionRecordStoreWith(),
+			fleetRegistry{sessions: []string{"fleet-mgr"}},
+		)
+
+		next, lifted := nextTierOf(tiers).NextTier(ctx, "fleet-mgr", pkg.FleetTarget)
+		Expect(lifted).To(BeTrue())
+		Expect(next).To(Equal(pkg.OperatorTarget))
+	})
 })
 
 // incompleteLines returns the log lines naming an incomplete record.
