@@ -82,6 +82,15 @@ func answeredIndexWorthy(item Item) bool {
 	return item.AnsweredAt != nil
 }
 
+// answeredAskWorthy reports whether an item's answer settles its ASK for good.
+//
+// ⚠️ The grouped undelivered-answer notice is the exception: its key is constant
+// and its text names only counts, so a later notice about OTHER answers reads
+// the same as an acknowledged one and would be withheld as its repeat.
+func answeredAskWorthy(item Item) bool {
+	return answeredIndexWorthy(item) && !groupedUndeliveredNotice(item)
+}
+
 // reconcileAnsweredIndex records the item's ask when it has been answered.
 //
 // ⚠️ It only ever ADDS, unlike every other reconcile. A re-raise of the same
@@ -95,7 +104,7 @@ func (a *attentionStore) reconcileAnsweredIndex(
 	tx libkv.Tx,
 	item Item,
 ) error {
-	if !answeredIndexWorthy(item) {
+	if !answeredAskWorthy(item) {
 		return nil
 	}
 	if err := a.answeredIndex.Add(ctx, tx, askIdentity(item), item); err != nil {
@@ -142,7 +151,7 @@ func (a *attentionStore) ensureAnsweredIndexTx(ctx context.Context, tx libkv.Tx)
 		a.answeredIndex,
 		answeredIndexMarkerKey,
 		"answered",
-		answeredIndexWorthy,
+		answeredAskWorthy,
 		answeredIndexKey,
 	); err != nil {
 		return err

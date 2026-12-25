@@ -637,6 +637,7 @@ func (a *application) createAttentionStore(
 	options = append(
 		options,
 		pkg.WithSessionPaneLookup(pkg.NewLedgerSessionPaneLookup(sessionLedger)),
+		pkg.WithSessionEndLookup(pkg.NewLedgerSessionEndLookup(sessionLedger)),
 		pkg.WithPaneLister(pkg.NewPaneClient(a.AttentionWrapperURL)),
 	)
 	// ⚠️ The Decision Record writer is attached only when a vault is configured.

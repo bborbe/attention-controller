@@ -735,6 +735,11 @@ export interface Item {
    */
   session_returned_at?: any /* libtime.DateTime */;
   /**
+   * UndeliveredMembers are the undelivered answers this card reports. Written
+   * by the store, and present only on its grouped undelivered-answer notice.
+   */
+  undelivered_members?: UndeliveredMembers;
+  /**
    * AnswerID is the immutable identity of the item's current answer
    * generation. It is generated in the same write that stamps AnsweredAt and
    * is kept unchanged through every delivery retry and transport; a revised
@@ -1527,6 +1532,11 @@ export const WorkerExitedCloseReason: CloseReason = "worker_exited";
  */
 export const AnswerDeliveredCloseReason: CloseReason = "answer_delivered";
 /**
+ * NoticeGroupedCloseReason is a per-item undelivered-answer notice retired
+ * because one grouped notice reports every undelivered answer.
+ */
+export const NoticeGroupedCloseReason: CloseReason = "notice_grouped";
+/**
  * CloseReasons is a collection of CloseReason.
  */
 export type CloseReasons = CloseReason[];
@@ -1737,6 +1747,62 @@ export const ElevatedRisk: Risk = "risk";
  * Risks is a collection of Risk.
  */
 export type Risks = Risk[];
+
+//////////
+// source: undelivered-member.go
+
+/**
+ * UndeliveredStage is where one undelivered answer stands on the grouped notice.
+ */
+export type UndeliveredStage = string;
+/**
+ * KeptUndeliveredStage is an answer still kept for its ended session: the
+ * card is open and the answer is delivered when the session starts again.
+ */
+export const KeptUndeliveredStage: UndeliveredStage = "kept";
+/**
+ * LostUndeliveredStage is an answer that did not arrive: its card closed.
+ */
+export const LostUndeliveredStage: UndeliveredStage = "lost";
+/**
+ * UndeliveredMember is one undelivered answer the grouped notice reports.
+ * ⚠️ It carries what the notice text needs, so a membership change renders the
+ * text again without reading every member's card. It never carries the answer.
+ */
+export interface UndeliveredMember {
+  /**
+   * ItemID is the card whose answer did not reach its session.
+   */
+  item_id: ItemID;
+  /**
+   * Stage is whether the answer is still kept or lost.
+   */
+  stage: UndeliveredStage;
+  /**
+   * SessionID is the asking session.
+   */
+  session_id: string;
+  /**
+   * Question is the question in short.
+   */
+  question: string;
+  /**
+   * Reason is why the question counts as ended.
+   */
+  reason?: CloseReason;
+  /**
+   * LastRefusal is the last delivery refusal that held the answer.
+   */
+  last_refusal?: string;
+  /**
+   * ClosesAt is when a kept card closes, or when a lost one closed.
+   */
+  closes_at: any /* libtime.DateTime */;
+}
+/**
+ * UndeliveredMembers is a collection of UndeliveredMember.
+ */
+export type UndeliveredMembers = UndeliveredMember[];
 
 //////////
 // source: worker-mode.go

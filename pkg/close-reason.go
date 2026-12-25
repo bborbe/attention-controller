@@ -56,6 +56,9 @@ const (
 	// because the held answer was delivered — the loss the notice warned about
 	// did not happen.
 	AnswerDeliveredCloseReason CloseReason = "answer_delivered"
+	// NoticeGroupedCloseReason is a per-item undelivered-answer notice retired
+	// because one grouped notice reports every undelivered answer.
+	NoticeGroupedCloseReason CloseReason = "notice_grouped"
 )
 
 // CloseReasons is a collection of CloseReason.
@@ -71,6 +74,7 @@ var AvailableCloseReasons = CloseReasons{
 	GateEndedCloseReason,
 	WorkerExitedCloseReason,
 	AnswerDeliveredCloseReason,
+	NoticeGroupedCloseReason,
 }
 
 // String returns the close reason as a string.

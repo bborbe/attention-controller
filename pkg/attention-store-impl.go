@@ -97,6 +97,9 @@ func NewAttentionStore(
 		wakeEvents: libkv.NewStoreTx[string, WakeEvent](
 			wakeEventBucketName,
 		),
+		storeMarkers: libkv.NewStoreTx[string, storeMarker](
+			storeMarkerBucketName,
+		),
 		db:                     db,
 		itemIDGenerator:        itemIDGenerator,
 		sessionLivenessChecker: sessionLivenessChecker,
@@ -323,6 +326,14 @@ type attentionStore struct {
 	// no undelivered notice is raised for an answer that did arrive by another
 	// route. Nil skips the check.
 	transcriptLineReader TranscriptReader
+	// sessionEndLookup answers when a held card's session really ended. Nil
+	// starts the session-ended wait at the first sighting.
+	sessionEndLookup SessionEndLookup
+	// storeMarkers holds one-time facts about the store. See ensureNoticeCutoff.
+	storeMarkers libkv.StoreTx[string, storeMarker]
+	// undeliveredNoticesPrepared ends PrepareUndeliveredNotices' one run per
+	// process.
+	undeliveredNoticesPrepared atomic.Bool
 	// paneLister resolves the panes on this host, so a reopen can tell whether
 	// the card's target pane still exists. Nil means the question cannot be
 	// asked, and a reopen then behaves exactly as it did before this field.
