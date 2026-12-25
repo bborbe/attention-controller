@@ -104,6 +104,59 @@ var _ = Describe("attemptCountsCache invalidation by close writers", func() {
 		)
 	})
 
+	It("folds a committed count write and removal into the cache with no read transaction", func() {
+		raw, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(raw.Close()).To(BeNil())
+		})
+		db := &countingTxnDB{DB: raw}
+		countStore := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			alwaysLiveChecker{},
+			clock,
+			libtime.Duration(15*60*1e9),
+		)
+		pushed, err := countStore.Push(ctx, PushRequest{
+			ProducerID:      ProducerID(sessionID),
+			ProducerKind:    SessionProducerKind,
+			LivenessRef:     LivenessRef("session:" + sessionID),
+			DedupKey:        "attempt-counts-cache-delta",
+			InterruptClass:  "pick",
+			Payload:         "delta spec",
+			AnswerMechanism: MessageAnswerMechanism,
+			Options: AnswerOptions{
+				{Label: "yes", Recommended: true},
+				{Label: "no"},
+			},
+		})
+		Expect(err).To(BeNil())
+
+		// Prime the cache, then write a count: the delta is applied, no View.
+		_, err = countStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		views := db.views
+		_, err = countStore.RecordAttemptCount(ctx, pushed.ItemID, DeliveryRetry, "first")
+		Expect(err).To(BeNil())
+		counts, err := countStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(db.views).To(Equal(views),
+			"a committed count write is folded into the cached map with no read transaction")
+		Expect(counts[pushed.ItemID].Count).To(Equal(1))
+
+		// A removal (the park clear removes the count) is applied the same way.
+		_, err = countStore.RecordAttemptCount(ctx, pushed.ItemID, DeliveryRetry, "second")
+		Expect(err).To(BeNil())
+		views = db.views
+		Expect(countStore.ClearDeliveryPark(ctx, pushed.ItemID)).To(BeNil())
+		after, err := countStore.DeliveryAttemptCounts(ctx)
+		Expect(err).To(BeNil())
+		Expect(db.views).To(Equal(views),
+			"a committed count removal is folded into the cached map with no read transaction")
+		Expect(after).NotTo(HaveKey(pushed.ItemID))
+	})
+
 	It("reflects the operator-dismissal close writer's new reason on the next read", func() {
 		gate, err := store.Push(ctx, PushRequest{
 			ProducerID:      ProducerID(sessionID),

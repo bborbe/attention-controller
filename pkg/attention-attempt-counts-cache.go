@@ -5,7 +5,11 @@
 package pkg
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
+
+	libkv "github.com/bborbe/kv"
 )
 
 // attemptCountsCache serves the delivery-attempt population the watcher reads on
@@ -84,4 +88,90 @@ func (c *attemptCountsCache) invalidate() {
 	defer c.mu.Unlock()
 	c.gen++
 	c.current = nil
+}
+
+// attemptCountDelta is one attempt-count write a committed transaction made: a
+// key and its new count, or a nil count for a removal.
+type attemptCountDelta struct {
+	key   string
+	count *DeliveryAttemptCount
+}
+
+// apply folds a committed transaction's attempt-count writes into the cached
+// population instead of dropping it, so the next read opens no read transaction
+// and decodes no record. The bucket grows with every card ever attempted, so
+// the rebuild it replaces grew without bound.
+//
+// ⚠️ The published map is immutable, so the delta is applied to a copy and the
+// copy is published: a reader holding the previous map is unaffected. A nil
+// cache (never read yet) stays nil — the next read rebuilds it from the store.
+// The generation advances either way, so a rebuild that started before this
+// write never stores its pre-write map.
+func (c *attemptCountsCache) apply(deltas []attemptCountDelta) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if c.current == nil {
+		return
+	}
+	next := make(map[ItemID]DeliveryAttemptCount, len(c.current)+len(deltas))
+	for id, count := range c.current {
+		next[id] = count
+	}
+	for _, delta := range deltas {
+		id := ItemID(delta.key)
+		if delta.count == nil {
+			delete(next, id)
+			continue
+		}
+		next[id] = *delta.count
+	}
+	c.current = next
+}
+
+// trackedAttemptCounts wraps the attempt-count store so a write marks the cache
+// dirty and records its delta, which the commit hook folds into the cached
+// population once the transaction commits.
+type trackedAttemptCounts struct {
+	libkv.StoreTx[string, DeliveryAttemptCount]
+	dirty atomic.Bool
+	// deltas records the attempt-count writes of the transaction in flight. It
+	// is written and consumed under the commitHookDB's Update mutex (the hook
+	// runs before the next Update can start), so no lock of its own is needed.
+	deltas []attemptCountDelta
+}
+
+func newTrackedAttemptCounts() *trackedAttemptCounts {
+	return &trackedAttemptCounts{
+		StoreTx: libkv.NewStoreTx[string, DeliveryAttemptCount](deliveryAttemptCountBucketName),
+	}
+}
+
+func (t *trackedAttemptCounts) Add(
+	ctx context.Context,
+	tx libkv.Tx,
+	key string,
+	count DeliveryAttemptCount,
+) error {
+	t.dirty.Store(true)
+	copied := count
+	t.deltas = append(t.deltas, attemptCountDelta{key: key, count: &copied})
+	return t.StoreTx.Add(ctx, tx, key, count)
+}
+
+func (t *trackedAttemptCounts) Remove(
+	ctx context.Context,
+	tx libkv.Tx,
+	key string,
+) error {
+	t.dirty.Store(true)
+	t.deltas = append(t.deltas, attemptCountDelta{key: key})
+	return t.StoreTx.Remove(ctx, tx, key)
+}
+
+// takeDeltas returns and clears the transaction's recorded deltas.
+func (t *trackedAttemptCounts) takeDeltas() []attemptCountDelta {
+	deltas := t.deltas
+	t.deltas = nil
+	return deltas
 }

@@ -238,11 +238,23 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 }
 
 // forgetState drops the cached in-memory state so the next scan reloads it
-// from disk.
+// from disk, and drops the confirm cache with it: the confirm walk may have
+// advanced past the persisted offsets, so the next confirm must rebuild the
+// two-turn window from the persisted state and re-report any hit the failed
+// save did not persist.
 func (t *transcriptPhraseTailer) forgetState() {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
 	t.state = nil
+	t.clearConfirmCache()
+}
+
+// clearConfirmCache drops every cached confirm position so the next confirm
+// rebuilds the two-turn window from the persisted state.
+func (t *transcriptPhraseTailer) clearConfirmCache() {
+	t.confirmMu.Lock()
+	defer t.confirmMu.Unlock()
+	t.confirmCache = map[string]transcriptConfirmCacheEntry{}
 }
 
 // loadState returns the watch state, re-reading the state file only when its
@@ -260,6 +272,10 @@ func (t *transcriptPhraseTailer) loadState(
 	if err != nil {
 		return nil, err
 	}
+	// The state was reloaded from disk (or never loaded): the confirm cache may
+	// be ahead of the persisted offsets, so rebuild the confirm walks from the
+	// persisted state rather than skipping the bytes it has not accounted for.
+	t.clearConfirmCache()
 	t.state = state
 	t.stateStamp = stamp
 	return state, nil
@@ -358,8 +374,8 @@ func (t *transcriptPhraseTailer) scanFile(
 // The walk resumes from the offset and two-turn window the previous confirm
 // left for this transcript, so an appended window costs only the bytes added
 // since then. The first confirm for a transcript, and any confirm after the
-// file shrank or the window starts before the cached offset, still walks from
-// byte zero to rebuild the window.
+// file shrank (or after a scan that restarted at zero), still walks from byte
+// zero to rebuild the window.
 //
 // The four discriminators, all required:
 //
@@ -405,8 +421,17 @@ func (t *transcriptPhraseTailer) confirm(
 }
 
 // confirmStart returns the offset and two-turn window a confirm resumes from:
-// the cached position when the new window starts at or after it, otherwise the
-// start of the file with an empty window.
+// the cached position when the transcript still holds at least that many bytes,
+// otherwise the start of the file with an empty window.
+//
+// ⚠️ A cached offset AHEAD of the scan window's start (minOffset) is NOT a
+// reason to restart: the scan reads the appended window and the confirm then
+// walks the file to EOF, so a transcript that grew between those two reads
+// leaves the confirm ahead of the next scan's start offset. Restarting from zero
+// there re-walked the whole file on every confirm — a 1 GB transcript cost about
+// a second per cycle. Transcripts are append-only, so the cached window stays
+// valid unless the file shrank below the cached offset (or the scan itself
+// restarted at zero, which is how a truncation surfaces).
 func (t *transcriptPhraseTailer) confirmStart(
 	path string,
 	minOffset int64,
@@ -415,7 +440,10 @@ func (t *transcriptPhraseTailer) confirmStart(
 	t.confirmMu.Lock()
 	entry, found := t.confirmCache[path]
 	t.confirmMu.Unlock()
-	if !found || entry.offset <= 0 || entry.offset > minOffset {
+	if !found || entry.offset <= 0 {
+		return 0, progress
+	}
+	if minOffset == 0 || transcriptSize(path) < entry.offset {
 		return 0, progress
 	}
 	resumed := entry.progress
