@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.181.4
 
 - perf: **three remaining attention-controller CPU costs cut: the transcript phrase tailer no longer re-walks a whole transcript from byte zero after the file grows between the scan read and the confirm walk, and the pending-delivery and attempt-count caches fold a committed write's deltas into the cached map instead of rebuilding from the store.** The tailer's confirm start resumes at the cached offset unless the transcript shrank below it or the scan itself restarted at zero, instead of restarting from byte zero whenever the cached offset sat ahead of the scan window (a 1 GB transcript cost about a second per cycle); a failed state save or a reloaded state file drops the confirm cache so a hit the save did not persist is still reported. `pendingDeliveriesCache` and `attemptCountsCache` apply the committed transaction's Add/Remove deltas to a copy of the cached map (generation-guarded, immutable publish) instead of invalidating and re-decoding the whole bucket on the next read; a rolled-back transaction drops its deltas. Measured on the v0.181.3 180 s profile (2026-12-25 10:30–10:33 CET): `classDRefusalWatchJob` 4.13 s = 2.29 % of one core, `pendingDeliveriesSnapshot` 0.83 s = 0.46 %, `DeliveryAttemptCounts` 0.19 s = 0.11 %. Tests: `pkg/transcript-phrase-watch_internal_test.go`, `pkg/pending-deliveries-cache_internal_test.go`, `pkg/attempt-counts-cache_internal_test.go`. Task: e1a826cf-49b0-4e63-9ce9-3a57549d8a66
 
