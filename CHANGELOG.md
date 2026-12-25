@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.182.1
 
 - fix: **a push whose context is cancelled during classification no longer mints an operator-target permission card, so a deploy restart does not route a manager-rated card to the operator.** In the 24 h window after the `v0.180.5` install one permission card was misrouted: its classifier call was cut short by the controller's SIGTERM at a deploy (`class=timeout did not complete` — any cancelled context reads as a deadline hit), the push wrote the card with `target=operator`, and the post-restart dedup re-push classified it `manager` but the raise-only routing guard (`updateExistingIfLive`) kept the operator target. `Push` now returns an error when `ctx.Err() != nil` after `resolveTarget`, so the write does not happen, the ingest record stays unconsumed, and the next process re-ingests it and creates the card with the right target. Tests: `pkg/attention-store-permission-tier_test.go` (a cancelled classification fails the push and writes no item). Change set: `pkg/attention-store-impl.go`, `pkg/attention-store-permission-tier_test.go`, `CHANGELOG.md`. Task: 6f18c1af-e6c4-4a89-813b-48749b30be87
 
