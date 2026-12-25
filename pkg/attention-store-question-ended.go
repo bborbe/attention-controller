@@ -155,11 +155,13 @@ func (a *attentionStore) CloseUndeliveredQuestionEnded(
 // pointer fallback bound, ONLY when no live answer claim and no consumption
 // receipt for its current answer generation exists.
 //
-// ⚠️ The claim and receipt checks run INSIDE the close transaction. A read-then-
-// close in the reconciler left a race: a Stop-hook claim landing between the
-// check and the close would be closed failed_closed while the session was
-// reading the answer. Inside one transaction the claim and the close cannot
-// both win. It otherwise behaves exactly like CloseUndeliveredQuestionEnded.
+// ⚠️ The claim and receipt checks run INSIDE the close transaction, so a claim
+// already committed before the close is honoured and the card stays open (a
+// read-then-close in the reconciler would have closed it failed_closed). It
+// does not stop a claim that arrives AFTER this transaction commits —
+// ClaimAnswer does not reject a closed card — but that claim finds the card
+// closed and no answer left to deliver. It otherwise behaves exactly like
+// CloseUndeliveredQuestionEnded.
 func (a *attentionStore) CloseUndeliveredPointerFallback(
 	ctx context.Context,
 	itemID ItemID,

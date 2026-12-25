@@ -70,6 +70,12 @@ var _ = Describe("PointerReady", func() {
 		Expect(PointerReady(card)).To(BeFalse())
 	})
 
+	It("is false for an approved compact card the compact trio owns", func() {
+		card := held()
+		card.DedupKey = DedupKey(compactApprovalDedupPrefix + "abc")
+		Expect(PointerReady(card)).To(BeFalse())
+	})
+
 	It("is false for a headless worker", func() {
 		card := held()
 		card.WorkerMode = HeadlessWorkerMode
@@ -160,6 +166,26 @@ var _ = Describe("pointer route through the store decorator chain", func() {
 			"a consumption receipt for the current answer owns it too")
 	})
 
+	It("treats a claim read error as owned (fail closed)", func() {
+		ctx := context.Background()
+		clock := libtime.NewCurrentDateTime()
+		answeredAt := clock.Now()
+		item := Item{
+			ItemID:     ItemID("abcdef0123456789abcdef0123456789"),
+			ProducerID: ProducerID("11111111-2222-3333-4444-555555555555"),
+			State:      OpenState,
+			AnsweredAt: &answeredAt,
+			AnswerID:   AnswerID("answer-1"),
+			Answer:     &Answer{Kind: TextAnswerKind, Value: "Option A"},
+		}
+		job := &attentionWatcherJob{
+			store:                 failingClaimStore{AttentionStore: nil},
+			currentDateTimeGetter: clock,
+		}
+		Expect(job.pointerRouteOwns(ctx, item)).To(BeTrue(),
+			"an unreadable claim must skip the pane arm, never type the answer")
+	})
+
 	It("treats a claim or receipt read error as owned (fail closed)", func() {
 		ctx := context.Background()
 		clock := libtime.NewCurrentDateTime()
@@ -192,4 +218,24 @@ func (f failingConsumptionStore) AnswerConsumptionFor(
 	ItemID,
 ) (*AnswerConsumption, error) {
 	return nil, stderrors.New("consumption read failed")
+}
+
+// failingClaimStore returns no receipt and fails the claim read, exercising the
+// claim-read-error branch of pointerRouteOwns.
+type failingClaimStore struct {
+	AttentionStore
+}
+
+func (f failingClaimStore) AnswerConsumptionFor(
+	context.Context,
+	ItemID,
+) (*AnswerConsumption, error) {
+	return nil, nil
+}
+
+func (f failingClaimStore) AnswerClaimFor(
+	context.Context,
+	ItemID,
+) (*AnswerClaim, error) {
+	return nil, stderrors.New("claim read failed")
 }

@@ -263,7 +263,7 @@ func (c *paneCarrier) dtachPendingLineVerdict(
 		// submitted: its absence from the composer and the transcript proves
 		// non-delivery, so the marker is cleared and the next attempt types it
 		// again instead of the answer ending as sent_unrecorded.
-		if delivery.PendingEnterKnown && !delivery.PendingEnterSent {
+		if delivery.PendingEnterProven {
 			delivery.clearPending()
 			// ⚠️ The line was typed once: before typing it again, the next
 			// attempt must search the WHOLE transcript (PriorAttempt → wide tail),
@@ -457,8 +457,7 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingLine = line
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
-	delivery.PendingEnterSent = false
-	delivery.PendingEnterKnown = true
+	delivery.PendingEnterProven = false
 	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
 	// no intent loses the evidence of whether Enter was sent if the process dies.
 	if err := c.recordSubmitIntent(ctx, delivery, line, markAt, markOK); err != nil {
@@ -535,6 +534,12 @@ func (c *paneCarrier) dtachEnterGuard(
 			"carrier=dtach-race item=%s session=%s attempt=%d state=%s live=%t — Enter not sent",
 			delivery.StoreItemID, short, attempt, obs.State, obs.Live,
 		)
+		// ⚠️ Only a live, readable composer that does not hold the line proves
+		// the line was never submitted (no Enter was sent). An unreadable or
+		// stale composer proves nothing — leave PendingEnterProven false so the
+		// next attempt stays uncertain and never retypes a duplicate.
+		delivery.PendingEnterProven = ok && obs.State != ComposerUnknown && obs.Live &&
+			!composerHoldsLine(obs, line)
 		return DeliveryRetry, "dtach session " + short + " changed before Enter " +
 			strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 			") — no Enter sent, delivery uncertain"
@@ -583,8 +588,7 @@ func (c *paneCarrier) dtachSubmit(
 		if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
 			return verdict, why
 		}
-		delivery.PendingEnterSent = true
-		delivery.PendingEnterKnown = true
+		delivery.PendingEnterProven = false
 		if err := dd.DtachSendText(ctx, socket, "\r"); err != nil {
 			glog.V(2).Infof(
 				"carrier=dtach-enter item=%s session=%s error=%v", delivery.StoreItemID, short, err,

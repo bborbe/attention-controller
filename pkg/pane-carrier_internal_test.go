@@ -856,8 +856,7 @@ var _ = Describe("pane carrier", func() {
 			delivery.PendingLine = line
 			delivery.PendingAt = 50
 			delivery.HasPendingAt = true
-			delivery.PendingEnterSent = false
-			delivery.PendingEnterKnown = true
+			delivery.PendingEnterProven = true
 			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
 			Expect(verdict).To(Equal(DeliveryRetry))
 			Expect(reason).To(ContainSubstring("no Enter sent"))
@@ -866,6 +865,22 @@ var _ = Describe("pane carrier", func() {
 			Expect(delivery.PriorAttempt).To(BeTrue(),
 				"the next attempt searches the whole transcript before retyping")
 			Expect(writer.sent).To(BeEmpty())
+		})
+
+		It("stays uncertain when the composer was unreadable at the Enter guard", func() {
+			line := "Operator answer, via attention board: allow [" + storeID + "]"
+			delivery.PendingLine = line
+			delivery.PendingAt = 50
+			delivery.HasPendingAt = true
+			// The composer cannot be read at the Enter guard: no proof the line
+			// is not in the pane, so PendingEnterProven must stay false.
+			writer.composer[7] = ComposerUnknown
+			verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+			Expect(verdict).To(Equal(DeliveryRetry))
+			Expect(delivery.PendingEnterProven).To(BeFalse())
+			Expect(delivery.PendingLine).NotTo(BeEmpty(),
+				"the marker stays so the next attempt stays uncertain")
+			Expect(reason).NotTo(BeEmpty())
 		})
 
 		It("retries the Enter when the first Enter send fails", func() {

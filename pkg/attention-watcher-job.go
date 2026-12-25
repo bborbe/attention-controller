@@ -906,12 +906,6 @@ func (j *attentionWatcherJob) deliverable(
 	if item.AnswerDelivery == SentUnrecordedAnswerDelivery {
 		return false
 	}
-	// ⚠️ The Stop-hook pointer route owns an answer it has claimed or consumed:
-	// the session reads it through `attention-ask poll`, so the idle typed route
-	// must not type the same answer as well (at most once across routes).
-	if j.pointerRouteOwns(ctx, item) {
-		return false
-	}
 	// ⚠️ A command-approval card's answer is consumed by the approve-run helper
 	// or its executor — it runs the command the card carries — and is never
 	// typed into a pane as prose. Carrying it here would race the executor and
@@ -970,6 +964,14 @@ func (j *attentionWatcherJob) deliverable(
 	// prose line — typing text there would submit it into whatever prompt the
 	// session is showing. The menu arm owns those; this arm must not race it.
 	if _, ok := MenuQuestionsOf(ctx, item); ok {
+		return false
+	}
+	// ⚠️ The Stop-hook pointer route owns an answer it has claimed or consumed:
+	// the session reads it through `attention-ask poll`, so the idle typed route
+	// must not type the same answer as well (at most once across routes). Checked
+	// LAST — the store reads behind it cost a View per item, so only items that
+	// would otherwise be delivered pay for them.
+	if j.pointerRouteOwns(ctx, item) {
 		return false
 	}
 	_, ok := deliveryText(item)

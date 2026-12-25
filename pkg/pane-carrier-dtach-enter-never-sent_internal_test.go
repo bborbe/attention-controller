@@ -118,6 +118,31 @@ var _ = Describe("pane carrier dtach enter-never-sent path", func() {
 		Expect(writer.sends[2]).To(Equal(dtachSent{socket: socket, text: "\r"}))
 	})
 
+	It("keeps the pending line uncertain after a draw timeout and never retypes", func() {
+		// The draw wait never sees the text in the composer: the line may still
+		// be in the pane, so the next attempt must stay uncertain, not clear the
+		// marker and type a second copy.
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				return
+			}
+			writer.screens = []string{dtachScreen("")}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("submit not sent"))
+		Expect(delivery.PendingEnterProven).To(BeFalse())
+		Expect(delivery.PendingLine).NotTo(BeEmpty())
+		Expect(writer.sends).To(HaveLen(1))
+
+		writer.screens = []string{dtachScreen("")}
+		verdict, reason = carrier.TypeIntoPane(ctx, delivery, "TEST Option A", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(isUncertainDelivery(reason)).To(BeTrue())
+		Expect(reason).To(ContainSubstring("delivery uncertain"))
+		Expect(writer.sends).To(HaveLen(1), "no second copy is typed")
+	})
+
 	It("never submits a second time a line the transcript already holds", func() {
 		// Attempt 1 typed the line; the composer later cleared and the transcript
 		// shows the line (it arrived). Attempt 2 must report delivered, not type again.

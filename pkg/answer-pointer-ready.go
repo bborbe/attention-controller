@@ -44,6 +44,12 @@ func PointerReady(item Item) bool {
 	if IsCommandApprovalCard(item) {
 		return false
 	}
+	// ⚠️ An approved compact card's answer is the compact trio's to execute as a
+	// command sequence, not prose for the pointer route to advertise — the same
+	// exclusion the pane arm's deliverable() applies.
+	if compactTrioOwns(item) {
+		return false
+	}
 	if item.WorkerMode == HeadlessWorkerMode {
 		return false
 	}
