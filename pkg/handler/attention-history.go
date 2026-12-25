@@ -152,9 +152,11 @@ func NewAttentionHistoryHandler(store pkg.AttentionStore) http.Handler {
 					AnsweredTo:     answeredTo,
 				})
 				if err != nil {
-					// ⚠️ The answered-at index builds lazily; a caller arriving
-					// mid-build gets 503 + Retry-After rather than a partial page.
-					if errors.Is(err, pkg.ErrAnsweredAtIndexBuilding) {
+					// ⚠️ The answered-at and history-by-producer indexes build
+					// lazily; a caller arriving mid-build gets 503 + Retry-After
+					// rather than a partial page.
+					if errors.Is(err, pkg.ErrAnsweredAtIndexBuilding) ||
+						errors.Is(err, pkg.ErrHistoryByProducerIndexBuilding) {
 						resp.Header().Set("Retry-After", "2")
 						return libhttp.WrapWithCode(
 							errors.Wrap(ctx, err, "history failed"),
