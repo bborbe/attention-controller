@@ -847,6 +847,11 @@ type sessionRegistryCache struct {
 	dir   string
 	files map[string]sessionRegistryFileEntry
 	ttys  map[string]sessionTTYCacheEntry
+	// sessionFiles indexes sessionID → registry file name, learned on the scan
+	// that found the session, so a lookup for a known session stats and re-reads
+	// only that session's file instead of walking every changed file in the
+	// directory.
+	sessionFiles map[string]string
 }
 
 type sessionRegistryFileEntry struct {
@@ -869,8 +874,9 @@ var sessionRegistryReadFile = os.ReadFile
 
 func newSessionRegistryCache() *sessionRegistryCache {
 	return &sessionRegistryCache{
-		files: map[string]sessionRegistryFileEntry{},
-		ttys:  map[string]sessionTTYCacheEntry{},
+		files:        map[string]sessionRegistryFileEntry{},
+		ttys:         map[string]sessionTTYCacheEntry{},
+		sessionFiles: map[string]string{},
 	}
 }
 
@@ -911,6 +917,12 @@ func (c *sessionRegistryCache) storeTTY(
 // registry names its files by pid. An unreadable directory or entry reports an
 // error; a session with no registry record reports ok=false and no error.
 //
+// ⚠️ Once a session's registry file is known, the lookup is O(1): the index
+// sessionID → file name lets it stat and re-read only that session's file, so
+// ~150 continuously rewritten registry files cost nothing per lookup. A session
+// not yet indexed (or an index entry whose file is gone or now names another
+// session) falls back to the directory scan and learns the index from it.
+//
 // ⚠️ An unreadable or half-written entry does NOT abort the scan — another
 // entry may be the session's own record. The scan continues, remembering the
 // first read error; a failed lookup is reported only when the wanted session
@@ -930,6 +942,13 @@ func (c *sessionRegistryCache) lookup(
 		c.dir = sessionsDir
 		c.files = map[string]sessionRegistryFileEntry{}
 		c.ttys = map[string]sessionTTYCacheEntry{}
+		c.sessionFiles = map[string]string{}
+	}
+	if name, ok := c.sessionFiles[sessionID]; ok {
+		record, found, handled, err := c.lookupIndexed(ctx, sessionsDir, sessionID, name)
+		if handled {
+			return record, found, err
+		}
 	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
@@ -939,6 +958,65 @@ func (c *sessionRegistryCache) lookup(
 	}
 	c.pruneAbsentFiles(entries)
 	return c.findRecord(ctx, sessionsDir, sessionID, entries)
+}
+
+// lookupIndexed serves a lookup for a session the index already maps to its
+// registry file: only that one file is stat'ed and, when its stamp moved,
+// re-read. handled=false means the index no longer holds the session (the file
+// is gone, or a reused pid wrote another session's record into it), so the
+// caller falls back to the directory scan.
+func (c *sessionRegistryCache) lookupIndexed(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+	name string,
+) (sessionProcessRecord, bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionProcessRecord{}, false, true, err
+	}
+	info, err := os.Stat(filepath.Join(sessionsDir, name))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			delete(c.sessionFiles, sessionID)
+			delete(c.files, name)
+			return sessionProcessRecord{}, false, true, nil
+		}
+		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
+			ctx, err, "stat session registry entry %s failed", name,
+		)
+	}
+	if cached, ok := c.files[name]; ok &&
+		cached.size == info.Size() && cached.mtime.Equal(info.ModTime()) &&
+		cached.valid && cached.record.SessionID == sessionID {
+		return cached.record, true, true, nil
+	}
+	raw, err := sessionRegistryReadFile(filepath.Join(sessionsDir, name))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			delete(c.sessionFiles, sessionID)
+			delete(c.files, name)
+			return sessionProcessRecord{}, false, true, nil
+		}
+		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
+			ctx, err, "read session registry entry %s failed", name,
+		)
+	}
+	var record sessionProcessRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
+			ctx, err, "parse session registry entry %s failed", name,
+		)
+	}
+	c.files[name] = sessionRegistryFileEntry{
+		size: info.Size(), mtime: info.ModTime(), record: record, valid: true,
+	}
+	if record.SessionID != sessionID {
+		// The pid was reused: the file now names another session. Drop the
+		// stale index entry and let the caller rescan.
+		delete(c.sessionFiles, sessionID)
+		return sessionProcessRecord{}, false, false, nil
+	}
+	return record, true, true, nil
 }
 
 // pruneAbsentFiles drops cached entries whose registry file no longer exists,
@@ -953,6 +1031,11 @@ func (c *sessionRegistryCache) pruneAbsentFiles(entries []os.DirEntry) {
 	for name := range c.files {
 		if _, ok := seen[name]; !ok {
 			delete(c.files, name)
+		}
+	}
+	for sessionID, name := range c.sessionFiles {
+		if _, ok := seen[name]; !ok {
+			delete(c.sessionFiles, sessionID)
 		}
 	}
 }
@@ -1039,6 +1122,12 @@ func (c *sessionRegistryCache) fileRecord(
 		size: info.Size(), mtime: info.ModTime(), record: record, valid: true,
 	}
 	c.files[name] = cached
+	if record.SessionID != "" {
+		if c.sessionFiles == nil {
+			c.sessionFiles = map[string]string{}
+		}
+		c.sessionFiles[record.SessionID] = name
+	}
 	return cached, nil
 }
 
