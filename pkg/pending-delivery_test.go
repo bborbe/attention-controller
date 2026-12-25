@@ -564,6 +564,69 @@ var _ = Describe("PendingDelivery", func() {
 				"the unconsumed backlog item is re-armed")
 		})
 
+		// The read-only report names the same dispositions as the reconcile
+		// pass and writes nothing: a waiting entry the reconcile pass would
+		// reset (reason session_busy, waiting count 1, a future next attempt)
+		// is left exactly as it was, so the operator can read the existing
+		// failed backlog before any bulk redelivery.
+		It("reports each backlog item's disposition without re-arming the unconsumed one", func() {
+			consumed := answerReview()
+			_, err := store.RecordAttemptForAnswer(
+				ctx, item.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				consumed.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(err).To(BeNil())
+
+			unconsumed, err := store.Push(ctx, pkg.PushRequest{
+				ProducerID:      pkg.ProducerID(pendingSession),
+				ProducerKind:    pkg.ManagerProducerKind,
+				LivenessRef:     pkg.LivenessRef("session:" + pendingSession),
+				DedupKey:        pkg.DedupKey("pending-delivery-backlog-report-only"),
+				InterruptClass:  "pick",
+				Payload:         "report-only backlog item",
+				AnswerMechanism: pkg.MessageAnswerMechanism,
+				Options:         pkg.AnswerOptions{{Label: "yes", Recommended: true}},
+			})
+			Expect(err).To(BeNil())
+			answeredUnconsumed, err := store.Answer(
+				ctx, unconsumed.ItemID, "attention-board", "", "",
+				&pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "yes"}, nil, nil,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.RecordAttemptForAnswer(
+				ctx, unconsumed.ItemID, pkg.AttentionWatcherUndeliverableCarrier,
+				pkg.FailedOutcome, "no pane on /dev/ttys096", pendingSession,
+				answeredUnconsumed.AnsweredAt,
+			)
+			Expect(err).To(BeNil())
+			next := libtime.DateTime(clock.Now().Time().Add(5 * time.Minute))
+			Expect(store.SetPendingDeliveryWaiting(
+				ctx, unconsumed.ItemID, pkg.PendingReasonSessionBusy, "busy turn", &next,
+			)).To(BeNil())
+			before, err := store.PendingDeliveryFor(ctx, unconsumed.ItemID)
+			Expect(err).To(BeNil())
+			Expect(before).NotTo(BeNil())
+
+			var report bytes.Buffer
+			n, err := store.ReportBacklog(ctx, &report)
+			Expect(err).To(BeNil())
+			Expect(n).To(BeNumerically(">=", 1))
+			Expect(report.String()).To(ContainSubstring(
+				"item=" + item.ItemID.String() + " disposition=skip",
+			))
+			Expect(report.String()).To(ContainSubstring(
+				"item=" + unconsumed.ItemID.String() + " disposition=redeliver",
+			))
+			after, err := store.PendingDeliveryFor(ctx, unconsumed.ItemID)
+			Expect(err).To(BeNil())
+			Expect(after).NotTo(BeNil())
+			Expect(*after).To(Equal(*before),
+				"the read-only report re-arms nothing: the waiting entry is unchanged")
+		})
+
 		// The receipt names ONE answer generation. A receipt for the superseded
 		// answer must not mark the revised answer consumed, or the revised answer
 		// would be skipped and never delivered.

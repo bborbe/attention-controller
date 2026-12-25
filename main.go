@@ -61,6 +61,10 @@ type application struct {
 	// on stdout, re-arming the pending-delivery entries of the unconsumed ones.
 	// Off by default; the operator runs it once before bulk redelivery.
 	ReconcileBacklog bool `required:"false" arg:"reconcile-backlog"           env:"RECONCILE_BACKLOG"           usage:"reconcile the failed-delivery backlog at startup: report each item's disposition and re-arm the unconsumed ones"                                 default:"false"`
+	// ReportBacklog runs the READ-ONLY failed-backlog report once at startup:
+	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
+	// on stdout, re-arming nothing — the report to read before bulk redelivery.
+	ReportBacklog bool `required:"false" arg:"report-backlog"              env:"REPORT_BACKLOG"              usage:"report the failed-delivery backlog at startup without re-arming anything: one disposition line per item"                                                       default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -528,6 +532,9 @@ func (a *application) createStoreDeps(
 	)
 
 	if err := a.reconcileBacklogIfRequested(ctx, store); err != nil {
+		return storeDeps{}, err
+	}
+	if err := a.reportBacklogIfRequested(ctx, store); err != nil {
 		return storeDeps{}, err
 	}
 
