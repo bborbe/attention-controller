@@ -155,6 +155,35 @@ func toolUseFromTranscript(
 	if record.SessionID == "" || record.Detail == "" {
 		return "", "", false
 	}
+	path, ok := transcriptPathFor(locator, record)
+	if !ok {
+		return "", "", false
+	}
+	toolName, body, ok := splitDetailTool(record.Detail)
+	if !ok {
+		return "", "", false
+	}
+	blocks, ok := transcriptToolUseBlocks(path)
+	if !ok {
+		return "", "", false
+	}
+	match := matchToolUseBlocks(record, blocks, toolName, body, askTimeOf(record))
+	if len(match.pending) == 1 {
+		return match.pending[0], match.pendingFull, true
+	}
+	if len(match.pending) == 0 && len(match.completed) == 1 {
+		return match.completed[0], match.completedFull, true
+	}
+	return "", "", false
+}
+
+// transcriptPathFor resolves the transcript file the event's tool call lives in:
+// the session's main transcript, or the subagent transcript when the event
+// names an `agent_id`.
+func transcriptPathFor(
+	locator eventIngestTranscriptLocator,
+	record EventIngestRecord,
+) (string, bool) {
 	var meta struct {
 		Transcript string `json:"transcript"`
 		AgentID    string `json:"agent_id"`
@@ -170,65 +199,96 @@ func toolUseFromTranscript(
 		mainPath = meta.Transcript
 	}
 	if mainPath == "" {
-		return "", "", false
+		return "", false
 	}
-	path := mainPath
-	if meta.AgentID != "" {
-		path = filepath.Join(
-			strings.TrimSuffix(mainPath, ".jsonl"), "subagents", "agent-"+meta.AgentID+".jsonl",
-		)
+	if meta.AgentID == "" {
+		return mainPath, true
 	}
-	toolName, body, ok := splitDetailTool(record.Detail)
-	if !ok {
-		return "", "", false
+	return filepath.Join(
+		strings.TrimSuffix(mainPath, ".jsonl"), "subagents", "agent-"+meta.AgentID+".jsonl",
+	), true
+}
+
+// askTimeOf returns the event's own ask time, or the zero time when the line
+// carries none.
+func askTimeOf(record EventIngestRecord) time.Time {
+	if record.TS == nil {
+		return time.Time{}
 	}
+	return time.Unix(int64(*record.TS), 0)
+}
+
+// toolUseMatch is the matching blocks of one event, split into the pending ones
+// and the completed ones whose record timestamp is at the ask.
+type toolUseMatch struct {
+	pending       []string
+	pendingFull   string
+	completed     []string
+	completedFull string
+}
+
+// matchToolUseBlocks collects the blocks whose tool name and input match the
+// event's detail.
+func matchToolUseBlocks(
+	record EventIngestRecord,
+	blocks []transcriptToolUseBlock,
+	toolName string,
+	body string,
+	ask time.Time,
+) toolUseMatch {
 	// A cut detail cannot be shown equal to the full input; only the event id can
 	// prove such a call.
 	cut := len([]rune(record.Detail)) >= attnlog.DetailLimit
-	blocks, ok := transcriptToolUseBlocks(path)
-	if !ok {
-		return "", "", false
-	}
-	var ask time.Time
-	if record.TS != nil {
-		ask = time.Unix(int64(*record.TS), 0)
-	}
-	pending := make([]string, 0, 1)
-	completed := make([]string, 0, 1)
-	pendingFull := ""
-	completedFull := ""
+	var match toolUseMatch
 	for _, block := range blocks {
 		if block.name != toolName || block.id == "" {
 			continue
 		}
-		full, proven := fullDetailFromInput(record, block.name, block.input)
-		if !proven {
-			subject, ok := toolInputSubject(block.input)
-			if !ok || cut || body != attnlog.ScrubDetail(subject) {
-				continue
-			}
-		}
-		if !block.resolved {
-			pending = append(pending, block.id)
-			pendingFull = full
+		full, ok := blockMatchesDetail(record, block, body, cut)
+		if !ok {
 			continue
 		}
-		if ask.IsZero() || block.at.IsZero() {
-			continue
+		switch {
+		case !block.resolved:
+			match.pending = append(match.pending, block.id)
+			match.pendingFull = full
+		case completedBlockAtAsk(block, ask):
+			match.completed = append(match.completed, block.id)
+			match.completedFull = full
 		}
-		if block.at.Before(ask.Add(-gateAskLag)) || block.at.After(ask.Add(gateAskSkew)) {
-			continue
-		}
-		completed = append(completed, block.id)
-		completedFull = full
 	}
-	if len(pending) == 1 {
-		return pending[0], pendingFull, true
+	return match
+}
+
+// blockMatchesDetail reports whether the block's name and input are the call the
+// event's detail describes, returning the call's full detail when the event id
+// proves it.
+func blockMatchesDetail(
+	record EventIngestRecord,
+	block transcriptToolUseBlock,
+	body string,
+	cut bool,
+) (string, bool) {
+	full, proven := fullDetailFromInput(record, block.name, block.input)
+	if proven {
+		return full, true
 	}
-	if len(pending) == 0 && len(completed) == 1 {
-		return completed[0], completedFull, true
+	subject, ok := toolInputSubject(block.input)
+	if !ok || cut || body != attnlog.ScrubDetail(subject) {
+		return "", false
 	}
-	return "", "", false
+	return "", true
+}
+
+// completedBlockAtAsk reports whether a completed block's record timestamp sits
+// in the ask window: the model emits the call just before the prompt appears, so
+// the block is at or a fraction of a second before the ask, while an older call
+// with the same command is minutes away.
+func completedBlockAtAsk(block transcriptToolUseBlock, ask time.Time) bool {
+	if ask.IsZero() || block.at.IsZero() {
+		return false
+	}
+	return !block.at.Before(ask.Add(-gateAskLag)) && !block.at.After(ask.Add(gateAskSkew))
 }
 
 // splitDetailTool splits a hook detail of the form `<tool>: <detail>`.
@@ -286,6 +346,32 @@ func transcriptToolUseBlocks(path string) ([]transcriptToolUseBlock, bool) {
 	if !ok {
 		return nil, false
 	}
+	uses := make([]transcriptToolUseBlock, 0)
+	resolved := map[string]bool{}
+	walkTranscriptLines(tail, func(line []byte) {
+		if !bytes.Contains(line, []byte(`"tool_use"`)) &&
+			!bytes.Contains(line, []byte(`"tool_result"`)) {
+			return
+		}
+		lineUses, lineResolved, ok := parseTranscriptBlocks(line)
+		if !ok {
+			return
+		}
+		uses = append(uses, lineUses...)
+		for _, id := range lineResolved {
+			resolved[id] = true
+		}
+	})
+	for i := range uses {
+		uses[i].resolved = resolved[uses[i].id]
+	}
+	return uses, true
+}
+
+// parseTranscriptBlocks decodes one transcript line into its tool_use blocks
+// (stamped with the record's timestamp) and the tool_use_ids its tool_result
+// blocks resolve.
+func parseTranscriptBlocks(line []byte) ([]transcriptToolUseBlock, []string, bool) {
 	type block struct {
 		Type      string          `json:"type"`
 		ID        string          `json:"id"`
@@ -300,43 +386,42 @@ func transcriptToolUseBlocks(path string) ([]transcriptToolUseBlock, bool) {
 		Timestamp string   `json:"timestamp"`
 		Message   *message `json:"message"`
 	}
-	uses := make([]transcriptToolUseBlock, 0)
-	resolved := map[string]bool{}
-	walkTranscriptLines(tail, func(line []byte) {
-		if !bytes.Contains(line, []byte(`"tool_use"`)) &&
-			!bytes.Contains(line, []byte(`"tool_result"`)) {
-			return
-		}
-		var rec record
-		if err := json.Unmarshal(line, &rec); err != nil || rec.Message == nil {
-			return
-		}
-		var at time.Time
-		if rec.Timestamp != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, rec.Timestamp); err == nil {
-				at = parsed
-			}
-		}
-		for _, b := range rec.Message.Content {
-			switch b.Type {
-			case "tool_use":
-				uses = append(uses, transcriptToolUseBlock{
-					id:    b.ID,
-					name:  b.Name,
-					input: b.Input,
-					at:    at,
-				})
-			case "tool_result":
-				if b.ToolUseID != "" {
-					resolved[b.ToolUseID] = true
-				}
-			}
-		}
-	})
-	for i := range uses {
-		uses[i].resolved = resolved[uses[i].id]
+	var rec record
+	if err := json.Unmarshal(line, &rec); err != nil || rec.Message == nil {
+		return nil, nil, false
 	}
-	return uses, true
+	at := parseTranscriptTime(rec.Timestamp)
+	uses := make([]transcriptToolUseBlock, 0)
+	resolved := make([]string, 0)
+	for _, b := range rec.Message.Content {
+		switch b.Type {
+		case "tool_use":
+			uses = append(uses, transcriptToolUseBlock{
+				id:    b.ID,
+				name:  b.Name,
+				input: b.Input,
+				at:    at,
+			})
+		case "tool_result":
+			if b.ToolUseID != "" {
+				resolved = append(resolved, b.ToolUseID)
+			}
+		}
+	}
+	return uses, resolved, true
+}
+
+// parseTranscriptTime parses a transcript record's RFC3339 timestamp, returning
+// the zero time when it is absent or unreadable.
+func parseTranscriptTime(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
 }
 
 // gateHeldCardMatches reports whether the park is provably the call a held card
