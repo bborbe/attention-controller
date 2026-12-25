@@ -64,97 +64,33 @@ type answeredAtIndexBuild struct {
 // never a partial page and never a second builder. A build interrupted by a
 // cancelled context leaves its cursor persisted, so the next call resumes.
 func (a *attentionStore) ensureAnsweredAtIndex(ctx context.Context) error {
-	built, err := a.answeredAtIndexBuilt(ctx)
-	if err != nil || built {
-		return err
-	}
-	if !a.answeredAtIndexBuild.running.CompareAndSwap(false, true) {
-		return ErrAnsweredAtIndexBuilding
-	}
-	defer a.answeredAtIndexBuild.running.Store(false)
-	// Re-checked under the guard: a build that just finished has written the
-	// marker, and a second build would do the whole walk again.
-	built, err = a.answeredAtIndexBuilt(ctx)
-	if err != nil || built {
-		return err
-	}
-	for {
-		done, err := a.buildAnsweredAtIndexBatch(ctx)
-		if err != nil {
-			return err
-		}
-		if hook := answeredAtIndexBatchHook; hook != nil {
-			hook()
-		}
-		if done {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
+	return ensureBatchedIndexBuild(
+		ctx,
+		&a.answeredAtIndexBuild.running,
+		ErrAnsweredAtIndexBuilding,
+		a.answeredAtIndexBuilt,
+		a.buildAnsweredAtIndexBatch,
+		func() {
+			if hook := answeredAtIndexBatchHook; hook != nil {
+				hook()
+			}
+		},
+	)
 }
 
 // buildAnsweredAtIndexBatch scans one batch of the items bucket and indexes its
 // answered items, persisting the next cursor — or, on the last batch, writes
 // the built marker and clears the cursor in the same transaction.
 func (a *attentionStore) buildAnsweredAtIndexBatch(ctx context.Context) (bool, error) {
-	done := false
-	err := a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
-		cursor, err := resolvedAnsweredAtIndexBuildCursor(ctx, tx)
-		if err != nil {
-			return err
-		}
-		// ⚠️ Create the index bucket in the SAME transaction as the cursor write:
-		// a first batch with no answered items writes no entries, and without this
-		// the bucket would be absent while the cursor exists — which
-		// resolvedAnsweredAtIndexBuildCursor reads as a dropped index and rewinds
-		// for ever.
-		if _, err := tx.CreateBucketIfNotExists(ctx, attentionAnsweredAtIndexBucketName); err != nil {
-			return errors.Wrap(ctx, err, "create answered-at index bucket failed")
-		}
-		bucket, err := tx.Bucket(ctx, AttentionStoreBucketName)
-		if err != nil {
-			if errors.Is(err, libkv.BucketNotFoundError) {
-				done = true
-				return finishAnsweredAtIndexBuild(ctx, tx, a.answeredAtIndex)
-			}
-			return errors.Wrap(ctx, err, "get items bucket failed")
-		}
-		next, exhausted, err := a.scanAnsweredAtIndexBatch(ctx, tx, bucket, cursor)
-		if err != nil {
-			return err
-		}
-		if !exhausted {
-			return setAnsweredAtIndexBuildCursor(ctx, tx, next)
-		}
-		done = true
-		return finishAnsweredAtIndexBuild(ctx, tx, a.answeredAtIndex)
+	return a.buildBatchedIndexBatch(ctx, batchedIndexSpec{
+		name:        "answered-at",
+		indexBucket: attentionAnsweredAtIndexBucketName,
+		index:       a.answeredAtIndex,
+		markerKey:   answeredAtIndexMarkerKey,
+		stateBucket: answeredAtIndexBuildStateBucketName,
+		cursorKey:   answeredAtIndexBuildCursorKey,
+		scan:        a.scanAnsweredAtIndexBatch,
 	})
-	if err != nil {
-		return false, errors.Wrap(ctx, err, "build answered-at index failed")
-	}
-	return done, nil
-}
-
-// resolvedAnsweredAtIndexBuildCursor reads the resume cursor and discards a
-// stale one.
-//
-// ⚠️ A cursor with no index bucket behind it is stale (the bucket was dropped
-// after an interrupted build); resuming from it would skip every item before
-// the cursor, so the build starts over instead.
-func resolvedAnsweredAtIndexBuildCursor(ctx context.Context, tx libkv.Tx) (string, error) {
-	cursor, err := answeredAtIndexBuildCursor(ctx, tx)
-	if err != nil || cursor == "" {
-		return cursor, err
-	}
-	if _, berr := tx.Bucket(ctx, attentionAnsweredAtIndexBucketName); berr != nil {
-		if errors.Is(berr, libkv.BucketNotFoundError) {
-			return "", nil
-		}
-		return "", errors.Wrap(ctx, berr, "get answered-at index bucket failed")
-	}
-	return cursor, nil
 }
 
 // scanAnsweredAtIndexBatch indexes up to answeredAtIndexBuildBatchSize items
@@ -208,71 +144,6 @@ func (a *attentionStore) indexOneAnsweredAtItem(
 	}
 	if err := a.answeredAtIndex.Add(ctx, tx, answeredAtIndexKey(item), item); err != nil {
 		return errors.Wrapf(ctx, err, "add answered-at index entry %s failed", key)
-	}
-	return nil
-}
-
-// answeredAtIndexBuildCursor reads the persisted resume cursor, or "" when the
-// build has not started.
-func answeredAtIndexBuildCursor(ctx context.Context, tx libkv.Tx) (string, error) {
-	bucket, err := tx.Bucket(ctx, answeredAtIndexBuildStateBucketName)
-	if err != nil {
-		if errors.Is(err, libkv.BucketNotFoundError) {
-			return "", nil
-		}
-		return "", errors.Wrap(ctx, err, "get answered-at build state bucket failed")
-	}
-	entry, err := bucket.Get(ctx, []byte(answeredAtIndexBuildCursorKey))
-	if err != nil {
-		return "", errors.Wrap(ctx, err, "get answered-at build cursor failed")
-	}
-	if !entry.Exists() {
-		return "", nil
-	}
-	var cursor string
-	if err := entry.Value(func(v []byte) error {
-		cursor = string(v)
-		return nil
-	}); err != nil {
-		return "", errors.Wrap(ctx, err, "read answered-at build cursor failed")
-	}
-	return cursor, nil
-}
-
-// setAnsweredAtIndexBuildCursor persists the key the next batch starts at.
-func setAnsweredAtIndexBuildCursor(ctx context.Context, tx libkv.Tx, cursor string) error {
-	bucket, err := tx.CreateBucketIfNotExists(ctx, answeredAtIndexBuildStateBucketName)
-	if err != nil {
-		return errors.Wrap(ctx, err, "create answered-at build state bucket failed")
-	}
-	if err := bucket.Put(
-		ctx, []byte(answeredAtIndexBuildCursorKey), []byte(cursor),
-	); err != nil {
-		return errors.Wrap(ctx, err, "write answered-at build cursor failed")
-	}
-	return nil
-}
-
-// finishAnsweredAtIndexBuild marks the index built and clears the cursor in the
-// caller's transaction, so the marker can never be written while a stale cursor
-// survives to mislead a later rebuild.
-func finishAnsweredAtIndexBuild(
-	ctx context.Context,
-	tx libkv.Tx,
-	index libkv.StoreTx[string, Item],
-) error {
-	if err := index.Add(ctx, tx, answeredAtIndexMarkerKey, Item{}); err != nil {
-		return errors.Wrap(ctx, err, "mark answered-at index built failed")
-	}
-	bucket, err := tx.Bucket(ctx, answeredAtIndexBuildStateBucketName)
-	if err != nil {
-		if errors.Is(err, libkv.BucketNotFoundError) {
-			return nil
-		}
-		return errors.Wrap(ctx, err, "get answered-at build state bucket failed")
-	}
-	if err := bucket.Delete(ctx, []byte(answeredAtIndexBuildCursorKey)); err != nil {
-		return errors.Wrap(ctx, err, "clear answered-at build cursor failed")
 	}
 	return nil
 }
