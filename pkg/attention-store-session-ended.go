@@ -197,7 +197,6 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	if !closeable {
 		return pre, nil
 	}
-	defer a.historyPage.invalidate()
 	// ⚠️ The transcript read is file I/O and runs BEFORE the write transaction,
 	// never under bbolt's single writer lock (same rule as
 	// CloseUndeliveredQuestionEnded).
@@ -214,6 +213,13 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	if a.sessionEndedWaitIdlePass(ctx, pre, reached) {
 		return pre, nil
 	}
+	// ⚠️ Only a pass that OPENS the write transaction drops the cached history
+	// page. An idle pass writes nothing, and invalidating on it made the page
+	// cache miss on nearly every poll: measured on the v0.181.3 400 s profile
+	// 2026-12-25, walkHistoryPage 1.40 s of 17.39 s samples (8.05 %) — a few
+	// held cards in the wait were enough to invalidate the cache every 15 s
+	// tick between the history pollers' 60 s reads.
+	defer a.historyPage.invalidate()
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(

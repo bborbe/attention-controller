@@ -198,17 +198,24 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range targets {
+	for path, size := range targets {
 		if _, found := state.Offsets[path]; found {
 			continue
 		}
-		state.Offsets[path] = transcriptSize(path)
+		state.Offsets[path] = size
 		state.dirty = true
 	}
 
+	// Sorted so a run's order is reproducible: the hit order follows the walk.
+	paths := make([]string, 0, len(targets))
+	for path := range targets {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+
 	hits := TranscriptPhraseHits{}
-	for _, path := range targets {
-		fileHits, err := t.scanFile(ctx, path, state)
+	for _, path := range paths {
+		fileHits, err := t.scanFile(ctx, path, targets[path], state)
 		if err != nil {
 			// Logged and skipped: one unreadable transcript costs that file's
 			// window and nothing else, and taking the whole sweep down for it
@@ -218,7 +225,7 @@ func (t *transcriptPhraseTailer) Scan(ctx context.Context) (TranscriptPhraseHits
 		}
 		hits = append(hits, fileHits...)
 	}
-	t.pruneConfirmCache(targets)
+	t.pruneConfirmCache(paths)
 
 	// ⚠️ A scan that changed nothing does not rewrite the state file: the file
 	// is multi-megabyte on a real transcript tree, and rewriting it every tick
@@ -286,30 +293,80 @@ func (t *transcriptPhraseTailer) stateFileStamp() transcriptWatchStateStamp {
 	}
 }
 
-// targets returns the transcripts to watch: one level of session directory, one
-// level of file, sorted so a run's order is reproducible.
+// targets returns the transcripts to watch and their sizes: one level of
+// session directory, one level of file.
 //
 // ⚠️ `*/*.jsonl` deliberately excludes `<session>/subagents/*.jsonl`, whose
 // records echo their parent's reads and would report every occurrence twice.
-func (t *transcriptPhraseTailer) targets(ctx context.Context) ([]string, error) {
-	pattern := filepath.Join(t.root, "*", "*.jsonl")
-	paths, err := filepath.Glob(pattern)
+//
+// ⚠️ The sizes come from one bulk directory scan per session directory
+// (`scanDirEntries`, getattrlistbulk on darwin) instead of a glob plus one stat
+// per file: the live tree held 4,948 transcripts on 2026-12-25, and the
+// per-file stats measured 1.23 s of a 400 s v0.181.3 profile (7.07 % of
+// samples). A directory that cannot be read is logged and skipped — the
+// fail-soft direction the glob took. A symlink whose bulk size is unknown
+// falls back to one stat.
+func (t *transcriptPhraseTailer) targets(ctx context.Context) (map[string]int64, error) {
+	dirs, err := os.ReadDir(t.root)
 	if err != nil {
-		return nil, errors.Wrapf(ctx, err, "glob transcripts '%s' failed", pattern)
+		if os.IsNotExist(err) {
+			return map[string]int64{}, nil
+		}
+		return nil, errors.Wrapf(ctx, err, "read transcript root '%s' failed", t.root)
 	}
-	sort.Strings(paths)
-	return paths, nil
+	sizes := map[string]int64{}
+	for _, dir := range dirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !dir.IsDir() {
+			continue
+		}
+		t.addDirTranscriptSizes(ctx, filepath.Join(t.root, dir.Name()), sizes)
+	}
+	return sizes, nil
+}
+
+// addDirTranscriptSizes adds dir's direct *.jsonl files and their sizes to
+// sizes from one bulk directory scan. An unreadable directory is logged and
+// skipped — the fail-soft direction the glob took; a symlink whose bulk size
+// is unknown falls back to one stat.
+func (t *transcriptPhraseTailer) addDirTranscriptSizes(
+	ctx context.Context,
+	dirPath string,
+	sizes map[string]int64,
+) {
+	entries, err := scanDirEntries(ctx, dirPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			glog.Warningf("scan transcript dir '%s' failed: %v", dirPath, err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir || !strings.HasSuffix(entry.Name, ".jsonl") {
+			continue
+		}
+		path := filepath.Join(dirPath, entry.Name)
+		if entry.sizeKnown {
+			sizes[path] = entry.Size
+			continue
+		}
+		sizes[path] = transcriptSize(path)
+	}
 }
 
 // scanFile consumes one transcript from its stored offset and returns the
-// occurrences confirmed in the appended bytes.
+// occurrences confirmed in the appended bytes. size is the transcript's size
+// from the bulk directory scan targets took.
 func (t *transcriptPhraseTailer) scanFile(
 	ctx context.Context,
 	path string,
+	size int64,
 	state *transcriptPhraseWatchState,
 ) (TranscriptPhraseHits, error) {
 	start := state.Offsets[path]
-	if transcriptSize(path) <= start {
+	if size <= start {
 		return nil, nil
 	}
 	raw, effectiveStart, err := readTranscriptFrom(ctx, path, start)
@@ -775,10 +832,14 @@ func transcriptExcerpt(text string) string {
 	return string(runes[:transcriptPhraseExcerptLimit])
 }
 
+// transcriptStat is the per-file stat seam so a spec can prove the scan reads
+// its sizes from the bulk directory scan rather than one stat per transcript.
+var transcriptStat = os.Stat
+
 // transcriptSize returns a transcript's size, or 0 when it cannot be read —
 // which arms it at the start rather than skipping it for good.
 func transcriptSize(path string) int64 {
-	info, err := os.Stat(path)
+	info, err := transcriptStat(path)
 	if err != nil {
 		return 0
 	}
