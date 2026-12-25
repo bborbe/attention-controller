@@ -320,8 +320,8 @@ func (t *transcriptPhraseTailer) stateFileStamp() transcriptWatchStateStamp {
 // per file: the live tree held 4,948 transcripts on 2026-12-25, and the
 // per-file stats measured 1.23 s of a 400 s v0.181.3 profile (7.07 % of
 // samples). A directory that cannot be read is logged and skipped — the
-// fail-soft direction the glob took. A symlink whose bulk size is unknown
-// falls back to one stat.
+// fail-soft direction the glob took. A symlinked transcript falls back to one
+// stat, because the bulk scan reports the LINK's length, not the target's.
 func (t *transcriptPhraseTailer) targets(ctx context.Context) (map[string]int64, error) {
 	dirs, err := os.ReadDir(t.root)
 	if err != nil {
@@ -335,18 +335,39 @@ func (t *transcriptPhraseTailer) targets(ctx context.Context) (map[string]int64,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !dir.IsDir() {
-			continue
-		}
-		t.addDirTranscriptSizes(ctx, filepath.Join(t.root, dir.Name()), sizes)
+		t.addSessionDirTranscriptSizes(ctx, dir, sizes)
 	}
 	return sizes, nil
 }
 
+// addSessionDirTranscriptSizes adds one root child's transcripts to sizes when
+// the child is a session directory. A symbolic link is followed once: a
+// symlinked session directory is a session directory, a link to a file is not.
+// os.ReadDir reports a symlink as neither IsDir nor a plain file.
+func (t *transcriptPhraseTailer) addSessionDirTranscriptSizes(
+	ctx context.Context,
+	dir os.DirEntry,
+	sizes map[string]int64,
+) {
+	dirPath := filepath.Join(t.root, dir.Name())
+	if !dir.IsDir() {
+		if dir.Type()&os.ModeSymlink == 0 {
+			return
+		}
+		info, err := os.Stat(dirPath)
+		if err != nil || !info.IsDir() {
+			return
+		}
+	}
+	t.addDirTranscriptSizes(ctx, dirPath, sizes)
+}
+
 // addDirTranscriptSizes adds dir's direct *.jsonl files and their sizes to
 // sizes from one bulk directory scan. An unreadable directory is logged and
-// skipped — the fail-soft direction the glob took; a symlink whose bulk size
-// is unknown falls back to one stat.
+// skipped — the fail-soft direction the glob took. A symlinked transcript is
+// stat-ed through: the bulk scan's size for a link is the link's own length
+// (lstat), which would arm the transcript at the link length and then skip it
+// forever (size <= offset).
 func (t *transcriptPhraseTailer) addDirTranscriptSizes(
 	ctx context.Context,
 	dirPath string,
@@ -364,7 +385,7 @@ func (t *transcriptPhraseTailer) addDirTranscriptSizes(
 			continue
 		}
 		path := filepath.Join(dirPath, entry.Name)
-		if entry.sizeKnown {
+		if entry.sizeKnown && !entry.Symlink {
 			sizes[path] = entry.Size
 			continue
 		}

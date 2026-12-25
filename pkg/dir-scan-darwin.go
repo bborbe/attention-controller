@@ -37,6 +37,10 @@ const (
 
 	// vnodeTypeDir is the enum vtype value the kernel reports for a directory.
 	vnodeTypeDir = 2
+	// vnodeTypeSymlink is the enum vtype value the kernel reports for a
+	// symbolic link (VLNK). A link's returned size is the LINK's own length,
+	// not the target's, so the type is what lets a caller tell them apart.
+	vnodeTypeSymlink = 5
 
 	// attrDirDataLength is ATTR_DIR_DATALENGTH from <sys/attr.h> (0x20); x/sys
 	// exposes the ATTR_FILE_* group but not the ATTR_DIR_* group.
@@ -136,6 +140,7 @@ func fillUnknownSizes(
 		entry.Size = info.Size()
 		entry.ModTime = info.ModTime()
 		entry.IsDir = info.IsDir()
+		entry.Symlink = info.Mode()&os.ModeSymlink != 0
 		entry.sizeKnown = true
 		result = append(result, entry)
 	}
@@ -200,7 +205,9 @@ func parseBulkScanRecord(ctx context.Context, record []byte) (dirScanEntry, erro
 	if pos+attrObjTypeLen > len(record) {
 		return entry, errors.Errorf(ctx, "record truncated objtype")
 	}
-	entry.IsDir = binary.LittleEndian.Uint32(record[pos:]) == vnodeTypeDir
+	objType := binary.LittleEndian.Uint32(record[pos:])
+	entry.IsDir = objType == vnodeTypeDir
+	entry.Symlink = objType == vnodeTypeSymlink
 	pos += attrObjTypeLen
 
 	modTime, next, err := parseBulkScanModTime(ctx, record, pos)
