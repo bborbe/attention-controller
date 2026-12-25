@@ -354,7 +354,9 @@ func splitPaneText(text string) ([]string, []string) {
 			if !faint {
 				draft.WriteByte(c)
 			}
-			if utf8.RuneStart(c) {
+			if c == '\t' {
+				col = (col/8 + 1) * 8
+			} else if utf8.RuneStart(c) {
 				r, _ := utf8.DecodeRuneInString(text[i:])
 				col += runeWidth(r)
 			}
@@ -397,11 +399,17 @@ func padCursor(line, draft *strings.Builder, faint bool, col int, move cursorMov
 	return target
 }
 
-// runeWidth is the number of terminal cells a rune occupies: 0 for combining
-// marks, 2 for East Asian wide/fullwidth runes, 1 otherwise.
+// runeWidth is the number of terminal cells a rune occupies: 0 for control
+// characters and combining marks, 2 for East Asian wide/fullwidth runes, 1
+// otherwise. A tab is handled by the caller as the next 8-column stop.
 func runeWidth(r rune) int {
-	if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) ||
-		unicode.Is(unicode.Cf, r) {
+	if r < 0x20 || r == 0x7f {
+		return 0
+	}
+	if r < 0x7f {
+		return 1
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
 		return 0
 	}
 	switch width.LookupRune(r).Kind() {

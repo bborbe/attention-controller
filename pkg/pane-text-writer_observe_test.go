@@ -155,6 +155,37 @@ var observeComposerCases = []observeComposerCase{
 		state: ComposerBusy,
 		line:  "Operator answer, via attention board: allow[abcdef @2026-01-01T00:00:00Z]",
 	},
+	// A cursor-forward escape (`ESC[<n>C`) skips n cells; the gap is spaces too.
+	{
+		name:  "a cursor-forward escape pads the cells it skips",
+		text:  "output\n❯" + nbsp + "hello\x1b[2Cworld\n",
+		state: ComposerBusy,
+		line:  "hello  world",
+	},
+	// An omitted or zero parameter is the ECMA-48 default of one cell; extra
+	// parameters after the first are ignored.
+	{
+		name:  "an omitted or extra cursor-forward parameter moves one cell",
+		text:  "output\n❯" + nbsp + "hello\x1b[0Cworld\x1b[1;2Cagain\n",
+		state: ComposerBusy,
+		line:  "hello world again",
+	},
+	// A wide rune occupies two cells, so a cursor-column escape after it pads
+	// from the display column, not the rune count.
+	{
+		name:  "a cursor-column escape after a wide rune pads the display cells",
+		text:  "output\n❯" + nbsp + "中\x1b[7Gb\n",
+		state: ComposerBusy,
+		line:  "中  b",
+	},
+	// A tab advances to the next 8-column stop, so a cursor-column escape after
+	// it pads from that stop.
+	{
+		name:  "a cursor-column escape after a tab pads from the tab stop",
+		text:  "output\n❯" + nbsp + "a\t\x1b[10Gb\n",
+		state: ComposerBusy,
+		line:  "a\t b",
+	},
 	// ⚠️ Captured 2026-12-04 on pane 729: a busy session shows this hint while a
 	// message is queued. It is a PLACEHOLDER, not a draft — reading it as text made
 	// every delivery to that pane refuse with "did not type".
