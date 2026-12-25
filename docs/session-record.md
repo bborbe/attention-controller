@@ -90,6 +90,34 @@ not a `409`: nothing conflicted — the caller is simply not the owner.
 ⚠️ **A read is never gated on the token.** Only writes are. The board, the liveness read and a
 manager's roster all read the same records.
 
+### Heartbeat-only sessions
+
+A live session that is neither a headless child the daemon holds nor an interactive tab the tab
+writer adopts — a session started outside `claude-wrapper`'s spawn path (a vault-cli work-on
+headless run, a direct `claude` probe, a merge-conflict resolver) — has a heartbeat row but no
+writer in the two arms above. Its registry entry's `entrypoint` is not `cli`, so the tab writer
+never adopts it, and the daemon holds no child for it, so the headless writer never posts it.
+
+**The writer is `claude-wrapper`'s heartbeat poster** (`CS/pkg/heartbeat.go`
+`WithHeartbeatRecords` / `heartbeatPoster.postHeartbeatRecord`), the same daemon, in the round
+that stamps the session's heartbeat row. For every live registry entry it stamps whose
+`entrypoint` is not `cli` it binds a per-session token through
+`POST /api/1.0/attention-child-token` on the spawner credential — the same bind the tab writer
+uses for a tab the daemon did not spawn — and posts the record.
+
+The record carries the observed-half fields that path can supply:
+
+| Field | Source |
+|---|---|
+| `session_id` | the registry entry's session id |
+| `activity` | the heartbeat row the poster posts for the session (`state` → `ObservedActivityForHeartbeatState`) |
+| `session_type` | the registry `entrypoint` (`sdk-cli` → `headless`, else `tab`; `ObservedSessionTypeForEntrypoint`) |
+| `role` | the spawn ledger's `role` for the session when the ledger has a row for it (`ObservedRoleFor`); absent when the ledger has no row |
+| `owner` | absent — the heartbeat path has no source for it |
+
+A 403 refusal re-binds the token and re-posts, and the poster drops its cached token and role
+once the session leaves the registry.
+
 ### Freshness
 
 - **The writer posts on every event.** The tab arm also re-posts an unchanged record every 30 s
@@ -97,6 +125,9 @@ manager's roster all read the same records.
   all, so the timer is what keeps it inside the window. The headless arm has no timer: it posts
   on each event the child's stream emits (`CS/pkg/session_record_writer.go` `publishRecord`), so
   a silent headless child is refreshed only by its next event.
+- **A heartbeat-only session's record is re-posted every heartbeat round** — the poster's
+  `DefaultHeartbeatInterval` (30 s) — beside the heartbeat row it stamps, so the record stays
+  inside the window for as long as the session is live.
 - **The freshness window is 60 s** — two 30 s tab re-posts. One missed post still reads live; two
   consecutive missed posts read `unknown`. The value matches today's shipped
   `SESSION_HEARTBEAT_WINDOW` (default `60s`, `AC/main.go`), so stage 1 changes no reader's timing.
