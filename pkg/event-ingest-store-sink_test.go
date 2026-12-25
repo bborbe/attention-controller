@@ -1913,47 +1913,26 @@ var _ = Describe("manager producer kind through the production ingest wiring", f
 		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")))
 	})
 
-	It(
-		"keeps a session with no record at session kind and reads a manager from its record",
-		func() {
-			Expect(
-				sink.Open(
-					ctx,
-					closer(missingRowSID, "missing-row", "Which task should I pick up?"),
-				),
-			).
-				To(Succeed())
-			Expect(stored("missing-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
-
-			Expect(
-				sink.Open(ctx, closer(endedManager, "stale-row", "Approve the follow-up task?")),
-			).
-				To(Succeed())
-			Expect(stored("stale-row").ProducerKind).To(Equal(pkg.ManagerProducerKind))
-		},
-	)
-
 	It("reads a closer's producer kind from the record over the ledger", func() {
 		// Manager case: record role manager, no ledger row -> manager.
-		Expect(
-			sink.Open(
-				ctx,
-				closer(recordManagerNoRow, "record-manager", "Approve the follow-up task?"),
-			),
-		).To(Succeed())
-		Expect(stored("record-manager").ProducerKind).To(Equal(pkg.ManagerProducerKind))
+		Expect(sink.Open(ctx, closer(recordManagerNoRow, "rec-mgr", "Task?"))).To(Succeed())
+		Expect(stored("rec-mgr").ProducerKind).To(Equal(pkg.ManagerProducerKind))
 
 		// Control: record role worker, ledger row manager -> session (worker kind).
-		Expect(
-			sink.Open(ctx, closer(recordWorker, "record-worker", "Which task should I pick up?")),
-		).To(Succeed())
-		Expect(stored("record-worker").ProducerKind).To(Equal(pkg.SessionProducerKind))
+		Expect(sink.Open(ctx, closer(recordWorker, "rec-wrk", "Task?"))).To(Succeed())
+		Expect(stored("rec-wrk").ProducerKind).To(Equal(pkg.SessionProducerKind))
+	})
+
+	It("keeps a record-less session at session kind and lifts a stale manager row", func() {
+		Expect(sink.Open(ctx, closer(missingRowSID, "missing-row", "Task?"))).To(Succeed())
+		Expect(stored("missing-row").ProducerKind).To(Equal(pkg.SessionProducerKind))
+
+		Expect(sink.Open(ctx, closer(endedManager, "stale-row", "Task?"))).To(Succeed())
+		Expect(stored("stale-row").ProducerKind).To(Equal(pkg.ManagerProducerKind))
 	})
 
 	It("falls back to the Fleet Manager registry when the record carries no role", func() {
-		Expect(
-			sink.Open(ctx, closer(rolelessFleet, "fleet-roleless", "Approve the follow-up task?")),
-		).To(Succeed())
+		Expect(sink.Open(ctx, closer(rolelessFleet, "fleet-roleless", "Task?"))).To(Succeed())
 		Expect(stored("fleet-roleless").ProducerKind).To(Equal(pkg.ManagerProducerKind))
 	})
 
