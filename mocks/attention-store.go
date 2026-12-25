@@ -992,6 +992,20 @@ type AttentionStore struct {
 		result1 *pkg.Item
 		result2 error
 	}
+	ReportBacklogStub        func(context.Context, io.Writer) (int, error)
+	reportBacklogMutex       sync.RWMutex
+	reportBacklogArgsForCall []struct {
+		arg1 context.Context
+		arg2 io.Writer
+	}
+	reportBacklogReturns struct {
+		result1 int
+		result2 error
+	}
+	reportBacklogReturnsOnCall map[int]struct {
+		result1 int
+		result2 error
+	}
 	ReserveWakeStub        func(context.Context, pkg.ItemID, string, string, string, time.DateTime) (bool, error)
 	reserveWakeMutex       sync.RWMutex
 	reserveWakeArgsForCall []struct {
@@ -5610,6 +5624,71 @@ func (fake *AttentionStore) ReopenAfterFailedDeliveryReturnsOnCall(i int, result
 	}
 	fake.reopenAfterFailedDeliveryReturnsOnCall[i] = struct {
 		result1 *pkg.Item
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ReportBacklog(arg1 context.Context, arg2 io.Writer) (int, error) {
+	fake.reportBacklogMutex.Lock()
+	ret, specificReturn := fake.reportBacklogReturnsOnCall[len(fake.reportBacklogArgsForCall)]
+	fake.reportBacklogArgsForCall = append(fake.reportBacklogArgsForCall, struct {
+		arg1 context.Context
+		arg2 io.Writer
+	}{arg1, arg2})
+	stub := fake.ReportBacklogStub
+	fakeReturns := fake.reportBacklogReturns
+	fake.recordInvocation("ReportBacklog", []interface{}{arg1, arg2})
+	fake.reportBacklogMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *AttentionStore) ReportBacklogCallCount() int {
+	fake.reportBacklogMutex.RLock()
+	defer fake.reportBacklogMutex.RUnlock()
+	return len(fake.reportBacklogArgsForCall)
+}
+
+func (fake *AttentionStore) ReportBacklogCalls(stub func(context.Context, io.Writer) (int, error)) {
+	fake.reportBacklogMutex.Lock()
+	defer fake.reportBacklogMutex.Unlock()
+	fake.ReportBacklogStub = stub
+}
+
+func (fake *AttentionStore) ReportBacklogArgsForCall(i int) (context.Context, io.Writer) {
+	fake.reportBacklogMutex.RLock()
+	defer fake.reportBacklogMutex.RUnlock()
+	argsForCall := fake.reportBacklogArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *AttentionStore) ReportBacklogReturns(result1 int, result2 error) {
+	fake.reportBacklogMutex.Lock()
+	defer fake.reportBacklogMutex.Unlock()
+	fake.ReportBacklogStub = nil
+	fake.reportBacklogReturns = struct {
+		result1 int
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *AttentionStore) ReportBacklogReturnsOnCall(i int, result1 int, result2 error) {
+	fake.reportBacklogMutex.Lock()
+	defer fake.reportBacklogMutex.Unlock()
+	fake.ReportBacklogStub = nil
+	if fake.reportBacklogReturnsOnCall == nil {
+		fake.reportBacklogReturnsOnCall = make(map[int]struct {
+			result1 int
+			result2 error
+		})
+	}
+	fake.reportBacklogReturnsOnCall[i] = struct {
+		result1 int
 		result2 error
 	}{result1, result2}
 }

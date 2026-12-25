@@ -1071,3 +1071,12 @@ func (n *notifyingAttentionStore) ReconcileBacklog(
 	}
 	return count, nil
 }
+
+// ReportBacklog delegates read-only: the report re-arms nothing, so there is
+// nothing to signal.
+func (n *notifyingAttentionStore) ReportBacklog(
+	ctx context.Context,
+	w io.Writer,
+) (int, error) {
+	return n.store.ReportBacklog(ctx, w)
+}
