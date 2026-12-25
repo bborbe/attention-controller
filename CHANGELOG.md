@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **the event-ingest question-ended close no longer closes a held card the Stop-hook pointer route owns.** `StoreEventSink.closeMatchedItem` now leaves a held card open when a live answer claim exists (`AnswerClaimFor`) or when the card is pointer-ready (`PointerReady`) and a live session record exists — the hook claims before it prints the pointer, and the question reconciler owns the card from there (moved-on close with its reason, transcript settle of a read answer, 2 h pointer fallback). Without a live record the close applies as before. Measured 2026-12-25 on item `0373809b`: the hook pointed and claimed at 09:36:26, this close landed at 09:36:34 and the session's poll at 09:36:34.87 still read the answer — the card was recorded lost and a false undelivered notice raised. Tests: `pkg/event-ingest-store-sink_test.go`. Task: bc52fbb6-0af0-4367-95a9-c972ac4191fc
+
 ## v0.181.3
 
 - fix: **an answer whose delivery could not be confirmed (`sent_unrecorded`) now raises ONE operator-visible notice per card.** When `MarkSentUnrecorded` marks a card, the same transaction creates one operator-only ack notice (`dedup_key: answer-unrecorded:<item id>`, producer `attention-controller-undelivered`) saying the answer was typed into the session but whether it was submitted could not be confirmed, and to check the session before answering again. It is raised once per card — a repeated mark is a no-op and an existing notice with the card's dedup key is never created twice — and never carries the answer text. Tests: `pkg/attention-store-sent-unrecorded-notice_test.go`. Change set: `pkg/attention-store-sent-unrecorded-notice.go`, `pkg/attention-store-sent-unrecorded.go`, `CHANGELOG.md`. Task: bc52fbb6-0af0-4367-95a9-c972ac4191fc
