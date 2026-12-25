@@ -21,7 +21,6 @@ import (
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
 	libtime "github.com/bborbe/time"
-	"github.com/bborbe/validation"
 	"github.com/golang/glog"
 )
 
@@ -184,11 +183,8 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	reason CloseReason,
 	expectedAnsweredAt *libtime.DateTime,
 ) (*Item, error) {
-	if reason == "" {
-		return nil, errors.Wrapf(ctx, validation.Error, "close reason is required")
-	}
-	if err := reason.Validate(ctx); err != nil {
-		return nil, errors.Wrap(ctx, err, "validate close reason failed")
+	if err := validateReconcileCloseReason(ctx, reason); err != nil {
+		return nil, err
 	}
 	// ⚠️ The cheap read-only precheck runs FIRST: the transcript read (file I/O)
 	// and the write transaction are pointless when the card is not closeable
@@ -205,6 +201,17 @@ func (a *attentionStore) ReconcileSessionEndedHeld(
 	// never under bbolt's single writer lock (same rule as
 	// CloseUndeliveredQuestionEnded).
 	reached := a.answerReachedTranscript(pre)
+	// ⚠️ An IDLE wait opens no write transaction. bbolt commits the transaction
+	// even when the closure writes nothing (meta page + fdatasync), and the
+	// closure's idle branches (the notice is not due yet, the notice was
+	// already raised, or the card is not notice-eligible) all write nothing:
+	// measured on the v0.180.16 profile 2026-12-25, 53 held cards in the wait
+	// each paid an empty commit on every 15 s tick — 12.35 s of 13.37 % of one
+	// core. The closure re-checks everything it writes, so skipping the pass
+	// here only defers a write the closure would not have made anyway.
+	if a.sessionEndedWaitIdlePass(pre, reached) {
+		return pre, nil
+	}
 	var result *Item
 	err = a.db.Update(ctx, func(ctx context.Context, tx libkv.Tx) error {
 		item, closeable, lastRefusal, err := a.questionEndedCandidate(
