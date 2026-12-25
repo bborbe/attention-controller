@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.181.0
 
 - feat: **opt this repo into the in-cluster build dispatcher so every release tag publishes its image.** `.maintainer.yaml` gains `dockerBuild: {autoBuild: true, destinations: [dockerhub]}` — `github-release-watcher` reads it directly and, on `refs/tags/*`, dispatches a build Job that pushes `docker.io/bborbe/attention-controller:<tag>` with the `buildkit-push` secret. No workflow on the release path builds a Docker image today, so only hand-built tags (`v0.100.0`, `v0.110.0`, `v0.173.0`) have one and `v0.108.0` / `v0.180.17` have none. Change set: `.maintainer.yaml`, `CHANGELOG.md`. Task: 9e44d8e4-b4a9-4f4b-abf5-8ed0f4ef7ded
 
