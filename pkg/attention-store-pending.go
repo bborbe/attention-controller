@@ -259,6 +259,38 @@ func (a *attentionStore) MarkPendingDeliveryDelivered(
 	)
 }
 
+// markPendingDeliveryDeliveredTx ends an item's pending-delivery entry as
+// delivered inside the caller's transaction; a missing or already-terminal
+// entry is a no-op.
+func (a *attentionStore) markPendingDeliveryDeliveredTx(
+	ctx context.Context,
+	tx libkv.Tx,
+	itemID ItemID,
+) error {
+	pending, err := a.pendingDeliveries.Get(ctx, tx, itemID.String())
+	if err != nil {
+		if isNotFound(err) {
+			return nil
+		}
+		return errors.Wrap(ctx, err, "get pending delivery failed")
+	}
+	if pending.Status != PendingWaiting {
+		return nil
+	}
+	now := a.currentDateTimeGetter.Now()
+	pending.Status = PendingDelivered
+	pending.ReasonCode = ""
+	pending.Reason = ""
+	pending.UpdatedAt = &now
+	if err := pending.Validate(ctx); err != nil {
+		return errors.Wrap(ctx, err, "validate pending delivery failed")
+	}
+	if err := a.pendingDeliveries.Add(ctx, tx, itemID.String(), *pending); err != nil {
+		return errors.Wrap(ctx, err, "add pending delivery failed")
+	}
+	return nil
+}
+
 // MarkPendingDeliveryCancelled records that the operator closed the card, so
 // the pending entry no longer waits for delivery.
 func (a *attentionStore) MarkPendingDeliveryCancelled(

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bborbe/errors"
 	libhttp "github.com/bborbe/http"
+	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/vaultapi"
@@ -111,12 +112,27 @@ func NewAttentionBoardReadHandler(
 						http.StatusInternalServerError,
 					)
 				}
-				board := cache.itemsOf(
+				var recordCards map[pkg.ItemID]recordCardInfo
+				if options.records != nil && options.recordProjector != nil {
+					recordItems, cards, recordErr := recordBoardItems(
+						ctx, items, options.records, options.recordProjector,
+					)
+					if recordErr != nil {
+						// An unreadable record store degrades to the attention
+						// store's items rather than emptying the board.
+						glog.Warningf("board session-record read failed: %v", recordErr)
+					} else {
+						items = recordItems
+						recordCards = cards
+					}
+				}
+				board := cache.itemsOfWithRecords(
 					ctx,
 					store,
 					claims,
 					provenance,
 					items,
+					recordCards,
 					speakEnabled,
 					vaultName,
 					options.subjectLookup,

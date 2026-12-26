@@ -13,6 +13,7 @@ import (
 
 	libsentry "github.com/bborbe/sentry"
 	libtime "github.com/bborbe/time"
+	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
@@ -45,6 +46,8 @@ func CreateAttentionBoardReadHandler(
 	vaultName string,
 	pages *vaultapi.Pages,
 	client handler.SubjectPageLookup,
+	records pkg.SessionRecordStore,
+	recordProjector pkg.SessionRecordProjector,
 ) http.Handler {
 	return handler.NewAttentionBoardReadHandler(
 		store,
@@ -55,6 +58,7 @@ func CreateAttentionBoardReadHandler(
 		handler.WithVaultPages(pages),
 		handler.WithSubjectPageLookup(client),
 		handler.WithVaultName(vaultName),
+		handler.WithSessionRecords(records, recordProjector),
 	)
 }
 
@@ -308,6 +312,15 @@ func CreateAttentionUnflagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionUnflagHandler(store)
 }
 
+// CreateRecordBackingMiddleware creates the middleware that gives a card served
+// from a session record its store item on the first answer or hide.
+func CreateRecordBackingMiddleware(
+	store pkg.AttentionStore,
+	records pkg.SessionRecordStore,
+) mux.MiddlewareFunc {
+	return handler.NewRecordBackingMiddleware(store, records)
+}
+
 // CreateAttentionHideHandler creates the handler that takes an item off the
 // operator's board without answering or closing it.
 func CreateAttentionHideHandler(store pkg.AttentionStore) http.Handler {
@@ -429,6 +442,8 @@ func CreateAttentionStreamHandler(
 	pages *vaultapi.Pages,
 	client handler.SubjectPageLookup,
 	metrics pkg.Metrics,
+	records pkg.SessionRecordStore,
+	recordProjector pkg.SessionRecordProjector,
 ) http.Handler {
 	return handler.NewAttentionStreamHandler(
 		store,
@@ -441,6 +456,7 @@ func CreateAttentionStreamHandler(
 		handler.WithVaultPages(pages),
 		handler.WithSubjectPageLookup(client),
 		handler.WithVaultName(vaultName),
+		handler.WithSessionRecords(records, recordProjector),
 	)
 }
 
@@ -569,18 +585,9 @@ func CreateEventIngestSink(
 	)
 }
 
-// CreateContextCrossingSink builds the context-crossing sink with the same
-// resolver as the ingest sink. A crossing card is an `ack`, so its producer
-// kind does not change its routing today; wiring the same resolver keeps one
-// answer to "who produced this" across both sinks rather than two that can
-// drift.
-func CreateContextCrossingSink(
-	store pkg.AttentionStore,
-	fleet pkg.FleetManagerRegistry,
-	sessionRecords pkg.SessionRecordStore,
-) pkg.ContextCrossingSink {
-	return pkg.NewStoreContextCrossingSink(
-		store,
-		pkg.NewSessionProducerKindResolver(sessionRecords, fleet),
-	)
+// CreateContextCrossingSink builds the context-crossing sink over the
+// auto-compact book. A crossing starts the compact job's automatic compaction
+// and raises no card; a failure is the compact job's failure notifier.
+func CreateContextCrossingSink(book pkg.AutoCompactBook) pkg.ContextCrossingSink {
+	return pkg.NewAutoCompactSink(book)
 }

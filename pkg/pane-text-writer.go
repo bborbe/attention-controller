@@ -17,9 +17,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	bberrors "github.com/bborbe/errors"
 	"github.com/golang/glog"
+	"golang.org/x/text/width"
 )
 
 // ComposerState is what a pane's input line currently holds.
@@ -322,10 +325,16 @@ func observeComposerText(text string) ComposerObservation {
 //
 // ⚠️ The faint attribute is tracked across rows, not reset per row: a terminal
 // keeps SGR state over a line break.
+//
+// ⚠️ Cursor-column and cursor-forward escapes (`ESC[<n>G`, `ESC[<n>C`) are NOT
+// dropped: the Claude Code v2.1.357 TUI draws the composer's spaces with them
+// between words, so dropping them concatenated the words (`Operatoranswer,`)
+// and a detached dtach delivery never matched its own typed line.
 func splitPaneText(text string) ([]string, []string) {
 	var lines, drafts []string
 	var line, draft strings.Builder
 	faint := false
+	col := 0
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		switch c {
@@ -334,13 +343,22 @@ func splitPaneText(text string) ([]string, []string) {
 			drafts = append(drafts, draft.String())
 			line.Reset()
 			draft.Reset()
+			col = 0
 		case '\r':
 		case 0x1b:
-			i, faint = skipEscape(text, i, faint)
+			var move cursorMove
+			i, faint, move = skipEscape(text, i, faint)
+			col = padCursor(&line, &draft, faint, col, move)
 		default:
 			line.WriteByte(c)
 			if !faint {
 				draft.WriteByte(c)
+			}
+			if c == '\t' {
+				col = (col/8 + 1) * 8
+			} else if utf8.RuneStart(c) {
+				r, _ := utf8.DecodeRuneInString(text[i:])
+				col += runeWidth(r)
 			}
 		}
 	}
@@ -349,13 +367,66 @@ func splitPaneText(text string) ([]string, []string) {
 	return lines, drafts
 }
 
+// cursorMove is one horizontal cursor motion a captured escape draws: 'G' is an
+// absolute column (CHA, `ESC[<n>G`), 'C' a forward move (CUF, `ESC[<n>C`). The
+// zero value is no motion.
+type cursorMove struct {
+	kind byte
+	n    int
+}
+
+// padCursor writes the spaces a cursor move skips over and returns the column
+// after it. A backward move writes nothing: the builder cannot un-write text
+// already appended.
+func padCursor(line, draft *strings.Builder, faint bool, col int, move cursorMove) int {
+	var target int
+	switch move.kind {
+	case 'G':
+		target = move.n - 1
+	case 'C':
+		target = col + move.n
+	default:
+		return col
+	}
+	if target <= col {
+		return col
+	}
+	gap := strings.Repeat(" ", target-col)
+	line.WriteString(gap)
+	if !faint {
+		draft.WriteString(gap)
+	}
+	return target
+}
+
+// runeWidth is the number of terminal cells a rune occupies: 0 for control
+// characters and combining marks, 2 for East Asian wide/fullwidth runes, 1
+// otherwise. A tab is handled by the caller as the next 8-column stop.
+func runeWidth(r rune) int {
+	if r < 0x20 || r == 0x7f {
+		return 0
+	}
+	if r < 0x7f {
+		return 1
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+		return 0
+	}
+	switch width.LookupRune(r).Kind() {
+	case width.EastAsianWide, width.EastAsianFullwidth:
+		return 2
+	}
+	return 1
+}
+
 // skipEscape consumes the escape sequence starting at text[i] (an ESC byte) and
-// returns the index of its last byte plus the faint state after it. Only SGR
-// (`CSI … m`) changes the state; OSC, charset designations and every other
-// sequence are skipped whole.
-func skipEscape(text string, i int, faint bool) (int, bool) {
+// returns the index of its last byte, the faint state after it, and any
+// horizontal cursor move the sequence draws. Only SGR (`CSI … m`) changes the
+// state and only CHA/CUF (`CSI … G`, `CSI … C`) move the cursor; OSC, charset
+// designations and every other sequence are skipped whole.
+func skipEscape(text string, i int, faint bool) (int, bool, cursorMove) {
 	if i+1 >= len(text) {
-		return i, faint
+		return i, faint, cursorMove{}
 	}
 	switch text[i+1] {
 	case '[':
@@ -364,19 +435,35 @@ func skipEscape(text string, i int, faint bool) (int, bool) {
 			j++
 		}
 		if j >= len(text) {
-			return len(text) - 1, faint
+			return len(text) - 1, faint, cursorMove{}
 		}
-		if text[j] == 'm' {
+		switch text[j] {
+		case 'm':
 			faint = applySGR(text[i+2:j], faint)
+		case 'G':
+			return j, faint, cursorMove{kind: 'G', n: csiParam(text[i+2 : j])}
+		case 'C':
+			return j, faint, cursorMove{kind: 'C', n: csiParam(text[i+2 : j])}
 		}
-		return j, faint
+		return j, faint, cursorMove{}
 	case ']':
-		return skipOSC(text, i), faint
+		return skipOSC(text, i), faint, cursorMove{}
 	case '(', ')', '*', '+':
 		// Charset designation: ESC ( B.
-		return min(i+2, len(text)-1), faint
+		return min(i+2, len(text)-1), faint, cursorMove{}
 	}
-	return i + 1, faint
+	return i + 1, faint, cursorMove{}
+}
+
+// csiParam returns the first parameter of a CSI sequence as a positive number.
+// An omitted, zero or malformed parameter is the ECMA-48 default, 1.
+func csiParam(params string) int {
+	first, _, _ := strings.Cut(params, ";")
+	n, err := strconv.Atoi(first)
+	if err != nil || n <= 0 {
+		return 1
+	}
+	return n
 }
 
 // skipOSC returns the index of the last byte of the OSC sequence (e.g. a
@@ -491,6 +578,12 @@ func isComposerHintRow(row string) bool {
 // pane, never from memory.
 var composerPlaceholders = []string{
 	"Press up to edit queued messages",
+	// ⚠️ Captured on Claude Code v2.1.357: the idle composer draws
+	// `❯` + U+00A0 + `Try` + `ESC[7G` + `"edit` + `ESC[13G` + `<filepath>` +
+	// `ESC[24G` + `to…"`. With the cursor-column gaps restored it is exactly this
+	// text; reading it as a draft refused every fresh idle session with
+	// "composer holds text this delivery did not type".
+	`Try "edit <filepath> to…"`,
 }
 
 // isComposerPlaceholder reports whether the composer's content is one of the
@@ -847,6 +940,11 @@ type sessionRegistryCache struct {
 	dir   string
 	files map[string]sessionRegistryFileEntry
 	ttys  map[string]sessionTTYCacheEntry
+	// sessionFiles indexes sessionID → registry file name, learned on the scan
+	// that found the session, so a lookup for a known session stats and re-reads
+	// only that session's file instead of walking every changed file in the
+	// directory.
+	sessionFiles map[string]string
 }
 
 type sessionRegistryFileEntry struct {
@@ -869,8 +967,9 @@ var sessionRegistryReadFile = os.ReadFile
 
 func newSessionRegistryCache() *sessionRegistryCache {
 	return &sessionRegistryCache{
-		files: map[string]sessionRegistryFileEntry{},
-		ttys:  map[string]sessionTTYCacheEntry{},
+		files:        map[string]sessionRegistryFileEntry{},
+		ttys:         map[string]sessionTTYCacheEntry{},
+		sessionFiles: map[string]string{},
 	}
 }
 
@@ -911,6 +1010,12 @@ func (c *sessionRegistryCache) storeTTY(
 // registry names its files by pid. An unreadable directory or entry reports an
 // error; a session with no registry record reports ok=false and no error.
 //
+// ⚠️ Once a session's registry file is known, the lookup is O(1): the index
+// sessionID → file name lets it stat and re-read only that session's file, so
+// ~150 continuously rewritten registry files cost nothing per lookup. A session
+// not yet indexed (or an index entry whose file is gone or now names another
+// session) falls back to the directory scan and learns the index from it.
+//
 // ⚠️ An unreadable or half-written entry does NOT abort the scan — another
 // entry may be the session's own record. The scan continues, remembering the
 // first read error; a failed lookup is reported only when the wanted session
@@ -930,6 +1035,13 @@ func (c *sessionRegistryCache) lookup(
 		c.dir = sessionsDir
 		c.files = map[string]sessionRegistryFileEntry{}
 		c.ttys = map[string]sessionTTYCacheEntry{}
+		c.sessionFiles = map[string]string{}
+	}
+	if name, ok := c.sessionFiles[sessionID]; ok {
+		record, found, handled, err := c.lookupIndexed(ctx, sessionsDir, sessionID, name)
+		if handled {
+			return record, found, err
+		}
 	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
@@ -939,6 +1051,69 @@ func (c *sessionRegistryCache) lookup(
 	}
 	c.pruneAbsentFiles(entries)
 	return c.findRecord(ctx, sessionsDir, sessionID, entries)
+}
+
+// lookupIndexed serves a lookup for a session the index already maps to its
+// registry file: only that one file is stat'ed and, when its stamp moved,
+// re-read. handled=false means the index no longer holds the session (the file
+// is gone, or a reused pid wrote another session's record into it), so the
+// caller falls back to the directory scan.
+func (c *sessionRegistryCache) lookupIndexed(
+	ctx context.Context,
+	sessionsDir string,
+	sessionID string,
+	name string,
+) (sessionProcessRecord, bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return sessionProcessRecord{}, false, true, err
+	}
+	info, err := os.Stat(filepath.Join(sessionsDir, name))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// The indexed file is gone: a resumed session writes a new pid file
+			// for the same sessionID, so drop the stale entry and let the caller
+			// rescan rather than report the session not found.
+			delete(c.sessionFiles, sessionID)
+			delete(c.files, name)
+			return sessionProcessRecord{}, false, false, nil
+		}
+		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
+			ctx, err, "stat session registry entry %s failed", name,
+		)
+	}
+	if cached, ok := c.files[name]; ok &&
+		cached.size == info.Size() && cached.mtime.Equal(info.ModTime()) &&
+		cached.valid && cached.record.SessionID == sessionID {
+		return cached.record, true, true, nil
+	}
+	raw, err := sessionRegistryReadFile(filepath.Join(sessionsDir, name))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// Vanished between stat and read: drop the stale entry and rescan.
+			delete(c.sessionFiles, sessionID)
+			delete(c.files, name)
+			return sessionProcessRecord{}, false, false, nil
+		}
+		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
+			ctx, err, "read session registry entry %s failed", name,
+		)
+	}
+	var record sessionProcessRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
+			ctx, err, "parse session registry entry %s failed", name,
+		)
+	}
+	c.files[name] = sessionRegistryFileEntry{
+		size: info.Size(), mtime: info.ModTime(), record: record, valid: true,
+	}
+	if record.SessionID != sessionID {
+		// The pid was reused: the file now names another session. Drop the
+		// stale index entry and let the caller rescan.
+		delete(c.sessionFiles, sessionID)
+		return sessionProcessRecord{}, false, false, nil
+	}
+	return record, true, true, nil
 }
 
 // pruneAbsentFiles drops cached entries whose registry file no longer exists,
@@ -953,6 +1128,11 @@ func (c *sessionRegistryCache) pruneAbsentFiles(entries []os.DirEntry) {
 	for name := range c.files {
 		if _, ok := seen[name]; !ok {
 			delete(c.files, name)
+		}
+	}
+	for sessionID, name := range c.sessionFiles {
+		if _, ok := seen[name]; !ok {
+			delete(c.sessionFiles, sessionID)
 		}
 	}
 }
@@ -1039,6 +1219,12 @@ func (c *sessionRegistryCache) fileRecord(
 		size: info.Size(), mtime: info.ModTime(), record: record, valid: true,
 	}
 	c.files[name] = cached
+	if record.SessionID != "" {
+		if c.sessionFiles == nil {
+			c.sessionFiles = map[string]string{}
+		}
+		c.sessionFiles[record.SessionID] = name
+	}
 	return cached, nil
 }
 

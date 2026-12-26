@@ -49,6 +49,13 @@ func (l *countingLiveness) IsLive(_ context.Context, sessionID string) bool {
 	return l.live[sessionID]
 }
 
+func (l *countingLiveness) Liveness(ctx context.Context, sessionID string) SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
+}
+
 var _ = Describe("worker coverage snapshot cache", func() {
 	const (
 		goalTitle  = "Strategy Prototypes Run Unattended in the Cluster"

@@ -25,6 +25,10 @@ type compatLiveChecker struct{}
 
 func (compatLiveChecker) IsLive(_ context.Context, _ string) bool { return true }
 
+func (compatLiveChecker) Liveness(_ context.Context, _ string) pkg.SessionLiveness {
+	return pkg.LiveSessionLiveness
+}
+
 var _ = Describe("terminal lookup failure (pre-fix compatible)", func() {
 	const sessionID = "11111111-2222-3333-4444-555555555555"
 

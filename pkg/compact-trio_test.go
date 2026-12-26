@@ -22,18 +22,20 @@ import (
 type trioCarrier struct {
 	sent    []string
 	bare    []bool
+	itemIDs []string
 	pane    int
 	verdict pkg.DeliveryVerdict
 }
 
 func (c *trioCarrier) TypeIntoPane(
 	_ context.Context,
-	_ *pkg.PaneDelivery,
+	delivery *pkg.PaneDelivery,
 	text string,
 	bare bool,
 ) (pkg.DeliveryVerdict, string) {
 	c.sent = append(c.sent, text)
 	c.bare = append(c.bare, bare)
+	c.itemIDs = append(c.itemIDs, delivery.StoreItemID)
 	return pkg.DeliveryOK, "ok"
 }
 

@@ -122,6 +122,70 @@ var observeComposerCases = []observeComposerCase{
 		text:  "just some output\n",
 		state: ComposerUnknown,
 	},
+	// ⚠️ Captured on Claude Code v2.1.357: the TUI draws the composer's
+	// spaces as cursor-column escapes (`ESC[<n>G`) between words instead of
+	// literal spaces. Dropping the escapes concatenated the words, so the draft
+	// read `Operatoranswer,viaattentionboard:...` and a detached dtach delivery
+	// never matched its own typed line.
+	{
+		name: "a draft drawn with cursor-column escapes is busy with the spaces restored",
+		text: "output\n❯" + nbsp +
+			"Operator\x1b[12Ganswer,\x1b[20Gvia\x1b[24Gattention\x1b[34Gboard:\x1b[41Gyes" +
+			"\x1b[45G[0f1e2d3c4b5a69788796a5b4c3d2e1f0\x1b[79G@\x1b[81G2026-01-01T00:00:00Z]\n",
+		state: ComposerBusy,
+		line:  "Operator answer, via attention board: yes [0f1e2d3c4b5a69788796a5b4c3d2e1f0 @ 2026-01-01T00:00:00Z]",
+	},
+	// ⚠️ Captured on Claude Code v2.1.357: the idle composer's placeholder
+	// is drawn with cursor-column escapes too (`Try` + `ESC[7G` + `"edit` …). Read
+	// concatenated it is not the placeholder, so a fresh idle session was refused
+	// `composer holds text this delivery did not type`.
+	{
+		name:  "the edit-placeholder drawn with cursor-column escapes is empty",
+		text:  "output\n❯" + nbsp + "Try\x1b[7G\"edit\x1b[13G<filepath>\x1b[24Gto…\"\n",
+		state: ComposerEmpty,
+	},
+	{
+		name: "a wrapped draft drawn with cursor-column escapes is read whole",
+		text: "output\n❯" + nbsp +
+			"Operator\x1b[12Ganswer,\x1b[20Gvia\x1b[24Gattention\x1b[34Gboard:\x1b[41Gallow\n" +
+			"  \x1b[3G[abcdef\x1b[11G@\n" +
+			"  \x1b[3G2026-01-01T00:00:00Z]\n" +
+			"─────────────────────────────\n" +
+			"  model ████\n",
+		state: ComposerBusy,
+		line:  "Operator answer, via attention board: allow[abcdef @2026-01-01T00:00:00Z]",
+	},
+	// A cursor-forward escape (`ESC[<n>C`) skips n cells; the gap is spaces too.
+	{
+		name:  "a cursor-forward escape pads the cells it skips",
+		text:  "output\n❯" + nbsp + "hello\x1b[2Cworld\n",
+		state: ComposerBusy,
+		line:  "hello  world",
+	},
+	// An omitted or zero parameter is the ECMA-48 default of one cell; extra
+	// parameters after the first are ignored.
+	{
+		name:  "an omitted or extra cursor-forward parameter moves one cell",
+		text:  "output\n❯" + nbsp + "hello\x1b[0Cworld\x1b[1;2Cagain\n",
+		state: ComposerBusy,
+		line:  "hello world again",
+	},
+	// A wide rune occupies two cells, so a cursor-column escape after it pads
+	// from the display column, not the rune count.
+	{
+		name:  "a cursor-column escape after a wide rune pads the display cells",
+		text:  "output\n❯" + nbsp + "中\x1b[7Gb\n",
+		state: ComposerBusy,
+		line:  "中  b",
+	},
+	// A tab advances to the next 8-column stop, so a cursor-column escape after
+	// it pads from that stop.
+	{
+		name:  "a cursor-column escape after a tab pads from the tab stop",
+		text:  "output\n❯" + nbsp + "a\t\x1b[10Gb\n",
+		state: ComposerBusy,
+		line:  "a\t b",
+	},
 	// ⚠️ Captured 2026-12-04 on pane 729: a busy session shows this hint while a
 	// message is queued. It is a PLACEHOLDER, not a draft — reading it as text made
 	// every delivery to that pane refuse with "did not type".
@@ -264,6 +328,27 @@ func TestObserveComposerText(t *testing.T) {
 				t.Fatalf("line = %q, want %q", got.Line, tc.line)
 			}
 		})
+	}
+}
+
+// TestObserveComposerCursorColumn pins the cursor-column-escape defect: the Claude Code
+// v2.1.357 TUI draws the composer's spaces as cursor-column escapes (`ESC[<n>G`)
+// between words. Dropping the escapes concatenated the words, so a detached
+// dtach delivery's own typed line never matched the composer it just typed.
+func TestObserveComposerCursorColumn(t *testing.T) {
+	const line = "Operator answer, via attention board: yes " +
+		"[0f1e2d3c4b5a69788796a5b4c3d2e1f0 @ 2026-01-01T00:00:00Z]"
+	obs := observeComposerText("output\n❯" + nbsp +
+		"Operator\x1b[12Ganswer,\x1b[20Gvia\x1b[24Gattention\x1b[34Gboard:\x1b[41Gyes" +
+		"\x1b[45G[0f1e2d3c4b5a69788796a5b4c3d2e1f0\x1b[79G@\x1b[81G2026-01-01T00:00:00Z]\n")
+	if obs.State != ComposerBusy {
+		t.Fatalf("state = %q, want %q", obs.State, ComposerBusy)
+	}
+	if obs.Line != line {
+		t.Fatalf("line = %q, want %q", obs.Line, line)
+	}
+	if !composerHoldsLine(obs, line) {
+		t.Fatalf("composerHoldsLine = false, want true — the delivery must recognise its own line")
 	}
 }
 

@@ -124,6 +124,13 @@ func (c *countingFreshChecker) IsLive(ctx context.Context, sessionID string) boo
 	return c.sessions.Contains(sessionID)
 }
 
+func (c *countingFreshChecker) Liveness(ctx context.Context, sessionID string) pkg.SessionLiveness {
+	if c.IsLive(ctx, sessionID) {
+		return pkg.LiveSessionLiveness
+	}
+	return pkg.ExitedSessionLiveness
+}
+
 // LiveSessions serves the cached listing.
 func (c *countingFreshChecker) LiveSessions(ctx context.Context) (pkg.SessionIDs, bool) {
 	return c.sessions, true

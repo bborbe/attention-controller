@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bborbe/errors"
+	"github.com/bborbe/run"
 	"github.com/golang/glog"
 	"golang.org/x/sys/unix"
 )
@@ -25,10 +26,11 @@ const (
 	// dtachProbeTimeout bounds one `ps` snapshot used to resolve a session's
 	// dtach socket and its attach client's terminal.
 	dtachProbeTimeout = 3 * time.Second
-	// dtachLookupTimeout bounds the whole fast socket lookup — every single-pid
-	// `ps` read together — so an overloaded host answers with a retry in about a
-	// second instead of spending the delivery's idle window on a killed snapshot.
-	dtachLookupTimeout = 1 * time.Second
+	// dtachLookupTimeout bounds the whole socket lookup — the session-registry
+	// read and every single-pid `ps` read together — so an overloaded host
+	// answers with a retry well inside the delivery's idle window instead of
+	// spending it on a killed snapshot.
+	dtachLookupTimeout = 750 * time.Millisecond
 	// dtachSendTimeout bounds one `dtach -p` write.
 	dtachSendTimeout = 15 * time.Second
 	// dtachScreenTimeout bounds one screen capture: attach, wait for the Ctrl-L
@@ -619,12 +621,12 @@ func (w *wrapperPaneTextWriter) DtachSocketVerify(
 	sessionID string,
 	socket string,
 ) bool {
-	record, ok, err := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
+	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
+	defer cancel()
+	record, ok, err := w.boundedRegistryLookup(lookupCtx, sessionID)
 	if err != nil || !ok || record.PID <= 0 {
 		return false
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
-	defer cancel()
 	identity, state, fallback := w.fastDtachIdentity(lookupCtx, record)
 	if fallback {
 		identity, state = w.snapshotDtachIdentity(ctx, record)
@@ -660,15 +662,22 @@ func (w *wrapperPaneTextWriter) DtachSocketLookup(
 	sessionID string,
 ) (string, DtachSocketState) {
 	started := time.Now()
-	record, ok, err := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
+	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
+	defer cancel()
+	record, ok, err := w.boundedRegistryLookup(lookupCtx, sessionID)
 	if err != nil {
+		// A registry read that timed out or failed is a failed lookup: the
+		// duration line still records it so the 24 h reading covers every lookup.
+		glog.V(2).Infof(
+			"dtach socket lookup session=%s path=%s state=%s duration_ms=%d error=%v",
+			shortID(sessionID), "fast", DtachSocketLookupFailed,
+			time.Since(started).Milliseconds(), err,
+		)
 		return "", DtachSocketLookupFailed
 	}
 	if !ok || record.PID <= 0 {
 		return "", DtachSocketNotWrapped
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, dtachLookupTimeout)
-	defer cancel()
 	identity, state, fallback := w.fastDtachIdentity(lookupCtx, record)
 	path := "fast"
 	if fallback {
@@ -687,6 +696,41 @@ func (w *wrapperPaneTextWriter) DtachSocketLookup(
 	}
 	w.rememberDtachIdentity(sessionID, identity)
 	return identity.Socket, DtachSocketFound
+}
+
+// registryLookupOutcome is one session-registry lookup's result.
+type registryLookupOutcome struct {
+	record sessionProcessRecord
+	ok     bool
+	err    error
+}
+
+// boundedRegistryLookup runs the session-registry lookup under ctx's deadline:
+// a stalled registry read returns at the deadline instead of holding the whole
+// socket lookup past its budget. The read itself cannot be interrupted, so it
+// runs on a background runner; a late result is dropped (the channel is
+// buffered once) and the caller answers `lookup-failed`.
+func (w *wrapperPaneTextWriter) boundedRegistryLookup(
+	ctx context.Context,
+	sessionID string,
+) (sessionProcessRecord, bool, error) {
+	resultCh := make(chan registryLookupOutcome, 1)
+	// run.BackgroundRunner rather than a raw goroutine: a raw goroutine outside
+	// a main entry point is barred by go-concurrency/no-raw-go-func.
+	runner := run.NewBackgroundRunner(context.WithoutCancel(ctx))
+	if err := runner.Run(func(context.Context) error {
+		record, ok, err := w.sessionRegistry().lookup(ctx, w.sessionsDir(), sessionID)
+		resultCh <- registryLookupOutcome{record: record, ok: ok, err: err}
+		return nil
+	}); err != nil {
+		return sessionProcessRecord{}, false, errors.Wrap(ctx, err, "start registry lookup")
+	}
+	select {
+	case res := <-resultCh:
+		return res.record, res.ok, res.err
+	case <-ctx.Done():
+		return sessionProcessRecord{}, false, errors.Wrap(ctx, ctx.Err(), "registry lookup")
+	}
 }
 
 // DtachSocket resolves the dtach socket hosting the session's claude process.

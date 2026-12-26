@@ -24,6 +24,10 @@ type alwaysLiveChecker struct{}
 
 func (alwaysLiveChecker) IsLive(ctx context.Context, sessionID string) bool { return true }
 
+func (alwaysLiveChecker) Liveness(_ context.Context, _ string) SessionLiveness {
+	return LiveSessionLiveness
+}
+
 // The history page cache exists because the endpoint was the process's largest
 // single allocator: on 2026-11-07 a lifetime `alloc_space` profile put
 // `collectHistoryPage` at 67.9 % cumulative (464 GB of 683 GB over 10.5 h), with

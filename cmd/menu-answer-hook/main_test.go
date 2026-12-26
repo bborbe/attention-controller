@@ -24,11 +24,12 @@ const testSessionID = "11111111-1111-4111-8111-111111111111"
 
 // recordedAttempt is one RecordAttempt the fake client saw.
 type recordedAttempt struct {
-	itemID        pkg.ItemID
-	carrier       string
-	outcome       pkg.DeliveryOutcome
-	reason        string
-	targetSession string
+	itemID             pkg.ItemID
+	carrier            string
+	outcome            pkg.DeliveryOutcome
+	reason             string
+	targetSession      string
+	expectedAnsweredAt *libtime.DateTime
 }
 
 // fakeClient serves items from per-call functions and records attempts.
@@ -84,15 +85,17 @@ func (c *fakeClient) RecordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
 ) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts = append(c.attempts, recordedAttempt{
-		itemID:        itemID,
-		carrier:       carrier,
-		outcome:       outcome,
-		reason:        reason,
-		targetSession: targetSession,
+		itemID:             itemID,
+		carrier:            carrier,
+		outcome:            outcome,
+		reason:             reason,
+		targetSession:      targetSession,
+		expectedAnsweredAt: expectedAnsweredAt,
 	})
 	return nil
 }
@@ -292,6 +295,10 @@ var _ = Describe("menu-answer-hook", func() {
 		Expect(attempts[0].carrier).To(Equal(attemptCarrier))
 		Expect(attempts[0].outcome).To(Equal(pkg.DeliveredOutcome))
 		Expect(attempts[0].targetSession).To(Equal(testSessionID))
+		Expect(attempts[0].expectedAnsweredAt).NotTo(BeNil())
+		Expect(
+			attempts[0].expectedAnsweredAt.Time().Equal(answered.AnsweredAt.Time()),
+		).To(BeTrue())
 	})
 
 	It("delivers a multi-select board pick as comma-joined labels", func() {

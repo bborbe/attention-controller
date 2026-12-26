@@ -6,6 +6,8 @@ package pkg_test
 
 import (
 	"context"
+
+	"github.com/bborbe/attention-controller/pkg"
 )
 
 // fixedLiveness reports a scripted liveness verdict.
@@ -15,4 +17,11 @@ type fixedLiveness struct {
 
 func (l *fixedLiveness) IsLive(_ context.Context, _ string) bool {
 	return l.live
+}
+
+func (l *fixedLiveness) Liveness(ctx context.Context, sessionID string) pkg.SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return pkg.LiveSessionLiveness
+	}
+	return pkg.ExitedSessionLiveness
 }

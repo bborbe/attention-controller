@@ -38,8 +38,15 @@ func (a *application) registerBoardRoutes(
 	deps storeDeps,
 	provenance pkg.ProvenanceResolver,
 	buildIdentity buildidentity.Identity,
+	records pkg.SessionRecordStore,
+	recordProjector pkg.SessionRecordProjector,
 ) error {
 	store, notifier, boardMetrics := deps.store, deps.notifier, deps.boardMetrics
+
+	// A card served from a session record alone has no store item, so its first
+	// answer or hide creates one. Board router only: the cluster listener serves
+	// no session records.
+	router.Use(factory.CreateRecordBackingMiddleware(store, records))
 
 	// The attention page sits at / rather than under /api/1.0/ because it
 	// renders HTML for a human rather than JSON for an API client — it is
@@ -111,6 +118,8 @@ func (a *application) registerBoardRoutes(
 			vaultPages,
 			vaultClient,
 			boardMetrics,
+			records,
+			recordProjector,
 		)))
 
 	// The operator board's population: operator-targeted OPEN items plus the
@@ -138,6 +147,8 @@ func (a *application) registerBoardRoutes(
 			vaultName,
 			vaultPages,
 			vaultClient,
+			records,
+			recordProjector,
 		))
 	return nil
 }

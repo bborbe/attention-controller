@@ -64,7 +64,7 @@ type application struct {
 	// ReportBacklog runs the READ-ONLY failed-backlog report once at startup:
 	// one `item=<id> disposition=<redeliver|skip>` line per failed backlog item
 	// on stdout, re-arming nothing — the report to read before bulk redelivery.
-	ReportBacklog bool `required:"false" arg:"report-backlog"              env:"REPORT_BACKLOG"              usage:"report the failed-delivery backlog at startup without re-arming anything: one disposition line per item"                                                       default:"false"`
+	ReportBacklog bool `required:"false" arg:"report-backlog"              env:"REPORT_BACKLOG"              usage:"report the failed-delivery backlog at startup without re-arming anything: one disposition line per item"                                         default:"false"`
 	// ProbeDeliveryURL, set together with ProbeMode, registers the REAL
 	// answer-delivery arm against this claude-wrapper URL instead of skipping it.
 	// ⚠️ It is what lets the e2e suite exercise the product's own delivery arm:
@@ -506,7 +506,12 @@ func (a *application) createStoreDeps(
 	// disagree about the same fleet.
 	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(prometheus.DefaultRegisterer)
 
-	ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreLedgerAndRecords(ctx, db)
+	// One notifier, passed both ways: wrapped into the store and into the server,
+	// and fanned into the session-record store so a record write wakes the board.
+	notifier := pkg.NewAttentionChangeNotifier()
+	ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreLedgerAndRecords(
+		ctx, db, notifier,
+	)
 	if err != nil {
 		return storeDeps{}, err
 	}
@@ -517,8 +522,6 @@ func (a *application) createStoreDeps(
 		return storeDeps{}, err
 	}
 
-	// One notifier, passed both ways: wrapped into the store and into the server.
-	notifier := pkg.NewAttentionChangeNotifier()
 	a.deliveryWaker = pkg.NewAttentionDeliveryWaker()
 
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
@@ -1229,7 +1232,13 @@ func (a *application) createHTTPServer(
 		router.Path("/jump/{itemID}").
 			Methods(http.MethodGet, http.MethodHead).
 			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator, panes))
-		if err := a.registerBoardRoutes(ctx, router, deps, provenance, buildIdentity); err != nil {
+		// The session stores are built before the board routes: the board's
+		// session-question cards and its stream render them from the session
+		// records, and the liveness read consults them too.
+		heartbeat, records, window, err := a.registerBoardWithSessionSurfaces(
+			ctx, router, deps, provenance, buildIdentity, livenessChecker,
+		)
+		if err != nil {
 			return err
 		}
 
@@ -1253,7 +1262,7 @@ func (a *application) createHTTPServer(
 		// The watcher's cycle-duration ingest.
 		//
 		// ⚠️ Registered on THIS router only, deliberately not inside
-		// registerAttentionAPIRoutes — the same reason the heartbeat surface below
+		// registerAttentionAPIRoutes — the same reason the session-record surface
 		// is kept out of it. That function is shared with the cluster-reachable
 		// bearer-token listener, and this endpoint is written by a process on this
 		// host over loopback, once per cycle. Serving it remotely would widen the
@@ -1261,11 +1270,6 @@ func (a *application) createHTTPServer(
 		router.Path("/api/1.0/metrics/watcher-cycle").
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
-
-		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps)
-		if err != nil {
-			return err
-		}
 
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what
@@ -1614,19 +1618,17 @@ func (a *application) addAttentionWatcherJobs(
 		ctx, runner, store, sessionRecords, heartbeats, sessionLedger, wrapper,
 		sessionRecordComparison, sessionRecordWindow,
 	)
+	autoBook := a.registerCompactTrio(ctx, runner, store, carrier, writer, transcriptRoot,
+		sessionRecords, sessionRecordWindow, tasks, liveness, stateDir)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
-		sessionRecords, sessionRecordWindow, pkg.NewTranscriptReader(transcriptRoot),
+		sessionRecords, sessionRecordWindow, pkg.NewTranscriptReader(transcriptRoot), autoBook,
 	)
 	// The gate-bind job binds a HELD permission card once its own park
 	// registers, and closes it with a reason when the park never appears within
 	// the card's bound.
-	runner.Add(
-		ctx,
-		pkg.NewGateBindJob(
-			store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval,
-		),
-	)
+	runner.Add(ctx, pkg.NewGateBindJob(
+		store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval))
 
 	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)
 	// The ONE signaller and headless deliverer are shared by the delivery arm and
@@ -1684,7 +1686,6 @@ func (a *application) addAttentionWatcherJobs(
 		a.managerWakeOptions(
 			ctx, stateDir, transcriptRoot, heartbeats, sessionRecords, tasks, liveness,
 		)...).Run)
-	registerCompactTrio(ctx, runner, store, carrier, writer, transcriptRoot)
 	a.addWatcherReaperJob(ctx, runner)
 
 	a.logAttentionWatcherRegistration()

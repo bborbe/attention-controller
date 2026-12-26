@@ -18,7 +18,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { FLEET_SESSION_ID, SESSION_ID, STATE_PATH, TAB_SESSION_ID } from "./support";
+import { FLEET_SESSION_ID, SESSION_ID, SPAWNER_TOKEN, STATE_PATH, TAB_SESSION_ID } from "./support";
 
 // REAPER_SOURCE runs as its own detached process (node -e) and kills the
 // spawned binary once the runner's pid disappears. macOS has no parent-death
@@ -430,7 +430,13 @@ export default async function globalSetup(): Promise<void> {
       "-tts-url", ttsURL,
       "-v", "0",
     ],
-    { cwd: repoRoot, detached: true, stdio: ["ignore", log, log] },
+    {
+      cwd: repoRoot,
+      detached: true,
+      stdio: ["ignore", log, log],
+      // Lets a spec bind a child token and post a session record.
+      env: { ...process.env, ATTENTION_SPAWNER_TOKEN: SPAWNER_TOKEN },
+    },
   );
   proc.unref();
   fs.closeSync(log);

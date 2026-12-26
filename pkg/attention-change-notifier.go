@@ -55,6 +55,40 @@ type AttentionChangeNotifier interface {
 	Generation() uint64
 }
 
+// NewFanoutAttentionChangeNotifier creates a notifier that subscribes and
+// reports Generation through primary and ALSO notifies secondary on every
+// Notify. The session-record store uses it so a record write wakes both the
+// session-record stream (primary) and the board stream (secondary).
+func NewFanoutAttentionChangeNotifier(
+	primary AttentionChangeNotifier,
+	secondary AttentionChangeNotifier,
+) AttentionChangeNotifier {
+	return &fanoutAttentionChangeNotifier{primary: primary, secondary: secondary}
+}
+
+type fanoutAttentionChangeNotifier struct {
+	primary   AttentionChangeNotifier
+	secondary AttentionChangeNotifier
+}
+
+// Notify signals both notifiers.
+func (n *fanoutAttentionChangeNotifier) Notify() {
+	n.primary.Notify()
+	if n.secondary != nil {
+		n.secondary.Notify()
+	}
+}
+
+// Subscribe subscribes to the primary notifier.
+func (n *fanoutAttentionChangeNotifier) Subscribe() (<-chan struct{}, func()) {
+	return n.primary.Subscribe()
+}
+
+// Generation returns the primary notifier's generation.
+func (n *fanoutAttentionChangeNotifier) Generation() uint64 {
+	return n.primary.Generation()
+}
+
 // NewAttentionChangeNotifier creates an in-process notifier. It holds no
 // state beyond its subscriber set, so it is safe to create one per store.
 func NewAttentionChangeNotifier() AttentionChangeNotifier {

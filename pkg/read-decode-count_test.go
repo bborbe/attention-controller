@@ -243,8 +243,26 @@ var _ = Describe("Read decode cost", func() {
 		Expect(err).To(BeNil())
 	}
 
-	// decodeCountOf runs one read and returns how many items it decoded.
+	// invalidateReadSnapshot drops the store's decoded read snapshot with a
+	// write that leaves the item set unchanged: a dedup re-push of the first
+	// open card (same payload) updates it in place. The probe measures a FRESH
+	// decode, so it must not read the list a previous read cached.
+	invalidateReadSnapshot := func() {
+		_, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      pkg.ProducerID("session-0"),
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     pkg.LivenessRef("session:session-0"),
+			DedupKey:        pkg.DedupKey("gate-0"),
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+	}
+
+	// decodeCountOf runs one fresh read and returns how many items it decoded.
 	decodeCountOf := func() int64 {
+		invalidateReadSnapshot()
 		counter.values = 0
 		items, err := store.Read(ctx)
 		Expect(err).To(BeNil())
@@ -305,6 +323,7 @@ var _ = Describe("Read decode cost", func() {
 
 		// Read the counter directly rather than through decodeCountOf, which
 		// asserts the 50-item open set the SC1 specs seed.
+		invalidateReadSnapshot()
 		counter.values = 0
 		items, err := store.Read(ctx)
 		Expect(err).To(BeNil())

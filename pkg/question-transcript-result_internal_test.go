@@ -24,6 +24,13 @@ type transcriptTestLiveness struct {
 
 func (l transcriptTestLiveness) IsLive(_ context.Context, _ string) bool { return l.live }
 
+func (l transcriptTestLiveness) Liveness(ctx context.Context, sessionID string) SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
+}
+
 var _ = Describe("questionTranscriptChecker", func() {
 	var ctx context.Context
 
