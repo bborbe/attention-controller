@@ -1443,6 +1443,12 @@ export interface BoardView {
    * record is stale.
    */
   activity?: string;
+  /**
+   * QuestionBacked reports whether an attention-store item backs a
+   * record-derived card. A card with no store item cannot be answered or
+   * closed through the store routes, so it offers no answer control.
+   */
+  question_backed: boolean;
 }
 /**
  * BoardProvenance is the subset of a resolved Provenance the board renders.

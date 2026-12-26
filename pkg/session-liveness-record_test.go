@@ -6,6 +6,7 @@ package pkg_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -26,16 +27,27 @@ import (
 // answered live for all three.
 var _ = Describe("session liveness from the session record", func() {
 	var (
-		ctx     context.Context
-		now     libtime.DateTime
-		window  libtime.Duration
-		records *mocks.SessionRecordStore
-		checker pkg.SessionLivenessChecker
-		reader  interface {
-			Liveness(context.Context, string) pkg.SessionLiveness
-		}
+		ctx      context.Context
+		now      libtime.DateTime
+		window   libtime.Duration
+		records  *mocks.SessionRecordStore
+		checker  pkg.SessionLivenessChecker
 		sessions string
 	)
+
+	newChecker := func(dir string) pkg.SessionLivenessChecker {
+		c := pkg.NewSessionLivenessChecker(dir)
+		projector := pkg.NewSessionRecordProjector(
+			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now }),
+			window,
+		)
+		setter, ok := c.(interface {
+			SetSessionRecords(pkg.SessionRecordStore, pkg.SessionRecordProjector)
+		})
+		Expect(ok).To(BeTrue())
+		setter.SetSessionRecords(records, projector)
+		return c
+	}
 
 	BeforeEach(func() {
 		ctx = context.Background()
@@ -45,21 +57,7 @@ var _ = Describe("session liveness from the session record", func() {
 		// The registry path is a regular file, so every registry read fails.
 		sessions = filepath.Join(GinkgoT().TempDir(), "sessions")
 		Expect(os.WriteFile(sessions, []byte("not a directory"), 0o600)).To(Succeed())
-		checker = pkg.NewSessionLivenessChecker(sessions)
-		projector := pkg.NewSessionRecordProjector(
-			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now }),
-			window,
-		)
-		setter, ok := checker.(interface {
-			SetSessionRecords(pkg.SessionRecordStore, pkg.SessionRecordProjector)
-		})
-		Expect(ok).To(BeTrue())
-		setter.SetSessionRecords(records, projector)
-		var isReader bool
-		reader, isReader = checker.(interface {
-			Liveness(context.Context, string) pkg.SessionLiveness
-		})
-		Expect(isReader).To(BeTrue())
+		checker = newChecker(sessions)
 	})
 
 	record := func(sessionID string, age time.Duration, activity pkg.SessionRecordActivity) pkg.SessionRecord {
@@ -85,9 +83,13 @@ var _ = Describe("session liveness from the session record", func() {
 			return pkg.SessionRecord{}, false, nil
 		})
 
-		Expect(reader.Liveness(ctx, "fresh")).To(Equal(pkg.LiveSessionLiveness))
-		Expect(reader.Liveness(ctx, "stale")).To(Equal(pkg.UnknownSessionLiveness))
-		Expect(reader.Liveness(ctx, "exited")).To(Equal(pkg.ExitedSessionLiveness))
+		Expect(checker.Liveness(ctx, "fresh")).To(Equal(pkg.LiveSessionLiveness))
+		Expect(checker.Liveness(ctx, "stale")).To(Equal(pkg.UnknownSessionLiveness))
+		Expect(checker.Liveness(ctx, "exited")).To(Equal(pkg.ExitedSessionLiveness))
+		// IsLive keeps its fail-open bool over the tri-state: only exited is dead.
+		Expect(checker.IsLive(ctx, "fresh")).To(BeTrue())
+		Expect(checker.IsLive(ctx, "stale")).To(BeTrue())
+		Expect(checker.IsLive(ctx, "exited")).To(BeFalse())
 	})
 
 	It("places the freshness boundary at the window", func() {
@@ -98,7 +100,57 @@ var _ = Describe("session liveness from the session record", func() {
 			return record("past", 61*time.Second, pkg.BusySessionRecordActivity), true, nil
 		})
 
-		Expect(reader.Liveness(ctx, "edge")).To(Equal(pkg.LiveSessionLiveness))
-		Expect(reader.Liveness(ctx, "past")).To(Equal(pkg.UnknownSessionLiveness))
+		Expect(checker.Liveness(ctx, "edge")).To(Equal(pkg.LiveSessionLiveness))
+		Expect(checker.Liveness(ctx, "past")).To(Equal(pkg.UnknownSessionLiveness))
+	})
+
+	It("keeps an exited record exited past the freshness window", func() {
+		records.GetCalls(func(_ context.Context, id string) (pkg.SessionRecord, bool, error) {
+			return record(id, 120*time.Second, pkg.ExitedSessionRecordActivity), true, nil
+		})
+
+		Expect(checker.Liveness(ctx, "exited-old")).To(Equal(pkg.ExitedSessionLiveness))
+		Expect(checker.IsLive(ctx, "exited-old")).To(BeFalse())
+	})
+
+	It("answers unknown and live (fail-open) when the record store errors", func() {
+		records.GetReturns(pkg.SessionRecord{}, false, errors.New("store down"))
+
+		Expect(checker.Liveness(ctx, "any")).To(Equal(pkg.UnknownSessionLiveness))
+		Expect(checker.IsLive(ctx, "any")).To(BeTrue())
+	})
+
+	It("falls back to a readable registry for a stale record", func() {
+		registryDir := GinkgoT().TempDir()
+		// A valid registry entry proves the registry readable; it names another
+		// session, so a stale record for "gone" is proven exited.
+		Expect(os.WriteFile(
+			filepath.Join(registryDir, "12345.json"),
+			[]byte(`{"sessionId":"other","status":"busy"}`),
+			0o600,
+		)).To(Succeed())
+		readable := newChecker(registryDir)
+		records.GetCalls(func(_ context.Context, id string) (pkg.SessionRecord, bool, error) {
+			return record(id, 120*time.Second, pkg.BusySessionRecordActivity), true, nil
+		})
+
+		Expect(readable.Liveness(ctx, "gone")).To(Equal(pkg.ExitedSessionLiveness))
+		Expect(readable.IsLive(ctx, "gone")).To(BeFalse())
+	})
+
+	It("answers live from a readable registry that still holds a stale record's session", func() {
+		registryDir := GinkgoT().TempDir()
+		Expect(os.WriteFile(
+			filepath.Join(registryDir, "12345.json"),
+			[]byte(`{"sessionId":"still-live","status":"busy"}`),
+			0o600,
+		)).To(Succeed())
+		readable := newChecker(registryDir)
+		records.GetCalls(func(_ context.Context, id string) (pkg.SessionRecord, bool, error) {
+			return record(id, 120*time.Second, pkg.BusySessionRecordActivity), true, nil
+		})
+
+		Expect(readable.Liveness(ctx, "still-live")).To(Equal(pkg.LiveSessionLiveness))
+		Expect(readable.IsLive(ctx, "still-live")).To(BeTrue())
 	})
 })

@@ -155,12 +155,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const recordCard = !!view.question_channel;
   const channel = view.question_channel || "";
   const questionKind = view.question_kind || "";
+  // A record card with no backing attention-store item cannot be answered or
+  // closed through the store routes, so it offers no answer control.
+  const recordBacked = view.question_backed !== false;
   const allowDeny = recordCard
-    ? (channel === "permission-tool" || channel === "hook-permission") &&
+    ? recordBacked &&
+      (channel === "permission-tool" || channel === "hook-permission") &&
       (questionKind === "" || questionKind === "permission")
     : permission && view.can_release;
   const answerForm = recordCard
-    ? channel === "pane" && questionKind !== "permission"
+    ? recordBacked && channel === "pane" && questionKind !== "permission"
     : message;
   const paneNotice = recordCard
     ? channel === "pane" && questionKind === "permission"
@@ -365,11 +369,10 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       void closeCard(true);
       return;
     }
-    // A record card whose channel cannot be answered from the board (none, or a
-    // permission prompt with no live hook) offers no answer control, the corner
-    // included: dismissing closes the card without answering it.
-    if (recordCard && !allowDeny && !answerForm) {
-      void closeCard(false);
+    // A record card stands for a question that is still open in the session
+    // record; closing only the attention-store item would leave the card
+    // reappearing on the next board read, so the corner close is not offered.
+    if (recordCard) {
       return;
     }
     void submitAnswer("hidden");
@@ -595,25 +598,29 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       // The same field the board's Hide-flagged filter reads (App.tsx).
       data-flagged={item.flagged_at ? "true" : "false"}
     >
-      {/* Every card carries the corner X. On a park card its act is HIDE, not
-          close — see parkCard above; `data-corner-act` lets a spec tell the two
-          apart without inferring it from the label. */}
-      <button
-        type="button"
-        className="corner-x"
-        data-corner-x
-        data-corner-act={parkCard ? "hide" : undefined}
-        onClick={cornerX}
-        aria-label={
-          parkCard
-            ? "Hide this card from the board (the gate stays open)"
-            : permission && !dimmed
-              ? "Deny this request"
-              : "Hide (handled elsewhere)"
-        }
-      >
-        ✕
-      </button>
+      {/* Every non-record card carries the corner X. On a park card its act is
+          HIDE, not close — see parkCard above; `data-corner-act` lets a spec
+          tell the two apart without inferring it from the label. A record card
+          has no corner close: its question is still open in the session
+          record, so closing the store item would only make the card reappear. */}
+      {!recordCard ? (
+        <button
+          type="button"
+          className="corner-x"
+          data-corner-x
+          data-corner-act={parkCard ? "hide" : undefined}
+          onClick={cornerX}
+          aria-label={
+            parkCard
+              ? "Hide this card from the board (the gate stays open)"
+              : permission && !dimmed
+                ? "Deny this request"
+                : "Hide (handled elsewhere)"
+          }
+        >
+          ✕
+        </button>
+      ) : null}
       {/* No read-aloud control when the server has no tts server configured:
           its endpoint is unrouted, so the control could only fail. */}
       {!dimmed && view.speak_enabled ? (

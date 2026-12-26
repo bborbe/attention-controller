@@ -60,6 +60,13 @@ func (l readableLiveness) IsLive(_ context.Context, sessionID string) bool {
 	return l.ids.Contains(sessionID)
 }
 
+func (l readableLiveness) Liveness(ctx context.Context, sessionID string) pkg.SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return pkg.LiveSessionLiveness
+	}
+	return pkg.ExitedSessionLiveness
+}
+
 func (l readableLiveness) LiveSessions(_ context.Context) (pkg.SessionIDs, bool) {
 	return l.ids, l.readable
 }

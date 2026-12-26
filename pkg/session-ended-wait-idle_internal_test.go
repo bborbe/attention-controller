@@ -26,6 +26,10 @@ type sessionEndedIdleLiveness struct{}
 
 func (sessionEndedIdleLiveness) IsLive(context.Context, string) bool { return false }
 
+func (sessionEndedIdleLiveness) Liveness(_ context.Context, _ string) SessionLiveness {
+	return ExitedSessionLiveness
+}
+
 var _ = Describe("session-ended wait idle pass", func() {
 	const (
 		idleSessionID = "11111111-2222-4333-8444-555555555555"

@@ -237,6 +237,9 @@ var _ = Describe("AttentionBoardReadHandler session-record cards", func() {
 		Expect(byQuestion["q-none"].QuestionChannel).To(Equal("none"))
 		Expect(byQuestion["q-none"].CanRelease).To(BeFalse())
 		Expect(byQuestion["q-hook"].QuestionChannel).To(Equal("hook-permission"))
-		Expect(byQuestion["q-hook"].CanRelease).To(BeTrue())
+		// Record-only cards carry no backing store item, so they advertise no
+		// release (the answer POST would find no item).
+		Expect(byQuestion["q-hook"].QuestionBacked).To(BeFalse())
+		Expect(byQuestion["q-hook"].CanRelease).To(BeFalse())
 	})
 })

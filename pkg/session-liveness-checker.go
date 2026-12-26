@@ -75,6 +75,7 @@ const freshListingWindow = libtime.Duration(2 * time.Second)
 // can replace it without touching the store.
 type SessionLivenessChecker interface {
 	IsLive(ctx context.Context, sessionID string) bool
+	Liveness(ctx context.Context, sessionID string) SessionLiveness
 }
 
 // SessionLiveness is the three-valued verdict of the liveness read: the
@@ -319,14 +320,18 @@ func (s *sessionLivenessChecker) livenessFromRecord(
 	if !ok {
 		return UnknownSessionLiveness, false
 	}
-	read := s.recordProjector.Project(record)
-	if read.Activity == ExitedSessionRecordActivity {
+	// Check the STORED activity before projection: Project rewrites a stale
+	// record's activity to `unknown`, which would lose a terminal `exited`.
+	if record.Activity == ExitedSessionRecordActivity {
 		return ExitedSessionLiveness, true
 	}
-	if !read.Live {
-		return UnknownSessionLiveness, true
+	read := s.recordProjector.Project(record)
+	if read.Live {
+		return LiveSessionLiveness, true
 	}
-	return LiveSessionLiveness, true
+	// A stale record is a snapshot, not a statement about now: fall back to the
+	// registry listing so a session the registry proves gone reads exited.
+	return UnknownSessionLiveness, false
 }
 
 // PositivelyLive reports whether the registry PROVES the session live: the

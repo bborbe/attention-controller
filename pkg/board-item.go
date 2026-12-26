@@ -105,6 +105,10 @@ type BoardView struct {
 	// the stored activity inside the freshness window, or `unknown` when the
 	// record is stale.
 	Activity string `json:"activity,omitempty"`
+	// QuestionBacked reports whether an attention-store item backs a
+	// record-derived card. A card with no store item cannot be answered or
+	// closed through the store routes, so it offers no answer control.
+	QuestionBacked bool `json:"question_backed"`
 }
 
 // BoardProvenance is the subset of a resolved Provenance the board renders.

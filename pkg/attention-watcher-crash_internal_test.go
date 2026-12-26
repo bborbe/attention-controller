@@ -31,6 +31,10 @@ type crashLiveChecker struct{}
 
 func (crashLiveChecker) IsLive(_ context.Context, _ string) bool { return true }
 
+func (crashLiveChecker) Liveness(_ context.Context, _ string) SessionLiveness {
+	return LiveSessionLiveness
+}
+
 var _ = Describe("a restart after submit, before the record (SC11)", func() {
 	const (
 		crashSessionID = "11111111-2222-3333-4444-555555555555"

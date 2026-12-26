@@ -1251,7 +1251,7 @@ func (a *application) createHTTPServer(
 		// The watcher's cycle-duration ingest.
 		//
 		// ⚠️ Registered on THIS router only, deliberately not inside
-		// registerAttentionAPIRoutes — the same reason the heartbeat surface below
+		// registerAttentionAPIRoutes — the same reason the session-record surface
 		// is kept out of it. That function is shared with the cluster-reachable
 		// bearer-token listener, and this endpoint is written by a process on this
 		// host over loopback, once per cycle. Serving it remotely would widen the

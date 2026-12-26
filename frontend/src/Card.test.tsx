@@ -529,6 +529,7 @@ function recordCardItem(
   channel: string,
   activity: string,
   canRelease: boolean,
+  backed = true,
 ): BoardItem {
   const base = { item_id: itemID } as BoardItem;
   return {
@@ -544,6 +545,7 @@ function recordCardItem(
       can_release: canRelease,
       question_channel: channel,
       question_kind: kind,
+      question_backed: backed,
       activity,
       jump_url: "/jump/" + itemID,
       jump_command: "/supervisor:jump 693",
@@ -663,5 +665,26 @@ describe("Card activity from the session record", () => {
     const row = container.querySelector("li.item");
     expect(row).not.toBeNull();
     expect(row?.querySelector("[data-activity]")?.textContent).toBe("busy");
+  });
+});
+
+describe("Card record card corner and backing", () => {
+  it("offers no corner close on a record card whose question is still open", () => {
+    const { container } = renderCard(recordCardItem("rec-none-corner", "permission", "none", "busy", true));
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("offers no answer control on a record card with no backing store item", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-unbacked", "permission", "permission-tool", "busy", true, false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    expect(row?.querySelector("form.answer")).toBeNull();
+    expect(row?.querySelector("[data-corner-x]")).toBeNull();
   });
 });

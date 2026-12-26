@@ -19,6 +19,10 @@ type recordCardInfo struct {
 	channel  string
 	kind     string
 	activity string
+	// backed reports whether an attention-store item backs this card. A card
+	// with no store item (the record is the only source) cannot be answered or
+	// closed through the store routes, so it offers no answer control.
+	backed bool
 }
 
 // recordBoardItems builds the board's session-question cards from the session
@@ -41,12 +45,10 @@ func recordBoardItems(
 		return nil, nil, errors.Wrap(ctx, err, "list session records failed")
 	}
 	plain := make(pkg.Items, 0, len(items))
-	matches := make(map[string]pkg.Item, len(items))
+	questionCards := make([]pkg.Item, 0, len(items))
 	for _, item := range items {
 		if isSessionQuestionCard(item) {
-			if item.QuestionID != "" {
-				matches[item.QuestionID] = item
-			}
+			questionCards = append(questionCards, item)
 			continue
 		}
 		plain = append(plain, item)
@@ -60,7 +62,7 @@ func recordBoardItems(
 		if question == nil || !question.IsOpen() || !record.RoutesToOperator() {
 			continue
 		}
-		match := matchRecordQuestion(matches, question.ID)
+		match := matchRecordQuestion(questionCards, question.ID)
 		item := recordBoardItem(read, match)
 		if item.ItemID == "" {
 			continue
@@ -70,6 +72,7 @@ func recordBoardItems(
 			channel:  string(question.Channel),
 			kind:     string(question.Kind),
 			activity: string(read.Activity),
+			backed:   match != nil,
 		}
 	}
 	return out, cards, nil
@@ -83,18 +86,22 @@ func isSessionQuestionCard(item pkg.Item) bool {
 
 // matchRecordQuestion finds the attention-store card for a record's open
 // question, joining on the stable question id (or the card's dedup/item id when
-// the question id was not stamped).
-func matchRecordQuestion(matches map[string]pkg.Item, questionID string) *pkg.Item {
+// the question id was not stamped). It scans the dropped cards in slice order so
+// an unstamped hook card — which carries no QuestionID but whose DedupKey is
+// the question id — still matches and keeps its store item id.
+func matchRecordQuestion(questionCards []pkg.Item, questionID string) *pkg.Item {
 	if questionID == "" {
 		return nil
 	}
-	if item, ok := matches[questionID]; ok {
-		return &item
+	for i := range questionCards {
+		if questionCards[i].QuestionID == questionID {
+			return &questionCards[i]
+		}
 	}
-	for _, item := range matches {
-		if string(item.DedupKey) == questionID || string(item.ItemID) == questionID {
-			found := item
-			return &found
+	for i := range questionCards {
+		if string(questionCards[i].DedupKey) == questionID ||
+			string(questionCards[i].ItemID) == questionID {
+			return &questionCards[i]
 		}
 	}
 	return nil
