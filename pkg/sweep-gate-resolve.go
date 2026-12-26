@@ -130,7 +130,11 @@ func SweepGateResolveSubject(
 	case isGoal:
 		return SweepGateSubjectGoal, []string{subject}, nil
 	case topic != nil:
-		return SweepGateSubjectTopic, append([]string(nil), topic.Goals...), nil
+		members, err := sweepGateTopicMembers(ctx, client, topic)
+		if err != nil {
+			return "", nil, errors.Wrapf(ctx, err, "resolve topic %q failed", subject)
+		}
+		return SweepGateSubjectTopic, members, nil
 	}
 	if reason := sweepGateStaleIndexReason(client); reason != "" {
 		return "", nil, errors.Errorf(ctx, "resolve subject %q failed: %s", subject, reason)
@@ -140,6 +144,57 @@ func SweepGateResolveSubject(
 		"no subject page for %q in 24 Goals/ or 23 Topics/",
 		subject,
 	)
+}
+
+// sweepGateTopicMembers returns a topic subject's member set: the `## Goals`
+// section vault-api parses for the topic content route, unioned with the page's
+// frontmatter `goals:` list.
+//
+// ⚠️ The list projection's `goals` field is the page's FRONTMATTER key only,
+// and 4 of the 5 topics measured on 2026-12-26 declare their goals only in the
+// `## Goals` body. A resolver that trusts `topic.Goals` alone returns an empty
+// member set for them, tracks zero rows and reports "nothing changed" forever
+// (measured: `echo-sky-run` resolved 0 rows against claude-wrapper's 239). The
+// `## Goals` members come from vault-api's topic content route — the same
+// `members` field claude-wrapper's own gate reads — so both gates resolve one
+// membership.
+//
+// ⚠️ The frontmatter list stays in the union so a topic that declares goals
+// only in frontmatter still resolves; when both exist they are deduplicated by
+// bare title (the frontmatter form is a raw wikilink, the body form a bare
+// title).
+//
+// ⚠️ A failed content read is an ERROR, never a silent fall back to the
+// frontmatter list: a topic with no frontmatter `goals:` would resolve zero
+// rows and report a zero-row fail-open instead of the real read failure.
+func sweepGateTopicMembers(
+	ctx context.Context,
+	client vaultapi.Client,
+	topic *vaultapi.TopicItem,
+) ([]string, error) {
+	members := append([]string(nil), topic.Goals...)
+	reader, ok := client.(vaultapi.TopicMembersReader)
+	if !ok {
+		return members, nil
+	}
+	section, err := reader.TopicMembers(ctx, topic.Vault, topic.ID)
+	if err != nil {
+		return nil, errors.Wrapf(ctx, err, "read ## Goals members for topic %q failed", topic.Title)
+	}
+	seen := make(map[string]struct{}, len(members)+len(section))
+	merged := make([]string, 0, len(members)+len(section))
+	for _, member := range append(members, section...) {
+		title := sweepGateMemberTitle(member)
+		if title == "" {
+			continue
+		}
+		if _, ok := seen[title]; ok {
+			continue
+		}
+		seen[title] = struct{}{}
+		merged = append(merged, member)
+	}
+	return merged, nil
 }
 
 // sweepGateResolveListError is the reason a list read failed. An unready index
