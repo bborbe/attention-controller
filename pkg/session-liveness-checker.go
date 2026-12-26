@@ -265,10 +265,11 @@ func (s *sessionLivenessChecker) IsLive(ctx context.Context, sessionID string) b
 
 // Liveness is the tri-state liveness read. The session record is the source: a
 // stored `activity: exited` reads exited (even past the freshness window), a
-// fresh record reads live, and a stale record — or a session with no record —
-// falls back to the registry listing: a readable listing that holds the session
-// reads live, a readable listing that does not reads exited, and an unreadable
-// registry reads unknown. An unreadable record store reads unknown.
+// fresh record reads live, and a stale record reads unknown — a record past the
+// window is a snapshot, never a statement about now. Only a session with NO
+// record falls back to the registry listing: a readable listing that holds the
+// session reads live, a readable listing that does not reads exited, and an
+// unreadable registry reads unknown. An unreadable record store reads unknown.
 func (s *sessionLivenessChecker) Liveness(
 	ctx context.Context,
 	sessionID string,
@@ -305,8 +306,8 @@ func (s *sessionLivenessChecker) Liveness(
 }
 
 // livenessFromRecord answers the liveness verdict from the session record when
-// a record exists. ok is false when no record store is wired or the session has
-// no record, so the caller falls back to the registry listing.
+// a record exists. ok is false only when no record store is wired or the
+// session has no record, so the caller falls back to the registry listing.
 func (s *sessionLivenessChecker) livenessFromRecord(
 	ctx context.Context,
 	sessionID string,
@@ -331,9 +332,9 @@ func (s *sessionLivenessChecker) livenessFromRecord(
 	if read.Live {
 		return LiveSessionLiveness, true
 	}
-	// A stale record is a snapshot, not a statement about now: fall back to the
-	// registry listing so a session the registry proves gone reads exited.
-	return UnknownSessionLiveness, false
+	// A stale record reads unknown — a record past the window is a snapshot, not
+	// a statement about now, and the registry does not override it.
+	return UnknownSessionLiveness, true
 }
 
 // PositivelyLive reports whether the registry PROVES the session live: the

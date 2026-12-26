@@ -151,11 +151,15 @@ var _ = Describe("AttentionBoardReadHandler session-record cards", func() {
 			Target:          pkg.OperatorTarget,
 			CreatedAt:       now,
 		}
+		// The manager-routed question's store card is targeted at the manager,
+		// so the operator board must not render it.
+		managerCard := hookCard("card-q-mgr", "q-mgr", "s4")
+		managerCard.Target = pkg.Target("goal:Some Goal")
 		store.ReadBoardReturns(pkg.Items{
 			hookCard("card-q1", "q1", "s1"),
 			hookCard("card-q2", "q2", "s2"),
 			hookCard("card-q3", "q3", "s3"),
-			hookCard("card-q-mgr", "q-mgr", "s4"),
+			managerCard,
 			hookCard("card-q-closed", "q-closed", "s5"),
 			cronItem,
 		}, nil)

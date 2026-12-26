@@ -105,22 +105,79 @@ var _ = Describe("AttentionBoardReadHandler record card join and backing", func(
 		Expect(board[0].Board.QuestionBacked).To(BeTrue())
 	})
 
-	It("drops a hook card with no open operator-routed record question", func() {
-		records.ListReturns(pkg.SessionRecords{}, nil)
+	It("drops a hook card whose record shows the question closed", func() {
+		closed := record("s1", "q-closed", pkg.PermissionToolSessionRecordQuestionChannel)
+		closed.Question = nil
+		closed.Activity = pkg.IdleSessionRecordActivity
+		closed.Closed = &pkg.SessionRecordClosed{QuestionID: "q-closed", By: "pane"}
+		records.ListReturns(pkg.SessionRecords{closed}, nil)
 		store.ReadBoardReturns(pkg.Items{{
-			ItemID:          "card-orphan",
+			ItemID:          "card-closed",
 			ProducerID:      "s1",
 			ProducerKind:    pkg.SessionProducerKind,
 			ProvenanceClass: pkg.HookProvenanceClass,
 			LivenessRef:     "session:s1",
-			Payload:         "orphan",
+			Payload:         "closed",
 			State:           pkg.OpenState,
 			AnswerMechanism: pkg.MessageAnswerMechanism,
 			Target:          pkg.OperatorTarget,
-			QuestionID:      "q-orphan",
+			QuestionID:      "q-closed",
 			CreatedAt:       now,
 		}}, nil)
 
+		Expect(readBoard()).To(BeEmpty())
+	})
+
+	It("keeps an operator-targeted hook card when its session has no record yet", func() {
+		records.ListReturns(pkg.SessionRecords{}, nil)
+		store.ReadBoardReturns(pkg.Items{{
+			ItemID:          "card-lag",
+			ProducerID:      "s1",
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			LivenessRef:     "session:s1",
+			Payload:         "lagging",
+			State:           pkg.OpenState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Target:          pkg.OperatorTarget,
+			QuestionID:      "q-lag",
+			CreatedAt:       now,
+		}}, nil)
+
+		board := readBoard()
+		Expect(board).To(HaveLen(1))
+		Expect(board[0].QuestionID).To(Equal("q-lag"))
+	})
+
+	It("keeps an operator-targeted card from a manager-owned record and hides its manager-targeted twin", func() {
+		managerOwned := record("s-mgr", "q-escalated", pkg.PermissionToolSessionRecordQuestionChannel)
+		managerOwned.Owner = "goal:Some Goal"
+		records.ListReturns(pkg.SessionRecords{managerOwned}, nil)
+		operatorCard := pkg.Item{
+			ItemID:          "card-escalated",
+			ProducerID:      "s-mgr",
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			LivenessRef:     "session:s-mgr",
+			Payload:         "escalated",
+			State:           pkg.OpenState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Target:          pkg.OperatorTarget,
+			QuestionID:      "q-escalated",
+			CreatedAt:       now,
+		}
+		store.ReadBoardReturns(pkg.Items{operatorCard}, nil)
+
+		board := readBoard()
+		Expect(board).To(HaveLen(1))
+		Expect(board[0].QuestionID).To(Equal("q-escalated"))
+		Expect(board[0].Board.QuestionBacked).To(BeTrue())
+
+		// The same manager-owned record with a manager-targeted card is not the
+		// operator's.
+		managerCard := operatorCard
+		managerCard.Target = pkg.Target("goal:Some Goal")
+		store.ReadBoardReturns(pkg.Items{managerCard}, nil)
 		Expect(readBoard()).To(BeEmpty())
 	})
 

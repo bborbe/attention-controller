@@ -120,10 +120,10 @@ var _ = Describe("session liveness from the session record", func() {
 		Expect(checker.IsLive(ctx, "any")).To(BeTrue())
 	})
 
-	It("falls back to a readable registry for a stale record", func() {
+	It("reads a stale record as unknown even when a readable registry disagrees", func() {
 		registryDir := GinkgoT().TempDir()
-		// A valid registry entry proves the registry readable; it names another
-		// session, so a stale record for "gone" is proven exited.
+		// A readable registry holding another session does not turn a stale
+		// record into exited: a record past the window reads unknown.
 		Expect(os.WriteFile(
 			filepath.Join(registryDir, "12345.json"),
 			[]byte(`{"sessionId":"other","status":"busy"}`),
@@ -134,11 +134,11 @@ var _ = Describe("session liveness from the session record", func() {
 			return record(id, 120*time.Second, pkg.BusySessionRecordActivity), true, nil
 		})
 
-		Expect(readable.Liveness(ctx, "gone")).To(Equal(pkg.ExitedSessionLiveness))
-		Expect(readable.IsLive(ctx, "gone")).To(BeFalse())
+		Expect(readable.Liveness(ctx, "gone")).To(Equal(pkg.UnknownSessionLiveness))
+		Expect(readable.IsLive(ctx, "gone")).To(BeTrue())
 	})
 
-	It("answers live from a readable registry that still holds a stale record's session", func() {
+	It("reads a stale record as unknown even when the readable registry still holds it", func() {
 		registryDir := GinkgoT().TempDir()
 		Expect(os.WriteFile(
 			filepath.Join(registryDir, "12345.json"),
@@ -150,7 +150,7 @@ var _ = Describe("session liveness from the session record", func() {
 			return record(id, 120*time.Second, pkg.BusySessionRecordActivity), true, nil
 		})
 
-		Expect(readable.Liveness(ctx, "still-live")).To(Equal(pkg.LiveSessionLiveness))
+		Expect(readable.Liveness(ctx, "still-live")).To(Equal(pkg.UnknownSessionLiveness))
 		Expect(readable.IsLive(ctx, "still-live")).To(BeTrue())
 	})
 })

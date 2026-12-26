@@ -28,12 +28,15 @@ type recordCardInfo struct {
 // recordBoardItems builds the board's session-question cards from the session
 // records and keeps the plain attention-store items that carry no session.
 //
-// ⚠️ A card exists iff a record shows an open question routed to the operator
-// (R9, R16): a closed question has no card, and a question routed to a manager
-// stays on that manager's feed. Every attention-store item that stands for a
-// session question (a hook-ingested card, or any card carrying a question id)
-// is replaced by its record's card, so the two id sets cannot disagree. A plain
-// item with no session — a cron card — is kept unchanged.
+// ⚠️ A record shows an open question: its card is built from the record and
+// replaces the matching attention-store card. A store card whose record exists
+// and no longer holds its question open (closed, or moved on) is dropped; a
+// store card whose session has no record yet is kept, so record lag never loses
+// an operator-targeted card. A matched store card keeps its own Target: an
+// operator-targeted card from a manager-owned record (an operator-tier prompt
+// or an escalated park) stays on the operator board, while a manager-targeted
+// one is filtered out. A plain item with no session — a cron card — is kept
+// unchanged.
 func recordBoardItems(
 	ctx context.Context,
 	items pkg.Items,
@@ -44,14 +47,33 @@ func recordBoardItems(
 	if err != nil {
 		return nil, nil, errors.Wrap(ctx, err, "list session records failed")
 	}
+	bySession := make(map[string]pkg.SessionRecord, len(all))
+	for _, record := range all {
+		bySession[record.SessionID] = record
+	}
 	plain := make(pkg.Items, 0, len(items))
 	questionCards := make([]pkg.Item, 0, len(items))
 	for _, item := range items {
-		if isSessionQuestionCard(item) {
+		if !isSessionQuestionCard(item) {
+			plain = append(plain, item)
+			continue
+		}
+		record, hasRecord := bySession[pkg.SessionIDOf(item)]
+		if !hasRecord {
+			// No record for this session (record lag, or a session with no
+			// writer): the store card is the only source, so keep it rather than
+			// dropping an operator-targeted card.
+			plain = append(plain, item)
+			continue
+		}
+		read := projector.Project(record)
+		if read.Question != nil && read.Question.IsOpen() &&
+			recordQuestionMatchesItem(read.Question.ID, item) {
 			questionCards = append(questionCards, item)
 			continue
 		}
-		plain = append(plain, item)
+		// The record exists and does not hold this question open (it closed or
+		// moved on): the record is authoritative, so the card has no place.
 	}
 	out := make(pkg.Items, 0, len(plain)+len(all))
 	out = append(out, plain...)
@@ -59,10 +81,15 @@ func recordBoardItems(
 	for _, record := range all {
 		read := projector.Project(record)
 		question := read.Question
-		if question == nil || !question.IsOpen() || !record.RoutesToOperator() {
+		if question == nil || !question.IsOpen() {
 			continue
 		}
 		match := matchRecordQuestion(questionCards, question.ID)
+		if match == nil && !record.RoutesToOperator() {
+			// No store card to carry the card's target, and the record routes
+			// to a manager: the operator board does not render it.
+			continue
+		}
 		item := recordBoardItem(read, match)
 		if item.ItemID == "" {
 			continue
@@ -76,6 +103,18 @@ func recordBoardItems(
 		}
 	}
 	return out, cards, nil
+}
+
+// recordQuestionMatchesItem reports whether an attention-store card stands for
+// the record's open question id, joining on the stable question id or the
+// card's dedup/item id when the question id was not stamped.
+func recordQuestionMatchesItem(questionID string, item pkg.Item) bool {
+	if questionID == "" {
+		return false
+	}
+	return item.QuestionID == questionID ||
+		string(item.DedupKey) == questionID ||
+		string(item.ItemID) == questionID
 }
 
 // isSessionQuestionCard reports whether an attention-store item stands for a
@@ -146,7 +185,12 @@ func applyRecordQuestion(item *pkg.Item, read pkg.SessionRecordRead) {
 		item.ProvenanceClass = pkg.ExplicitProvenanceClass
 	}
 	item.State = pkg.OpenState
-	item.Target = pkg.OperatorTarget
+	if item.Target == "" {
+		// A matched store card keeps its own target (an operator-targeted card
+		// from a manager-owned session stays on the operator board); a
+		// record-only card defaults to the operator.
+		item.Target = pkg.OperatorTarget
+	}
 	if question.Text != "" || item.Payload == "" {
 		item.Payload = pkg.Payload(question.Text)
 	}
