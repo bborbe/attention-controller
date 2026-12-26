@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.182.3
 
 - fix: **a composer draft or placeholder the Claude Code v2.1.357 TUI draws with cursor-column escapes (`ESC[<n>G`) reads with its spaces restored, so a detached dtach socket delivery recognises its own typed line and a fresh idle session is not refused as holding foreign text.** `splitPaneText` now pads the gap a horizontal cursor move (`ESC[<n>G` CHA, `ESC[<n>C` CUF) skips over with spaces on both the visible and faint-free rows instead of dropping the escape and concatenating the words (`Operatoranswer,viaattentionboard:yes[…]`), and the idle placeholder `Try "edit <filepath> to…"` captured on v2.1.357 is recognised as a placeholder. Tests: `pkg/pane-text-writer_observe_test.go` (live draft, placeholder and wrapped-draft captures; `composerHoldsLine` true on the restored draft). Change set: `pkg/pane-text-writer.go`, `pkg/pane-text-writer_observe_test.go`, `CHANGELOG.md`. Task: 74a6a12f-2d5b-4555-87e7-8f33cb0bc8bd
 
