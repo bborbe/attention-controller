@@ -646,7 +646,16 @@ func (j *compactTrioJob) advanceAutoOne(
 		return errors.Wrap(ctx, err, "read auto compact generation failed")
 	}
 	if state == AutoCompactRunning {
-		if _, inFlight := j.progress[key]; !inFlight {
+		claimedBy, err := j.autoBook.ClaimedBy(ctx, sessionID)
+		if err != nil {
+			return errors.Wrap(ctx, err, "read auto compact claim failed")
+		}
+		// ⚠️ A card claimed this entry: the auto path never advances it — even
+		// when a stale progress record from an earlier pending probe exists
+		// (that record is not a send). advanceAuto already skipped a live card,
+		// so here the card is gone: fail the entry with the card-left reason.
+		_, inFlight := j.progress[key]
+		if claimedBy != "" || !inFlight {
 			// Started by a previous process (or a card that left the board): do
 			// not re-run the sequence from step 0 (a second /compact); report it
 			// and stop.
@@ -1421,6 +1430,10 @@ func (j *compactTrioJob) claimAutoEntry(ctx context.Context, sessionID, key stri
 	}
 	if claimedBy == key {
 		j.claimed[sessionID] = key
+		// ⚠️ Drop any progress record an earlier pending probe left for the auto
+		// target: it never sent a command, and keeping it would make the auto
+		// path read the card-claimed entry as in flight.
+		delete(j.progress, autoCompactProgressKey(sessionID))
 	}
 	return nil
 }

@@ -1344,4 +1344,49 @@ var _ = Describe("auto compact", func() {
 		Expect(state).To(Equal(pkg.AutoCompactDelivered))
 		Expect(store.PushCallCount()).To(Equal(0), "the card's delivery raises no failure card")
 	})
+
+	It("TestAutoCompactStaleAutoProgressDoesNotResumeACardClaimedEntry", func() {
+		// The auto path probes the pending entry while the transcript is busy: a
+		// progress record exists with nothing sent.
+		writeTranscript("{\"type\":\"user\"}\n", now.Add(-stdtime.Second))
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty())
+
+		// An approved card for the same session drives the trio and claims the entry.
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "the card sent prepare-compact")
+
+		// The card leaves the board while the claimed entry is still running: the
+		// auto path must fail the entry with the card-left reason, never resume it
+		// from the stale probe and send a second prepare-compact.
+		store.ReadBoardReturns(pkg.Items{}, nil)
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "no second prepare-compact")
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactFailed))
+		Expect(store.PushCallCount()).To(Equal(1), "the card-left failure is reported once")
+		_, request := store.PushArgsForCall(0)
+		Expect(strings.Contains(string(request.Payload), "the compact card left the board")).To(BeTrue(),
+			"the card-left reason is reported: %s", request.Payload)
+	})
 })
