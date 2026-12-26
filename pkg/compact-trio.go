@@ -106,7 +106,7 @@ type CompactTrioOption func(*compactTrioJob)
 // WithCompactTrioAutoBook attaches the auto-compact book. Without it the job
 // runs only the card-approval path — the behaviour before the crossing started
 // automatic compactions.
-func WithCompactTrioAutoBook(book *AutoCompactBook) CompactTrioOption {
+func WithCompactTrioAutoBook(book AutoCompactBook) CompactTrioOption {
 	return func(job *compactTrioJob) {
 		job.autoBook = book
 	}
@@ -174,7 +174,7 @@ type compactTrioJob struct {
 
 	// autoBook is the durable queue of sessions whose crossing started an
 	// automatic compaction. Nil disables the auto path.
-	autoBook *AutoCompactBook
+	autoBook AutoCompactBook
 	// sessionRecords and sessionProjector feed the open-question gate: a session
 	// whose live record holds an open question is left alone until it closes.
 	sessionRecords   SessionRecordStore
@@ -307,10 +307,42 @@ func (j *compactTrioJob) advanceCards(
 			j.finish(key)
 			continue
 		}
+		// ⚠️ The overlap guard is TWO-WAY: an automatic compaction that is in
+		// flight, or has settled delivered, owns the session — an approved card
+		// must not start a second trio that would compact the session twice. The
+		// card is settled delivered instead, so it never re-runs later.
+		if j.autoSequenceOwns(ctx, target.sessionID) {
+			glog.V(2).Infof(
+				"job=compact-trio action=card_settled_by_auto item=%s session=%s",
+				item.ItemID,
+				target.sessionID,
+			)
+			j.record(ctx, item, DeliveredOutcome, "", target.sessionID)
+			j.settleHeld(ctx, item)
+			j.finish(key)
+			continue
+		}
 		sessions[target.sessionID] = struct{}{}
 		j.advance(ctx, target)
 	}
 	return sessions
+}
+
+// autoSequenceOwns reports whether an automatic compaction already owns this
+// session: a sequence in flight in this process, or a book entry that is
+// running or settled delivered.
+func (j *compactTrioJob) autoSequenceOwns(ctx context.Context, sessionID string) bool {
+	if j.autoBook == nil {
+		return false
+	}
+	if _, inFlight := j.progress[autoCompactProgressKey(sessionID)]; inFlight {
+		return true
+	}
+	state, ok, err := j.autoBook.State(ctx, sessionID)
+	if err != nil || !ok {
+		return false
+	}
+	return state == AutoCompactRunning || state == AutoCompactDelivered
 }
 
 // advanceAuto advances every pending automatic compaction by at most one step.
@@ -345,7 +377,7 @@ func (j *compactTrioJob) advanceAuto(
 			continue
 		}
 		if err := j.advanceAutoOne(ctx, sessionID); err != nil {
-			return err
+			return errors.Wrapf(ctx, err, "advance auto compact for session %s failed", sessionID)
 		}
 	}
 	return nil

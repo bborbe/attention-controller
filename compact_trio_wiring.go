@@ -20,7 +20,7 @@ import (
 // ⚠️ One instance, two consumers: the crossing job enqueues a session and clears
 // it on re-arm, the compact trio job advances the pending ones. Two instances
 // would be two maps over one file, each clobbering the other's entries.
-func newAutoCompactBook(stateDir string) *pkg.AutoCompactBook {
+func newAutoCompactBook(stateDir string) pkg.AutoCompactBook {
 	return pkg.NewAutoCompactBook(filepath.Join(stateDir, pkg.AutoCompactBookFileName))
 }
 
@@ -47,7 +47,7 @@ func (a *application) registerCompactTrio(
 	tasks pkg.TaskIndex,
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
-) *pkg.AutoCompactBook {
+) pkg.AutoCompactBook {
 	autoBook := newAutoCompactBook(stateDir)
 	runner.Add(ctx, pkg.NewCompactTrioJob(
 		store,

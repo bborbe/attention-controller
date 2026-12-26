@@ -6,6 +6,7 @@ package pkg_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -84,7 +85,7 @@ var _ = Describe("auto compact", func() {
 		transcriptPath string
 		contextDir     string
 		bookPath       string
-		book           *pkg.AutoCompactBook
+		book           pkg.AutoCompactBook
 		scope          *autoCompactScope
 		live           map[string]bool
 		liveness       *mocks.SessionLivenessChecker
@@ -113,7 +114,7 @@ var _ = Describe("auto compact", func() {
 	// newCompactJob builds a compact job over the given book. The first job uses
 	// the shared in-memory book; a restarted job is built over a FRESH book
 	// reloaded from disk, the way the controller constructs it after a restart.
-	newCompactJobWithBook := func(b *pkg.AutoCompactBook) pkg.CompactTrioJob {
+	newCompactJobWithBook := func(b pkg.AutoCompactBook) pkg.CompactTrioJob {
 		return pkg.NewCompactTrioJob(
 			store,
 			carrier,
@@ -479,6 +480,101 @@ var _ = Describe("auto compact", func() {
 		// The carrier key of the second crossing differs from the first's, so a
 		// stale submit-intent from the first cannot match the second.
 		Expect(carrier.itemIDs[0]).NotTo(Equal(carrier.itemIDs[3]))
+	})
+
+	It("TestAutoCompactCardArrivingMidAutoSequenceIsSettledNotRerun", func() {
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+		// An approved compact card for the same session arrives mid-sequence.
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "only the auto trio ran")
+
+		// A later tick starts no second trio for the card.
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+	})
+
+	It("TestAutoCompactOpenQuestionReadErrorBlocks", func() {
+		records.GetReturns(
+			pkg.SessionRecord{},
+			false,
+			errors.New("record store unavailable"),
+		)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty(), "a record read error blocks the gate")
+	})
+
+	It("TestAutoCompactStaleOpenQuestionDoesNotBlock", func() {
+		records.GetReturns(pkg.SessionRecord{
+			SessionID:  sessionID,
+			ObservedAt: libtime.DateTime(now.Add(-2 * stdtime.Hour)),
+			Question: &pkg.SessionRecordQuestion{
+				ID:   "q-1",
+				Kind: pkg.ChoiceSessionRecordQuestionKind,
+			},
+		}, true, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+	})
+
+	It("TestAutoCompactFailureFallsBackFromDeadGoalManagerToLiveTopicManager", func() {
+		scope.goalOwners[sessionID] = "mgr-dead"
+		scope.subjects[sessionID] = autoCompactSubject{goal: "Goal A", topic: "Topic A"}
+		scope.topicOwners["Topic A"] = "mgr-topic"
+		live["mgr-topic"] = true
+		carrier.verdict = pkg.DeliveryNoPane
+
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+		Expect(store.PushCallCount()).To(Equal(1))
+		_, request := store.PushArgsForCall(0)
+		Expect(request.OperatorOnly).To(BeFalse(), "the live topic manager owns the failure")
+	})
+
+	It("TestAutoCompactBookSaveFailureRollsBackTheEntry", func() {
+		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
+		fresh := pkg.NewAutoCompactBook(bookPath)
+		Expect(fresh.Enqueue(ctx, "sid-x")).To(HaveOccurred())
+		_, ok, err := fresh.State(ctx, "sid-x")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse(), "the entry is rolled back after a failed save")
+
+		Expect(os.Remove(bookPath + ".tmp")).To(Succeed())
+		Expect(fresh.Enqueue(ctx, "sid-x")).To(Succeed())
+		pending, err := fresh.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(Equal([]string{"sid-x"}))
 	})
 
 	It("TestAutoCompactCardOverlapIsOwnedByTheCardSequence", func() {

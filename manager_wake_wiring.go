@@ -78,7 +78,7 @@ func (a *application) attentionSink(
 	sessionRecords pkg.SessionRecordStore,
 	sessionRecordWindow libtime.Duration,
 	transcripts pkg.TranscriptReader,
-	autoBook *pkg.AutoCompactBook,
+	autoBook pkg.AutoCompactBook,
 ) pkg.EventIngestSink {
 	fleet := fleetManagerRegistryOrNil()
 	sink := factory.CreateEventIngestSink(
@@ -220,7 +220,7 @@ func (a *application) addContextCrossingJob(
 	liveness pkg.SessionLivenessChecker,
 	stateDir string,
 	contextDir string,
-	autoBook *pkg.AutoCompactBook,
+	autoBook pkg.AutoCompactBook,
 ) {
 	runner.Add(ctx, pkg.NewContextCrossingJob(
 		contextDir,

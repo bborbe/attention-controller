@@ -577,6 +577,6 @@ func CreateEventIngestSink(
 // CreateContextCrossingSink builds the context-crossing sink over the
 // auto-compact book. A crossing starts the compact job's automatic compaction
 // and raises no card; a failure is the compact job's failure notifier.
-func CreateContextCrossingSink(book *pkg.AutoCompactBook) pkg.ContextCrossingSink {
+func CreateContextCrossingSink(book pkg.AutoCompactBook) pkg.ContextCrossingSink {
 	return pkg.NewAutoCompactSink(book)
 }

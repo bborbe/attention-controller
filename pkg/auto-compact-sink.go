@@ -15,11 +15,11 @@ import "context"
 // A failure is reported by the compact job's failure notifier (SC4), so a
 // successful compaction leaves no card anywhere.
 type AutoCompactSink struct {
-	book *AutoCompactBook
+	book AutoCompactBook
 }
 
 // NewAutoCompactSink creates the crossing sink over the auto-compact book.
-func NewAutoCompactSink(book *AutoCompactBook) ContextCrossingSink {
+func NewAutoCompactSink(book AutoCompactBook) ContextCrossingSink {
 	return &AutoCompactSink{book: book}
 }
 

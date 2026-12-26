@@ -264,7 +264,7 @@ func (l *switchableLiveness) Liveness(ctx context.Context, sessionID string) pkg
 
 var _ = Describe("AutoCompactSink", func() {
 	var ctx context.Context
-	var book *pkg.AutoCompactBook
+	var book pkg.AutoCompactBook
 
 	BeforeEach(func() {
 		ctx = context.Background()

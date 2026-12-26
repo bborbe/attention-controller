@@ -65,7 +65,31 @@ type autoCompactEntry struct {
 // compact job reads and settles — so every access is serialized by mu: both
 // jobs write the same file, and an unguarded read-modify-write would drop the
 // other job's entry.
-type AutoCompactBook struct {
+type AutoCompactBook interface {
+	// Enqueue records a pending automatic compaction for the session. It is
+	// idempotent: a session already in the book keeps its state.
+	Enqueue(ctx context.Context, sessionID string) error
+	// Pending returns the sessions the compact job may advance — `pending` and
+	// `running` entries — sorted.
+	Pending(ctx context.Context) ([]string, error)
+	// State returns the session's current state, and false when absent.
+	State(ctx context.Context, sessionID string) (AutoCompactState, bool, error)
+	// Generation returns the crossing generation of the session's entry, or 0
+	// when absent.
+	Generation(ctx context.Context, sessionID string) (int, error)
+	// MarkStarted records that the sequence's first command was sent.
+	MarkStarted(ctx context.Context, sessionID string) error
+	// MarkDelivered records that the crossing's three commands were sent.
+	MarkDelivered(ctx context.Context, sessionID string) error
+	// MarkFailed records that the crossing's compaction failed, with the reason.
+	MarkFailed(ctx context.Context, sessionID string, reason string) error
+	// Clear removes the session's entry, re-arming the next crossing, except a
+	// `running` entry which must finish its sequence.
+	Clear(ctx context.Context, sessionID string) error
+}
+
+// autoCompactBook is the file-backed AutoCompactBook.
+type autoCompactBook struct {
 	path    string
 	mu      sync.Mutex
 	entries map[string]autoCompactEntry
@@ -79,8 +103,8 @@ type AutoCompactBook struct {
 //
 // An empty path makes the book memory-only, which is the test seam and the
 // honest degradation for a job constructed without a state dir.
-func NewAutoCompactBook(path string) *AutoCompactBook {
-	return &AutoCompactBook{
+func NewAutoCompactBook(path string) AutoCompactBook {
+	return &autoCompactBook{
 		path:    path,
 		entries: map[string]autoCompactEntry{},
 	}
@@ -89,7 +113,11 @@ func NewAutoCompactBook(path string) *AutoCompactBook {
 // Enqueue records a pending automatic compaction for the session. It is
 // idempotent: a session already in the book keeps its state, so a re-detected
 // crossing never re-arms a delivered or failed one.
-func (b *AutoCompactBook) Enqueue(ctx context.Context, sessionID string) error {
+//
+// ⚠️ The in-memory mutation is rolled back when the save fails: a failed write
+// must not leave the in-memory book ahead of disk, because the next Enqueue
+// would hit the idempotency guard and never retry the save.
+func (b *autoCompactBook) Enqueue(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
@@ -101,17 +129,23 @@ func (b *AutoCompactBook) Enqueue(ctx context.Context, sessionID string) error {
 	if _, ok := b.entries[sessionID]; ok {
 		return nil
 	}
+	prevGeneration := b.nextGeneration
 	b.nextGeneration++
 	b.entries[sessionID] = autoCompactEntry{
 		State:      AutoCompactPending,
 		Generation: b.nextGeneration,
 	}
-	return b.saveLocked(ctx)
+	if err := b.saveLocked(ctx); err != nil {
+		delete(b.entries, sessionID)
+		b.nextGeneration = prevGeneration
+		return err
+	}
+	return nil
 }
 
 // Generation returns the crossing generation of the session's entry, or 0 when
 // the book holds no entry for it.
-func (b *AutoCompactBook) Generation(ctx context.Context, sessionID string) (int, error) {
+func (b *autoCompactBook) Generation(ctx context.Context, sessionID string) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.loadLocked(ctx); err != nil {
@@ -125,7 +159,7 @@ func (b *AutoCompactBook) Generation(ctx context.Context, sessionID string) (int
 //
 // ⚠️ `running` entries are returned so an in-flight sequence keeps advancing
 // after the crossing job's re-arm cleared the crossing book.
-func (b *AutoCompactBook) Pending(ctx context.Context) ([]string, error) {
+func (b *autoCompactBook) Pending(ctx context.Context) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.loadLocked(ctx); err != nil {
@@ -143,7 +177,7 @@ func (b *AutoCompactBook) Pending(ctx context.Context) ([]string, error) {
 
 // State returns the session's current state, and false when the book holds no
 // entry for it.
-func (b *AutoCompactBook) State(
+func (b *autoCompactBook) State(
 	ctx context.Context,
 	sessionID string,
 ) (AutoCompactState, bool, error) {
@@ -162,7 +196,7 @@ func (b *AutoCompactBook) State(
 // MarkStarted records that the sequence's first command was sent. It returns
 // an error when the book holds no entry for the session — the crossing ended
 // and was cleared before the sequence started, so the caller must not send.
-func (b *AutoCompactBook) MarkStarted(ctx context.Context, sessionID string) error {
+func (b *autoCompactBook) MarkStarted(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
@@ -175,19 +209,24 @@ func (b *AutoCompactBook) MarkStarted(ctx context.Context, sessionID string) err
 	if !ok {
 		return errors.Errorf(ctx, "auto compact entry for %s is gone", sessionID)
 	}
+	prev := entry
 	entry.State = AutoCompactRunning
 	entry.Reason = ""
 	b.entries[sessionID] = entry
-	return b.saveLocked(ctx)
+	if err := b.saveLocked(ctx); err != nil {
+		b.entries[sessionID] = prev
+		return err
+	}
+	return nil
 }
 
 // MarkDelivered records that the crossing's three commands were sent.
-func (b *AutoCompactBook) MarkDelivered(ctx context.Context, sessionID string) error {
+func (b *autoCompactBook) MarkDelivered(ctx context.Context, sessionID string) error {
 	return b.setState(ctx, sessionID, AutoCompactDelivered, "")
 }
 
 // MarkFailed records that the crossing's compaction failed, with the reason.
-func (b *AutoCompactBook) MarkFailed(
+func (b *autoCompactBook) MarkFailed(
 	ctx context.Context,
 	sessionID string,
 	reason string,
@@ -206,7 +245,10 @@ func (b *AutoCompactBook) MarkFailed(
 // compaction's own result, and clearing the entry mid-sequence would drop the
 // in-flight progress and lose `post-compact`. The sequence settles the entry to
 // `delivered`/`failed`, and the next sub-threshold reading clears it then.
-func (b *AutoCompactBook) Clear(ctx context.Context, sessionID string) error {
+//
+// ⚠️ A failed save restores the deleted entry: the next Clear would otherwise
+// see the entry absent and return nil without retrying the save.
+func (b *autoCompactBook) Clear(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
@@ -220,13 +262,18 @@ func (b *AutoCompactBook) Clear(ctx context.Context, sessionID string) error {
 		return nil
 	}
 	delete(b.entries, sessionID)
-	return b.saveLocked(ctx)
+	if err := b.saveLocked(ctx); err != nil {
+		b.entries[sessionID] = entry
+		return err
+	}
+	return nil
 }
 
 // setState updates an existing entry's state. It is update-only: a terminal
 // mark that lands after a Clear never resurrects the session as a fresh entry
 // (which would block its next crossing through Enqueue's idempotency guard).
-func (b *AutoCompactBook) setState(
+// A failed save restores the previous entry.
+func (b *autoCompactBook) setState(
 	ctx context.Context,
 	sessionID string,
 	state AutoCompactState,
@@ -244,10 +291,15 @@ func (b *AutoCompactBook) setState(
 	if !ok {
 		return nil
 	}
+	prev := entry
 	entry.State = state
 	entry.Reason = reason
 	b.entries[sessionID] = entry
-	return b.saveLocked(ctx)
+	if err := b.saveLocked(ctx); err != nil {
+		b.entries[sessionID] = prev
+		return err
+	}
+	return nil
 }
 
 // loadLocked reads the book from disk once.
@@ -257,7 +309,7 @@ func (b *AutoCompactBook) setState(
 // and `loaded` stays false, so the next call retries — marking the book loaded
 // on a failed read would make the next save overwrite a book whose entries were
 // never read, dropping every pending/delivered/failed entry.
-func (b *AutoCompactBook) loadLocked(ctx context.Context) error {
+func (b *autoCompactBook) loadLocked(ctx context.Context) error {
 	if b.loaded {
 		return nil
 	}
@@ -301,7 +353,7 @@ func (b *AutoCompactBook) loadLocked(ctx context.Context) error {
 
 // saveLocked writes the book atomically: a temp file in the same directory,
 // then a rename, so a reader never sees half a book.
-func (b *AutoCompactBook) saveLocked(ctx context.Context) error {
+func (b *autoCompactBook) saveLocked(ctx context.Context) error {
 	if b.path == "" {
 		return nil
 	}
@@ -324,3 +376,6 @@ func (b *AutoCompactBook) saveLocked(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Compile-time guard: the file-backed book must satisfy the interface.
+var _ AutoCompactBook = (*autoCompactBook)(nil)
