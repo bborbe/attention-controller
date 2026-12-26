@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.185.0
 
 - fix: **an answer to a session the ledger records as `headless` whose transcript's last `entrypoint` is `cli` (spawned headless, later opened as a tab, tab now ended) is delivered through the headless path instead of refused.** The ledger's `mode` is the spawn fact and the transcript's last entrypoint is not a resume veto: `CanResume` reads the ledger row (`mode: headless`) and the wrapper's live-elsewhere `reserve()` (409) only, and a tab-origin headless session is resumed after the tab ends and the answer delivered exactly once. The `TranscriptEntrypointReader` interface, its option and mock, and the transcript reader's `LastEntrypoint` were removed. A dead tab session whose ledger says `interactive` keeps its refusal and a session live elsewhere is never resumed twice (both held by tests). Tests: `pkg/headless-ledger-resume_test.go`. Change set: `pkg/headless-answer.go`, `pkg/transcript-reader.go`, `attention_watcher_delivery_wiring.go`, `probe_mode_wiring.go`, `docs/attention-item-timeline.md`, `pkg/headless-answer_test.go`, `pkg/headless-ledger-resume_test.go`, `pkg/headless-resume-evidence_test.go`, `pkg/pane-carrier_internal_test.go`, `pkg/transcript-reader_internal_test.go`, `mocks/transcript-entrypoint-reader.go`, `CHANGELOG.md`. Task: 301bea14-2617-4ee1-a78e-5a194962751f
 
