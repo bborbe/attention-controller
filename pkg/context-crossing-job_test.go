@@ -144,6 +144,7 @@ var _ = Describe("ContextCrossingJob", func() {
 		Expect(one.ScanOnce(ctx)).To(Succeed())
 
 		Expect(sink.raised).To(Equal([]string{"sid-1", "sid-1"}))
+		Expect(sink.rearmed).To(Equal([]string{"sid-1"}))
 	})
 
 	It("does not re-arm on a zero reading", func() {

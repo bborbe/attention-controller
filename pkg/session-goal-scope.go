@@ -91,8 +91,9 @@ type GoalScope interface {
 // every existing fake for a fact most of them never need. A caller that needs
 // it type-asserts and treats a missing implementation as "cannot resolve".
 type TopicOwner interface {
-	// TopicOwner returns the session stamped on the topic page titled topic,
-	// and ok=false when the page cannot be read or carries no stamp.
+	// TopicOwner returns the session stamped on the topic page titled topic.
+	// ok is false when the topics cannot be read at all or no page is titled
+	// topic; a page read with no stamp returns ("", true).
 	TopicOwner(topic string) (managerSession string, ok bool)
 }
 

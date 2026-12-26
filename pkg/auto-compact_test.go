@@ -347,4 +347,104 @@ var _ = Describe("auto compact", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pending).To(Equal([]string{sessionID}))
 	})
+
+	It(
+		"TestAutoCompactSurvivesASubThresholdReadingBetweenCompactAndPostCompact — post-compact still runs",
+		func() {
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+			// Step 0: prepare-compact; step 1: /compact.
+			Expect(job.AdvanceOnce(ctx)).To(Succeed())
+			now = now.Add(pkg.CompactTrioQuiet)
+			Expect(job.AdvanceOnce(ctx)).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+			// The compaction drops the token count below the threshold: the
+			// crossing job re-arms and asks the book to clear. The running entry
+			// must survive so the sequence can finish.
+			writeState(sessionID, 100000)
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+			now = now.Add(pkg.CompactTrioQuiet)
+			writeTranscript(
+				"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+				now.Add(-2*stdtime.Minute),
+			)
+			Expect(job.AdvanceOnce(ctx)).To(Succeed())
+			Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+
+			// The next sub-threshold tick clears the delivered entry, so a later
+			// crossing enqueues fresh instead of being blocked by it.
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+			writeState(sessionID, 600000)
+			Expect(crossing.ScanOnce(ctx)).To(Succeed())
+			pending, err := book.Pending(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pending).To(Equal([]string{sessionID}))
+		},
+	)
+
+	It("TestAutoCompactRestartMidSequenceDoesNotRerunTheTrio", func() {
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+
+		restarted := newCompactJob()
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "no second prepare-compact")
+
+		Expect(store.PushCallCount()).To(Equal(1), "the interrupted sequence is reported")
+		_, request := store.PushArgsForCall(0)
+		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
+	})
+
+	It("TestAutoCompactBookReadErrorDoesNotLoseTheBook", func() {
+		// A directory at the book path makes the read fail.
+		Expect(os.MkdirAll(bookPath, 0o750)).To(Succeed())
+		fresh := pkg.NewAutoCompactBook(bookPath)
+		_, err := fresh.Pending(ctx)
+		Expect(err).To(HaveOccurred())
+
+		// The next call retries the read and sees the real book.
+		Expect(os.Remove(bookPath)).To(Succeed())
+		Expect(
+			os.WriteFile(
+				bookPath,
+				[]byte(`{"entries":{"`+sessionID+`":{"state":"pending"}}}`),
+				0o600,
+			),
+		).To(Succeed())
+		pending, err := fresh.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(Equal([]string{sessionID}))
+	})
+
+	It("TestAutoCompactBookClearKeepsARunningEntryAndClearsTheRest", func() {
+		Expect(book.Enqueue(ctx, "sid-a")).To(Succeed())
+		Expect(book.Enqueue(ctx, "sid-b")).To(Succeed())
+		Expect(book.MarkStarted(ctx, "sid-b")).To(Succeed())
+
+		Expect(book.Clear(ctx, "sid-a")).To(Succeed())
+		Expect(book.Clear(ctx, "sid-b")).To(Succeed())
+
+		pending, err := book.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(Equal([]string{"sid-b"}), "a running sequence is not cleared")
+
+		Expect(book.MarkDelivered(ctx, "sid-b")).To(Succeed())
+		Expect(book.Clear(ctx, "sid-b")).To(Succeed())
+		_, ok, err := book.State(ctx, "sid-b")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse())
+	})
+
+	It("TestAutoCompactBookTerminalMarkDoesNotResurrectAClearedEntry", func() {
+		Expect(book.Enqueue(ctx, "sid-a")).To(Succeed())
+		Expect(book.Clear(ctx, "sid-a")).To(Succeed())
+
+		Expect(book.MarkDelivered(ctx, "sid-a")).To(Succeed())
+		_, ok, err := book.State(ctx, "sid-a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse())
+	})
 })

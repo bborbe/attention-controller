@@ -260,8 +260,8 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read delivery reports failed")
 	}
-	j.advanceCards(ctx, live, reports)
-	if err := j.advanceAuto(ctx, seen); err != nil {
+	cardSessions := j.advanceCards(ctx, live, reports)
+	if err := j.advanceAuto(ctx, seen, cardSessions); err != nil {
 		return err
 	}
 	// A card that left the board — or an auto entry that left the pending set —
@@ -280,15 +280,17 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	return nil
 }
 
-// advanceCards advances every approved compact card by at most one step.
+// advanceCards advances every approved compact card by at most one step, and
+// returns the session ids a card target owned in this pass.
 func (j *compactTrioJob) advanceCards(
 	ctx context.Context,
 	live Items,
 	reports map[ItemID]*DeliveryReport,
-) {
+) map[string]struct{} {
+	sessions := make(map[string]struct{}, len(live))
 	for _, item := range live {
 		if err := ctx.Err(); err != nil {
-			return
+			return sessions
 		}
 		key := string(item.ItemID)
 		if _, done := j.finished[key]; done {
@@ -304,13 +306,22 @@ func (j *compactTrioJob) advanceCards(
 			j.finish(key)
 			continue
 		}
+		sessions[target.sessionID] = struct{}{}
 		j.advance(ctx, target)
 	}
+	return sessions
 }
 
 // advanceAuto advances every pending automatic compaction by at most one step.
-// seen collects the keys so the end-of-pass cleanup keeps their state.
-func (j *compactTrioJob) advanceAuto(ctx context.Context, seen map[string]struct{}) error {
+// seen collects the keys so the end-of-pass cleanup keeps their state, and
+// cardSessions names the sessions an approved card already drives this pass: an
+// auto target for the same session is skipped so one session is never typed
+// into by two sequences at once.
+func (j *compactTrioJob) advanceAuto(
+	ctx context.Context,
+	seen map[string]struct{},
+	cardSessions map[string]struct{},
+) error {
 	if j.autoBook == nil {
 		return nil
 	}
@@ -318,14 +329,41 @@ func (j *compactTrioJob) advanceAuto(ctx context.Context, seen map[string]struct
 	if err != nil {
 		return errors.Wrap(ctx, err, "read auto compact book failed")
 	}
+	// ⚠️ Every pending key is marked seen UP FRONT, before any tick work: a
+	// cancelled pass that returns from the loop must not leave unvisited keys
+	// out of `seen`, or the cleanup would drop their progress and `finished`
+	// guards and a later tick could re-run a delivered sequence.
+	for _, sessionID := range pending {
+		seen[autoCompactProgressKey(sessionID)] = struct{}{}
+	}
 	for _, sessionID := range pending {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
+		if _, byCard := cardSessions[sessionID]; byCard {
+			continue
+		}
 		key := autoCompactProgressKey(sessionID)
-		seen[key] = struct{}{}
 		if _, done := j.finished[key]; done {
 			continue
+		}
+		state, ok, err := j.autoBook.State(ctx, sessionID)
+		if err != nil {
+			return errors.Wrap(ctx, err, "read auto compact state failed")
+		}
+		if !ok {
+			continue
+		}
+		if state == AutoCompactRunning {
+			if _, inFlight := j.progress[key]; !inFlight {
+				// Started by a previous process: do not re-run the sequence from
+				// step 0 (a second /compact); report it and stop.
+				j.autoTarget(sessionID).fail(
+					ctx, "interrupted by a controller restart after the sequence started",
+				)
+				j.finish(key)
+				continue
+			}
 		}
 		j.advance(ctx, j.autoTarget(sessionID))
 	}
@@ -353,10 +391,21 @@ type compactTrioTarget struct {
 	// failure that calls onFailed. The card path leaves it false so a temporarily
 	// missing pane does not settle an operator's approval.
 	failOnUnreachable bool
+	// onStarted runs immediately before the FIRST command is typed. A non-nil
+	// error aborts the send: the auto path persists the `running` state here, so
+	// a crossing that was cleared before it started is never typed into.
+	onStarted func(ctx context.Context) error
 	// onDelivered runs when the third command was sent.
 	onDelivered func(ctx context.Context)
 	// onFailed runs when the sequence ended without delivering.
 	onFailed func(ctx context.Context, reason string)
+}
+
+// fail runs the target's failure action, when it has one.
+func (t compactTrioTarget) fail(ctx context.Context, reason string) {
+	if t.onFailed != nil {
+		t.onFailed(ctx, reason)
+	}
 }
 
 // cardTarget builds the target for an approved compact card.
@@ -414,6 +463,9 @@ func (j *compactTrioJob) autoTarget(sessionID string) compactTrioTarget {
 		sessionID:         sessionID,
 		storeItemID:       key,
 		failOnUnreachable: true,
+		onStarted: func(ctx context.Context) error {
+			return j.autoBook.MarkStarted(ctx, sessionID)
+		},
 		onDelivered: func(ctx context.Context) {
 			if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
 				glog.Warningf(
@@ -578,6 +630,20 @@ func (j *compactTrioJob) step(
 			j.giveUp(ctx, target, progress, why)
 		}
 		return
+	}
+	// ⚠️ The auto path persists `running` before the FIRST command: a re-arm that
+	// cleared the pending entry in between refuses the send, and a sub-threshold
+	// reading produced by the compaction itself cannot drop the in-flight
+	// sequence (Clear keeps a running entry).
+	if progress.step == 0 && target.onStarted != nil {
+		if err := target.onStarted(ctx); err != nil {
+			glog.Warningf(
+				"job=compact-trio action=start_refused item=%s reason=%v",
+				target.key,
+				err,
+			)
+			return
+		}
 	}
 	// ⚠️ The boundary count is read immediately BEFORE `/compact` is sent, so
 	// the wait after it counts only the boundary that command produces.

@@ -72,7 +72,7 @@ func (n *autoCompactFailureNotifier) Notify(
 		OperatorOnly:    operatorOnly,
 		Payload: Payload(fmt.Sprintf(
 			"Automatic compaction of session %s failed: %s — run the compact trio (prepare, compact, post) manually.",
-			sessionID,
+			shortID(sessionID),
 			reason,
 		)),
 	}
