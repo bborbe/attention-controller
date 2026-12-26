@@ -13,6 +13,7 @@ import (
 
 	libsentry "github.com/bborbe/sentry"
 	libtime "github.com/bborbe/time"
+	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
 	"github.com/bborbe/attention-controller/pkg/buildidentity"
@@ -309,6 +310,15 @@ func CreateAttentionRetryDeliveryHandler(
 // CreateAttentionUnflagHandler creates the handler that clears an item's flag.
 func CreateAttentionUnflagHandler(store pkg.AttentionStore) http.Handler {
 	return handler.NewAttentionUnflagHandler(store)
+}
+
+// CreateRecordBackingMiddleware creates the middleware that gives a card served
+// from a session record its store item on the first answer or hide.
+func CreateRecordBackingMiddleware(
+	store pkg.AttentionStore,
+	records pkg.SessionRecordStore,
+) mux.MiddlewareFunc {
+	return handler.NewRecordBackingMiddleware(store, records)
 }
 
 // CreateAttentionHideHandler creates the handler that takes an item off the

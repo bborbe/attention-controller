@@ -125,7 +125,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const ack = item.answer_mechanism === "ack";
   // A manager park card reports a prompt parked in another session's pane. The
   // store refuses an arm-named close on it (PARK_CARD_CLOSE_WHILE_PARKED): it
-  // closes when the pane's prompt resolves, so the board offers no Acknowledge.
+  // closes when the pane's prompt resolves, so its Acknowledge hides instead.
   // ⚠️ It DOES carry a corner control, and that control HIDES rather than
   // closes — 2026-12-10. Withholding the control entirely left the operator
   // with a card they could not clear and read as broken ("3 cards without X
@@ -135,15 +135,10 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   // the item open, so the re-post stays suppressed by the open item existing
   // and the retract still closes it when the pane resolves.
   //
-  // ⚠️ TWO predicates, and the split is load-bearing. `parkCard` is the identity
-  // — the corner X must HIDE on both shapes, because a close silences the gate
-  // either way. `parkHeld` additionally withholds the Acknowledge button, which
-  // only an `ack` card would otherwise draw: a question park is a `message` card
-  // carrying the pending question's options, and the answer form is what the
-  // operator is meant to use.
+  // Both shapes hide: the `ack` park card, and the question park, a `message`
+  // card whose answer form is what the operator is meant to use.
   const parkCard =
     !dimmed && item.producer_kind === "cron" && (item.dedup_key ?? "").startsWith("park:");
-  const parkHeld = ack && parkCard;
   const view = boardViewOf(item);
   const prov = view.provenance;
   // A card served from the session record carries its question channel and
@@ -155,8 +150,10 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const recordCard = !!view.question_channel;
   const channel = view.question_channel || "";
   const questionKind = view.question_kind || "";
-  // A record card with no backing attention-store item cannot be answered or
-  // closed through the store routes, so it offers no answer control.
+  // A record card with no backing attention-store item is still answerable and
+  // hideable: the server creates the item on the first answer or hide
+  // (pkg/handler/attention-record-backing.go). A verdict is not, because the
+  // record carries no invocation to release.
   const recordBacked = view.question_backed !== false;
   const allowDeny = recordCard
     ? recordBacked &&
@@ -165,7 +162,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       (questionKind === "" || questionKind === "permission")
     : permission && view.can_release;
   const answerForm = recordCard
-    ? recordBacked && channel === "pane" && questionKind !== "permission"
+    ? channel === "pane" && questionKind !== "permission"
     : message;
   // A held permission card (GateHeld, no live invocation) shows its hold
   // reason instead of an answer control on every channel, not only `pane`: a
@@ -175,13 +172,17 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const paneNotice = recordCard
     ? (channel === "pane" && questionKind === "permission") || (permission && !view.can_release)
     : permission && !view.can_release;
-  // A stale record card that has no answer control has nothing the operator can
-  // act on and no other way off the board. Its store item is hidden, not closed:
-  // the record still holds the question open, so a close would bring the card
-  // back on the next read. An unbacked stale card has no store item at all and
-  // the server omits it from the board.
-  const recordDismissable =
-    recordCard && recordBacked && view.activity === "unknown" && !allowDeny && !answerForm;
+  // Every open card offers a way to settle it. One with neither an answer form
+  // nor Allow/Deny gets Acknowledge. On an ordinary ack card that closes the
+  // item; on any other card the question is still open elsewhere (a pane, a
+  // parked gate), so it hides the card and leaves the question open.
+  const acknowledge = !dimmed && !answerForm && !allowDeny;
+  const acknowledgeCloses = ack && !parkCard && !recordCard;
+  // A record card's question is open in the session record, so a close would
+  // bring the card back on the next read: its corner X hides, unless the card
+  // can take a verdict, where the X is Deny as on every permission card.
+  const cornerDenies = !dimmed && allowDeny;
+  const cornerHides = parkCard || (recordCard && !cornerDenies);
   // Flag, rate, speak and retry POST to the attention-store item; an unbacked
   // record card has no item, so every one of them would answer 404.
   const storeControls = !recordCard || recordBacked;
@@ -339,13 +340,19 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   // the park card's corner act, and the only act on a card the board may not
   // close: the item stays open, so the gate keeps its pointer in the store and
   // the wake job's retract still ends it.
-  async function hideCard() {
+  async function hideCard(done: string) {
     try {
       const res = await hide(itemID);
       if (res.ok) {
         setNote(null);
-        onClosed("Hidden.", false);
+        onClosed(done, false);
         onChanged();
+        return;
+      }
+      // Only an open item can be hidden. An answered record is closed instead,
+      // so its X still takes it off the board.
+      if (res.status === 409 && dimmed) {
+        await closeCard(false);
         return;
       }
       setNote({ text: `Hide failed - HTTP ${res.status} - ${await res.text()}`, error: true });
@@ -360,18 +367,8 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   // a park card — either shape — it HIDES, because a close there would silence a
   // live gate.
   function cornerX() {
-    if (parkCard) {
-      void hideCard();
-      return;
-    }
-    // A record card's question is open in the record, so closing the store item
-    // would only bring the card back on the next read. A stale record card with
-    // no answer control offers HIDE instead: the item stays open and the card
-    // leaves the operator board until it is unhidden or the record changes.
-    if (recordCard) {
-      if (recordDismissable) {
-        void hideCard();
-      }
+    if (cornerHides) {
+      void hideCard("Hidden.");
       return;
     }
     if (dimmed) {
@@ -618,33 +615,26 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       // The same field the board's Hide-flagged filter reads (App.tsx).
       data-flagged={item.flagged_at ? "true" : "false"}
     >
-      {/* Every non-record card carries the corner X. On a park card its act is
-          HIDE, not close — see parkCard above; `data-corner-act` lets a spec
-          tell the two apart without inferring it from the label. A live record
-          card has no corner close: its question is still open in the session
-          record, so closing the store item would only make the card reappear.
-          A stale record card with no answer control carries the corner X as a
-          HIDE so it can leave the board. */}
-      {!recordCard || recordDismissable ? (
-        <button
-          type="button"
-          className="corner-x"
-          data-corner-x
-          data-corner-act={parkCard || recordDismissable ? "hide" : undefined}
-          onClick={cornerX}
-          aria-label={
-            recordDismissable
+      {/* Every card carries the corner X. `data-corner-act` lets a spec tell a
+          hide from a close without inferring it from the label. */}
+      <button
+        type="button"
+        className="corner-x"
+        data-corner-x
+        data-corner-act={cornerHides ? "hide" : undefined}
+        onClick={cornerX}
+        aria-label={
+          parkCard
+            ? "Hide this card from the board (the gate stays open)"
+            : cornerHides
               ? "Hide this card from the board"
-              : parkCard
-                ? "Hide this card from the board (the gate stays open)"
-                : permission && !dimmed
-                  ? "Deny this request"
-                  : "Hide (handled elsewhere)"
-          }
-        >
-          ✕
-        </button>
-      ) : null}
+              : permission && !dimmed
+                ? "Deny this request"
+                : "Hide (handled elsewhere)"
+        }
+      >
+        ✕
+      </button>
       {/* No read-aloud control when the server has no tts server configured:
           its endpoint is unrouted, so the control could only fail; nor on an
           unbacked record card, whose store item does not exist. */}
@@ -873,9 +863,9 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && ack && !parkHeld ? (
+      {acknowledge ? (
         <div className="actions">
-          <button type="button" className="ack" data-ack onClick={() => closeCard(true)}>
+          <button type="button" className="ack" data-ack onClick={() => (acknowledgeCloses ? closeCard(true) : hideCard("Acknowledged."))}>
             Acknowledge
           </button>
         </div>

@@ -43,6 +43,11 @@ func (a *application) registerBoardRoutes(
 ) error {
 	store, notifier, boardMetrics := deps.store, deps.notifier, deps.boardMetrics
 
+	// A card served from a session record alone has no store item, so its first
+	// answer or hide creates one. Board router only: the cluster listener serves
+	// no session records.
+	router.Use(factory.CreateRecordBackingMiddleware(store, records))
+
 	// The attention page sits at / rather than under /api/1.0/ because it
 	// renders HTML for a human rather than JSON for an API client — it is
 	// the store's operator-facing surface, not a business endpoint. It is
