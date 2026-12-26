@@ -756,4 +756,28 @@ describe("Card record permission deliverability", () => {
     expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
     expect(row?.querySelector("button[data-decision]")).toBeNull();
   });
+
+  it("shows the hold reason on a held record permission card off the pane channel", () => {
+    const item = recordCardItem("rec-held-reason", "permission", "permission-tool", "busy", false);
+    item.board = {
+      ...(item.board as NonNullable<BoardItem["board"]>),
+      gate_hold_reason: "queued behind another prompt of this session",
+    };
+    const { container } = renderCard(item);
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    const notice = row?.querySelector("[data-pane-answer]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("queued behind another prompt of this session");
+  });
+
+  it("shows the hold reason on a held record permission card with channel none", () => {
+    const item = recordCardItem("rec-held-none", "permission", "none", "busy", false);
+    const { container } = renderCard(item);
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    expect(row?.querySelector("[data-pane-answer]")).not.toBeNull();
+  });
 });

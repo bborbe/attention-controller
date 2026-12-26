@@ -167,8 +167,13 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const answerForm = recordCard
     ? recordBacked && channel === "pane" && questionKind !== "permission"
     : message;
+  // A held permission card (GateHeld, no live invocation) shows its hold
+  // reason instead of an answer control on every channel, not only `pane`: a
+  // headless park carries `permission-tool` or `none`, and the reason is the
+  // only explanation the card can give. A record card on a non-pane channel
+  // still gets no Allow/Deny while `can_release` is false.
   const paneNotice = recordCard
-    ? channel === "pane" && questionKind === "permission"
+    ? (channel === "pane" && questionKind === "permission") || (permission && !view.can_release)
     : permission && !view.can_release;
   // A stale record card that has no answer control has nothing the operator can
   // act on and no other way off the board. Its store item is hidden, not closed:
