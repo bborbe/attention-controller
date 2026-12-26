@@ -371,8 +371,14 @@ func (j *compactTrioJob) advanceCards(
 		// must not start a second trio that would compact the session twice. The
 		// card is settled delivered instead, so it never re-runs later.
 		// ⚠️ A running entry THIS card claimed (claimAutoEntry) is the card's own
-		// sequence, not an automatic one: do not settle the card delivered.
-		if j.claimed[target.sessionID] != key && j.autoSequenceOwns(ctx, target.sessionID) {
+		// sequence, not an automatic one: do not settle the card delivered. The
+		// claim is read from the book too, so a restarted controller still knows
+		// the entry is the card's.
+		claimedByThisCard, err := j.cardClaimsEntry(ctx, target.sessionID, key)
+		if err != nil {
+			return sessions, err
+		}
+		if !claimedByThisCard && j.autoSequenceOwns(ctx, target.sessionID) {
 			glog.V(2).Infof(
 				"job=compact-trio action=card_settled_by_auto item=%s session=%s",
 				item.ItemID,
@@ -417,7 +423,11 @@ func (j *compactTrioJob) settleAutoEntryFromReport(
 	if !ok {
 		return nil
 	}
-	claimed := state == AutoCompactRunning && j.claimed[sessionID] == string(item.ItemID)
+	claimedByThisCard, err := j.cardClaimsEntry(ctx, sessionID, string(item.ItemID))
+	if err != nil {
+		return err
+	}
+	claimed := state == AutoCompactRunning && claimedByThisCard
 	if state != AutoCompactPending && !claimed {
 		return nil
 	}
@@ -464,6 +474,30 @@ func (j *compactTrioJob) autoSequenceOwns(ctx context.Context, sessionID string)
 	return state == AutoCompactRunning || state == AutoCompactDelivered
 }
 
+// cardClaimsEntry reports whether the compact card item (key) owns the session's
+// running auto entry: it claimed it in this process, or the book records its
+// item id as the claimer (surviving a controller restart).
+func (j *compactTrioJob) cardClaimsEntry(ctx context.Context, sessionID, key string) (bool, error) {
+	if j.autoBook == nil {
+		return false, nil
+	}
+	if j.claimed[sessionID] == key {
+		return true, nil
+	}
+	state, ok, err := j.autoBook.State(ctx, sessionID)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read auto compact state failed")
+	}
+	if !ok || state != AutoCompactRunning {
+		return false, nil
+	}
+	claimedBy, err := j.autoBook.ClaimedBy(ctx, sessionID)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read auto compact claim failed")
+	}
+	return claimedBy == key, nil
+}
+
 // advanceAuto advances every pending automatic compaction by at most one step.
 // seen collects the keys so the end-of-pass cleanup keeps their state,
 // cardSessions names the sessions an approved card already drives this pass (an
@@ -497,6 +531,17 @@ func (j *compactTrioJob) advanceAuto(
 		if _, byCard := cardSessions[sessionID]; byCard {
 			continue
 		}
+		// ⚠️ A running entry claimed by a compact card that is still on the board
+		// belongs to the card path (it settles the entry when its sequence ends):
+		// the auto path must not fail it as interrupted. The claim is read from
+		// the book, so this holds after a controller restart too.
+		claimed, err := j.claimedByLiveCard(ctx, sessionID, seen)
+		if err != nil {
+			return err
+		}
+		if claimed {
+			continue
+		}
 		settled, hasSettled := cardSettled[sessionID]
 		if err := j.advanceAutoOne(ctx, sessionID, settled, hasSettled); err != nil {
 			return errors.Wrapf(ctx, err, "advance auto compact for session %s failed", sessionID)
@@ -512,6 +557,49 @@ func (j *compactTrioJob) advanceAuto(
 		}
 		j.notifyFailure(ctx, failure.SessionID, failure.Reason)
 	}
+	return nil
+}
+
+// claimedByLiveCard reports whether the session's running entry was claimed by
+// a compact card that is still live on the board this pass and not finished.
+func (j *compactTrioJob) claimedByLiveCard(
+	ctx context.Context,
+	sessionID string,
+	seen map[string]struct{},
+) (bool, error) {
+	claimedBy, err := j.autoBook.ClaimedBy(ctx, sessionID)
+	if err != nil {
+		return false, errors.Wrap(ctx, err, "read auto compact claim failed")
+	}
+	if claimedBy == "" {
+		return false, nil
+	}
+	if _, done := j.finished[claimedBy]; done {
+		return false, nil
+	}
+	_, liveCard := seen[claimedBy]
+	return liveCard, nil
+}
+
+// failInterruptedRunning fails a running entry this process is not advancing:
+// started by a previous process, or claimed by a card that left the board.
+func (j *compactTrioJob) failInterruptedRunning(
+	ctx context.Context,
+	sessionID string,
+	generation int,
+) error {
+	reason := "interrupted by a controller restart after the sequence started"
+	claimedBy, err := j.autoBook.ClaimedBy(ctx, sessionID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact claim failed")
+	}
+	if claimedBy != "" {
+		reason = "the compact card left the board before the sequence finished"
+	}
+	if err := j.autoTarget(sessionID, generation).fail(ctx, reason); err != nil {
+		return errors.Wrap(ctx, err, "mark interrupted auto compact failed failed")
+	}
+	j.finish(autoCompactProgressKey(sessionID))
 	return nil
 }
 
@@ -559,15 +647,10 @@ func (j *compactTrioJob) advanceAutoOne(
 	}
 	if state == AutoCompactRunning {
 		if _, inFlight := j.progress[key]; !inFlight {
-			// Started by a previous process: do not re-run the sequence from
-			// step 0 (a second /compact); report it and stop.
-			if err := j.autoTarget(sessionID, generation).fail(
-				ctx, "interrupted by a controller restart after the sequence started",
-			); err != nil {
-				return errors.Wrap(ctx, err, "mark interrupted auto compact failed failed")
-			}
-			j.finish(key)
-			return nil
+			// Started by a previous process (or a card that left the board): do
+			// not re-run the sequence from step 0 (a second /compact); report it
+			// and stop.
+			return j.failInterruptedRunning(ctx, sessionID, generation)
 		}
 	}
 	j.advance(ctx, j.autoTarget(sessionID, generation))
@@ -1322,24 +1405,23 @@ func (j *compactTrioJob) finish(key string) {
 }
 
 // claimAutoEntry marks a pending auto entry as running for a card-driven
-// sequence, so the entry survives a sub-threshold re-arm while the card runs and
-// can still be settled by the card's outcome. A missing or non-pending entry is
-// a no-op; a failed write is returned so the card does not send.
+// sequence, recording the card's item id as the claimer so a controller restart
+// still knows the entry belongs to the card. A missing or non-pending entry is a
+// no-op; a failed write is returned so the card does not send.
 func (j *compactTrioJob) claimAutoEntry(ctx context.Context, sessionID, key string) error {
 	if j.autoBook == nil {
 		return nil
 	}
-	state, ok, err := j.autoBook.State(ctx, sessionID)
-	if err != nil {
-		return errors.Wrap(ctx, err, "read auto compact state failed")
-	}
-	if !ok || state != AutoCompactPending {
-		return nil
-	}
-	if err := j.autoBook.MarkStarted(ctx, sessionID); err != nil {
+	if err := j.autoBook.ClaimCard(ctx, sessionID, key); err != nil {
 		return errors.Wrap(ctx, err, "claim auto compact entry for card failed")
 	}
-	j.claimed[sessionID] = key
+	claimedBy, err := j.autoBook.ClaimedBy(ctx, sessionID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact claim failed")
+	}
+	if claimedBy == key {
+		j.claimed[sessionID] = key
+	}
 	return nil
 }
 

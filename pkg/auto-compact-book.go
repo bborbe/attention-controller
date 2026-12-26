@@ -66,6 +66,12 @@ type autoCompactEntry struct {
 	// the crossing it belongs to: a card whose attempt predates this entry
 	// settled an earlier crossing and must not settle this one.
 	EnqueuedAt libtime.DateTime `json:"enqueued_at,omitempty"`
+	// ClaimedBy is the compact card item that marked this pending entry
+	// `running` for its own trio (claimAutoEntry). It is persisted so a restarted
+	// controller still recognises the entry as the card's, not an automatic
+	// sequence's: the card path settles it and the auto path must not fail it as
+	// interrupted.
+	ClaimedBy string `json:"claimed_by,omitempty"`
 }
 
 // AutoCompactFailure is one failed entry whose failure card has not been
@@ -99,6 +105,14 @@ type AutoCompactBook interface {
 	EnqueuedAt(ctx context.Context, sessionID string) (libtime.DateTime, error)
 	// MarkStarted records that the sequence's first command was sent.
 	MarkStarted(ctx context.Context, sessionID string) error
+	// ClaimCard marks the session's pending entry `running` for the card item's
+	// own trio, remembering the item id so a restart still knows the entry is
+	// the card's. A running entry already claimed by the same item is a no-op;
+	// any other state is a no-op.
+	ClaimCard(ctx context.Context, sessionID string, itemID string) error
+	// ClaimedBy returns the item id of the compact card that claimed the
+	// session's entry, or "" when none did.
+	ClaimedBy(ctx context.Context, sessionID string) (string, error)
 	// MarkDelivered records that the crossing's three commands were sent.
 	MarkDelivered(ctx context.Context, sessionID string) error
 	// MarkFailed records that the crossing's compaction failed, with the reason.
@@ -270,6 +284,56 @@ func (b *autoCompactBook) MarkStarted(ctx context.Context, sessionID string) err
 		return err
 	}
 	return nil
+}
+
+// ClaimCard marks the session's pending entry running for the card item's own
+// trio, remembering the item id so a restarted controller still recognises the
+// entry as the card's. A missing entry, a running entry already claimed by the
+// same item, or any terminal state is a no-op; a failed save rolls back.
+func (b *autoCompactBook) ClaimCard(
+	ctx context.Context,
+	sessionID string,
+	itemID string,
+) error {
+	if sessionID == "" || itemID == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx); err != nil {
+		return err
+	}
+	entry, ok := b.entries[sessionID]
+	if !ok {
+		return nil
+	}
+	if entry.State == AutoCompactRunning && entry.ClaimedBy == itemID {
+		return nil
+	}
+	if entry.State != AutoCompactPending {
+		return nil
+	}
+	prev := entry
+	entry.State = AutoCompactRunning
+	entry.Reason = ""
+	entry.ClaimedBy = itemID
+	b.entries[sessionID] = entry
+	if err := b.saveLocked(ctx); err != nil {
+		b.entries[sessionID] = prev
+		return err
+	}
+	return nil
+}
+
+// ClaimedBy returns the compact card item that claimed the session's entry, or
+// "" when none did.
+func (b *autoCompactBook) ClaimedBy(ctx context.Context, sessionID string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx); err != nil {
+		return "", err
+	}
+	return b.entries[sessionID].ClaimedBy, nil
 }
 
 // MarkDelivered records that the crossing's three commands were sent.

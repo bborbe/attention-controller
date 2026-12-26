@@ -1291,4 +1291,57 @@ var _ = Describe("auto compact", func() {
 		}
 		Expect(store.PushCallCount()).To(Equal(0), "no failure card for a cleared crossing")
 	})
+
+	It("TestAutoCompactRestartAfterCardClaimIsOwnedByTheCard", func() {
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact; claims the entry
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+		// The controller restarts while the card owns the claimed running entry:
+		// the claim is durable, so the card stays the owner and the auto path
+		// neither fails the entry nor raises a failure card.
+		restarted := restartedCompactJob()
+		readState := func() (pkg.AutoCompactState, bool) {
+			reloaded := pkg.NewAutoCompactBook(bookPath, clock)
+			state, ok, err := reloaded.State(ctx, sessionID)
+			Expect(err).NotTo(HaveOccurred())
+			return state, ok
+		}
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
+		Expect(store.PushCallCount()).To(Equal(0), "no spurious failure card after the restart")
+		state, ok := readState()
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactRunning), "the card still owns the entry")
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // /compact
+		now = now.Add(pkg.CompactTrioQuiet)
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed()) // post-compact
+		state, ok = readState()
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactDelivered))
+		Expect(store.PushCallCount()).To(Equal(0), "the card's delivery raises no failure card")
+	})
 })
