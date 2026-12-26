@@ -6,6 +6,7 @@ package handler_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -155,5 +156,63 @@ var _ = Describe("AttentionBoardReadHandler record card join and backing", func(
 		Expect(byQuestion["q-unbacked"].Board.CanRelease).To(BeFalse())
 		Expect(byQuestion["q-backed"].Board.QuestionBacked).To(BeTrue())
 		Expect(byQuestion["q-backed"].Board.CanRelease).To(BeTrue())
+	})
+
+	It("keeps a backed permission card off the release path on a non-permission channel", func() {
+		records.ListReturns(pkg.SessionRecords{
+			record("s-pane", "q-pane", pkg.PaneSessionRecordQuestionChannel),
+		}, nil)
+		store.ReadBoardReturns(pkg.Items{{
+			ItemID:          "card-pane",
+			ProducerID:      "s-pane",
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			LivenessRef:     "session:s-pane",
+			Payload:         "question q-pane",
+			State:           pkg.OpenState,
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			WorkerMode:      pkg.HeadlessWorkerMode,
+			Target:          pkg.OperatorTarget,
+			RequestID:       "req-1",
+			QuestionID:      "q-pane",
+			CreatedAt:       now,
+		}}, nil)
+
+		board := readBoard()
+		Expect(board).To(HaveLen(1))
+		Expect(board[0].Board.QuestionBacked).To(BeTrue())
+		Expect(board[0].Board.QuestionChannel).To(Equal("pane"))
+		Expect(board[0].Board.CanRelease).To(BeFalse())
+	})
+
+	It("falls back to the store items when the record store cannot be read", func() {
+		records.ListReturns(nil, errors.New("record store down"))
+		store.ReadBoardReturns(pkg.Items{{
+			ItemID:          "cron-1",
+			ProducerID:      "fleet-keeper",
+			ProducerKind:    pkg.CronProducerKind,
+			ProvenanceClass: pkg.ExplicitProvenanceClass,
+			Payload:         "cron card",
+			State:           pkg.OpenState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Target:          pkg.OperatorTarget,
+			CreatedAt:       now,
+		}}, nil)
+
+		board := readBoard()
+		Expect(board).To(HaveLen(1))
+		Expect(board[0].ItemID).To(Equal(pkg.ItemID("cron-1")))
+	})
+
+	It("serves a record missing role or owner on the operator board (R16 fail-open)", func() {
+		r := record("s-r16", "q-r16", pkg.PermissionToolSessionRecordQuestionChannel)
+		r.Role = ""
+		r.Owner = ""
+		records.ListReturns(pkg.SessionRecords{r}, nil)
+		store.ReadBoardReturns(pkg.Items{}, nil)
+
+		board := readBoard()
+		Expect(board).To(HaveLen(1))
+		Expect(board[0].QuestionID).To(Equal("q-r16"))
 	})
 })

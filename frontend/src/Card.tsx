@@ -160,6 +160,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const recordBacked = view.question_backed !== false;
   const allowDeny = recordCard
     ? recordBacked &&
+      view.can_release &&
       (channel === "permission-tool" || channel === "hook-permission") &&
       (questionKind === "" || questionKind === "permission")
     : permission && view.can_release;

@@ -688,3 +688,15 @@ describe("Card record card corner and backing", () => {
     expect(row?.querySelector("[data-corner-x]")).toBeNull();
   });
 });
+
+describe("Card record permission deliverability", () => {
+  it("offers no Allow/Deny when the server reports the permission card is not deliverable", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-held", "permission", "permission-tool", "busy", false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+  });
+});

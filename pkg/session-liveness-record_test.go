@@ -154,3 +154,63 @@ var _ = Describe("session liveness from the session record", func() {
 		Expect(readable.IsLive(ctx, "still-live")).To(BeTrue())
 	})
 })
+
+// The absent-record and stale-record fallbacks share one registry rule: a
+// readable listing proves presence or absence, an unreadable one proves nothing.
+var _ = Describe("session liveness registry fallback", func() {
+	var (
+		ctx      context.Context
+		now      libtime.DateTime
+		window   libtime.Duration
+		records  *mocks.SessionRecordStore
+		checker  pkg.SessionLivenessChecker
+		sessions string
+	)
+
+	newChecker := func(dir string) pkg.SessionLivenessChecker {
+		c := pkg.NewSessionLivenessChecker(dir)
+		projector := pkg.NewSessionRecordProjector(
+			libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now }),
+			window,
+		)
+		setter, ok := c.(interface {
+			SetSessionRecords(pkg.SessionRecordStore, pkg.SessionRecordProjector)
+		})
+		Expect(ok).To(BeTrue())
+		setter.SetSessionRecords(records, projector)
+		return c
+	}
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		now = libtime.DateTime(time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC))
+		window = libtime.Duration(60 * time.Second)
+		records = &mocks.SessionRecordStore{}
+		records.GetReturns(pkg.SessionRecord{}, false, nil)
+		sessions = GinkgoT().TempDir()
+		Expect(os.WriteFile(
+			filepath.Join(sessions, "12345.json"),
+			[]byte(`{"sessionId":"present","status":"busy"}`),
+			0o600,
+		)).To(Succeed())
+		checker = newChecker(sessions)
+	})
+
+	It("reads a session in the readable registry as live when it has no record", func() {
+		Expect(checker.Liveness(ctx, "present")).To(Equal(pkg.LiveSessionLiveness))
+		Expect(checker.IsLive(ctx, "present")).To(BeTrue())
+	})
+
+	It("reads a session absent from the readable registry as exited when it has no record", func() {
+		Expect(checker.Liveness(ctx, "absent")).To(Equal(pkg.ExitedSessionLiveness))
+		Expect(checker.IsLive(ctx, "absent")).To(BeFalse())
+	})
+
+	It("reads unknown when the registry is unreadable and the session has no record", func() {
+		bad := filepath.Join(GinkgoT().TempDir(), "sessions")
+		Expect(os.WriteFile(bad, []byte("not a directory"), 0o600)).To(Succeed())
+		unreadable := newChecker(bad)
+		Expect(unreadable.Liveness(ctx, "absent")).To(Equal(pkg.UnknownSessionLiveness))
+		Expect(unreadable.IsLive(ctx, "absent")).To(BeTrue())
+	})
+})

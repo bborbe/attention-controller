@@ -263,11 +263,12 @@ func (s *sessionLivenessChecker) IsLive(ctx context.Context, sessionID string) b
 	return s.Liveness(ctx, sessionID) != ExitedSessionLiveness
 }
 
-// Liveness is the tri-state liveness read. The session record is the source:
-// a fresh record whose activity is not exited reads live, a stale record reads
-// unknown, and an exited record reads exited — even when the registry, the
-// pane and the transcript cannot be read. Only a session with no record falls
-// back to the registry listing.
+// Liveness is the tri-state liveness read. The session record is the source: a
+// stored `activity: exited` reads exited (even past the freshness window), a
+// fresh record reads live, and a stale record — or a session with no record —
+// falls back to the registry listing: a readable listing that holds the session
+// reads live, a readable listing that does not reads exited, and an unreadable
+// registry reads unknown. An unreadable record store reads unknown.
 func (s *sessionLivenessChecker) Liveness(
 	ctx context.Context,
 	sessionID string,
@@ -315,6 +316,7 @@ func (s *sessionLivenessChecker) livenessFromRecord(
 	}
 	record, ok, err := s.records.Get(ctx, sessionID)
 	if err != nil {
+		glog.Warningf("session liveness record read failed for %s: %v", sessionID, err)
 		return UnknownSessionLiveness, true
 	}
 	if !ok {

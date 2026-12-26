@@ -89,6 +89,8 @@ const EMPTY_VIEW: BoardView = {
   // offer a decision the server cannot honour.
   can_release: false,
   invocation_id: "",
+  // No record-derived data means no backing store item is known for the entry.
+  question_backed: false,
 };
 
 // boardViewOf returns the entry's server-derived render data
