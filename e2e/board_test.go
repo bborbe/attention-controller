@@ -2346,12 +2346,11 @@ var _ = Describe("the attention board", func() {
 	// is not an acknowledgement.
 	//
 	// ⚠️ The close is refused 409 HELD_CARD_NEVER_ATTEMPTED until a delivery arm
-	// has looked at the answer (the operator's 2026-12-13 ruling — see
-	// heldCloseAllowed in pkg/attention-store-hold.go), and with an aligned gate
-	// the arm delivers within a tick, settling the card `answered` before the
-	// click. Clicking right after the answer raced that first look: on master
-	// 96fe092b the close landed 76 ms before the arm's delivery and the spec
-	// failed (70 passed, 1 failed, the card left `answered`). The card is pushed
+	// has looked at the answer (heldCloseAllowed in pkg/attention-store-hold.go),
+	// and with an aligned gate the arm delivers within a tick, settling the card
+	// `answered` before the click. Clicking right after the answer raced that
+	// first look: the close landed before the arm's delivery, was refused 409,
+	// and the card settled `answered` instead of `closed`. The card is pushed
 	// with a gate the wrapper stub never reports, so the arm records a `retried`
 	// attempt and the card STAYS held: the corner X then closes a genuinely held
 	// card.
