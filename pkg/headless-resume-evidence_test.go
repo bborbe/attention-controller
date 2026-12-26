@@ -26,16 +26,6 @@ func (f *fakeLedgerRows) Get(
 	return row, ok, nil
 }
 
-// fakeTranscriptEntrypoints is a scripted TranscriptEntrypointReader.
-type fakeTranscriptEntrypoints struct {
-	entrypoints map[string]string
-}
-
-func (f *fakeTranscriptEntrypoints) LastEntrypoint(sessionID string) (string, bool) {
-	entrypoint, ok := f.entrypoints[sessionID]
-	return entrypoint, ok
-}
-
 // NewFakeLedgerRows returns a SessionLedgerRowReader over the given rows.
 func NewFakeLedgerRows(rows map[string]SessionLedgerEntry) SessionLedgerRowReader {
 	return &fakeLedgerRows{rows: rows}
@@ -47,23 +37,14 @@ func NewFakeLedgerRowsError(err error) SessionLedgerRowReader {
 	return &fakeLedgerRows{err: err}
 }
 
-// NewFakeTranscriptEntrypoints returns a TranscriptEntrypointReader over the
-// given session id → last entrypoint map.
-func NewFakeTranscriptEntrypoints(
-	entrypoints map[string]string,
-) TranscriptEntrypointReader {
-	return &fakeTranscriptEntrypoints{entrypoints: entrypoints}
-}
-
 // resumeEvidenceCleaner is the one testing method ResumeEvidenceOptions needs;
 // GinkgoT() satisfies it while not implementing testing.TB.
 type resumeEvidenceCleaner interface {
 	Cleanup(func())
 }
 
-// ResumeEvidenceOptions builds the ledger + transcript options a headless-arm
-// spec needs for one session: a headless ledger row at a real temp directory
-// and a transcript whose last entrypoint is sdk-cli.
+// ResumeEvidenceOptions builds the ledger option a headless-arm spec needs for
+// one session: a headless ledger row at a real temp directory.
 func ResumeEvidenceOptions(
 	t resumeEvidenceCleaner,
 	sessionID string,
@@ -77,8 +58,5 @@ func ResumeEvidenceOptions(
 		WithHeadlessAnswerLedger(NewFakeLedgerRows(map[string]SessionLedgerEntry{
 			sessionID: {SessionID: sessionID, Mode: "headless", Cwd: cwd},
 		})),
-		WithHeadlessAnswerTranscripts(NewFakeTranscriptEntrypoints(
-			map[string]string{sessionID: "sdk-cli"},
-		)),
 	}
 }

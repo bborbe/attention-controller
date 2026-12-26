@@ -81,22 +81,13 @@ func (s *messageStub) resumeCount() int {
 }
 
 // headlessEvidenceWithEvidence builds the headless arm over a caller-supplied
-// ledger reader and transcript entrypoint evidence. A nil ledger leaves the
-// ledger option unset.
+// ledger reader. A nil ledger leaves the ledger option unset.
 func headlessEvidenceWithEvidence(
 	store pkg.AttentionStore,
 	wrapper pkg.HeadlessWrapperDeliverer,
 	ledger pkg.SessionLedgerRowReader,
-	entrypoint string,
-	entrypointKnown bool,
 ) pkg.HeadlessAnswerDeliverer {
-	entrypoints := map[string]string{}
-	if entrypointKnown {
-		entrypoints[headlessSessionID] = entrypoint
-	}
-	options := []pkg.HeadlessAnswerDeliveryOption{
-		pkg.WithHeadlessAnswerTranscripts(pkg.NewFakeTranscriptEntrypoints(entrypoints)),
-	}
+	options := []pkg.HeadlessAnswerDeliveryOption{}
 	if ledger != nil {
 		options = append(options, pkg.WithHeadlessAnswerLedger(ledger))
 	}
@@ -108,24 +99,19 @@ func headlessEvidenceWithEvidence(
 	)
 }
 
-// headlessEvidence builds the headless arm over scripted ledger and transcript
-// evidence: the ledger row may be absent, and the transcript entrypoint may be
-// unknown.
+// headlessEvidence builds the headless arm over a scripted ledger row: the row
+// may be absent.
 func headlessEvidence(
 	store pkg.AttentionStore,
 	wrapper pkg.HeadlessWrapperDeliverer,
 	row pkg.SessionLedgerEntry,
 	rowFound bool,
-	entrypoint string,
-	entrypointKnown bool,
 ) pkg.HeadlessAnswerDeliverer {
 	rows := map[string]pkg.SessionLedgerEntry{}
 	if rowFound {
 		rows[headlessSessionID] = row
 	}
-	return headlessEvidenceWithEvidence(
-		store, wrapper, pkg.NewFakeLedgerRows(rows), entrypoint, entrypointKnown,
-	)
+	return headlessEvidenceWithEvidence(store, wrapper, pkg.NewFakeLedgerRows(rows))
 }
 
 // headlessEvidenceWithLedger is headlessEvidence with a caller-supplied ledger
@@ -135,7 +121,7 @@ func headlessEvidenceWithLedger(
 	wrapper pkg.HeadlessWrapperDeliverer,
 	ledger pkg.SessionLedgerRowReader,
 ) pkg.HeadlessAnswerDeliverer {
-	return headlessEvidenceWithEvidence(store, wrapper, ledger, "sdk-cli", true)
+	return headlessEvidenceWithEvidence(store, wrapper, ledger)
 }
 
 var _ = Describe("headless resume evidence", func() {
@@ -153,11 +139,11 @@ var _ = Describe("headless resume evidence", func() {
 		cwd = tempCwd()
 	})
 
-	It("resumes a session the ledger records as headless whose transcript ended headless", func() {
+	It("resumes a session the ledger records as headless", func() {
 		delivery := headlessEvidence(
 			store, wrapper,
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
-			true, "sdk-cli", true,
+			true,
 		)
 		check := delivery.CanResume(context.Background(), headlessSessionID)
 		Expect(check.OK).To(BeTrue())
@@ -171,8 +157,6 @@ var _ = Describe("headless resume evidence", func() {
 			wrapper,
 			pkg.SessionLedgerEntry{},
 			false,
-			"sdk-cli",
-			true,
 		)
 		check := delivery.CanResume(context.Background(), headlessSessionID)
 		Expect(check.OK).To(BeFalse())
@@ -184,7 +168,7 @@ var _ = Describe("headless resume evidence", func() {
 		delivery := headlessEvidence(
 			store, wrapper,
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "interactive", Cwd: cwd},
-			true, "cli", true,
+			true,
 		)
 		check := delivery.CanResume(context.Background(), headlessSessionID)
 		Expect(check.OK).To(BeFalse())
@@ -195,47 +179,28 @@ var _ = Describe("headless resume evidence", func() {
 		delivery := headlessEvidence(
 			store, wrapper,
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "cluster", Cwd: cwd},
-			true, "sdk-cli", true,
+			true,
 		)
 		check := delivery.CanResume(context.Background(), headlessSessionID)
 		Expect(check.OK).To(BeFalse())
 		Expect(check.Reason).To(ContainSubstring("mode cluster"))
 	})
 
-	It("refuses a session the ledger says headless but whose transcript last ran as a tab", func() {
+	It("resumes a ledger-headless session whose transcript last ran as a tab", func() {
 		// A session spawned headless and later opened as a tab keeps its ledger
-		// row at headless; the transcript's last entrypoint is what shows the
-		// tab run, so the dead tab keeps its refusal.
+		// row at headless while its transcript's last entrypoint is cli. The
+		// ledger's mode is the spawn fact and the transcript's entrypoint is
+		// not a resume veto: after the tab ends the headless path resumes the
+		// session.
 		delivery := headlessEvidence(
 			store, wrapper,
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
-			true, "cli", true,
+			true,
 		)
 		check := delivery.CanResume(context.Background(), headlessSessionID)
-		Expect(check.OK).To(BeFalse())
-		Expect(check.Reason).To(ContainSubstring("not sdk-cli"))
-	})
-
-	It("refuses any entrypoint other than sdk-cli", func() {
-		delivery := headlessEvidence(
-			store, wrapper,
-			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
-			true, "vscode", true,
-		)
-		check := delivery.CanResume(context.Background(), headlessSessionID)
-		Expect(check.OK).To(BeFalse())
-		Expect(check.Reason).To(ContainSubstring("not sdk-cli"))
-	})
-
-	It("refuses an unknown entrypoint rather than guessing headless", func() {
-		delivery := headlessEvidence(
-			store, wrapper,
-			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
-			true, "", false,
-		)
-		check := delivery.CanResume(context.Background(), headlessSessionID)
-		Expect(check.OK).To(BeFalse())
-		Expect(check.Reason).To(ContainSubstring("unreadable or carries no entrypoint"))
+		Expect(check.OK).To(BeTrue())
+		Expect(check.Retry).To(BeFalse())
+		Expect(check.Reason).To(BeEmpty())
 	})
 
 	It("reports retry, not a refusal, when the ledger row cannot be read", func() {
@@ -249,26 +214,11 @@ var _ = Describe("headless resume evidence", func() {
 	})
 
 	It("refuses a resume check when no ledger is configured", func() {
-		delivery := headlessEvidenceWithEvidence(store, wrapper, nil, "sdk-cli", true)
+		delivery := headlessEvidenceWithEvidence(store, wrapper, nil)
 		check := delivery.CanResume(context.Background(), headlessSessionID)
 		Expect(check.OK).To(BeFalse())
 		Expect(check.Retry).To(BeFalse())
 		Expect(check.Reason).To(ContainSubstring("session ledger is not configured"))
-	})
-
-	It("refuses a resume check when no transcript reader is configured", func() {
-		delivery := pkg.NewHeadlessAnswerDelivery(
-			store, wrapper,
-			&fakeAnswerContext{},
-			fakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)),
-			pkg.WithHeadlessAnswerLedger(pkg.NewFakeLedgerRows(map[string]pkg.SessionLedgerEntry{
-				headlessSessionID: {SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
-			})),
-		)
-		check := delivery.CanResume(context.Background(), headlessSessionID)
-		Expect(check.OK).To(BeFalse())
-		Expect(check.Retry).To(BeFalse())
-		Expect(check.Reason).To(ContainSubstring("transcript reader is not configured"))
 	})
 
 	It("carries the ledger row's cwd into the resume, not the provenance cwd", func() {
@@ -277,7 +227,7 @@ var _ = Describe("headless resume evidence", func() {
 		delivery := headlessEvidence(
 			store, pkg.NewClaudeWrapperClient(stub.server.URL),
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
-			true, "sdk-cli", true,
+			true,
 		)
 		Expect(delivery.DeliverHeadless(context.Background(), headlessItem("item-1")).Delivered()).
 			To(BeTrue())
@@ -286,12 +236,31 @@ var _ = Describe("headless resume evidence", func() {
 		Expect(stub.resumeBodies[0]).NotTo(ContainSubstring("/provenance/cwd"))
 	})
 
+	It(
+		"delivers the answer exactly once to a ledger-headless session whose transcript last ran as a tab",
+		func() {
+			stub := newMessageStub(http.StatusNotFound, http.StatusOK)
+			defer stub.server.Close()
+			delivery := headlessEvidence(
+				store, pkg.NewClaudeWrapperClient(stub.server.URL),
+				pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
+				true,
+			)
+			item := headlessItem("item-tab-origin")
+			Expect(delivery.DeliverHeadless(context.Background(), item).Delivered()).To(BeTrue())
+			Expect(stub.resumeCount()).To(Equal(1), "the tab-origin session is resumed once")
+			Expect(delivery.DeliverHeadless(context.Background(), item).Terminal).To(BeTrue())
+			Expect(stub.resumeCount()).To(Equal(1), "a delivered answer is never re-sent")
+			Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(1))
+		},
+	)
+
 	It("refuses a dead session with no ledger row, naming the missing record", func() {
 		stub := newMessageStub(http.StatusNotFound)
 		defer stub.server.Close()
 		delivery := headlessEvidence(
 			store, pkg.NewClaudeWrapperClient(stub.server.URL),
-			pkg.SessionLedgerEntry{}, false, "sdk-cli", true,
+			pkg.SessionLedgerEntry{}, false,
 		)
 		result := delivery.DeliverHeadless(context.Background(), headlessItem("item-1"))
 		Expect(result.Terminal).To(BeTrue())
@@ -308,7 +277,7 @@ var _ = Describe("headless resume evidence", func() {
 		delivery := headlessEvidence(
 			store, pkg.NewClaudeWrapperClient(stub.server.URL),
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: ""},
-			true, "sdk-cli", true,
+			true,
 		)
 		result := delivery.DeliverHeadless(context.Background(), headlessItem("item-1"))
 		Expect(result.Terminal).To(BeTrue())
@@ -325,7 +294,7 @@ var _ = Describe("headless resume evidence", func() {
 		delivery := headlessEvidence(
 			store, pkg.NewClaudeWrapperClient(stub.server.URL),
 			pkg.SessionLedgerEntry{SessionID: headlessSessionID, Mode: "headless", Cwd: missing},
-			true, "sdk-cli", true,
+			true,
 		)
 		result := delivery.DeliverHeadless(context.Background(), headlessItem("item-1"))
 		Expect(result.Terminal).To(BeTrue())
@@ -613,67 +582,5 @@ var _ = Describe("the refusal reason names the missing record on the first attem
 		_, _, _, outcome, _, _ := store.RecordAttemptWithReasonArgsForCall(0)
 		Expect(outcome).To(Equal(pkg.RetriedOutcome),
 			"a read error records a retry, not a final failed outcome")
-	})
-})
-
-var _ = Describe("transcript LastEntrypoint", func() {
-	writeTranscript := func(lines ...string) (string, string) {
-		root, err := os.MkdirTemp("", "transcript-root-")
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() { _ = os.RemoveAll(root) })
-		project := filepath.Join(root, "project")
-		Expect(os.MkdirAll(project, 0o755)).To(Succeed())
-		path := filepath.Join(project, headlessSessionID+".jsonl")
-		body := ""
-		for _, line := range lines {
-			body += line + "\n"
-		}
-		Expect(os.WriteFile(path, []byte(body), 0o644)).To(Succeed())
-		return root, path
-	}
-
-	It("reads the LAST entrypoint, not the first, from a mixed transcript", func() {
-		root, _ := writeTranscript(
-			`{"type":"user","entrypoint":"cli"}`,
-			`{"type":"assistant","entrypoint":"cli"}`,
-			`{"type":"user","entrypoint":"sdk-cli"}`,
-		)
-		entrypoint, ok := pkg.NewTranscriptReader(root).LastEntrypoint(headlessSessionID)
-		Expect(ok).To(BeTrue())
-		Expect(entrypoint).To(Equal("sdk-cli"))
-	})
-
-	It("reads cli when the last run was a tab", func() {
-		root, _ := writeTranscript(
-			`{"type":"user","entrypoint":"sdk-cli"}`,
-			`{"type":"user","entrypoint":"cli"}`,
-		)
-		entrypoint, ok := pkg.NewTranscriptReader(root).LastEntrypoint(headlessSessionID)
-		Expect(ok).To(BeTrue())
-		Expect(entrypoint).To(Equal("cli"))
-	})
-
-	It("reports unknown for an empty transcript", func() {
-		root, _ := writeTranscript(`{"type":"summary"}`)
-		_, ok := pkg.NewTranscriptReader(root).LastEntrypoint(headlessSessionID)
-		Expect(ok).To(BeFalse())
-	})
-
-	It("refuses a torn final record instead of falling back to an older entrypoint", func() {
-		root, _ := writeTranscript(
-			`{"type":"user","entrypoint":"sdk-cli"}`,
-			`{"type":"user","entrypoint":"cl`,
-		)
-		_, ok := pkg.NewTranscriptReader(root).LastEntrypoint(headlessSessionID)
-		Expect(ok).To(BeFalse(),
-			"a torn final record is unknown, not an older entrypoint")
-	})
-
-	It("reports unknown for a missing transcript", func() {
-		root, _ := writeTranscript(`{"type":"user","entrypoint":"cli"}`)
-		_, ok := pkg.NewTranscriptReader(root).LastEntrypoint(
-			"11111111-2222-3333-4444-666666666666",
-		)
-		Expect(ok).To(BeFalse())
 	})
 })
