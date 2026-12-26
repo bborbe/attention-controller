@@ -290,6 +290,8 @@ type PageLookup interface {
 // it as `members` on the topic content route — the same field claude-wrapper's
 // own sweep gate reads, so the two gates resolve one membership rather than two
 // parsers of the same body.
+//
+//counterfeiter:generate -o ../../mocks/topic-members-reader.go --fake-name TopicMembersReader . TopicMembersReader
 type TopicMembersReader interface {
 	TopicMembers(ctx context.Context, vault, id string) ([]string, error)
 }
