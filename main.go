@@ -508,10 +508,7 @@ func (a *application) createStoreDeps(
 
 	// One notifier, passed both ways: wrapped into the store and into the server,
 	// and fanned into the session-record store so a record write wakes the board.
-	notifier := pkg.NewAttentionChangeNotifier()
-	ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreLedgerAndRecords(
-		ctx, db, notifier,
-	)
+	notifier, ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreStores(ctx, db)
 	if err != nil {
 		return storeDeps{}, err
 	}

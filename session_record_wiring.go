@@ -96,6 +96,31 @@ func (a *application) addSessionSurfaces(
 	return heartbeatStore, deps.sessionRecords, window, nil
 }
 
+// createStoreStores builds the ONE attention notifier, session-ledger store and
+// session-record store this process shares. The notifier is fanned into the
+// record store so a record write wakes the board, and the record store is built
+// before the attention store because the owner-tier resolver reads role and
+// owner from it.
+func (a *application) createStoreStores(
+	ctx context.Context,
+	db libkv.DB,
+) (
+	pkg.AttentionChangeNotifier,
+	pkg.SessionLedgerStore,
+	pkg.SessionRecordService,
+	pkg.AttentionChangeNotifier,
+	error,
+) {
+	notifier := pkg.NewAttentionChangeNotifier()
+	ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreLedgerAndRecords(
+		ctx, db, notifier,
+	)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return notifier, ledger, sessionRecords, sessionRecordNotifier, nil
+}
+
 // createStoreLedgerAndRecords builds the ONE session-ledger store and the
 // session-record store the attention store reads.
 //
