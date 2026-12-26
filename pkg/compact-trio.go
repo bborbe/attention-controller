@@ -283,7 +283,10 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 			attemptedAt: report.AttemptedAt,
 		}
 	}
-	cardSessions := j.advanceCards(ctx, live, reports)
+	cardSessions, err := j.advanceCards(ctx, live, reports)
+	if err != nil {
+		return errors.Wrap(ctx, err, "advance compact cards failed")
+	}
 	if err := j.advanceAuto(ctx, seen, cardSessions, cardSettled); err != nil {
 		return err
 	}
@@ -317,17 +320,27 @@ func (j *compactTrioJob) advanceCards(
 	ctx context.Context,
 	live Items,
 	reports map[ItemID]*DeliveryReport,
-) map[string]struct{} {
+) (map[string]struct{}, error) {
 	sessions := make(map[string]struct{}, len(live))
 	for _, item := range live {
 		if err := ctx.Err(); err != nil {
-			return sessions
+			return sessions, nil
 		}
 		key := string(item.ItemID)
 		if _, done := j.finished[key]; done {
 			continue
 		}
-		if trioAlreadySettled(reports[item.ItemID]) {
+		if report := reports[item.ItemID]; trioAlreadySettled(report) {
+			// ⚠️ A card whose sequence already ended may still owe the session's
+			// auto entry its settlement (a failed book write on the delivering
+			// tick was propagated, so the card was not finished): retry the
+			// settlement before finishing the card, and keep the card live for
+			// the next tick when the write fails again. Finishing without it
+			// would leave a pending auto entry that compacts the session a
+			// second time once the card leaves the board.
+			if err := j.settleAutoEntryFromReport(ctx, item, report); err != nil {
+				return sessions, err
+			}
 			j.finish(key)
 			continue
 		}
@@ -355,7 +368,41 @@ func (j *compactTrioJob) advanceCards(
 		sessions[target.sessionID] = struct{}{}
 		j.advance(ctx, target)
 	}
-	return sessions
+	return sessions, nil
+}
+
+// settleAutoEntryFromReport settles a still-pending auto entry from a card's
+// durable attempt report, scoped to the crossing by the attempt time (the same
+// rule as advanceAutoOne). It is a no-op when the book holds no entry, the
+// entry is already terminal, or the report settled an earlier crossing.
+func (j *compactTrioJob) settleAutoEntryFromReport(
+	ctx context.Context,
+	item Item,
+	report *DeliveryReport,
+) error {
+	if j.autoBook == nil || report == nil {
+		return nil
+	}
+	sessionID, ok := itemSessionID(ctx, item)
+	if !ok {
+		return nil
+	}
+	state, ok, err := j.autoBook.State(ctx, sessionID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact state failed")
+	}
+	if !ok || state != AutoCompactPending {
+		return nil
+	}
+	settled := settledCard{
+		delivered:   report.Status == DeliveredStatus,
+		reason:      report.Reason,
+		attemptedAt: report.AttemptedAt,
+	}
+	if !j.cardSettledBelongsToEntry(ctx, sessionID, settled) {
+		return nil
+	}
+	return j.settlePendingFromCard(ctx, sessionID, settled)
 }
 
 // autoSequenceOwns reports whether an automatic compaction already owns this
@@ -505,11 +552,16 @@ func (j *compactTrioJob) advanceAutoOne(
 }
 
 // settlePendingFromCard settles a pending auto entry from a settled card: a
-// delivered card settles the entry delivered; a failed card settles it failed
-// and marks the notification done (the card path already reported the failure,
-// so no auto failure card is raised). An error means the book write failed and
-// the entry is unchanged: the caller must not finish it, so the next tick
-// retries the settle.
+// delivered card settles the entry delivered; a failed card settles it failed.
+//
+// ⚠️ A failed card leaves the entry UNNOTIFIED: the card path records the
+// failure on the card but pushes no card to the owning manager, so suppressing
+// the auto failure card here would drop the one SC4 failure report. The entry
+// stays in UnnotifiedFailures and the failure card is pushed (and retried until
+// it lands) like any automatic-compaction failure.
+//
+// An error means the book write failed and the entry is unchanged: the caller
+// must not finish it, so the next tick retries the settle.
 func (j *compactTrioJob) settlePendingFromCard(
 	ctx context.Context,
 	sessionID string,
@@ -522,13 +574,10 @@ func (j *compactTrioJob) settlePendingFromCard(
 			"mark auto compact delivered failed",
 		)
 	}
-	if err := j.autoBook.MarkFailed(ctx, sessionID, settled.reason); err != nil {
-		return errors.Wrap(ctx, err, "mark auto compact failed failed")
-	}
 	return errors.Wrap(
 		ctx,
-		j.autoBook.MarkNotified(ctx, sessionID),
-		"mark auto compact failure notified failed",
+		j.autoBook.MarkFailed(ctx, sessionID, settled.reason),
+		"mark auto compact failed failed",
 	)
 }
 
@@ -650,22 +699,26 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 		sessionID:   sessionID,
 		storeItemID: string(item.ItemID),
 		onDelivered: func(ctx context.Context) error {
+			// ⚠️ Settle the pending auto entry FIRST and propagate a failed write:
+			// settleHeld below closes the card off the board, so a swallowed
+			// error would take the card away with the auto entry still pending —
+			// and the auto path would then compact the session a second time. A
+			// failed write leaves the card held and open, so the next tick
+			// retries this settlement without re-sending.
+			if err := j.settleAutoEntry(ctx, sessionID, DeliveredOutcome, ""); err != nil {
+				return err
+			}
 			j.record(ctx, item, DeliveredOutcome, "", sessionID)
 			// ⚠️ Settle the HELD card: since 2026-12-12 a deliverable answer stays
 			// open (held) until an arm observes delivery, and this arm is the one
 			// that typed the sequence. Without this the compacted card would sit
 			// open and be reopened at the delivery bound.
 			j.settleHeld(ctx, item)
-			// A pending auto entry for the same session is settled too, so the
-			// auto path cannot start a second compaction once the card's sequence
-			// finishes.
-			j.settleAutoEntry(ctx, sessionID, DeliveredOutcome, "")
 			return nil
 		},
 		onFailed: func(ctx context.Context, reason string) error {
 			j.record(ctx, item, FailedOutcome, reason, sessionID)
-			j.settleAutoEntry(ctx, sessionID, FailedOutcome, reason)
-			return nil
+			return j.settleAutoEntry(ctx, sessionID, FailedOutcome, reason)
 		},
 	}, true
 }
@@ -701,35 +754,35 @@ func (j *compactTrioJob) notifyFailure(ctx context.Context, sessionID, reason st
 
 // settleAutoEntry settles the session's auto-book entry from a card-driven
 // sequence, so a card compaction and an auto crossing for the same session
-// cannot compact it twice.
+// cannot compact it twice. A non-nil error means the book write failed: the
+// card target must propagate it and stay unfinished, so the next tick retries
+// the settlement instead of leaving a pending entry that could compact the
+// session a second time.
+//
+// ⚠️ A card-driven failure leaves the entry UNNOTIFIED: the card path records
+// the failure on the card but pushes no card to the owning manager, so the
+// failure card is raised through UnnotifiedFailures like any other.
 func (j *compactTrioJob) settleAutoEntry(
 	ctx context.Context,
 	sessionID string,
 	outcome DeliveryOutcome,
 	reason string,
-) {
+) error {
 	if j.autoBook == nil {
-		return
+		return nil
 	}
-	var err error
 	if outcome == DeliveredOutcome {
-		err = j.autoBook.MarkDelivered(ctx, sessionID)
-	} else {
-		err = j.autoBook.MarkFailed(ctx, sessionID, reason)
-		if err == nil {
-			// A card-driven failure is reported by the card path; it needs no
-			// auto failure card, so mark the notification as done.
-			err = j.autoBook.MarkNotified(ctx, sessionID)
-		}
-	}
-	if err != nil {
-		glog.Warningf(
-			"job=compact-trio action=auto_settle_error session=%s outcome=%s error=%v",
-			sessionID,
-			outcome,
-			err,
+		return errors.Wrap(
+			ctx,
+			j.autoBook.MarkDelivered(ctx, sessionID),
+			"mark auto compact delivered failed",
 		)
 	}
+	return errors.Wrap(
+		ctx,
+		j.autoBook.MarkFailed(ctx, sessionID, reason),
+		"mark auto compact failed failed",
+	)
 }
 
 // autoTarget builds the target for a crossing's automatic compaction.

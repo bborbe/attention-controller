@@ -795,7 +795,9 @@ var _ = Describe("auto compact", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
 		Expect(state).To(Equal(pkg.AutoCompactFailed), "a failed card must not read as delivered")
-		Expect(store.PushCallCount()).To(Equal(0), "the card path already reported the failure")
+		Expect(store.PushCallCount()).To(Equal(1), "the failed crossing raises its failure card")
+		_, request := store.PushArgsForCall(0)
+		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
 	})
 
 	It("TestAutoCompactCardOverlapIsOwnedByTheCardSequence", func() {
@@ -938,5 +940,129 @@ var _ = Describe("auto compact", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
 		Expect(state).To(Equal(pkg.AutoCompactDelivered))
+	})
+
+	It("TestAutoCompactCardSettlementWriteFailureIsRetriedNotSwallowed", func() {
+		// The mock store keeps the attempt records and models the held card: the
+		// card leaves the board only when SettleAnswer closes it.
+		reports := map[pkg.ItemID]*pkg.DeliveryReport{}
+		store.RecordAttemptWithReasonCalls(
+			func(
+				_ context.Context,
+				itemID pkg.ItemID,
+				carrierName string,
+				outcome pkg.DeliveryOutcome,
+				reason string,
+				_ string,
+			) (*pkg.DeliveryAttempt, error) {
+				attempted := libtime.DateTime(now)
+				status := pkg.DeliveredStatus
+				if outcome != pkg.DeliveredOutcome {
+					status = pkg.FailedStatus
+				}
+				reports[itemID] = &pkg.DeliveryReport{
+					ItemID:      itemID,
+					Carrier:     carrierName,
+					Status:      status,
+					Reason:      reason,
+					AttemptedAt: &attempted,
+				}
+				return &pkg.DeliveryAttempt{ItemID: itemID, Carrier: carrierName, Outcome: outcome}, nil
+			},
+		)
+		store.DeliveryReportsCalls(
+			func(_ context.Context, _ pkg.Items) (map[pkg.ItemID]*pkg.DeliveryReport, error) {
+				return reports, nil
+			},
+		)
+
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		cardOpen := true
+		store.ReadBoardCalls(func(_ context.Context) (pkg.Items, error) {
+			if cardOpen {
+				return pkg.Items{item}, nil
+			}
+			return pkg.Items{}, nil
+		})
+		store.SettleAnswerCalls(func(_ context.Context, _ pkg.ItemID) (*pkg.Item, error) {
+			cardOpen = false
+			return &item, nil
+		})
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		now = now.Add(pkg.CompactTrioQuiet)
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactPending), "the failed settlement left the entry pending")
+
+		// The card stays held, so the next tick retries the settlement and sends
+		// nothing again — the pending entry cannot outlive the card.
+		Expect(os.Remove(bookPath + ".tmp")).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "the retry sends nothing again")
+		state, ok, err = book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactDelivered))
+	})
+
+	It("TestAutoCompactFailedCardRaisesTheFailureCard", func() {
+		// The approved card's own sequence fails (composer busy until abandoned)
+		// while a pending auto entry exists: the card path pushes no manager card,
+		// so the failed entry must raise the one failure card itself.
+		writer.composer = pkg.ComposerBusy
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		for i := 0; i <= pkg.CompactTrioRestarts+1; i++ {
+			now = now.Add(pkg.CompactTrioIdleCeiling + stdtime.Second)
+			Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		}
+		Expect(carrier.sent).To(BeEmpty())
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactFailed))
+		Expect(store.PushCallCount()).To(Equal(1), "the failed crossing raises its failure card")
+		_, request := store.PushArgsForCall(0)
+		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
 	})
 })
