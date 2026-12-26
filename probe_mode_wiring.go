@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -159,11 +158,6 @@ func (a *application) addProbeModeJobs(
 			libtime.NewCurrentDateTime(),
 			pkg.WithHeadlessAnswerSignaller(signaller),
 			pkg.WithHeadlessAnswerLedger(ledger),
-			// The probe's own datadir, never the host's ~/.claude/projects: a
-			// probe must read nothing outside its own datadir.
-			pkg.WithHeadlessAnswerTranscripts(
-				pkg.NewTranscriptReader(filepath.Join(a.DataDir, "transcripts")),
-			),
 		)
 		addAttentionWatcherDeliveryJob(
 			ctx,
