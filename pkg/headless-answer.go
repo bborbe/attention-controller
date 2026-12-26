@@ -124,12 +124,14 @@ type HeadlessAnswerDeliverer interface {
 	// not be read (unknown, not missing): the caller retries within the item's
 	// bound instead of refusing for good.
 	//
-	// ⚠️ The verdict reads the spawn ledger (mode `headless`) and the session
-	// transcript's last entrypoint (`sdk-cli`) — never the wrapper roster. The
-	// wrapper removes a dead session's record at adoption, so the roster cannot
-	// answer for a reaped session; a session spawned headless and later opened
-	// as a tab keeps a ledger row that says headless while its transcript's last
-	// entrypoint says cli.
+	// ⚠️ The verdict reads the spawn ledger (mode `headless`) — never the
+	// wrapper roster. The wrapper removes a dead session's record at adoption,
+	// so the roster cannot answer for a reaped session. The transcript's last
+	// entrypoint is NOT a resume veto: a session spawned headless and later
+	// opened as a tab keeps a ledger row that says headless while its
+	// transcript's last entrypoint says cli, and after the tab ends it is
+	// resumed like any other ledger-headless worker; the wrapper's reserve()
+	// refuses a session live elsewhere.
 	CanResume(ctx context.Context, sessionID string) ResumeCheck
 }
 
@@ -160,32 +162,11 @@ type SessionLedgerRowReader interface {
 	Get(ctx context.Context, sessionID string) (SessionLedgerEntry, bool, error)
 }
 
-// TranscriptEntrypointReader reads the entrypoint of a session's last
-// transcript record.
-//
-//counterfeiter:generate -o ../mocks/transcript-entrypoint-reader.go --fake-name TranscriptEntrypointReader . TranscriptEntrypointReader
-type TranscriptEntrypointReader interface {
-	// LastEntrypoint returns the entrypoint recorded on the last transcript
-	// record that carries one ("sdk-cli" or "cli"), or ok=false when the
-	// transcript is absent, unreadable, or carries none.
-	LastEntrypoint(sessionID string) (string, bool)
-}
-
 // WithHeadlessAnswerLedger sets the spawn ledger the arm reads the session's
 // mode and cwd from.
 func WithHeadlessAnswerLedger(ledger SessionLedgerRowReader) HeadlessAnswerDeliveryOption {
 	return func(delivery *headlessAnswerDelivery) {
 		delivery.ledger = ledger
-	}
-}
-
-// WithHeadlessAnswerTranscripts sets the transcript reader the arm reads the
-// session's last entrypoint from.
-func WithHeadlessAnswerTranscripts(
-	transcripts TranscriptEntrypointReader,
-) HeadlessAnswerDeliveryOption {
-	return func(delivery *headlessAnswerDelivery) {
-		delivery.transcripts = transcripts
 	}
 }
 
@@ -256,9 +237,6 @@ type headlessAnswerDelivery struct {
 	// from. ⚠️ A nil ledger refuses a resume rather than falling back to the
 	// provenance cwd; a live session never consults it.
 	ledger SessionLedgerRowReader
-	// transcripts reads the entrypoint of the session's last transcript record,
-	// so a session later opened as a tab is not resumed as headless.
-	transcripts TranscriptEntrypointReader
 	// mu guards delivered, attempts and inFlight. ⚠️ ONE instance serves BOTH the
 	// attention-watcher and the menu-answer job, which run concurrently on
 	// `run.NewConcurrentRunner`; a concurrent map read/write is an unrecoverable
@@ -368,11 +346,11 @@ func (d *headlessAnswerDelivery) release(id ItemID) {
 //
 // ⚠️ The ledger is the one source of truth for the mode: the wrapper removes a
 // dead session's record at adoption, so the roster cannot answer for a reaped
-// session. The transcript's last entrypoint must be `sdk-cli`: a session spawned
-// headless and later opened as a tab keeps a ledger row that says headless
-// while its last run was a tab (`cli`), and that tab's refusal must stay. An
-// unknown entrypoint (absent or unreadable transcript) refuses rather than
-// guessing.
+// session. The transcript's last entrypoint is not a resume veto: a session
+// spawned headless and later opened as a tab keeps its ledger row at headless
+// while the transcript's last entrypoint is `cli`, and after the tab ends the
+// headless path resumes it like any other ledger-headless worker. A session
+// live elsewhere is refused by the wrapper's reserve(), not here.
 func (d *headlessAnswerDelivery) CanResume(
 	ctx context.Context,
 	sessionID string,
@@ -393,16 +371,6 @@ func (d *headlessAnswerDelivery) CanResume(
 			return ResumeCheck{Reason: "the session-ledger record carries no mode"}
 		}
 		return ResumeCheck{Reason: "the session-ledger record says mode " + mode + ", not headless"}
-	}
-	if d.transcripts == nil {
-		return ResumeCheck{Reason: "the transcript reader is not configured"}
-	}
-	entrypoint, ok := d.transcripts.LastEntrypoint(sessionID)
-	if !ok {
-		return ResumeCheck{Reason: "the session transcript is unreadable or carries no entrypoint"}
-	}
-	if !strings.EqualFold(strings.TrimSpace(entrypoint), "sdk-cli") {
-		return ResumeCheck{Reason: "the transcript's last entrypoint is not sdk-cli"}
 	}
 	return ResumeCheck{OK: true}
 }
