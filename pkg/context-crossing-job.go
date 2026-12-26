@@ -30,11 +30,6 @@ const (
 	// statusline publishes on percentage movement, so a minute is comfortably
 	// inside the window in which a crossing is still actionable.
 	ContextCrossingInterval = 60 * time.Second
-
-	// contextCrossingDedupPrefix is the dedup key prefix. The store collapses a
-	// repeat push only while the earlier item is still open, which is what makes
-	// "one card per crossing" true without this job keeping a book.
-	contextCrossingDedupPrefix = "compact:"
 )
 
 // ContextCrossingRecord is one statusline context-state reading.
@@ -48,19 +43,21 @@ type ContextCrossingRecord struct {
 	Tokens int
 }
 
-// ContextCrossingSink raises the crossing card.
+// ContextCrossingSink starts and cancels the automatic compaction of a
+// crossing session.
 type ContextCrossingSink interface {
+	// Raise starts the automatic compaction for one crossing.
 	Raise(ctx context.Context, record ContextCrossingRecord) error
+	// Rearm cancels a pending automatic compaction when the crossing ended.
+	Rearm(ctx context.Context, sessionID string) error
 }
 
 // ContextCrossingJob cues a live session that has crossed the context
 // threshold.
 //
 // It is the in-process replacement for the Python watcher's
-// `scan_context_crossings` backstop. The cue is the ORIGINAL `compact:<sid>`
-// shape, not the session-raised `compact-approval:<sid>` card: a session that
-// judges for itself raises its own card, and this job must not raise a second
-// one for the same session.
+// `scan_context_crossings` backstop. A crossing now starts the compact job's
+// automatic compaction instead of pushing a `compact:<sid>` operator card.
 type ContextCrossingJob interface {
 	// Run scans until the context is cancelled.
 	Run(ctx context.Context) error
@@ -283,8 +280,12 @@ func (j *contextCrossingJob) scanRecord(
 	return true, nil
 }
 
-// rearm clears the session's book entry so its next crossing raises a card.
+// rearm clears the session's book entry so its next crossing starts a fresh
+// compaction, and cancels any pending automatic compaction for this crossing.
 func (j *contextCrossingJob) rearm(ctx context.Context, sessionID string) error {
+	if err := j.sink.Rearm(ctx, sessionID); err != nil {
+		return errors.Wrapf(ctx, err, "cancel compaction for %s failed", sessionID)
+	}
 	if err := j.book.clear(ctx, sessionID); err != nil {
 		return errors.Wrapf(ctx, err, "re-arm %s failed", sessionID)
 	}

@@ -1607,19 +1607,17 @@ func (a *application) addAttentionWatcherJobs(
 		ctx, runner, store, sessionRecords, heartbeats, sessionLedger, wrapper,
 		sessionRecordComparison, sessionRecordWindow,
 	)
+	autoBook := a.registerCompactTrio(ctx, runner, store, carrier, writer, transcriptRoot,
+		sessionRecords, sessionRecordWindow, tasks, liveness, stateDir)
 	sink := a.attentionSink(
 		ctx, runner, store, sessionLedger, liveness, stateDir, contextDir, wrapper,
-		sessionRecords, sessionRecordWindow, pkg.NewTranscriptReader(transcriptRoot),
+		sessionRecords, sessionRecordWindow, pkg.NewTranscriptReader(transcriptRoot), autoBook,
 	)
 	// The gate-bind job binds a HELD permission card once its own park
 	// registers, and closes it with a reason when the park never appears within
 	// the card's bound.
-	runner.Add(
-		ctx,
-		pkg.NewGateBindJob(
-			store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval,
-		),
-	)
+	runner.Add(ctx, pkg.NewGateBindJob(
+		store, wrapper, libtime.NewCurrentDateTime(), pkg.GateBindDefaultInterval))
 
 	a.addEventIngestAndPruneJobs(ctx, runner, stateDir, sink)
 	// The ONE signaller and headless deliverer are shared by the delivery arm and
@@ -1677,7 +1675,6 @@ func (a *application) addAttentionWatcherJobs(
 		a.managerWakeOptions(
 			ctx, stateDir, transcriptRoot, heartbeats, sessionRecords, tasks, liveness,
 		)...).Run)
-	registerCompactTrio(ctx, runner, store, carrier, writer, transcriptRoot)
 	a.addWatcherReaperJob(ctx, runner)
 
 	a.logAttentionWatcherRegistration()

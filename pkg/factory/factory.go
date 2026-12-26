@@ -584,18 +584,9 @@ func CreateEventIngestSink(
 	)
 }
 
-// CreateContextCrossingSink builds the context-crossing sink with the same
-// resolver as the ingest sink. A crossing card is an `ack`, so its producer
-// kind does not change its routing today; wiring the same resolver keeps one
-// answer to "who produced this" across both sinks rather than two that can
-// drift.
-func CreateContextCrossingSink(
-	store pkg.AttentionStore,
-	ledger pkg.SessionLedgerStore,
-	fleet pkg.FleetManagerRegistry,
-) pkg.ContextCrossingSink {
-	return pkg.NewStoreContextCrossingSink(
-		store,
-		pkg.NewSessionProducerKindResolver(ledger, fleet),
-	)
+// CreateContextCrossingSink builds the context-crossing sink over the
+// auto-compact book. A crossing starts the compact job's automatic compaction
+// and raises no card; a failure is the compact job's failure notifier.
+func CreateContextCrossingSink(book pkg.AutoCompactBook) pkg.ContextCrossingSink {
+	return pkg.NewAutoCompactSink(book)
 }

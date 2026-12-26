@@ -17,9 +17,11 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
-// recordingCrossingSink records the crossings it was asked to raise.
+// recordingCrossingSink records the crossings it was asked to raise and the
+// sessions it was asked to re-arm.
 type recordingCrossingSink struct {
-	raised []string
+	raised  []string
+	rearmed []string
 }
 
 func (s *recordingCrossingSink) Raise(
@@ -27,6 +29,11 @@ func (s *recordingCrossingSink) Raise(
 	record pkg.ContextCrossingRecord,
 ) error {
 	s.raised = append(s.raised, record.SessionID)
+	return nil
+}
+
+func (s *recordingCrossingSink) Rearm(_ context.Context, sessionID string) error {
+	s.rearmed = append(s.rearmed, sessionID)
 	return nil
 }
 
@@ -137,6 +144,7 @@ var _ = Describe("ContextCrossingJob", func() {
 		Expect(one.ScanOnce(ctx)).To(Succeed())
 
 		Expect(sink.raised).To(Equal([]string{"sid-1", "sid-1"}))
+		Expect(sink.rearmed).To(Equal([]string{"sid-1"}))
 	})
 
 	It("does not re-arm on a zero reading", func() {
@@ -254,17 +262,17 @@ func (l *switchableLiveness) Liveness(ctx context.Context, sessionID string) pkg
 	return pkg.ExitedSessionLiveness
 }
 
-var _ = Describe("StoreContextCrossingSink", func() {
+var _ = Describe("AutoCompactSink", func() {
 	var ctx context.Context
-	var store *recordingIngestStore
+	var book pkg.AutoCompactBook
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		store = &recordingIngestStore{}
+		book = pkg.NewAutoCompactBook("")
 	})
 
-	It("posts the crossing card under the compact dedup key", func() {
-		sink := pkg.NewStoreContextCrossingSink(store, nil)
+	It("enqueues the crossing session for automatic compaction and posts no card", func() {
+		sink := pkg.NewAutoCompactSink(book)
 
 		Expect(sink.Raise(ctx, pkg.ContextCrossingRecord{
 			SessionID: "sid-1",
@@ -272,24 +280,19 @@ var _ = Describe("StoreContextCrossingSink", func() {
 			Tokens:    600000,
 		})).To(Succeed())
 
-		Expect(store.requests).To(HaveLen(1))
-		Expect(store.requests[0].DedupKey).To(Equal(pkg.DedupKey("compact:sid-1")))
-		Expect(store.requests[0].ProvenanceClass).To(Equal(pkg.ProvenanceClass("explicit")))
-		Expect(store.requests[0].AnswerMechanism).To(Equal(pkg.AnswerMechanism("ack")))
-		Expect(string(store.requests[0].Payload)).To(ContainSubstring("600000"))
+		pending, err := book.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(Equal([]string{"sid-1"}))
 	})
 
-	It("does not post a second card while the first is open", func() {
-		store.board = pkg.Items{
-			{ItemID: "store-1", DedupKey: pkg.DedupKey("compact:sid-1")},
-		}
-		sink := pkg.NewStoreContextCrossingSink(store, nil)
+	It("clears the pending entry on re-arm", func() {
+		sink := pkg.NewAutoCompactSink(book)
+		Expect(sink.Raise(ctx, pkg.ContextCrossingRecord{SessionID: "sid-1"})).To(Succeed())
 
-		Expect(sink.Raise(ctx, pkg.ContextCrossingRecord{
-			SessionID: "sid-1",
-			Tokens:    600000,
-		})).To(Succeed())
+		Expect(sink.Rearm(ctx, "sid-1")).To(Succeed())
 
-		Expect(store.requests).To(BeEmpty())
+		pending, err := book.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(BeEmpty())
 	})
 })
