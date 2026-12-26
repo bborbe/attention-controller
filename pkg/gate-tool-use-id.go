@@ -73,6 +73,12 @@ func (s *StoreEventSink) resolveGateToolUseID(
 		return id, "", ok
 	}
 	if id, full, ok := toolUseFromTranscript(s.transcripts, record); ok {
+		// ⚠️ A question id belongs to ONE card: the same ask presented twice (a
+		// second open line for the same tool call) must not stamp the first
+		// card's id onto a second card of the session.
+		if s.questionIDAlreadyCarried(ctx, record.SessionID, id) {
+			return "", "", false
+		}
 		return id, full, true
 	}
 	return s.toolUseIDFromRecord(ctx, record)
@@ -86,9 +92,11 @@ func (s *StoreEventSink) resolveGateToolUseID(
 //   - the record is a HEADLESS session (a tab record's question id is the hook
 //     item id, not a tool_use id),
 //   - the record names the question (open with OpenedAt, or the last closed one),
-//   - the id is a transcript block matching this event's detail emitted AT this
-//     ask (block timestamp within `gateAskSkew` either side of the ask) — a
-//     matching block from an EARLIER ask is not this card's id,
+//   - EXACTLY ONE transcript block matching this event's detail was emitted AT
+//     this ask (block timestamp within `gateAskSkew` either side of the ask),
+//     and the record's id is that block — a matching block from an EARLIER ask
+//     is not this card's id, and two identical parallel blocks leave the id
+//     empty because nothing tells them apart,
 //   - an open question's OpenedAt sits inside this ask's window, and
 //   - no other card of the session already carries the id.
 //
@@ -109,7 +117,8 @@ func (s *StoreEventSink) toolUseIDFromRecord(
 	if !ok {
 		return "", "", false
 	}
-	if !containsString(toolUseBlocksAtAsk(s.transcripts, record), id) {
+	candidates := toolUseBlocksAtAsk(s.transcripts, record)
+	if len(candidates) != 1 || candidates[0] != id {
 		return "", "", false
 	}
 	if s.questionIDAlreadyCarried(ctx, record.SessionID, id) {

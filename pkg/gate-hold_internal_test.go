@@ -1082,15 +1082,18 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		detail    = "Edit: /tmp/lock-switch-go.sh"
 	)
 
+	editBlockAt := func(id string, at time.Time) []string {
+		return []string{
+			toolUseLineAt(id, "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, at),
+			toolResultLine(id),
+		}
+	}
+
 	editBlocks := func(ask time.Time, ids ...string) []string {
 		lines := make([]string, 0, len(ids)*2)
 		offsets := []time.Duration{-300 * time.Millisecond, 50 * time.Millisecond}
 		for i, id := range ids {
-			at := ask.Add(offsets[i%len(offsets)])
-			lines = append(lines,
-				toolUseLineAt(id, "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, at),
-				toolResultLine(id),
-			)
+			lines = append(lines, editBlockAt(id, ask.Add(offsets[i%len(offsets)]))...)
 		}
 		return lines
 	}
@@ -1108,11 +1111,18 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		}
 	}
 
+	// The earlier ask's identical block sits inside the loose ask window (30 s)
+	// and makes the plain transcript lookup ambiguous, while only one block was
+	// emitted at this ask.
+	ambiguousLines := func(ask time.Time) []string {
+		return append(editBlockAt("tu-old", ask.Add(-20*time.Second)), editBlockAt("tu-a", ask.Add(-300*time.Millisecond))...)
+	}
+
 	It("takes the record's open question id when its block was emitted at the ask", func() {
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
-		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		locator := writeGateTranscript(sessionID, "", ambiguousLines(ask)...)
 		reader := &gateTestRecordReader{
 			found:  true,
 			record: headlessQuestion("tu-a", ask.Add(-time.Second)),
@@ -1137,7 +1147,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
-		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		locator := writeGateTranscript(sessionID, "", ambiguousLines(ask)...)
 		reader := &gateTestRecordReader{
 			found: true,
 			record: SessionRecord{
@@ -1166,17 +1176,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
-		lines := append(
-			[]string{
-				toolUseLineAt(
-					"tu-old", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`,
-					ask.Add(-20*time.Second),
-				),
-				toolResultLine("tu-old"),
-			},
-			editBlocks(ask, "tu-a", "tu-b")...,
-		)
-		locator := writeGateTranscript(sessionID, "", lines...)
+		locator := writeGateTranscript(sessionID, "", ambiguousLines(ask)...)
 		reader := &gateTestRecordReader{
 			found: true,
 			record: SessionRecord{
@@ -1205,7 +1205,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
-		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		locator := writeGateTranscript(sessionID, "", ambiguousLines(ask)...)
 		reader := &gateTestRecordReader{
 			found:  true,
 			record: headlessQuestion("tu-a", ask.Add(-20*time.Second)),
@@ -1226,15 +1226,50 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		Expect(items[0].QuestionID).To(BeEmpty())
 	})
 
+	It("leaves the id empty when two parallel twin blocks fit the ask", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		reader := &gateTestRecordReader{
+			found:  true,
+			record: headlessQuestion("tu-a", ask.Add(-time.Second)),
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-tiebreak-twins", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(BeEmpty())
+	})
+
 	It("never swaps the ids of two parallel Edits on one file", func() {
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask1 := time.Now().Add(-60 * time.Second).Truncate(time.Second)
 		ask2 := ask1.Add(20 * time.Second)
-		lines := append(editBlocks(ask1, "tu-a", "tu-b"), editBlocks(ask2, "tu-c", "tu-d")...)
+		lines := append(
+			append(
+				editBlockAt("tu-x", ask1.Add(-20*time.Second)),
+				editBlockAt("tu-a", ask1.Add(-300*time.Millisecond))...,
+			),
+			editBlockAt("tu-c", ask2.Add(-300*time.Millisecond))...,
+		)
 		locator := writeGateTranscript(sessionID, "", lines...)
 		reader := &switchingRecordReader{
-			record: headlessQuestion("tu-a", ask1.Add(-time.Second)),
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: HeadlessSessionRecordSessionType,
+				Closed:      &SessionRecordClosed{QuestionID: "tu-a", By: "answer"},
+			},
 		}
 		sink := NewStoreEventSink(
 			store, nil,
@@ -1244,7 +1279,11 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		)
 		ctx := context.Background()
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-par-1", detail, ask1))).To(Succeed())
-		reader.set(headlessQuestion("tu-c", ask2.Add(-time.Second)))
+		reader.set(SessionRecord{
+			SessionID:   sessionID,
+			SessionType: HeadlessSessionRecordSessionType,
+			Closed:      &SessionRecordClosed{QuestionID: "tu-c", By: "answer"},
+		})
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-par-2", detail, ask2))).To(Succeed())
 
 		items, err := store.ReadBoard(ctx)
@@ -1256,6 +1295,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		}
 		Expect(byDedup["dedup-par-1"]).To(Equal("tu-a"))
 		Expect(byDedup["dedup-par-2"]).To(Equal("tu-c"))
+		Expect(byDedup["dedup-par-1"]).NotTo(Equal(byDedup["dedup-par-2"]))
 	})
 
 	It("never gives two cards of one session the same id", func() {
@@ -1263,10 +1303,14 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		defer cleanup()
 		ask1 := time.Now().Add(-60 * time.Second).Truncate(time.Second)
 		ask2 := ask1.Add(2 * time.Second)
-		lines := append(editBlocks(ask1, "tu-a", "tu-b"), editBlocks(ask2, "tu-c", "tu-d")...)
+		lines := editBlockAt("tu-a", ask1.Add(-300*time.Millisecond))
 		locator := writeGateTranscript(sessionID, "", lines...)
 		reader := &switchingRecordReader{
-			record: headlessQuestion("tu-a", ask1.Add(-time.Second)),
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: HeadlessSessionRecordSessionType,
+				Closed:      &SessionRecordClosed{QuestionID: "tu-a", By: "answer"},
+			},
 		}
 		sink := NewStoreEventSink(
 			store, nil,
