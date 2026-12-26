@@ -221,6 +221,7 @@ func NewTranscriptReader(root string) TranscriptReader {
 		root:       root,
 		readWindow: readTranscriptWindow,
 		readDelta:  readTailDelta,
+		globPaths:  filepath.Glob,
 	}
 }
 
@@ -258,6 +259,7 @@ func NewTranscriptReaderWithStatCache(
 		root:       root,
 		readWindow: readTranscriptWindow,
 		readDelta:  readTailDelta,
+		globPaths:  filepath.Glob,
 		statClock:  currentDateTimeGetter,
 	}
 }
@@ -305,6 +307,11 @@ type transcriptReader struct {
 	// counting reader to prove a grown transcript costs only its appended bytes
 	// rather than its whole window. Production always uses readTailDelta.
 	readDelta func(path string, from int64, to int64) ([]byte, bool)
+
+	// globPaths is the seam for the Paths whole-tree glob: a spec wraps it to
+	// count project-folder listings and prove repeated Path/ModifiedAt calls do
+	// not re-glob. Production always uses filepath.Glob.
+	globPaths func(pattern string) ([]string, error)
 
 	mu    sync.Mutex
 	cache map[string]*transcriptAbsence
@@ -689,22 +696,19 @@ type transcriptAbsence struct {
 
 // Path returns the newest transcript for the session, or "".
 //
-// ⚠️ The glob and the stat are two syscalls, and a transcript can be pruned or
-// rotated between them — an unreadable mtime then sorts last, the same
-// conservative direction as a missing transcript.
+// ⚠️ It reads the CACHED path set from Paths() instead of globbing every
+// project folder per call. A per-call glob opened every project directory on
+// each ModifiedAt from the compact trio's 2 s gate — measured 2026-12-26 at
+// 0.66 s in a 60 s profile (25 % of the process's CPU, 1.10 % of one core)
+// while a compact-trio sequence was live. The cache is keyed on the project
+// directories' (name, mtime) snapshot, so a newly created, removed or renamed
+// transcript still moves its directory's mtime and is seen on the next call;
+// the map is only read, never mutated.
 func (r *transcriptReader) Path(sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	pattern := filepath.Join(r.root, "*", sessionID+".jsonl")
-	found, err := filepath.Glob(pattern)
-	if err != nil || len(found) == 0 {
-		return ""
-	}
-	sort.Slice(found, func(i, j int) bool {
-		return transcriptMTime(found[i]) > transcriptMTime(found[j])
-	})
-	return found[0]
+	return r.Paths()[sessionID]
 }
 
 // Paths returns the newest transcript path for every session under the root,
@@ -844,7 +848,7 @@ func sameProjectDirStamps(a, b []projectDirStamp) bool {
 // transcript set, and Paths must not cache it.
 func (r *transcriptReader) scanPaths() (map[string]string, bool) {
 	out := make(map[string]string)
-	found, err := filepath.Glob(filepath.Join(r.root, "*", "*.jsonl"))
+	found, err := r.globPaths(filepath.Join(r.root, "*", "*.jsonl"))
 	if err != nil {
 		return out, false
 	}
