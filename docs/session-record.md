@@ -352,7 +352,11 @@ The contract's intended source and the shipped writers, at `bborbe/attention-con
   `unknown` as its activity, and `SessionLivenessChecker.Liveness` answers
   `live` / `unknown` / `exited` from the record (`AC/pkg/handler/attention-board-record.go`,
   `AC/pkg/session-liveness-checker.go`). Plain attention items with no session
-  (a cron card) stay on the board from the attention store.
+  (a cron card) stay on the board from the attention store. A stale record's
+  open question with no attention-store card is omitted from the board: it has
+  no answer control and no card to hide, so it would sit there until the record
+  was pruned. A stale backed record card keeps its card (activity `unknown`) and
+  its corner X hides the store item.
 
 ## Open Questions
 

@@ -200,8 +200,22 @@ var _ = Describe("AttentionBoardReadHandler session-record cards", func() {
 			pkg.PermissionToolSessionRecordQuestionChannel,
 		)
 		stale.ObservedAt = libtime.DateTime(now.Time().Add(-61 * time.Second))
-		records.ListReturns(pkg.SessionRecords{fresh, stale}, nil)
-		store.ReadBoardReturns(pkg.Items{}, nil)
+		// A stale record whose question has no attention-store card has no
+		// answer control and no card to hide, so the board omits it rather
+		// than serving a card the operator cannot clear until retention prunes
+		// the record.
+		staleUnbacked := openRecord(
+			"s-stale-unbacked",
+			"q-stale-unbacked",
+			"operator",
+			pkg.PermissionSessionRecordQuestionKind,
+			pkg.PermissionToolSessionRecordQuestionChannel,
+		)
+		staleUnbacked.ObservedAt = libtime.DateTime(now.Time().Add(-61 * time.Second))
+		records.ListReturns(pkg.SessionRecords{fresh, stale, staleUnbacked}, nil)
+		store.ReadBoardReturns(pkg.Items{
+			hookCard("card-q-stale", "q-stale", "s-stale"),
+		}, nil)
 
 		board := readBoard()
 		byQuestion := make(map[string]pkg.BoardView, len(board))
@@ -210,8 +224,10 @@ var _ = Describe("AttentionBoardReadHandler session-record cards", func() {
 		}
 		Expect(byQuestion).To(HaveKey("q-fresh"))
 		Expect(byQuestion).To(HaveKey("q-stale"))
+		Expect(byQuestion).NotTo(HaveKey("q-stale-unbacked"))
 		Expect(byQuestion["q-fresh"].Activity).To(Equal("busy"))
 		Expect(byQuestion["q-stale"].Activity).To(Equal("unknown"))
+		Expect(byQuestion["q-stale"].QuestionBacked).To(BeTrue())
 	})
 
 	It("carries question.channel and gates can_release on a permission channel", func() {

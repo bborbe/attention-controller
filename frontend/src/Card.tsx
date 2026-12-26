@@ -170,6 +170,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const paneNotice = recordCard
     ? channel === "pane" && questionKind === "permission"
     : permission && !view.can_release;
+  // A stale record card that has no answer control has nothing the operator can
+  // act on and no other way off the board. Its store item is hidden, not closed:
+  // the record still holds the question open, so a close would bring the card
+  // back on the next read. An unbacked stale card has no store item at all and
+  // the server omits it from the board.
+  const recordDismissable =
+    recordCard && recordBacked && view.activity === "unknown" && !allowDeny && !answerForm;
+  // Flag, rate, speak and retry POST to the attention-store item; an unbacked
+  // record card has no item, so every one of them would answer 404.
+  const storeControls = !recordCard || recordBacked;
   // The risk the card RENDERS is the server-derived level, which may be raised
   // above the producer's declaration by the production-touching marker and the
   // payload's consequence class (pkg.RiskOf) — so a producer that under-declares
@@ -349,6 +359,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       void hideCard();
       return;
     }
+    // A record card's question is open in the record, so closing the store item
+    // would only bring the card back on the next read. A stale record card with
+    // no answer control offers HIDE instead: the item stays open and the card
+    // leaves the operator board until it is unhidden or the record changes.
+    if (recordCard) {
+      if (recordDismissable) {
+        void hideCard();
+      }
+      return;
+    }
     if (dimmed) {
       void closeCard(false);
       return;
@@ -368,12 +388,6 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
     }
     if (ack) {
       void closeCard(true);
-      return;
-    }
-    // A record card stands for a question that is still open in the session
-    // record; closing only the attention-store item would leave the card
-    // reappearing on the next board read, so the corner close is not offered.
-    if (recordCard) {
       return;
     }
     void submitAnswer("hidden");
@@ -601,30 +615,35 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
     >
       {/* Every non-record card carries the corner X. On a park card its act is
           HIDE, not close — see parkCard above; `data-corner-act` lets a spec
-          tell the two apart without inferring it from the label. A record card
-          has no corner close: its question is still open in the session
-          record, so closing the store item would only make the card reappear. */}
-      {!recordCard ? (
+          tell the two apart without inferring it from the label. A live record
+          card has no corner close: its question is still open in the session
+          record, so closing the store item would only make the card reappear.
+          A stale record card with no answer control carries the corner X as a
+          HIDE so it can leave the board. */}
+      {!recordCard || recordDismissable ? (
         <button
           type="button"
           className="corner-x"
           data-corner-x
-          data-corner-act={parkCard ? "hide" : undefined}
+          data-corner-act={parkCard || recordDismissable ? "hide" : undefined}
           onClick={cornerX}
           aria-label={
-            parkCard
-              ? "Hide this card from the board (the gate stays open)"
-              : permission && !dimmed
-                ? "Deny this request"
-                : "Hide (handled elsewhere)"
+            recordDismissable
+              ? "Hide this card from the board"
+              : parkCard
+                ? "Hide this card from the board (the gate stays open)"
+                : permission && !dimmed
+                  ? "Deny this request"
+                  : "Hide (handled elsewhere)"
           }
         >
           ✕
         </button>
       ) : null}
       {/* No read-aloud control when the server has no tts server configured:
-          its endpoint is unrouted, so the control could only fail. */}
-      {!dimmed && view.speak_enabled ? (
+          its endpoint is unrouted, so the control could only fail; nor on an
+          unbacked record card, whose store item does not exist. */}
+      {!dimmed && storeControls && view.speak_enabled ? (
         <button
           type="button"
           className="speak"
@@ -785,7 +804,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </form>
       ) : null}
 
-      {!dimmed ? (
+      {!dimmed && storeControls ? (
         <form className="flag" data-flag-control onSubmit={submitFlag}>
           <input
             className="flag-reason-input"
@@ -804,7 +823,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </form>
       ) : null}
 
-      {item.flag_reason ? (
+      {item.flag_reason && storeControls ? (
         <div className="flag-reason-shown">
           flagged: {item.flag_reason}{" "}
           <button type="button" className="unflag" data-unflag onClick={doUnflag}>
@@ -813,30 +832,32 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      <div className="rate" data-rate-control data-rating={shownRating}>
-        <button
-          type="button"
-          data-rate="up"
-          className={`rate-btn${shownRating === "up" ? " rated" : ""}`}
-          aria-pressed={shownRating === "up"}
-          aria-label="Good card"
-          onClick={() => toggleRating("up")}
-        >
-          👍
-        </button>
-        <button
-          type="button"
-          data-rate="down"
-          className={`rate-btn${shownRating === "down" ? " rated" : ""}`}
-          aria-pressed={shownRating === "down"}
-          aria-label="Should not have reached me"
-          onClick={() => toggleRating("down")}
-        >
-          👎
-        </button>
-      </div>
+      {storeControls ? (
+        <div className="rate" data-rate-control data-rating={shownRating}>
+          <button
+            type="button"
+            data-rate="up"
+            className={`rate-btn${shownRating === "up" ? " rated" : ""}`}
+            aria-pressed={shownRating === "up"}
+            aria-label="Good card"
+            onClick={() => toggleRating("up")}
+          >
+            👍
+          </button>
+          <button
+            type="button"
+            data-rate="down"
+            className={`rate-btn${shownRating === "down" ? " rated" : ""}`}
+            aria-pressed={shownRating === "down"}
+            aria-label="Should not have reached me"
+            onClick={() => toggleRating("down")}
+          >
+            👎
+          </button>
+        </div>
+      ) : null}
 
-      <DeliveryRetry item={item} onChanged={onChanged} />
+      {storeControls ? <DeliveryRetry item={item} onChanged={onChanged} /> : null}
 
       {view.undeliverable ? (
         <div className="delivery-undeliverable">

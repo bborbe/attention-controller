@@ -36,7 +36,9 @@ type recordCardInfo struct {
 // operator-targeted card from a manager-owned record (an operator-tier prompt
 // or an escalated park) stays on the operator board, while a manager-targeted
 // one is filtered out. A plain item with no session — a cron card — is kept
-// unchanged.
+// unchanged. A stale record's open question with no store card is omitted: it
+// can neither be answered nor hidden through the store, so it would sit on the
+// board until the record's retention pruned it.
 func recordBoardItems(
 	ctx context.Context,
 	items pkg.Items,
@@ -85,9 +87,7 @@ func recordBoardItems(
 			continue
 		}
 		match := matchRecordQuestion(questionCards, question.ID)
-		if match == nil && !record.RoutesToOperator() {
-			// No store card to carry the card's target, and the record routes
-			// to a manager: the operator board does not render it.
+		if !recordQuestionOnBoard(read, match) {
 			continue
 		}
 		item := recordBoardItem(read, match)
@@ -103,6 +103,21 @@ func recordBoardItems(
 		}
 	}
 	return out, cards, nil
+}
+
+// recordQuestionOnBoard reports whether a record's open question belongs on
+// the operator board. A question with a store card is always shown: the card
+// carries its target (an operator-targeted card from a manager-owned record
+// stays) and its store item is what makes it answerable or hideable. A question
+// with no store card is shown only when it is routed to the operator and the
+// record is fresh: a stale unbacked question has no answer control and no store
+// item to hide, so it would sit on the board until the record's 168 h retention
+// pruned it.
+func recordQuestionOnBoard(read pkg.SessionRecordRead, match *pkg.Item) bool {
+	if match != nil {
+		return true
+	}
+	return read.RoutesToOperator() && read.Live
 }
 
 // recordQuestionMatchesItem reports whether an attention-store card stands for

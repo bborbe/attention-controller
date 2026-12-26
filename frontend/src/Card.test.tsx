@@ -547,6 +547,7 @@ function recordCardItem(
       question_kind: kind,
       question_backed: backed,
       activity,
+      speak_enabled: true,
       jump_url: "/jump/" + itemID,
       jump_command: "/supervisor:jump 693",
     },
@@ -669,11 +670,45 @@ describe("Card activity from the session record", () => {
 });
 
 describe("Card record card corner and backing", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("offers no corner close on a record card whose question is still open", () => {
     const { container } = renderCard(recordCardItem("rec-none-corner", "permission", "none", "busy", true));
     const row = container.querySelector("li.item");
     expect(row).not.toBeNull();
     expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("offers a HIDE corner on a stale record card with no answer control", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
+    const { container } = renderCard(
+      recordCardItem("rec-stale-hide", "permission", "pane", "unknown", false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    const corner = row?.querySelector("[data-corner-x]");
+    expect(corner).not.toBeNull();
+    expect(corner?.getAttribute("data-corner-act")).toBe("hide");
+    fireEvent.click(corner!);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/attention/rec-stale-hide/hide"),
+        expect.anything(),
+      );
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it("offers no corner on a stale record card that still has an answer control", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-stale-allow", "permission", "permission-tool", "unknown", true),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).not.toBeNull();
     expect(row?.querySelector("[data-corner-x]")).toBeNull();
   });
 
@@ -686,6 +721,28 @@ describe("Card record card corner and backing", () => {
     expect(row?.querySelector("button[data-decision]")).toBeNull();
     expect(row?.querySelector("form.answer")).toBeNull();
     expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("omits store-scoped controls on a record card with no backing store item", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-unbacked-controls", "permission", "none", "busy", true, false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-speak]")).toBeNull();
+    expect(row?.querySelector("[data-flag-control]")).toBeNull();
+    expect(row?.querySelector("[data-rate-control]")).toBeNull();
+  });
+
+  it("keeps store-scoped controls on a record card backed by a store item", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-backed-controls", "permission", "none", "busy", true, true),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-speak]")).not.toBeNull();
+    expect(row?.querySelector("[data-flag-control]")).not.toBeNull();
+    expect(row?.querySelector("[data-rate-control]")).not.toBeNull();
   });
 });
 
