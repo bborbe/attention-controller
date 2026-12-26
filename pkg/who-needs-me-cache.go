@@ -69,8 +69,24 @@ type postedCacheEntry struct {
 	path    string
 	size    int64
 	modTime time.Time
-	closer  string
-	at      time.Time
+	// ts is the record's own timestamp, and valid reports whether it was a
+	// finite number not more than a minute ahead of the read. The freshness
+	// window (postedCloserTTL) is evaluated against `now` on every hit, so an
+	// unchanged file is read once and still expires at the right instant.
+	ts     float64
+	valid  bool
+	closer string
+	at     time.Time
+}
+
+// postedCloserAt returns the cached closer while the record is still within
+// postedCloserTTL of now, or "" when it has aged out or never carried a valid
+// timestamp.
+func postedCloserAt(entry postedCacheEntry, nowSeconds float64) string {
+	if !entry.valid || nowSeconds-entry.ts > postedCloserTTL.Seconds() {
+		return ""
+	}
+	return entry.closer
 }
 
 // whoNeedsMeCaches holds the per-process lookups the who-needs-me read reuses
@@ -121,6 +137,7 @@ type whoNeedsMeCaches struct {
 	vaultName  string
 	readTurn   func(path string) ([]string, bool)
 	readFrom   func(path string, offset int64) ([]byte, error)
+	readFile   func(path string) ([]byte, error)
 	stat       func(path string) (os.FileInfo, error)
 	scanDir    func(ctx context.Context, dir string) ([]dirScanEntry, error)
 }
@@ -137,6 +154,7 @@ func newWhoNeedsMeCaches(client vaultapi.Client, vaultName string) *whoNeedsMeCa
 		vaultName:  vaultName,
 		readTurn:   readCloserTurnTail,
 		readFrom:   readFileFrom,
+		readFile:   os.ReadFile,
 		stat:       os.Stat,
 		scanDir:    scanDirEntries,
 	}
@@ -396,8 +414,9 @@ func taskLinkRel(text string) (string, bool) {
 
 // postedCloserCached returns the closer this session already posted a card for,
 // or "" when there is none within the TTL. It reads `<sid>.posted.json` at most
-// once per session while its size and mtime are unchanged and the entry is
-// younger than the TTL. It fails open.
+// once per session while its size and mtime are unchanged; the record's
+// freshness window (postedCloserTTL) is evaluated against `now` on every call,
+// so an unchanged file is not re-read on the cache TTL. It fails open.
 func (c *whoNeedsMeCaches) postedCloserCached(
 	stateDir string,
 	sessionID string,
@@ -413,14 +432,15 @@ func (c *whoNeedsMeCaches) postedCloserCached(
 	if err != nil {
 		return ""
 	}
+	nowSeconds := float64(now.Unix())
 	c.mu.Lock()
 	entry, ok := c.posted[sessionID]
 	c.mu.Unlock()
 	if ok && entry.path == path && entry.size == info.Size() &&
-		entry.modTime.Equal(info.ModTime()) && now.Sub(entry.at) < whoNeedsMeTurnCacheTTL {
-		return entry.closer
+		entry.modTime.Equal(info.ModTime()) {
+		return postedCloserAt(entry, nowSeconds)
 	}
-	content, err := os.ReadFile(path)
+	content, err := c.readFile(path)
 	if err != nil {
 		return ""
 	}
@@ -431,23 +451,25 @@ func (c *whoNeedsMeCaches) postedCloserCached(
 	if err := json.Unmarshal(content, &rec); err != nil {
 		return ""
 	}
-	nowSeconds := float64(now.Unix())
-	if !isFinite(rec.TS) || rec.TS > nowSeconds+60 ||
-		nowSeconds-rec.TS > postedCloserTTL.Seconds() {
-		return ""
-	}
-	closer := normalizeCloserText(rec.Closer)
-	c.mu.Lock()
-	c.posted[sessionID] = postedCacheEntry{
+	// ⚠️ The record is cached even when its ts is stale: the freshness window
+	// is evaluated on every hit against the caller's `now`, so an unchanged
+	// file is read once instead of re-read every whoNeedsMeTurnCacheTTL. A
+	// stale record still answers "" — postedCloserAt applies the same test the
+	// read applied before.
+	entry = postedCacheEntry{
 		path:    path,
 		size:    info.Size(),
 		modTime: info.ModTime(),
-		closer:  closer,
+		ts:      rec.TS,
+		valid:   isFinite(rec.TS) && rec.TS <= nowSeconds+60,
+		closer:  normalizeCloserText(rec.Closer),
 		at:      now,
 	}
+	c.mu.Lock()
+	c.posted[sessionID] = entry
 	prunePostedLocked(c.posted, now)
 	c.mu.Unlock()
-	return closer
+	return postedCloserAt(entry, nowSeconds)
 }
 
 // cachedFileEvents returns the fold of one event-log or tool file, re-folding
