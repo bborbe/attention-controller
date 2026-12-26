@@ -389,10 +389,15 @@ func (j *compactTrioJob) advanceCards(
 	return sessions, nil
 }
 
-// settleAutoEntryFromReport settles a still-pending auto entry from a card's
+// settleAutoEntryFromReport settles a still-open auto entry from a card's
 // durable attempt report, scoped to the crossing by the attempt time (the same
-// rule as advanceAutoOne). It is a no-op when the book holds no entry, the
-// entry is already terminal, or the report settled an earlier crossing.
+// rule as advanceAutoOne). It settles a PENDING entry, and a RUNNING entry the
+// card itself claimed (claimAutoEntry): a card failure whose MarkFailed write
+// failed left that running entry unsettled, and only this retry can settle it
+// with the card's own outcome. A running entry owned by an automatic sequence
+// is never settled from a card report. It is a no-op when the book holds no
+// entry, the entry is already terminal, or the report settled an earlier
+// crossing.
 func (j *compactTrioJob) settleAutoEntryFromReport(
 	ctx context.Context,
 	item Item,
@@ -409,7 +414,11 @@ func (j *compactTrioJob) settleAutoEntryFromReport(
 	if err != nil {
 		return errors.Wrap(ctx, err, "read auto compact state failed")
 	}
-	if !ok || state != AutoCompactPending {
+	if !ok {
+		return nil
+	}
+	claimed := state == AutoCompactRunning && j.claimed[sessionID] == string(item.ItemID)
+	if state != AutoCompactPending && !claimed {
 		return nil
 	}
 	settled := settledCard{
@@ -831,6 +840,17 @@ func (j *compactTrioJob) autoTarget(sessionID string, generation int) compactTri
 	key := autoCompactProgressKey(sessionID)
 	storeItemID := fmt.Sprintf("auto:%s:%d", sessionID, generation)
 	fail := func(ctx context.Context, reason string) error {
+		// ⚠️ MarkFailed is update-only: on an entry a sub-threshold re-arm
+		// already cleared (the crossing waited with its gate closed and no
+		// command was sent) it is a silent no-op, so check first and raise no
+		// failure card for a crossing that no longer needs a compaction.
+		state, ok, err := j.autoBook.State(ctx, sessionID)
+		if err != nil {
+			return errors.Wrap(ctx, err, "read auto compact state failed")
+		}
+		if !ok || (state != AutoCompactPending && state != AutoCompactRunning) {
+			return nil
+		}
 		if err := j.autoBook.MarkFailed(ctx, sessionID, reason); err != nil {
 			return errors.Wrap(ctx, err, "mark auto compact failed failed")
 		}
