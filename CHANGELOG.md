@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- fix: **every board card has a corner X, and every open card has an answer form, Allow/Deny or Acknowledge.** Since v0.183.0 a live card served from a session record had no X, and one with no attention-store item had no answer control. The X and Acknowledge hide such a card and leave its question open. The first answer or hide on a card with no store item now creates the item, so the click no longer answers 404.
+
 ## v0.183.1
 
 - docs: **`docs/session-record.md` re-read against the released writers (`bborbe/attention-controller@141ee6da` v0.183.0, `bborbe/claude-supervisor@22022f7bd` v0.601.1).** Both arms now post `role` and `owner` (headless from its spawn's resolved owner and role, tab from the spawn ledger's role and the writer's `OwnerResolver`), so the field table, the mapping table, Known differences and Open Question 1 no longer say no writer posts them; `task`, `vault`, `location`, `composer` and `transcript_offset` still have no writer, and `closed.by` names the headless close path (`answer`, `forget`, `rejected`, `replaced`, `exit`) beside the tab words (`pane`, `moved-on`, `replaced`, `exit`). Change set: `docs/session-record.md`, `CHANGELOG.md`.

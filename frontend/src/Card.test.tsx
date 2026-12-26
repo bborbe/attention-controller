@@ -366,10 +366,19 @@ describe("Card manager park card", () => {
     } as BoardItem;
   }
 
-  it("carries the corner X as a HIDE on an open cron park card, and no Acknowledge", () => {
+  it("hides, and never closes, from both controls of an open cron park card", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
     const { container } = renderCard(parkItem("park-open", "cron", "park:4046cac2"));
-    // The close is what the store refuses, so Acknowledge must stay absent.
-    expect(container.querySelector("[data-ack]")).toBeNull();
+    // The store refuses a close here, so Acknowledge must send the hide.
+    fireEvent.click(container.querySelector("[data-ack]")!);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/attention/park-open/hide"),
+        expect.anything(),
+      );
+    });
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/close"))).toBe(false);
+    fetchSpy.mockRestore();
     // The control itself must be present — its absence is the reported bug.
     const corner = container.querySelector("[data-corner-x]");
     expect(corner).not.toBeNull();
@@ -674,12 +683,58 @@ describe("Card record card corner and backing", () => {
     vi.unstubAllGlobals();
   });
 
-  it("offers no corner close on a record card whose question is still open", () => {
-    const { container } = renderCard(recordCardItem("rec-none-corner", "permission", "none", "busy", true));
-    const row = container.querySelector("li.item");
-    expect(row).not.toBeNull();
-    expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
-    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  // The operator's rule (2026-12-26): every card has an X, and every open card
+  // has an answer form, Allow/Deny or Acknowledge.
+  for (const kind of ["permission", "choice", "closer"]) {
+    for (const channel of ["permission-tool", "hook-permission", "pane", "none"]) {
+      for (const activity of ["busy", "idle", "unknown"]) {
+        for (const backed of [true, false]) {
+          const id = `rec-${kind}-${channel}-${activity}-${backed ? "backed" : "unbacked"}`;
+          it(`gives ${id} an X and exactly one way to settle it`, () => {
+            const { container } = renderCard(recordCardItem(id, kind, channel, activity, backed, backed));
+            const row = container.querySelector("li.item");
+            expect(row).not.toBeNull();
+            expect(row?.querySelector("[data-corner-x]")).not.toBeNull();
+            const controls = ["form.answer", "button[data-decision='allow']", "[data-ack]"].filter(
+              (selector) => row?.querySelector(selector),
+            );
+            expect(controls).toHaveLength(1);
+          });
+        }
+      }
+    }
+  }
+
+  it("hides from the X and from Acknowledge on a live record card", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("{}", { status: 200 }));
+    const { container } = renderCard(recordCardItem("rec-live", "permission", "pane", "busy", false));
+    fireEvent.click(container.querySelector("[data-corner-x]")!);
+    fireEvent.click(container.querySelector("[data-ack]")!);
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    for (const [url] of fetchSpy.mock.calls) {
+      expect(String(url)).toContain("/attention/rec-live/hide");
+    }
+    fetchSpy.mockRestore();
+  });
+
+  it("closes an answered record card when the store refuses the hide", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) =>
+        String(url).endsWith("/hide") ? new Response("{}", { status: 409 }) : new Response("{}", { status: 200 }),
+      );
+    const item = { ...recordCardItem("rec-answered", "closer", "pane", "idle", false), answered_at: "2026-11-28T10:01:00Z" };
+    const { container } = renderCard(item as BoardItem);
+    fireEvent.click(container.querySelector("[data-corner-x]")!);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/attention/rec-answered/close"),
+        expect.anything(),
+      );
+    });
+    fetchSpy.mockRestore();
   });
 
   it("offers a HIDE corner on a stale record card with no answer control", async () => {
@@ -702,25 +757,14 @@ describe("Card record card corner and backing", () => {
     fetchSpy.mockRestore();
   });
 
-  it("offers no corner on a stale record card that still has an answer control", () => {
-    const { container } = renderCard(
-      recordCardItem("rec-stale-allow", "permission", "permission-tool", "unknown", true),
-    );
-    const row = container.querySelector("li.item");
-    expect(row).not.toBeNull();
-    expect(row?.querySelector("button[data-decision]")).not.toBeNull();
-    expect(row?.querySelector("[data-corner-x]")).toBeNull();
-  });
-
-  it("offers no answer control on a record card with no backing store item", () => {
+  it("offers no verdict on an unbacked permission card", () => {
     const { container } = renderCard(
       recordCardItem("rec-unbacked", "permission", "permission-tool", "busy", true, false),
     );
     const row = container.querySelector("li.item");
     expect(row).not.toBeNull();
     expect(row?.querySelector("button[data-decision]")).toBeNull();
-    expect(row?.querySelector("form.answer")).toBeNull();
-    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+    expect(row?.querySelector("[data-ack]")).not.toBeNull();
   });
 
   it("omits store-scoped controls on a record card with no backing store item", () => {
