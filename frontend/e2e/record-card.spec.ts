@@ -46,7 +46,6 @@ test("the X hides a record-only card and it stays away after a reload", async ({
   await openBoard(page, st, "?producer_kind=all");
   const card = row(page, questionID);
   await expect(card.locator("form.answer")).toBeVisible();
-  if (process.env.CARD_SCREENSHOT) await page.screenshot({ path: process.env.CARD_SCREENSHOT });
   await card.locator("[data-corner-x]").click();
   await expect(card).toHaveCount(0);
   await expect(page.locator(".note")).toContainText("Hidden.");

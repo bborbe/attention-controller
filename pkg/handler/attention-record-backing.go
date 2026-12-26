@@ -38,10 +38,10 @@ func NewRecordBackingMiddleware(
 	return func(next http.Handler) http.Handler {
 		backing := libhttp.NewJSONErrorHandler(libhttp.WithErrorFunc(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
-				action, _ := recordBackingAction(req)
+				act, _ := recordBackingActOf(req)
 				vars := mux.Vars(req)
 				itemID, err := backRecordQuestion(
-					ctx, store, records, pkg.ItemID(vars["itemID"]), action,
+					ctx, store, records, pkg.ItemID(vars["itemID"]), act,
 				)
 				if err != nil {
 					return errors.Wrap(ctx, err, "create item for record question failed")
@@ -61,7 +61,7 @@ func NewRecordBackingMiddleware(
 		// Every other request, the event stream included, reaches its handler
 		// with the original response writer.
 		return http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
-			if _, ok := recordBackingAction(req); !ok {
+			if _, ok := recordBackingActOf(req); !ok {
 				next.ServeHTTP(resp, req)
 				return
 			}
@@ -70,28 +70,38 @@ func NewRecordBackingMiddleware(
 	}
 }
 
+// recordBackingAct is an operator act that may create a record card's store item,
+// named by the last segment of its route.
+type recordBackingAct string
+
 const (
-	recordBackingAnswer = "answer"
-	recordBackingHide   = "hide"
+	answerRecordBackingAct recordBackingAct = "answer"
+	hideRecordBackingAct   recordBackingAct = "hide"
 )
 
-// recordBackingAction names the operator act a request carries, and reports false
+// availableRecordBackingActs holds every act the middleware handles.
+var availableRecordBackingActs = []recordBackingAct{
+	answerRecordBackingAct,
+	hideRecordBackingAct,
+}
+
+// recordBackingActOf names the operator act a request carries, and reports false
 // for every request the middleware leaves alone.
-func recordBackingAction(req *http.Request) (string, bool) {
+func recordBackingActOf(req *http.Request) (recordBackingAct, bool) {
 	if req.Method != http.MethodPost || mux.Vars(req)["itemID"] == "" ||
 		!strings.HasPrefix(req.URL.Path, "/api/1.0/attention/") {
 		return "", false
 	}
-	for _, action := range []string{recordBackingAnswer, recordBackingHide} {
-		if strings.HasSuffix(req.URL.Path, "/"+action) {
-			return action, true
+	for _, act := range availableRecordBackingActs {
+		if strings.HasSuffix(req.URL.Path, "/"+string(act)) {
+			return act, true
 		}
 	}
 	return "", false
 }
 
 // backRecordQuestion returns the id of the store item standing for the record
-// question questionID, creating it when none is open. It returns "" when the id
+// question questionID, creating it when the board holds none. It returns "" when the id
 // already names a store item, or names no open operator question; the route then
 // runs unchanged and answers for itself.
 func backRecordQuestion(
@@ -99,7 +109,7 @@ func backRecordQuestion(
 	store pkg.AttentionStore,
 	records pkg.SessionRecordStore,
 	questionID pkg.ItemID,
-	action string,
+	act recordBackingAct,
 ) (pkg.ItemID, error) {
 	_, err := store.Get(ctx, questionID)
 	if err == nil {
@@ -115,16 +125,18 @@ func backRecordQuestion(
 	if record == nil {
 		return "", nil
 	}
-	if action == recordBackingAnswer &&
+	if act == answerRecordBackingAct &&
 		record.Question.Kind == pkg.PermissionSessionRecordQuestionKind {
 		return "", nil
 	}
-	// The hook's own card may have arrived since the page was painted.
-	open, err := store.Read(ctx)
+	// The hook's own card may have arrived since the page was painted. Answered
+	// items count too: a stale page must get the store's ALREADY_ANSWERED, never
+	// a second item whose answer would be delivered again.
+	items, err := store.ReadBoard(ctx)
 	if err != nil {
-		return "", errors.Wrap(ctx, err, "read open items failed")
+		return "", errors.Wrap(ctx, err, "read board items failed")
 	}
-	for _, item := range open {
+	for _, item := range items {
 		if item.QuestionID == questionID.String() {
 			return item.ItemID, nil
 		}

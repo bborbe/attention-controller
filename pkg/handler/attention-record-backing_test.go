@@ -128,6 +128,19 @@ var _ = Describe("Record backing middleware", func() {
 		Expect(post(questionID, "answer", doneAnswer)).To(Equal(http.StatusConflict))
 	})
 
+	It("refuses a stale page's answer after the first one was delivered", func() {
+		Expect(post(questionID, "answer", doneAnswer)).To(Equal(http.StatusOK))
+		history, err := store.History(ctx, 10, 0)
+		Expect(err).To(BeNil())
+		Expect(history).To(HaveLen(1))
+		_, err = store.SettleAnswer(ctx, history[0].ItemID)
+		Expect(err).To(BeNil())
+		Expect(post(questionID, "answer", doneAnswer)).To(Equal(http.StatusConflict))
+		history, err = store.History(ctx, 10, 0)
+		Expect(err).To(BeNil())
+		Expect(history).To(HaveLen(1))
+	})
+
 	It("creates nothing when the page reports the card as seen", func() {
 		Expect(post(questionID, "seen", "")).To(Equal(http.StatusNotFound))
 		Expect(openItems()).To(BeEmpty())
