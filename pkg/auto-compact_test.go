@@ -577,6 +577,60 @@ var _ = Describe("auto compact", func() {
 		Expect(pending).To(Equal([]string{"sid-x"}))
 	})
 
+	It("TestAutoCompactFailureNotifyIsRetriedUntilItSucceeds", func() {
+		carrier.verdict = pkg.DeliveryNoPane
+		store.PushReturns(nil, errors.New("store unavailable"))
+
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		failedAttempts := store.PushCallCount()
+		Expect(failedAttempts).To(BeNumerically(">=", 1), "the push failed")
+
+		// The next tick retries the failure card instead of dropping it.
+		store.PushReturns(&pkg.Item{ItemID: "card-1"}, nil)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		succeeded := store.PushCallCount()
+		Expect(succeeded).To(BeNumerically(">", failedAttempts), "the failed push is retried")
+
+		// Once pushed, no further attempt is made.
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(store.PushCallCount()).To(Equal(succeeded))
+	})
+
+	It("TestAutoCompactSettlesTheAutoEntryWhenACardAlreadyDelivered", func() {
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:  "item-1",
+				Carrier: "attention-watcher:compact-trio",
+				Status:  pkg.DeliveredStatus,
+			},
+		}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+		Expect(carrier.sent).To(BeEmpty(), "the delivered card already compacted the session")
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactDelivered))
+	})
+
 	It("TestAutoCompactCardOverlapIsOwnedByTheCardSequence", func() {
 		answered := libtime.DateTime(now)
 		item := pkg.Item{

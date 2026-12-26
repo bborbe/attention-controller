@@ -56,6 +56,18 @@ type autoCompactEntry struct {
 	// carrier key, so a leftover submit-intent from an earlier crossing cannot
 	// make the next crossing's first command read as already delivered.
 	Generation int `json:"generation,omitempty"`
+	// Notified records that the failure card for a `failed` entry was pushed.
+	// ⚠️ A failed entry stays retryable for its notification until this is set:
+	// marking the entry failed before the push and losing the push on a
+	// transient error would drop the failure card for good.
+	Notified bool `json:"notified,omitempty"`
+}
+
+// AutoCompactFailure is one failed entry whose failure card has not been
+// pushed yet.
+type AutoCompactFailure struct {
+	SessionID string
+	Reason    string
 }
 
 // AutoCompactBook is the durable record of sessions waiting for an automatic
@@ -83,6 +95,12 @@ type AutoCompactBook interface {
 	MarkDelivered(ctx context.Context, sessionID string) error
 	// MarkFailed records that the crossing's compaction failed, with the reason.
 	MarkFailed(ctx context.Context, sessionID string, reason string) error
+	// MarkNotified records that the failure card for the failed entry was
+	// pushed, so it is not retried.
+	MarkNotified(ctx context.Context, sessionID string) error
+	// UnnotifiedFailures returns the failed entries whose failure card has not
+	// been pushed yet, sorted by session id.
+	UnnotifiedFailures(ctx context.Context) ([]AutoCompactFailure, error)
 	// Clear removes the session's entry, re-arming the next crossing, except a
 	// `running` entry which must finish its sequence.
 	Clear(ctx context.Context, sessionID string) error
@@ -234,6 +252,48 @@ func (b *autoCompactBook) MarkFailed(
 	return b.setState(ctx, sessionID, AutoCompactFailed, reason)
 }
 
+// MarkNotified records that the failure card for the failed entry was pushed.
+func (b *autoCompactBook) MarkNotified(ctx context.Context, sessionID string) error {
+	if sessionID == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx); err != nil {
+		return err
+	}
+	entry, ok := b.entries[sessionID]
+	if !ok || entry.State != AutoCompactFailed {
+		return nil
+	}
+	prev := entry
+	entry.Notified = true
+	b.entries[sessionID] = entry
+	if err := b.saveLocked(ctx); err != nil {
+		b.entries[sessionID] = prev
+		return err
+	}
+	return nil
+}
+
+// UnnotifiedFailures returns the failed entries whose failure card has not been
+// pushed yet, sorted by session id.
+func (b *autoCompactBook) UnnotifiedFailures(ctx context.Context) ([]AutoCompactFailure, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]AutoCompactFailure, 0, len(b.entries))
+	for sessionID, entry := range b.entries {
+		if entry.State == AutoCompactFailed && !entry.Notified {
+			out = append(out, AutoCompactFailure{SessionID: sessionID, Reason: entry.Reason})
+		}
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].SessionID < out[k].SessionID })
+	return out, nil
+}
+
 // Clear removes the session's entry, re-arming the next crossing.
 //
 // ⚠️ It is called on ONE thing: a real sub-threshold reading of the crossing.
@@ -294,6 +354,9 @@ func (b *autoCompactBook) setState(
 	prev := entry
 	entry.State = state
 	entry.Reason = reason
+	// A new terminal state needs its failure card pushed (or re-pushed): reset
+	// the notification flag so UnnotifiedFailures reports it.
+	entry.Notified = false
 	b.entries[sessionID] = entry
 	if err := b.saveLocked(ctx); err != nil {
 		b.entries[sessionID] = prev

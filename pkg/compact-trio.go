@@ -261,8 +261,21 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read delivery reports failed")
 	}
+	// cardSettled names the sessions whose approved card is already durably
+	// delivered/failed: the auto path must settle such an entry rather than run
+	// a second trio (a crash between the card's attempt record and the book
+	// settle would otherwise re-run the sequence).
+	cardSettled := make(map[string]struct{}, len(live))
+	for _, item := range live {
+		if !trioAlreadySettled(reports[item.ItemID]) {
+			continue
+		}
+		if sessionID, ok := itemSessionID(ctx, item); ok {
+			cardSettled[sessionID] = struct{}{}
+		}
+	}
 	cardSessions := j.advanceCards(ctx, live, reports)
-	if err := j.advanceAuto(ctx, seen, cardSessions); err != nil {
+	if err := j.advanceAuto(ctx, seen, cardSessions, cardSettled); err != nil {
 		return err
 	}
 	// A card that left the board — or an auto entry that left the pending set —
@@ -346,14 +359,16 @@ func (j *compactTrioJob) autoSequenceOwns(ctx context.Context, sessionID string)
 }
 
 // advanceAuto advances every pending automatic compaction by at most one step.
-// seen collects the keys so the end-of-pass cleanup keeps their state, and
-// cardSessions names the sessions an approved card already drives this pass: an
+// seen collects the keys so the end-of-pass cleanup keeps their state,
+// cardSessions names the sessions an approved card already drives this pass (an
 // auto target for the same session is skipped so one session is never typed
-// into by two sequences at once.
+// into by two sequences at once), and cardSettled names the sessions whose
+// card is durably delivered/failed (the auto entry is settled instead of run).
 func (j *compactTrioJob) advanceAuto(
 	ctx context.Context,
 	seen map[string]struct{},
 	cardSessions map[string]struct{},
+	cardSettled map[string]struct{},
 ) error {
 	if j.autoBook == nil {
 		return nil
@@ -376,9 +391,30 @@ func (j *compactTrioJob) advanceAuto(
 		if _, byCard := cardSessions[sessionID]; byCard {
 			continue
 		}
+		if _, settled := cardSettled[sessionID]; settled {
+			if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
+				glog.Warningf(
+					"job=compact-trio action=auto_settle_error session=%s error=%v",
+					sessionID,
+					err,
+				)
+			}
+			j.finish(autoCompactProgressKey(sessionID))
+			continue
+		}
 		if err := j.advanceAutoOne(ctx, sessionID); err != nil {
 			return errors.Wrapf(ctx, err, "advance auto compact for session %s failed", sessionID)
 		}
+	}
+	failures, err := j.autoBook.UnnotifiedFailures(ctx)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read unnotified auto compact failures failed")
+	}
+	for _, failure := range failures {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		j.notifyFailure(ctx, failure.SessionID, failure.Reason)
 	}
 	return nil
 }
@@ -483,6 +519,35 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 	}, true
 }
 
+// notifyFailure pushes the failure card for a failed auto entry and records
+// that it was pushed.
+//
+// ⚠️ A failed entry stays retryable for its notification until MarkNotified
+// succeeds: the entry is already `failed`, so a transient push error would
+// otherwise drop the failure card for good. The store collapses a repeat push
+// under the same `compact-failed:<session>` dedup key while the earlier card is
+// open, so a retry cannot mint a second card.
+func (j *compactTrioJob) notifyFailure(ctx context.Context, sessionID, reason string) {
+	if j.failureNotifier == nil {
+		return
+	}
+	if err := j.failureNotifier.Notify(ctx, sessionID, reason); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=auto_notify_error session=%s error=%v",
+			sessionID,
+			err,
+		)
+		return
+	}
+	if err := j.autoBook.MarkNotified(ctx, sessionID); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=auto_mark_notified_error session=%s error=%v",
+			sessionID,
+			err,
+		)
+	}
+}
+
 // settleAutoEntry settles the session's auto-book entry from a card-driven
 // sequence, so a card compaction and an auto crossing for the same session
 // cannot compact it twice.
@@ -500,6 +565,11 @@ func (j *compactTrioJob) settleAutoEntry(
 		err = j.autoBook.MarkDelivered(ctx, sessionID)
 	} else {
 		err = j.autoBook.MarkFailed(ctx, sessionID, reason)
+		if err == nil {
+			// A card-driven failure is reported by the card path; it needs no
+			// auto failure card, so mark the notification as done.
+			err = j.autoBook.MarkNotified(ctx, sessionID)
+		}
 	}
 	if err != nil {
 		glog.Warningf(
@@ -532,16 +602,7 @@ func (j *compactTrioJob) autoTarget(sessionID string, generation int) compactTri
 				err,
 			)
 		}
-		if j.failureNotifier == nil {
-			return
-		}
-		if err := j.failureNotifier.Notify(ctx, sessionID, reason); err != nil {
-			glog.Warningf(
-				"job=compact-trio action=auto_notify_error session=%s error=%v",
-				sessionID,
-				err,
-			)
-		}
+		j.notifyFailure(ctx, sessionID, reason)
 	}
 	return compactTrioTarget{
 		key:               key,
