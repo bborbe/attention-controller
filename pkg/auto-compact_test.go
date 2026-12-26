@@ -136,7 +136,7 @@ var _ = Describe("auto compact", func() {
 		return newCompactJobWithBook(book)
 	}
 	restartedCompactJob := func() pkg.CompactTrioJob {
-		return newCompactJobWithBook(pkg.NewAutoCompactBook(bookPath))
+		return newCompactJobWithBook(pkg.NewAutoCompactBook(bookPath, clock))
 	}
 
 	// driveTrio runs the three commands to delivery, advancing the clock past
@@ -176,7 +176,7 @@ var _ = Describe("auto compact", func() {
 		writeState(sessionID, 600000)
 
 		bookPath = filepath.Join(root, "state", pkg.AutoCompactBookFileName)
-		book = pkg.NewAutoCompactBook(bookPath)
+		book = pkg.NewAutoCompactBook(bookPath, clock)
 		scope = &autoCompactScope{
 			goalOwners:  map[string]string{},
 			subjects:    map[string]autoCompactSubject{},
@@ -345,7 +345,7 @@ var _ = Describe("auto compact", func() {
 	It("TestAutoCompactBookSurvivesARestart — the pending entry is read from disk", func() {
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
 
-		reloaded := pkg.NewAutoCompactBook(bookPath)
+		reloaded := pkg.NewAutoCompactBook(bookPath, clock)
 		pending, err := reloaded.Pending(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pending).To(Equal([]string{sessionID}))
@@ -404,7 +404,7 @@ var _ = Describe("auto compact", func() {
 	It("TestAutoCompactBookReadErrorDoesNotLoseTheBook", func() {
 		// A directory at the book path makes the read fail.
 		Expect(os.MkdirAll(bookPath, 0o750)).To(Succeed())
-		fresh := pkg.NewAutoCompactBook(bookPath)
+		fresh := pkg.NewAutoCompactBook(bookPath, clock)
 		_, err := fresh.Pending(ctx)
 		Expect(err).To(HaveOccurred())
 
@@ -564,7 +564,7 @@ var _ = Describe("auto compact", func() {
 
 	It("TestAutoCompactBookSaveFailureRollsBackTheEntry", func() {
 		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
-		fresh := pkg.NewAutoCompactBook(bookPath)
+		fresh := pkg.NewAutoCompactBook(bookPath, clock)
 		Expect(fresh.Enqueue(ctx, "sid-x")).To(HaveOccurred())
 		_, ok, err := fresh.State(ctx, "sid-x")
 		Expect(err).NotTo(HaveOccurred())
@@ -612,12 +612,14 @@ var _ = Describe("auto compact", func() {
 			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
 			AnsweredAt: &answered,
 		}
+		attempted := libtime.DateTime(now.Add(stdtime.Minute))
 		store.ReadBoardReturns(pkg.Items{item}, nil)
 		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
 			"item-1": {
-				ItemID:  "item-1",
-				Carrier: "attention-watcher:compact-trio",
-				Status:  pkg.DeliveredStatus,
+				ItemID:      "item-1",
+				Carrier:     "attention-watcher:compact-trio",
+				Status:      pkg.DeliveredStatus,
+				AttemptedAt: &attempted,
 			},
 		}, nil)
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
@@ -629,6 +631,78 @@ var _ = Describe("auto compact", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
 		Expect(state).To(Equal(pkg.AutoCompactDelivered))
+	})
+
+	It("TestAutoCompactStaleSettledCardDoesNotSettleALaterCrossing", func() {
+		answered := libtime.DateTime(now.Add(-stdtime.Hour))
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		// The card's attempt predates the crossing being enqueued now: it settled
+		// an EARLIER crossing and must not settle this one.
+		stale := libtime.DateTime(now.Add(-stdtime.Hour))
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:      "item-1",
+				Carrier:     "attention-watcher:compact-trio",
+				Status:      pkg.DeliveredStatus,
+				AttemptedAt: &stale,
+			},
+		}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "the new crossing runs its own trio")
+	})
+
+	It("TestAutoCompactFailedCardSettlesTheEntryFailedNotDelivered", func() {
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		attempted := libtime.DateTime(now.Add(stdtime.Minute))
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:      "item-1",
+				Carrier:     "attention-watcher:compact-trio",
+				Status:      pkg.FailedStatus,
+				Reason:      "pane refused",
+				AttemptedAt: &attempted,
+			},
+		}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+
+		Expect(carrier.sent).To(BeEmpty())
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactFailed), "a failed card must not read as delivered")
+		Expect(store.PushCallCount()).To(Equal(0), "the card path already reported the failure")
 	})
 
 	It("TestAutoCompactCardOverlapIsOwnedByTheCardSequence", func() {

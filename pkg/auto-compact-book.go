@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/bborbe/errors"
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 )
 
@@ -61,6 +62,10 @@ type autoCompactEntry struct {
 	// marking the entry failed before the push and losing the push on a
 	// transient error would drop the failure card for good.
 	Notified bool `json:"notified,omitempty"`
+	// EnqueuedAt is when the crossing was enqueued. It scopes a settled card to
+	// the crossing it belongs to: a card whose attempt predates this entry
+	// settled an earlier crossing and must not settle this one.
+	EnqueuedAt libtime.DateTime `json:"enqueued_at,omitempty"`
 }
 
 // AutoCompactFailure is one failed entry whose failure card has not been
@@ -89,6 +94,9 @@ type AutoCompactBook interface {
 	// Generation returns the crossing generation of the session's entry, or 0
 	// when absent.
 	Generation(ctx context.Context, sessionID string) (int, error)
+	// EnqueuedAt returns when the session's entry was enqueued, or the zero
+	// instant when absent.
+	EnqueuedAt(ctx context.Context, sessionID string) (libtime.DateTime, error)
 	// MarkStarted records that the sequence's first command was sent.
 	MarkStarted(ctx context.Context, sessionID string) error
 	// MarkDelivered records that the crossing's three commands were sent.
@@ -114,17 +122,27 @@ type autoCompactBook struct {
 	// nextGeneration is the highest generation handed out, persisted with the
 	// book so a restart never reuses a crossing's carrier key.
 	nextGeneration int
+	now            libtime.CurrentDateTimeGetter
 	loaded         bool
 }
 
 // NewAutoCompactBook creates an empty book over the given file.
 //
 // An empty path makes the book memory-only, which is the test seam and the
-// honest degradation for a job constructed without a state dir.
-func NewAutoCompactBook(path string) AutoCompactBook {
+// honest degradation for a job constructed without a state dir. The clock is
+// injectable for specs; the default is the process clock.
+func NewAutoCompactBook(
+	path string,
+	now ...libtime.CurrentDateTimeGetter,
+) AutoCompactBook {
+	var clock libtime.CurrentDateTimeGetter = libtime.NewCurrentDateTime()
+	if len(now) > 0 && now[0] != nil {
+		clock = now[0]
+	}
 	return &autoCompactBook{
 		path:    path,
 		entries: map[string]autoCompactEntry{},
+		now:     clock,
 	}
 }
 
@@ -152,6 +170,7 @@ func (b *autoCompactBook) Enqueue(ctx context.Context, sessionID string) error {
 	b.entries[sessionID] = autoCompactEntry{
 		State:      AutoCompactPending,
 		Generation: b.nextGeneration,
+		EnqueuedAt: b.now.Now(),
 	}
 	if err := b.saveLocked(ctx); err != nil {
 		delete(b.entries, sessionID)
@@ -170,6 +189,20 @@ func (b *autoCompactBook) Generation(ctx context.Context, sessionID string) (int
 		return 0, err
 	}
 	return b.entries[sessionID].Generation, nil
+}
+
+// EnqueuedAt returns when the session's entry was enqueued, or the zero instant
+// when the book holds no entry for it.
+func (b *autoCompactBook) EnqueuedAt(
+	ctx context.Context,
+	sessionID string,
+) (libtime.DateTime, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx); err != nil {
+		return libtime.DateTime{}, err
+	}
+	return b.entries[sessionID].EnqueuedAt, nil
 }
 
 // Pending returns the sessions the compact job may advance — every entry in

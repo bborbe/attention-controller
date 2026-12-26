@@ -261,17 +261,26 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(ctx, err, "read delivery reports failed")
 	}
-	// cardSettled names the sessions whose approved card is already durably
-	// delivered/failed: the auto path must settle such an entry rather than run
-	// a second trio (a crash between the card's attempt record and the book
-	// settle would otherwise re-run the sequence).
-	cardSettled := make(map[string]struct{}, len(live))
+	// cardSettled names the sessions whose approved card already durably ended
+	// its sequence, with the outcome and the attempt time: a crash between the
+	// card's attempt record and the book settle would otherwise re-run the
+	// sequence. ⚠️ It is SCOPED by the attempt time in advanceAutoOne: a settled
+	// card from an earlier crossing (answered cards stay on the board for up to
+	// an hour) must not settle a later crossing's entry.
+	cardSettled := make(map[string]settledCard, len(live))
 	for _, item := range live {
-		if !trioAlreadySettled(reports[item.ItemID]) {
+		report := reports[item.ItemID]
+		if !trioAlreadySettled(report) {
 			continue
 		}
-		if sessionID, ok := itemSessionID(ctx, item); ok {
-			cardSettled[sessionID] = struct{}{}
+		sessionID, ok := itemSessionID(ctx, item)
+		if !ok {
+			continue
+		}
+		cardSettled[sessionID] = settledCard{
+			delivered:   report.Status == DeliveredStatus,
+			reason:      report.Reason,
+			attemptedAt: report.AttemptedAt,
 		}
 	}
 	cardSessions := j.advanceCards(ctx, live, reports)
@@ -292,6 +301,14 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// settledCard is a compact card whose durable attempt report says its sequence
+// already ended, with the outcome it ended with.
+type settledCard struct {
+	delivered   bool
+	reason      string
+	attemptedAt *libtime.DateTime
 }
 
 // advanceCards advances every approved compact card by at most one step, and
@@ -368,7 +385,7 @@ func (j *compactTrioJob) advanceAuto(
 	ctx context.Context,
 	seen map[string]struct{},
 	cardSessions map[string]struct{},
-	cardSettled map[string]struct{},
+	cardSettled map[string]settledCard,
 ) error {
 	if j.autoBook == nil {
 		return nil
@@ -391,18 +408,8 @@ func (j *compactTrioJob) advanceAuto(
 		if _, byCard := cardSessions[sessionID]; byCard {
 			continue
 		}
-		if _, settled := cardSettled[sessionID]; settled {
-			if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
-				glog.Warningf(
-					"job=compact-trio action=auto_settle_error session=%s error=%v",
-					sessionID,
-					err,
-				)
-			}
-			j.finish(autoCompactProgressKey(sessionID))
-			continue
-		}
-		if err := j.advanceAutoOne(ctx, sessionID); err != nil {
+		settled, hasSettled := cardSettled[sessionID]
+		if err := j.advanceAutoOne(ctx, sessionID, settled, hasSettled); err != nil {
 			return errors.Wrapf(ctx, err, "advance auto compact for session %s failed", sessionID)
 		}
 	}
@@ -420,8 +427,14 @@ func (j *compactTrioJob) advanceAuto(
 }
 
 // advanceAutoOne advances one pending or running auto entry by at most one
-// step, or settles a running entry left behind by a previous process.
-func (j *compactTrioJob) advanceAutoOne(ctx context.Context, sessionID string) error {
+// step, settles a pending entry whose crossing's card already durably ended, or
+// settles a running entry left behind by a previous process.
+func (j *compactTrioJob) advanceAutoOne(
+	ctx context.Context,
+	sessionID string,
+	settled settledCard,
+	hasSettled bool,
+) error {
 	key := autoCompactProgressKey(sessionID)
 	if _, done := j.finished[key]; done {
 		return nil
@@ -431,6 +444,18 @@ func (j *compactTrioJob) advanceAutoOne(ctx context.Context, sessionID string) e
 		return errors.Wrap(ctx, err, "read auto compact state failed")
 	}
 	if !ok {
+		return nil
+	}
+	// ⚠️ Only a PENDING entry (this crossing never started its sequence) can be
+	// settled by a card, and only when the card's attempt is from THIS crossing
+	// (recorded at or after the entry was enqueued): an answered card stays on
+	// the board for up to an hour, and a stale settled card must not settle a
+	// later crossing's entry or a failed card must not read as delivered.
+	if state == AutoCompactPending && hasSettled && j.cardSettledBelongsToEntry(
+		ctx, sessionID, settled,
+	) {
+		j.settlePendingFromCard(ctx, sessionID, settled)
+		j.finish(key)
 		return nil
 	}
 	generation, err := j.autoBook.Generation(ctx, sessionID)
@@ -450,6 +475,60 @@ func (j *compactTrioJob) advanceAutoOne(ctx context.Context, sessionID string) e
 	}
 	j.advance(ctx, j.autoTarget(sessionID, generation))
 	return nil
+}
+
+// settlePendingFromCard settles a pending auto entry from a settled card: a
+// delivered card settles the entry delivered; a failed card settles it failed
+// and marks the notification done (the card path already reported the failure,
+// so no auto failure card is raised).
+func (j *compactTrioJob) settlePendingFromCard(
+	ctx context.Context,
+	sessionID string,
+	settled settledCard,
+) {
+	if settled.delivered {
+		if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
+			glog.Warningf(
+				"job=compact-trio action=auto_settle_error session=%s error=%v",
+				sessionID,
+				err,
+			)
+		}
+		return
+	}
+	if err := j.autoBook.MarkFailed(ctx, sessionID, settled.reason); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=auto_settle_error session=%s error=%v",
+			sessionID,
+			err,
+		)
+		return
+	}
+	if err := j.autoBook.MarkNotified(ctx, sessionID); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=auto_mark_notified_error session=%s error=%v",
+			sessionID,
+			err,
+		)
+	}
+}
+
+// cardSettledBelongsToEntry reports whether the settled card's attempt was
+// recorded at or after the auto entry was enqueued — i.e. the card settled THIS
+// crossing, not an earlier one whose answered card is still on the board.
+func (j *compactTrioJob) cardSettledBelongsToEntry(
+	ctx context.Context,
+	sessionID string,
+	settled settledCard,
+) bool {
+	if settled.attemptedAt == nil {
+		return false
+	}
+	enqueuedAt, err := j.autoBook.EnqueuedAt(ctx, sessionID)
+	if err != nil || enqueuedAt.Time().IsZero() {
+		return false
+	}
+	return !settled.attemptedAt.Time().Before(enqueuedAt.Time())
 }
 
 // autoCompactProgressKey is the progress-map key of one automatic compaction.
@@ -781,15 +860,8 @@ func (j *compactTrioJob) step(
 	// cleared the pending entry in between refuses the send, and a sub-threshold
 	// reading produced by the compaction itself cannot drop the in-flight
 	// sequence (Clear keeps a running entry).
-	if progress.step == 0 && target.onStarted != nil {
-		if err := target.onStarted(ctx); err != nil {
-			glog.Warningf(
-				"job=compact-trio action=start_refused item=%s reason=%v",
-				target.key,
-				err,
-			)
-			return
-		}
+	if !j.startIfNeeded(ctx, target, progress) {
+		return
 	}
 	// ⚠️ The boundary count is read immediately BEFORE `/compact` is sent, so
 	// the wait after it counts only the boundary that command produces.
@@ -845,6 +917,33 @@ func (j *compactTrioJob) step(
 		}
 		j.finish(target.key)
 	}
+}
+
+// startIfNeeded persists the auto path's `running` state before the FIRST
+// command. It reports whether the send may proceed.
+//
+// ⚠️ A persistent MarkStarted error (e.g. a failing book save) must not spin
+// every tick forever: it applies the same idle ceiling as a closed gate.
+func (j *compactTrioJob) startIfNeeded(
+	ctx context.Context,
+	target compactTrioTarget,
+	progress *compactTrioProgress,
+) bool {
+	if progress.step != 0 || target.onStarted == nil {
+		return true
+	}
+	if err := target.onStarted(ctx); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=start_refused item=%s reason=%v",
+			target.key,
+			err,
+		)
+		if j.overdue(progress) {
+			j.giveUp(ctx, target, progress, "start refused: "+err.Error())
+		}
+		return false
+	}
+	return true
 }
 
 // record writes the sequence's terminal outcome to the store.
