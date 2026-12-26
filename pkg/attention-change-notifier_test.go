@@ -156,3 +156,42 @@ var _ = Describe("Attention change notifier", func() {
 		Expect(notifier.Generation()).Should(Equal(uint64(0)))
 	})
 })
+
+// The fanout notifier is what lets a session-record write wake the board
+// stream: the record store subscribes its own stream on the primary and fans
+// Notify to the attention notifier (secondary).
+var _ = Describe("Fanout attention change notifier", func() {
+	It("signals both primary and secondary subscribers and tracks primary's generation", func() {
+		primary := pkg.NewAttentionChangeNotifier()
+		secondary := pkg.NewAttentionChangeNotifier()
+		notifier := pkg.NewFanoutAttentionChangeNotifier(primary, secondary)
+
+		primaryChanges, unsubscribePrimary := primary.Subscribe()
+		defer unsubscribePrimary()
+		secondaryChanges, unsubscribeSecondary := secondary.Subscribe()
+		defer unsubscribeSecondary()
+		fanoutChanges, unsubscribeFanout := notifier.Subscribe()
+		defer unsubscribeFanout()
+
+		notifier.Notify()
+
+		Eventually(primaryChanges).Should(Receive())
+		Eventually(secondaryChanges).Should(Receive())
+		Eventually(fanoutChanges).Should(Receive())
+		Expect(notifier.Generation()).To(Equal(primary.Generation()))
+		Expect(notifier.Generation()).To(Equal(uint64(1)))
+	})
+
+	It("notifies only the primary when no secondary is set", func() {
+		primary := pkg.NewAttentionChangeNotifier()
+		notifier := pkg.NewFanoutAttentionChangeNotifier(primary, nil)
+
+		primaryChanges, unsubscribePrimary := primary.Subscribe()
+		defer unsubscribePrimary()
+
+		notifier.Notify()
+
+		Eventually(primaryChanges).Should(Receive())
+		Expect(notifier.Generation()).To(Equal(uint64(1)))
+	})
+})

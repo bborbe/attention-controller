@@ -63,6 +63,13 @@ func (l scriptedLiveSessions) IsLive(_ context.Context, sessionID string) bool {
 	return l[sessionID]
 }
 
+func (l scriptedLiveSessions) Liveness(ctx context.Context, sessionID string) SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
+}
+
 // floodWorld is one store plus the scripted facts around it.
 type floodWorld struct {
 	ctx    context.Context

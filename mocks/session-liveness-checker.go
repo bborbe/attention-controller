@@ -21,6 +21,18 @@ type SessionLivenessChecker struct {
 	isLiveReturnsOnCall map[int]struct {
 		result1 bool
 	}
+	LivenessStub        func(context.Context, string) pkg.SessionLiveness
+	livenessMutex       sync.RWMutex
+	livenessArgsForCall []struct {
+		arg1 context.Context
+		arg2 string
+	}
+	livenessReturns struct {
+		result1 pkg.SessionLiveness
+	}
+	livenessReturnsOnCall map[int]struct {
+		result1 pkg.SessionLiveness
+	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
@@ -84,6 +96,68 @@ func (fake *SessionLivenessChecker) IsLiveReturnsOnCall(i int, result1 bool) {
 	}
 	fake.isLiveReturnsOnCall[i] = struct {
 		result1 bool
+	}{result1}
+}
+
+func (fake *SessionLivenessChecker) Liveness(arg1 context.Context, arg2 string) pkg.SessionLiveness {
+	fake.livenessMutex.Lock()
+	ret, specificReturn := fake.livenessReturnsOnCall[len(fake.livenessArgsForCall)]
+	fake.livenessArgsForCall = append(fake.livenessArgsForCall, struct {
+		arg1 context.Context
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.LivenessStub
+	fakeReturns := fake.livenessReturns
+	fake.recordInvocation("Liveness", []interface{}{arg1, arg2})
+	fake.livenessMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *SessionLivenessChecker) LivenessCallCount() int {
+	fake.livenessMutex.RLock()
+	defer fake.livenessMutex.RUnlock()
+	return len(fake.livenessArgsForCall)
+}
+
+func (fake *SessionLivenessChecker) LivenessCalls(stub func(context.Context, string) pkg.SessionLiveness) {
+	fake.livenessMutex.Lock()
+	defer fake.livenessMutex.Unlock()
+	fake.LivenessStub = stub
+}
+
+func (fake *SessionLivenessChecker) LivenessArgsForCall(i int) (context.Context, string) {
+	fake.livenessMutex.RLock()
+	defer fake.livenessMutex.RUnlock()
+	argsForCall := fake.livenessArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *SessionLivenessChecker) LivenessReturns(result1 pkg.SessionLiveness) {
+	fake.livenessMutex.Lock()
+	defer fake.livenessMutex.Unlock()
+	fake.LivenessStub = nil
+	fake.livenessReturns = struct {
+		result1 pkg.SessionLiveness
+	}{result1}
+}
+
+func (fake *SessionLivenessChecker) LivenessReturnsOnCall(i int, result1 pkg.SessionLiveness) {
+	fake.livenessMutex.Lock()
+	defer fake.livenessMutex.Unlock()
+	fake.LivenessStub = nil
+	if fake.livenessReturnsOnCall == nil {
+		fake.livenessReturnsOnCall = make(map[int]struct {
+			result1 pkg.SessionLiveness
+		})
+	}
+	fake.livenessReturnsOnCall[i] = struct {
+		result1 pkg.SessionLiveness
 	}{result1}
 }
 

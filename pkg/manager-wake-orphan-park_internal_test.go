@@ -20,6 +20,13 @@ type fakeParkLiveness struct{ live bool }
 
 func (f fakeParkLiveness) IsLive(_ context.Context, _ string) bool { return f.live }
 
+func (f fakeParkLiveness) Liveness(ctx context.Context, sessionID string) SessionLiveness {
+	if f.IsLive(ctx, sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
+}
+
 // newOrphanParkItem seeds one open `park:<sid8>` card — the shape the wake job's
 // re-post mints: a cron producer, an `ack` mechanism, a `park:` dedup key and a
 // `session:` liveness ref.

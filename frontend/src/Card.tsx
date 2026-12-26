@@ -146,6 +146,45 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   const parkHeld = ack && parkCard;
   const view = boardViewOf(item);
   const prov = view.provenance;
+  // A card served from the session record carries its question channel and
+  // kind. Its controls follow the channel (R12): only a permission channel
+  // renders Allow/Deny, a `pane` choice or closer renders the answer form, a
+  // `pane` permission renders the pane notice, and `none` renders no answer
+  // control at all. A card without a channel (an attention-store item) keeps
+  // the pre-record controls.
+  const recordCard = !!view.question_channel;
+  const channel = view.question_channel || "";
+  const questionKind = view.question_kind || "";
+  // A record card with no backing attention-store item cannot be answered or
+  // closed through the store routes, so it offers no answer control.
+  const recordBacked = view.question_backed !== false;
+  const allowDeny = recordCard
+    ? recordBacked &&
+      view.can_release &&
+      (channel === "permission-tool" || channel === "hook-permission") &&
+      (questionKind === "" || questionKind === "permission")
+    : permission && view.can_release;
+  const answerForm = recordCard
+    ? recordBacked && channel === "pane" && questionKind !== "permission"
+    : message;
+  // A held permission card (GateHeld, no live invocation) shows its hold
+  // reason instead of an answer control on every channel, not only `pane`: a
+  // headless park carries `permission-tool` or `none`, and the reason is the
+  // only explanation the card can give. A record card on a non-pane channel
+  // still gets no Allow/Deny while `can_release` is false.
+  const paneNotice = recordCard
+    ? (channel === "pane" && questionKind === "permission") || (permission && !view.can_release)
+    : permission && !view.can_release;
+  // A stale record card that has no answer control has nothing the operator can
+  // act on and no other way off the board. Its store item is hidden, not closed:
+  // the record still holds the question open, so a close would bring the card
+  // back on the next read. An unbacked stale card has no store item at all and
+  // the server omits it from the board.
+  const recordDismissable =
+    recordCard && recordBacked && view.activity === "unknown" && !allowDeny && !answerForm;
+  // Flag, rate, speak and retry POST to the attention-store item; an unbacked
+  // record card has no item, so every one of them would answer 404.
+  const storeControls = !recordCard || recordBacked;
   // The risk the card RENDERS is the server-derived level, which may be raised
   // above the producer's declaration by the production-touching marker and the
   // payload's consequence class (pkg.RiskOf) — so a producer that under-declares
@@ -323,6 +362,16 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
   function cornerX() {
     if (parkCard) {
       void hideCard();
+      return;
+    }
+    // A record card's question is open in the record, so closing the store item
+    // would only bring the card back on the next read. A stale record card with
+    // no answer control offers HIDE instead: the item stays open and the card
+    // leaves the operator board until it is unhidden or the record changes.
+    if (recordCard) {
+      if (recordDismissable) {
+        void hideCard();
+      }
       return;
     }
     if (dimmed) {
@@ -563,32 +612,43 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       data-risk={risk}
       data-blast-radius={blastRadius || undefined}
       data-producer-kind={item.producer_kind}
+      data-question-channel={view.question_channel || undefined}
+      data-question-kind={view.question_kind || undefined}
       data-uncovered={view.uncovered ? "true" : undefined}
       // The same field the board's Hide-flagged filter reads (App.tsx).
       data-flagged={item.flagged_at ? "true" : "false"}
     >
-      {/* Every card carries the corner X. On a park card its act is HIDE, not
-          close — see parkCard above; `data-corner-act` lets a spec tell the two
-          apart without inferring it from the label. */}
-      <button
-        type="button"
-        className="corner-x"
-        data-corner-x
-        data-corner-act={parkCard ? "hide" : undefined}
-        onClick={cornerX}
-        aria-label={
-          parkCard
-            ? "Hide this card from the board (the gate stays open)"
-            : permission && !dimmed
-              ? "Deny this request"
-              : "Hide (handled elsewhere)"
-        }
-      >
-        ✕
-      </button>
+      {/* Every non-record card carries the corner X. On a park card its act is
+          HIDE, not close — see parkCard above; `data-corner-act` lets a spec
+          tell the two apart without inferring it from the label. A live record
+          card has no corner close: its question is still open in the session
+          record, so closing the store item would only make the card reappear.
+          A stale record card with no answer control carries the corner X as a
+          HIDE so it can leave the board. */}
+      {!recordCard || recordDismissable ? (
+        <button
+          type="button"
+          className="corner-x"
+          data-corner-x
+          data-corner-act={parkCard || recordDismissable ? "hide" : undefined}
+          onClick={cornerX}
+          aria-label={
+            recordDismissable
+              ? "Hide this card from the board"
+              : parkCard
+                ? "Hide this card from the board (the gate stays open)"
+                : permission && !dimmed
+                  ? "Deny this request"
+                  : "Hide (handled elsewhere)"
+          }
+        >
+          ✕
+        </button>
+      ) : null}
       {/* No read-aloud control when the server has no tts server configured:
-          its endpoint is unrouted, so the control could only fail. */}
-      {!dimmed && view.speak_enabled ? (
+          its endpoint is unrouted, so the control could only fail; nor on an
+          unbacked record card, whose store item does not exist. */}
+      {!dimmed && storeControls && view.speak_enabled ? (
         <button
           type="button"
           className="speak"
@@ -679,9 +739,17 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
 
       {/* A message card's ask renders inside its answer form, below the
           context, as on the server-rendered board. */}
-      {dimmed || message ? null : <div className="payload card-title">{renderCardText(item.payload)}</div>}
+      {dimmed || answerForm ? null : <div className="payload card-title">{renderCardText(item.payload)}</div>}
 
       {item.context ? <div className="context">{renderCardText(item.context)}</div> : null}
+
+      {/* The record's projected activity: the session's real activity inside
+          the freshness window, or `unknown` when the record is stale. */}
+      {view.activity ? (
+        <div className="activity" data-activity={view.activity}>
+          {view.activity}
+        </div>
+      ) : null}
 
       {/* The consequence class's blast radius, stated on the card even when the
           producer wrote none of its own (pkg.BlastRadiusOf). Empty for a routine
@@ -702,7 +770,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && message ? (
+      {!dimmed && answerForm ? (
         <form
           className="answer"
           data-multi={multi}
@@ -741,7 +809,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </form>
       ) : null}
 
-      {!dimmed ? (
+      {!dimmed && storeControls ? (
         <form className="flag" data-flag-control onSubmit={submitFlag}>
           <input
             className="flag-reason-input"
@@ -760,7 +828,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </form>
       ) : null}
 
-      {item.flag_reason ? (
+      {item.flag_reason && storeControls ? (
         <div className="flag-reason-shown">
           flagged: {item.flag_reason}{" "}
           <button type="button" className="unflag" data-unflag onClick={doUnflag}>
@@ -769,30 +837,32 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      <div className="rate" data-rate-control data-rating={shownRating}>
-        <button
-          type="button"
-          data-rate="up"
-          className={`rate-btn${shownRating === "up" ? " rated" : ""}`}
-          aria-pressed={shownRating === "up"}
-          aria-label="Good card"
-          onClick={() => toggleRating("up")}
-        >
-          👍
-        </button>
-        <button
-          type="button"
-          data-rate="down"
-          className={`rate-btn${shownRating === "down" ? " rated" : ""}`}
-          aria-pressed={shownRating === "down"}
-          aria-label="Should not have reached me"
-          onClick={() => toggleRating("down")}
-        >
-          👎
-        </button>
-      </div>
+      {storeControls ? (
+        <div className="rate" data-rate-control data-rating={shownRating}>
+          <button
+            type="button"
+            data-rate="up"
+            className={`rate-btn${shownRating === "up" ? " rated" : ""}`}
+            aria-pressed={shownRating === "up"}
+            aria-label="Good card"
+            onClick={() => toggleRating("up")}
+          >
+            👍
+          </button>
+          <button
+            type="button"
+            data-rate="down"
+            className={`rate-btn${shownRating === "down" ? " rated" : ""}`}
+            aria-pressed={shownRating === "down"}
+            aria-label="Should not have reached me"
+            onClick={() => toggleRating("down")}
+          >
+            👎
+          </button>
+        </div>
+      ) : null}
 
-      <DeliveryRetry item={item} onChanged={onChanged} />
+      {storeControls ? <DeliveryRetry item={item} onChanged={onChanged} /> : null}
 
       {view.undeliverable ? (
         <div className="delivery-undeliverable">
@@ -811,7 +881,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
         </div>
       ) : null}
 
-      {!dimmed && permission && view.can_release ? (
+      {!dimmed && allowDeny ? (
         <div className="actions">
           <button
             type="button"
@@ -835,7 +905,7 @@ export default function Card({ item, onChanged, onDecide, onClosed }: Props) {
       {/* No live invocation: the board cannot release this prompt, so it offers
           no answer control at all and says where the answer belongs. The jump
           control below carries the link. */}
-      {!dimmed && permission && !view.can_release ? (
+      {!dimmed && paneNotice ? (
         <div className="pane-answer" data-pane-answer>
           {view.gate_hold_reason || "This prompt can only be answered in the pane."}
         </div>

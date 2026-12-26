@@ -1221,7 +1221,13 @@ func (a *application) createHTTPServer(
 		router.Path("/jump/{itemID}").
 			Methods(http.MethodGet, http.MethodHead).
 			Handler(factory.CreateAttentionJumpHandler(store, provenance, activator, panes))
-		if err := a.registerBoardRoutes(ctx, router, deps, provenance, buildIdentity); err != nil {
+		// The session stores are built before the board routes: the board's
+		// session-question cards and its stream render them from the session
+		// records, and the liveness read consults them too.
+		heartbeat, records, window, err := a.registerBoardWithSessionSurfaces(
+			ctx, router, deps, provenance, buildIdentity, notifier, livenessChecker,
+		)
+		if err != nil {
 			return err
 		}
 
@@ -1245,7 +1251,7 @@ func (a *application) createHTTPServer(
 		// The watcher's cycle-duration ingest.
 		//
 		// ⚠️ Registered on THIS router only, deliberately not inside
-		// registerAttentionAPIRoutes — the same reason the heartbeat surface below
+		// registerAttentionAPIRoutes — the same reason the session-record surface
 		// is kept out of it. That function is shared with the cluster-reachable
 		// bearer-token listener, and this endpoint is written by a process on this
 		// host over loopback, once per cycle. Serving it remotely would widen the
@@ -1253,11 +1259,6 @@ func (a *application) createHTTPServer(
 		router.Path("/api/1.0/metrics/watcher-cycle").
 			Methods(http.MethodPost).
 			Handler(factory.CreateAttentionWatcherCycleHandler(boardMetrics))
-
-		heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps.childTokens)
-		if err != nil {
-			return err
-		}
 
 		// The spawn ledger. ⚠️ It shares this process's single BoltDB handle
 		// rather than opening its own: a second handle on the same file is what

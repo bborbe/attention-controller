@@ -579,6 +579,27 @@ type SessionRecordRead struct {
 	Live bool `json:"live"`
 }
 
+// RoutesToOperator reports whether the record's open question is routed to the
+// operator's board rather than to a manager's feed.
+//
+// ⚠️ A record missing `role` or `owner` routes to the operator (R16): absence
+// is not evidence of a manager owner, and the fail-open default keeps the card
+// visible to the operator until the writer fills both fields.
+func (r SessionRecord) RoutesToOperator() bool {
+	if r.Role == "" || r.Owner == "" {
+		return true
+	}
+	return r.Owner == "operator"
+}
+
+// QuestionChannelCarriesPermissionControls reports whether a question channel
+// can release a permission prompt from the board: the wrapper's own permission
+// tool, or a live hook invocation holding the prompt.
+func QuestionChannelCarriesPermissionControls(channel SessionRecordQuestionChannel) bool {
+	return channel == PermissionToolSessionRecordQuestionChannel ||
+		channel == HookPermissionSessionRecordQuestionChannel
+}
+
 // Project derives the read view of a record against the given clock and window.
 //
 // ⚠️ This is where `unknown` is produced, and it is the ONLY place. A stale

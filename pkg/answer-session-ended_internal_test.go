@@ -38,6 +38,13 @@ type sessionEndedLiveness struct {
 
 func (l *sessionEndedLiveness) IsLive(_ context.Context, _ string) bool { return l.live }
 
+func (l *sessionEndedLiveness) Liveness(ctx context.Context, sessionID string) SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
+}
+
 var _ = Describe("a held answer when its session ends", func() {
 	const (
 		sessionEndedID = "11111111-2222-4333-8444-555555555555"
@@ -699,40 +706,43 @@ var _ = Describe("a held answer when its session ends", func() {
 		},
 	)
 
-	It("keeps a held card of a live session that never ended open for the Stop-hook pointer and closes it at the 2 h fallback", func() {
-		// The session stayed alive, its question ended in the session, the
-		// operator's board answer is still held. The Stop-hook pointer delivers it
-		// at the turn boundary, so the card stays open; with no hook ever claiming
-		// it, the 2 h pointer fallback closes it failed_closed with one notice.
-		item := answerCard(pushCard("never-ended-1"))
-		live.live = true
-		clock.SetNow(at(3 * time.Minute))
-		neverEndedJob := &questionReconcileJob{
-			store: store,
-			questionEnded: scriptedQuestionEnded{
-				reason: QuestionCancelledCloseReason,
-				ended:  true,
-			},
-			clock:    clock,
-			interval: QuestionReconcileDefaultInterval,
-			liveness: live,
-		}
-		neverEndedJob.cycle(ctx)
+	It(
+		"keeps a held card of a live session that never ended open for the Stop-hook pointer and closes it at the 2 h fallback",
+		func() {
+			// The session stayed alive, its question ended in the session, the
+			// operator's board answer is still held. The Stop-hook pointer delivers it
+			// at the turn boundary, so the card stays open; with no hook ever claiming
+			// it, the 2 h pointer fallback closes it failed_closed with one notice.
+			item := answerCard(pushCard("never-ended-1"))
+			live.live = true
+			clock.SetNow(at(3 * time.Minute))
+			neverEndedJob := &questionReconcileJob{
+				store: store,
+				questionEnded: scriptedQuestionEnded{
+					reason: QuestionCancelledCloseReason,
+					ended:  true,
+				},
+				clock:    clock,
+				interval: QuestionReconcileDefaultInterval,
+				liveness: live,
+			}
+			neverEndedJob.cycle(ctx)
 
-		got, err := store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(OpenState),
-			"the pointer route delivers the held answer at the turn boundary")
-		Expect(notices()).To(BeEmpty())
+			got, err := store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(OpenState),
+				"the pointer route delivers the held answer at the turn boundary")
+			Expect(notices()).To(BeEmpty())
 
-		clock.SetNow(at(2*time.Hour + 6*time.Minute))
-		neverEndedJob.cycle(ctx)
-		got, err = store.Get(ctx, item.ItemID)
-		Expect(err).To(BeNil())
-		Expect(got.State).To(Equal(ClosedState))
-		Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
-		Expect(notices()).To(HaveLen(1))
-	})
+			clock.SetNow(at(2*time.Hour + 6*time.Minute))
+			neverEndedJob.cycle(ctx)
+			got, err = store.Get(ctx, item.ItemID)
+			Expect(err).To(BeNil())
+			Expect(got.State).To(Equal(ClosedState))
+			Expect(got.AnswerDelivery).To(Equal(FailedClosedAnswerDelivery))
+			Expect(notices()).To(HaveLen(1))
+		},
+	)
 
 	It(
 		"keeps a held card of a live session that never ended open for the Stop-hook pointer and closes it at the 2 h fallback",
@@ -770,7 +780,9 @@ var _ = Describe("a held answer when its session ends", func() {
 			Expect(err).To(BeNil())
 			Expect(got.State).To(Equal(OpenState),
 				"the turn that ended the question is exactly when the Stop-hook pointer runs")
-			Expect(notices()).To(BeEmpty(), "nothing is lost while the pointer route can deliver it")
+			Expect(
+				notices(),
+			).To(BeEmpty(), "nothing is lost while the pointer route can deliver it")
 
 			// Past the 2 h pointer fallback no hook claimed it: close failed_closed.
 			// The record is refreshed so it is fresh at the second cycle.

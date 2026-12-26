@@ -255,6 +255,13 @@ func (l *switchableLiveness) IsLive(_ context.Context, _ string) bool {
 	return l.live
 }
 
+func (l *switchableLiveness) Liveness(ctx context.Context, sessionID string) pkg.SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return pkg.LiveSessionLiveness
+	}
+	return pkg.ExitedSessionLiveness
+}
+
 var _ = Describe("AutoCompactSink", func() {
 	var ctx context.Context
 	var book *pkg.AutoCompactBook

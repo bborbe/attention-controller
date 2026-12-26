@@ -52,6 +52,16 @@ func (c *countingSessionLiveness) IsLive(ctx context.Context, sessionID string) 
 	return c.checker.IsLive(ctx, sessionID)
 }
 
+func (c *countingSessionLiveness) Liveness(
+	ctx context.Context,
+	sessionID string,
+) pkg.SessionLiveness {
+	if c.IsLive(ctx, sessionID) {
+		return pkg.LiveSessionLiveness
+	}
+	return pkg.ExitedSessionLiveness
+}
+
 // LiveSessions counts one consult and delegates to the real checker.
 func (c *countingSessionLiveness) LiveSessions(ctx context.Context) (pkg.SessionIDs, bool) {
 	c.consults++
