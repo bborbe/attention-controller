@@ -8,9 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.182.3
+## Unreleased
 
 - fix: **the whole dtach socket lookup — session-registry read included — runs under one 750 ms budget, and a lookup for a known session reads only that session's registry file.** `dtachLookupTimeout` (was 1 s) now bounds the registry lookup and every single-pid `ps` read together: the context is created at `DtachSocketLookup` entry and passed to both, and the registry read runs on a background runner so a stalled registry read returns `lookup-failed` at the budget instead of holding the lookup past it (the 24 h window after v0.180.9 read 42 of 1,411 lookups over 1 s, 1004–2245 ms). `sessionRegistryCache` now indexes sessionID → registry file on the scan that finds a session, so a lookup for a known session stats and re-reads only that one file (150 changed registry files: 3.6 ms → one file read; the unchanged 150-file scan still costs 0.28 ms). Tests: `pkg/dtach-lookup-budget_internal_test.go` (blocked registry read + blocked `ps` returns `lookup-failed` inside the 750 ms budget; N changed registry files with the target file last records exactly one file read; index dropped on a reused pid). Change set: `pkg/dtach-delivery.go`, `pkg/pane-text-writer.go`, `pkg/dtach-lookup-budget_internal_test.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: a49c934d-d0b1-4a6e-b30b-0ca3bde61cbf
+
+## v0.182.3
 
 - fix: **a composer draft or placeholder the Claude Code v2.1.357 TUI draws with cursor-column escapes (`ESC[<n>G`) reads with its spaces restored, so a detached dtach socket delivery recognises its own typed line and a fresh idle session is not refused as holding foreign text.** `splitPaneText` now pads the gap a horizontal cursor move (`ESC[<n>G` CHA, `ESC[<n>C` CUF) skips over with spaces on both the visible and faint-free rows instead of dropping the escape and concatenating the words (`Operatoranswer,viaattentionboard:yes[…]`), and the idle placeholder `Try "edit <filepath> to…"` captured on v2.1.357 is recognised as a placeholder. Tests: `pkg/pane-text-writer_observe_test.go` (live draft, placeholder and wrapped-draft captures; `composerHoldsLine` true on the restored draft). Change set: `pkg/pane-text-writer.go`, `pkg/pane-text-writer_observe_test.go`, `CHANGELOG.md`. Task: 74a6a12f-2d5b-4555-87e7-8f33cb0bc8bd
 
