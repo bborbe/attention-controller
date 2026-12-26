@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.185.0
 
 - fix: **the Go e2e spec `closes a held permission card from its corner X` no longer races the delivery arm.** The close is refused 409 `HELD_CARD_NEVER_ATTEMPTED` until a delivery arm has looked at the answer (the operator's 2026-12-13 ruling, `heldCloseAllowed`), and with an aligned gate the arm delivered within a tick and settled the card `answered` before the click — on master `96fe092b` the close landed 76 ms before the delivery and the suite failed (70 passed, 1 failed, the card left `answered`). The spec now pushes the card with a gate the wrapper stub never reports, so the arm records a `retried` attempt and the card stays held; it waits for that attempt (`retrying`) and then clicks the corner X, which closes the held card `closed` with the answer kept. Change set: `e2e/board_test.go`, `CHANGELOG.md`. Task: ec5553eb-cd19-4cef-92c1-aa3c731e8052
 
