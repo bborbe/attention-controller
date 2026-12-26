@@ -1056,7 +1056,7 @@ var _ = Describe("auto compact", func() {
 		state, ok, err := book.State(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeTrue())
-		Expect(state).To(Equal(pkg.AutoCompactPending), "the failed settlement left the entry pending")
+		Expect(state).To(Equal(pkg.AutoCompactRunning), "the failed settlement left the claimed entry running")
 
 		// The card stays held, so the next tick retries the settlement and sends
 		// nothing again — the pending entry cannot outlive the card.
@@ -1103,5 +1103,86 @@ var _ = Describe("auto compact", func() {
 		Expect(store.PushCallCount()).To(Equal(1), "the failed crossing raises its failure card")
 		_, request := store.PushArgsForCall(0)
 		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
+	})
+
+	It("TestAutoCompactCardKeepsTheAutoEntryThroughAReArmAndRaisesTheFailureCard", func() {
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		// The card's first command claims the pending entry as running.
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactRunning), "the card claimed the pending entry")
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+		// /compact drops the token count below the threshold: the crossing re-arms.
+		// The claimed entry must survive the Clear.
+		writeState(sessionID, 100000)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		state, ok, err = book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactRunning), "the re-arm did not clear the claimed entry")
+
+		// post-compact is blocked (composer busy) past the boundary ceiling: the
+		// card sequence fails and its SC4 failure card is raised.
+		writer.composer = pkg.ComposerBusy
+		now = now.Add(pkg.CompactTrioBoundaryCeiling + stdtime.Second)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		state, ok, err = book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactFailed))
+		Expect(store.PushCallCount()).To(Equal(1), "the failed card raises the SC4 failure card")
+		_, request := store.PushArgsForCall(0)
+		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
+	})
+
+	It("TestAutoCompactFailedEntryIsNotWedgedWithoutAFailureNotifier", func() {
+		noNotifier := pkg.NewCompactTrioJob(
+			store,
+			carrier,
+			writer,
+			transcripts,
+			pkg.CompactTrioInterval,
+			clock,
+			pkg.WithCompactTrioAutoBook(book),
+			pkg.WithCompactTrioSessionRecords(
+				records,
+				pkg.NewSessionRecordProjector(clock, libtime.Duration(stdtime.Hour)),
+			),
+		)
+		carrier.verdict = pkg.DeliveryNoPane
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(noNotifier.AdvanceOnce(ctx)).To(Succeed())
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactFailed))
+		Expect(store.PushCallCount()).To(Equal(0), "no notifier, no card")
+
+		Expect(book.Clear(ctx, sessionID)).To(Succeed())
+		_, ok, err = book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse(), "a failed entry without a notifier is not wedged")
 	})
 })

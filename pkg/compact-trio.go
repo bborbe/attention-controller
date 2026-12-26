@@ -155,6 +155,7 @@ func NewCompactTrioJob(
 		currentDateTimeGetter: currentDateTimeGetter,
 		progress:              map[string]*compactTrioProgress{},
 		finished:              map[string]struct{}{},
+		claimed:               map[string]string{},
 	}
 	for _, option := range options {
 		if option != nil {
@@ -195,6 +196,11 @@ type compactTrioJob struct {
 	// A card that leaves the board — or an auto entry that leaves the pending
 	// set — is dropped from both maps.
 	finished map[string]struct{}
+	// claimed names the auto-compact entry a card target took over by marking it
+	// running before the card's first command, keyed by session id → the card's
+	// progress key. The claimed entry is the card's own, not an automatic
+	// sequence's, so the overlap guard must not settle the card delivered.
+	claimed map[string]string
 }
 
 // compactTrioProgress is one card's position in the sequence.
@@ -290,9 +296,15 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 	if err := j.advanceAuto(ctx, seen, cardSessions, cardSettled); err != nil {
 		return err
 	}
-	// A card that left the board — or an auto entry that left the pending set —
-	// is finished, closed elsewhere, or answered by another arm: its sequence is
-	// over and its state must not outlive it.
+	j.pruneState(seen)
+	return nil
+}
+
+// pruneState drops the per-target state of targets that left the board or the
+// pending set this pass: a card that left the board — or an auto entry that
+// left the pending set — is finished, closed elsewhere, or answered by another
+// arm, so its sequence is over and its state must not outlive it.
+func (j *compactTrioJob) pruneState(seen map[string]struct{}) {
 	for id := range j.progress {
 		if _, ok := seen[id]; !ok {
 			delete(j.progress, id)
@@ -303,7 +315,11 @@ func (j *compactTrioJob) AdvanceOnce(ctx context.Context) error {
 			delete(j.finished, id)
 		}
 	}
-	return nil
+	for session, key := range j.claimed {
+		if _, ok := seen[key]; !ok {
+			delete(j.claimed, session)
+		}
+	}
 }
 
 // settledCard is a compact card whose durable attempt report says its sequence
@@ -354,7 +370,9 @@ func (j *compactTrioJob) advanceCards(
 		// flight, or has settled delivered, owns the session — an approved card
 		// must not start a second trio that would compact the session twice. The
 		// card is settled delivered instead, so it never re-runs later.
-		if j.autoSequenceOwns(ctx, target.sessionID) {
+		// ⚠️ A running entry THIS card claimed (claimAutoEntry) is the card's own
+		// sequence, not an automatic one: do not settle the card delivered.
+		if j.claimed[target.sessionID] != key && j.autoSequenceOwns(ctx, target.sessionID) {
 			glog.V(2).Infof(
 				"job=compact-trio action=card_settled_by_auto item=%s session=%s",
 				item.ItemID,
@@ -694,6 +712,14 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 		key:         string(item.ItemID),
 		sessionID:   sessionID,
 		storeItemID: string(item.ItemID),
+		// ⚠️ Before the card's first command, a pending auto entry for the session
+		// is claimed as running: the card's own /compact drops the token count
+		// below the threshold, and a sub-threshold re-arm CLEARS a pending entry
+		// mid-card-sequence — losing the entry a later card failure must settle,
+		// so the SC4 failure card would be dropped. Running entries survive Clear.
+		onStarted: func(ctx context.Context) error {
+			return j.claimAutoEntry(ctx, sessionID, string(item.ItemID))
+		},
 		onDelivered: func(ctx context.Context) error {
 			// ⚠️ Settle the pending auto entry FIRST and propagate a failed write:
 			// settleHeld below closes the card off the board, so a swallowed
@@ -729,6 +755,16 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 // open, so a retry cannot mint a second card.
 func (j *compactTrioJob) notifyFailure(ctx context.Context, sessionID, reason string) {
 	if j.failureNotifier == nil {
+		// ⚠️ Without a notifier the failure card cannot be pushed: mark the entry
+		// notified so it is not wedged in UnnotifiedFailures (and kept by Clear)
+		// forever. Production always wires a notifier.
+		if err := j.autoBook.MarkNotified(ctx, sessionID); err != nil {
+			glog.Warningf(
+				"job=compact-trio action=auto_mark_notified_error session=%s error=%v",
+				sessionID,
+				err,
+			)
+		}
 		return
 	}
 	if err := j.failureNotifier.Notify(ctx, sessionID, reason); err != nil {
@@ -1258,6 +1294,33 @@ func (j *compactTrioJob) progressOf(key string) *compactTrioProgress {
 func (j *compactTrioJob) finish(key string) {
 	delete(j.progress, key)
 	j.finished[key] = struct{}{}
+	for session, claimedBy := range j.claimed {
+		if claimedBy == key {
+			delete(j.claimed, session)
+		}
+	}
+}
+
+// claimAutoEntry marks a pending auto entry as running for a card-driven
+// sequence, so the entry survives a sub-threshold re-arm while the card runs and
+// can still be settled by the card's outcome. A missing or non-pending entry is
+// a no-op; a failed write is returned so the card does not send.
+func (j *compactTrioJob) claimAutoEntry(ctx context.Context, sessionID, key string) error {
+	if j.autoBook == nil {
+		return nil
+	}
+	state, ok, err := j.autoBook.State(ctx, sessionID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact state failed")
+	}
+	if !ok || state != AutoCompactPending {
+		return nil
+	}
+	if err := j.autoBook.MarkStarted(ctx, sessionID); err != nil {
+		return errors.Wrap(ctx, err, "claim auto compact entry for card failed")
+	}
+	j.claimed[sessionID] = key
+	return nil
 }
 
 // Compile-time guard: the job must satisfy its own interface.
