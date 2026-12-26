@@ -47,6 +47,7 @@ import (
 	"syscall"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
@@ -131,6 +132,7 @@ type storeClient interface {
 		outcome pkg.DeliveryOutcome,
 		reason string,
 		targetSession string,
+		expectedAnsweredAt *libtime.DateTime,
 	) error
 }
 
@@ -253,6 +255,7 @@ func run(ctx context.Context, opts hookOptions) error {
 	case resultDeliver:
 		if err := recordAttempt(
 			ctx, opts, item.ItemID, pkg.DeliveredOutcome, "", input.SessionID,
+			result.answeredAt,
 		); err != nil {
 			glog.Warningf("menu-answer-hook: record delivered attempt failed: %v", err)
 		}
@@ -266,6 +269,7 @@ func run(ctx context.Context, opts hookOptions) error {
 	case resultRefuse:
 		_ = recordAttempt(
 			ctx, opts, item.ItemID, pkg.FailedOutcome, result.reason, input.SessionID,
+			nil,
 		)
 		watchdog.stop()
 		fmt.Fprintln(opts.Stderr, "menu-answer-hook: "+result.reason)
@@ -349,9 +353,10 @@ const (
 
 // answerResult is waitForAnswer's verdict.
 type answerResult struct {
-	kind    resultKind
-	answers map[string]string
-	reason  string
+	kind       resultKind
+	answers    map[string]string
+	reason     string
+	answeredAt *libtime.DateTime
 }
 
 // waitAbandon reports why the hook must stop waiting (empty when it continues).
@@ -635,7 +640,7 @@ func answerFromCard(item *pkg.Item, input hookInput) (answerResult, bool) {
 	if reason != "" {
 		return answerResult{kind: resultRefuse, reason: reason}, true
 	}
-	return answerResult{kind: resultDeliver, answers: answers}, true
+	return answerResult{kind: resultDeliver, answers: answers, answeredAt: item.AnsweredAt}, true
 }
 
 // cardAnswer returns the card's answer, single- or multi-question shape.
@@ -762,6 +767,7 @@ func recordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
 ) error {
 	timeout := opts.BoardCallTimeout
 	if timeout <= 0 {
@@ -776,6 +782,7 @@ func recordAttempt(
 		outcome,
 		reason,
 		targetSession,
+		expectedAnsweredAt,
 	)
 }
 
@@ -893,13 +900,18 @@ func (c *httpStoreClient) RecordAttempt(
 	outcome pkg.DeliveryOutcome,
 	reason string,
 	targetSession string,
+	expectedAnsweredAt *libtime.DateTime,
 ) error {
-	payload, err := json.Marshal(map[string]string{
+	body := map[string]any{
 		"carrier":        carrier,
 		"outcome":        outcome.String(),
 		"reason":         reason,
 		"target_session": targetSession,
-	})
+	}
+	if expectedAnsweredAt != nil {
+		body["expected_answered_at"] = expectedAnsweredAt
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}

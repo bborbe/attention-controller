@@ -24,6 +24,11 @@ const (
 	ConditionalReceiptHonored = "honored"
 )
 
+// menuAnswerHookCarrier is the delivery arm whose delivered attempt settles the
+// card: it records its delivery through the attempt route and does not call
+// SettleAnswer itself. Other carriers keep their own settle step.
+const menuAnswerHookCarrier = "supervisor:menu-answer-hook"
+
 // RecordAttempt stores what an attempting arm observed about one item's answer.
 //
 // ⚠️ It is called by the arm that ATTEMPTS delivery, never by the arm that
@@ -231,10 +236,41 @@ func (a *attentionStore) recordAttemptTx(
 	if err := a.recordStageDeltaDelivered(ctx, tx, *item, *attempt, existing); err != nil {
 		return err
 	}
+	if attempt.Outcome == DeliveredOutcome &&
+		attempt.Carrier == menuAnswerHookCarrier &&
+		expectedAnsweredAt != nil {
+		if err := a.settleDeliveredAttempt(ctx, tx, item); err != nil {
+			return err
+		}
+	}
 	if err := a.attempts.Add(ctx, tx, itemID.String(), *attempt); err != nil {
 		return errors.Wrap(ctx, err, "add delivery attempt failed")
 	}
 	return nil
+}
+
+// settleDeliveredAttempt settles a held answer when a delivered attempt is
+// recorded for its current answer generation.
+//
+// ⚠️ The menu-answer hook records its delivered attempt through the attempt
+// route and does not call SettleAnswer itself; without this settle the card
+// stayed open with answer_delivery unset, and a delivered attempt stopped the
+// watcher, the question-ended close and the fallback from touching it again.
+func (a *attentionStore) settleDeliveredAttempt(
+	ctx context.Context,
+	tx libkv.Tx,
+	item *Item,
+) error {
+	if item.State != OpenState && item.State != AnsweredState {
+		return nil
+	}
+	if item.AnsweredAt == nil {
+		return nil
+	}
+	if err := a.settleAnswerItem(ctx, tx, item); err != nil {
+		return err
+	}
+	return a.markPendingDeliveryDeliveredTx(ctx, tx, item.ItemID)
 }
 
 // validateFailedAttempt refuses a `failed` outcome with no reason.
