@@ -8,9 +8,11 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## v0.185.0
+## Unreleased
 
 - fix: **the Go e2e spec `closes a held permission card from its corner X` no longer races the delivery arm.** The close is refused 409 `HELD_CARD_NEVER_ATTEMPTED` until a delivery arm has looked at the answer (the operator's 2026-12-13 ruling, `heldCloseAllowed`), and with an aligned gate the arm delivered within a tick and settled the card `answered` before the click — on master `96fe092b` the close landed 76 ms before the delivery and the suite failed (70 passed, 1 failed, the card left `answered`). The spec now pushes the card with a gate the wrapper stub never reports, so the arm records a `retried` attempt and the card stays held; it waits for that attempt (`retrying`) and then clicks the corner X, which closes the held card `closed` with the answer kept. Change set: `e2e/board_test.go`, `CHANGELOG.md`. Task: ec5553eb-cd19-4cef-92c1-aa3c731e8052
+
+## v0.185.0
 
 - fix: **an answer to a session the ledger records as `headless` whose transcript's last `entrypoint` is `cli` (spawned headless, later opened as a tab, tab now ended) is delivered through the headless path instead of refused.** The ledger's `mode` is the spawn fact and the transcript's last entrypoint is not a resume veto: `CanResume` reads the ledger row (`mode: headless`) and the wrapper's live-elsewhere `reserve()` (409) only, and a tab-origin headless session is resumed after the tab ends and the answer delivered exactly once. The `TranscriptEntrypointReader` interface, its option and mock, and the transcript reader's `LastEntrypoint` were removed. A dead tab session whose ledger says `interactive` keeps its refusal and a session live elsewhere is never resumed twice (both held by tests). Tests: `pkg/headless-ledger-resume_test.go`. Change set: `pkg/headless-answer.go`, `pkg/transcript-reader.go`, `attention_watcher_delivery_wiring.go`, `probe_mode_wiring.go`, `docs/attention-item-timeline.md`, `pkg/headless-answer_test.go`, `pkg/headless-ledger-resume_test.go`, `pkg/headless-resume-evidence_test.go`, `pkg/pane-carrier_internal_test.go`, `pkg/transcript-reader_internal_test.go`, `mocks/transcript-entrypoint-reader.go`, `CHANGELOG.md`. Task: 301bea14-2617-4ee1-a78e-5a194962751f
 
