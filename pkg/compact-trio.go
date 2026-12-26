@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -343,30 +344,43 @@ func (j *compactTrioJob) advanceAuto(
 		if _, byCard := cardSessions[sessionID]; byCard {
 			continue
 		}
-		key := autoCompactProgressKey(sessionID)
-		if _, done := j.finished[key]; done {
-			continue
+		if err := j.advanceAutoOne(ctx, sessionID); err != nil {
+			return err
 		}
-		state, ok, err := j.autoBook.State(ctx, sessionID)
-		if err != nil {
-			return errors.Wrap(ctx, err, "read auto compact state failed")
-		}
-		if !ok {
-			continue
-		}
-		if state == AutoCompactRunning {
-			if _, inFlight := j.progress[key]; !inFlight {
-				// Started by a previous process: do not re-run the sequence from
-				// step 0 (a second /compact); report it and stop.
-				j.autoTarget(sessionID).fail(
-					ctx, "interrupted by a controller restart after the sequence started",
-				)
-				j.finish(key)
-				continue
-			}
-		}
-		j.advance(ctx, j.autoTarget(sessionID))
 	}
+	return nil
+}
+
+// advanceAutoOne advances one pending or running auto entry by at most one
+// step, or settles a running entry left behind by a previous process.
+func (j *compactTrioJob) advanceAutoOne(ctx context.Context, sessionID string) error {
+	key := autoCompactProgressKey(sessionID)
+	if _, done := j.finished[key]; done {
+		return nil
+	}
+	state, ok, err := j.autoBook.State(ctx, sessionID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact state failed")
+	}
+	if !ok {
+		return nil
+	}
+	generation, err := j.autoBook.Generation(ctx, sessionID)
+	if err != nil {
+		return errors.Wrap(ctx, err, "read auto compact generation failed")
+	}
+	if state == AutoCompactRunning {
+		if _, inFlight := j.progress[key]; !inFlight {
+			// Started by a previous process: do not re-run the sequence from
+			// step 0 (a second /compact); report it and stop.
+			j.autoTarget(sessionID, generation).fail(
+				ctx, "interrupted by a controller restart after the sequence started",
+			)
+			j.finish(key)
+			return nil
+		}
+	}
+	j.advance(ctx, j.autoTarget(sessionID, generation))
 	return nil
 }
 
@@ -384,8 +398,8 @@ type compactTrioTarget struct {
 	// sessionID is the session the commands are typed into.
 	sessionID string
 	// storeItemID is the delivery marker the carrier carries. For an automatic
-	// compaction it is the progress key: no card exists, so it names nothing on
-	// the board.
+	// compaction it is `auto:<session>:<generation>` — unique per crossing, so a
+	// leftover submit-intent from an earlier crossing cannot match this one.
 	storeItemID string
 	// failOnUnreachable reports whether a NoPane/Refuse verdict is a terminal
 	// failure that calls onFailed. The card path leaves it false so a temporarily
@@ -425,11 +439,44 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 			// that typed the sequence. Without this the compacted card would sit
 			// open and be reopened at the delivery bound.
 			j.settleHeld(ctx, item)
+			// A pending auto entry for the same session is settled too, so the
+			// auto path cannot start a second compaction once the card's sequence
+			// finishes.
+			j.settleAutoEntry(ctx, sessionID, DeliveredOutcome, "")
 		},
 		onFailed: func(ctx context.Context, reason string) {
 			j.record(ctx, item, FailedOutcome, reason, sessionID)
+			j.settleAutoEntry(ctx, sessionID, FailedOutcome, reason)
 		},
 	}, true
+}
+
+// settleAutoEntry settles the session's auto-book entry from a card-driven
+// sequence, so a card compaction and an auto crossing for the same session
+// cannot compact it twice.
+func (j *compactTrioJob) settleAutoEntry(
+	ctx context.Context,
+	sessionID string,
+	outcome DeliveryOutcome,
+	reason string,
+) {
+	if j.autoBook == nil {
+		return
+	}
+	var err error
+	if outcome == DeliveredOutcome {
+		err = j.autoBook.MarkDelivered(ctx, sessionID)
+	} else {
+		err = j.autoBook.MarkFailed(ctx, sessionID, reason)
+	}
+	if err != nil {
+		glog.Warningf(
+			"job=compact-trio action=auto_settle_error session=%s outcome=%s error=%v",
+			sessionID,
+			outcome,
+			err,
+		)
+	}
 }
 
 // autoTarget builds the target for a crossing's automatic compaction.
@@ -437,8 +484,14 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 // ⚠️ `failOnUnreachable` is true here: a pane-less or refused session cannot be
 // compacted automatically, and SC4 wants that failure reported once to the
 // owning manager instead of retried in silence.
-func (j *compactTrioJob) autoTarget(sessionID string) compactTrioTarget {
+//
+// ⚠️ The carrier key (`storeItemID`) carries the crossing's generation, so each
+// sequence has its own durable submit-intent key: a leftover intent from an
+// earlier failed crossing can never make this crossing's first command read as
+// already delivered at the old transcript offset.
+func (j *compactTrioJob) autoTarget(sessionID string, generation int) compactTrioTarget {
 	key := autoCompactProgressKey(sessionID)
+	storeItemID := fmt.Sprintf("auto:%s:%d", sessionID, generation)
 	fail := func(ctx context.Context, reason string) {
 		if err := j.autoBook.MarkFailed(ctx, sessionID, reason); err != nil {
 			glog.Warningf(
@@ -461,7 +514,7 @@ func (j *compactTrioJob) autoTarget(sessionID string) compactTrioTarget {
 	return compactTrioTarget{
 		key:               key,
 		sessionID:         sessionID,
-		storeItemID:       key,
+		storeItemID:       storeItemID,
 		failOnUnreachable: true,
 		onStarted: func(ctx context.Context) error {
 			return j.autoBook.MarkStarted(ctx, sessionID)

@@ -19,16 +19,6 @@ import (
 	"github.com/bborbe/attention-controller/pkg"
 )
 
-// autoCompactLiveness scripts per-session liveness for the crossing job and the
-// failure notifier.
-type autoCompactLiveness struct {
-	live map[string]bool
-}
-
-func (l *autoCompactLiveness) IsLive(_ context.Context, sessionID string) bool {
-	return l.live[sessionID]
-}
-
 // autoCompactSubject is one session's scripted structural subject.
 type autoCompactSubject struct {
 	goal  string
@@ -96,7 +86,8 @@ var _ = Describe("auto compact", func() {
 		bookPath       string
 		book           *pkg.AutoCompactBook
 		scope          *autoCompactScope
-		liveness       *autoCompactLiveness
+		live           map[string]bool
+		liveness       *mocks.SessionLivenessChecker
 		now            stdtime.Time
 		clock          libtime.CurrentDateTimeGetter
 		crossing       pkg.ContextCrossingJob
@@ -119,9 +110,10 @@ var _ = Describe("auto compact", func() {
 		).To(Succeed())
 	}
 
-	// newCompactJob builds a compact job over the shared book — a second call
-	// after a spec has run is a controller restart.
-	newCompactJob := func() pkg.CompactTrioJob {
+	// newCompactJob builds a compact job over the given book. The first job uses
+	// the shared in-memory book; a restarted job is built over a FRESH book
+	// reloaded from disk, the way the controller constructs it after a restart.
+	newCompactJobWithBook := func(b *pkg.AutoCompactBook) pkg.CompactTrioJob {
 		return pkg.NewCompactTrioJob(
 			store,
 			carrier,
@@ -129,7 +121,7 @@ var _ = Describe("auto compact", func() {
 			transcripts,
 			pkg.CompactTrioInterval,
 			clock,
-			pkg.WithCompactTrioAutoBook(book),
+			pkg.WithCompactTrioAutoBook(b),
 			pkg.WithCompactTrioSessionRecords(
 				records,
 				pkg.NewSessionRecordProjector(clock, libtime.Duration(stdtime.Hour)),
@@ -138,6 +130,12 @@ var _ = Describe("auto compact", func() {
 				pkg.NewStoreAutoCompactFailureNotifier(store, scope, liveness),
 			),
 		)
+	}
+	newCompactJob := func() pkg.CompactTrioJob {
+		return newCompactJobWithBook(book)
+	}
+	restartedCompactJob := func() pkg.CompactTrioJob {
+		return newCompactJobWithBook(pkg.NewAutoCompactBook(bookPath))
 	}
 
 	// driveTrio runs the three commands to delivery, advancing the clock past
@@ -183,7 +181,11 @@ var _ = Describe("auto compact", func() {
 			subjects:    map[string]autoCompactSubject{},
 			topicOwners: map[string]string{},
 		}
-		liveness = &autoCompactLiveness{live: map[string]bool{sessionID: true}}
+		live = map[string]bool{sessionID: true}
+		liveness = &mocks.SessionLivenessChecker{}
+		liveness.IsLiveCalls(func(_ context.Context, id string) bool {
+			return live[id]
+		})
 
 		crossing = pkg.NewContextCrossingJob(
 			contextDir,
@@ -269,7 +271,7 @@ var _ = Describe("auto compact", func() {
 		driveTrio(job)
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 
-		restarted := newCompactJob()
+		restarted := restartedCompactJob()
 		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "no second run after a restart")
@@ -280,7 +282,7 @@ var _ = Describe("auto compact", func() {
 		func() {
 			scope.goalOwners[sessionID] = "mgr-1"
 			scope.subjects[sessionID] = autoCompactSubject{goal: "Goal A"}
-			liveness.live["mgr-1"] = true
+			live["mgr-1"] = true
 			carrier.verdict = pkg.DeliveryNoPane
 
 			Expect(crossing.ScanOnce(ctx)).To(Succeed())
@@ -311,7 +313,7 @@ var _ = Describe("auto compact", func() {
 	It("TestAutoCompactFailureCardsTheLiveTopicManagerWhenNoGoalManagerIsLive", func() {
 		scope.subjects[sessionID] = autoCompactSubject{goal: "Goal A", topic: "Topic A"}
 		scope.topicOwners["Topic A"] = "mgr-topic"
-		liveness.live["mgr-topic"] = true
+		live["mgr-topic"] = true
 		carrier.verdict = pkg.DeliveryNoPane
 
 		Expect(crossing.ScanOnce(ctx)).To(Succeed())
@@ -389,7 +391,7 @@ var _ = Describe("auto compact", func() {
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
 
-		restarted := newCompactJob()
+		restarted := restartedCompactJob()
 		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "no second prepare-compact")
 
@@ -446,5 +448,76 @@ var _ = Describe("auto compact", func() {
 		_, ok, err := book.State(ctx, "sid-a")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeFalse())
+	})
+
+	It("TestAutoCompactCarrierKeyIsUniquePerCrossing", func() {
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		driveTrio(job)
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+
+		// The sub-threshold reading clears the delivered entry; a later crossing
+		// enqueues a fresh generation. One compact tick with the entry cleared
+		// drops the in-memory finished guard (as the 2 s job tick does in
+		// production before the next crossing arrives).
+		writeState(sessionID, 100000)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		writeState(sessionID, 600000)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // /compact
+		now = now.Add(pkg.CompactTrioQuiet)
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // post-compact
+		Expect(carrier.sent).To(HaveLen(6))
+
+		// The carrier key of the second crossing differs from the first's, so a
+		// stale submit-intent from the first cannot match the second.
+		Expect(carrier.itemIDs[0]).NotTo(Equal(carrier.itemIDs[3]))
+	})
+
+	It("TestAutoCompactCardOverlapIsOwnedByTheCardSequence", func() {
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		// Tick 1: the approved card owns the session; the auto entry is skipped.
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:2]))
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+
+		// The card's delivery settled the auto entry: no second trio on a later tick.
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 	})
 })

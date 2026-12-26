@@ -51,6 +51,11 @@ const (
 type autoCompactEntry struct {
 	State  AutoCompactState `json:"state"`
 	Reason string           `json:"reason,omitempty"`
+	// Generation is unique per crossing (a monotonically increasing counter the
+	// book persists). The compact job uses it to give each sequence its own
+	// carrier key, so a leftover submit-intent from an earlier crossing cannot
+	// make the next crossing's first command read as already delivered.
+	Generation int `json:"generation,omitempty"`
 }
 
 // AutoCompactBook is the durable record of sessions waiting for an automatic
@@ -64,7 +69,10 @@ type AutoCompactBook struct {
 	path    string
 	mu      sync.Mutex
 	entries map[string]autoCompactEntry
-	loaded  bool
+	// nextGeneration is the highest generation handed out, persisted with the
+	// book so a restart never reuses a crossing's carrier key.
+	nextGeneration int
+	loaded         bool
 }
 
 // NewAutoCompactBook creates an empty book over the given file.
@@ -93,8 +101,23 @@ func (b *AutoCompactBook) Enqueue(ctx context.Context, sessionID string) error {
 	if _, ok := b.entries[sessionID]; ok {
 		return nil
 	}
-	b.entries[sessionID] = autoCompactEntry{State: AutoCompactPending}
+	b.nextGeneration++
+	b.entries[sessionID] = autoCompactEntry{
+		State:      AutoCompactPending,
+		Generation: b.nextGeneration,
+	}
 	return b.saveLocked(ctx)
+}
+
+// Generation returns the crossing generation of the session's entry, or 0 when
+// the book holds no entry for it.
+func (b *AutoCompactBook) Generation(ctx context.Context, sessionID string) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx); err != nil {
+		return 0, err
+	}
+	return b.entries[sessionID].Generation, nil
 }
 
 // Pending returns the sessions the compact job may advance — every entry in
@@ -251,7 +274,8 @@ func (b *AutoCompactBook) loadLocked(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "read auto compact book failed")
 	}
 	var raw struct {
-		Entries map[string]autoCompactEntry `json:"entries"`
+		Entries        map[string]autoCompactEntry `json:"entries"`
+		NextGeneration int                         `json:"next_generation"`
 	}
 	if err := json.Unmarshal(content, &raw); err != nil {
 		glog.Warningf(
@@ -264,6 +288,12 @@ func (b *AutoCompactBook) loadLocked(ctx context.Context) error {
 	}
 	if raw.Entries != nil {
 		b.entries = raw.Entries
+	}
+	b.nextGeneration = raw.NextGeneration
+	for _, entry := range b.entries {
+		if entry.Generation > b.nextGeneration {
+			b.nextGeneration = entry.Generation
+		}
 	}
 	b.loaded = true
 	return nil
@@ -279,8 +309,9 @@ func (b *AutoCompactBook) saveLocked(ctx context.Context) error {
 		return errors.Wrap(ctx, err, "create auto compact book dir failed")
 	}
 	body, err := json.Marshal(struct {
-		Entries map[string]autoCompactEntry `json:"entries"`
-	}{Entries: b.entries})
+		Entries        map[string]autoCompactEntry `json:"entries"`
+		NextGeneration int                         `json:"next_generation"`
+	}{Entries: b.entries, NextGeneration: b.nextGeneration})
 	if err != nil {
 		return errors.Wrap(ctx, err, "encode auto compact book failed")
 	}
