@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.183.2
 
 - fix: **every board card has a corner X, and every open card has an answer form, Allow/Deny or Acknowledge.** Since v0.183.0 a live card served from a session record had no X, and one with no attention-store item had no answer control. The X and Acknowledge hide such a card and leave its question open. The first answer or hide on a card with no store item now creates the item, so the click no longer answers 404.
 
