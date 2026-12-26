@@ -244,6 +244,16 @@ carries its `tool_result`, so a completed block is accepted when its own record 
 the ask window (`[ask − gateAskLag, ask + gateAskSkew]`). Only one matching block is accepted; zero
 or an ambiguity leaves the id empty and the card `gate_held`.
 
+Two cases widen that lookup without loosening the join. **A failed wrapper probe is not evidence
+of a tab session:** when the probe returned no mode, the session record's `session_type` decides —
+a `headless` record runs the transcript lookup, a `tab` record never does (a declared
+`interactive` mode is never overridden). **An ambiguous transcript match** (the same Edit on one
+file emitted twice inside the ask window) is settled from the record only when the record's
+question id is provably this ask's: the id must be a matching transcript block emitted at the ask
+(its record timestamp within `gateAskSkew` either side), an open question's `opened_at` must sit
+inside `[ask − gateAskSkew, ask + gateAskLag]`, and no other card of the session may already carry
+the id. Otherwise the id stays empty — a wrong id is worse than an empty one.
+
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the

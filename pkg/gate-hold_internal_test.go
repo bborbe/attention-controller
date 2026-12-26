@@ -965,6 +965,332 @@ var _ = Describe("tab permission cards keep the session-record join", func() {
 	})
 })
 
+// switchingRecordReader serves a scripted session record a spec can swap between
+// cards, as the record writer moves on to the next question.
+type switchingRecordReader struct {
+	mu     sync.Mutex
+	record SessionRecord
+}
+
+func (r *switchingRecordReader) Get(
+	_ context.Context,
+	_ string,
+) (SessionRecord, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.record, true, nil
+}
+
+func (r *switchingRecordReader) set(record SessionRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.record = record
+}
+
+// gateEventAt builds an open permission event asked at an exact whole second.
+func gateEventAt(
+	sessionID, itemID, detail string,
+	ask time.Time,
+) EventIngestRecord {
+	ts := float64(ask.Unix())
+	return EventIngestRecord{
+		ItemID:    itemID,
+		SessionID: sessionID,
+		Kind:      "permission",
+		TS:        &ts,
+		Open:      true,
+		Detail:    detail,
+		Raw:       []byte(`{}`),
+	}
+}
+
+var _ = Describe("headless evidence when the wrapper probe failed", func() {
+	const (
+		sessionID = "11111111-2222-3333-4444-555555555555"
+		itemID    = "dedup-headless-probe-failed"
+	)
+
+	It("resolves the transcript id from a headless record when the probe failed", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{state: WrapperProbeUnreachable}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-headless", "Bash", `{"command":"ls -la"}`),
+		)
+		reader := &gateTestRecordReader{
+			found: true,
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: HeadlessSessionRecordSessionType,
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, "Bash: ls -la", `{}`))).To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(Equal("tu-headless"))
+	})
+
+	It("does not treat a tab session with a failed probe as headless", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		prober := &gateTestProber{state: WrapperProbeUnreachable}
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-transcript", "Bash", `{"command":"ls -la"}`),
+		)
+		reader := &gateTestRecordReader{
+			found: true,
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: TabSessionRecordSessionType,
+				Question: &SessionRecordQuestion{
+					ID:   itemID,
+					Kind: PermissionSessionRecordQuestionKind,
+				},
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEvent(sessionID, itemID, "Bash: ls -la", `{}`))).To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(Equal(itemID))
+		Expect(items[0].GateHeld).To(BeFalse())
+	})
+})
+
+var _ = Describe("session-record tie-break for an ambiguous transcript match", func() {
+	const (
+		sessionID = "11111111-2222-3333-4444-555555555555"
+		detail    = "Edit: /tmp/lock-switch-go.sh"
+	)
+
+	editBlocks := func(ask time.Time, ids ...string) []string {
+		lines := make([]string, 0, len(ids)*2)
+		offsets := []time.Duration{-300 * time.Millisecond, 50 * time.Millisecond}
+		for i, id := range ids {
+			at := ask.Add(offsets[i%len(offsets)])
+			lines = append(lines,
+				toolUseLineAt(id, "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, at),
+				toolResultLine(id),
+			)
+		}
+		return lines
+	}
+
+	headlessQuestion := func(id string, openedAt time.Time) SessionRecord {
+		opened := libtime.DateTime(openedAt)
+		return SessionRecord{
+			SessionID:   sessionID,
+			SessionType: HeadlessSessionRecordSessionType,
+			Question: &SessionRecordQuestion{
+				ID:       id,
+				Kind:     PermissionSessionRecordQuestionKind,
+				OpenedAt: &opened,
+			},
+		}
+	}
+
+	It("takes the record's open question id when its block was emitted at the ask", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		reader := &gateTestRecordReader{
+			found:  true,
+			record: headlessQuestion("tu-a", ask.Add(-time.Second)),
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-tiebreak-open", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(Equal("tu-a"))
+	})
+
+	It("takes the record's closed question id when its block was emitted at the ask", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		reader := &gateTestRecordReader{
+			found: true,
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: HeadlessSessionRecordSessionType,
+				Closed:      &SessionRecordClosed{QuestionID: "tu-a", By: "answer"},
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-tiebreak-closed", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(Equal("tu-a"))
+	})
+
+	It("refuses a record id whose matching block was emitted at an earlier ask", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		lines := append(
+			[]string{
+				toolUseLineAt(
+					"tu-old", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`,
+					ask.Add(-20*time.Second),
+				),
+				toolResultLine("tu-old"),
+			},
+			editBlocks(ask, "tu-a", "tu-b")...,
+		)
+		locator := writeGateTranscript(sessionID, "", lines...)
+		reader := &gateTestRecordReader{
+			found: true,
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: HeadlessSessionRecordSessionType,
+				Closed:      &SessionRecordClosed{QuestionID: "tu-old", By: "answer"},
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-tiebreak-old", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(BeEmpty())
+	})
+
+	It("refuses an open record question whose OpenedAt is outside the ask window", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		reader := &gateTestRecordReader{
+			found:  true,
+			record: headlessQuestion("tu-a", ask.Add(-20*time.Second)),
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-tiebreak-window", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(BeEmpty())
+	})
+
+	It("never swaps the ids of two parallel Edits on one file", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask1 := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		ask2 := ask1.Add(20 * time.Second)
+		lines := append(editBlocks(ask1, "tu-a", "tu-b"), editBlocks(ask2, "tu-c", "tu-d")...)
+		locator := writeGateTranscript(sessionID, "", lines...)
+		reader := &switchingRecordReader{
+			record: headlessQuestion("tu-a", ask1.Add(-time.Second)),
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-par-1", detail, ask1))).To(Succeed())
+		reader.set(headlessQuestion("tu-c", ask2.Add(-time.Second)))
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-par-2", detail, ask2))).To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(2))
+		byDedup := map[string]string{}
+		for _, item := range items {
+			byDedup[item.DedupKey.String()] = item.QuestionID
+		}
+		Expect(byDedup["dedup-par-1"]).To(Equal("tu-a"))
+		Expect(byDedup["dedup-par-2"]).To(Equal("tu-c"))
+	})
+
+	It("never gives two cards of one session the same id", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask1 := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		ask2 := ask1.Add(2 * time.Second)
+		lines := append(editBlocks(ask1, "tu-a", "tu-b"), editBlocks(ask2, "tu-c", "tu-d")...)
+		locator := writeGateTranscript(sessionID, "", lines...)
+		reader := &switchingRecordReader{
+			record: headlessQuestion("tu-a", ask1.Add(-time.Second)),
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-same-1", detail, ask1))).To(Succeed())
+		reader.set(headlessQuestion("tu-a", ask2.Add(-time.Second)))
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-same-2", detail, ask2))).To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(2))
+		byDedup := map[string]string{}
+		for _, item := range items {
+			byDedup[item.DedupKey.String()] = item.QuestionID
+		}
+		Expect(byDedup["dedup-same-1"]).To(Equal("tu-a"))
+		Expect(byDedup["dedup-same-2"]).To(BeEmpty())
+	})
+})
+
 var _ = Describe("resolveGateToolUseIDWithRetry", func() {
 	const sessionID = "11111111-2222-3333-4444-555555555555"
 

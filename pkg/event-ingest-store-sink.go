@@ -117,6 +117,11 @@ type StoreEventSink struct {
 	// command, so identity alone cannot tell the two asks apart).
 	itemHistoryMu sync.Mutex
 	itemHistory   map[string]permissionItemHistory
+	// questionIDs remembers every question id a card of a session was created
+	// carrying, so an ambiguous transcript lookup cannot stamp the same id onto
+	// a second card of that session.
+	questionIDsMu sync.Mutex
+	questionIDs   map[string]bool
 }
 
 // permissionItemHistory is what the sink remembers about one event item id.
@@ -421,12 +426,57 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
 	}
+	s.rememberQuestionID(record.SessionID, request.QuestionID)
 	glog.V(2).Infof(
 		"job=attention-watcher action=ingest item=%s kind=%s",
 		record.ItemID,
 		record.Kind,
 	)
 	return nil
+}
+
+// rememberQuestionID records that a card of the session was created carrying the
+// question id, so a later ambiguous transcript lookup cannot stamp the same id
+// onto another card of the session.
+func (s *StoreEventSink) rememberQuestionID(sessionID, questionID string) {
+	if sessionID == "" || questionID == "" {
+		return
+	}
+	s.questionIDsMu.Lock()
+	defer s.questionIDsMu.Unlock()
+	if s.questionIDs == nil {
+		s.questionIDs = make(map[string]bool)
+	}
+	s.questionIDs[sessionID+"\x00"+questionID] = true
+}
+
+// questionIDAlreadyCarried reports whether another card of the session already
+// carries the question id — in this sink's memory or on the board. A board read
+// error fails closed: an unproven id is left off the card.
+func (s *StoreEventSink) questionIDAlreadyCarried(
+	ctx context.Context,
+	sessionID string,
+	questionID string,
+) bool {
+	s.questionIDsMu.Lock()
+	carried := s.questionIDs[sessionID+"\x00"+questionID]
+	s.questionIDsMu.Unlock()
+	if carried {
+		return true
+	}
+	if s.store == nil {
+		return true
+	}
+	items, err := s.store.ReadBoard(ctx)
+	if err != nil {
+		return true
+	}
+	for _, item := range items {
+		if item.ProducerID == ProducerID(sessionID) && item.QuestionID == questionID {
+			return true
+		}
+	}
+	return false
 }
 
 // paneLessReason is the suppression record's reason for a question card whose
@@ -1007,7 +1057,7 @@ func (s *StoreEventSink) bindGateRequestID(
 		return true
 	}
 	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" &&
-		request.WorkerMode == HeadlessWorkerMode {
+		s.transcriptIDAllowed(ctx, record, request) {
 		// ⚠️ Only a WRAPPER-MANAGED headless permission card resolves its exact
 		// id from the transcript: that is the held card whose gate has not
 		// registered yet. A tab/interactive card keeps the documented session-
@@ -1022,6 +1072,37 @@ func (s *StoreEventSink) bindGateRequestID(
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
 	return false
+}
+
+// transcriptIDAllowed reports whether the event's session is a headless worker
+// whose permission card may resolve its tool_use_id from the transcript.
+//
+// ⚠️ The wrapper probe is the usual evidence (`request.WorkerMode` stamped from
+// its session state), but a probe that fails leaves the mode empty — measured
+// 2026-12-26 on card d9cd921b: the wrapper was unreachable at creation, the mode
+// was never stamped and the headless transcript lookup never ran, leaving the
+// card with no question id. The session record is the second source: a headless
+// record proves the session has no pane; a tab record never qualifies. A
+// declared INTERACTIVE mode is never overridden.
+func (s *StoreEventSink) transcriptIDAllowed(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) bool {
+	if request.WorkerMode == HeadlessWorkerMode {
+		return true
+	}
+	if request.WorkerMode != "" {
+		return false
+	}
+	if s.sessionRecords == nil || record.SessionID == "" {
+		return false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil || !found {
+		return false
+	}
+	return rec.SessionType == HeadlessSessionRecordSessionType
 }
 
 // bindQuestionIDFromRecord stamps the question id a tab session's record
