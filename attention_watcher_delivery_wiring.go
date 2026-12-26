@@ -73,9 +73,9 @@ func addAttentionWatcherDeliveryJob(
 // item's own provenance, resolved through the SAME resolver the board renders
 // from, so the turn cannot name a task the board does not show. Its resume cwd
 // and mode come from the spawn ledger (the wrapper removes a dead session's
-// record at adoption), read only when the wrapper must actually resume; the
-// transcript's last entrypoint must be `sdk-cli`, guarding a session later
-// opened as a tab.
+// record at adoption), read only when the wrapper must actually resume. The
+// transcript's last entrypoint is not a resume veto: a session spawned headless
+// and later opened as a tab is resumed after the tab ends.
 func addAnswerDeliveryArms(
 	ctx context.Context,
 	runner run.ConcurrentRunner,
@@ -97,7 +97,6 @@ func addAnswerDeliveryArms(
 		libtime.NewCurrentDateTime(),
 		pkg.WithHeadlessAnswerSignaller(signaller),
 		pkg.WithHeadlessAnswerLedger(ledger),
-		pkg.WithHeadlessAnswerTranscripts(transcripts),
 	)
 	addAttentionWatcherDeliveryJob(
 		ctx, runner, store, carrier, headless, signaller, claims, transcripts,
