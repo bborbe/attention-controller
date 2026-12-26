@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.182.4
 
 - fix: **a delivered `menu-answer-hook` attempt now settles the open answered card, so the card leaves the open set instead of staying `open` with `answer_delivery` unset.** The hook records its `delivered` attempt through the attempt route and does not call `SettleAnswer`; the hook now sends `expected_answered_at` naming the answer generation it delivered, and `recordAttemptTx` settles an open answered card only when the attempt is `delivered`, its carrier is `supervisor:menu-answer-hook`, and it names the current answer generation (`settleAnswerItem` — state `answered`, `answer_delivery: delivered`, pending delivery marked delivered, consumption receipt written in the same transaction, with the command-approval and no-deliverable-session exceptions). A delivered attempt naming a superseded answer is refused with `ErrAnswerSuperseded` and settles nothing; a failed attempt settles nothing; another carrier's delivered attempt leaves the card on its own path. Seen in a live detached run: the hook delivered and the card stayed `open` with `answer_delivery` unset. Tests: `pkg/menu-hook-delivered-attempt_test.go`, `cmd/menu-answer-hook/main_test.go`. Change set: `pkg/attention-store-attempt.go`, `pkg/attention-store-pending.go`, `cmd/menu-answer-hook/main.go`, `cmd/menu-answer-hook/main_test.go`, `pkg/menu-hook-delivered-attempt_test.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: 446da978-c7c6-4219-9bef-010a0d1f2251
 
