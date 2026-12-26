@@ -143,4 +143,31 @@ var _ = Describe("dtach socket lookup budget", func() {
 		Expect(ok).To(BeTrue())
 		Expect(entry.SessionID).To(Equal(otherSession))
 	})
+
+	It("finds a resumed session whose indexed pid file was replaced by a new pid file", func() {
+		writeSessionRegistry(sessionID, 900100)
+		writer := &wrapperPaneTextWriter{
+			dtachProcFunc: func(_ context.Context, pid int) (dtachProcRow, error) {
+				return dtachProcRow{PID: pid, PPID: 1, Started: time.Now().UTC()}, nil
+			},
+		}
+		entry, ok := writer.SessionEntry(context.Background(), sessionID)
+		Expect(ok).To(BeTrue())
+		Expect(entry.PID).To(Equal(900100))
+
+		// The session resumes on a new pid: the old registry file is gone and a
+		// new pid file carries the same sessionID.
+		home := os.Getenv("HOME")
+		dir := filepath.Join(home, ".claude", "sessions")
+		Expect(os.Remove(filepath.Join(dir, "900100.json"))).To(Succeed())
+		body := `{"sessionId":"` + sessionID + `","pid":900200,"entrypoint":"cli","cwd":"/tmp"}`
+		Expect(os.WriteFile(
+			filepath.Join(dir, "900200.json"), []byte(body), 0o600,
+		)).To(Succeed())
+
+		entry, ok = writer.SessionEntry(context.Background(), sessionID)
+		Expect(ok).To(BeTrue(),
+			"a resumed session's new pid file must be found via the directory scan")
+		Expect(entry.PID).To(Equal(900200))
+	})
 })

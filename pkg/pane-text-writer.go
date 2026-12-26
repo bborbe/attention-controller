@@ -1070,9 +1070,12 @@ func (c *sessionRegistryCache) lookupIndexed(
 	info, err := os.Stat(filepath.Join(sessionsDir, name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			// The indexed file is gone: a resumed session writes a new pid file
+			// for the same sessionID, so drop the stale entry and let the caller
+			// rescan rather than report the session not found.
 			delete(c.sessionFiles, sessionID)
 			delete(c.files, name)
-			return sessionProcessRecord{}, false, true, nil
+			return sessionProcessRecord{}, false, false, nil
 		}
 		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
 			ctx, err, "stat session registry entry %s failed", name,
@@ -1086,9 +1089,10 @@ func (c *sessionRegistryCache) lookupIndexed(
 	raw, err := sessionRegistryReadFile(filepath.Join(sessionsDir, name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			// Vanished between stat and read: drop the stale entry and rescan.
 			delete(c.sessionFiles, sessionID)
 			delete(c.files, name)
-			return sessionProcessRecord{}, false, true, nil
+			return sessionProcessRecord{}, false, false, nil
 		}
 		return sessionProcessRecord{}, false, true, bberrors.Wrapf(
 			ctx, err, "read session registry entry %s failed", name,
