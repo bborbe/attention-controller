@@ -470,10 +470,16 @@ func (j *compactTrioJob) advanceAutoOne(
 	// (recorded at or after the entry was enqueued): an answered card stays on
 	// the board for up to an hour, and a stale settled card must not settle a
 	// later crossing's entry or a failed card must not read as delivered.
+	//
+	// ⚠️ finish() runs ONLY after the book write succeeded: finishing on a
+	// failed settle/fail write wedged the entry — it stayed pending/running on
+	// disk while the in-memory finished guard skipped it on every later tick.
 	if state == AutoCompactPending && hasSettled && j.cardSettledBelongsToEntry(
 		ctx, sessionID, settled,
 	) {
-		j.settlePendingFromCard(ctx, sessionID, settled)
+		if err := j.settlePendingFromCard(ctx, sessionID, settled); err != nil {
+			return errors.Wrap(ctx, err, "settle auto compact from settled card failed")
+		}
 		j.finish(key)
 		return nil
 	}
@@ -485,9 +491,11 @@ func (j *compactTrioJob) advanceAutoOne(
 		if _, inFlight := j.progress[key]; !inFlight {
 			// Started by a previous process: do not re-run the sequence from
 			// step 0 (a second /compact); report it and stop.
-			j.autoTarget(sessionID, generation).fail(
+			if err := j.autoTarget(sessionID, generation).fail(
 				ctx, "interrupted by a controller restart after the sequence started",
-			)
+			); err != nil {
+				return errors.Wrap(ctx, err, "mark interrupted auto compact failed failed")
+			}
 			j.finish(key)
 			return nil
 		}
@@ -499,37 +507,29 @@ func (j *compactTrioJob) advanceAutoOne(
 // settlePendingFromCard settles a pending auto entry from a settled card: a
 // delivered card settles the entry delivered; a failed card settles it failed
 // and marks the notification done (the card path already reported the failure,
-// so no auto failure card is raised).
+// so no auto failure card is raised). An error means the book write failed and
+// the entry is unchanged: the caller must not finish it, so the next tick
+// retries the settle.
 func (j *compactTrioJob) settlePendingFromCard(
 	ctx context.Context,
 	sessionID string,
 	settled settledCard,
-) {
+) error {
 	if settled.delivered {
-		if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
-			glog.Warningf(
-				"job=compact-trio action=auto_settle_error session=%s error=%v",
-				sessionID,
-				err,
-			)
-		}
-		return
+		return errors.Wrap(
+			ctx,
+			j.autoBook.MarkDelivered(ctx, sessionID),
+			"mark auto compact delivered failed",
+		)
 	}
 	if err := j.autoBook.MarkFailed(ctx, sessionID, settled.reason); err != nil {
-		glog.Warningf(
-			"job=compact-trio action=auto_settle_error session=%s error=%v",
-			sessionID,
-			err,
-		)
-		return
+		return errors.Wrap(ctx, err, "mark auto compact failed failed")
 	}
-	if err := j.autoBook.MarkNotified(ctx, sessionID); err != nil {
-		glog.Warningf(
-			"job=compact-trio action=auto_mark_notified_error session=%s error=%v",
-			sessionID,
-			err,
-		)
-	}
+	return errors.Wrap(
+		ctx,
+		j.autoBook.MarkNotified(ctx, sessionID),
+		"mark auto compact failure notified failed",
+	)
 }
 
 // cardSettledBelongsToEntry reports whether the settled card's attempt was
@@ -575,17 +575,68 @@ type compactTrioTarget struct {
 	// error aborts the send: the auto path persists the `running` state here, so
 	// a crossing that was cleared before it started is never typed into.
 	onStarted func(ctx context.Context) error
-	// onDelivered runs when the third command was sent.
-	onDelivered func(ctx context.Context)
-	// onFailed runs when the sequence ended without delivering.
-	onFailed func(ctx context.Context, reason string)
+	// onDelivered runs when the third command was sent. A non-nil error means
+	// the durable settlement was not written: the caller must NOT finish the
+	// target, so the next tick retries the settlement instead of losing it.
+	onDelivered func(ctx context.Context) error
+	// onFailed runs when the sequence ended without delivering. A non-nil error
+	// means the durable failure was not written: the caller must NOT finish the
+	// target, so the next tick retries.
+	onFailed func(ctx context.Context, reason string) error
 }
 
-// fail runs the target's failure action, when it has one.
-func (t compactTrioTarget) fail(ctx context.Context, reason string) {
-	if t.onFailed != nil {
-		t.onFailed(ctx, reason)
+// fail runs the target's failure action, when it has one, and reports whether
+// the failure was durably recorded.
+func (t compactTrioTarget) fail(ctx context.Context, reason string) error {
+	if t.onFailed == nil {
+		return nil
 	}
+	return t.onFailed(ctx, reason)
+}
+
+// deliver runs the target's delivered action, when it has one, and reports
+// whether the delivery was durably recorded.
+func (t compactTrioTarget) deliver(ctx context.Context) error {
+	if t.onDelivered == nil {
+		return nil
+	}
+	return t.onDelivered(ctx)
+}
+
+// finishDelivered logs the delivered sequence, settles it durably, and finishes
+// it only when the settlement landed: a failed write keeps the target open so
+// the next tick retries the settlement without re-sending.
+func (j *compactTrioJob) finishDelivered(ctx context.Context, target compactTrioTarget, pane int) {
+	glog.Infof(
+		"job=compact-trio action=delivered item=%s pane=%d steps=%d",
+		target.key,
+		pane,
+		len(CompactTrioCommands),
+	)
+	if err := target.deliver(ctx); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=deliver_settle_error item=%s error=%v",
+			target.key,
+			err,
+		)
+		return
+	}
+	j.finish(target.key)
+}
+
+// finishFailed runs the target's failure action and finishes it only when the
+// failure was durably recorded: a failed write keeps the target open so the
+// next tick retries the settlement.
+func (j *compactTrioJob) finishFailed(ctx context.Context, target compactTrioTarget, reason string) {
+	if err := target.fail(ctx, reason); err != nil {
+		glog.Warningf(
+			"job=compact-trio action=fail_settle_error item=%s error=%v",
+			target.key,
+			err,
+		)
+		return
+	}
+	j.finish(target.key)
 }
 
 // cardTarget builds the target for an approved compact card.
@@ -598,7 +649,7 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 		key:         string(item.ItemID),
 		sessionID:   sessionID,
 		storeItemID: string(item.ItemID),
-		onDelivered: func(ctx context.Context) {
+		onDelivered: func(ctx context.Context) error {
 			j.record(ctx, item, DeliveredOutcome, "", sessionID)
 			// ⚠️ Settle the HELD card: since 2026-12-12 a deliverable answer stays
 			// open (held) until an arm observes delivery, and this arm is the one
@@ -609,10 +660,12 @@ func (j *compactTrioJob) cardTarget(ctx context.Context, item Item) (compactTrio
 			// auto path cannot start a second compaction once the card's sequence
 			// finishes.
 			j.settleAutoEntry(ctx, sessionID, DeliveredOutcome, "")
+			return nil
 		},
-		onFailed: func(ctx context.Context, reason string) {
+		onFailed: func(ctx context.Context, reason string) error {
 			j.record(ctx, item, FailedOutcome, reason, sessionID)
 			j.settleAutoEntry(ctx, sessionID, FailedOutcome, reason)
+			return nil
 		},
 	}, true
 }
@@ -692,15 +745,12 @@ func (j *compactTrioJob) settleAutoEntry(
 func (j *compactTrioJob) autoTarget(sessionID string, generation int) compactTrioTarget {
 	key := autoCompactProgressKey(sessionID)
 	storeItemID := fmt.Sprintf("auto:%s:%d", sessionID, generation)
-	fail := func(ctx context.Context, reason string) {
+	fail := func(ctx context.Context, reason string) error {
 		if err := j.autoBook.MarkFailed(ctx, sessionID, reason); err != nil {
-			glog.Warningf(
-				"job=compact-trio action=auto_mark_failed_error session=%s error=%v",
-				sessionID,
-				err,
-			)
+			return errors.Wrap(ctx, err, "mark auto compact failed failed")
 		}
 		j.notifyFailure(ctx, sessionID, reason)
+		return nil
 	}
 	return compactTrioTarget{
 		key:               key,
@@ -710,14 +760,12 @@ func (j *compactTrioJob) autoTarget(sessionID string, generation int) compactTri
 		onStarted: func(ctx context.Context) error {
 			return j.autoBook.MarkStarted(ctx, sessionID)
 		},
-		onDelivered: func(ctx context.Context) {
-			if err := j.autoBook.MarkDelivered(ctx, sessionID); err != nil {
-				glog.Warningf(
-					"job=compact-trio action=auto_mark_delivered_error session=%s error=%v",
-					sessionID,
-					err,
-				)
-			}
+		onDelivered: func(ctx context.Context) error {
+			return errors.Wrap(
+				ctx,
+				j.autoBook.MarkDelivered(ctx, sessionID),
+				"mark auto compact delivered failed",
+			)
 		},
 		onFailed: fail,
 	}
@@ -797,6 +845,17 @@ func compactApproved(item Item) bool {
 func (j *compactTrioJob) advance(ctx context.Context, target compactTrioTarget) {
 	progress := j.progressOf(target.key)
 	if progress.step >= len(CompactTrioCommands) {
+		// All three commands were sent on an earlier tick but the durable
+		// settlement was not written (a failed book save): retry it now, never
+		// re-send, and finish only once it landed.
+		if err := target.deliver(ctx); err != nil {
+			glog.Warningf(
+				"job=compact-trio action=deliver_settle_error item=%s error=%v",
+				target.key,
+				err,
+			)
+			return
+		}
 		j.finish(target.key)
 		return
 	}
@@ -853,7 +912,8 @@ func (j *compactTrioJob) resolvePane(
 		)
 	}
 	if target.failOnUnreachable && target.onFailed != nil {
-		target.onFailed(ctx, "session unreachable: "+string(verdict)+": "+reason)
+		j.finishFailed(ctx, target, "session unreachable: "+string(verdict)+": "+reason)
+		return 0, verdict
 	}
 	j.finish(target.key)
 	return 0, verdict
@@ -907,16 +967,7 @@ func (j *compactTrioJob) step(
 		progress.step++
 		progress.waitingSince = j.currentDateTimeGetter.Now()
 		if progress.step >= len(CompactTrioCommands) {
-			glog.Infof(
-				"job=compact-trio action=delivered item=%s pane=%d steps=%d",
-				target.key,
-				pane,
-				len(CompactTrioCommands),
-			)
-			if target.onDelivered != nil {
-				target.onDelivered(ctx)
-			}
-			j.finish(target.key)
+			j.finishDelivered(ctx, target, pane)
 		}
 	case DeliveryRetry:
 		// Nothing was sent, so the position is unchanged and the ceiling applies
@@ -931,10 +982,7 @@ func (j *compactTrioJob) step(
 			verdict,
 			why,
 		)
-		if target.onFailed != nil {
-			target.onFailed(ctx, why)
-		}
-		j.finish(target.key)
+		j.finishFailed(ctx, target, why)
 	}
 }
 
@@ -1111,10 +1159,7 @@ func (j *compactTrioJob) giveUp(
 			len(CompactTrioCommands),
 			why,
 		)
-		if target.onFailed != nil {
-			target.onFailed(ctx, why)
-		}
-		j.finish(target.key)
+		j.finishFailed(ctx, target, why)
 		return
 	}
 	progress.restarts++
@@ -1127,10 +1172,7 @@ func (j *compactTrioJob) giveUp(
 			progress.restarts-1,
 			why,
 		)
-		if target.onFailed != nil {
-			target.onFailed(ctx, why)
-		}
-		j.finish(target.key)
+		j.finishFailed(ctx, target, why)
 		return
 	}
 	glog.V(2).Infof(

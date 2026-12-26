@@ -837,4 +837,106 @@ var _ = Describe("auto compact", func() {
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 	})
+
+	It("TestAutoCompactFailedSettleWriteIsRetriedNotWedged", func() {
+		// A delivered card's attempt report settles the pending entry — but the
+		// book save fails. The tick must not mark the entry finished: the next
+		// tick retries the settle instead of leaving the entry pending forever.
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		attempted := libtime.DateTime(now)
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+		store.DeliveryReportsReturns(map[pkg.ItemID]*pkg.DeliveryReport{
+			"item-1": {
+				ItemID:      "item-1",
+				Carrier:     "attention-watcher:compact-trio",
+				Status:      pkg.DeliveredStatus,
+				AttemptedAt: &attempted,
+			},
+		}, nil)
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+
+		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(HaveOccurred())
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactPending), "the failed settle write left the entry pending")
+
+		Expect(os.Remove(bookPath + ".tmp")).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		state, ok, err = book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactDelivered), "the retry settled the entry")
+	})
+
+	It("TestAutoCompactFailedFailWriteIsRetriedNotWedged", func() {
+		// A restart-left running entry is failed — but the book save fails. The
+		// tick must not mark it finished: the next tick retries the fail instead
+		// of wedging the entry as running forever.
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(book.MarkStarted(ctx, sessionID)).To(Succeed())
+		restarted := restartedCompactJob()
+		readState := func() (pkg.AutoCompactState, bool) {
+			reloaded := pkg.NewAutoCompactBook(bookPath, clock)
+			state, ok, err := reloaded.State(ctx, sessionID)
+			Expect(err).NotTo(HaveOccurred())
+			return state, ok
+		}
+
+		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
+		Expect(restarted.AdvanceOnce(ctx)).To(HaveOccurred())
+		state, ok := readState()
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactRunning), "the failed write left the entry running")
+
+		Expect(os.Remove(bookPath + ".tmp")).To(Succeed())
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
+		state, ok = readState()
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactFailed), "the retry failed the interrupted sequence")
+		Expect(store.PushCallCount()).To(Equal(1), "the failure card is pushed once")
+	})
+
+	It("TestAutoCompactFailedDeliveredWriteIsRetriedWithoutResending", func() {
+		// The three commands are sent but the delivered settlement does not land:
+		// the next tick retries the settlement and sends nothing again.
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		now = now.Add(pkg.CompactTrioQuiet)
+		writeTranscript(
+			"{\"type\":\"user\"}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n",
+			now.Add(-2*stdtime.Minute),
+		)
+		Expect(os.MkdirAll(bookPath+".tmp", 0o750)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactRunning), "the delivered mark did not land")
+
+		Expect(os.Remove(bookPath + ".tmp")).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "the retry sends nothing again")
+		state, ok, err = book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactDelivered))
+	})
 })
