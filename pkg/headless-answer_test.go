@@ -180,9 +180,6 @@ var _ = Describe("headless answer delivery", func() {
 			pkg.WithHeadlessAnswerLedger(pkg.NewFakeLedgerRows(map[string]pkg.SessionLedgerEntry{
 				headlessSessionID: {SessionID: headlessSessionID, Mode: "headless", Cwd: cwd},
 			})),
-			pkg.WithHeadlessAnswerTranscripts(pkg.NewFakeTranscriptEntrypoints(
-				map[string]string{headlessSessionID: "sdk-cli"},
-			)),
 		)
 	})
 
