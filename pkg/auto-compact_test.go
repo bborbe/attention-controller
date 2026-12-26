@@ -401,6 +401,45 @@ var _ = Describe("auto compact", func() {
 		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
 	})
 
+	It("TestAutoCompactRestartMidSequenceWithApprovedCardDoesNotStartASecondTrio", func() {
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed()) // prepare-compact sent; entry running
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+
+		// An approved compact card for the same session exists when the controller
+		// restarts: the previous process's running sequence owns the session, so
+		// the card must not start a second trio and the interrupted entry is
+		// reported instead.
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		restarted := restartedCompactJob()
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]), "the card starts no second trio")
+		Expect(store.PushCallCount()).To(Equal(1), "the interrupted sequence is reported")
+		_, request := store.PushArgsForCall(0)
+		Expect(request.DedupKey).To(Equal(pkg.DedupKey("compact-failed:" + sessionID)))
+
+		// The card is settled, so a later tick starts nothing either.
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(restarted.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
+		Expect(store.PushCallCount()).To(Equal(1))
+	})
+
 	It("TestAutoCompactBookReadErrorDoesNotLoseTheBook", func() {
 		// A directory at the book path makes the read fail.
 		Expect(os.MkdirAll(bookPath, 0o750)).To(Succeed())
