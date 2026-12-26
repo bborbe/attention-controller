@@ -24,6 +24,9 @@ export const TAB_SESSION_ID = "22222222-2222-4222-8222-222222222222";
 // sessions above; a card it raises itself is the one uncovered session card.
 export const FLEET_SESSION_ID = "33333333-3333-4333-8333-333333333333";
 
+// The spawner credential of this run's own throwaway binary.
+export const SPAWNER_TOKEN = "e2e-spawner";
+
 export interface State {
   baseURL: string;
   root: string;

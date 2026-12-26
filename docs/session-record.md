@@ -363,8 +363,12 @@ The contract's intended source and the shipped writers, at `bborbe/attention-con
   (a cron card) stay on the board from the attention store. A stale record's
   open question with no attention-store card is omitted from the board: it has
   no answer control and no card to hide, so it would sit there until the record
-  was pruned. A stale backed record card keeps its card (activity `unknown`) and
-  its corner X hides the store item.
+  was pruned. A stale backed record card keeps its card (activity `unknown`).
+- Every record card has a corner X, and every open one has an answer form, Allow/Deny or
+  Acknowledge. Allow/Deny cards send Deny from the X; on every other record card the X and
+  Acknowledge hide the card and leave the question open. A card with no attention-store item gets
+  one on its first answer or hide, created from the record's open question
+  (`AC/pkg/handler/attention-record-backing.go`).
 
 ## Open Questions
 
