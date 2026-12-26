@@ -359,20 +359,39 @@ func (j *compactTrioJob) advanceCards(
 }
 
 // autoSequenceOwns reports whether an automatic compaction already owns this
-// session: a sequence in flight in this process, or a book entry that is
-// running or settled delivered.
+// session: a sequence that is running in this process, or a book entry that
+// already delivered.
+//
+// ⚠️ A PENDING entry — probed with its gate closed, nothing sent — owns nothing.
+// Its progress record exists from the first probe, so presence in j.progress is
+// no evidence of a send: reading it as ownership settled an approved card
+// delivered without typing anything, and the pending entry was then settled
+// delivered from that fabricated record, so the session was silently never
+// compacted. The card path settles a pending entry when its own sequence ends
+// (settleAutoEntry). A `running` entry left by a previous process is no owner
+// either: advanceAutoOne fails it as interrupted instead of letting it run.
 func (j *compactTrioJob) autoSequenceOwns(ctx context.Context, sessionID string) bool {
 	if j.autoBook == nil {
 		return false
 	}
-	if _, inFlight := j.progress[autoCompactProgressKey(sessionID)]; inFlight {
-		return true
-	}
+	_, inFlight := j.progress[autoCompactProgressKey(sessionID)]
 	state, ok, err := j.autoBook.State(ctx, sessionID)
-	if err != nil || !ok {
+	if err != nil {
+		// ⚠️ Fail safe: an unreadable book cannot prove the sequence is idle,
+		// so an in-flight sequence keeps ownership.
+		return inFlight
+	}
+	if !ok {
 		return false
 	}
-	return state == AutoCompactRunning || state == AutoCompactDelivered
+	switch state {
+	case AutoCompactDelivered:
+		return true
+	case AutoCompactRunning:
+		return inFlight
+	default:
+		return false
+	}
 }
 
 // advanceAuto advances every pending automatic compaction by at most one step.

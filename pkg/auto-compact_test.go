@@ -441,6 +441,23 @@ var _ = Describe("auto compact", func() {
 		Expect(ok).To(BeFalse())
 	})
 
+	It("TestAutoCompactBookClearKeepsAnUnnotifiedFailedEntry", func() {
+		Expect(book.Enqueue(ctx, "sid-a")).To(Succeed())
+		Expect(book.MarkFailed(ctx, "sid-a", "pane refused")).To(Succeed())
+
+		Expect(book.Clear(ctx, "sid-a")).To(Succeed())
+		state, ok, err := book.State(ctx, "sid-a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue(), "an unnotified failure keeps its retryable card")
+		Expect(state).To(Equal(pkg.AutoCompactFailed))
+
+		Expect(book.MarkNotified(ctx, "sid-a")).To(Succeed())
+		Expect(book.Clear(ctx, "sid-a")).To(Succeed())
+		_, ok, err = book.State(ctx, "sid-a")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse(), "once notified, a sub-threshold reading clears it")
+	})
+
 	It("TestAutoCompactBookTerminalMarkDoesNotResurrectAClearedEntry", func() {
 		Expect(book.Enqueue(ctx, "sid-a")).To(Succeed())
 		Expect(book.Clear(ctx, "sid-a")).To(Succeed())
@@ -518,6 +535,82 @@ var _ = Describe("auto compact", func() {
 		now = now.Add(pkg.CompactTrioQuiet)
 		Expect(job.AdvanceOnce(ctx)).To(Succeed())
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
+	})
+
+	It("TestAutoCompactCardApprovedWhileTheAutoEntryIsOnlyPendingStillCompacts", func() {
+		// The mock store must keep the attempt records the way the real store does:
+		// a delivered card record is what settles the auto entry on a later tick.
+		reports := map[pkg.ItemID]*pkg.DeliveryReport{}
+		store.RecordAttemptWithReasonCalls(
+			func(
+				_ context.Context,
+				itemID pkg.ItemID,
+				carrierName string,
+				outcome pkg.DeliveryOutcome,
+				reason string,
+				_ string,
+			) (*pkg.DeliveryAttempt, error) {
+				attempted := libtime.DateTime(now)
+				status := pkg.DeliveredStatus
+				if outcome != pkg.DeliveredOutcome {
+					status = pkg.FailedStatus
+				}
+				reports[itemID] = &pkg.DeliveryReport{
+					ItemID:      itemID,
+					Carrier:     carrierName,
+					Status:      status,
+					Reason:      reason,
+					AttemptedAt: &attempted,
+				}
+				return &pkg.DeliveryAttempt{ItemID: itemID, Carrier: carrierName, Outcome: outcome}, nil
+			},
+		)
+		store.DeliveryReportsCalls(
+			func(_ context.Context, _ pkg.Items) (map[pkg.ItemID]*pkg.DeliveryReport, error) {
+				return reports, nil
+			},
+		)
+
+		// The transcript is busy, so the auto path probes the pending entry and
+		// sends nothing.
+		writeTranscript("{\"type\":\"user\"}\n", now.Add(-stdtime.Second))
+		Expect(crossing.ScanOnce(ctx)).To(Succeed())
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty(), "the busy session was only probed")
+
+		// The operator approves a compact card for the same session while the auto
+		// entry is still pending (never started). A probed entry owns nothing: the
+		// card's trio must run, not be settled delivered without sending.
+		answered := libtime.DateTime(now)
+		item := pkg.Item{
+			ItemID:          "item-1",
+			DedupKey:        pkg.DedupKey("compact-approval:" + sessionID),
+			LivenessRef:     pkg.LivenessRef("session:" + sessionID),
+			State:           pkg.AnsweredState,
+			AnswerMechanism: pkg.MessageAnswerMechanism,
+			Options: pkg.AnswerOptions{
+				{Label: "Compact now", Recommended: true},
+				{Label: "Not now"},
+			},
+			Answer:     &pkg.Answer{Kind: pkg.OptionAnswerKind, Value: "Compact now"},
+			AnsweredAt: &answered,
+		}
+		store.ReadBoardReturns(pkg.Items{item}, nil)
+
+		Expect(job.AdvanceOnce(ctx)).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty(), "the busy transcript still blocks the card")
+
+		now = now.Add(pkg.CompactTrioQuiet)
+		driveTrio(job)
+
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands), "the approved card compacted the session")
+		pending, err := book.Pending(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pending).To(BeEmpty(), "the card's delivery settles the pending auto entry")
+		state, ok, err := book.State(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(state).To(Equal(pkg.AutoCompactDelivered))
 	})
 
 	It("TestAutoCompactOpenQuestionReadErrorBlocks", func() {

@@ -110,7 +110,8 @@ type AutoCompactBook interface {
 	// been pushed yet, sorted by session id.
 	UnnotifiedFailures(ctx context.Context) ([]AutoCompactFailure, error)
 	// Clear removes the session's entry, re-arming the next crossing, except a
-	// `running` entry which must finish its sequence.
+	// `running` entry which must finish its sequence, and a `failed` entry whose
+	// failure card has not been pushed yet.
 	Clear(ctx context.Context, sessionID string) error
 }
 
@@ -339,6 +340,12 @@ func (b *autoCompactBook) UnnotifiedFailures(ctx context.Context) ([]AutoCompact
 // in-flight progress and lose `post-compact`. The sequence settles the entry to
 // `delivered`/`failed`, and the next sub-threshold reading clears it then.
 //
+// ⚠️ A `failed` entry whose failure card has not been pushed yet is KEPT too: a
+// failure after `/compact` (the token drop is the compaction's own result) would
+// otherwise clear the entry before UnnotifiedFailures could retry the one
+// failure report, losing the failure card for good. Once notified, the next
+// sub-threshold reading clears it.
+//
 // ⚠️ A failed save restores the deleted entry: the next Clear would otherwise
 // see the entry absent and return nil without retrying the save.
 func (b *autoCompactBook) Clear(ctx context.Context, sessionID string) error {
@@ -351,7 +358,11 @@ func (b *autoCompactBook) Clear(ctx context.Context, sessionID string) error {
 		return err
 	}
 	entry, ok := b.entries[sessionID]
-	if !ok || entry.State == AutoCompactRunning {
+	if !ok {
+		return nil
+	}
+	if entry.State == AutoCompactRunning ||
+		(entry.State == AutoCompactFailed && !entry.Notified) {
 		return nil
 	}
 	delete(b.entries, sessionID)
