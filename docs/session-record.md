@@ -257,6 +257,15 @@ already carried too, so the same ask presented twice never stamps one id on two 
 parallel identical blocks inside the ask window leave the id empty — nothing tells them apart,
 and a wrong id is worse than an empty one.
 
+A permission card is not created at all when the prompt is already over: every transcript block
+matching the event's detail at the ask (within `gateAskSkew` either side) already carries its
+`tool_result` — the call ran (or was refused), so no matching ask is still open. The skip needs
+that positive proof: an unreadable transcript, no matching block at the ask, or any matching block
+without its result keeps the card, and so does an open question — a wrapper park the probe saw,
+or an open question on the session record. The first open of a repeated prompt is already dropped
+as decided by the wrapper's permissions log; this skip covers the second presentation of an
+already-answered ask.
+
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the

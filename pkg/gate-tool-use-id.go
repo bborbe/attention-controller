@@ -127,6 +127,54 @@ func (s *StoreEventSink) toolUseIDFromRecord(
 	return id, "", true
 }
 
+// transcriptAskSettled reports whether every transcript block matching the
+// event's detail at the ask already carries its tool_result — the call ran (or
+// was refused), so the permission prompt is over and no card is needed. False
+// when the transcript is unreadable, no matching block sits at the ask (within
+// gateAskSkew either side), or any matching block is still unresolved.
+func transcriptAskSettled(
+	locator eventIngestTranscriptLocator,
+	record EventIngestRecord,
+) bool {
+	if record.SessionID == "" || record.Detail == "" {
+		return false
+	}
+	path, ok := transcriptPathFor(locator, record)
+	if !ok {
+		return false
+	}
+	toolName, body, ok := splitDetailTool(record.Detail)
+	if !ok {
+		return false
+	}
+	blocks, ok := transcriptToolUseBlocks(path)
+	if !ok {
+		return false
+	}
+	ask := askTimeOf(record)
+	if ask.IsZero() {
+		return false
+	}
+	cut := len([]rune(record.Detail)) >= attnlog.DetailLimit
+	fitting := 0
+	for _, block := range blocks {
+		if block.name != toolName || block.id == "" || block.at.IsZero() {
+			continue
+		}
+		if block.at.Before(ask.Add(-gateAskSkew)) || block.at.After(ask.Add(gateAskSkew)) {
+			continue
+		}
+		if _, ok := blockMatchesDetail(record, block, body, cut); !ok {
+			continue
+		}
+		if !block.resolved {
+			return false
+		}
+		fitting++
+	}
+	return fitting > 0
+}
+
 // recordQuestionIDForAsk returns the question id the session record names for
 // this ask: the open question whose OpenedAt is inside the ask window, else the
 // last closed question (the park's tool_use_id — the transcript block join

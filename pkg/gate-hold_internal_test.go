@@ -1089,15 +1089,6 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		}
 	}
 
-	editBlocks := func(ask time.Time, ids ...string) []string {
-		lines := make([]string, 0, len(ids)*2)
-		offsets := []time.Duration{-300 * time.Millisecond, 50 * time.Millisecond}
-		for i, id := range ids {
-			lines = append(lines, editBlockAt(id, ask.Add(offsets[i%len(offsets)]))...)
-		}
-		return lines
-	}
-
 	headlessQuestion := func(id string, openedAt time.Time) SessionRecord {
 		opened := libtime.DateTime(openedAt)
 		return SessionRecord{
@@ -1111,11 +1102,23 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		}
 	}
 
-	// The earlier ask's identical block sits inside the loose ask window (30 s)
-	// and makes the plain transcript lookup ambiguous, while only one block was
-	// emitted at this ask.
+	// otherPark is a wrapper park for a different tool, so the probe sees an
+	// open park without binding this event — it blocks the transcript-settled
+	// skip so the tie-break is exercised.
+	otherPark := &WrapperQuestion{
+		RequestID: "req-other",
+		Kind:      "permission",
+		ToolName:  "Bash",
+		Input:     json.RawMessage(`{"command":"other"}`),
+	}
+
+	// ambiguousLines puts an earlier identical resolved block inside the loose
+	// ask window (30 s) and one resolved block at this ask.
 	ambiguousLines := func(ask time.Time) []string {
-		return append(editBlockAt("tu-old", ask.Add(-20*time.Second)), editBlockAt("tu-a", ask.Add(-300*time.Millisecond))...)
+		return append(
+			editBlockAt("tu-old", ask.Add(-20*time.Second)),
+			editBlockAt("tu-a", ask.Add(-300*time.Millisecond))...,
+		)
 	}
 
 	It("takes the record's open question id when its block was emitted at the ask", func() {
@@ -1156,9 +1159,10 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 				Closed:      &SessionRecordClosed{QuestionID: "tu-a", By: "answer"},
 			},
 		}
+		prober := &gateTestProber{mode: "headless", question: otherPark}
 		sink := NewStoreEventSink(
 			store, nil,
-			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestGateProber(prober),
 			WithEventIngestTranscriptLocator(locator),
 			WithEventIngestSessionRecordReader(reader),
 		)
@@ -1176,7 +1180,11 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
-		locator := writeGateTranscript(sessionID, "", ambiguousLines(ask)...)
+		lines := append(
+			editBlockAt("tu-old", ask.Add(-20*time.Second)),
+			editBlockAt("tu-older", ask.Add(-25*time.Second))...,
+		)
+		locator := writeGateTranscript(sessionID, "", lines...)
 		reader := &gateTestRecordReader{
 			found: true,
 			record: SessionRecord{
@@ -1230,7 +1238,11 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		store, _, cleanup := gateTestStore()
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
-		locator := writeGateTranscript(sessionID, "", editBlocks(ask, "tu-a", "tu-b")...)
+		lines := append(
+			editBlockAt("tu-a", ask.Add(-300*time.Millisecond)),
+			editBlockAt("tu-b", ask.Add(50*time.Millisecond))...,
+		)
+		locator := writeGateTranscript(sessionID, "", lines...)
 		reader := &gateTestRecordReader{
 			found:  true,
 			record: headlessQuestion("tu-a", ask.Add(-time.Second)),
@@ -1265,11 +1277,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		)
 		locator := writeGateTranscript(sessionID, "", lines...)
 		reader := &switchingRecordReader{
-			record: SessionRecord{
-				SessionID:   sessionID,
-				SessionType: HeadlessSessionRecordSessionType,
-				Closed:      &SessionRecordClosed{QuestionID: "tu-a", By: "answer"},
-			},
+			record: headlessQuestion("tu-a", ask1.Add(-time.Second)),
 		}
 		sink := NewStoreEventSink(
 			store, nil,
@@ -1279,11 +1287,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		)
 		ctx := context.Background()
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-par-1", detail, ask1))).To(Succeed())
-		reader.set(SessionRecord{
-			SessionID:   sessionID,
-			SessionType: HeadlessSessionRecordSessionType,
-			Closed:      &SessionRecordClosed{QuestionID: "tu-c", By: "answer"},
-		})
+		reader.set(headlessQuestion("tu-c", ask2.Add(-time.Second)))
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-par-2", detail, ask2))).To(Succeed())
 
 		items, err := store.ReadBoard(ctx)
@@ -1306,11 +1310,7 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		lines := editBlockAt("tu-a", ask1.Add(-300*time.Millisecond))
 		locator := writeGateTranscript(sessionID, "", lines...)
 		reader := &switchingRecordReader{
-			record: SessionRecord{
-				SessionID:   sessionID,
-				SessionType: HeadlessSessionRecordSessionType,
-				Closed:      &SessionRecordClosed{QuestionID: "tu-a", By: "answer"},
-			},
+			record: headlessQuestion("tu-a", ask1.Add(-time.Second)),
 		}
 		sink := NewStoreEventSink(
 			store, nil,
@@ -1332,6 +1332,157 @@ var _ = Describe("session-record tie-break for an ambiguous transcript match", f
 		}
 		Expect(byDedup["dedup-same-1"]).To(Equal("tu-a"))
 		Expect(byDedup["dedup-same-2"]).To(BeEmpty())
+	})
+})
+
+var _ = Describe("permission cards settled by the transcript", func() {
+	const (
+		sessionID = "11111111-2222-3333-4444-555555555555"
+		detail    = "Edit: /tmp/lock-switch-go.sh"
+	)
+
+	answeredTwins := func(ask time.Time) []string {
+		return []string{
+			toolUseLineAt("tu-a", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(-300*time.Millisecond)),
+			toolResultLine("tu-a"),
+			toolUseLineAt("tu-b", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(50*time.Millisecond)),
+			toolResultLine("tu-b"),
+		}
+	}
+
+	headlessRecord := SessionRecord{
+		SessionID:   sessionID,
+		SessionType: HeadlessSessionRecordSessionType,
+	}
+
+	It("does not create a card when both twin blocks are answered", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", answeredTwins(ask)...)
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-both", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(BeEmpty())
+	})
+
+	It("creates a card when one twin block is still open", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		lines := []string{
+			toolUseLineAt("tu-a", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(-300*time.Millisecond)),
+			toolResultLine("tu-a"),
+			toolUseLineAt("tu-b", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(50*time.Millisecond)),
+		}
+		locator := writeGateTranscript(sessionID, "", lines...)
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-one", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+		Expect(items[0].QuestionID).To(Equal("tu-b"))
+	})
+
+	It("creates a card when the transcript cannot be read", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := &fixedTranscriptLocator{
+			path: filepath.Join(GinkgoT().TempDir(), "missing.jsonl"),
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-unreadable", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+	})
+
+	It("keeps the card when the record names an open question", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", answeredTwins(ask)...)
+		opened := libtime.DateTime(ask.Add(-time.Second))
+		reader := &gateTestRecordReader{
+			found: true,
+			record: SessionRecord{
+				SessionID:   sessionID,
+				SessionType: HeadlessSessionRecordSessionType,
+				Question: &SessionRecordQuestion{
+					ID:       "tu-a",
+					Kind:     PermissionSessionRecordQuestionKind,
+					OpenedAt: &opened,
+				},
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(reader),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-open-record", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
+	})
+
+	It("keeps the card when the wrapper probe sees a park", func() {
+		store, _, cleanup := gateTestStore()
+		defer cleanup()
+		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
+		locator := writeGateTranscript(sessionID, "", answeredTwins(ask)...)
+		prober := &gateTestProber{
+			mode: "headless",
+			question: &WrapperQuestion{
+				RequestID: "req-other",
+				Kind:      "permission",
+				ToolName:  "Bash",
+				Input:     json.RawMessage(`{"command":"other"}`),
+			},
+		}
+		sink := NewStoreEventSink(
+			store, nil,
+			WithEventIngestGateProber(prober),
+			WithEventIngestTranscriptLocator(locator),
+			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+		)
+		ctx := context.Background()
+		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-park", detail, ask))).
+			To(Succeed())
+
+		items, err := store.ReadBoard(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(items).To(HaveLen(1))
 	})
 })
 

@@ -413,11 +413,17 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 	request, decided := s.pushRequest(ctx, record, answerMechanism)
 	if decided {
 		// The wrapper's permissions log already records a decision for this
-		// prompt (the policy or a manager answered it before the card existed).
-		// Publishing a card would wake someone for a decision that is over, so
-		// the event is consumed without one.
+		// prompt (the policy or a manager answered it before the card existed), or
+		// every matching transcript block already carries its tool_result (the
+		// call ran, so the prompt is over). Publishing a card would wake someone
+		// for a decision that is over, so the event is consumed without one.
+		action := "ingest_skip_decided"
+		if request.settledByTranscript {
+			action = "ingest_skip_settled"
+		}
 		glog.V(2).Infof(
-			"job=attention-watcher action=ingest_skip_decided item=%s kind=%s",
+			"job=attention-watcher action=%s item=%s kind=%s",
+			action,
 			record.ItemID,
 			record.Kind,
 		)
@@ -993,6 +999,10 @@ func (s *StoreEventSink) pushRequest(
 		request.AskTool = AskUserQuestionTool
 	}
 	decided := s.bindGateRequestID(ctx, record, &request)
+	if !decided && s.gateSettledByTranscript(ctx, record, &request) {
+		request.settledByTranscript = true
+		decided = true
+	}
 	// ⚠️ A headless permission card whose park did not match at creation is
 	// HELD: its prompt is queued behind another permission prompt of the same
 	// session, so no answer can be bound to it until its own park registers.
@@ -1072,6 +1082,42 @@ func (s *StoreEventSink) bindGateRequestID(
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
 	return false
+}
+
+// gateSettledByTranscript reports whether the permission prompt is already over:
+// every transcript block matching the event's detail at the ask already carries
+// its tool_result, so the tool call ran (or was refused) and no matching ask is
+// still open. The card is then not created.
+//
+// ⚠️ Positive proof only, and an open question always keeps its card:
+//   - the transcript must be readable and at least one matching block must sit at
+//     the ask (within gateAskSkew either side); any fitting block without its
+//     tool_result keeps the card;
+//   - a park the wrapper probe saw keeps the card;
+//   - an open question on the session record, or an unreadable record, keeps it.
+func (s *StoreEventSink) gateSettledByTranscript(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) bool {
+	if record.Kind != "permission" || record.SessionID == "" || record.Detail == "" ||
+		record.TS == nil {
+		return false
+	}
+	if request.RequestID != "" || request.parkSeen {
+		return false
+	}
+	if s.sessionRecords == nil {
+		return false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil {
+		return false
+	}
+	if found && rec.Question != nil && rec.Question.IsOpen() {
+		return false
+	}
+	return transcriptAskSettled(s.transcripts, record)
 }
 
 // transcriptIDAllowed reports whether the event's session is a headless worker
@@ -1277,6 +1323,9 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// claimless-answer predicate has a value to read even for a card that
 		// cannot be bound.
 		s.stampWorkerMode(session, request)
+		if session.Question != nil {
+			request.parkSeen = true
+		}
 		if bindQuestionFromPark(record, request, session.Question) {
 			return false
 		}
