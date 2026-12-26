@@ -24,6 +24,10 @@ type fakeLiveness struct{}
 
 func (fakeLiveness) IsLive(ctx context.Context, sessionID string) bool { return true }
 
+func (fakeLiveness) Liveness(_ context.Context, _ string) SessionLiveness {
+	return LiveSessionLiveness
+}
+
 type fakeProvenance struct{}
 
 // ⚠️ make(), not Provenances{} — the latter is a NIL map, and the pass writes

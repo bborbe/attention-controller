@@ -63,6 +63,7 @@ type boardRowInput struct {
 	report      *pkg.DeliveryReport
 	pending     *pkg.PendingDelivery
 	claim       *pkg.Claim
+	record      *recordCardInfo
 	subjectName string
 	subjectPath string
 }
@@ -79,7 +80,8 @@ func (r boardRowInput) equal(other boardRowInput) bool {
 		reflect.DeepEqual(r.report, other.report) &&
 		reflect.DeepEqual(r.pending, other.pending) &&
 		reflect.DeepEqual(r.item, other.item) &&
-		reflect.DeepEqual(r.claim, other.claim)
+		reflect.DeepEqual(r.claim, other.claim) &&
+		reflect.DeepEqual(r.record, other.record)
 }
 
 // newBoardRowInput captures the inputs one row is derived from: the resolved
@@ -93,6 +95,7 @@ func newBoardRowInput(
 	report *pkg.DeliveryReport,
 	pending *pkg.PendingDelivery,
 	claim *pkg.Claim,
+	record *recordCardInfo,
 	vaultName string,
 	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
@@ -104,6 +107,7 @@ func newBoardRowInput(
 		report:      report,
 		pending:     pending,
 		claim:       claim,
+		record:      record,
 		subjectName: subjectName,
 		subjectPath: subjectPath,
 	}
@@ -147,6 +151,24 @@ func (c *boardRowCache) itemsOf(
 	lookup SubjectPageLookup,
 	pages *pkg.SessionPageIndex,
 ) []pkg.BoardItem {
+	return c.itemsOfWithRecords(
+		ctx, store, claims, provenance, items, nil, speakEnabled, vaultName, lookup, pages,
+	)
+}
+
+// itemsOfWithRecords is itemsOf with the record-derived card info per item id.
+func (c *boardRowCache) itemsOfWithRecords(
+	ctx context.Context,
+	store pkg.AttentionStore,
+	claims pkg.ClaimStore,
+	provenance pkg.ProvenanceResolver,
+	items pkg.Items,
+	recordCards map[pkg.ItemID]recordCardInfo,
+	speakEnabled bool,
+	vaultName string,
+	lookup SubjectPageLookup,
+	pages *pkg.SessionPageIndex,
+) []pkg.BoardItem {
 	// ⚠️ Row C — the operator's board renders only items targeted at the operator.
 	// A manager-targeted item renders on that manager's gate feed, never here;
 	// an item with no target reads as operator (the fail-open default).
@@ -161,6 +183,11 @@ func (c *boardRowCache) itemsOf(
 	result := make([]pkg.BoardItem, 0, len(items))
 	next := make(map[pkg.ItemID]cachedBoardRow, len(items))
 	for _, item := range items {
+		var record *recordCardInfo
+		if info, ok := recordCards[item.ItemID]; ok {
+			cardInfo := info
+			record = &cardInfo
+		}
 		input := newBoardRowInput(
 			ctx,
 			item,
@@ -168,6 +195,7 @@ func (c *boardRowCache) itemsOf(
 			reports[item.ItemID],
 			pendingByItem[item.ItemID],
 			claimsByItem[item.ItemID],
+			record,
 			vaultName,
 			lookup,
 			pages,
@@ -183,6 +211,7 @@ func (c *boardRowCache) itemsOf(
 			reports[item.ItemID],
 			pendingByItem[item.ItemID],
 			claimsByItem[item.ItemID],
+			record,
 			speakEnabled,
 			vaultName,
 			input.subjectName,

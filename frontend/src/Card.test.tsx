@@ -519,3 +519,265 @@ describe("Card answer lock on the POST result", () => {
     expect(container.querySelector("li.item")?.getAttribute("data-answered-locally")).toBeNull();
   });
 });
+
+// SC2: a card served from the session record renders only the controls its
+// `question.channel` can execute. Each case asserts the card's own subtree is
+// present and non-empty first, so an empty render cannot pass the absence check.
+function recordCardItem(
+  itemID: string,
+  kind: string,
+  channel: string,
+  activity: string,
+  canRelease: boolean,
+  backed = true,
+): BoardItem {
+  const base = { item_id: itemID } as BoardItem;
+  return {
+    ...base,
+    producer_id: "e2e",
+    producer_kind: "session",
+    payload: "Which surface?",
+    state: "open",
+    answer_mechanism: kind === "permission" ? "permission" : "message",
+    created_at: "2026-11-28T10:00:00Z",
+    board: {
+      ...boardViewOf(base),
+      can_release: canRelease,
+      question_channel: channel,
+      question_kind: kind,
+      question_backed: backed,
+      activity,
+      speak_enabled: true,
+      jump_url: "/jump/" + itemID,
+      jump_command: "/supervisor:jump 693",
+    },
+  } as BoardItem;
+}
+
+describe("Card controls follow question.channel", () => {
+  const cases: {
+    name: string;
+    kind: string;
+    channel: string;
+    allowDeny: boolean;
+    answerForm: boolean;
+    paneNotice: boolean;
+  }[] = [
+    {
+      name: "permission-tool permission renders Allow and Deny",
+      kind: "permission",
+      channel: "permission-tool",
+      allowDeny: true,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "hook-permission permission renders Allow and Deny",
+      kind: "permission",
+      channel: "hook-permission",
+      allowDeny: true,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "pane permission renders the jump link and pane notice alone",
+      kind: "permission",
+      channel: "pane",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: true,
+    },
+    {
+      name: "pane choice renders the answer form",
+      kind: "choice",
+      channel: "pane",
+      allowDeny: false,
+      answerForm: true,
+      paneNotice: false,
+    },
+    {
+      name: "pane closer renders the answer form",
+      kind: "closer",
+      channel: "pane",
+      allowDeny: false,
+      answerForm: true,
+      paneNotice: false,
+    },
+    {
+      name: "none permission renders no answer control",
+      kind: "permission",
+      channel: "none",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "none choice renders no answer control",
+      kind: "choice",
+      channel: "none",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "ask-hook renders as none until a writer exists",
+      kind: "choice",
+      channel: "ask-hook",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+    {
+      name: "stdin renders as none until a writer exists",
+      kind: "permission",
+      channel: "stdin",
+      allowDeny: false,
+      answerForm: false,
+      paneNotice: false,
+    },
+  ];
+
+  for (const c of cases) {
+    it(c.name, () => {
+      // The none fixture sets can_release: true so a card that ignored
+      // question.channel would render Allow and Deny and fail here.
+      const { container } = renderCard(recordCardItem("rec-" + c.kind + "-" + c.channel, c.kind, c.channel, "busy", true));
+      const row = container.querySelector("li.item");
+      expect(row).not.toBeNull();
+      expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+      expect(row?.querySelector("button[data-decision]") !== null).toBe(c.allowDeny);
+      expect(row?.querySelector("form.answer") !== null).toBe(c.answerForm);
+      expect(row?.querySelector("[data-pane-answer]") !== null).toBe(c.paneNotice);
+      expect(row?.querySelector(".jump")?.textContent).toContain("/supervisor:jump 693");
+    });
+  }
+});
+
+describe("Card activity from the session record", () => {
+  it("renders unknown for a stale record", () => {
+    const { container } = renderCard(recordCardItem("stale", "permission", "none", "unknown", false));
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-activity]")?.textContent).toBe("unknown");
+  });
+
+  it("renders the record's activity inside the freshness window", () => {
+    const { container } = renderCard(recordCardItem("fresh", "permission", "none", "busy", false));
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-activity]")?.textContent).toBe("busy");
+  });
+});
+
+describe("Card record card corner and backing", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no corner close on a record card whose question is still open", () => {
+    const { container } = renderCard(recordCardItem("rec-none-corner", "permission", "none", "busy", true));
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("offers a HIDE corner on a stale record card with no answer control", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
+    const { container } = renderCard(
+      recordCardItem("rec-stale-hide", "permission", "pane", "unknown", false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    const corner = row?.querySelector("[data-corner-x]");
+    expect(corner).not.toBeNull();
+    expect(corner?.getAttribute("data-corner-act")).toBe("hide");
+    fireEvent.click(corner!);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/attention/rec-stale-hide/hide"),
+        expect.anything(),
+      );
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it("offers no corner on a stale record card that still has an answer control", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-stale-allow", "permission", "permission-tool", "unknown", true),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).not.toBeNull();
+    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("offers no answer control on a record card with no backing store item", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-unbacked", "permission", "permission-tool", "busy", true, false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    expect(row?.querySelector("form.answer")).toBeNull();
+    expect(row?.querySelector("[data-corner-x]")).toBeNull();
+  });
+
+  it("omits store-scoped controls on a record card with no backing store item", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-unbacked-controls", "permission", "none", "busy", true, false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-speak]")).toBeNull();
+    expect(row?.querySelector("[data-flag-control]")).toBeNull();
+    expect(row?.querySelector("[data-rate-control]")).toBeNull();
+  });
+
+  it("keeps store-scoped controls on a record card backed by a store item", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-backed-controls", "permission", "none", "busy", true, true),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("[data-speak]")).not.toBeNull();
+    expect(row?.querySelector("[data-flag-control]")).not.toBeNull();
+    expect(row?.querySelector("[data-rate-control]")).not.toBeNull();
+  });
+});
+
+describe("Card record permission deliverability", () => {
+  it("offers no Allow/Deny when the server reports the permission card is not deliverable", () => {
+    const { container } = renderCard(
+      recordCardItem("rec-held", "permission", "permission-tool", "busy", false),
+    );
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect((row?.textContent ?? "").trim().length).toBeGreaterThan(0);
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+  });
+
+  it("shows the hold reason on a held record permission card off the pane channel", () => {
+    const item = recordCardItem("rec-held-reason", "permission", "permission-tool", "busy", false);
+    item.board = {
+      ...(item.board as NonNullable<BoardItem["board"]>),
+      gate_hold_reason: "queued behind another prompt of this session",
+    };
+    const { container } = renderCard(item);
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    const notice = row?.querySelector("[data-pane-answer]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("queued behind another prompt of this session");
+  });
+
+  it("shows the hold reason on a held record permission card with channel none", () => {
+    const item = recordCardItem("rec-held-none", "permission", "none", "busy", false);
+    const { container } = renderCard(item);
+    const row = container.querySelector("li.item");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("button[data-decision]")).toBeNull();
+    expect(row?.querySelector("[data-pane-answer]")).not.toBeNull();
+  });
+});

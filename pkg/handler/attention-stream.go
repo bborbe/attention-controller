@@ -79,14 +79,16 @@ func NewAttentionStreamHandler(
 		vaultName = options.vaultName
 	}
 	handler := &attentionStreamHandler{
-		store:         store,
-		claims:        claims,
-		notifier:      notifier,
-		provenance:    provenance,
-		speakEnabled:  speakEnabled,
-		vaultName:     vaultName,
-		vaultPages:    options.pages,
-		subjectLookup: options.subjectLookup,
+		store:           store,
+		claims:          claims,
+		notifier:        notifier,
+		provenance:      provenance,
+		speakEnabled:    speakEnabled,
+		vaultName:       vaultName,
+		vaultPages:      options.pages,
+		subjectLookup:   options.subjectLookup,
+		records:         options.records,
+		recordProjector: options.recordProjector,
 	}
 	// ⚠️ One renderer per handler, and the handler is built once per process
 	// (`factory.CreateAttentionStreamHandler` is called from
@@ -111,10 +113,14 @@ type attentionStreamHandler struct {
 	// built from. It carries its own TTL, so the window below only bounds how
 	// often the map is rebuilt, not how often the vault is asked.
 	vaultPages *vaultapi.Pages
-	pagesMu    sync.Mutex
-	pagesAt    time.Time
-	pages      *pkg.SessionPageIndex
-	board      *boardRenderer
+	// records and recordProjector serve the board's session-question cards from
+	// the session records, exactly as the board read handler does.
+	records         pkg.SessionRecordStore
+	recordProjector pkg.SessionRecordProjector
+	pagesMu         sync.Mutex
+	pagesAt         time.Time
+	pages           *pkg.SessionPageIndex
+	board           *boardRenderer
 }
 
 // sessionPages returns the session→goal/topic index, rebuilt at most once per
@@ -170,6 +176,9 @@ type rowInput struct {
 	// ending changes the row's fingerprint, so the stream pushes that change
 	// instead of carrying the previous row over.
 	claim *pkg.Claim
+	// record is the record-derived part of a session-question card. It is an
+	// input because the channel, kind and projected activity derive from it.
+	record *recordCardInfo
 }
 
 // equal reports whether two inputs would render identically.
@@ -182,7 +191,8 @@ func (r rowInput) equal(other rowInput) bool {
 		reflect.DeepEqual(r.report, other.report) &&
 		reflect.DeepEqual(r.pending, other.pending) &&
 		reflect.DeepEqual(r.item, other.item) &&
-		reflect.DeepEqual(r.claim, other.claim)
+		reflect.DeepEqual(r.claim, other.claim) &&
+		reflect.DeepEqual(r.record, other.record)
 }
 
 // renderedBoard is one render's output: every row's fingerprint, the inputs it
@@ -501,6 +511,18 @@ func (a *attentionStreamHandler) render(
 	if err != nil {
 		return renderedBoard{}, errors.Wrap(ctx, err, "read failed")
 	}
+	var recordCards map[pkg.ItemID]recordCardInfo
+	if a.records != nil && a.recordProjector != nil {
+		recordItems, cards, recordErr := recordBoardItems(
+			ctx, items, a.records, a.recordProjector,
+		)
+		if recordErr != nil {
+			glog.Warningf("stream session-record read failed: %v", recordErr)
+		} else {
+			items = recordItems
+			recordCards = cards
+		}
+	}
 	provenances := a.provenance.Resolve(ctx, items)
 	// Derived for the whole board in one read, not one read per row: this
 	// render runs several times a second over every item the board holds.
@@ -519,12 +541,18 @@ func (a *attentionStreamHandler) render(
 	pages := a.sessionPages(ctx)
 	for _, item := range items {
 		key := item.ItemID.String()
+		var record *recordCardInfo
+		if info, ok := recordCards[item.ItemID]; ok {
+			cardInfo := info
+			record = &cardInfo
+		}
 		input := rowInput{
 			item:       item,
 			provenance: provenances[item.ItemID],
 			report:     reports[item.ItemID],
 			pending:    pendingByItem[item.ItemID],
 			claim:      claimsByItem[item.ItemID],
+			record:     record,
 		}
 		board.inputs[key] = input
 		if previous != nil {
@@ -545,6 +573,7 @@ func (a *attentionStreamHandler) render(
 			a.subjectLookup,
 			pages,
 		)
+		row.Record = record
 		view, err := json.Marshal(pkg.BoardItem{Item: item, Board: newBoardView(row)})
 		if err != nil {
 			return renderedBoard{}, errors.Wrap(ctx, err, "render row failed")

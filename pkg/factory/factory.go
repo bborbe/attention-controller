@@ -45,6 +45,8 @@ func CreateAttentionBoardReadHandler(
 	vaultName string,
 	pages *vaultapi.Pages,
 	client handler.SubjectPageLookup,
+	records pkg.SessionRecordStore,
+	recordProjector pkg.SessionRecordProjector,
 ) http.Handler {
 	return handler.NewAttentionBoardReadHandler(
 		store,
@@ -55,6 +57,7 @@ func CreateAttentionBoardReadHandler(
 		handler.WithVaultPages(pages),
 		handler.WithSubjectPageLookup(client),
 		handler.WithVaultName(vaultName),
+		handler.WithSessionRecords(records, recordProjector),
 	)
 }
 
@@ -429,6 +432,8 @@ func CreateAttentionStreamHandler(
 	pages *vaultapi.Pages,
 	client handler.SubjectPageLookup,
 	metrics pkg.Metrics,
+	records pkg.SessionRecordStore,
+	recordProjector pkg.SessionRecordProjector,
 ) http.Handler {
 	return handler.NewAttentionStreamHandler(
 		store,
@@ -441,6 +446,7 @@ func CreateAttentionStreamHandler(
 		handler.WithVaultPages(pages),
 		handler.WithSubjectPageLookup(client),
 		handler.WithVaultName(vaultName),
+		handler.WithSessionRecords(records, recordProjector),
 	)
 }
 

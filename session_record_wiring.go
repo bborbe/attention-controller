@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/buildidentity"
 	"github.com/bborbe/attention-controller/pkg/factory"
 	"github.com/bborbe/attention-controller/pkg/handler"
 )
@@ -74,6 +75,7 @@ func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
 	tokens *handler.ChildTokenRegistry,
+	attentionNotifier pkg.AttentionChangeNotifier,
 ) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
 	if err != nil {
@@ -84,12 +86,79 @@ func (a *application) addSessionSurfaces(
 	// One sampler set for this process: the refusal line is capped per session,
 	// so a writer retrying forever cannot fill the service log.
 	recordStore, err := a.createSessionRecordStore(
-		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router,
+		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router, attentionNotifier,
 	)
 	if err != nil {
 		return nil, nil, libtime.Duration(0), err
 	}
 	return heartbeatStore, recordStore, window, nil
+}
+
+// registerBoardWithSessionSurfaces starts the session stores and registers the
+// board routes that render from the session records, in that order.
+func (a *application) registerBoardWithSessionSurfaces(
+	ctx context.Context,
+	router *mux.Router,
+	deps storeDeps,
+	provenance pkg.ProvenanceResolver,
+	buildIdentity buildidentity.Identity,
+	notifier pkg.AttentionChangeNotifier,
+	liveness pkg.SessionLivenessChecker,
+) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
+	heartbeat, records, window, projector, err := a.startSessionSurfaces(
+		ctx, router, deps.childTokens, notifier, liveness,
+	)
+	if err != nil {
+		return nil, nil, libtime.Duration(0), err
+	}
+	if err := a.registerBoardRoutes(
+		ctx, router, deps, provenance, buildIdentity, records, projector,
+	); err != nil {
+		return nil, nil, libtime.Duration(0), err
+	}
+	return heartbeat, records, window, nil
+}
+
+// startSessionSurfaces builds the session stores, registers their routes, and
+// wires the record store into the liveness checker and the board's projector.
+func (a *application) startSessionSurfaces(
+	ctx context.Context,
+	router *mux.Router,
+	tokens *handler.ChildTokenRegistry,
+	attentionNotifier pkg.AttentionChangeNotifier,
+	liveness pkg.SessionLivenessChecker,
+) (
+	pkg.SessionHeartbeatService,
+	pkg.SessionRecordService,
+	libtime.Duration,
+	pkg.SessionRecordProjector,
+	error,
+) {
+	heartbeat, records, window, err := a.addSessionSurfaces(
+		ctx, router, tokens, attentionNotifier,
+	)
+	if err != nil {
+		return nil, nil, libtime.Duration(0), nil, err
+	}
+	projector := pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window)
+	a.attachSessionRecordsToLiveness(liveness, records, projector)
+	return heartbeat, records, window, projector, nil
+}
+
+// attachSessionRecordsToLiveness gives the liveness checker the session records
+// so its read is served from them. A checker that does not accept records (the
+// always-live cluster checker) is left as it is.
+func (a *application) attachSessionRecordsToLiveness(
+	checker pkg.SessionLivenessChecker,
+	records pkg.SessionRecordStore,
+	projector pkg.SessionRecordProjector,
+) {
+	setter, ok := checker.(interface {
+		SetSessionRecords(pkg.SessionRecordStore, pkg.SessionRecordProjector)
+	})
+	if ok {
+		setter.SetSessionRecords(records, projector)
+	}
 }
 
 // newChildTokenRegistry loads the child-token bindings a previous process
@@ -113,17 +182,21 @@ func (a *application) createSessionRecordStore(
 	tokens *handler.ChildTokenRegistry,
 	samplers *handler.SessionRefusalSamplers,
 	router *mux.Router,
+	attentionNotifier pkg.AttentionChangeNotifier,
 ) (pkg.SessionRecordService, error) {
 	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
 	if err != nil {
 		return nil, err
 	}
 	notifier := pkg.NewAttentionChangeNotifier()
+	// A record write wakes the board stream too, so a card served from the
+	// record updates without waiting for an attention-store write.
+	storeNotifier := pkg.NewFanoutAttentionChangeNotifier(notifier, attentionNotifier)
 	store := pkg.NewSessionRecordStore(
 		filepath.Join(a.DataDir, "session-record"),
 		libtime.NewCurrentDateTime(),
 		*retention,
-		notifier,
+		storeNotifier,
 	)
 	registerSessionRecordRoutes(
 		router,

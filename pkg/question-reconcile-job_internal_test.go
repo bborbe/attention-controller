@@ -27,6 +27,13 @@ type failOpenLiveness struct {
 
 func (l failOpenLiveness) IsLive(_ context.Context, _ string) bool { return true }
 
+func (l failOpenLiveness) Liveness(ctx context.Context, sessionID string) SessionLiveness {
+	if l.IsLive(ctx, sessionID) {
+		return LiveSessionLiveness
+	}
+	return ExitedSessionLiveness
+}
+
 func (l failOpenLiveness) PositivelyLive(_ context.Context, _ string) bool {
 	return l.positively
 }
@@ -415,83 +422,92 @@ var _ = Describe("questionReconcileJob", func() {
 	// card with the normal transcript tool_result must still close with
 	// MovedOnCloseReason — the transcript arm must not shadow the moved-on close
 	// and leave it to the 2 h fallback as question_closed.
-	It("closes a pointer-ready held card moved-on even when the transcript shows the question ended", func() {
-		writeRecord(SessionRecord{
-			SessionID: sessionID,
-			Activity:  IdleSessionRecordActivity,
-			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
-		})
-		card := openCard("tu-1")
-		answeredAt := writeClock.Now()
-		card.AnsweredAt = &answeredAt
-		card.AnswerID = AnswerID("answer-1")
-		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
-		store.board = Items{card}
-		movedOnJob := job(writeClock)
-		movedOnJob.questionEnded = scriptedQuestionEnded{
-			reason: QuestionEndedCloseReason,
-			ended:  true,
-		}
+	It(
+		"closes a pointer-ready held card moved-on even when the transcript shows the question ended",
+		func() {
+			writeRecord(SessionRecord{
+				SessionID: sessionID,
+				Activity:  IdleSessionRecordActivity,
+				Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
+			})
+			card := openCard("tu-1")
+			answeredAt := writeClock.Now()
+			card.AnsweredAt = &answeredAt
+			card.AnswerID = AnswerID("answer-1")
+			card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+			store.board = Items{card}
+			movedOnJob := job(writeClock)
+			movedOnJob.questionEnded = scriptedQuestionEnded{
+				reason: QuestionEndedCloseReason,
+				ended:  true,
+			}
 
-		movedOnJob.cycle(ctx)
+			movedOnJob.cycle(ctx)
 
-		Expect(store.closedUndelivered).To(HaveKeyWithValue(
-			ItemID("card-1"), MovedOnCloseReason,
-		), "moved-on wins over the transcript evidence")
-	})
+			Expect(store.closedUndelivered).To(HaveKeyWithValue(
+				ItemID("card-1"), MovedOnCloseReason,
+			), "moved-on wins over the transcript evidence")
+		},
+	)
 
 	// ⚠️ Regression: a pointer-ready held card PAST the 2 h pointer fallback with
 	// a moved-on record must still close with MovedOnCloseReason — the fallback
 	// must not close it first as question_closed.
-	It("keeps the moved-on reason past the 2 h pointer fallback when the transcript shows the question ended", func() {
-		writeRecord(SessionRecord{
-			SessionID: sessionID,
-			Activity:  IdleSessionRecordActivity,
-			Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
-		})
-		card := openCard("tu-1")
-		answeredAt := writeClock.Now().Add(
-			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
-		)
-		card.AnsweredAt = &answeredAt
-		card.AnswerID = AnswerID("answer-1")
-		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
-		store.board = Items{card}
-		movedOnJob := job(writeClock)
-		movedOnJob.questionEnded = scriptedQuestionEnded{
-			reason: QuestionEndedCloseReason,
-			ended:  true,
-		}
+	It(
+		"keeps the moved-on reason past the 2 h pointer fallback when the transcript shows the question ended",
+		func() {
+			writeRecord(SessionRecord{
+				SessionID: sessionID,
+				Activity:  IdleSessionRecordActivity,
+				Closed:    &SessionRecordClosed{QuestionID: "tu-1", By: "moved-on"},
+			})
+			card := openCard("tu-1")
+			answeredAt := writeClock.Now().Add(
+				libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
+			)
+			card.AnsweredAt = &answeredAt
+			card.AnswerID = AnswerID("answer-1")
+			card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+			store.board = Items{card}
+			movedOnJob := job(writeClock)
+			movedOnJob.questionEnded = scriptedQuestionEnded{
+				reason: QuestionEndedCloseReason,
+				ended:  true,
+			}
 
-		movedOnJob.cycle(ctx)
+			movedOnJob.cycle(ctx)
 
-		Expect(store.closedUndelivered).To(HaveKeyWithValue(
-			ItemID("card-1"), MovedOnCloseReason,
-		), "moved-on wins over the 2 h fallback")
-	})
+			Expect(store.closedUndelivered).To(HaveKeyWithValue(
+				ItemID("card-1"), MovedOnCloseReason,
+			), "moved-on wins over the 2 h fallback")
+		},
+	)
 
 	// The transcript arm's pointer-ready branch: when only the transcript shows
 	// the question ended (the record still shows it open), the pointer-ready held
 	// card stays open for the Stop-hook pointer.
-	It("keeps a pointer-ready held card open when only the transcript shows the question ended", func() {
-		writeRecord(permissionRecord("tu-1"))
-		card := openCard("tu-1")
-		answeredAt := writeClock.Now()
-		card.AnsweredAt = &answeredAt
-		card.AnswerID = AnswerID("answer-1")
-		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
-		store.board = Items{card}
-		transcriptJob := job(writeClock)
-		transcriptJob.questionEnded = scriptedQuestionEnded{
-			reason: QuestionEndedCloseReason,
-			ended:  true,
-		}
+	It(
+		"keeps a pointer-ready held card open when only the transcript shows the question ended",
+		func() {
+			writeRecord(permissionRecord("tu-1"))
+			card := openCard("tu-1")
+			answeredAt := writeClock.Now()
+			card.AnsweredAt = &answeredAt
+			card.AnswerID = AnswerID("answer-1")
+			card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+			store.board = Items{card}
+			transcriptJob := job(writeClock)
+			transcriptJob.questionEnded = scriptedQuestionEnded{
+				reason: QuestionEndedCloseReason,
+				ended:  true,
+			}
 
-		transcriptJob.cycle(ctx)
+			transcriptJob.cycle(ctx)
 
-		Expect(store.closedUndelivered).To(BeEmpty(),
-			"the Stop-hook pointer delivers the held answer at the turn boundary")
-	})
+			Expect(store.closedUndelivered).To(BeEmpty(),
+				"the Stop-hook pointer delivers the held answer at the turn boundary")
+		},
+	)
 
 	// A held pointer-ready answer whose question the turn ended is NOT closed as
 	// undeliverable: the Stop hook runs at that turn boundary and points at it.
@@ -557,23 +573,26 @@ var _ = Describe("questionReconcileJob", func() {
 	// ⚠️ The fallback close refuses atomically when the pointer route holds a
 	// live claim or a receipt: the store method returns the card open and the
 	// reconciler records no close.
-	It("leaves a pointer-ready held card open at the fallback bound when the pointer route claimed it", func() {
-		writeRecord(closedRecord("replaced"))
-		card := openCard("tu-1")
-		answeredAt := writeClock.Now().Add(
-			libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
-		)
-		card.AnsweredAt = &answeredAt
-		card.AnswerID = AnswerID("answer-1")
-		card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
-		store.board = Items{card}
-		store.pointerClaimed = true
+	It(
+		"leaves a pointer-ready held card open at the fallback bound when the pointer route claimed it",
+		func() {
+			writeRecord(closedRecord("replaced"))
+			card := openCard("tu-1")
+			answeredAt := writeClock.Now().Add(
+				libtime.Duration(-(PointerDeliveryFallback + time.Minute)),
+			)
+			card.AnsweredAt = &answeredAt
+			card.AnswerID = AnswerID("answer-1")
+			card.Answer = &Answer{Kind: TextAnswerKind, Value: "Option A"}
+			store.board = Items{card}
+			store.pointerClaimed = true
 
-		job(writeClock).cycle(ctx)
+			job(writeClock).cycle(ctx)
 
-		Expect(store.closedUndelivered).To(BeEmpty(),
-			"a claimed answer is left to the pointer route")
-	})
+			Expect(store.closedUndelivered).To(BeEmpty(),
+				"a claimed answer is left to the pointer route")
+		},
+	)
 
 	It("leaves a closed card alone", func() {
 		writeRecord(permissionRecord("tu-2"))
