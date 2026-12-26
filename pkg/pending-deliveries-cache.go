@@ -211,6 +211,13 @@ func (a *attentionStore) writeCommitted(committed bool) {
 			a.attemptCountsCache.apply(deltas)
 		}
 	}
+	// ⚠️ A committed write may have changed the items or the indexes the read
+	// snapshot was decoded from (any writer, not only the tracked stores), so
+	// the decoded lists are dropped on every commit. A rolled-back write changed
+	// nothing and keeps the snapshot.
+	if committed {
+		a.readSnapshot.invalidate()
+	}
 }
 
 func (d *commitHookDB) Update(
