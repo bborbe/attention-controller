@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.185.2
 
 - perf: **`transcriptReader.Path` and `ModifiedAt` answer from the cached `Paths()` map instead of globbing every project folder per call.** `Path` ran `filepath.Glob(root/*/<session>.jsonl)` on every call, and the compact trio's 2 s gate calls `ModifiedAt` (which calls `Path`) while a sequence is live — measured 0.66 s in the 2026-12-26 22:35 CET 60 s profile (25.00 % of attention-controller's CPU, 1.10 % of one core). `Path` now reads the cached path set built by `Paths()` from a single whole-tree pass keyed on the project-directory (name, mtime) snapshot, so a newly created, removed or renamed transcript still moves its directory's mtime and is seen on the next call; the maps are only read. When a session has more than one transcript, `Path` re-ranks the cached candidate paths on fresh mtimes, because an in-place mtime change moves no project-directory mtime. `scanPaths` takes the glob through a `globPaths` seam so a spec can count project-folder listings. Tests: `pkg/transcript-reader_internal_test.go` (one project-folder listing across repeated `Path`/`ModifiedAt` calls; new transcript found in the same and in a new project directory; missing/removed transcript reported missing; modified time read fresh; newest of two transcripts picked and re-picked after an in-place mtime change). Change set: `pkg/transcript-reader.go`, `pkg/transcript-reader_internal_test.go`, `CHANGELOG.md`. Task: f4ccc639-ea72-475f-a704-3774061af205
 
