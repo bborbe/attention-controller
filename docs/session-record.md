@@ -244,6 +244,28 @@ carries its `tool_result`, so a completed block is accepted when its own record 
 the ask window (`[ask − gateAskLag, ask + gateAskSkew]`). Only one matching block is accepted; zero
 or an ambiguity leaves the id empty and the card `gate_held`.
 
+Two cases widen that lookup without loosening the join. **A failed wrapper probe is not evidence
+of a tab session:** when the probe returned no mode, the session record's `session_type` decides —
+a `headless` record runs the transcript lookup, a `tab` record never does (a declared
+`interactive` mode is never overridden). **An ambiguous transcript match** (an identical block
+from an earlier ask inside the loose window) is settled from the record only when the record's
+question id is provably this ask's: EXACTLY ONE matching transcript block must have been emitted
+at the ask (its record timestamp within `gateAskSkew` either side), and the record's id must be
+that block; an open question's `opened_at` must sit inside `[ask − gateAskSkew, ask + gateAskLag]`;
+and no other card of the session may already carry the id (the transcript lookup refuses an id
+already carried too, so the same ask presented twice never stamps one id on two cards). Two
+parallel identical blocks inside the ask window leave the id empty — nothing tells them apart,
+and a wrong id is worse than an empty one.
+
+A permission card is not created at all when the prompt is already over: every transcript block
+matching the event's detail at the ask (within `gateAskSkew` either side) already carries its
+`tool_result` — the call ran (or was refused), so no matching ask is still open. The skip needs
+that positive proof: an unreadable transcript, no matching block at the ask, or any matching block
+without its result keeps the card, and so does an open question — a wrapper park the probe saw,
+or an open question on the session record. The first open of a repeated prompt is already dropped
+as decided by the wrapper's permissions log; this skip covers the second presentation of an
+already-answered ask.
+
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the
