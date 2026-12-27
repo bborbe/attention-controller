@@ -149,6 +149,33 @@ var _ = Describe("Client", func() {
 		Expect(requests).To(BeEmpty())
 	})
 
+	It("reads a topic's ## Goals members from the content route", func() {
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"frontmatter":{},"body":"","members":["Goal A","Goal B"]}`))
+		}
+		client := vaultapi.NewClient(server.URL, "")
+		reader, ok := client.(vaultapi.TopicMembersReader)
+		Expect(ok).To(BeTrue())
+
+		members, err := reader.TopicMembers(ctx, "private-personal", "echo-sky-run")
+		Expect(err).To(BeNil())
+		Expect(members).To(Equal([]string{"Goal A", "Goal B"}))
+
+		Expect(requests).To(HaveLen(1))
+		Expect(requests[0].URL.Path).To(Equal("/api/v1/topics/echo-sky-run/content"))
+		Expect(requests[0].URL.Query().Get("vault")).To(Equal("private-personal"))
+	})
+
+	It("returns an error for an empty topic id without calling the service", func() {
+		client := vaultapi.NewClient(server.URL, "")
+		reader, ok := client.(vaultapi.TopicMembersReader)
+		Expect(ok).To(BeTrue())
+		_, err := reader.TopicMembers(ctx, "private-personal", "")
+		Expect(err).NotTo(BeNil())
+		Expect(requests).To(BeEmpty())
+	})
+
 	// ⚠️ The regression this file exists for. vault-api answers `"warnings": 11`
 	// — a JSON number, the count of files it could not index — and this client
 	// declared the field `[]string`. The decode then failed on every list read,

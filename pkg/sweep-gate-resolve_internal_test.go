@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -490,5 +491,117 @@ var _ = Describe("sweep gate unready index", func() {
 		Expect(err).To(BeNil())
 		Expect(branch).To(Equal(SweepGateSubjectGoal))
 		Expect(members).To(Equal([]string{"Some Goal"}))
+	})
+})
+
+// sweepGateTopicMembersFakeClient is a hand-written vaultapi.Client that also
+// satisfies vaultapi.TopicMembersReader, so the union and failure paths can be
+// driven without an HTTP stub.
+type sweepGateTopicMembersFakeClient struct {
+	sweepGateFakeClient
+	members map[string][]string
+	err     error
+}
+
+func (f *sweepGateTopicMembersFakeClient) TopicMembers(
+	_ context.Context,
+	_ string,
+	id string,
+) ([]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.members[id], nil
+}
+
+// sweepGateTopicMembersServer serves one topic whose goals exist only on the
+// content route, beside the list endpoints. The topic list's `goals` field is
+// empty on purpose: that is the projection vault-api serves for 4 of the 5
+// topics measured on 2026-12-26.
+func sweepGateTopicMembersServer(members string) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/goals", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"index_age_seconds":10}`))
+	})
+	mux.HandleFunc("/api/v1/topics", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"echo-sky-run","title":"Echo Sky Run",` +
+			`"vault":"private-personal","path":"23 Topics/Echo Sky Run.md","goals":[]}],` +
+			`"total":1,"index_age_seconds":10}`))
+	})
+	mux.HandleFunc(
+		"/api/v1/topics/echo-sky-run/content",
+		func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"members":` + members + `}`))
+		},
+	)
+	mux.HandleFunc("/api/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"t1","title":"Task One",` +
+			`"goals":["[[Goal A]]"],"vault":"private-personal",` +
+			`"status":"in_progress","phase":"execution"}],"total":1,"index_age_seconds":10}`))
+	})
+	mux.HandleFunc("/api/v1/tasks/t1", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"t1","title":"Task One","frontmatter":{},` +
+			`"body":"# Progress\n\n- x\n"}`))
+	})
+	return httptest.NewServer(mux)
+}
+
+var _ = Describe("sweep gate topic goals from the ## Goals body", func() {
+	ctx := context.Background()
+
+	It("resolves a topic whose goals live only in the ## Goals section", func() {
+		// SC1 regression: vault-api's topic list projects only the frontmatter
+		// `goals:` (empty here), so the members must come from the content route —
+		// the same `members` field claude-wrapper's own gate reads. Pre-fix the
+		// resolver returned the empty frontmatter list, tracked zero rows and
+		// reported nothing changed forever.
+		server := sweepGateTopicMembersServer(`["Goal A","Goal B"]`)
+		defer server.Close()
+		client := vaultapi.NewClient(server.URL, "")
+
+		branch, members, err := SweepGateResolveSubject(
+			ctx, client, "private-personal", "Echo Sky Run",
+		)
+		Expect(err).To(BeNil())
+		Expect(branch).To(Equal(SweepGateSubjectTopic))
+		Expect(members).To(Equal([]string{"Goal A", "Goal B"}))
+
+		tracked, err := SweepGateResolveTracked(ctx, client, "private-personal", members)
+		Expect(err).To(BeNil())
+		Expect(tracked).To(HaveLen(1))
+		Expect(tracked[0].Name).To(Equal("Task One"))
+	})
+
+	It("unions the frontmatter goals with the ## Goals members", func() {
+		client := &sweepGateTopicMembersFakeClient{
+			sweepGateFakeClient: sweepGateFakeClient{
+				topics: []vaultapi.TopicItem{{
+					ID: "some-topic", Title: "Some Topic", Vault: "private-personal",
+					Goals: []string{"[[Frontmatter Goal]]"},
+				}},
+			},
+			members: map[string][]string{"some-topic": {"Body Goal", "Frontmatter Goal"}},
+		}
+
+		_, members, err := SweepGateResolveSubject(
+			ctx, client, "private-personal", "Some Topic",
+		)
+		Expect(err).To(BeNil())
+		Expect(members).To(Equal([]string{"[[Frontmatter Goal]]", "Body Goal"}))
+	})
+
+	It("fails open when the content route cannot be read", func() {
+		client := &sweepGateTopicMembersFakeClient{
+			sweepGateFakeClient: sweepGateFakeClient{
+				topics: []vaultapi.TopicItem{{
+					ID: "some-topic", Title: "Some Topic", Vault: "private-personal",
+				}},
+			},
+			err: errors.New("vault-api is down"),
+		}
+
+		_, _, err := SweepGateResolveSubject(ctx, client, "private-personal", "Some Topic")
+		Expect(err).NotTo(BeNil())
+		Expect(err.Error()).To(ContainSubstring("read ## Goals members"))
 	})
 })
