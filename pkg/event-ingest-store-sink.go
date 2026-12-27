@@ -117,6 +117,11 @@ type StoreEventSink struct {
 	// command, so identity alone cannot tell the two asks apart).
 	itemHistoryMu sync.Mutex
 	itemHistory   map[string]permissionItemHistory
+	// questionIDs remembers every question id a card of a session was created
+	// carrying, so an ambiguous transcript lookup cannot stamp the same id onto
+	// a second card of that session.
+	questionIDsMu sync.Mutex
+	questionIDs   map[string]bool
 }
 
 // permissionItemHistory is what the sink remembers about one event item id.
@@ -408,11 +413,17 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 	request, decided := s.pushRequest(ctx, record, answerMechanism)
 	if decided {
 		// The wrapper's permissions log already records a decision for this
-		// prompt (the policy or a manager answered it before the card existed).
-		// Publishing a card would wake someone for a decision that is over, so
-		// the event is consumed without one.
+		// prompt (the policy or a manager answered it before the card existed), or
+		// every matching transcript block already carries its tool_result (the
+		// call ran, so the prompt is over). Publishing a card would wake someone
+		// for a decision that is over, so the event is consumed without one.
+		action := "ingest_skip_decided"
+		if request.settledByTranscript {
+			action = "ingest_skip_settled"
+		}
 		glog.V(2).Infof(
-			"job=attention-watcher action=ingest_skip_decided item=%s kind=%s",
+			"job=attention-watcher action=%s item=%s kind=%s",
+			action,
 			record.ItemID,
 			record.Kind,
 		)
@@ -421,12 +432,57 @@ func (s *StoreEventSink) Open(ctx context.Context, record EventIngestRecord) err
 	if _, err := s.store.Push(ctx, request); err != nil {
 		return errors.Wrapf(ctx, err, "push %s failed", record.ItemID)
 	}
+	s.rememberQuestionID(record.SessionID, request.QuestionID)
 	glog.V(2).Infof(
 		"job=attention-watcher action=ingest item=%s kind=%s",
 		record.ItemID,
 		record.Kind,
 	)
 	return nil
+}
+
+// rememberQuestionID records that a card of the session was created carrying the
+// question id, so a later ambiguous transcript lookup cannot stamp the same id
+// onto another card of the session.
+func (s *StoreEventSink) rememberQuestionID(sessionID, questionID string) {
+	if sessionID == "" || questionID == "" {
+		return
+	}
+	s.questionIDsMu.Lock()
+	defer s.questionIDsMu.Unlock()
+	if s.questionIDs == nil {
+		s.questionIDs = make(map[string]bool)
+	}
+	s.questionIDs[sessionID+"\x00"+questionID] = true
+}
+
+// questionIDAlreadyCarried reports whether another card of the session already
+// carries the question id — in this sink's memory or on the board. A board read
+// error fails closed: an unproven id is left off the card.
+func (s *StoreEventSink) questionIDAlreadyCarried(
+	ctx context.Context,
+	sessionID string,
+	questionID string,
+) bool {
+	s.questionIDsMu.Lock()
+	carried := s.questionIDs[sessionID+"\x00"+questionID]
+	s.questionIDsMu.Unlock()
+	if carried {
+		return true
+	}
+	if s.store == nil {
+		return true
+	}
+	items, err := s.store.ReadBoard(ctx)
+	if err != nil {
+		return true
+	}
+	for _, item := range items {
+		if item.ProducerID == ProducerID(sessionID) && item.QuestionID == questionID {
+			return true
+		}
+	}
+	return false
 }
 
 // paneLessReason is the suppression record's reason for a question card whose
@@ -943,6 +999,10 @@ func (s *StoreEventSink) pushRequest(
 		request.AskTool = AskUserQuestionTool
 	}
 	decided := s.bindGateRequestID(ctx, record, &request)
+	if !decided && s.gateSettledByTranscript(ctx, record, &request) {
+		request.settledByTranscript = true
+		decided = true
+	}
 	// ⚠️ A headless permission card whose park did not match at creation is
 	// HELD: its prompt is queued behind another permission prompt of the same
 	// session, so no answer can be bound to it until its own park registers.
@@ -1007,7 +1067,7 @@ func (s *StoreEventSink) bindGateRequestID(
 		return true
 	}
 	if request.QuestionID == "" && record.ToolUseID == "" && record.Kind == "permission" &&
-		request.WorkerMode == HeadlessWorkerMode {
+		s.transcriptIDAllowed(ctx, record, request) {
 		// ⚠️ Only a WRAPPER-MANAGED headless permission card resolves its exact
 		// id from the transcript: that is the held card whose gate has not
 		// registered yet. A tab/interactive card keeps the documented session-
@@ -1022,6 +1082,73 @@ func (s *StoreEventSink) bindGateRequestID(
 		s.bindQuestionIDFromRecord(ctx, record, request, deadline)
 	}
 	return false
+}
+
+// gateSettledByTranscript reports whether the permission prompt is already over:
+// every transcript block matching the event's detail at the ask already carries
+// its tool_result, so the tool call ran (or was refused) and no matching ask is
+// still open. The card is then not created.
+//
+// ⚠️ Positive proof only, and an open question always keeps its card:
+//   - the transcript must be readable and at least one matching block must sit at
+//     the ask (within gateAskSkew either side); any fitting block without its
+//     tool_result keeps the card;
+//   - a park the wrapper probe saw keeps the card;
+//   - an open question on the session record, or an unreadable record, keeps it.
+func (s *StoreEventSink) gateSettledByTranscript(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) bool {
+	if record.Kind != "permission" || record.SessionID == "" || record.Detail == "" ||
+		record.TS == nil {
+		return false
+	}
+	if request.RequestID != "" || request.parkSeen {
+		return false
+	}
+	if s.sessionRecords == nil {
+		return false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil {
+		return false
+	}
+	if found && rec.Question != nil && rec.Question.IsOpen() {
+		return false
+	}
+	return transcriptAskSettled(s.transcripts, record)
+}
+
+// transcriptIDAllowed reports whether the event's session is a headless worker
+// whose permission card may resolve its tool_use_id from the transcript.
+//
+// ⚠️ The wrapper probe is the usual evidence (`request.WorkerMode` stamped from
+// its session state), but a probe that fails leaves the mode empty — measured
+// 2026-12-26 on card d9cd921b: the wrapper was unreachable at creation, the mode
+// was never stamped and the headless transcript lookup never ran, leaving the
+// card with no question id. The session record is the second source: a headless
+// record proves the session has no pane; a tab record never qualifies. A
+// declared INTERACTIVE mode is never overridden.
+func (s *StoreEventSink) transcriptIDAllowed(
+	ctx context.Context,
+	record EventIngestRecord,
+	request *PushRequest,
+) bool {
+	if request.WorkerMode == HeadlessWorkerMode {
+		return true
+	}
+	if request.WorkerMode != "" {
+		return false
+	}
+	if s.sessionRecords == nil || record.SessionID == "" {
+		return false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil || !found {
+		return false
+	}
+	return rec.SessionType == HeadlessSessionRecordSessionType
 }
 
 // bindQuestionIDFromRecord stamps the question id a tab session's record
@@ -1196,6 +1323,9 @@ func (s *StoreEventSink) bindGateRequestIDFromWrapper(
 		// claimless-answer predicate has a value to read even for a card that
 		// cannot be bound.
 		s.stampWorkerMode(session, request)
+		if session.Question != nil {
+			request.parkSeen = true
+		}
 		if bindQuestionFromPark(record, request, session.Question) {
 			return false
 		}

@@ -204,6 +204,44 @@ var _ = Describe("sweep gate classifier", func() {
 		})
 	})
 
+	Describe("zero-row fail-open", func() {
+		It("reports a named fail-open reason instead of an empty diff", func() {
+			// SC2 regression: a subject that resolves zero rows must report the named
+			// fail-open reason, never an empty diff — a gate that read nothing cannot
+			// pass for a clean sweep.
+			dir := GinkgoT().TempDir()
+			client := &sweepGateFakeClient{
+				topics: []vaultapi.TopicItem{{
+					ID: "empty-topic", Title: "Empty Topic", Vault: "private-personal",
+				}},
+			}
+			classifier := NewSweepGateGoClassifier(
+				client, nil, libtime.NewCurrentDateTime(),
+			).WithGateFeed(sweepGateFakeFeed{}).WithDirs("", GinkgoT().TempDir())
+
+			first, err := classifier.Classify(
+				context.Background(), "Empty Topic", "private-personal", "", dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(first.ExitCode).To(Equal(sweepGateClassifyActionableCode))
+			Expect(first.Output).To(Equal("fail-open: " + SweepGateZeroRowsReason))
+			Expect(first.Output).To(ContainSubstring("zero rows"))
+
+			snapshot := SweepGateLoadSnapshot(SweepGateSnapshotPath(dir, "Empty Topic"))
+			Expect(snapshot).NotTo(BeNil())
+			Expect(snapshot.FailOpen).NotTo(BeNil())
+			Expect(*snapshot.FailOpen).To(Equal(SweepGateZeroRowsReason))
+
+			// A repeat of the same reason is suppressed, as for any other fail-open.
+			second, err := classifier.Classify(
+				context.Background(), "Empty Topic", "private-personal", "", dir,
+			)
+			Expect(err).To(BeNil())
+			Expect(second.ExitCode).To(Equal(0))
+			Expect(second.Output).To(BeEmpty())
+		})
+	})
+
 	Describe("snapshot persistence", func() {
 		It("round-trips and appends to the history file", func() {
 			dir := GinkgoT().TempDir()

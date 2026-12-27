@@ -62,7 +62,8 @@ func (s *StoreEventSink) resolveGateToolUseIDWithRetry(
 	return "", ""
 }
 
-// resolveGateToolUseID runs the scripted resolver or the transcript lookup.
+// resolveGateToolUseID runs the scripted resolver, the transcript lookup, then
+// the session-record tie-break for an ambiguous transcript match.
 func (s *StoreEventSink) resolveGateToolUseID(
 	ctx context.Context,
 	record EventIngestRecord,
@@ -71,7 +72,167 @@ func (s *StoreEventSink) resolveGateToolUseID(
 		id, ok := s.toolUseIDs(ctx, record)
 		return id, "", ok
 	}
-	return toolUseFromTranscript(s.transcripts, record)
+	if id, full, ok := toolUseFromTranscript(s.transcripts, record); ok {
+		// ⚠️ A question id belongs to ONE card: the same ask presented twice (a
+		// second open line for the same tool call) must not stamp the first
+		// card's id onto a second card of the session.
+		if s.questionIDAlreadyCarried(ctx, record.SessionID, id) {
+			return "", "", false
+		}
+		return id, full, true
+	}
+	return s.toolUseIDFromRecord(ctx, record)
+}
+
+// toolUseIDFromRecord resolves a card's question id from the session record when
+// the transcript match was ambiguous — the same Edit on one file emitted twice
+// inside the ask window.
+//
+// ⚠️ The record's id is accepted ONLY when it is certainly this ask's:
+//   - the record is a HEADLESS session (a tab record's question id is the hook
+//     item id, not a tool_use id),
+//   - the record names the question (open with OpenedAt, or the last closed one),
+//   - EXACTLY ONE transcript block matching this event's detail was emitted AT
+//     this ask (block timestamp within `gateAskSkew` either side of the ask),
+//     and the record's id is that block — a matching block from an EARLIER ask
+//     is not this card's id, and two identical parallel blocks leave the id
+//     empty because nothing tells them apart,
+//   - an open question's OpenedAt sits inside this ask's window, and
+//   - no other card of the session already carries the id.
+//
+// Otherwise the card stays with no id: a wrong id is worse than an empty one.
+func (s *StoreEventSink) toolUseIDFromRecord(
+	ctx context.Context,
+	record EventIngestRecord,
+) (string, string, bool) {
+	if s.sessionRecords == nil || record.SessionID == "" || record.TS == nil {
+		return "", "", false
+	}
+	rec, found, err := s.sessionRecords.Get(ctx, record.SessionID)
+	if err != nil || !found || rec.SessionType != HeadlessSessionRecordSessionType {
+		return "", "", false
+	}
+	ask := askTimeOf(record)
+	id, ok := recordQuestionIDForAsk(rec, ask)
+	if !ok {
+		return "", "", false
+	}
+	candidates := toolUseBlocksAtAsk(s.transcripts, record)
+	if len(candidates) != 1 || candidates[0] != id {
+		return "", "", false
+	}
+	if s.questionIDAlreadyCarried(ctx, record.SessionID, id) {
+		return "", "", false
+	}
+	return id, "", true
+}
+
+// transcriptAskSettled reports whether every transcript block matching the
+// event's detail at the ask already carries its tool_result — the call ran (or
+// was refused), so the permission prompt is over and no card is needed. False
+// when the transcript is unreadable, no matching block sits at the ask (within
+// gateAskSkew either side), or any matching block is still unresolved.
+func transcriptAskSettled(
+	locator eventIngestTranscriptLocator,
+	record EventIngestRecord,
+) bool {
+	if record.SessionID == "" || record.Detail == "" {
+		return false
+	}
+	path, ok := transcriptPathFor(locator, record)
+	if !ok {
+		return false
+	}
+	toolName, body, ok := splitDetailTool(record.Detail)
+	if !ok {
+		return false
+	}
+	blocks, ok := transcriptToolUseBlocks(path)
+	if !ok {
+		return false
+	}
+	ask := askTimeOf(record)
+	if ask.IsZero() {
+		return false
+	}
+	cut := len([]rune(record.Detail)) >= attnlog.DetailLimit
+	fitting := 0
+	for _, block := range blocks {
+		if block.name != toolName || block.id == "" || block.at.IsZero() {
+			continue
+		}
+		if block.at.Before(ask.Add(-gateAskSkew)) || block.at.After(ask.Add(gateAskSkew)) {
+			continue
+		}
+		if _, ok := blockMatchesDetail(record, block, body, cut); !ok {
+			continue
+		}
+		if !block.resolved {
+			return false
+		}
+		fitting++
+	}
+	return fitting > 0
+}
+
+// recordQuestionIDForAsk returns the question id the session record names for
+// this ask: the open question whose OpenedAt is inside the ask window, else the
+// last closed question (the park's tool_use_id — the transcript block join
+// proves it is this ask's).
+func recordQuestionIDForAsk(rec SessionRecord, ask time.Time) (string, bool) {
+	if q := rec.Question; q != nil && q.IsOpen() && q.ID != "" && q.OpenedAt != nil {
+		opened := q.OpenedAt.Time()
+		if !opened.Before(ask.Add(-gateAskSkew)) && !opened.After(ask.Add(gateAskLag)) {
+			return q.ID, true
+		}
+	}
+	if rec.Closed != nil && rec.Closed.QuestionID != "" {
+		return rec.Closed.QuestionID, true
+	}
+	return "", false
+}
+
+// toolUseBlocksAtAsk returns the ids of transcript blocks matching the event's
+// detail whose own record timestamp sits at the ask (within gateAskSkew either
+// side) — the candidates a record's question id may name.
+func toolUseBlocksAtAsk(
+	locator eventIngestTranscriptLocator,
+	record EventIngestRecord,
+) []string {
+	if record.SessionID == "" || record.Detail == "" {
+		return nil
+	}
+	path, ok := transcriptPathFor(locator, record)
+	if !ok {
+		return nil
+	}
+	toolName, body, ok := splitDetailTool(record.Detail)
+	if !ok {
+		return nil
+	}
+	blocks, ok := transcriptToolUseBlocks(path)
+	if !ok {
+		return nil
+	}
+	ask := askTimeOf(record)
+	if ask.IsZero() {
+		return nil
+	}
+	cut := len([]rune(record.Detail)) >= attnlog.DetailLimit
+	ids := make([]string, 0)
+	for _, block := range blocks {
+		if block.name != toolName || block.id == "" || block.at.IsZero() {
+			continue
+		}
+		if block.at.Before(ask.Add(-gateAskSkew)) || block.at.After(ask.Add(gateAskSkew)) {
+			continue
+		}
+		if _, ok := blockMatchesDetail(record, block, body, cut); !ok {
+			continue
+		}
+		ids = append(ids, block.id)
+	}
+	return ids
 }
 
 // fullDetailFromInput rebuilds the uncut detail of a tool call and returns it,
