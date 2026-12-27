@@ -138,6 +138,24 @@ var _ = Describe("transcript reader", func() {
 			Expect(reader.Path(sessionID)).To(Equal(newer))
 			Expect(reader.Path(sessionID)).NotTo(Equal(older))
 		})
+
+		It("re-picks the newest of two transcripts after an in-place mtime change", func() {
+			// ⚠️ An in-place mtime change moves no project-directory mtime, so the
+			// cached winner alone would stay stale. Path must re-rank the cached
+			// candidate paths on fresh mtimes.
+			older := writeTranscript(root, sessionID, "{}\n")
+			rotatedDir := filepath.Join(root, "project-rotated")
+			Expect(os.MkdirAll(rotatedDir, 0o750)).To(Succeed())
+			newer := filepath.Join(rotatedDir, sessionID+".jsonl")
+			Expect(os.WriteFile(newer, []byte("{}\n"), 0o600)).To(Succeed())
+			future := time.Now().Add(time.Minute)
+			Expect(os.Chtimes(newer, future, future)).To(Succeed())
+			Expect(reader.Path(sessionID)).To(Equal(newer))
+
+			later := time.Now().Add(2 * time.Minute).Truncate(time.Second)
+			Expect(os.Chtimes(older, later, later)).To(Succeed())
+			Expect(reader.Path(sessionID)).To(Equal(older))
+		})
 	})
 
 	Describe("Paths", func() {

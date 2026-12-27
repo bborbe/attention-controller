@@ -348,6 +348,11 @@ type transcriptReader struct {
 	// that already exists, which is the common case.
 	pathsStamp []projectDirStamp
 	pathsSet   map[string]string
+	// pathsCandidates holds every transcript path per session from the same walk
+	// that built pathsSet. Path re-ranks them on fresh mtimes when a session has
+	// more than one transcript: a file modified in place moves no project
+	// directory's mtime, so the cached winner alone would go stale.
+	pathsCandidates map[string][]string
 	// pathsAt is the clock reading at which pathsSet was last validated, used
 	// only when statClock is injected (see transcriptPathsTTL).
 	pathsAt libtime.DateTime
@@ -694,12 +699,30 @@ type transcriptAbsence struct {
 // while a compact-trio sequence was live. The cache is keyed on the project
 // directories' (name, mtime) snapshot, so a newly created, removed or renamed
 // transcript still moves its directory's mtime and is seen on the next call;
-// the map is only read, never mutated.
+// the maps are only read, never mutated.
+//
+// ⚠️ A session with more than one transcript re-ranks its cached candidate
+// paths on fresh mtimes. The cache key does not move when a transcript is
+// modified in place, so the winner picked at walk time alone would go stale
+// when the other file becomes newer.
 func (r *transcriptReader) Path(sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	return r.Paths()[sessionID]
+	_, candidates := r.pathsSnapshot()
+	paths := candidates[sessionID]
+	switch len(paths) {
+	case 0:
+		return ""
+	case 1:
+		return paths[0]
+	default:
+		ranked := append([]string(nil), paths...)
+		sort.Slice(ranked, func(i, j int) bool {
+			return transcriptMTime(ranked[i]) > transcriptMTime(ranked[j])
+		})
+		return ranked[0]
+	}
 }
 
 // Paths returns the newest transcript path for every session under the root,
@@ -736,33 +759,40 @@ func (r *transcriptReader) Path(sessionID string) string {
 // caller that mutates it corrupts every later call. Copying ~5 300 entries per
 // call would restore the allocation this removes.
 func (r *transcriptReader) Paths() map[string]string {
+	paths, _ := r.pathsSnapshot()
+	return paths
+}
+
+// pathsSnapshot returns the cached path set and the per-session candidate paths
+// from the same walk. Both maps are READ-ONLY.
+func (r *transcriptReader) pathsSnapshot() (map[string]string, map[string][]string) {
 	if r.root == "" {
 		// An empty root would make the glob relative to the process cwd.
-		return make(map[string]string)
+		return make(map[string]string), nil
 	}
 	r.pathsMu.Lock()
 	defer r.pathsMu.Unlock()
 	if r.pathsSet != nil && r.pathsFreshWithinTTL() {
 		transcriptPathsCacheHits.Add(1)
-		return r.pathsSet
+		return r.pathsSet, r.pathsCandidates
 	}
 	stamps, stampsOK := r.projectDirStamps()
 	if stampsOK && r.pathsSet != nil && sameProjectDirStamps(stamps, r.pathsStamp) {
 		r.stampPaths()
 		transcriptPathsCacheHits.Add(1)
-		return r.pathsSet
+		return r.pathsSet, r.pathsCandidates
 	}
 	transcriptPathsCacheWalks.Add(1)
-	paths, walkOK := r.scanPaths()
+	paths, candidates, walkOK := r.scanPaths()
 	if !stampsOK || !walkOK {
 		// An unreadable directory or a failed glob is NOT an empty transcript
 		// set: answer this call, cache nothing, so the next call retries instead
 		// of serving the failure until the directory set happens to move.
-		return paths
+		return paths, candidates
 	}
-	r.pathsStamp, r.pathsSet = stamps, paths
+	r.pathsStamp, r.pathsSet, r.pathsCandidates = stamps, paths, candidates
 	r.stampPaths()
-	return paths
+	return paths, candidates
 }
 
 // transcriptPathsTTL bounds how stale the Paths cache key may be when the reader
@@ -837,11 +867,11 @@ func sameProjectDirStamps(a, b []projectDirStamp) bool {
 //
 // The bool is false when the glob itself failed: an error is not an empty
 // transcript set, and Paths must not cache it.
-func (r *transcriptReader) scanPaths() (map[string]string, bool) {
+func (r *transcriptReader) scanPaths() (map[string]string, map[string][]string, bool) {
 	out := make(map[string]string)
 	found, err := r.globPaths(filepath.Join(r.root, "*", "*.jsonl"))
 	if err != nil {
-		return out, false
+		return out, nil, false
 	}
 	bySession := make(map[string][]string, len(found))
 	for _, path := range found {
@@ -861,7 +891,7 @@ func (r *transcriptReader) scanPaths() (map[string]string, bool) {
 		})
 		out[sessionID] = paths[0]
 	}
-	return out, true
+	return out, bySession, true
 }
 
 // Offset returns the transcript's current byte length.
