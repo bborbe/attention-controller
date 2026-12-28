@@ -330,11 +330,12 @@ func heldCarrierOf(attempt *DeliveryAttempt) string {
 // real reason (`expired`, `question_closed`) rather than the producer withdrawing
 // it. Only the arm-less, reason-less withdrawal is refused, so a genuinely
 // resolved question and a card past its deadline still retire normally.
-// routineGatePreHoldWindow bounds how soon after creation a gate can be refused
-// an arm-less close before its first manager hold lands. The settle arm holds
-// every routine gate on its 2 s tick; a gate older than this never received a
-// manager hold (an interactive/tab gate answered in the pane) and stays
-// closeable.
+// routineGatePreHoldWindow bounds how soon after creation an interactive/tab
+// gate can be refused an arm-less close before its first manager hold lands.
+// The settle arm holds every routine gate on its 2 s tick; a gate older than
+// this never received a manager hold (an interactive/tab gate answered in the
+// pane) and stays closeable. A headless gate is refused until its first hold
+// lands, with no window — see managerTierPreHoldCloseRefused.
 const routineGatePreHoldWindow = 4 * RoutineGateSettleInterval
 
 func managerTierCloseAllowed(
@@ -371,26 +372,7 @@ func managerTierCloseAllowed(
 		return nil
 	}
 	if attempt == nil {
-		// ⚠️ The arm-less close can arrive before the first
-		// `hold_routine_gate rule=tier-manager` tick — `attempt == nil` at close
-		// time — measured 2026-12-21: 3 of 15 premature closes. Refuse only a
-		// gate still inside the routine settle window: an interactive/tab gate
-		// answered in the pane never receives a manager hold and must stay
-		// closeable.
-		withinHoldWindow := time.Time(now).
-			Sub(time.Time(item.CreatedAt)) <=
-			routineGatePreHoldWindow
-		if item.ProvenanceClass == HookProvenanceClass &&
-			item.InterruptClass == ApproveInterruptClass &&
-			withinHoldWindow {
-			return errors.Wrapf(
-				ctx,
-				ErrManagerTierCloseBeforeDispatch,
-				"item %s is a hook-provenance approve permission gate with no attempt recorded yet; an arm-less close cannot retire it before dispatch",
-				itemID,
-			)
-		}
-		return nil
+		return managerTierPreHoldCloseRefused(ctx, item, itemID, now)
 	}
 	if heldCarrierOf(attempt) != routineBashRuleTierManager {
 		return nil
@@ -399,6 +381,53 @@ func managerTierCloseAllowed(
 		ctx,
 		ErrManagerTierCloseBeforeDispatch,
 		"item %s is held for a manager (rule=tier-manager) and not yet answered; an arm-less close cannot retire it before dispatch",
+		itemID,
+	)
+}
+
+// managerTierPreHoldCloseRefused refuses an arm-less close of a hook-provenance
+// approve permission gate that has no attempt recorded yet.
+//
+// ⚠️ The arm-less close can arrive before the first `hold_routine_gate
+// rule=tier-manager` tick — `attempt == nil` at close time — measured
+// 2026-12-21: 3 of 15 premature closes.
+func managerTierPreHoldCloseRefused(
+	ctx context.Context,
+	item Item,
+	itemID ItemID,
+	now libtime.DateTime,
+) error {
+	if item.ProvenanceClass != HookProvenanceClass ||
+		item.InterruptClass != ApproveInterruptClass {
+		return nil
+	}
+	// ⚠️ A headless worker's gate is classified by the settle arm on its first
+	// tick, and that first tick can land well past routineGatePreHoldWindow:
+	// measured 2026-12-23 on the 7-day window — first holds 13.4 s, 18.4 s and
+	// 61.0 s after creation (201 of 4,199 gates > 8 s, 31 > 30 s, 10 > 60 s,
+	// 5 > 120 s). The wrapper owns a headless gate's answer route, so an
+	// arm-less close before its first hold must never retire it, however long
+	// the classification takes.
+	if item.WorkerMode == HeadlessWorkerMode {
+		return errors.Wrapf(
+			ctx,
+			ErrManagerTierCloseBeforeDispatch,
+			"item %s is a headless hook-provenance approve permission gate with no attempt recorded yet; an arm-less close cannot retire it before dispatch",
+			itemID,
+		)
+	}
+	// An interactive/tab gate answered in the pane never receives a manager
+	// hold, so it stays closeable once the routine settle window has passed.
+	withinHoldWindow := time.Time(now).
+		Sub(time.Time(item.CreatedAt)) <=
+		routineGatePreHoldWindow
+	if !withinHoldWindow {
+		return nil
+	}
+	return errors.Wrapf(
+		ctx,
+		ErrManagerTierCloseBeforeDispatch,
+		"item %s is a hook-provenance approve permission gate with no attempt recorded yet; an arm-less close cannot retire it before dispatch",
 		itemID,
 	)
 }

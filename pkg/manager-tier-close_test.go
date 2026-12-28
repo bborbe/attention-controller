@@ -261,6 +261,80 @@ var _ = Describe("Manager-tier close before dispatch", func() {
 		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
 	})
 
+	// Residual mechanism 3 (measured 2026-12-28, 3 of 4,199 agent-produced
+	// gates in the 7-day window 2026-12-21T16:41:49Z -> 2026-12-28T16:41:49Z):
+	// a headless worker gate's first hold can land well past the 8 s routine
+	// settle window — first holds 13.4 s, 18.4 s and 61.0 s after creation — so
+	// the arm-less close arrived while `attempt == nil` and the guard failed
+	// open. A headless gate is refused until its first hold lands, however long
+	// the classification takes.
+	It("refuses an arm-less close of a headless gate before the first hold past the routine settle window", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			WorkerMode:      pkg.HeadlessWorkerMode,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "close-headless-before-first-hold",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+
+		// A minute after creation — well past routineGatePreHoldWindow (8 s) and
+		// before the first hold (measured up to 61 s).
+		now = libtime.DateTime(time.Time(item.CreatedAt).Add(time.Minute))
+
+		_, err = store.Close(ctx, item.ItemID, "", nil)
+		Expect(errors.Is(err, pkg.ErrManagerTierCloseBeforeDispatch)).To(BeTrue())
+
+		got, getErr := store.Get(ctx, item.ItemID)
+		Expect(getErr).To(BeNil())
+		Expect(got.State).To(Equal(pkg.OpenState))
+
+		// The deadline arm: still open at its deadline, and only a reason-bearing
+		// close retires the gate.
+		Expect(got.ExpiresAt).NotTo(BeNil())
+		now = libtime.DateTime(time.Time(*got.ExpiresAt).Add(time.Second))
+		still, stillErr := store.Get(ctx, item.ItemID)
+		Expect(stillErr).To(BeNil())
+		Expect(still.State).To(Equal(pkg.OpenState))
+		closed, closeErr := store.CloseWithReason(ctx, item.ItemID, pkg.QuestionClosedCloseReason)
+		Expect(closeErr).To(BeNil())
+		Expect(closed.State).To(Equal(pkg.ClosedState))
+		Expect(closed.CloseReason).To(Equal(pkg.QuestionClosedCloseReason))
+	})
+
+	// The paired control: once the first hold lands under another rule the
+	// headless gate is no longer waiting for its classification and stays
+	// closeable arm-less.
+	It("leaves a headless gate held under another rule closeable", func() {
+		item, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "session-a",
+			ProducerKind:    pkg.SessionProducerKind,
+			ProvenanceClass: pkg.HookProvenanceClass,
+			WorkerMode:      pkg.HeadlessWorkerMode,
+			LivenessRef:     pkg.LivenessRef("session:session-a"),
+			DedupKey:        "close-headless-other-rule",
+			InterruptClass:  "approve",
+			Payload:         "deploy prod?",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		_, err = store.RecordAttempt(ctx, item.ItemID, "bash-denied-path", pkg.HeldOutcome, "")
+		Expect(err).To(BeNil())
+
+		now = libtime.DateTime(time.Time(item.CreatedAt).Add(time.Minute))
+
+		_, err = store.Close(ctx, item.ItemID, "", nil)
+		Expect(err).To(BeNil())
+
+		got, getErr := store.Get(ctx, item.ItemID)
+		Expect(getErr).To(BeNil())
+		Expect(got.State).To(Equal(pkg.ClosedState))
+	})
+
 	// The narrowing control: a hook-provenance approve permission gate with no
 	// attempt record that is past the routine settle window never received a
 	// manager hold (an interactive/tab gate answered in the pane) and stays
