@@ -212,6 +212,7 @@ var questionRefusalPollInterval = 100 * time.Millisecond
 // read repeats for questionRefusalSettleWindow — the open line can be written
 // before the guard's refusal tool_result lands.
 func questionAskSettled(
+	ctx context.Context,
 	locator eventIngestTranscriptLocator,
 	record EventIngestRecord,
 	now func() time.Time,
@@ -222,14 +223,23 @@ func questionAskSettled(
 	deadline := time.Unix(0, int64(*record.TS*float64(time.Second))).
 		Add(questionRefusalSettleWindow)
 	for {
-		settled, pending := questionBlocksAtAsk(locator, record)
+		select {
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		settled, pending := questionBlocksAtAsk(ctx, locator, record)
 		if settled {
 			return true
 		}
 		if !pending || now == nil || !now().Before(deadline) {
 			return false
 		}
-		time.Sleep(questionRefusalPollInterval)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(questionRefusalPollInterval):
+		}
 	}
 }
 
@@ -237,6 +247,7 @@ func questionAskSettled(
 // event's question text at the ask are settled (every fitting block already
 // carries its tool_result) or still pending (at least one has none).
 func questionBlocksAtAsk(
+	ctx context.Context,
 	locator eventIngestTranscriptLocator,
 	record EventIngestRecord,
 ) (settled bool, pending bool) {
@@ -254,6 +265,11 @@ func questionBlocksAtAsk(
 	}
 	fitting := 0
 	for _, block := range blocks {
+		select {
+		case <-ctx.Done():
+			return false, false
+		default:
+		}
 		if block.name != AskUserQuestionTool || block.id == "" || block.at.IsZero() {
 			continue
 		}

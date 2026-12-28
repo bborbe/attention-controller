@@ -203,7 +203,9 @@ var _ = Describe("question cards settled by the transcript", func() {
 				return
 			}
 			_, _ = file.WriteString(toolResultLine("tu-q") + "\n")
-			_ = file.Close()
+			if closeErr := file.Close(); closeErr != nil {
+				return
+			}
 		}()
 		sink := NewStoreEventSink(
 			store, nil,

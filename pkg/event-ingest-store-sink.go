@@ -1126,7 +1126,7 @@ func (s *StoreEventSink) gateSettledByTranscript(
 	}
 	if record.Kind == "question" {
 		return questionAskSettled(
-			s.transcripts, record, func() time.Time { return s.clock.Now().Time() },
+			ctx, s.transcripts, record, func() time.Time { return s.clock.Now().Time() },
 		)
 	}
 	if record.Kind != "permission" {
