@@ -73,6 +73,12 @@ const (
 	// composer and to reach the transcript. Re-pressing on a stale read submits a
 	// second time; waiting first turns that race into a no-op.
 	defaultEnterSettle = 1 * time.Second
+	// defaultStrandedEnterRetryWait is how long a stranded line waits after an
+	// Enter before a retry may press one more — the Enter may have been swallowed.
+	defaultStrandedEnterRetryWait = 5 * time.Second
+	// maxStrandedEnters is the fixed upper limit of Enters for one stranded line
+	// across retries; past it the carrier waits for the transcript.
+	maxStrandedEnters = 3
 )
 
 // PaneDelivery is one answer being carried into a session's pane.
@@ -99,11 +105,17 @@ type PaneDelivery struct {
 	PendingAt int64
 	// HasPendingAt reports whether PendingAt is meaningful.
 	HasPendingAt bool
-	// PendingEnterSent records that THIS delivery object has sent at least one
-	// Enter for PendingLine — across every submit call, not only the current
-	// attempt loop. It starts true for a marker restored from the durable store
-	// (another process typed the line and may have sent an Enter).
+	// PendingEnterSent records that an Enter was sent for PendingLine — across
+	// every submit call, not only the current attempt loop. A marker restored
+	// from the durable store takes the stored `enter_sent` flag: "typed" and
+	// "Enter sent" are kept apart, so a line typed before a restart whose Enter
+	// was never sent is still submitted.
 	PendingEnterSent bool
+	// PendingEnterCount is how many Enters were sent for PendingLine — the
+	// bounded retry limit for a swallowed Enter.
+	PendingEnterCount int
+	// PendingEnterAt is when the last Enter was sent for PendingLine.
+	PendingEnterAt time.Time
 	// PendingEnterProven records that THIS process typed PendingLine and an Enter
 	// guard then observed a live, readable composer that did NOT hold the line or
 	// any prefix of it — so the line was provably never submitted, and the
@@ -341,6 +353,28 @@ type paneCarrier struct {
 	ttyLookupBound time.Duration
 	// answerGuard re-reads the card right before an Enter; nil keeps the old path.
 	answerGuard DeliveryAnswerGuard
+	// now is the carrier's clock seam; nil uses time.Now.
+	now func() time.Time
+	// strandedEnterRetryWait is how long after an Enter a retry waits before it
+	// may press one more; zero uses defaultStrandedEnterRetryWait.
+	strandedEnterRetryWait time.Duration
+}
+
+// currentTime returns the carrier's clock (time.Now unless a spec injected one).
+func (c *paneCarrier) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// strandedEnterWait returns how long after an Enter a retry waits before it may
+// press one more.
+func (c *paneCarrier) strandedEnterWait() time.Duration {
+	if c.strandedEnterRetryWait > 0 {
+		return c.strandedEnterRetryWait
+	}
+	return defaultStrandedEnterRetryWait
 }
 
 // SetAnswerGuard installs the guard the carrier re-reads right before every
@@ -778,6 +812,8 @@ func (c *paneCarrier) send(
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
 	delivery.PendingEnterSent = false
+	delivery.PendingEnterCount = 0
+	delivery.PendingEnterAt = time.Time{}
 	delivery.PendingEnterProven = false
 	// ⚠️ Persist the intent BEFORE any keystroke, so a crash cannot lose it. The
 	// in-memory fields above die with the process; this is the durable copy a
@@ -850,10 +886,15 @@ func (c *paneCarrier) restoreSubmitIntent(ctx context.Context, delivery *PaneDel
 	delivery.PendingLine = intent.Line
 	delivery.PendingAt = intent.Offset
 	delivery.HasPendingAt = intent.HasOffset
-	// ⚠️ A marker restored from the durable store was typed by another process,
-	// which may already have sent an Enter: treat an Enter as sent and keep the
-	// conservative uncertain path.
-	delivery.PendingEnterSent = true
+	// ⚠️ "Typed" and "Enter sent" are kept apart in the durable record: the
+	// intent's existence means the line was typed, `enter_sent` means an Enter
+	// was sent for it. A marker restored with no Enter sent stays submittable.
+	delivery.PendingEnterSent = intent.EnterSent
+	delivery.PendingEnterCount = intent.EntersSent
+	delivery.PendingEnterAt = time.Time{}
+	if intent.LastEnterAt != nil {
+		delivery.PendingEnterAt = intent.LastEnterAt.Time()
+	}
 	delivery.PendingEnterProven = false
 }
 
@@ -880,6 +921,31 @@ func (c *paneCarrier) recordSubmitIntent(
 			"carrier=record-submit-intent item=%s error=%v", delivery.StoreItemID, err,
 		)
 		return errors.Wrap(ctx, err, "record submit intent failed")
+	}
+	return nil
+}
+
+// recordSubmitIntentEnter marks the durable intent as having sent an Enter for
+// its line, keeping "typed" and "Enter sent" apart across a restart.
+//
+// ⚠️ Fail closed: when the store cannot record the Enter, the caller sends no
+// Enter — a keystroke without a durable record loses the evidence of whether an
+// Enter was sent if the process dies. A nil store is tolerated for tests only.
+func (c *paneCarrier) recordSubmitIntentEnter(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	line string,
+) error {
+	if c.intents == nil {
+		return nil
+	}
+	if err := c.intents.RecordSubmitIntentEnter(
+		ctx, ItemID(delivery.StoreItemID), line, delivery.PendingAt, delivery.HasPendingAt,
+	); err != nil {
+		glog.V(2).Infof(
+			"carrier=record-submit-intent-enter item=%s error=%v", delivery.StoreItemID, err,
+		)
+		return errors.Wrap(ctx, err, "record submit intent enter failed")
 	}
 	return nil
 }
@@ -974,7 +1040,13 @@ func (c *paneCarrier) submit(
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
 				" answer no longer waits for delivery — no Enter sent"
 		}
+		if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
+			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+				" submit intent could not be recorded — no Enter sent"
+		}
 		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount++
+		delivery.PendingEnterAt = c.currentTime()
 		delivery.PendingEnterProven = false
 		if err := c.writer.SendText(ctx, pane, "\r"); err != nil {
 			glog.V(2).Infof("send Enter into pane %d failed: %v", pane, err)
@@ -1358,6 +1430,8 @@ func (d *PaneDelivery) clearPending() {
 	d.PendingAt = 0
 	d.HasPendingAt = false
 	d.PendingEnterSent = false
+	d.PendingEnterCount = 0
+	d.PendingEnterAt = time.Time{}
 	d.PendingEnterProven = false
 }
 

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -920,6 +921,103 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(reason).To(ContainSubstring("submitted"))
 		Expect(writer.sends).To(HaveLen(1))
 		Expect(writer.sends[0].text).To(Equal("\r"))
+	})
+
+	// Reviewer blocking finding: "typed" and "Enter sent" are kept apart. A line
+	// typed before a controller restart, marker restored with no Enter recorded,
+	// is submitted with one Enter.
+	It("submits a restored marker whose line was typed before a restart and whose Enter was never sent", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		intents := &fakeSubmitIntents{
+			intent: &SubmitIntent{Line: line, Offset: 50, HasOffset: true},
+		}
+		carrier.intents = intents
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1), "only the Enter is sent")
+		Expect(writer.sends[0].text).To(Equal("\r"))
+		Expect(intents.enters).To(HaveLen(1), "the Enter is recorded in the durable intent")
+	})
+
+	// A restored marker whose stored Enter WAS sent waits instead of pressing
+	// again right away.
+	It("waits on a restored marker whose Enter was already sent", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		last := libtime.DateTime(t0)
+		intents := &fakeSubmitIntents{
+			intent: &SubmitIntent{
+				Line: line, Offset: 50, HasOffset: true,
+				EnterSent: true, EntersSent: 1, LastEnterAt: &last,
+			},
+		}
+		carrier.intents = intents
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("Enter was already sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// An Enter swallowed (line still there after the bounded wait, no transcript
+	// line, card still waiting) gets one more Enter.
+	It("sends one more Enter when the previous Enter was swallowed after the bounded wait", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		carrier.submitAttempts = 1
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount = 1
+		delivery.PendingEnterAt = t0.Add(-10 * time.Second)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1), "one more Enter")
+	})
+
+	// Past the fixed upper limit of Enters the carrier waits for the transcript.
+	It("never sends another Enter once the fixed limit of Enters is spent", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false
+		t0 := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+		carrier.now = func() time.Time { return t0 }
+		delivery.PendingLine = line
+		delivery.PendingAt = 50
+		delivery.HasPendingAt = true
+		delivery.PendingEnterSent = true
+		delivery.PendingEnterCount = maxStrandedEnters
+		delivery.PendingEnterAt = t0.Add(-time.Hour)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("waiting for the transcript"))
+		Expect(writer.sends).To(BeEmpty())
 	})
 
 	Describe("DtachFallbackSocket", func() {

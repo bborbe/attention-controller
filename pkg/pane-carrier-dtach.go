@@ -232,12 +232,22 @@ func (c *paneCarrier) dtachSubmitOwnLine(
 	if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
 		return "", ""
 	}
-	// ⚠️ One submission per stranded line: an Enter already sent for this exact
-	// line means the answer may already have landed and the transcript is only
-	// lagging — a retry waits for the proof instead of pressing Enter again.
+	// ⚠️ An Enter already sent for this exact line: within the bounded wait the
+	// answer may already have landed and the transcript is only lagging — a
+	// retry waits for the proof instead of pressing Enter again. Past the wait,
+	// with the line still in the composer and the transcript still lacking it,
+	// the Enter was swallowed: one more Enter is allowed, up to the fixed limit.
+	// Past the limit the carrier waits for the transcript.
 	if delivery.PendingLine == line && delivery.PendingEnterSent {
-		return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
-			" holds this answer and an Enter was already sent — waiting for the transcript"
+		if delivery.PendingEnterCount >= maxStrandedEnters {
+			return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
+				" holds this answer after " + strconv.Itoa(delivery.PendingEnterCount) +
+				" Enters — waiting for the transcript"
+		}
+		if c.currentTime().Sub(delivery.PendingEnterAt) < c.strandedEnterWait() {
+			return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
+				" holds this answer and an Enter was already sent — waiting for the transcript"
+		}
 	}
 	byMarker := delivery.PendingLine == line
 	if !byMarker && bare && !c.typedHere(key, delivery.SessionID, line) {
@@ -488,6 +498,8 @@ func (c *paneCarrier) dtachSend(
 	delivery.PendingAt = markAt
 	delivery.HasPendingAt = markOK
 	delivery.PendingEnterSent = false
+	delivery.PendingEnterCount = 0
+	delivery.PendingEnterAt = time.Time{}
 	delivery.PendingEnterProven = false
 	// ⚠️ FAIL CLOSED: no durable intent means no keystroke — a typed line with
 	// no intent loses the evidence of whether Enter was sent if the process dies.
@@ -610,6 +622,29 @@ func (c *paneCarrier) dtachSubmitted(
 		strconv.Itoa(attempt) + ")"
 }
 
+// dtachBeforeEnter runs the checks and the durable record a dtach Enter needs:
+// the socket identity, the submit intent marked as having sent an Enter, and
+// the in-process Enter count/time. Fail closed — no record, no Enter.
+func (c *paneCarrier) dtachBeforeEnter(
+	ctx context.Context,
+	delivery *PaneDelivery,
+	socket string,
+	line string,
+) (DeliveryVerdict, string) {
+	if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
+		return verdict, why
+	}
+	if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
+		return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
+			" submit intent could not be recorded — no Enter sent"
+	}
+	delivery.PendingEnterSent = true
+	delivery.PendingEnterCount++
+	delivery.PendingEnterAt = c.currentTime()
+	delivery.PendingEnterProven = false
+	return "", ""
+}
+
 // dtachSubmit presses Enter through the socket until the transcript proves the
 // line landed, re-reading the screen before every Enter.
 func (c *paneCarrier) dtachSubmit(
@@ -635,11 +670,9 @@ func (c *paneCarrier) dtachSubmit(
 		if attempt > 1 && c.dtachDelivered(ctx, delivery, socket, line, bare) {
 			return c.dtachSubmitted(ctx, delivery, line, attempt-1)
 		}
-		if verdict, why := c.dtachVerifyBeforeWrite(ctx, delivery.SessionID, socket); verdict != "" {
+		if verdict, why := c.dtachBeforeEnter(ctx, delivery, socket, line); verdict != "" {
 			return verdict, why
 		}
-		delivery.PendingEnterSent = true
-		delivery.PendingEnterProven = false
 		if err := dd.DtachSendText(ctx, socket, "\r"); err != nil {
 			glog.V(2).Infof(
 				"carrier=dtach-enter item=%s session=%s error=%v", delivery.StoreItemID, short, err,
