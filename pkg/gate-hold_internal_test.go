@@ -261,6 +261,17 @@ var _ = Describe("gateCommandMatches", func() {
 			json.RawMessage(`{"skill":"playwright-cli"}`),
 		)).To(BeTrue())
 	})
+
+	It("refuses a truncated Python json.dumps rendering shared by two calls", func() {
+		prefix := strings.Repeat("p", 150)
+		first := `{"skill":"x","args":"` + prefix + `-first"}`
+		second := `{"skill":"x","args":"` + prefix + `-second"}`
+		cut, ok := pythonHookJSON(json.RawMessage(first))
+		Expect(ok).To(BeTrue())
+		Expect(len([]rune(cut))).To(Equal(pythonHookFallbackLimit))
+		Expect(gateCommandMatches("Skill: "+cut, json.RawMessage(first))).To(BeFalse())
+		Expect(gateCommandMatches("Skill: "+cut, json.RawMessage(second))).To(BeFalse())
+	})
 })
 
 var _ = Describe("gateFullInputMatches", func() {
@@ -435,6 +446,24 @@ var _ = Describe("toolInputSubjects", func() {
 			{`{"n":-0}`, `{"n": 0}`},
 			{`{"n":-0.0}`, `{"n": -0.0}`},
 			{`{"n":0.0}`, `{"n": 0.0}`},
+		}
+		for _, c := range cases {
+			rendered, ok := pythonHookJSON(json.RawMessage(c.input))
+			Expect(ok).To(BeTrue(), c.input)
+			Expect(rendered).To(Equal(c.want), c.input)
+		}
+	})
+
+	It("renders nested values, booleans, null, escapes and duplicate keys like Python", func() {
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{`{"a":{"b":[1,2,{"c":true}]}}`, `{"a": {"b": [1, 2, {"c": true}]}}`},
+			{`{"a":true,"b":false,"c":null}`, `{"a": true, "b": false, "c": null}`},
+			{`{"x":"\u0001\u007f"}`, `{"x": "\u0001\u007f"}`},
+			{`{"x":"😀"}`, `{"x": "\ud83d\ude00"}`},
+			{`{"a":1,"a":2}`, `{"a": 2}`},
 		}
 		for _, c := range cases {
 			rendered, ok := pythonHookJSON(json.RawMessage(c.input))

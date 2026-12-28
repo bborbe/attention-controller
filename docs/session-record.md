@@ -252,7 +252,10 @@ default separators (`, ` / `: `), ASCII-escaped strings, input key order, cut at
 The PermissionRequest hook on the Mac is the Python one, so a fallback detail (a tool with none of
 those keys — e.g. `Skill`) arrives as `{"skill": "playwright-cli"}` with a space after the colon;
 matching only compact JSON left every such card with an empty `question_id` (4 mismatches in the
-2026-12-27/28 SC5 reading).
+2026-12-27/28 SC5 reading). A Python rendering cut at 120 characters proves nothing in the
+park-to-event join (`gateCommandMatches` refuses it, like the `DetailLimit` cut): two different
+calls sharing the first 120 characters would both match, so only the event-id hash proof can bind
+such a call.
 
 Two cases widen that lookup without loosening the join. **A failed wrapper probe is not evidence
 of a tab session:** when the probe returned no mode, the session record's `session_type` decides —

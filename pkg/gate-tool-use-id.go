@@ -544,6 +544,20 @@ func toolInputSubjects(input json.RawMessage) []string {
 // `json.dumps(tool_input)[:120]` does: default separators `, ` and `: `,
 // ASCII-escaped strings, the input's own key order, cut at 120 characters.
 func pythonHookJSON(input json.RawMessage) (string, bool) {
+	full, ok := pythonHookJSONFull(input)
+	if !ok {
+		return "", false
+	}
+	runes := []rune(full)
+	if len(runes) > pythonHookFallbackLimit {
+		runes = runes[:pythonHookFallbackLimit]
+	}
+	return string(runes), true
+}
+
+// pythonHookJSONFull renders a tool input the way Python's `json.dumps` does,
+// uncut — the whole rendering a 120-character-cut detail was taken from.
+func pythonHookJSONFull(input json.RawMessage) (string, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.UseNumber()
 	value, ok := decodeOrderedJSON(decoder)
@@ -554,11 +568,7 @@ func pythonHookJSON(input json.RawMessage) (string, bool) {
 	if !writePythonJSON(&buffer, value) {
 		return "", false
 	}
-	runes := []rune(buffer.String())
-	if len(runes) > pythonHookFallbackLimit {
-		runes = runes[:pythonHookFallbackLimit]
-	}
-	return string(runes), true
+	return buffer.String(), true
 }
 
 // orderedJSONMember is one key/value pair of an order-preserving JSON object.
@@ -605,7 +615,19 @@ func decodeOrderedObject(decoder *json.Decoder) (any, bool) {
 		if !ok {
 			return nil, false
 		}
-		object = append(object, orderedJSONMember{key: key, value: value})
+		// Python's `json.loads` collapses duplicate keys: the first position
+		// stays, the last value wins.
+		replaced := false
+		for i := range object {
+			if object[i].key == key {
+				object[i].value = value
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			object = append(object, orderedJSONMember{key: key, value: value})
+		}
 	}
 	if _, err := decoder.Token(); err != nil {
 		return nil, false
