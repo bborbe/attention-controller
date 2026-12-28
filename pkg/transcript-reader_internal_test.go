@@ -685,6 +685,72 @@ var _ = Describe("transcript reader", func() {
 		It("is false when the transcript is absent", func() {
 			Expect(reader.AtPrompt("99999999-9999-9999-9999-999999999999")).To(BeFalse())
 		})
+
+		It("skips local-command meta user records after the turn end", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"system","subtype":"turn_duration","timestamp":"2026-11-13T10:00:00Z"}`+"\n"+
+					`{"type":"user","isMeta":true,"timestamp":"2026-11-13T10:00:05Z","message":{"content":"<local-command-caveat>The command below was run directly</local-command-caveat>"}}`+"\n"+
+					`{"type":"user","timestamp":"2026-11-13T10:00:06Z","message":{"content":"<command-name>/compact</command-name>"}}`+"\n"+
+					`{"type":"user","timestamp":"2026-11-13T10:00:07Z","message":{"content":"<local-command-stdout>Compacted</local-command-stdout>"}}`+"\n",
+			)
+			Expect(reader.AtPrompt(sessionID)).To(BeTrue())
+		})
+
+		It("treats a system-reminder user record as turn activity", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"system","subtype":"turn_duration","timestamp":"2026-11-13T10:00:00Z"}`+"\n"+
+					`{"type":"user","isMeta":true,"timestamp":"2026-11-13T10:00:05Z","message":{"content":"<system-reminder>scheduled prompt</system-reminder>"}}`+"\n",
+			)
+			Expect(reader.AtPrompt(sessionID)).To(BeFalse())
+		})
+
+		It("is false when the last record is torn", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"system","subtype":"turn_duration","timestamp":"2026-11-13T10:00:00Z"}`+"\n"+
+					`{"type":"assistant","timestamp":"2026-11-13T10:00:05Z"`+"\n",
+			)
+			Expect(reader.AtPrompt(sessionID)).To(BeFalse())
+		})
+
+		It("skips an untimed user or assistant record", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"system","subtype":"turn_duration","timestamp":"2026-11-13T10:00:00Z"}`+"\n"+
+					`{"type":"assistant"}`+"\n",
+			)
+			Expect(reader.AtPrompt(sessionID)).To(BeTrue())
+		})
+
+		It("is true when stop_hook_summary follows turn_duration", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"system","subtype":"turn_duration","timestamp":"2026-11-13T10:00:00Z"}`+"\n"+
+					`{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-11-13T10:00:01Z"}`+"\n",
+			)
+			Expect(reader.AtPrompt(sessionID)).To(BeTrue())
+		})
+
+		It("is false when the turn_duration is pushed out of the tail window", func() {
+			writeTranscript(
+				root,
+				sessionID,
+				`{"type":"system","subtype":"turn_duration","timestamp":"2026-11-13T10:00:00Z"}`+"\n"+
+					`{"type":"system","subtype":"away_summary","timestamp":"2026-11-13T10:00:05Z","content":"`+
+					strings.Repeat(
+						"x",
+						transcriptReaderTurnEndTailBytes+1024,
+					)+`"}`+"\n",
+			)
+			Expect(reader.AtPrompt(sessionID)).To(BeFalse())
+		})
 	})
 
 	Describe("CompactionBoundaries", func() {

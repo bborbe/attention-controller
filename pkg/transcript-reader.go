@@ -1399,10 +1399,14 @@ func (r *transcriptReader) turnBoundaryTail(sessionID string) ([]byte, bool, boo
 // transcriptTailAtPrompt walks the tail backwards to the last turn-boundary
 // record: `turn_duration` is the harness's turn end; a `user` or `assistant`
 // record is turn activity. A `stop_hook_summary` is skipped because a Stop hook
-// that continues the turn writes one mid-turn, and other timestamped records
+// that continues the turn writes one mid-turn; other timestamped records
 // (away_summary, pr-link, attachments, queue operations) are bookkeeping that
-// says nothing about whether a turn is open. No turn-boundary record in the
-// tail reads false.
+// says nothing about whether a turn is open; and a user record that is
+// local-command bookkeeping (`<local-command-stdout>`, `<local-command-caveat>`,
+// `<command-name>`) starts no turn and is skipped too. Every other user record
+// counts as turn activity — a prompt, a system-reminder, a task-notification
+// and a cross-session message can all start a turn, so when in doubt this
+// refuses. No turn-boundary record in the tail reads false.
 func transcriptTailAtPrompt(tail []byte, midFile bool) bool {
 	lines := bytes.Split(tail, []byte("\n"))
 	if midFile && len(lines) > 0 {
@@ -1417,6 +1421,9 @@ func transcriptTailAtPrompt(tail []byte, midFile bool) bool {
 			Type      string `json:"type"`
 			Subtype   string `json:"subtype"`
 			Timestamp string `json:"timestamp"`
+			Message   *struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
 		}
 		if err := json.Unmarshal(raw, &record); err != nil {
 			return false // a torn last record is no proof of anything
@@ -1424,7 +1431,17 @@ func transcriptTailAtPrompt(tail []byte, midFile bool) bool {
 		if record.Timestamp == "" {
 			continue
 		}
-		if record.Type == "user" || record.Type == "assistant" {
+		if record.Type == "assistant" {
+			return false
+		}
+		if record.Type == "user" {
+			var content json.RawMessage
+			if record.Message != nil {
+				content = record.Message.Content
+			}
+			if userRecordStartsNoTurn(content) {
+				continue
+			}
 			return false
 		}
 		if record.Type == "system" && record.Subtype == "turn_duration" {
@@ -1432,6 +1449,29 @@ func transcriptTailAtPrompt(tail []byte, midFile bool) bool {
 		}
 	}
 	return false
+}
+
+// userRecordStartsNoTurn reports whether a user record is local-command
+// bookkeeping that starts no model turn: the `<local-command-caveat>` context
+// line, the command's own `<command-name>` record and its
+// `<local-command-stdout>` output. Measured across the host's transcripts on
+// 2026-12-28: none of these three is ever followed directly by an assistant
+// record, while every other user record kind (a prompt, a system-reminder, a
+// task-notification, a cross-session message) can start a turn. Anything else —
+// including structured content — answers false, so the record counts as turn
+// activity and the delivery is refused.
+func userRecordStartsNoTurn(content json.RawMessage) bool {
+	if len(content) == 0 {
+		return false
+	}
+	var text string
+	if err := json.Unmarshal(content, &text); err != nil {
+		return false // structured content is a message, not local-command text
+	}
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "<local-command-stdout>") ||
+		strings.HasPrefix(trimmed, "<local-command-caveat>") ||
+		strings.HasPrefix(trimmed, "<command-name>")
 }
 
 // transcriptTailEndsTurn walks the tail backwards to the last timestamped,
