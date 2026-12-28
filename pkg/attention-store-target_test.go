@@ -360,4 +360,48 @@ var _ = Describe("AttentionStore target routing", func() {
 		Expect(err).To(BeNil())
 		Expect(item.Target).To(Equal(pkg.Target("topic:Some Topic")))
 	})
+
+	It("refuses to advance an answered card while its answer is held", func() {
+		// Regression for 2026-12-28 item 6090b897…: a permission card keeps
+		// `State == open` with `AnsweredAt` set until its answer is delivered (the
+		// hold), so the escalation job climbed the already-answered card
+		// `topic:Echo Sky Run → fleet → operator` and rewrote its target AFTER
+		// the answer. The placement control then counted the legitimate manager
+		// answer as a lower-tier answer to an operator item.
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		defer func() { Expect(db.Close()).To(BeNil()) }()
+		store := newStore(db, pkg.WithOwnerTier(
+			pkg.NewOwnerTier(
+				pkg.NewSessionLedgerStore(db),
+				ownerScope(),
+				sessionRecordStoreWith(
+					sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+				),
+			),
+		))
+
+		first, err := store.Push(ctx, push("worker-1", "dedup-1"))
+		Expect(err).To(BeNil())
+		Expect(first.Target).To(Equal(pkg.Target("goal:Some Goal")))
+
+		answered, err := store.Answer(
+			ctx, first.ItemID, "manager", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(answered.AnsweredAt).ToNot(BeNil(), "a permission answer is HELD open")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		moved, err := store.AdvanceTarget(
+			ctx, first.ItemID,
+			pkg.Target("goal:Some Goal"), pkg.Target("topic:Some Topic"), nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(moved).To(BeFalse(), "an answered card is not escalated")
+
+		item, err := store.Get(ctx, first.ItemID)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("goal:Some Goal")))
+		Expect(item.AnsweredAt).ToNot(BeNil())
+	})
 })
