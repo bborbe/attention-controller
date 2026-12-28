@@ -80,24 +80,32 @@ payload. `resolveTarget` tiers it in this order, and the first step that decides
    manager tier only parks it until the escalation window expires. The store's predicate is a
    deliberate **superset** of that refusal: over-reserving costs the manager's convenience,
    under-reserving restores the wait.
-3. **The classifier's verdict** (`approveCommandIsManager`) on the same command. Only a
+3. **The risk-class rule** — a card stored with `risk: risk` is the operator's, whatever its
+   target. `claude-supervisor`'s `gate-answer-check` refuses such a card to every manager
+   ("risk-class card — left for the operator, whatever the target"), and the approve-run helper
+   stamps every card it posts with `risk: risk`, so a manager-targeted one could never be
+   answered. The store mirrors the refusal so no card is manager-targeted and refused.
+4. **The classifier's verdict** (`approveCommandIsManager`) on the same command. Only a
    `manager` or `allowlist` verdict lets the card fall through to its structural owner.
-4. **Anything else is the operator's** — no classifier attached, a failed or timed-out call, an
+5. **Anything else is the operator's** — no classifier attached, a failed or timed-out call, an
    unknown tier, or a payload with no fenced command. This is the fail-closed direction: an
    undetermined class never defaults to the structural owner.
 
-A `permission` card is excluded from all four steps — it is also `approve`-class but carries a
+A `permission` card is excluded from all five steps — it is also `approve`-class but carries a
 `Tool: text` payload, and it is tiered by the permission rule above (the classifier verdict
 stored on the item at push time).
 
-Steps 1 and 2 are pure reads of the fenced command and run before step 3, which spawns a
-classifier subprocess with a timeout: a card either string rule already reserves for the operator
+Steps 1–3 are pure reads of the card's command and risk and run before step 4, which spawns a
+classifier subprocess with a timeout: a card a string rule already reserves for the operator
 never pays for the classifier's opinion.
 
-The two repos are kept in step by a drift test, not by this page:
-`pkg/approve-command-script-file_internal_test.go` imports the installed
-`gate-answer-check.py` and fails when it refuses a command the store would allow. The test skips
-where claude-supervisor is not installed, so it guards the operator's machine rather than CI.
+The two repos are kept in step by drift tests, not by this page:
+`pkg/approve-command-script-file_internal_test.go` checks the script-file refusal, and
+`pkg/approve-card-gate-answer-agreement_internal_test.go` drives the installed
+`claude-wrapper gate-answer-check` over the card-shape table and fails when the store's first
+target is a manager tier while gate-answer-check refuses the card to every manager. Both tests
+skip where claude-supervisor is not installed, so they guard the operator's machine rather than
+CI.
 
 ## Which arms may settle one
 

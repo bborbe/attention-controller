@@ -1075,6 +1075,13 @@ export const RoutingReasonApproveOperatorWord: RoutingReason = "approve-operator
  */
 export const RoutingReasonApproveScriptFile: RoutingReason = "approve-script-file";
 /**
+ * RoutingReasonApproveRiskClass — the approve card carries `risk: risk`, which
+ * claude-supervisor's gate-answer-check refuses to every manager whatever the
+ * target ("risk-class card — left for the operator, whatever the target").
+ * The store mirrors that rule so no card is manager-targeted and refused.
+ */
+export const RoutingReasonApproveRiskClass: RoutingReason = "approve-risk-class";
+/**
  * RoutingReasonApproveNoCommand — the payload carries no fenced command for
  * the classifier to rate (ParseApprovePayload returned false).
  */

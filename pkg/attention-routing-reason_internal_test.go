@@ -239,6 +239,20 @@ var _ = Describe("RoutingReason", func() {
 				target:   OperatorTarget,
 			},
 			{
+				name:     "risk-class approve card",
+				expected: RoutingReasonApproveRiskClass,
+				buildStore: func(db libboltkv.DB) *attentionStore {
+					return buildStore(db, resolvedOwner, scriptedTier{tier: RoutineBashTierManager})
+				},
+				request: func() PushRequest {
+					request := approveRequest("git commit -am x")
+					request.Risk = ElevatedRisk
+					return request
+				},
+				storable: true,
+				target:   OperatorTarget,
+			},
+			{
 				name:     "approve card carrying no command",
 				expected: RoutingReasonApproveNoCommand,
 				buildStore: func(db libboltkv.DB) *attentionStore {
