@@ -195,6 +195,24 @@ closes as `question_session_ended`. A still-open menu has no result and stays
 open however long it waits; an unreadable transcript or registry keeps the card
 open and logs it — time alone never closes a card.
 
+The same transcript evidence is read at card CREATION, so a menu refused by a
+PreToolUse hook never produces an answerable card: the hook writes its `open`
+question line in a sibling PreToolUse process beside the guard and never sees
+the guard's verdict (measured 2026-12-28: the open line was written before the
+guard's deny in one case and after it in another), and a refused call emits no
+PostToolUse. `StoreEventSink.Open` (`gateSettledByTranscript`) consumes a
+`question` record with no card (`ingest_skip_settled`) when every transcript
+AskUserQuestion block matching the question text at the ask already carries
+its `tool_result`; a still-open menu has none, so its card is created as
+before. A question record does not read the session-record open-question guard
+(a tab record derives its question from the hook event log, which never sees a
+refused call's ending), and a wrapper question park the probe saw keeps the
+card. While the matching block is unresolved and the ask is fresh the read
+repeats for up to `questionRefusalSettleWindow` (1 s), so a refusal
+`tool_result` that lands after the open line (measured up to 306 ms after) is
+still seen before the card is created; a menu that stays open keeps its card
+once the window passes.
+
 An answer arriving after the question already ended is not delivered: the card
 closes `failed_closed` with the reason, the attempt record carries the refusal
 under carrier `answer:question-ended`, and the answer route returns
