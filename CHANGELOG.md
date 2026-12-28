@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.4
 
 - fix: **a risk-class approve card starts at the operator instead of climbing the manager tiers, because `claude-supervisor`'s gate-answer-check refuses every `risk: risk` approve card to every manager whatever the target.** `approveCardTarget` (`pkg/attention-store-new-item.go`) now reads the card's stored `risk` after the operator-word and script-file rules and returns the operator target with the new routing reason `approve-risk-class` (`pkg/attention-routing-reason.go`). The approve-run helper stamps every card it posts with `risk: risk`, so a manager-targeted card could never be answered and reached the operator only after the goal → topic → fleet climb (measured 2026-12-28: a `brew upgrade --cask attention-controller` approve card was stored at the producer's goal manager while `claude-wrapper gate-answer-check` returned `escalate`, "risk-class card — left for the operator, whatever the target"). Docs: `docs/operator-tier.md` § How an `approve` card is tiered. Task: 9ad64922-553d-486b-ab21-64e89333b88b
 
