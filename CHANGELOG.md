@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.186.1
 
 - docs: **`docs/session-record.md` re-read against the released code (`bborbe/attention-controller@f338e1a7` v0.186.0, `bborbe/claude-supervisor@dc73f99a` v0.603.3).** Fixes the claims that no longer matched: the headless writer re-posts an unchanged record every 30 s like the tab arm (`headlessRecordRepostInterval`, `publishRecordForced`), so Freshness no longer says it has no timer; the owner precedence in the field table and Known differences now matches `resolveTabIdentity` (goal/topic page stamp or fleet-manager registration, else the spawn directory, else the spawn ledger) and `subjectOwner` (task goal before page stamp); `resolveSpawnOwner` is cited in `CS/pkg/session_owner.go`, not `supervisor.go`; the reconcile close reasons include `moved_on`; the machine-message symbol is `IsMachineMessagePrompt`; the tab hook poll is one second (`DefaultTabPollInterval`); the re-read baseline is updated to v0.186.0 / v0.603.3 and a dangling transcript-offset Open Question pointer is dropped. Change set: `docs/session-record.md`, `CHANGELOG.md`.
 
