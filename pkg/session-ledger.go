@@ -58,6 +58,21 @@ type SessionLedgerEntry struct {
 	ModeSource string `json:"mode_source"`
 	// Launcher is the command the worker was started with, when there was one.
 	Launcher string `json:"launcher"`
+	// PermissionMode is the permission mode the worker was spawned in, and the
+	// last mode it was switched to — the wrapper patches it on every
+	// set_agent_permission_mode switch so a resume reads the last value.
+	//
+	// ⚠️ `omitempty` so a row written before the field existed stays
+	// distinguishable from one that recorded a value: a resume reads an absent
+	// key as "not recorded" and falls back to the wrapper's default with a
+	// visible log line, never as a mode to widen rights with.
+	PermissionMode string `json:"permission_mode,omitempty"`
+	// AllowedTools is the tool allowlist the worker was spawned with, empty when
+	// the spawn passed none.
+	AllowedTools []string `json:"allowed_tools,omitempty"`
+	// Model is the explicit model the worker was spawned with, empty when the
+	// launcher's own model applies.
+	Model string `json:"model,omitempty"`
 	// Cwd is the directory the worker was spawned in.
 	//
 	// ⚠️ It is carried because `list_agents` renders it and the roster's own
