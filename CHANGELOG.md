@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.1
 
 - fix: **a board answer is delivered to a session sitting at its prompt with a background shell running.** The dtach socket delivery gate refused the session's registry status `shell` like `busy`, so an answer clicked while the session was idle at its prompt with a background shell running was retried indefinitely (85 refusals across 14 answers, 2026-12-26–28). `shell` is Claude Code's registry word for an at-prompt session holding a background shell, not a running turn, so the gate now allows it only when the transcript proves the turn ended (`TranscriptReader.AtPrompt`: the last turn-boundary record is `turn_duration`, ignoring bookkeeping records such as `away_summary` and `pr-link`); a `shell` session whose transcript still shows an open turn is refused as mid-turn, and an open menu (dialog) or unsent draft in the composer is still refused by the screen read that follows. Tests: `pkg/transcript-reader_internal_test.go` (`AtPrompt`), `pkg/pane-carrier-dtach_internal_test.go` (delivered once with status `shell` at prompt; refused with status `shell` when mid-turn, when a dialog is open and when a draft sits in the composer). Docs: `docs/attention-item-timeline.md`. Change set: `pkg/transcript-reader.go`, `pkg/pane-carrier-dtach.go`, `pkg/pane-carrier_internal_test.go`, `pkg/pane-carrier-dtach_internal_test.go`, `pkg/transcript-reader_internal_test.go`, `docs/attention-item-timeline.md`, `CHANGELOG.md`. Task: 09e11ec1-ea5a-4d99-9176-bd38e4e999f7
 
