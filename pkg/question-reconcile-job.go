@@ -452,10 +452,6 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		// still be parked. Only a live record may close a card.
 		return false, false
 	}
-	if read.Question != nil && read.Question.IsOpen() &&
-		read.Question.ID == item.QuestionID {
-		return true, false
-	}
 	// ⚠️ A REPLACED question is not an ended park. The wrapper holds ONE Question
 	// per session, so a second park (a helper's prompt, a second tool call)
 	// replaces the first in the record with `closed.by: replaced` — while the
@@ -465,7 +461,7 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	// request id that is not the session's current Question, so the operator
 	// cannot answer it and it auto-denies. Leave the card open — the park's own
 	// expiry or an answer retires it.
-	if item.AnswerMechanism == PermissionAnswerMechanism && replacedQuestion(item, read) {
+	if cardQuestionLive(item, read) {
 		return true, false
 	}
 	reason := closeReasonForRecord(item, read)
@@ -505,12 +501,17 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 	return true, true
 }
 
-// replacedQuestion reports whether the record closed this card's question
-// because a newer park replaced it (`closed.by: replaced`), not because the
-// prompt ended. The replaced park is still pending in the wrapper's pending
-// registry, so its card must stay open.
-func replacedQuestion(item Item, read SessionRecordRead) bool {
-	return read.Closed != nil && read.Closed.QuestionID == item.QuestionID &&
+// cardQuestionLive reports whether a card's question is still live: the
+// record's open question is this card's, or — for a permission card — the
+// record closed it because a newer park replaced it (`closed.by: replaced`).
+// A replaced park is still waiting in the wrapper's pending registry, and its
+// card is the only answer route it has, so the card must stay open.
+func cardQuestionLive(item Item, read SessionRecordRead) bool {
+	if read.Question != nil && read.Question.IsOpen() && read.Question.ID == item.QuestionID {
+		return true
+	}
+	return item.AnswerMechanism == PermissionAnswerMechanism &&
+		read.Closed != nil && read.Closed.QuestionID == item.QuestionID &&
 		read.Closed.By == "replaced"
 }
 
