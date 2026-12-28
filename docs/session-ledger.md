@@ -26,6 +26,9 @@ Wire shape (snake_case), as served by the read routes:
 | `mode` | How the worker runs: `interactive`, `headless`, `cluster`. |
 | `mode_source` | Which of argument / env / config / default decided `mode`. |
 | `launcher` | The command the worker was started with, when there was one. |
+| `permission_mode` | The permission mode the worker was spawned in, and the last mode `set_agent_permission_mode` switched it to. `omitempty` — absent on rows written before the field existed. The wrapper's resume path reads it to start a resumed child in its recorded mode; an absent or unknown value falls back to the wrapper default with a visible log line. |
+| `allowed_tools` | The tool allowlist (`--allowedTools`) the worker was spawned with, `omitempty` when the spawn passed none. |
+| `model` | The explicit model the worker was spawned with, `omitempty` when the launcher's own model applies. |
 | `cwd` | The directory the worker was spawned in. |
 | `pane_id` | The WezTerm pane, empty for a headless worker. ⚠️ A pane id is recycled — it identifies a pane, never a session. |
 | `resumed_from` | The session this worker was resumed from, empty for a fresh spawn. |

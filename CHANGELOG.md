@@ -8,6 +8,10 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
+## Unreleased
+
+- feat: **the session-ledger row carries the worker's resume configuration — `permission_mode`, `allowed_tools` and `model`.** `SessionLedgerEntry` gains the three fields (`omitempty`, so a row written before the fields existed stays distinguishable from a row that recorded a value) and `SessionLedgerPatch` accepts them through the existing merge; the supervisor writes `permission_mode` at spawn and patches it on every `set_agent_permission_mode` switch, and its resume path reads the row to start a resumed worker in its recorded configuration. Docs: `docs/session-ledger.md`. Change set: `pkg/session-ledger.go`, `pkg/session-ledger-resume-config_test.go`, `docs/session-ledger.md`, `CHANGELOG.md`. Task: ab798b29-9aa9-4401-8ce8-760eb54dc25d
+
 ## v0.186.2
 
 - fix: **the question reconciler leaves a permission card open when its question was closed by `replaced` instead of ending.** The wrapper holds one Question per session, so a second park (a helper's prompt, a second tool call) replaces the first in the session record with `closed.by: replaced` while the replaced park is still waiting in the wrapper's pending registry and its child-side hook still waits on its card. Closing the card removed the only answer route the replaced park had — `answer_permission` refuses a request id that is not the session's current Question — so the operator could not answer it and it auto-denied. The reconciler now skips the close for a permission card whose record-closed entry names it with `by: replaced`; the park's own expiry or an answer retires it. Tests: `pkg/question-reconcile-job_internal_test.go` (a permission card whose question was replaced stays open; a permission card whose question ended by answer still closes). Change set: `pkg/question-reconcile-job.go`, `pkg/question-reconcile-job_internal_test.go`, `CHANGELOG.md`. Task: a571820d-0a7b-4909-bf6e-1ee41b73dd10
