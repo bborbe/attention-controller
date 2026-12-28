@@ -489,9 +489,10 @@ const pythonHookFallbackLimit = 120
 //   - the Go hook's key order: command, file_path, path, url, pattern, query,
 //     description, prompt — else compact JSON;
 //   - the Python hook's (`attention-log.py` `tool_detail()`) key order:
-//     command, description, file_path — else `json.dumps(input)[:120]`
-//     (default separators ", " / ": ", ASCII-escaped strings, input key order,
-//     cut at 120 characters).
+//     command, description, file_path — else `json.dumps(input)` (default
+//     separators ", " / ": ", ASCII-escaped strings, input key order) when the
+//     whole rendering fits in 120 characters; a longer rendering is cut by the
+//     hook and is NOT accepted (see below).
 //
 // ⚠️ The PermissionRequest hook on the Mac is the Python one, so a fallback
 // detail (a tool with no command/description/file_path key — e.g. `Skill`)
@@ -516,28 +517,42 @@ func toolInputSubjects(input json.RawMessage) []string {
 		subjects = append(subjects, text)
 	}
 	if object, ok := value.(map[string]any); ok {
-		for _, key := range []string{
-			"command", "file_path", "path", "url", "pattern", "query", "description", "prompt",
-		} {
-			if text, ok := object[key].(string); ok && text != "" {
-				add(text)
-				break
-			}
-		}
-		for _, key := range []string{"command", "description", "file_path"} {
-			if text, ok := object[key].(string); ok && text != "" {
-				add(text)
-				break
-			}
-		}
+		add(firstStringValue(object, toolInputGoKeys))
+		add(firstStringValue(object, toolInputPythonKeys))
 	}
 	if compact, ok := compactJSONForMatch(value); ok {
 		add(compact)
 	}
-	if python, ok := pythonHookJSON(input); ok {
+	// ⚠️ The Python rendering is accepted ONLY when it was not cut: the Python
+	// hook hashes the detail AFTER cutting it at 120 characters, so a cut detail
+	// is a prefix of every call sharing the first 120 characters — the hash proof
+	// and the string match would both bind a park to the wrong call. A card whose
+	// fallback detail was cut therefore stays without an id (fail-closed, as
+	// before this change).
+	if python, ok := pythonHookJSONFull(input); ok &&
+		len([]rune(python)) <= pythonHookFallbackLimit {
 		add(python)
 	}
 	return subjects
+}
+
+// toolInputGoKeys is the Go hook's `toolDetail` key priority.
+var toolInputGoKeys = []string{
+	"command", "file_path", "path", "url", "pattern", "query", "description", "prompt",
+}
+
+// toolInputPythonKeys is the Python hook's `tool_detail()` key priority.
+var toolInputPythonKeys = []string{"command", "description", "file_path"}
+
+// firstStringValue returns the first non-empty string value among the keys, in
+// order.
+func firstStringValue(object map[string]any, keys []string) string {
+	for _, key := range keys {
+		if text, ok := object[key].(string); ok && text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 // pythonHookJSON renders a tool input the way the Python hook's

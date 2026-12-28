@@ -1778,20 +1778,7 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 		// whole command equals the cut text is a different call.
 		return false
 	}
-	// ⚠️ The Python hook's JSON fallback is cut at 120 characters, so a fallback
-	// detail is a prefix of the whole rendering: two different calls sharing the
-	// first 120 characters would both match, and a park for one could take the
-	// other's answer. A truncated Python rendering therefore proves nothing —
-	// refused, like the DetailLimit cut above.
-	cutPython, _ := pythonHookJSON(input)
-	pythonTruncated := false
-	if full, ok := pythonHookJSONFull(input); ok {
-		pythonTruncated = len([]rune(full)) > pythonHookFallbackLimit
-	}
 	for _, subject := range subjects {
-		if pythonTruncated && subject == cutPython {
-			continue
-		}
 		if detailBody == attnlog.ScrubDetail(subject) {
 			return true
 		}

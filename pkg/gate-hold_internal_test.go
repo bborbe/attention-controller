@@ -274,6 +274,54 @@ var _ = Describe("gateCommandMatches", func() {
 	})
 })
 
+var _ = Describe("gateParkMatches with long Python-fallback details", func() {
+	const sessionID = "11111111-2222-3333-4444-555555555555"
+
+	longInput := func(suffix string) string {
+		return `{"skill":"x","args":"` + strings.Repeat("p", 150) + `-` + suffix + `"}`
+	}
+
+	It("does not bind a park for either of two calls sharing the first 120 characters", func() {
+		first := longInput("first")
+		cut, ok := pythonHookJSON(json.RawMessage(first))
+		Expect(ok).To(BeTrue())
+		detail := "Skill: " + cut
+		record := EventIngestRecord{
+			ItemID:    attnlog.EventItemID(sessionID, "permission", detail),
+			SessionID: sessionID,
+			Kind:      "permission",
+			Open:      true,
+			Detail:    detail,
+		}
+		for _, input := range []string{first, longInput("second")} {
+			question := &WrapperQuestion{
+				Kind:     "permission",
+				ToolName: "Skill",
+				Input:    json.RawMessage(input),
+			}
+			Expect(gateCommandMatches(record.Detail, question.Input)).To(BeFalse())
+			Expect(gateParkMatches(record, question)).To(BeFalse())
+		}
+	})
+
+	It("still binds a short Python-fallback detail", func() {
+		detail := `Skill: {"skill": "playwright-cli"}`
+		record := EventIngestRecord{
+			ItemID:    attnlog.EventItemID(sessionID, "permission", detail),
+			SessionID: sessionID,
+			Kind:      "permission",
+			Open:      true,
+			Detail:    detail,
+		}
+		question := &WrapperQuestion{
+			Kind:     "permission",
+			ToolName: "Skill",
+			Input:    json.RawMessage(`{"skill":"playwright-cli"}`),
+		}
+		Expect(gateParkMatches(record, question)).To(BeTrue())
+	})
+})
+
 var _ = Describe("gateFullInputMatches", func() {
 	question := func(toolName, input string) *WrapperQuestion {
 		return &WrapperQuestion{
@@ -433,6 +481,15 @@ var _ = Describe("toolInputSubjects", func() {
 		Expect(rendered).To(HavePrefix(`{"x": "`))
 	})
 
+	It("does not add a Python rendering that was cut at 120 characters", func() {
+		long := `{"x":"` + strings.Repeat("a", 200) + `"}`
+		cut, ok := pythonHookJSON(json.RawMessage(long))
+		Expect(ok).To(BeTrue())
+		subjects := toolInputSubjects(json.RawMessage(long))
+		Expect(subjects).NotTo(ContainElement(cut))
+		Expect(subjects).To(ContainElement(`{"x":"` + strings.Repeat("a", 200) + `"}`))
+	})
+
 	It("renders numbers the way Python's json.dumps does", func() {
 		cases := []struct {
 			input string
@@ -519,19 +576,6 @@ var _ = Describe("toolUseFromTranscript", func() {
 		Expect(id).To(Equal("tu-skill"))
 	})
 
-	It("matches a Python-fallback detail cut at 120 characters", func() {
-		input := `{"x":"` + strings.Repeat("a", 200) + `"}`
-		full, ok := pythonHookJSON(json.RawMessage(input))
-		Expect(ok).To(BeTrue())
-		locator := writeGateTranscript(
-			sessionID, "",
-			toolUseLine("tu-long", "Custom", input),
-		)
-		id, _, ok := toolUseFromTranscript(locator, record("Custom: "+full, `{}`))
-		Expect(ok).To(BeTrue())
-		Expect(id).To(Equal("tu-long"))
-	})
-
 	It("proves the full detail by the Python hook's event id", func() {
 		detail := `Skill: {"skill": "playwright-cli"}`
 		rec := record(detail, `{}`)
@@ -541,6 +585,19 @@ var _ = Describe("toolUseFromTranscript", func() {
 		)
 		Expect(ok).To(BeTrue())
 		Expect(full).To(Equal(detail))
+	})
+
+	It("leaves a Python-fallback detail cut at 120 characters without an id", func() {
+		long := `{"x":"` + strings.Repeat("a", 200) + `"}`
+		full, ok := pythonHookJSON(json.RawMessage(long))
+		Expect(ok).To(BeTrue())
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-long", "Custom", long),
+		)
+		id, _, ok := toolUseFromTranscript(locator, record("Custom: "+full, `{}`))
+		Expect(ok).To(BeFalse())
+		Expect(id).To(BeEmpty())
 	})
 
 	It("ignores a resolved call and returns the pending one", func() {
