@@ -1672,4 +1672,184 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(reason).To(ContainSubstring("still on it"))
 		Expect(sent).To(Equal([]string{"2"}))
 	})
+
+	It("cleans only the current step's stray digit when the menu closes mid-flow", func() {
+		card := socketMultiQuestionItem()
+		screens := []MenuScreen{
+			ParseMenuScreen(multiQuestionColorLines),
+			ParseMenuScreen(multiQuestionSizeLines),
+			{Open: false, Lines: []string{"❯ 2"}},
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring(`stray "2" removed from the prompt`))
+		Expect(sent).To(Equal([]string{"2", "2", "\x7f"}))
+		_, err := os.Stat(filepath.Join(deliverer.stateDir, "sid-1.stray"))
+		Expect(os.IsNotExist(err)).To(BeTrue())
+	})
+
+	It("refuses a tab strip whose tab only contains the card's tab name", func() {
+		card := socketMultiQuestionItem()
+		lines := []string{
+			"  ← ☐ Colorful ☐ Size ✔ Submit →",
+			"",
+			"  Pick a color?",
+			"  ❯ 1. red",
+			"    2. green",
+			"    3. Type something else",
+			"  ↑/↓ to navigate · enter to select · esc to cancel",
+		}
+		screens := []MenuScreen{ParseMenuScreen(lines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("card has tabs"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a tab strip carrying an extra tab", func() {
+		card := socketMultiQuestionItem()
+		lines := []string{
+			"  ← ☐ Color ☐ Size ☐ Extra ✔ Submit →",
+			"",
+			"  Pick a color?",
+			"  ❯ 1. red",
+			"    2. green",
+			"    3. Type something else",
+			"  ↑/↓ to navigate · enter to select · esc to cancel",
+		}
+		screens := []MenuScreen{ParseMenuScreen(lines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("card has tabs"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a screen whose question text two card questions share", func() {
+		card := socketMultiQuestionItem()
+		card.Questions[1].Payload = "Pick a color?"
+		lines := []string{
+			"  ← ☐ Color ☐ Size ✔ Submit →",
+			"",
+			"  Pick a color?",
+			"  ❯ 1. red",
+			"    2. green",
+			"    3. Type something else",
+			"  ↑/↓ to navigate · enter to select · esc to cancel",
+		}
+		screens := []MenuScreen{ParseMenuScreen(lines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu shows question"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("sends the digit the verified screen draws, not the option's position", func() {
+		card := socketMultiQuestionItem()
+		colorLines := []string{
+			"  ← ☐ Color ☐ Size ✔ Submit →",
+			"",
+			"  Pick a color?",
+			"  ❯ 5. red",
+			"    6. green",
+			"    7. Type something else",
+			"  ↑/↓ to navigate · enter to select · esc to cancel",
+		}
+		screens := []MenuScreen{
+			ParseMenuScreen(colorLines),
+			ParseMenuScreen(multiQuestionSizeLines),
+			ParseMenuScreen(multiQuestionReviewLines),
+			{Open: false, Lines: []string{"❯ "}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"6", "2", "3"}))
+	})
+
+	It("stops before the next tab when the context is cancelled", func() {
+		card := socketMultiQuestionItem()
+		screens := []MenuScreen{ParseMenuScreen(multiQuestionColorLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, verdict, reason := deliverer.Deliver(ctx, card, menuQuestionsOf(card))
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("context cancelled"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a review screen that only contains the answer label inside another word", func() {
+		card := socketMultiQuestionItem()
+		card.Answers[0] = QuestionAnswer{
+			Question: "Color",
+			Answer:   Answer{Kind: OptionAnswerKind, Value: "red"},
+		}
+		other := []string{
+			"  Review your answers",
+			"  1. Color: colored",
+			"  2. Size: large",
+			"  3. Submit answers",
+			"  ↑/↓ to navigate · enter to confirm · esc to cancel",
+		}
+		screens := []MenuScreen{ParseMenuScreen(other)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("review screen does not show"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("refuses a single-select question whose footer lacks the select hint", func() {
+		card := socketMultiQuestionItem()
+		lines := []string{
+			"  ← ☐ Color ☐ Size ✔ Submit →",
+			"",
+			"  Pick a color?",
+			"  ❯ 1. red",
+			"    2. green",
+			"    3. Type something else",
+			"  ↑/↓ to navigate · space to toggle · esc to cancel",
+		}
+		screens := []MenuScreen{ParseMenuScreen(lines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu footer is unexpected"))
+		Expect(sent).To(BeEmpty())
+	})
 })

@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -68,6 +69,9 @@ func (d *menuSocketDeliverer) deliverQuestionTabs(
 ) (bool, DeliveryVerdict, string) {
 	answered := make([]string, 0, len(questions))
 	for step := 0; step <= len(questions); step++ {
+		if err := ctx.Err(); err != nil {
+			return true, DeliveryRetry, "context cancelled while answering the menu"
+		}
 		if isReviewScreen(screen) {
 			return d.submitReviewScreen(
 				ctx, questions, units, sessionID, socket, tty, itemID, screen,
@@ -133,21 +137,33 @@ func (d *menuSocketDeliverer) answerQuestionTab(
 			ctx, sessionID, socket, tty, itemID, idx, screen, question, wanted,
 		)
 	}
-	keys, err := questionKeys(ctx, question, unit, true)
-	if err != nil {
-		return true, DeliveryRefuse, err.Error()
+	if skip {
+		return d.sendQuestionKeys(ctx, sessionID, socket, itemID, idx, []string{"\t"})
 	}
-	return d.sendQuestionKeys(ctx, sessionID, socket, itemID, idx, keys)
+	// The digit is read off the verified screen row, as the single-question
+	// route does, so a key can never name a row the screen does not draw.
+	digit, ok := digitFor(screen, question, wanted[0])
+	if !ok {
+		return true, DeliveryRefuse, "menu row for " + strconv.Quote(wanted[0]) + " not found"
+	}
+	if digit < 1 || digit > 9 {
+		return true, DeliveryRefuse, "menu row for " + strconv.Quote(wanted[0]) +
+			" has digit " + strconv.Itoa(digit) + " outside 1-9; nothing sent"
+	}
+	return d.sendQuestionKeys(ctx, sessionID, socket, itemID, idx, []string{strconv.Itoa(digit)})
 }
 
 // sendQuestionKeys sends one question's keys and records the printable digits
-// for stray cleanup.
+// of THIS step for stray cleanup. sentText is reset at the step's start: only
+// the text typed for the current step can be left in the composer when the
+// menu closes mid-flow, never the digits an earlier tab already consumed.
 func (d *menuSocketDeliverer) sendQuestionKeys(
 	ctx context.Context,
 	sessionID, socket, itemID string,
 	idx int,
 	keys []string,
 ) (bool, DeliveryVerdict, string) {
+	d.resetStepText(sessionID, itemID)
 	for _, key := range keys {
 		if err := d.send(ctx, socket, key); err != nil {
 			return true, DeliveryRetry, "send key into dtach socket failed: " + err.Error()
@@ -162,6 +178,14 @@ func (d *menuSocketDeliverer) sendQuestionKeys(
 		})
 	}
 	return false, "", ""
+}
+
+// resetStepText clears the printable text recorded for the previous step, so
+// stray cleanup only ever compares the composer against the current step's keys.
+func (d *menuSocketDeliverer) resetStepText(sessionID, itemID string) {
+	d.updateInFlight(sessionID, itemID, false, func(s *menuInFlight) {
+		s.sentText = ""
+	})
 }
 
 // answerMultiQuestion toggles the wanted boxes of a multi-select question
@@ -213,8 +237,9 @@ func (d *menuSocketDeliverer) toggleQuestionBoxes(
 		return true, DeliveryRetry, "menu capture after toggles failed: " + err.Error()
 	}
 	if !after.Open {
-		return true, DeliveryRefuse, "menu closed before leaving tab " +
-			strconv.Quote(question.Tab) + "; nothing more sent"
+		st, _ := d.inFlightState(sessionID, itemID)
+		return true, DeliveryRefuse,
+			d.refuseStray(ctx, sessionID, socket, tty, after, st.sentText, itemID)
 	}
 	if reason := verifyTicks(after, question, wanted); reason != "" {
 		return true, DeliveryRefuse, reason
@@ -223,13 +248,15 @@ func (d *menuSocketDeliverer) toggleQuestionBoxes(
 }
 
 // sendToggleDigits sends a multi-select question's toggle digits and records
-// them as this question's in-flight progress.
+// them as this question's in-flight progress. sentText is reset at the step's
+// start so a mid-flow menu close cleans only this step's toggles.
 func (d *menuSocketDeliverer) sendToggleDigits(
 	ctx context.Context,
 	sessionID, socket, itemID string,
 	idx int,
 	digits []string,
 ) (bool, DeliveryVerdict, string) {
+	d.resetStepText(sessionID, itemID)
 	for _, digit := range digits {
 		if err := d.send(ctx, socket, digit); err != nil {
 			return true, DeliveryRetry, "send toggle into dtach socket failed: " + err.Error()
@@ -243,28 +270,87 @@ func (d *menuSocketDeliverer) sendToggleDigits(
 	return false, "", ""
 }
 
-// matchQuestion returns the index of the card question the screen shows, or -1
-// when the screen is not one of the card's tabs. The screen's tab strip must
-// list every card tab, so a menu carrying other questions is never answered.
-func matchQuestion(screen MenuScreen, questions []MenuQuestion) int {
-	if screen.TabStrip == "" {
-		return -1
+// tabStripTabs returns the tab labels the strip draws: the segments between
+// its box and arrow glyphs, with the review screen's Submit tab dropped.
+func tabStripTabs(strip string) []string {
+	fields := strings.FieldsFunc(strip, func(r rune) bool {
+		switch r {
+		case '←', '→', '☐', '✔', '✓', '☑':
+			return true
+		}
+		return false
+	})
+	tabs := make([]string, 0, len(fields))
+	for _, field := range fields {
+		label := normalizeMenuLabel(field)
+		if label == "" || strings.EqualFold(label, "Submit") {
+			continue
+		}
+		tabs = append(tabs, label)
 	}
-	for _, candidate := range questions {
-		if candidate.Tab != "" && !strings.Contains(screen.TabStrip, candidate.Tab) {
-			return -1
+	return tabs
+}
+
+// tabStripMatches reports whether the strip draws exactly the card's tabs: the
+// same labels, no extra and no missing tab, so a menu carrying other questions
+// is never answered.
+func tabStripMatches(strip string, questions []MenuQuestion) bool {
+	tabs := tabStripTabs(strip)
+	if len(tabs) != len(questions) {
+		return false
+	}
+	remaining := make(map[string]int, len(tabs))
+	for _, tab := range tabs {
+		remaining[tab]++
+	}
+	for _, question := range questions {
+		label := normalizeMenuLabel(question.Tab)
+		if label == "" || remaining[label] == 0 {
+			return false
+		}
+		remaining[label]--
+	}
+	return true
+}
+
+// tabStripHasTab reports whether the strip draws tab as one of its own tabs
+// (not as a substring of another tab's label).
+func tabStripHasTab(strip, tab string) bool {
+	label := normalizeMenuLabel(tab)
+	if label == "" {
+		return false
+	}
+	for _, candidate := range tabStripTabs(strip) {
+		if candidate == label {
+			return true
 		}
 	}
+	return false
+}
+
+// matchQuestion returns the index of the card question the screen shows, or -1
+// when the screen is not one of the card's tabs. The screen's tab strip must
+// draw exactly the card's tabs, and the shown question text must name exactly
+// one card question — a text two questions share is ambiguous and refused.
+func matchQuestion(screen MenuScreen, questions []MenuQuestion) int {
+	if !tabStripMatches(screen.TabStrip, questions) {
+		return -1
+	}
+	shown := normalizeMenuLabel(screen.Question)
+	found := -1
 	for i, candidate := range questions {
 		if candidate.Payload == "" || candidate.Tab == "" {
 			continue
 		}
-		if normalizeMenuLabel(screen.Question) != normalizeMenuLabel(candidate.Payload) {
+		if shown != normalizeMenuLabel(candidate.Payload) {
 			continue
 		}
-		return i
+		if found >= 0 {
+			return -1
+		}
+		found = i
 	}
-	return -1
+	return found
 }
 
 // questionMismatchReason names what the screen shows against the card's tabs
@@ -284,9 +370,9 @@ func questionMismatchReason(screen MenuScreen, questions []MenuQuestion, answere
 }
 
 // verifyQuestionScreen checks the captured screen is the card's own question
-// tab: the tab strip names the tab, the question text is the question's own,
-// the option rows match its labels, the menu is untouched and the footer is
-// expected.
+// tab: the tab strip draws the tab as one of its own tabs, the question text
+// is the question's own, the option rows match its labels, the menu is
+// untouched and the footer is expected.
 func verifyQuestionScreen(
 	screen MenuScreen,
 	question MenuQuestion,
@@ -296,7 +382,7 @@ func verifyQuestionScreen(
 	if screen.TabStrip == "" {
 		return "menu shows no tab strip — not the card's multi-question menu"
 	}
-	if !strings.Contains(screen.TabStrip, question.Tab) {
+	if !tabStripHasTab(screen.TabStrip, question.Tab) {
 		return "menu tab strip " + strconv.Quote(screen.TabStrip) +
 			" is not the card's tab " + strconv.Quote(question.Tab)
 	}
@@ -313,11 +399,14 @@ func verifyQuestionScreen(
 	return verifyMenuFooter(screen, question)
 }
 
-// isReviewScreen reports whether the captured lines are the multi-question
-// review screen ("Review your answers").
+// isReviewScreen reports whether the captured lines carry the multi-question
+// review screen's title: a line whose trimmed text is "Review your answers"
+// (optionally followed by more words on that title line).
 func isReviewScreen(screen MenuScreen) bool {
 	for _, line := range screen.Lines {
-		if strings.Contains(strings.ToLower(line), "review your answers") {
+		trimmed := strings.ToLower(strings.TrimSpace(line))
+		if trimmed == "review your answers" ||
+			strings.HasPrefix(trimmed, "review your answers ") {
 			return true
 		}
 	}
@@ -358,13 +447,26 @@ func verifyReviewScreen(
 			labels = []string{unit.Value}
 		}
 		for _, label := range labels {
-			if !strings.Contains(text, normalizeMenuLabel(label)) {
+			if !containsMenuLabel(text, label) {
 				return "review screen does not show " + questionName(question.Tab) +
 					"'s answer " + strconv.Quote(label) + "; nothing submitted"
 			}
 		}
 	}
 	return ""
+}
+
+// containsMenuLabel reports whether text carries label as its own text, not
+// inside a longer word (so an answer "red" is not shown by "colored").
+func containsMenuLabel(text, label string) bool {
+	normalized := normalizeMenuLabel(label)
+	if normalized == "" {
+		return false
+	}
+	pattern := regexp.MustCompile(
+		`(?:^|[^[:alnum:]_])` + regexp.QuoteMeta(normalized) + `(?:$|[^[:alnum:]_])`,
+	)
+	return pattern.MatchString(text)
 }
 
 // submitReviewScreen submits the review screen once and confirms the menu
@@ -392,8 +494,9 @@ func (d *menuSocketDeliverer) submitReviewScreen(
 	}
 	d.updateInFlight(sessionID, itemID, false, func(s *menuInFlight) {
 		s.sentSubmit = true
+		s.sentText = ""
 		if key != "\r" {
-			s.sentText += key
+			s.sentText = key
 		}
 	})
 	final, err := d.capturer.Capture(ctx, sessionID, socket, tty)

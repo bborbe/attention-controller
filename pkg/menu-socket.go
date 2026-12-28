@@ -819,7 +819,9 @@ func verifyMenuOptions(screen MenuScreen, question MenuQuestion) string {
 // option. When allowProgress is set, ticks that are all wanted options are this
 // route's own earlier toggles: a subset is accepted while the cursor is still on
 // the first option, and the full wanted set accepts any cursor position because
-// the route itself has begun moving to Submit.
+// every wanted box is already ticked and the route's next key (the Submit move
+// on the single-question route, Tab on the multi-question route) leaves the
+// question.
 func verifyMenuUntouched(
 	screen MenuScreen,
 	question MenuQuestion,
@@ -866,15 +868,22 @@ func allWantedTicked(screen MenuScreen, question MenuQuestion, wanted []string) 
 	return true
 }
 
-// verifyMenuFooter checks the menu footer is the expected one, ignoring case.
+// verifyMenuFooter checks the menu footer is the expected one, ignoring case:
+// the navigation hint, the select/confirm hint of the question's cardinality,
+// and the cancel hint.
 func verifyMenuFooter(screen MenuScreen, question MenuQuestion) string {
 	footer := strings.ToLower(screen.Footer)
-	if !strings.Contains(footer, "to navigate") {
+	if !strings.Contains(footer, "to navigate") || !strings.Contains(footer, "esc to cancel") {
 		return "menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
-	if question.Multi && !strings.Contains(footer, "space to toggle") &&
-		!strings.Contains(footer, "to confirm") {
-		return "multi-select menu footer is unexpected: " + strconv.Quote(screen.Footer)
+	if question.Multi {
+		if !strings.Contains(footer, "space to toggle") && !strings.Contains(footer, "to confirm") {
+			return "multi-select menu footer is unexpected: " + strconv.Quote(screen.Footer)
+		}
+		return ""
+	}
+	if !strings.Contains(footer, "enter to select") {
+		return "menu footer is unexpected: " + strconv.Quote(screen.Footer)
 	}
 	return ""
 }
