@@ -169,4 +169,22 @@ var _ = Describe("EscalationJob", func() {
 		Expect(got.Target).To(Equal(pkg.Target("goal:G")), "an answered card is not escalated")
 		Expect(got.AnsweredAt).ToNot(BeNil())
 	})
+
+	It("never escalates a held pick card whose answer carries delivery", func() {
+		// The hold is not permission-specific: any answer with something to
+		// deliver keeps `open` with `answered_at` set, so the escalation guard
+		// covers message/pick cards too (the shared `gate-1` pick card).
+		answered, err := store.Answer(ctx, itemID, "manager", "", "", &pkg.Answer{
+			Kind: pkg.SkipAnswerKind,
+		}, nil, nil)
+		Expect(err).To(BeNil())
+		Expect(answered.AnsweredAt).ToNot(BeNil(), "a deliverable answer is HELD")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		advance(pkg.GoalTierWindow)
+		Expect(job.EscalateOnce(ctx)).To(Succeed())
+
+		Expect(current().Target).To(Equal(pkg.Target("goal:G")), "an answered card is not escalated")
+		Expect(current().AnsweredAt).ToNot(BeNil())
+	})
 })

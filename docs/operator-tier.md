@@ -174,8 +174,9 @@ stored target moves.
 
 ## An answered card is never escalated
 
-A `permission` card keeps `state: open` with `answered_at` set until its answer is delivered
-(the hold), so the escalation job's open-item read still sees it. Escalating it rewrote
+An answered card keeps `state: open` with `answered_at` set until its answer is delivered
+(the hold — every answer carrying something to deliver, not only a `permission` card), so the
+escalation job's open-item read still sees it. Escalating it rewrote
 `target` AFTER the answer — measured 2026-12-28 on item `6090b897…`: answered at
 `topic:Echo Sky Run` by the `supervisor` arm, then climbed `topic:Echo Sky Run → fleet →
 operator` while held, so the stored record read `target: operator` and the placement
