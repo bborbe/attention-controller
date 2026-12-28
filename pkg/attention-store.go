@@ -1103,6 +1103,13 @@ type PushRequest struct {
 	// the event id rather than read from the producer's cut detail, so its length
 	// is no sign of a cut.
 	fullPayloadProven bool
+	// parkSeen reports that the wrapper probe saw an open park for the session
+	// during the creation-time bind — an open question, so a transcript-settled
+	// skip must keep the card.
+	parkSeen bool
+	// settledByTranscript reports that the card was skipped because every
+	// transcript block matching the ask already carries its tool_result.
+	settledByTranscript bool
 }
 
 // Validate returns an error when the declaration violates the schema's rules

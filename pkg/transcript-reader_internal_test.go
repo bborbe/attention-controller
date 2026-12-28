@@ -54,6 +54,110 @@ var _ = Describe("transcript reader", func() {
 		})
 	})
 
+	Describe("Path through the cached Paths map", func() {
+		It("lists the project folders once across repeated Path and ModifiedAt calls", func() {
+			// ⚠️ The compact trio's 2 s gate calls ModifiedAt, which calls Path. A
+			// per-call glob listed every project folder on every tick — 0.66 s in
+			// the 2026-12-26 60 s profile while a compact-trio sequence was live.
+			// Path must answer from the cached Paths set, so the project-folder
+			// listing happens once and never again while the tree is unchanged.
+			path := writeTranscript(root, sessionID, "{}\n")
+			concrete, ok := reader.(*transcriptReader)
+			Expect(ok).To(BeTrue())
+			listings := 0
+			realGlob := concrete.globPaths
+			concrete.globPaths = func(pattern string) ([]string, error) {
+				listings++
+				return realGlob(pattern)
+			}
+
+			for i := 0; i < 5; i++ {
+				Expect(reader.Path(sessionID)).To(Equal(path))
+				modified, modifiedOK := reader.ModifiedAt(sessionID)
+				Expect(modifiedOK).To(BeTrue())
+				Expect(modified).NotTo(BeZero())
+			}
+			Expect(listings).To(Equal(1),
+				"repeated Path/ModifiedAt calls must list the project folders once, not per call")
+		})
+
+		It("finds a transcript created after the cache was warmed", func() {
+			first := writeTranscript(root, sessionID, "{}\n")
+			Expect(reader.Path(sessionID)).To(Equal(first))
+
+			// A NEW session in the SAME project directory: only the directory's
+			// mtime moves, not the root's.
+			otherID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+			sameDir := filepath.Join(filepath.Dir(first), otherID+".jsonl")
+			Expect(os.WriteFile(sameDir, []byte("{}\n"), 0o600)).To(Succeed())
+			Expect(reader.Path(otherID)).To(Equal(sameDir))
+
+			// A session in a NEW project directory.
+			thirdID := "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+			third := writeTranscript(root, thirdID, "{}\n")
+			Expect(reader.Path(thirdID)).To(Equal(third))
+		})
+
+		It("reports a missing transcript as missing and drops a removed one", func() {
+			missing := "99999999-9999-9999-9999-999999999999"
+			Expect(reader.Path(missing)).To(BeEmpty())
+			_, ok := reader.ModifiedAt(missing)
+			Expect(ok).To(BeFalse())
+
+			path := writeTranscript(root, sessionID, "{}\n")
+			Expect(reader.Path(sessionID)).To(Equal(path))
+			Expect(os.Remove(path)).To(Succeed())
+			Expect(reader.Path(sessionID)).To(BeEmpty())
+			_, ok = reader.ModifiedAt(sessionID)
+			Expect(ok).To(BeFalse())
+		})
+
+		It("reads the modified time fresh after the transcript changes", func() {
+			path := writeTranscript(root, sessionID, "{}\n")
+			first, ok := reader.ModifiedAt(sessionID)
+			Expect(ok).To(BeTrue())
+
+			later := time.Now().Add(5 * time.Minute).Truncate(time.Second)
+			Expect(os.Chtimes(path, later, later)).To(Succeed())
+
+			second, ok := reader.ModifiedAt(sessionID)
+			Expect(ok).To(BeTrue())
+			Expect(second).To(BeTemporally("==", later))
+			Expect(second.After(first)).To(BeTrue())
+		})
+
+		It("picks the newest transcript when a session has two", func() {
+			older := writeTranscript(root, sessionID, "{}\n")
+			rotatedDir := filepath.Join(root, "project-rotated")
+			Expect(os.MkdirAll(rotatedDir, 0o750)).To(Succeed())
+			newer := filepath.Join(rotatedDir, sessionID+".jsonl")
+			Expect(os.WriteFile(newer, []byte("{}\n"), 0o600)).To(Succeed())
+			future := time.Now().Add(time.Minute)
+			Expect(os.Chtimes(newer, future, future)).To(Succeed())
+
+			Expect(reader.Path(sessionID)).To(Equal(newer))
+			Expect(reader.Path(sessionID)).NotTo(Equal(older))
+		})
+
+		It("re-picks the newest of two transcripts after an in-place mtime change", func() {
+			// ⚠️ An in-place mtime change moves no project-directory mtime, so the
+			// cached winner alone would stay stale. Path must re-rank the cached
+			// candidate paths on fresh mtimes.
+			older := writeTranscript(root, sessionID, "{}\n")
+			rotatedDir := filepath.Join(root, "project-rotated")
+			Expect(os.MkdirAll(rotatedDir, 0o750)).To(Succeed())
+			newer := filepath.Join(rotatedDir, sessionID+".jsonl")
+			Expect(os.WriteFile(newer, []byte("{}\n"), 0o600)).To(Succeed())
+			future := time.Now().Add(time.Minute)
+			Expect(os.Chtimes(newer, future, future)).To(Succeed())
+			Expect(reader.Path(sessionID)).To(Equal(newer))
+
+			later := time.Now().Add(2 * time.Minute).Truncate(time.Second)
+			Expect(os.Chtimes(older, later, later)).To(Succeed())
+			Expect(reader.Path(sessionID)).To(Equal(older))
+		})
+	})
+
 	Describe("Paths", func() {
 		It("returns every session's newest transcript from one pass", func() {
 			older := writeTranscript(root, sessionID, "{}\n")
@@ -1351,48 +1455,5 @@ var _ = Describe("transcript reader stat cache", func() {
 		refreshed := reader.GateEvidence(path)
 		Expect(refreshed.LastAssistantText).NotTo(Equal(first.LastAssistantText),
 			"the stat cache did not refresh after the TTL")
-	})
-})
-
-var _ = Describe("lastEntrypointFromTail", func() {
-	It("returns the entrypoint of the last record that carries one", func() {
-		entrypoint, ok := lastEntrypointFromTail([]byte(
-			`{"type":"user","entrypoint":"cli"}`+"\n"+
-				`{"type":"assistant","entrypoint":"sdk-cli"}`+"\n"+
-				`{"type":"summary"}`+"\n",
-		), false)
-		Expect(ok).To(BeTrue())
-		Expect(entrypoint).To(Equal("sdk-cli"))
-	})
-
-	It("skips a torn FIRST line of a mid-file window", func() {
-		entrypoint, ok := lastEntrypointFromTail([]byte(
-			`{"type":"user","entrypo`+"\n"+
-				`{"type":"user","entrypoint":"sdk-cli"}`+"\n",
-		), true)
-		Expect(ok).To(BeTrue())
-		Expect(entrypoint).To(Equal("sdk-cli"))
-	})
-
-	It("refuses a torn FINAL record instead of falling back to an older entrypoint", func() {
-		_, ok := lastEntrypointFromTail([]byte(
-			`{"type":"user","entrypoint":"sdk-cli"}`+"\n"+
-				`{"type":"user","entrypoint":"cl`,
-		), false)
-		Expect(ok).To(BeFalse())
-	})
-
-	It("refuses a torn record in the middle instead of falling back", func() {
-		_, ok := lastEntrypointFromTail([]byte(
-			`{"type":"user","entrypoint":"sdk-cli"}`+"\n"+
-				`{"type":"user","entryp`+"\n"+
-				`{"type":"summary"}`+"\n",
-		), false)
-		Expect(ok).To(BeFalse())
-	})
-
-	It("reports unknown when no record carries an entrypoint", func() {
-		_, ok := lastEntrypointFromTail([]byte(`{"type":"summary"}`+"\n"), false)
-		Expect(ok).To(BeFalse())
 	})
 })

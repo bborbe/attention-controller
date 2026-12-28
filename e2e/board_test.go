@@ -876,6 +876,20 @@ func getItem(itemID string) pkg.Item {
 	return item
 }
 
+// deliveryStatus reads an item's delivery-trail status from the attempt route
+// (GET /api/1.0/attention/<id>/attempt) — "did this answer reach the session?".
+// A held card the arm has looked at and is still retrying reads `retrying`.
+func deliveryStatus(itemID string) pkg.DeliveryStatus {
+	resp, err := http.Get(baseURL + "api/1.0/attention/" + itemID + "/attempt")
+	Expect(err).NotTo(HaveOccurred())
+	defer resp.Body.Close()
+	content, _ := io.ReadAll(resp.Body)
+	Expect(resp.StatusCode).To(Equal(http.StatusOK), "attempt read failed: %s", string(content))
+	var report pkg.DeliveryReport
+	Expect(json.Unmarshal(content, &report)).To(Succeed())
+	return report.Status
+}
+
 // rowCount returns how many rows the board currently renders for an item. Zero
 // means absent, one means present.
 func rowCount(page playwright.Page, itemID string) int {
@@ -2330,8 +2344,27 @@ var _ = Describe("the attention board", func() {
 	// no way to clear it from the board. The click must close the item
 	// (open -> closed) while keeping the answer it already recorded — the close
 	// is not an acknowledgement.
+	//
+	// ⚠️ The close is refused 409 HELD_CARD_NEVER_ATTEMPTED until a delivery arm
+	// has looked at the answer (heldCloseAllowed in pkg/attention-store-hold.go),
+	// and with an aligned gate the arm delivers within a tick, settling the card
+	// `answered` before the click. Clicking right after the answer raced that
+	// first look: the close landed before the arm's delivery, was refused 409,
+	// and the card settled `answered` instead of `closed`. The card is pushed
+	// with a gate the wrapper stub never reports, so the arm records a `retried`
+	// attempt and the card STAYS held: the corner X then closes a genuinely held
+	// card.
 	It("closes a held permission card from its corner X", func() {
-		itemID := pushPermission("e2e: the held card's corner X", "e2e-held-corner-x")
+		itemID := pushCardFor(e2eSessionID, pkg.PushRequest{
+			DedupKey:        "e2e-held-corner-x",
+			Payload:         "e2e: the held card's corner X",
+			InterruptClass:  pkg.InterruptClass("pick"),
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+			// The stub reports req-<session>-1 on its first probe; a gate it
+			// never reports makes the arm retry "gate changed under the
+			// decision" and leave the card held.
+			RequestID: nextPermGate(e2eSessionID) + "-stale",
+		})
 		// ⚠️ The operator arm: the fixture is OperatorOnly and an operator-target
 		// permission card refuses a lower arm (operator-tier gate).
 		post("api/1.0/attention/"+itemID+"/answer", map[string]any{
@@ -2350,6 +2383,16 @@ var _ = Describe("the attention board", func() {
 		class, err := page.Locator(rowSelector(itemID)).GetAttribute("class")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(class).To(ContainSubstring("dimmed"))
+
+		// ⚠️ Wait for the delivery arm's first look before clicking: the close
+		// is admitted only once an attempt is on the trail, and the card must
+		// still be held at the click.
+		Eventually(func() pkg.DeliveryStatus {
+			return deliveryStatus(itemID)
+		}, "10s", "50ms").Should(Equal(pkg.RetryingStatus))
+		stillHeld := getItem(itemID)
+		Expect(stillHeld.State).To(Equal(pkg.OpenState))
+		Expect(stillHeld.AnsweredAt).NotTo(BeNil())
 
 		Expect(page.Locator(rowSelector(itemID) + " " + cornerXSelector).Click()).To(Succeed())
 

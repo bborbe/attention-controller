@@ -49,6 +49,17 @@ type sweepGateSnapshot struct {
 	Tasks      map[string]sweepGateSnapshotTask `json:"tasks"`
 }
 
+// SweepGateZeroRowsReason is the named fail-open reason a subject that resolves
+// zero tracked rows reports.
+//
+// ⚠️ It is a fail-open, never an empty diff: a subject that resolved no rows has
+// proved nothing about its manager, and reporting it as "nothing changed" is
+// the false clean the goal's SC1 falsifier names ("a gate that reports
+// 'unchanged' without having read any rows"). The reason is a constant so the
+// once-per-distinct-reason suppression keeps a persistently empty subject to
+// one notification rather than one per tick.
+const SweepGateZeroRowsReason = "zero rows: subject resolved 0 tasks"
+
 // SweepGateFailOpenReason returns the reason a gate verdict carries after the
 // `fail-open` marker, or the empty string when the verdict is not a fail-open.
 //
@@ -285,28 +296,19 @@ func (c *SweepGateGoClassifier) classify(
 	now := c.now.Now().Time()
 
 	if reason := SweepGateFailOpenReason(gateVerdict); reason != "" {
-		// Once per distinct reason; the task state is unreadable, so keep the old
-		// one rather than diffing against a state that was never read.
-		var events []string
-		if prev == nil || prev.FailOpen == nil || *prev.FailOpen != reason {
-			events = []string{"fail-open: " + reason}
-		}
-		var tasks map[string]sweepGateSnapshotTask
-		if prev != nil {
-			tasks = prev.Tasks
-		}
-		if err := SweepGateSaveSnapshot(
-			path, tasks, reason, events, libtime.DateTime(now),
-		); err != nil {
-			return SweepGateClassifyResult{}, errors.Wrap(ctx, err, "save snapshot failed")
-		}
-		c.clearErrorMarker(stateDir)
-		return sweepGateEventsResult(events), nil
+		return c.recordFailOpen(ctx, path, stateDir, prev, reason, libtime.DateTime(now))
 	}
 
 	current, err := c.currentState(ctx, subject, vault, stateDir, libtime.DateTime(now))
 	if err != nil {
 		return SweepGateClassifyResult{}, err
+	}
+	if len(current) == 0 {
+		// ⚠️ Zero rows is a fail-open, never an empty diff: a gate that resolved
+		// nothing must not report "nothing changed" (the goal's SC1 falsifier).
+		return c.recordFailOpen(
+			ctx, path, stateDir, prev, SweepGateZeroRowsReason, libtime.DateTime(now),
+		)
 	}
 	var events []string
 	if prev != nil {
@@ -318,6 +320,35 @@ func (c *SweepGateGoClassifier) classify(
 		return SweepGateClassifyResult{}, errors.Wrap(ctx, err, "save snapshot failed")
 	}
 	// A clean run clears a recorded crash, so a recurrence notifies again.
+	c.clearErrorMarker(stateDir)
+	return sweepGateEventsResult(events), nil
+}
+
+// recordFailOpen records one fail-open reason and reports it once per distinct
+// reason.
+//
+// ⚠️ The previous task state is kept rather than diffed against a state that
+// was never read, so a read failure or a zero-row resolution cannot manufacture
+// or erase a row transition.
+func (c *SweepGateGoClassifier) recordFailOpen(
+	ctx context.Context,
+	path string,
+	stateDir string,
+	prev *sweepGateSnapshot,
+	reason string,
+	now libtime.DateTime,
+) (SweepGateClassifyResult, error) {
+	var events []string
+	if prev == nil || prev.FailOpen == nil || *prev.FailOpen != reason {
+		events = []string{"fail-open: " + reason}
+	}
+	var tasks map[string]sweepGateSnapshotTask
+	if prev != nil {
+		tasks = prev.Tasks
+	}
+	if err := SweepGateSaveSnapshot(path, tasks, reason, events, now); err != nil {
+		return SweepGateClassifyResult{}, errors.Wrap(ctx, err, "save snapshot failed")
+	}
 	c.clearErrorMarker(stateDir)
 	return sweepGateEventsResult(events), nil
 }

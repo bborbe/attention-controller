@@ -145,15 +145,6 @@ type TranscriptReader interface {
 	// no closer": a failed read must not be representable as an empty result.
 	LastAssistantText(sessionID string) (string, bool)
 
-	// LastEntrypoint returns the entrypoint recorded on the LAST transcript
-	// record that carries one — "sdk-cli" for a headless run, "cli" for a tab —
-	// and whether one was found.
-	//
-	// ⚠️ Fail-closed: an absent transcript, an unreadable tail, or a tail that
-	// carries no entrypoint all report ("", false). The caller reads false as
-	// "unknown" and refuses, never as "headless".
-	LastEntrypoint(sessionID string) (string, bool)
-
 	// PendingToolCall returns the name of the last tool_use that has no matching
 	// tool_result, and whether one is pending. It reports the CALL NAME only; it
 	// does not claim the session is parked — the caller supplies that from the
@@ -221,6 +212,7 @@ func NewTranscriptReader(root string) TranscriptReader {
 		root:       root,
 		readWindow: readTranscriptWindow,
 		readDelta:  readTailDelta,
+		globPaths:  filepath.Glob,
 	}
 }
 
@@ -258,6 +250,7 @@ func NewTranscriptReaderWithStatCache(
 		root:       root,
 		readWindow: readTranscriptWindow,
 		readDelta:  readTailDelta,
+		globPaths:  filepath.Glob,
 		statClock:  currentDateTimeGetter,
 	}
 }
@@ -306,6 +299,11 @@ type transcriptReader struct {
 	// rather than its whole window. Production always uses readTailDelta.
 	readDelta func(path string, from int64, to int64) ([]byte, bool)
 
+	// globPaths is the seam for the Paths whole-tree glob: a spec wraps it to
+	// count project-folder listings and prove repeated Path/ModifiedAt calls do
+	// not re-glob. Production always uses filepath.Glob.
+	globPaths func(pattern string) ([]string, error)
+
 	mu    sync.Mutex
 	cache map[string]*transcriptAbsence
 	// boundaries caches one count per transcript path, keyed on (size, mtime).
@@ -350,6 +348,11 @@ type transcriptReader struct {
 	// that already exists, which is the common case.
 	pathsStamp []projectDirStamp
 	pathsSet   map[string]string
+	// pathsCandidates holds every transcript path per session from the same walk
+	// that built pathsSet. Path re-ranks them on fresh mtimes when a session has
+	// more than one transcript: a file modified in place moves no project
+	// directory's mtime, so the cached winner alone would go stale.
+	pathsCandidates map[string][]string
 	// pathsAt is the clock reading at which pathsSet was last validated, used
 	// only when statClock is injected (see transcriptPathsTTL).
 	pathsAt libtime.DateTime
@@ -689,22 +692,37 @@ type transcriptAbsence struct {
 
 // Path returns the newest transcript for the session, or "".
 //
-// ⚠️ The glob and the stat are two syscalls, and a transcript can be pruned or
-// rotated between them — an unreadable mtime then sorts last, the same
-// conservative direction as a missing transcript.
+// ⚠️ It reads the CACHED path set from Paths() instead of globbing every
+// project folder per call. A per-call glob opened every project directory on
+// each ModifiedAt from the compact trio's 2 s gate — measured 2026-12-26 at
+// 0.66 s in a 60 s profile (25 % of the process's CPU, 1.10 % of one core)
+// while a compact-trio sequence was live. The cache is keyed on the project
+// directories' (name, mtime) snapshot, so a newly created, removed or renamed
+// transcript still moves its directory's mtime and is seen on the next call;
+// the maps are only read, never mutated.
+//
+// ⚠️ A session with more than one transcript re-ranks its cached candidate
+// paths on fresh mtimes. The cache key does not move when a transcript is
+// modified in place, so the winner picked at walk time alone would go stale
+// when the other file becomes newer.
 func (r *transcriptReader) Path(sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	pattern := filepath.Join(r.root, "*", sessionID+".jsonl")
-	found, err := filepath.Glob(pattern)
-	if err != nil || len(found) == 0 {
+	_, candidates := r.pathsSnapshot()
+	paths := candidates[sessionID]
+	switch len(paths) {
+	case 0:
 		return ""
+	case 1:
+		return paths[0]
+	default:
+		ranked := append([]string(nil), paths...)
+		sort.Slice(ranked, func(i, j int) bool {
+			return transcriptMTime(ranked[i]) > transcriptMTime(ranked[j])
+		})
+		return ranked[0]
 	}
-	sort.Slice(found, func(i, j int) bool {
-		return transcriptMTime(found[i]) > transcriptMTime(found[j])
-	})
-	return found[0]
 }
 
 // Paths returns the newest transcript path for every session under the root,
@@ -741,33 +759,40 @@ func (r *transcriptReader) Path(sessionID string) string {
 // caller that mutates it corrupts every later call. Copying ~5 300 entries per
 // call would restore the allocation this removes.
 func (r *transcriptReader) Paths() map[string]string {
+	paths, _ := r.pathsSnapshot()
+	return paths
+}
+
+// pathsSnapshot returns the cached path set and the per-session candidate paths
+// from the same walk. Both maps are READ-ONLY.
+func (r *transcriptReader) pathsSnapshot() (map[string]string, map[string][]string) {
 	if r.root == "" {
 		// An empty root would make the glob relative to the process cwd.
-		return make(map[string]string)
+		return make(map[string]string), nil
 	}
 	r.pathsMu.Lock()
 	defer r.pathsMu.Unlock()
 	if r.pathsSet != nil && r.pathsFreshWithinTTL() {
 		transcriptPathsCacheHits.Add(1)
-		return r.pathsSet
+		return r.pathsSet, r.pathsCandidates
 	}
 	stamps, stampsOK := r.projectDirStamps()
 	if stampsOK && r.pathsSet != nil && sameProjectDirStamps(stamps, r.pathsStamp) {
 		r.stampPaths()
 		transcriptPathsCacheHits.Add(1)
-		return r.pathsSet
+		return r.pathsSet, r.pathsCandidates
 	}
 	transcriptPathsCacheWalks.Add(1)
-	paths, walkOK := r.scanPaths()
+	paths, candidates, walkOK := r.scanPaths()
 	if !stampsOK || !walkOK {
 		// An unreadable directory or a failed glob is NOT an empty transcript
 		// set: answer this call, cache nothing, so the next call retries instead
 		// of serving the failure until the directory set happens to move.
-		return paths
+		return paths, candidates
 	}
-	r.pathsStamp, r.pathsSet = stamps, paths
+	r.pathsStamp, r.pathsSet, r.pathsCandidates = stamps, paths, candidates
 	r.stampPaths()
-	return paths
+	return paths, candidates
 }
 
 // transcriptPathsTTL bounds how stale the Paths cache key may be when the reader
@@ -842,11 +867,11 @@ func sameProjectDirStamps(a, b []projectDirStamp) bool {
 //
 // The bool is false when the glob itself failed: an error is not an empty
 // transcript set, and Paths must not cache it.
-func (r *transcriptReader) scanPaths() (map[string]string, bool) {
+func (r *transcriptReader) scanPaths() (map[string]string, map[string][]string, bool) {
 	out := make(map[string]string)
-	found, err := filepath.Glob(filepath.Join(r.root, "*", "*.jsonl"))
+	found, err := r.globPaths(filepath.Join(r.root, "*", "*.jsonl"))
 	if err != nil {
-		return out, false
+		return out, nil, false
 	}
 	bySession := make(map[string][]string, len(found))
 	for _, path := range found {
@@ -866,7 +891,7 @@ func (r *transcriptReader) scanPaths() (map[string]string, bool) {
 		})
 		out[sessionID] = paths[0]
 	}
-	return out, true
+	return out, bySession, true
 }
 
 // Offset returns the transcript's current byte length.
@@ -1391,79 +1416,6 @@ func (r *transcriptReader) LastAssistantText(sessionID string) (string, bool) {
 func lastAssistantTextFromTail(tail []byte) (string, bool) {
 	facts := closerTailFromTail(tail)
 	return facts.LastAssistantText, facts.AssistantTextKnown
-}
-
-// LastEntrypoint returns the entrypoint on the last transcript record that
-// carries one.
-//
-// ⚠️ Fail-closed: an absent transcript, an unreadable tail, a torn FINAL
-// record, or a tail with no entrypoint all report ("", false). A torn final
-// record is unknown — never a reason to fall back to an older entrypoint — and
-// the caller reads false as "unknown" and refuses, never as "headless".
-func (r *transcriptReader) LastEntrypoint(sessionID string) (string, bool) {
-	path := r.Path(sessionID)
-	if path == "" {
-		return "", false
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return "", false
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", false
-	}
-	size := info.Size()
-	start := size - transcriptReaderTailBytes
-	midFile := start > 0
-	if start < 0 {
-		start = 0
-	}
-	if _, err := file.Seek(start, 0); err != nil {
-		return "", false
-	}
-	buf := make([]byte, size-start)
-	n, err := file.Read(buf)
-	if err != nil && n == 0 {
-		return "", false
-	}
-	return lastEntrypointFromTail(buf[:n], midFile)
-}
-
-// lastEntrypointFromTail walks the tail BACKWARDS and returns the entrypoint of
-// the last record that carries a non-empty one.
-//
-// ⚠️ Backwards because the newest record names the run that just ended: one
-// session keeps one transcript across modes, so a session spawned headless and
-// later opened as a tab (or the reverse) carries both entrypoints, and the
-// FIRST one would name a run that is over.
-//
-// ⚠️ Only the FIRST line of a mid-file window may be skipped (the window starts
-// mid-record). A torn FINAL record — or any other unparseable line — is unknown:
-// it refuses rather than falling back to an older entrypoint, which could
-// resume a dead tab as headless.
-func lastEntrypointFromTail(tail []byte, midFile bool) (string, bool) {
-	lines := bytes.Split(tail, []byte("\n"))
-	if midFile && len(lines) > 0 {
-		lines = lines[1:] // the first line of a mid-file read is partial
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		raw := bytes.TrimSpace(lines[i])
-		if len(raw) == 0 {
-			continue
-		}
-		var record struct {
-			Entrypoint string `json:"entrypoint"`
-		}
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return "", false // torn record: unknown, never an older entrypoint
-		}
-		if entrypoint := strings.TrimSpace(record.Entrypoint); entrypoint != "" {
-			return entrypoint, true
-		}
-	}
-	return "", false
 }
 
 // PendingToolCall returns the name of the last tool_use with no matching

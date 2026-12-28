@@ -282,6 +282,26 @@ type PageLookup interface {
 	PageExists(ctx context.Context, vault, path string) (bool, error)
 }
 
+// TopicMembersReader reads one topic page's declared `## Goals` members.
+//
+// ⚠️ It is a narrow interface on the same terms as PageLookup: the concrete
+// client satisfies it, and keeping it off Client avoids forcing every test fake
+// to grow a stub. vault-api parses the `## Goals` section server-side and serves
+// it as `members` on the topic content route — the same field claude-wrapper's
+// own sweep gate reads, so the two gates resolve one membership rather than two
+// parsers of the same body.
+//
+//counterfeiter:generate -o ../../mocks/topic-members-reader.go --fake-name TopicMembersReader . TopicMembersReader
+type TopicMembersReader interface {
+	TopicMembers(ctx context.Context, vault, id string) ([]string, error)
+}
+
+// topicContent is the part of vault-api's topic content route this package
+// reads.
+type topicContent struct {
+	Members []string `json:"members"`
+}
+
 // DecisionRecordCreator writes a Decision Record page through vault-api. It is
 // a narrow interface on the same terms as PageLookup: only the writer needs it,
 // so the big Client interface stays unchanged for the other callers' fakes.
@@ -513,6 +533,31 @@ func (c *client) GetPage(ctx context.Context, vault, path string) (PageDocument,
 		return PageDocument{}, errors.Wrapf(ctx, err, "get page %s failed", path)
 	}
 	return document, nil
+}
+
+// TopicMembers implements TopicMembersReader: the `members` vault-api parses
+// from the topic page's `## Goals` section.
+//
+// ⚠️ The route is `GET /api/v1/topics/{id}/content`, not the list projection:
+// the list's `goals` field is the page's frontmatter key only, and 4 of the 5
+// topics measured on 2026-12-26 declare their goals only in the body. `vault`
+// is passed as the query qualifier because the list endpoints report pages from
+// every vault the service serves.
+func (c *client) TopicMembers(ctx context.Context, vault, id string) ([]string, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, errors.New(ctx, "topic members: id is empty")
+	}
+	query := url.Values{}
+	if strings.TrimSpace(vault) != "" {
+		query.Set("vault", vault)
+	}
+	payload, err := getJSON[topicContent](
+		ctx, c, "/api/v1/topics/"+url.PathEscape(id)+"/content", query,
+	)
+	if err != nil {
+		return nil, errors.Wrapf(ctx, err, "topic members %s failed", id)
+	}
+	return payload.Members, nil
 }
 
 // PageExists reports whether vault-api holds a page at the vault-relative path.
