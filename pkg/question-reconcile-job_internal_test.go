@@ -239,6 +239,42 @@ var _ = Describe("questionReconcileJob", func() {
 		), "past the grace window the record has had a full window to speak")
 	})
 
+	// ⚠️ SC4: the wrapper holds ONE Question per session, so a second park
+	// replaces the first in the record (`closed.by: replaced`) while the replaced
+	// park is still waiting in the wrapper's pending registry and its child-side
+	// hook still waits on this card. Closing the card removes its only answer
+	// route.
+	It("leaves a permission card open when its question was replaced by a newer park", func() {
+		record := permissionRecord("tu-2")
+		record.Closed = &SessionRecordClosed{QuestionID: "tu-1", By: "replaced"}
+		writeRecord(record)
+		card := openCard("tu-1")
+		card.AnswerMechanism = PermissionAnswerMechanism
+		card.CreatedAt = writeClock.Now().Add(-(window + libtime.Duration(time.Second)))
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(BeEmpty(),
+			"a replaced question is not an ended park — the card is its only answer route")
+	})
+
+	It("still closes a permission card whose question ended by answer", func() {
+		record := permissionRecord("tu-2")
+		record.Closed = &SessionRecordClosed{QuestionID: "tu-1", By: "answer"}
+		writeRecord(record)
+		card := openCard("tu-1")
+		card.AnswerMechanism = PermissionAnswerMechanism
+		card.CreatedAt = writeClock.Now().Add(-(window + libtime.Duration(time.Second)))
+		store.board = Items{card}
+
+		job(writeClock).cycle(ctx)
+
+		Expect(store.closed).To(HaveKeyWithValue(
+			ItemID("card-1"), QuestionClosedCloseReason,
+		), "an answered question still closes its card")
+	})
+
 	It("leaves the board alone when the read fails", func() {
 		store.board = Items{openCard("tu-1")}
 		store.readErr = stderrors.New("board unavailable")
