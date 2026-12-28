@@ -93,7 +93,7 @@ func (a *attentionStore) classifierTarget(
 ) (Target, bool, RoutingReason) {
 	if request.InterruptClass == ApproveInterruptClass &&
 		request.AnswerMechanism != PermissionAnswerMechanism {
-		return a.approveCardTarget(ctx, request.Payload)
+		return a.approveCardTarget(ctx, request)
 	}
 	if requestIsOperatorTier(request) {
 		// Operator-tier forms target the operator even when a manager owns the
@@ -157,17 +157,27 @@ func (a *attentionStore) classifierTarget(
 // because the script's body is code no check there has read, so the card was
 // routed to a tier forbidden to answer it and waited out the escalation window
 // (card 15e69dd4…, 2026-12-08).
+//
+// The third is the risk-class rule: a card stored with `risk: risk` is refused
+// to every manager by claude-supervisor's gate-answer-check whatever its target
+// ("risk-class card — left for the operator, whatever the target"). The
+// approve-run helper stamps every card it posts with `risk: risk`, so a
+// manager-targeted one could never be answered and only reached the operator
+// after the 17-minute climb.
 func (a *attentionStore) approveCardTarget(
 	ctx context.Context,
-	payload Payload,
+	request PushRequest,
 ) (Target, bool, RoutingReason) {
-	if approveCommandIsOperatorOnly(payload) {
+	if approveCommandIsOperatorOnly(request.Payload) {
 		return OperatorTarget, true, RoutingReasonApproveOperatorWord
 	}
-	if approveCommandRunsScriptFile(payload) {
+	if approveCommandRunsScriptFile(request.Payload) {
 		return OperatorTarget, true, RoutingReasonApproveScriptFile
 	}
-	if manager, reason := a.approveCommandManagerVerdict(ctx, payload); !manager {
+	if request.Risk == ElevatedRisk {
+		return OperatorTarget, true, RoutingReasonApproveRiskClass
+	}
+	if manager, reason := a.approveCommandManagerVerdict(ctx, request.Payload); !manager {
 		return OperatorTarget, true, reason
 	}
 	return "", false, ""
