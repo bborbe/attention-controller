@@ -283,13 +283,26 @@ or an open question on the session record. The first open of a repeated prompt i
 as decided by the wrapper's permissions log; this skip covers the second presentation of an
 already-answered ask.
 
+The same skip covers a `question` card (`AC/pkg/gate-tool-use-id.go` `questionAskSettled`): it is
+not created when every transcript `AskUserQuestion` block matching the question text at the ask
+already carries its `tool_result` — an answer, a cancel, a timeout, or a refusal by a `PreToolUse`
+hook; a still-open menu has none. Two things differ from a permission card. An open question on
+the session record does not keep the card, because a tab record takes its question from the hook
+event log, which never sees a refused call end. And while a matching block has no result yet, the
+read repeats until `questionRefusalSettleWindow` (1 s) after the ask, so a refusal written just
+after the question's open line still counts. The positive proof and the wrapper-park exception
+above apply unchanged.
+
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the
 record names it as the last one closed, `moved_on` when the record closes it `moved-on`,
 `not_open_question` when the record has moved on to a newer question. This is
 a producer-side withdrawal of the card, not a statement about the question — the session side
-remains the only closer of a question. An empty id, a missing record, a stale record, and a card
+remains the only closer of a question. A permission card stays open when the record closed its
+question with `closed.by: replaced` (`cardQuestionLive`): a second park replaces the first in the
+record, but the replaced park still waits in the wrapper's pending registry and this card is its
+only answer route. An empty id, a missing record, a stale record, and a card
 younger than the record's own freshness window are each left alone: absence is not a
 contradiction, a stale record is a snapshot rather than a statement about now, and the card and
 the record are written by two producers whose order is not guaranteed so a fresh card's mismatch
