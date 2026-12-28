@@ -244,6 +244,16 @@ carries its `tool_result`, so a completed block is accepted when its own record 
 the ask window (`[ask − gateAskLag, ask + gateAskSkew]`). Only one matching block is accepted; zero
 or an ambiguity leaves the id empty and the card `gate_held`.
 
+The detail body is matched against every rendering the two hooks' `toolDetail` can produce for the
+block's input: the Go hook's key order (`command`, `file_path`, `path`, `url`, `pattern`, `query`,
+`description`, `prompt`) and compact JSON, and the Python hook's (`attention-log.py`
+`tool_detail()`) key order (`command`, `description`, `file_path`) and `json.dumps(input)[:120]` —
+default separators (`, ` / `: `), ASCII-escaped strings, input key order, cut at 120 characters.
+The PermissionRequest hook on the Mac is the Python one, so a fallback detail (a tool with none of
+those keys — e.g. `Skill`) arrives as `{"skill": "playwright-cli"}` with a space after the colon;
+matching only compact JSON left every such card with an empty `question_id` (4 mismatches in the
+2026-12-27/28 SC5 reading).
+
 Two cases widen that lookup without loosening the join. **A failed wrapper probe is not evidence
 of a tab session:** when the probe returned no mode, the session record's `session_type` decides —
 a `headless` record runs the transcript lookup, a `tab` record never does (a declared

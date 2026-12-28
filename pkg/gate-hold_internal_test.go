@@ -18,6 +18,8 @@ import (
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 )
 
 // gateTestStore builds a real in-memory attention store with a controllable
@@ -370,6 +372,34 @@ var _ = Describe("toolInputSubject", func() {
 	})
 })
 
+var _ = Describe("toolInputSubjects", func() {
+	It("includes the Python hook's json.dumps fallback rendering", func() {
+		subjects := toolInputSubjects(json.RawMessage(`{"skill":"playwright-cli"}`))
+		Expect(subjects).To(ContainElement(`{"skill":"playwright-cli"}`))
+		Expect(subjects).To(ContainElement(`{"skill": "playwright-cli"}`))
+	})
+
+	It("keeps the input's key order in the Python rendering", func() {
+		rendered, ok := pythonHookJSON(json.RawMessage(`{"b":2,"a":1}`))
+		Expect(ok).To(BeTrue())
+		Expect(rendered).To(Equal(`{"b": 2, "a": 1}`))
+	})
+
+	It("escapes non-ASCII runes the way Python's ensure_ascii does", func() {
+		rendered, ok := pythonHookJSON(json.RawMessage(`{"x":"ä"}`))
+		Expect(ok).To(BeTrue())
+		Expect(rendered).To(Equal(`{"x": "\u00e4"}`))
+	})
+
+	It("cuts the Python rendering at 120 characters", func() {
+		long := strings.Repeat("a", 200)
+		rendered, ok := pythonHookJSON(json.RawMessage(`{"x":"` + long + `"}`))
+		Expect(ok).To(BeTrue())
+		Expect(len([]rune(rendered))).To(Equal(pythonHookFallbackLimit))
+		Expect(rendered).To(HavePrefix(`{"x": "`))
+	})
+})
+
 var _ = Describe("toolUseFromTranscript", func() {
 	const sessionID = "11111111-2222-3333-4444-555555555555"
 
@@ -386,6 +416,58 @@ var _ = Describe("toolUseFromTranscript", func() {
 		id, _, ok := toolUseFromTranscript(locator, record("Bash: ls -la", `{}`))
 		Expect(ok).To(BeTrue())
 		Expect(id).To(Equal("tu-1"))
+	})
+
+	It("matches a Skill detail written by the Python hook's json.dumps fallback", func() {
+		// Measured 2026-12-27/28 SC5 reading (v0.185.2 window): 4 empty-question_id
+		// cards, payload `Skill: {"skill": "playwright-cli"}` — the Python hook's
+		// `tool_detail()` renders the JSON fallback with json.dumps(ti)[:120] (a
+		// space after the colon), while the transcript input is compact JSON.
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-skill", "Skill", `{"skill":"playwright-cli"}`),
+		)
+		id, _, ok := toolUseFromTranscript(
+			locator, record(`Skill: {"skill": "playwright-cli"}`, `{}`),
+		)
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-skill"))
+	})
+
+	It("still matches a Skill detail written by the Go hook's compact JSON fallback", func() {
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-skill", "Skill", `{"skill":"playwright-cli"}`),
+		)
+		id, _, ok := toolUseFromTranscript(
+			locator, record(`Skill: {"skill":"playwright-cli"}`, `{}`),
+		)
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-skill"))
+	})
+
+	It("matches a Python-fallback detail cut at 120 characters", func() {
+		input := `{"x":"` + strings.Repeat("a", 200) + `"}`
+		full, ok := pythonHookJSON(json.RawMessage(input))
+		Expect(ok).To(BeTrue())
+		locator := writeGateTranscript(
+			sessionID, "",
+			toolUseLine("tu-long", "Custom", input),
+		)
+		id, _, ok := toolUseFromTranscript(locator, record("Custom: "+full, `{}`))
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("tu-long"))
+	})
+
+	It("proves the full detail by the Python hook's event id", func() {
+		detail := `Skill: {"skill": "playwright-cli"}`
+		rec := record(detail, `{}`)
+		rec.ItemID = attnlog.EventItemID(sessionID, "permission", detail)
+		full, ok := fullDetailFromInput(
+			rec, "Skill", json.RawMessage(`{"skill":"playwright-cli"}`),
+		)
+		Expect(ok).To(BeTrue())
+		Expect(full).To(Equal(detail))
 	})
 
 	It("ignores a resolved call and returns the pending one", func() {
@@ -1343,9 +1425,19 @@ var _ = Describe("permission cards settled by the transcript", func() {
 
 	answeredTwins := func(ask time.Time) []string {
 		return []string{
-			toolUseLineAt("tu-a", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(-300*time.Millisecond)),
+			toolUseLineAt(
+				"tu-a",
+				"Edit",
+				`{"file_path":"/tmp/lock-switch-go.sh"}`,
+				ask.Add(-300*time.Millisecond),
+			),
 			toolResultLine("tu-a"),
-			toolUseLineAt("tu-b", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(50*time.Millisecond)),
+			toolUseLineAt(
+				"tu-b",
+				"Edit",
+				`{"file_path":"/tmp/lock-switch-go.sh"}`,
+				ask.Add(50*time.Millisecond),
+			),
 			toolResultLine("tu-b"),
 		}
 	}
@@ -1361,10 +1453,13 @@ var _ = Describe("permission cards settled by the transcript", func() {
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
 		locator := writeGateTranscript(sessionID, "", answeredTwins(ask)...)
 		sink := NewStoreEventSink(
-			store, nil,
+			store,
+			nil,
 			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
 			WithEventIngestTranscriptLocator(locator),
-			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+			WithEventIngestSessionRecordReader(
+				&gateTestRecordReader{found: true, record: headlessRecord},
+			),
 		)
 		ctx := context.Background()
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-both", detail, ask))).
@@ -1380,16 +1475,29 @@ var _ = Describe("permission cards settled by the transcript", func() {
 		defer cleanup()
 		ask := time.Now().Add(-60 * time.Second).Truncate(time.Second)
 		lines := []string{
-			toolUseLineAt("tu-a", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(-300*time.Millisecond)),
+			toolUseLineAt(
+				"tu-a",
+				"Edit",
+				`{"file_path":"/tmp/lock-switch-go.sh"}`,
+				ask.Add(-300*time.Millisecond),
+			),
 			toolResultLine("tu-a"),
-			toolUseLineAt("tu-b", "Edit", `{"file_path":"/tmp/lock-switch-go.sh"}`, ask.Add(50*time.Millisecond)),
+			toolUseLineAt(
+				"tu-b",
+				"Edit",
+				`{"file_path":"/tmp/lock-switch-go.sh"}`,
+				ask.Add(50*time.Millisecond),
+			),
 		}
 		locator := writeGateTranscript(sessionID, "", lines...)
 		sink := NewStoreEventSink(
-			store, nil,
+			store,
+			nil,
 			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
 			WithEventIngestTranscriptLocator(locator),
-			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+			WithEventIngestSessionRecordReader(
+				&gateTestRecordReader{found: true, record: headlessRecord},
+			),
 		)
 		ctx := context.Background()
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-one", detail, ask))).
@@ -1409,10 +1517,13 @@ var _ = Describe("permission cards settled by the transcript", func() {
 			path: filepath.Join(GinkgoT().TempDir(), "missing.jsonl"),
 		}
 		sink := NewStoreEventSink(
-			store, nil,
+			store,
+			nil,
 			WithEventIngestGateProber(&gateTestProber{mode: "headless"}),
 			WithEventIngestTranscriptLocator(locator),
-			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+			WithEventIngestSessionRecordReader(
+				&gateTestRecordReader{found: true, record: headlessRecord},
+			),
 		)
 		ctx := context.Background()
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-unreadable", detail, ask))).
@@ -1471,10 +1582,13 @@ var _ = Describe("permission cards settled by the transcript", func() {
 			},
 		}
 		sink := NewStoreEventSink(
-			store, nil,
+			store,
+			nil,
 			WithEventIngestGateProber(prober),
 			WithEventIngestTranscriptLocator(locator),
-			WithEventIngestSessionRecordReader(&gateTestRecordReader{found: true, record: headlessRecord}),
+			WithEventIngestSessionRecordReader(
+				&gateTestRecordReader{found: true, record: headlessRecord},
+			),
 		)
 		ctx := context.Background()
 		Expect(sink.Open(ctx, gateEventAt(sessionID, "dedup-settled-park", detail, ask))).
