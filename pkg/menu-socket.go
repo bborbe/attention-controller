@@ -45,6 +45,9 @@ type MenuScreen struct {
 	Open bool
 	// Header is the "Ask · <header>" line, when present.
 	Header string
+	// TabStrip is the multi-question menu's tab strip line above the question
+	// (e.g. "← ☐ Tab A ☐ Tab B ✔ Submit →"), when present.
+	TabStrip string
 	// Question is the question text drawn above the options.
 	Question string
 	// Options are the option rows in render order.
@@ -91,7 +94,7 @@ func ParseMenuScreen(lines []string) MenuScreen {
 	screen.Cursor = cursor
 	screen.OnSubmit = onSubmit
 	screen.Open = true
-	screen.Question, screen.Header = menuHeading(lines, topLine)
+	screen.Question, screen.Header, screen.TabStrip = menuHeading(lines, topLine)
 	return screen
 }
 
@@ -143,10 +146,11 @@ func parseMenuRows(lines []string, start, footer int) ([]MenuOption, int, int, b
 	return options, topLine, cursor, onSubmit
 }
 
-// menuHeading reads the question and "Ask · <header>" lines above the topmost
-// option row.
-func menuHeading(lines []string, topLine int) (string, string) {
-	question, header := "", ""
+// menuHeading reads the question, the "Ask · <header>" line and the tab strip
+// above the topmost option row. The line directly above the question is the
+// header on a single-question menu and the tab strip on a multi-question menu.
+func menuHeading(lines []string, topLine int) (string, string, string) {
+	question, header, tabStrip := "", "", ""
 	questionLine := -1
 	for i := topLine - 1; i >= 0; i-- {
 		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
@@ -159,11 +163,13 @@ func menuHeading(lines []string, topLine int) (string, string) {
 		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
 			if strings.HasPrefix(trimmed, "Ask") {
 				header = trimmed
+			} else {
+				tabStrip = trimmed
 			}
 			break
 		}
 	}
-	return question, header
+	return question, header, tabStrip
 }
 
 // ComposerText returns the text on the screen's last prompt line, or "".
@@ -440,6 +446,12 @@ type menuInFlight struct {
 	sentSingle  bool
 	sentToggles bool
 	sentEnter   bool
+	// sentSubmit reports the multi-question review screen's submit key (a row
+	// digit or Enter) was already sent, so a retry never submits twice.
+	sentSubmit bool
+	// multiQuestion is the multi-question tab index whose toggles were sent, so
+	// only that tab accepts ticks from an earlier attempt.
+	multiQuestion int
 	// sentText is the printable text the attempts sent for this card (digits
 	// only), used to recognise and clean a stray left in the composer.
 	sentText string
@@ -577,8 +589,11 @@ func (d *menuSocketDeliverer) Deliver(
 	if !dtach || !attached {
 		return false, DeliveryRetry, "not a dtach-attached session"
 	}
-	if len(questions) != 1 {
-		return true, DeliveryRefuse, "multi-question menu is not supported on the socket route"
+	if len(questions) == 0 {
+		return true, DeliveryRefuse, "menu card carries no questions"
+	}
+	if len(questions) > 1 {
+		return d.deliverQuestionsRoute(ctx, item, questions, sessionID, socket, itemID)
 	}
 	question := questions[0]
 	if !d.beginAttempt(sessionID) {
@@ -688,6 +703,12 @@ func menuWantedLabels(item Item, question MenuQuestion) ([]string, string) {
 	} else if len(item.Answers) > 0 {
 		answer = &item.Answers[0].Answer
 	}
+	return answerWantedLabels(question, answer)
+}
+
+// answerWantedLabels resolves one question's answer into the menu's own option
+// labels, refusing anything the socket route cannot key.
+func answerWantedLabels(question MenuQuestion, answer *Answer) ([]string, string) {
 	if answer == nil {
 		return nil, "card carries no answer"
 	}
