@@ -154,6 +154,34 @@ var _ = Describe("the submit-intent is recorded only after the composer guard", 
 })
 
 var _ = Describe("the submit-intent keeps typed and Enter sent apart", func() {
+	It("reads an old record written before enter_sent existed without failure", func() {
+		ctx := context.Background()
+		db, err := libboltkv.OpenTemp(ctx)
+		Expect(err).To(BeNil())
+		DeferCleanup(func() {
+			Expect(db.Close()).To(BeNil())
+		})
+		store := NewAttentionStore(
+			db,
+			NewItemIDGenerator(),
+			crashLiveChecker{},
+			libtime.NewCurrentDateTime(),
+			libtime.Duration(15*60*1e9),
+		)
+		const id = ItemID("abcdef0123456789")
+		const line = "Operator answer, via attention board: allow [abcdef0123456789]"
+		// RecordSubmitIntent writes the same shape the old version wrote: the
+		// enter_sent fields are omitempty and absent.
+		Expect(store.RecordSubmitIntent(ctx, id, line, 50, true)).To(Succeed())
+		intent, err := store.SubmitIntent(ctx, id)
+		Expect(err).To(BeNil())
+		Expect(intent).NotTo(BeNil())
+		Expect(intent.Line).To(Equal(line))
+		Expect(intent.EnterSent).To(BeFalse(), "an old record carries no Enter")
+		Expect(intent.EntersSent).To(BeZero())
+		Expect(intent.LastEnterAt).To(BeNil())
+	})
+
 	It("records typed without Enter, then marks each Enter separately", func() {
 		ctx := context.Background()
 		db, err := libboltkv.OpenTemp(ctx)

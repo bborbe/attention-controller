@@ -924,9 +924,10 @@ var _ = Describe("pane carrier dtach socket route", func() {
 	})
 
 	// Reviewer blocking finding: "typed" and "Enter sent" are kept apart. A line
-	// typed before a controller restart, marker restored with no Enter recorded,
-	// is submitted with one Enter.
-	It("submits a restored marker whose line was typed before a restart and whose Enter was never sent", func() {
+	// typed before a controller restart — including an old stored record that has
+	// no enter_sent field at all — is submitted with one Enter when the input
+	// holds exactly the line, the transcript lacks it and the card still waits.
+	It("submits a line from an old stored record with no enter_sent field with one Enter", func() {
 		writer.statuses[sessionID] = "shell"
 		transcript.atPrompt[sessionID] = true
 		transcript.holds[sessionID] = false
