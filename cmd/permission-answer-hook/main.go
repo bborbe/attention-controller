@@ -79,7 +79,15 @@ const (
 	// maxBodyBytes caps how much of any body is read.
 	maxBodyBytes = 1 << 20
 	// maxExpectRunes caps the "<tool>: <detail>" prefix.
-	maxExpectRunes = 200
+	//
+	// ⚠️ It matches the card payload cap the store writes (eventIngestPayloadLimit
+	// = 2000 runes). At the old 200 a long command's prefix matched every card
+	// whose command shared its first 200 runes, so two open cards of one producer
+	// read as "ambiguous: 2 permission items match producer" and the hook could
+	// not select the card for its own prompt. A prefix cut at the payload cap is
+	// still a prefix of the cut payload, so the comparison holds for longer
+	// commands too.
+	maxExpectRunes = 2000
 	// maxDetailRunes caps the compact-JSON fallback detail.
 	maxDetailRunes = 120
 

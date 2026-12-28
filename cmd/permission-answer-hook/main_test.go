@@ -786,6 +786,42 @@ var _ = Describe("TestTwoPermissionCardsAreAmbiguous", func() {
 	})
 })
 
+var _ = Describe("TestLongCommandPrefixSelectsItsOwnCard", func() {
+	longCommand := func(suffix string) string {
+		return "echo " + strings.Repeat("a", 250) + " " + suffix
+	}
+	expectFor := func(command string) string {
+		raw, err := json.Marshal(map[string]any{"command": command})
+		Expect(err).To(BeNil())
+		return expectPrefix("Bash", raw)
+	}
+
+	It("TestLongCommandPrefixSelectsItsOwnCard tells two cards apart past 200 runes", func() {
+		first := longCommand("FIRST")
+		second := longCommand("SECOND")
+		Expect(expectFor(first)).ToNot(Equal(expectFor(second)))
+		items := pkg.Items{
+			newItemFixture(func(i *pkg.Item) {
+				i.ItemID = pkg.ItemID("item-1")
+				i.Payload = pkg.Payload("Bash: " + first)
+			}),
+			newItemFixture(func(i *pkg.Item) {
+				i.ItemID = pkg.ItemID("item-2")
+				i.DedupKey = pkg.DedupKey("dedup-2")
+				i.Payload = pkg.Payload("Bash: " + second)
+			}),
+		}
+
+		selected, reason := selectItem(items, "session-1", expectFor(first), selectionNotBefore)
+		Expect(reason).To(BeEmpty())
+		Expect(selected.ItemID).To(Equal(pkg.ItemID("item-1")))
+
+		selected, reason = selectItem(items, "session-1", expectFor(second), selectionNotBefore)
+		Expect(reason).To(BeEmpty())
+		Expect(selected.ItemID).To(Equal(pkg.ItemID("item-2")))
+	})
+})
+
 var _ = Describe("TestStaleCardForAnotherGateIsRefused", func() {
 	It("TestStaleCardForAnotherGateIsRefused refuses a payload from another gate", func() {
 		item := newItemFixture(func(i *pkg.Item) {
