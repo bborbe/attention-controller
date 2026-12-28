@@ -7,6 +7,7 @@ package pkg_test
 import (
 	"context"
 	"errors"
+	"strings"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -79,8 +80,8 @@ var _ = Describe("OwnerTier", func() {
 		scope = &scriptedGoalScope{subjects: map[string]scriptedSubject{}}
 	})
 
-	build := func() {
-		tiers = pkg.NewOwnerTier(ledger, scope)
+	build := func(records pkg.SessionRecordStore) {
+		tiers = pkg.NewOwnerTier(ledger, scope, records)
 	}
 
 	It("returns the goal for a spawned worker", func() {
@@ -89,7 +90,9 @@ var _ = Describe("OwnerTier", func() {
 			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "mgr-1"},
 		}, nil)
 		scope.subjects["w-1"] = scriptedSubject{goal: "Fix the Board", ok: true}
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Fix the Board"),
+		))
 
 		target, ok := tiers.OwnerTier(ctx, "w-1")
 		Expect(ok).To(BeTrue())
@@ -97,22 +100,21 @@ var _ = Describe("OwnerTier", func() {
 	})
 
 	It("returns the topic for a goal-less task", func() {
-		// The task resolves no goal of its own, so the walk follows the spawn
-		// edge to its spawner — a topic manager, whose subject is the topic page
-		// it is stamped on.
 		ledger.ListReturns(pkg.SessionLedgerEntries{
 			{SessionID: "topic-mgr", Role: "manager"},
 			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "topic-mgr"},
 		}, nil)
 		scope.subjects["topic-mgr"] = scriptedSubject{topic: "Attention Board", ok: true}
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "topic:Attention Board"),
+		))
 
 		target, ok := tiers.OwnerTier(ctx, "w-1")
 		Expect(ok).To(BeTrue())
 		Expect(target).To(Equal(pkg.Target("topic:Attention Board")))
 	})
 
-	It("returns the producing task's goal when the liveness subject is a topic manager", func() {
+	It("returns the producing task's goal when the record owner is a topic", func() {
 		// Ownership resolves from the LIVENESS ref, which here names the topic
 		// manager; the producer is the worker that raised the card, and its task
 		// declares a goal. A topic manager cannot answer a card targeted at its
@@ -127,7 +129,10 @@ var _ = Describe("OwnerTier", func() {
 			topic: "Attention Board",
 			ok:    true,
 		}
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("topic-mgr", pkg.ManagerSessionRecordRole, "topic:Attention Board"),
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Fix the Board"),
+		))
 
 		aware, isAware := tiers.(pkg.ProducerAwareOwnerTier)
 		Expect(
@@ -139,15 +144,15 @@ var _ = Describe("OwnerTier", func() {
 	})
 
 	It("keeps the topic when the producing task declares no goal", func() {
-		// The producer resolves no goal of its own, so there is no goal tier to
-		// prefer: the topic the walk reached stands, which is the pre-existing
-		// fallback and the only case it still covers.
 		ledger.ListReturns(pkg.SessionLedgerEntries{
 			{SessionID: "topic-mgr", Role: "manager"},
 			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "topic-mgr"},
 		}, nil)
 		scope.subjects["topic-mgr"] = scriptedSubject{topic: "Attention Board", ok: true}
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("topic-mgr", pkg.ManagerSessionRecordRole, "topic:Attention Board"),
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "topic:Attention Board"),
+		))
 
 		aware, isAware := tiers.(pkg.ProducerAwareOwnerTier)
 		Expect(
@@ -161,7 +166,9 @@ var _ = Describe("OwnerTier", func() {
 	It("returns the fleet for an unowned session", func() {
 		// No task, no subject, no spawner: the fleet owns it.
 		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("exit-observer-keeper", pkg.WorkerSessionRecordRole, "fleet"),
+		))
 
 		target, ok := tiers.OwnerTier(ctx, "exit-observer-keeper")
 		Expect(ok).To(BeTrue())
@@ -170,7 +177,7 @@ var _ = Describe("OwnerTier", func() {
 
 	It("returns the fleet for a producer with no session", func() {
 		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
-		build()
+		build(sessionRecordStoreWith())
 
 		// "No session" is not "no producer": a cron job, a dark-factory run and a
 		// k8s agent all have a producer and no session, and they are unowned work
@@ -182,13 +189,12 @@ var _ = Describe("OwnerTier", func() {
 
 	It("resolves the producer's goal when the ledger read fails", func() {
 		// ⚠️ A ledger read failure must not make an answerable card terminal. The
-		// ledger supplies only the spawner chain; the producer's own subject comes
-		// from the vault, which is still readable. Measured 2026-12-12: the same
-		// fleet-keeper cron card stored `fleet` on 12-09 and `operator` on
-		// 12-10/11/12 with identical inputs.
+		// session record is still readable and names the goal.
 		ledger.ListReturns(nil, errors.New("bbolt: timeout"))
 		scope.subjects["w-1"] = scriptedSubject{goal: "Fix the Board", ok: true}
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Fix the Board"),
+		))
 
 		target, ok := tiers.OwnerTier(ctx, "w-1")
 		Expect(ok).To(BeTrue())
@@ -197,11 +203,10 @@ var _ = Describe("OwnerTier", func() {
 
 	It("falls back to the fleet when the ledger read fails and nothing resolves", func() {
 		ledger.ListReturns(nil, errors.New("bbolt: timeout"))
-		build()
+		build(sessionRecordStoreWith(
+			sessionRecord("exit-observer-keeper", pkg.WorkerSessionRecordRole, "fleet"),
+		))
 
-		// The fleet is a real, answerable tier; the operator is terminal. An
-		// unreadable ledger is not evidence that the card is nobody's, and it is
-		// not evidence that it is the operator's either.
 		target, ok := tiers.OwnerTier(ctx, "exit-observer-keeper")
 		Expect(ok).To(BeTrue())
 		Expect(target).To(Equal(pkg.FleetTarget))
@@ -213,7 +218,7 @@ var _ = Describe("OwnerTier", func() {
 		}, nil)
 		// A vault-less host cannot resolve any structural fact, so the answer is
 		// the operator's — never nobody's.
-		tiers = pkg.NewOwnerTier(ledger, nil)
+		tiers = pkg.NewOwnerTier(ledger, nil, nil)
 
 		target, ok := tiers.OwnerTier(ctx, "w-1")
 		Expect(ok).To(BeFalse())
@@ -394,7 +399,8 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 	build := func(
 		entries pkg.SessionLedgerEntries,
 		scope pkg.GoalScope,
-		fleet pkg.FleetManagerRegistry,
+		_ pkg.FleetManagerRegistry,
+		records pkg.SessionRecordStore,
 	) pkg.AttentionStore {
 		clock := libtime.CurrentDateTimeGetterFunc(func() libtime.DateTime { return now })
 		ledger := &mocks.SessionLedgerStore{}
@@ -405,7 +411,7 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 			&mocks.SessionLivenessChecker{},
 			clock,
 			libtime.Duration(15*60*1e9),
-			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, scope, fleet)),
+			pkg.WithOwnerTier(pkg.NewOwnerTier(ledger, scope, records)),
 			// ⚠️ A permission card reaches its structural owner only on a
 			// manager-tier verdict; without this the store sends it to the
 			// operator and every lift below asserts nothing.
@@ -438,7 +444,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		item, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
@@ -467,6 +477,10 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
 			},
 			scope, nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+				sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		raised := push("goal-mgr", pkg.SessionProducerKind, "d1")
@@ -490,7 +504,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		scanner := push("unforwarded-closers", pkg.SessionProducerKind, "d1")
@@ -499,6 +517,35 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		item, err := store.Push(ctx, scanner)
 		Expect(err).To(BeNil())
 		Expect(item.Target).To(Equal(pkg.Target("goal:G")))
+	})
+
+	It("does not lift a manager's card whose target is another tier", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{
+				"goal-mgr": {goal: "G", ok: true},
+				"worker-1": {goal: "Other", ok: true},
+			}},
+			managers: map[string][]pkg.Target{"goal-mgr": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T", "Other": "T2"},
+		}
+		store := build(
+			pkg.SessionLedgerEntries{
+				{SessionID: "goal-mgr", Role: "manager"},
+				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
+			},
+			scope, nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+				sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Other"),
+			),
+		)
+
+		raised := push("goal-mgr", pkg.SessionProducerKind, "d-other")
+		raised.LivenessRef = "session:worker-1"
+		item, err := store.Push(ctx, raised)
+		Expect(err).To(BeNil())
+		Expect(item.Target).To(Equal(pkg.Target("goal:Other")),
+			"a manager lifts only its own tier's card")
 	})
 
 	It("lifts a goal manager's card straight to the fleet when no topic declares the goal", func() {
@@ -511,7 +558,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		item, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
@@ -530,7 +581,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "topic-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("topic-mgr", pkg.ManagerSessionRecordRole, "topic:T"),
+			),
 		)
 
 		item, err := store.Push(ctx, push("topic-mgr", pkg.SessionProducerKind, "d1"))
@@ -547,7 +602,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "fleet-mgr", Role: "manager"}},
-			scope, fleetRegistry{sessions: []string{"fleet-mgr"}},
+			scope,
+			fleetRegistry{sessions: []string{"fleet-mgr"}},
+			sessionRecordStoreWith(
+				sessionRecord("fleet-mgr", pkg.ManagerSessionRecordRole, "fleet"),
+			),
 		)
 
 		item, err := store.Push(ctx, push("fleet-mgr", pkg.ManagerProducerKind, "d1"))
@@ -572,7 +631,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		first, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
@@ -605,7 +668,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		scope := pkg.NewGoalScope(scopeCtx, pagesOfVault(dir), tasks)
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		item, err := store.Push(ctx, push("goal-mgr", pkg.SessionProducerKind, "d1"))
@@ -632,6 +699,10 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 				{SessionID: "worker-1", Role: "agent", SpawnerSessionID: "goal-mgr"},
 			},
 			scope, nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+				sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		item, err := store.Push(ctx, push("worker-1", pkg.SessionProducerKind, "d1"))
@@ -656,7 +727,9 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 			{SessionID: "goal-mgr", Role: "manager"},
 		}, nil)
 
-		target, ok := pkg.NewOwnerTier(ledger, scope).OwnerTier(ctx, "goal-mgr")
+		target, ok := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+		)).OwnerTier(ctx, "goal-mgr")
 		Expect(ok).To(BeTrue())
 		Expect(target).To(Equal(pkg.Target("goal:G")))
 	})
@@ -667,7 +740,10 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 			managers:      map[string][]pkg.Target{},
 			topics:        map[string]string{},
 		}
-		store := build(pkg.SessionLedgerEntries{}, scope, nil)
+		store := build(
+			pkg.SessionLedgerEntries{}, scope, nil,
+			sessionRecordStoreWith(sessionRecord("worker-2", pkg.WorkerSessionRecordRole, "fleet")),
+		)
 
 		item, err := store.Push(ctx, push("worker-2", pkg.SessionProducerKind, "d1"))
 		Expect(err).To(BeNil())
@@ -686,7 +762,11 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		}
 		store := build(
 			pkg.SessionLedgerEntries{{SessionID: "goal-mgr", Role: "manager"}},
-			scope, nil,
+			scope,
+			nil,
+			sessionRecordStoreWith(
+				sessionRecord("goal-mgr", pkg.ManagerSessionRecordRole, "goal:G"),
+			),
 		)
 
 		closer := push("goal-mgr", pkg.ManagerProducerKind, "d1")
@@ -706,3 +786,247 @@ var _ = Describe("Push lifts a manager's own card off its own tier", func() {
 		Expect(item.EscalateAt).To(BeNil())
 	})
 })
+
+var _ = Describe("OwnerTier reads the session record", func() {
+	var (
+		ctx    context.Context
+		ledger *mocks.SessionLedgerStore
+		scope  *scriptedGoalScope
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		ledger = &mocks.SessionLedgerStore{}
+		scope = &scriptedGoalScope{subjects: map[string]scriptedSubject{}}
+	})
+
+	It("follows the record's owner over a ledger that says otherwise", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "mgr-other", Role: "manager"},
+			{SessionID: "w-1", Role: "agent", SpawnerSessionID: "mgr-other"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Ledger Goal", ok: true}
+		scope.subjects["mgr-other"] = scriptedSubject{goal: "Ledger Goal", ok: true}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Record Goal"),
+		))
+
+		target, ok := tiers.OwnerTier(ctx, "w-1")
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:Record Goal")))
+	})
+
+	It("routes a record missing role to the operator and writes one line", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", "", "goal:Record Goal"),
+		))
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.OperatorTarget))
+		lines := incompleteLines(output)
+		Expect(lines).To(HaveLen(1))
+		Expect(lines[0]).To(ContainSubstring("w-1"))
+		Expect(lines[0]).To(ContainSubstring("missing=role"))
+		Expect(lines[0]).NotTo(ContainSubstring("missing=role,owner"))
+	})
+
+	It("routes a record missing owner to the operator and writes one line", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, ""),
+		))
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.OperatorTarget))
+		lines := incompleteLines(output)
+		Expect(lines).To(HaveLen(1))
+		Expect(lines[0]).To(ContainSubstring("w-1"))
+		Expect(lines[0]).To(ContainSubstring("missing=owner"))
+	})
+
+	It("writes no incomplete line for a complete record (control)", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Record Goal"),
+		))
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.Target("goal:Record Goal")))
+		Expect(incompleteLines(output)).To(BeEmpty())
+	})
+
+	It("degrades to the ledger walk when the session has no record", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "w-1", Role: "agent"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith())
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.Target("goal:Goal One")))
+		Expect(incompleteLines(output)).To(BeEmpty())
+	})
+
+	It("degrades to the ledger walk when the record read fails and logs it", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "w-1", Role: "agent"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		records := &mocks.SessionRecordStore{}
+		records.GetReturns(pkg.SessionRecord{}, false, errors.New("bbolt: timeout"))
+		tiers := pkg.NewOwnerTier(ledger, scope, records)
+
+		var target pkg.Target
+		output := captureGlog(func() {
+			target, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(target).To(Equal(pkg.Target("goal:Goal One")))
+		Expect(output).To(ContainSubstring("action=owner_tier_record_unreadable"))
+		Expect(incompleteLines(output)).To(BeEmpty())
+	})
+
+	It("degrades to the ledger walk when no record store is wired", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{
+			{SessionID: "w-1", Role: "agent"},
+		}, nil)
+		scope.subjects["w-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		tiers := pkg.NewOwnerTier(ledger, scope, nil)
+
+		target, ok := tiers.OwnerTier(ctx, "w-1")
+		Expect(ok).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:Goal One")))
+	})
+
+	It("lifts a manager's own-tier card when the record read fails (unknown lifts)", func() {
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+		scope.subjects["mgr-1"] = scriptedSubject{goal: "Goal One", ok: true}
+		records := &mocks.SessionRecordStore{}
+		records.GetReturns(pkg.SessionRecord{}, false, errors.New("bbolt: timeout"))
+		tiers := pkg.NewOwnerTier(ledger, scope, records)
+
+		aware, isAware := tiers.(interface {
+			NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
+		})
+		Expect(isAware).To(BeTrue(), "the concrete owner tier must implement NextTier")
+		next, ok := aware.NextTier(ctx, "mgr-1", pkg.Target("goal:Goal One"))
+		Expect(ok).To(BeTrue())
+		Expect(next).To(Equal(pkg.FleetTarget))
+	})
+
+	It("still logs the ledger read error", func() {
+		ledger.ListReturns(nil, errors.New("ledger down"))
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Record Goal"),
+		))
+
+		output := captureGlog(func() {
+			_, _ = tiers.OwnerTier(ctx, "w-1")
+		})
+		Expect(output).To(ContainSubstring("action=owner_tier_ledger_unreadable"))
+	})
+
+	It("reports the ledger read error even when the record names a non-operator target", func() {
+		ledger.ListReturns(nil, errors.New("ledger down"))
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith(
+			sessionRecord("w-1", pkg.WorkerSessionRecordRole, "goal:Record Goal"),
+		))
+		reasoner, ok := tiers.(pkg.OwnershipReasoner)
+		Expect(ok).To(BeTrue())
+
+		target, resolved, reason := reasoner.OwnerTierReason(ctx, "w-1", "")
+		Expect(resolved).To(BeTrue())
+		Expect(target).To(Equal(pkg.Target("goal:Record Goal")))
+		Expect(reason).To(Equal(pkg.RoutingReasonOwnershipLedgerError))
+	})
+})
+
+var _ = Describe("NextTier with an absent record", func() {
+	var (
+		ctx    context.Context
+		ledger *mocks.SessionLedgerStore
+	)
+	BeforeEach(func() {
+		ctx = context.Background()
+		ledger = &mocks.SessionLedgerStore{}
+		ledger.ListReturns(pkg.SessionLedgerEntries{}, nil)
+	})
+
+	nextTierOf := func(tiers pkg.OwnerTier) interface {
+		NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
+	} {
+		aware, ok := tiers.(interface {
+			NextTier(context.Context, string, pkg.Target) (pkg.Target, bool)
+		})
+		Expect(ok).To(BeTrue(), "the concrete owner tier must implement NextTier")
+		return aware
+	}
+
+	It("lifts a manager's own-tier card via the vault check when the record is absent", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{
+				subjects: map[string]stubSubject{"mgr-1": {goal: "G", ok: true}},
+			},
+			managers: map[string][]pkg.Target{"mgr-1": {pkg.Target("goal:G")}},
+			topics:   map[string]string{"G": "T"},
+		}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith())
+
+		next, lifted := nextTierOf(tiers).NextTier(ctx, "mgr-1", pkg.Target("goal:G"))
+		Expect(lifted).To(BeTrue())
+		Expect(next).To(Equal(pkg.Target("topic:T")))
+	})
+
+	It("does not lift a worker's card when the record is absent", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{
+				subjects: map[string]stubSubject{"w-1": {goal: "G", ok: true}},
+			},
+			managers: map[string][]pkg.Target{},
+			topics:   map[string]string{"G": "T"},
+		}
+		tiers := pkg.NewOwnerTier(ledger, scope, sessionRecordStoreWith())
+
+		_, lifted := nextTierOf(tiers).NextTier(ctx, "w-1", pkg.Target("goal:G"))
+		Expect(lifted).To(BeFalse())
+	})
+
+	It("lifts a fleet manager's fleet-target card via the registry when the record is absent", func() {
+		scope := &managerScope{
+			stubGoalScope: &stubGoalScope{subjects: map[string]stubSubject{}},
+			managers:      map[string][]pkg.Target{},
+			topics:        map[string]string{},
+		}
+		tiers := pkg.NewOwnerTier(
+			ledger, scope, sessionRecordStoreWith(),
+			fleetRegistry{sessions: []string{"fleet-mgr"}},
+		)
+
+		next, lifted := nextTierOf(tiers).NextTier(ctx, "fleet-mgr", pkg.FleetTarget)
+		Expect(lifted).To(BeTrue())
+		Expect(next).To(Equal(pkg.OperatorTarget))
+	})
+})
+
+// incompleteLines returns the log lines naming an incomplete record.
+func incompleteLines(output string) []string {
+	var lines []string
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "action=owner_tier_record_incomplete") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}

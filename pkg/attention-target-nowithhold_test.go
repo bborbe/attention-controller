@@ -57,6 +57,9 @@ var _ = Describe("AttentionStore no-withhold restart", func() {
 				&stubGoalScope{subjects: map[string]stubSubject{
 					"worker-1": {goal: "Some Goal", ok: true},
 				}},
+				sessionRecordStoreWith(
+					sessionRecord("worker-1", pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+				),
 			)),
 			// ⚠️ A permission card reaches its structural owner only on a
 			// manager-tier verdict; without this it targets the operator and the

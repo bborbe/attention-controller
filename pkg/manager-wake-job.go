@@ -632,18 +632,6 @@ type tierResolution struct {
 	ok     bool
 }
 
-// ledgerBySession indexes the ledger by session id.
-func ledgerBySession(entries SessionLedgerEntries) map[string]SessionLedgerEntry {
-	owners := make(map[string]SessionLedgerEntry, len(entries))
-	for _, entry := range entries {
-		if entry.SessionID == "" {
-			continue
-		}
-		owners[entry.SessionID] = entry
-	}
-	return owners
-}
-
 // liveManagers returns the sessions this pass computes a kept set for: the
 // ledger's live `role: manager` rows PLUS the registry's live Fleet Manager,
 // sorted so a pass is reproducible.

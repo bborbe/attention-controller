@@ -24,21 +24,25 @@ func ownerTierStoreOption(
 	sessionLedger pkg.SessionLedgerStore,
 	pages *vaultapi.Pages,
 	tasks pkg.TaskIndex,
+	sessionRecords pkg.SessionRecordStore,
 ) pkg.AttentionStoreOption {
 	return pkg.WithOwnerTier(
 		pkg.NewOwnerTier(
 			sessionLedger,
 			pkg.NewGoalScope(ctx, pages, tasks),
+			sessionRecords,
 			ownerTierFleetRegistry(),
 		),
 	)
 }
 
-// ownerTierFleetRegistry returns the Fleet Manager registry the store's target
-// resolver reads, or nil when home cannot be resolved.
+// ownerTierFleetRegistry returns the Fleet Manager registry the store's
+// absent-record fallback, the ingest sink's producer-kind resolver and the wake
+// job read, or nil when home cannot be resolved. A present session record is
+// the authority; the registry is consulted only when a session has no record.
 //
 // ⚠️ It resolves the SAME directory as the wake job
-// (`~/.claude/state/worker-manager`), so the session the store recognises as the
+// (`~/.claude/state/worker-manager`), so the session the sink recognises as the
 // fleet manager is the session the wake job routes to. A nil registry keeps the
 // pre-change behaviour — no fleet card is lifted, and the card stays where the
 // structural resolution put it, which is the fail-safe direction.
