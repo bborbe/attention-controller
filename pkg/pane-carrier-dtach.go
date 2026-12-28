@@ -321,7 +321,16 @@ func dtachTypedKey(sessionID string) int {
 	return -int(h.Sum32()&0x7fffffff) - 1
 }
 
-// dtachStateGuard refuses while the session is not idle.
+// dtachStateGuard refuses while the session is not at its prompt.
+//
+// ⚠️ `shell` is Claude Code's registry word for a session sitting at its
+// prompt with a background shell running, not a running turn — refusing it
+// like `busy` held an answer indefinitely while the session sat idle at its
+// prompt. The registry word alone cannot prove a turn is not open (a turn that
+// started before the status flipped would still read `shell`), so the
+// transcript's own turn state decides: only a transcript whose last
+// turn-boundary record is a turn end is at the prompt. A draft or an open menu
+// is caught by the composer screen read that follows.
 func (c *paneCarrier) dtachStateGuard(
 	ctx context.Context,
 	sessionID string,
@@ -338,7 +347,14 @@ func (c *paneCarrier) dtachStateGuard(
 	switch status {
 	case "idle":
 		return "", ""
-	case "busy", "shell":
+	case "shell":
+		if !c.transcripts.AtPrompt(sessionID) {
+			return DeliveryRetry, "dtach session " + short +
+				" is mid-turn (the transcript has no turn end after its last activity) — " +
+				"no socket write sent"
+		}
+		return "", ""
+	case "busy":
 		return DeliveryRetry, "dtach session " + short + " is session busy (status " + status +
 			") — no socket write sent"
 	case "waiting":

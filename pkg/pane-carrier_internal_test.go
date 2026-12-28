@@ -262,6 +262,7 @@ type fakeTranscriptReader struct {
 	holds      map[string]bool
 	holdsAny   map[string]bool
 	turnEnded  map[string]bool
+	atPrompt   map[string]bool
 	modifiedAt map[string]time.Time
 	boundaries map[string]int
 	holdCalls  []string
@@ -319,6 +320,8 @@ func (f *fakeTranscriptReader) HoldsLine(sessionID string, line string, since *i
 }
 
 func (f *fakeTranscriptReader) TurnEnded(sessionID string) bool { return f.turnEnded[sessionID] }
+
+func (f *fakeTranscriptReader) AtPrompt(sessionID string) bool { return f.atPrompt[sessionID] }
 
 func (f *fakeTranscriptReader) ModifiedAt(sessionID string) (time.Time, bool) {
 	modified, ok := f.modifiedAt[sessionID]
