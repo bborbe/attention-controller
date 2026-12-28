@@ -178,6 +178,133 @@ func transcriptAskSettled(
 	return fitting > 0
 }
 
+// questionRefusalSettleWindow is how long after its ask a question event may
+// wait for the transcript to gain the tool_result that ends its AskUserQuestion
+// call.
+//
+// ⚠️ The manager-menu guard is a sibling PreToolUse hook: it decides in the
+// same round as the hook that writes the question's open line, and the harness
+// writes the refusal tool_result only when the guard returns. Measured
+// 2026-12-28 on two refused menus: the refusal tool_result landed 22 ms before
+// and 306 ms after the hook's open line. The guard's hook timeout is 5 s, and
+// its slowest rule probes the attention store with a 1 s timeout, so one second
+// from the ask covers the decision without holding a genuinely open menu's
+// card: the pre-fix ask→card lag was 0.70–4.18 s (p50 1.72 s, n=37).
+var questionRefusalSettleWindow = time.Second
+
+// questionRefusalPollInterval is the pause between transcript re-reads while a
+// fresh question's AskUserQuestion block is still unresolved.
+var questionRefusalPollInterval = 100 * time.Millisecond
+
+// questionAskSettled reports whether the AskUserQuestion call a question event
+// describes has already ended: every transcript AskUserQuestion block matching
+// the event's question text at the ask already carries its tool_result.
+//
+// The harness writes that tool_result when the call ends — a normal answer, an
+// Esc cancel, a gate timeout, and a refusal by a PreToolUse hook (the
+// manager-menu guard) alike — while a still-open menu has none. A refused menu
+// therefore leaves a settled block in the transcript even though no
+// PostToolUse event was ever emitted, and no card may be created for it.
+//
+// ⚠️ Positive proof only, like transcriptAskSettled: an unreadable transcript,
+// no matching block at the ask, or any matching block still unresolved keeps
+// the card. While the matching block is unresolved and the ask is fresh the
+// read repeats for questionRefusalSettleWindow — the open line can be written
+// before the guard's refusal tool_result lands.
+func questionAskSettled(
+	ctx context.Context,
+	locator eventIngestTranscriptLocator,
+	record EventIngestRecord,
+	now func() time.Time,
+) bool {
+	if record.SessionID == "" || record.Detail == "" || record.TS == nil {
+		return false
+	}
+	deadline := time.Unix(0, int64(*record.TS*float64(time.Second))).
+		Add(questionRefusalSettleWindow)
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		settled, pending := questionBlocksAtAsk(ctx, locator, record)
+		if settled {
+			return true
+		}
+		if !pending || now == nil || !now().Before(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(questionRefusalPollInterval):
+		}
+	}
+}
+
+// questionBlocksAtAsk reports whether the AskUserQuestion blocks matching the
+// event's question text at the ask are settled (every fitting block already
+// carries its tool_result) or still pending (at least one has none).
+func questionBlocksAtAsk(
+	ctx context.Context,
+	locator eventIngestTranscriptLocator,
+	record EventIngestRecord,
+) (settled bool, pending bool) {
+	path, ok := transcriptPathFor(locator, record)
+	if !ok {
+		return false, false
+	}
+	blocks, ok := transcriptToolUseBlocks(path)
+	if !ok {
+		return false, false
+	}
+	ask := askTimeOf(record)
+	if ask.IsZero() {
+		return false, false
+	}
+	fitting := 0
+	for _, block := range blocks {
+		select {
+		case <-ctx.Done():
+			return false, false
+		default:
+		}
+		if block.name != AskUserQuestionTool || block.id == "" || block.at.IsZero() {
+			continue
+		}
+		if block.at.Before(ask.Add(-gateAskSkew)) || block.at.After(ask.Add(gateAskSkew)) {
+			continue
+		}
+		if !blockMatchesQuestion(record.Detail, block.input) {
+			continue
+		}
+		fitting++
+		if !block.resolved {
+			return false, true
+		}
+	}
+	return fitting > 0, false
+}
+
+// blockMatchesQuestion reports whether an AskUserQuestion block's input
+// describes the question text the event's detail carries.
+//
+// The two hooks render the detail differently: the Python hook writes the
+// first question's text, the Go hook joins every question payload with a
+// newline. A block fits when its first question matches the detail, or — for
+// a multi-question ask — when the joined questions match it.
+func blockMatchesQuestion(detail string, input json.RawMessage) bool {
+	questions := transcriptToolUseQuestions(input)
+	if len(questions) == 0 {
+		return false
+	}
+	if questionTextMatches(detail, questions[0]) {
+		return true
+	}
+	return len(questions) > 1 && questionTextMatches(detail, strings.Join(questions, "\n"))
+}
+
 // recordQuestionIDForAsk returns the question id the session record names for
 // this ask: the open question whose OpenedAt is inside the ask window, else the
 // last closed question (the park's tool_use_id — the transcript block join

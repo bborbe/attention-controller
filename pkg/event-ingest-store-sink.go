@@ -1093,27 +1093,43 @@ func (s *StoreEventSink) bindGateRequestID(
 	return false
 }
 
-// gateSettledByTranscript reports whether the permission prompt is already over:
-// every transcript block matching the event's detail at the ask already carries
-// its tool_result, so the tool call ran (or was refused) and no matching ask is
-// still open. The card is then not created.
+// gateSettledByTranscript reports whether the prompt a gate event describes is
+// already over: every transcript block matching the event at the ask already
+// carries its tool_result, so the tool call ran (or was refused) and no
+// matching ask is still open. The card is then not created.
 //
 // ⚠️ Positive proof only, and an open question always keeps its card:
 //   - the transcript must be readable and at least one matching block must sit at
 //     the ask (within gateAskSkew either side); any fitting block without its
 //     tool_result keeps the card;
 //   - a park the wrapper probe saw keeps the card;
-//   - an open question on the session record, or an unreadable record, keeps it.
+//   - a permission event also keeps its card while the session record names an
+//     open question, or the record is unreadable.
+//
+// ⚠️ A `question` event does NOT read the session-record guard: a tab record's
+// question is derived from the hook event log, which never sees a PreToolUse
+// refusal's ending (the harness emits no PostToolUse for a refused call), so
+// the record still names the refused question open after the transcript
+// already holds the refusal tool_result. The transcript is the authority for
+// an AskUserQuestion call: a refusal, a cancel, a timeout and an answer all
+// write its tool_result, and a still-open menu has none.
 func (s *StoreEventSink) gateSettledByTranscript(
 	ctx context.Context,
 	record EventIngestRecord,
 	request *PushRequest,
 ) bool {
-	if record.Kind != "permission" || record.SessionID == "" || record.Detail == "" ||
-		record.TS == nil {
+	if record.SessionID == "" || record.Detail == "" || record.TS == nil {
 		return false
 	}
 	if request.RequestID != "" || request.parkSeen {
+		return false
+	}
+	if record.Kind == "question" {
+		return questionAskSettled(
+			ctx, s.transcripts, record, func() time.Time { return s.clock.Now().Time() },
+		)
+	}
+	if record.Kind != "permission" {
 		return false
 	}
 	if s.sessionRecords == nil {
