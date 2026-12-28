@@ -114,6 +114,18 @@ type TranscriptReader interface {
 	// false, keeping the caller's "no live process" refusal.
 	TurnEnded(sessionID string) bool
 
+	// AtPrompt reports whether the session's transcript proves it is sitting
+	// at its prompt: the last turn-boundary record is a `turn_duration` with
+	// no user or assistant record after it. Bookkeeping records the harness
+	// appends after a turn ends (`away_summary`, `pr-link`, attachments, …)
+	// are skipped, and a `stop_hook_summary` is skipped because a Stop hook
+	// that continues a turn writes one mid-turn.
+	//
+	// ⚠️ It never fails: a missing or unreadable transcript, or a tail with no
+	// turn-boundary record, reports false — the conservative direction, so a
+	// caller may only treat a session as safe to type into when this is true.
+	AtPrompt(sessionID string) bool
+
 	// ModifiedAt returns when the transcript was last written, and whether it
 	// could be read. It never fails: an absent or unreadable transcript reports
 	// false.
@@ -1327,18 +1339,46 @@ func (r *transcriptReader) forgetMissing() {
 // skipped, because the harness appends untimed bookkeeping lines after a turn
 // ends.
 func (r *transcriptReader) TurnEnded(sessionID string) bool {
+	tail, midFile, ok := r.turnBoundaryTail(sessionID)
+	if !ok {
+		return false
+	}
+	return transcriptTailEndsTurn(tail, midFile)
+}
+
+// AtPrompt reports whether the session's transcript proves the session is at
+// its prompt rather than inside a turn.
+//
+// ⚠️ It is NOT TurnEnded: TurnEnded asks whether the last timestamped record
+// is a turn-end, and the harness appends bookkeeping records (`away_summary`,
+// `pr-link`, …) after `turn_duration`, so it reads false for a session that is
+// plainly at its prompt. AtPrompt walks the tail backwards to the last
+// turn-boundary record: a `turn_duration` proves the turn ended, a `user` or
+// `assistant` record proves a turn is open, and a `stop_hook_summary` is
+// skipped because a Stop hook that continues a turn writes one mid-turn.
+func (r *transcriptReader) AtPrompt(sessionID string) bool {
+	tail, midFile, ok := r.turnBoundaryTail(sessionID)
+	if !ok {
+		return false
+	}
+	return transcriptTailAtPrompt(tail, midFile)
+}
+
+// turnBoundaryTail reads the last transcriptReaderTurnEndTailBytes of the
+// session's transcript for the turn-boundary checks.
+func (r *transcriptReader) turnBoundaryTail(sessionID string) ([]byte, bool, bool) {
 	path := r.Path(sessionID)
 	if path == "" {
-		return false
+		return nil, false, false
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return nil, false, false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return false
+		return nil, false, false
 	}
 	size := info.Size()
 	start := size - transcriptReaderTurnEndTailBytes
@@ -1346,14 +1386,52 @@ func (r *transcriptReader) TurnEnded(sessionID string) bool {
 		start = 0
 	}
 	if _, err := file.Seek(start, 0); err != nil {
-		return false
+		return nil, false, false
 	}
 	buf := make([]byte, size-start)
 	n, err := file.Read(buf)
 	if err != nil && n == 0 {
-		return false
+		return nil, false, false
 	}
-	return transcriptTailEndsTurn(buf[:n], start > 0)
+	return buf[:n], start > 0, true
+}
+
+// transcriptTailAtPrompt walks the tail backwards to the last turn-boundary
+// record: `turn_duration` is the harness's turn end; a `user` or `assistant`
+// record is turn activity. A `stop_hook_summary` is skipped because a Stop hook
+// that continues the turn writes one mid-turn, and other timestamped records
+// (away_summary, pr-link, attachments, queue operations) are bookkeeping that
+// says nothing about whether a turn is open. No turn-boundary record in the
+// tail reads false.
+func transcriptTailAtPrompt(tail []byte, midFile bool) bool {
+	lines := bytes.Split(tail, []byte("\n"))
+	if midFile && len(lines) > 0 {
+		lines = lines[1:] // the first line of a mid-file read is partial
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		raw := bytes.TrimSpace(lines[i])
+		if len(raw) == 0 {
+			continue
+		}
+		var record struct {
+			Type      string `json:"type"`
+			Subtype   string `json:"subtype"`
+			Timestamp string `json:"timestamp"`
+		}
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return false // a torn last record is no proof of anything
+		}
+		if record.Timestamp == "" {
+			continue
+		}
+		if record.Type == "user" || record.Type == "assistant" {
+			return false
+		}
+		if record.Type == "system" && record.Subtype == "turn_duration" {
+			return true
+		}
+	}
+	return false
 }
 
 // transcriptTailEndsTurn walks the tail backwards to the last timestamped,
