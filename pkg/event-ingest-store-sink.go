@@ -29,6 +29,15 @@ import (
 // multi-kilobyte detail is a display defect rather than more information.
 const eventIngestPayloadLimit = 2000
 
+// CardPayloadLimit is the exported form of eventIngestPayloadLimit: the cap on
+// a stored card's rendered `<Tool>: <detail>` payload.
+//
+// ⚠️ It is exported for the permission-answer hook, whose expect prefix must be
+// cut and scrubbed at exactly the same boundary as the payload it matches
+// against. A second literal in the hook drifted from this one the moment the
+// cap moved; one constant keeps the two sides of the comparison equal.
+const CardPayloadLimit = eventIngestPayloadLimit
+
 // questionCardPayloadPrefix is the `<tool>: ` form a question card published as
 // a permission card carries in its payload. The permission-tier classifier parses
 // a permission payload as `Tool: text` (claude-supervisor `permission-tier.py`
