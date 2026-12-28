@@ -542,8 +542,8 @@ func (d *menuSocketDeliverer) confirmReviewClosed(
 }
 
 // multiClosedOutcome classifies a capture of a multi-question menu that shows
-// no open menu: closed after our submit key is delivered, a stray left in the
-// composer is cleaned or reported, anything else is a refusal.
+// no open menu: closed after the route's submit key is delivered, a stray left
+// in the composer is cleaned or reported, anything else is a refusal.
 func (d *menuSocketDeliverer) multiClosedOutcome(
 	ctx context.Context,
 	sessionID, socket, tty string,
