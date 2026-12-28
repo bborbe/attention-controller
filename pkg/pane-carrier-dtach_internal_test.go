@@ -215,6 +215,7 @@ var _ = Describe("pane carrier dtach socket route", func() {
 			holds:     map[string]bool{sessionID: true},
 			holdsAny:  map[string]bool{},
 			turnEnded: map[string]bool{},
+			atPrompt:  map[string]bool{},
 		}
 		carrier = &paneCarrier{
 			writer:             writer,
@@ -420,6 +421,73 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(verdict).To(Equal(DeliveryRetry))
 		Expect(reason).To(ContainSubstring("session busy"))
 		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// SC1: a session at its prompt with a background shell running reads
+	// `status: shell`; the answer is delivered exactly once.
+	It("delivers once to a session at its prompt with status shell", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				writer.screens = []string{dtachScreen("")}
+				return
+			}
+			writer.screens = []string{dtachScreen(text)}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(2), "one typed line and one Enter")
+		Expect(writer.sends[0]).To(Equal(dtachSent{socket: socket, text: line}))
+
+		// The transcript now holds the line: a retry delivers nothing a second time.
+		transcript.holdsAny[sessionID] = true
+		second := &PaneDelivery{SessionID: sessionID, StoreItemID: storeID}
+		verdict, reason = carrier.TypeIntoPane(ctx, second, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("already delivered"))
+		Expect(writer.sends).To(HaveLen(2), "exactly one delivery")
+	})
+
+	// SC2: status shell never widens the gate into a running turn — the
+	// transcript still shows the turn open, and the refusal names the turn,
+	// not the status word.
+	It("never types into a mid-turn session whose status reads shell", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = false
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("mid-turn"))
+		Expect(reason).NotTo(ContainSubstring("status shell"))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// SC2: an open menu whose status reads shell is refused for the menu, not
+	// the status word.
+	It("never types into an open menu whose status reads shell", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachDialogScreen()}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("dialog"))
+		Expect(reason).NotTo(ContainSubstring("status shell"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// SC2: an unsent draft whose status reads shell is refused for the draft,
+	// not the status word.
+	It("never types over an unsent draft whose status reads shell", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachScreen("half-typed operator draft")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("did not type"))
+		Expect(reason).NotTo(ContainSubstring("status shell"))
 		Expect(writer.sends).To(BeEmpty())
 	})
 
