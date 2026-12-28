@@ -456,6 +456,18 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		read.Question.ID == item.QuestionID {
 		return true, false
 	}
+	// ⚠️ A REPLACED question is not an ended park. The wrapper holds ONE Question
+	// per session, so a second park (a helper's prompt, a second tool call)
+	// replaces the first in the record with `closed.by: replaced` — while the
+	// replaced park is still waiting in the wrapper's pending registry and its
+	// child-side hook still waits on this card. Closing the card here removes the
+	// only answer route the replaced park has: `answer_permission` refuses a
+	// request id that is not the session's current Question, so the operator
+	// cannot answer it and it auto-denies. Leave the card open — the park's own
+	// expiry or an answer retires it.
+	if item.AnswerMechanism == PermissionAnswerMechanism && replacedQuestion(item, read) {
+		return true, false
+	}
 	reason := closeReasonForRecord(item, read)
 	if heldCard(item) {
 		if heldReason, close := heldCardCloseAction(item, reason); close {
@@ -491,6 +503,15 @@ func (j *questionReconcileJob) reconcile(ctx context.Context, item Item) (bool, 
 		questionReconcileJobName, item.ItemID, item.QuestionID, reason,
 	)
 	return true, true
+}
+
+// replacedQuestion reports whether the record closed this card's question
+// because a newer park replaced it (`closed.by: replaced`), not because the
+// prompt ended. The replaced park is still pending in the wrapper's pending
+// registry, so its card must stay open.
+func replacedQuestion(item Item, read SessionRecordRead) bool {
+	return read.Closed != nil && read.Closed.QuestionID == item.QuestionID &&
+		read.Closed.By == "replaced"
 }
 
 // closeReasonForRecord names why a card's question is no longer the record's
