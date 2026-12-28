@@ -466,6 +466,12 @@ type storeDeps struct {
 	// writes. It is built here rather than in the job so the registration
 	// happens exactly once, on the same default registry /metrics serves.
 	sessionRecordComparison pkg.SessionRecordComparisonMetrics
+	// sessionRecords is the ONE session-record store this process hands to the
+	// owner-tier resolver, the producer-kind resolver, the ingest sink and the
+	// HTTP routes.
+	sessionRecords pkg.SessionRecordService
+	// sessionRecordNotifier signals the record change stream.
+	sessionRecordNotifier pkg.AttentionChangeNotifier
 }
 
 // createStoreDeps builds the liveness checker, the board metrics and the store.
@@ -499,26 +505,20 @@ func (a *application) createStoreDeps(
 	// collector panics, and a second instance would serve two counters that
 	// disagree about the same fleet.
 	sessionRecordComparison := pkg.NewSessionRecordComparisonMetrics(prometheus.DefaultRegisterer)
-	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
 
-	// ⚠️ The ONE session-ledger store for this process, built here so the
-	// attention store and the HTTP server share it. A second instance would
-	// carry a second ledgerListCache — a second retained copy of every encoded
-	// row (measured 2026-12-11: `bytes.Clone` 42.79 MB across two caches).
-	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	// One notifier, passed both ways: wrapped into the store and into the server,
+	// and fanned into the session-record store so a record write wakes the board.
+	notifier, ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreStores(ctx, db)
 	if err != nil {
 		return storeDeps{}, err
 	}
-	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
 	rawStore, err := a.createAttentionStore(
-		ctx, db, livenessChecker, boardMetrics, ledger, tasks,
+		ctx, db, livenessChecker, boardMetrics, ledger, tasks, sessionRecords,
 	)
 	if err != nil {
 		return storeDeps{}, err
 	}
 
-	// One notifier, passed both ways: wrapped into the store and into the server.
-	notifier := pkg.NewAttentionChangeNotifier()
 	a.deliveryWaker = pkg.NewAttentionDeliveryWaker()
 
 	store := pkg.NewNotifyingAttentionStore(rawStore, notifier)
@@ -589,6 +589,10 @@ func (a *application) createStoreDeps(
 		// The comparison's counters ride in the deps so the job writes the same
 		// collectors /metrics serves.
 		sessionRecordComparison: sessionRecordComparison,
+		// The session-record store and its notifier ride in the deps so the
+		// routes, the ingest sink and the resolvers share one instance.
+		sessionRecords:        sessionRecords,
+		sessionRecordNotifier: sessionRecordNotifier,
 	}, nil
 }
 
@@ -607,6 +611,7 @@ func (a *application) createAttentionStore(
 	lostAnswers pkg.LostAnswerCounter,
 	sessionLedger pkg.SessionLedgerStore,
 	tasks pkg.TaskIndex,
+	sessionRecords pkg.SessionRecordStore,
 ) (pkg.AttentionStore, error) {
 	heartbeatWindow, err := libtime.ParseDuration(ctx, a.HeartbeatWindow)
 	if err != nil {
@@ -668,7 +673,10 @@ func (a *application) createAttentionStore(
 	// decides owns it cannot disagree. A vault-less host still gets the seam:
 	// NewGoalScope fails open on an empty dir, and an unresolvable owner targets
 	// the operator.
-	options = append(options, ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks))
+	options = append(
+		options,
+		ownerTierStoreOption(ctx, sessionLedger, a.vaultPages(), tasks, sessionRecords),
+	)
 	options = append(options, permissionTierStoreOption(a.AttentionRoutineBashClassifier))
 	// ⚠️ The transcript evidence is attached only outside probe mode: an
 	// isolated probe must read nothing outside its own datadir, and its temp
@@ -1225,7 +1233,7 @@ func (a *application) createHTTPServer(
 		// session-question cards and its stream render them from the session
 		// records, and the liveness read consults them too.
 		heartbeat, records, window, err := a.registerBoardWithSessionSurfaces(
-			ctx, router, deps, provenance, buildIdentity, notifier, livenessChecker,
+			ctx, router, deps, provenance, buildIdentity, livenessChecker,
 		)
 		if err != nil {
 			return err

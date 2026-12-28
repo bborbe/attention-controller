@@ -78,7 +78,15 @@ var _ = Describe("operator-tier permission card", func() {
 			worker: {goal: "Some Goal", ok: true},
 		}}
 		options := []pkg.AttentionStoreOption{
-			pkg.WithOwnerTier(pkg.NewOwnerTier(pkg.NewSessionLedgerStore(db), scope)),
+			pkg.WithOwnerTier(
+				pkg.NewOwnerTier(
+					pkg.NewSessionLedgerStore(db),
+					scope,
+					sessionRecordStoreWith(
+						sessionRecord(worker, pkg.WorkerSessionRecordRole, "goal:Some Goal"),
+					),
+				),
+			),
 		}
 		if tierer != nil {
 			options = append(options, pkg.WithPermissionTier(tierer))

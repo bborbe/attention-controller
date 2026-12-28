@@ -34,6 +34,7 @@ var _ = Describe("kept-answer flood wiring", func() {
 		store, err := app.createAttentionStore(
 			ctx, db, &mocks.SessionLivenessChecker{}, nil, ledger, // every session gone
 			pkg.NewVaultAPITaskIndex(ctx, emptyVaultClient{}, "", libtime.NewCurrentDateTime()),
+			nil, // no record store: the owner tier falls back to the ledger walk
 		)
 		Expect(err).To(BeNil())
 		item, err := store.Push(ctx, pkg.PushRequest{

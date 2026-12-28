@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/bborbe/errors"
 	libkv "github.com/bborbe/kv"
@@ -74,8 +75,7 @@ func registerSessionRecordRoutes(
 func (a *application) addSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
-	tokens *handler.ChildTokenRegistry,
-	attentionNotifier pkg.AttentionChangeNotifier,
+	deps storeDeps,
 ) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeatStore, window, err := a.createSessionHeartbeatStore(ctx)
 	if err != nil {
@@ -85,13 +85,69 @@ func (a *application) addSessionSurfaces(
 
 	// One sampler set for this process: the refusal line is capped per session,
 	// so a writer retrying forever cannot fill the service log.
-	recordStore, err := a.createSessionRecordStore(
-		ctx, window, tokens, handler.NewSessionRefusalSamplers(nil), router, attentionNotifier,
+	registerSessionRecordRoutes(
+		router,
+		deps.sessionRecords,
+		deps.sessionRecordNotifier,
+		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
+		deps.childTokens,
+		handler.NewSessionRefusalSamplers(nil),
+	)
+	return heartbeatStore, deps.sessionRecords, window, nil
+}
+
+// createStoreStores builds the ONE attention notifier, session-ledger store and
+// session-record store this process shares. The notifier is fanned into the
+// record store so a record write wakes the board, and the record store is built
+// before the attention store because the owner-tier resolver reads role and
+// owner from it.
+func (a *application) createStoreStores(
+	ctx context.Context,
+	db libkv.DB,
+) (
+	pkg.AttentionChangeNotifier,
+	pkg.SessionLedgerStore,
+	pkg.SessionRecordService,
+	pkg.AttentionChangeNotifier,
+	error,
+) {
+	notifier := pkg.NewAttentionChangeNotifier()
+	ledger, sessionRecords, sessionRecordNotifier, err := a.createStoreLedgerAndRecords(
+		ctx, db, notifier,
 	)
 	if err != nil {
-		return nil, nil, libtime.Duration(0), err
+		return nil, nil, nil, nil, err
 	}
-	return heartbeatStore, recordStore, window, nil
+	return notifier, ledger, sessionRecords, sessionRecordNotifier, nil
+}
+
+// createStoreLedgerAndRecords builds the ONE session-ledger store and the
+// session-record store the attention store reads.
+//
+// ⚠️ The ledger store is built here so the attention store and the HTTP server
+// share it: a second instance would carry a second ledgerListCache — a second
+// retained copy of every encoded row (measured 2026-12-11: `bytes.Clone` 42.79
+// MB across two caches). The session-record store is built BEFORE the attention
+// store because the owner-tier resolver the store carries reads role and owner
+// from the record.
+func (a *application) createStoreLedgerAndRecords(
+	ctx context.Context,
+	db libkv.DB,
+	attentionNotifier pkg.AttentionChangeNotifier,
+) (pkg.SessionLedgerStore, pkg.SessionRecordService, pkg.AttentionChangeNotifier, error) {
+	registerPermissionClassifierMetrics(a.AttentionRoutineBashClassifier)
+	ledgerRetention, err := parseSessionLedgerRetention(ctx, a.SessionLedgerRetention)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ledger := pkg.NewSessionLedgerStoreWithRetention(db, nil, time.Duration(*ledgerRetention))
+	sessionRecords, sessionRecordNotifier, err := a.createSessionRecordStoreOnly(
+		ctx, attentionNotifier,
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return ledger, sessionRecords, sessionRecordNotifier, nil
 }
 
 // registerBoardWithSessionSurfaces starts the session stores and registers the
@@ -102,11 +158,10 @@ func (a *application) registerBoardWithSessionSurfaces(
 	deps storeDeps,
 	provenance pkg.ProvenanceResolver,
 	buildIdentity buildidentity.Identity,
-	notifier pkg.AttentionChangeNotifier,
 	liveness pkg.SessionLivenessChecker,
 ) (pkg.SessionHeartbeatService, pkg.SessionRecordService, libtime.Duration, error) {
 	heartbeat, records, window, projector, err := a.startSessionSurfaces(
-		ctx, router, deps.childTokens, notifier, liveness,
+		ctx, router, deps, liveness,
 	)
 	if err != nil {
 		return nil, nil, libtime.Duration(0), err
@@ -124,8 +179,7 @@ func (a *application) registerBoardWithSessionSurfaces(
 func (a *application) startSessionSurfaces(
 	ctx context.Context,
 	router *mux.Router,
-	tokens *handler.ChildTokenRegistry,
-	attentionNotifier pkg.AttentionChangeNotifier,
+	deps storeDeps,
 	liveness pkg.SessionLivenessChecker,
 ) (
 	pkg.SessionHeartbeatService,
@@ -134,9 +188,7 @@ func (a *application) startSessionSurfaces(
 	pkg.SessionRecordProjector,
 	error,
 ) {
-	heartbeat, records, window, err := a.addSessionSurfaces(
-		ctx, router, tokens, attentionNotifier,
-	)
+	heartbeat, records, window, err := a.addSessionSurfaces(ctx, router, deps)
 	if err != nil {
 		return nil, nil, libtime.Duration(0), nil, err
 	}
@@ -174,19 +226,17 @@ func newChildTokenRegistry(
 	return registry, nil
 }
 
-// createSessionRecordStore builds the session-record store and registers its
-// endpoints.
-func (a *application) createSessionRecordStore(
+// createSessionRecordStoreOnly builds the session-record store before the
+// attention store, so first-target routing and producer-kind resolution read
+// the record rather than the ledger or vault pages. Its routes are registered
+// later by addSessionSurfaces on the board router.
+func (a *application) createSessionRecordStoreOnly(
 	ctx context.Context,
-	window libtime.Duration,
-	tokens *handler.ChildTokenRegistry,
-	samplers *handler.SessionRefusalSamplers,
-	router *mux.Router,
 	attentionNotifier pkg.AttentionChangeNotifier,
-) (pkg.SessionRecordService, error) {
+) (pkg.SessionRecordService, pkg.AttentionChangeNotifier, error) {
 	retention, err := parseSessionHeartbeatRetention(ctx, a.SessionHeartbeatRetention)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	notifier := pkg.NewAttentionChangeNotifier()
 	// A record write wakes the board stream too, so a card served from the
@@ -198,15 +248,7 @@ func (a *application) createSessionRecordStore(
 		*retention,
 		storeNotifier,
 	)
-	registerSessionRecordRoutes(
-		router,
-		store,
-		notifier,
-		pkg.NewSessionRecordProjector(libtime.NewCurrentDateTime(), window),
-		tokens,
-		samplers,
-	)
-	return store, nil
+	return store, notifier, nil
 }
 
 // addSessionRecordJobs registers the record store's own jobs: its watcher, and
