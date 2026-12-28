@@ -586,6 +586,14 @@ func (c *paneCarrier) dtachEnterGuard(
 			strconv.Itoa(attempt) + " (" + describeComposer(obs) +
 			") — delivery uncertain"
 	}
+	// ⚠️ Re-read the card directly before the Enter: the Stop-hook pointer poll
+	// (or another arm) can take the answer between the start of the attempt and
+	// this keystroke, and the store settles it only on a later tick. An answer
+	// that no longer waits for delivery must never be pressed into the session.
+	if !c.deliveryAnswerStillWaiting(ctx, delivery) {
+		return DeliveryRetry, "dtach session " + short +
+			" answer no longer waits for delivery — no Enter sent"
+	}
 	return "", ""
 }
 

@@ -183,6 +183,19 @@ type PaneCarrier interface {
 	) (DeliveryVerdict, string)
 }
 
+// DeliveryAnswerGuard re-reads the card directly before a keystroke, so an
+// answer that no longer waits for delivery — already delivered (by the typed
+// route, the Stop-hook pointer poll, or another arm), withdrawn, or superseded
+// by a newer answer — is never pressed into the session.
+//
+// ⚠️ It is an optional interface: a carrier without one keeps its old path.
+type DeliveryAnswerGuard interface {
+	// DeliveryAnswerStillWaiting reports whether the delivery's answer
+	// generation is still the card's waiting answer. A read failure answers
+	// false (fail closed).
+	DeliveryAnswerStillWaiting(ctx context.Context, delivery *PaneDelivery) bool
+}
+
 // PaneComposerObserver reads a delivery's target composer without typing.
 //
 // ⚠️ It is an optional interface on the carrier: the submit-intent reconcile
@@ -326,6 +339,26 @@ type paneCarrier struct {
 	ttyLookupSyncWait time.Duration
 	// ttyLookupBound bounds the whole retry loop (3 attempts, 2 s each).
 	ttyLookupBound time.Duration
+	// answerGuard re-reads the card right before an Enter; nil keeps the old path.
+	answerGuard DeliveryAnswerGuard
+}
+
+// SetAnswerGuard installs the guard the carrier re-reads right before every
+// Enter. Wired by the delivery arm, which holds the store.
+func (c *paneCarrier) SetAnswerGuard(guard DeliveryAnswerGuard) {
+	c.answerGuard = guard
+}
+
+// deliveryAnswerStillWaiting re-reads the card through the optional guard. A
+// carrier with no guard (tests, a host without the store) keeps the old path.
+func (c *paneCarrier) deliveryAnswerStillWaiting(
+	ctx context.Context,
+	delivery *PaneDelivery,
+) bool {
+	if c.answerGuard == nil {
+		return true
+	}
+	return c.answerGuard.DeliveryAnswerStillWaiting(ctx, delivery)
 }
 
 // ttyLookupResult is one completed terminal lookup.
@@ -863,6 +896,47 @@ func (c *paneCarrier) clearSubmitIntent(ctx context.Context, delivery *PaneDeliv
 	}
 }
 
+// submitComposerRefusal decides whether the observed composer allows an Enter
+// and, when not, records the non-delivery proof and returns the refusal.
+func submitComposerRefusal(
+	pane int,
+	attempt int,
+	obs ComposerObservation,
+	delivery *PaneDelivery,
+	line string,
+) (DeliveryVerdict, string) {
+	if obs.State == ComposerBusy && obs.Live && composerHoldsLine(obs, line) {
+		return "", ""
+	}
+	// The rows read are logged, never put in the reason: the reason can
+	// reach the board, and the rows may be a human's draft. Without them
+	// a refusal could not be told from a half-drawn line (2026-12-08).
+	glog.V(2).Infof(
+		"carrier=enter-guard pane=%d attempt=%d state=%s live=%t want_len=%d rows=%q",
+		pane, attempt, obs.State, obs.Live, len(line), obs.Rows,
+	)
+	// ⚠️ Only a live, readable composer that holds NOT EVEN A PREFIX of the
+	// line on the FIRST attempt proves the line was never submitted (no
+	// Enter was sent yet; a short draft is the line still drawing). After
+	// an Enter was sent (attempt 2+) the answer may already be in the
+	// session: leave PendingEnterProven false. An unreadable or stale
+	// composer proves nothing either.
+	_, prefix := composerPrefixLen(obs, line)
+	delivery.PendingEnterProven = attempt == 1 && !delivery.PendingEnterSent &&
+		obs.State != ComposerUnknown && obs.Live && !prefix &&
+		!composerHoldsLine(obs, line)
+	if attempt == 1 && !delivery.PendingEnterSent {
+		return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
+			strconv.Itoa(attempt) + " (" + describeComposer(obs) +
+			") — no Enter sent, delivery uncertain"
+	}
+	// ⚠️ An Enter was already sent: the answer may have been submitted, so
+	// the reason must NOT carry a safe-non-delivery marker.
+	return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
+		strconv.Itoa(attempt) + " (" + describeComposer(obs) +
+		") — delivery uncertain"
+}
+
 // submit presses Enter until the transcript proves the line landed.
 //
 // ⚠️ It is separate from send so a line an earlier attempt already typed can be
@@ -879,34 +953,8 @@ func (c *paneCarrier) submit(
 ) (DeliveryVerdict, string) {
 	for attempt := 1; attempt <= c.submitAttempts; attempt++ {
 		obs := c.writer.ObserveComposer(ctx, pane)
-		if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
-			// The rows read are logged, never put in the reason: the reason can
-			// reach the board, and the rows may be a human's draft. Without them
-			// a refusal could not be told from a half-drawn line (2026-12-08).
-			glog.V(2).Infof(
-				"carrier=enter-guard pane=%d attempt=%d state=%s live=%t want_len=%d rows=%q",
-				pane, attempt, obs.State, obs.Live, len(line), obs.Rows,
-			)
-			// ⚠️ Only a live, readable composer that holds NOT EVEN A PREFIX of the
-			// line on the FIRST attempt proves the line was never submitted (no
-			// Enter was sent yet; a short draft is the line still drawing). After
-			// an Enter was sent (attempt 2+) the answer may already be in the
-			// session: leave PendingEnterProven false. An unreadable or stale
-			// composer proves nothing either.
-			_, prefix := composerPrefixLen(obs, line)
-			delivery.PendingEnterProven = attempt == 1 && !delivery.PendingEnterSent &&
-				obs.State != ComposerUnknown && obs.Live && !prefix &&
-				!composerHoldsLine(obs, line)
-			if attempt == 1 && !delivery.PendingEnterSent {
-				return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
-					strconv.Itoa(attempt) + " (" + describeComposer(obs) +
-					") — no Enter sent, delivery uncertain"
-			}
-			// ⚠️ An Enter was already sent: the answer may have been submitted, so
-			// the reason must NOT carry a safe-non-delivery marker.
-			return DeliveryRetry, "pane " + strconv.Itoa(pane) + " changed before Enter " +
-				strconv.Itoa(attempt) + " (" + describeComposer(obs) +
-				") — delivery uncertain"
+		if verdict, why := submitComposerRefusal(pane, attempt, obs, delivery, line); verdict != "" {
+			return verdict, why
 		}
 		// ⚠️ Before a REPEAT Enter, prove the previous one was not consumed: the
 		// transcript must still lack the line after the settle. Without this a
@@ -916,6 +964,15 @@ func (c *paneCarrier) submit(
 			c.forgetTyped(ctx, pane, line)
 			return DeliveryOK, "typed into pane " + strconv.Itoa(pane) +
 				" and submitted (Enter attempt " + strconv.Itoa(attempt-1) + ")"
+		}
+		// ⚠️ Re-read the card directly before the Enter: the Stop-hook pointer
+		// poll (or another arm) can take the answer between the start of the
+		// attempt and this keystroke, and the store settles it only on a later
+		// tick. An answer that no longer waits for delivery must never be pressed
+		// into the session.
+		if !c.deliveryAnswerStillWaiting(ctx, delivery) {
+			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
+				" answer no longer waits for delivery — no Enter sent"
 		}
 		delivery.PendingEnterSent = true
 		delivery.PendingEnterProven = false

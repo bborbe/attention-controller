@@ -165,6 +165,21 @@ func dtachDialogScreen() string {
 		"  Enter to select · ↑/↓ to navigate · Esc to cancel\r\r\n"
 }
 
+// fakeAnswerGuard scripts the pre-Enter card re-read: waiting is what
+// DeliveryAnswerStillWaiting answers.
+type fakeAnswerGuard struct {
+	waiting bool
+	calls   int
+}
+
+func (f *fakeAnswerGuard) DeliveryAnswerStillWaiting(
+	_ context.Context,
+	_ *PaneDelivery,
+) bool {
+	f.calls++
+	return f.waiting
+}
+
 // wideTailTranscript models a transcript whose line sits further back than the
 // narrow tail: HoldsLine answers true only for the wide-tail request (since=0).
 type wideTailTranscript struct {
@@ -852,6 +867,59 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(second).To(Equal(DeliveryRetry))
 		Expect(reason).To(ContainSubstring("Enter was already sent"))
 		Expect(writer.sends).To(HaveLen(1), "the second retry presses no Enter")
+	})
+
+	// SC1 safety: the card is re-read directly before the Enter, so an answer
+	// taken by the Stop-hook pointer poll, withdrawn or superseded is never
+	// pressed into the session.
+	It("never presses Enter when the answer no longer waits for delivery", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		guard := &fakeAnswerGuard{waiting: false}
+		carrier.SetAnswerGuard(guard)
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(reason).To(ContainSubstring("no Enter sent"))
+		Expect(writer.sends).To(BeEmpty())
+		Expect(guard.calls).To(BeNumerically(">=", 1))
+	})
+
+	It("never presses Enter when the pointer poll takes the answer between typing and the Enter", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		guard := &fakeAnswerGuard{waiting: false}
+		carrier.SetAnswerGuard(guard)
+		writer.screens = []string{dtachScreen("")}
+		writer.onSend = func(text string) {
+			if text == line {
+				writer.screens = []string{dtachScreen(text)}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("answer no longer waits for delivery"))
+		Expect(writer.sends).To(HaveLen(1), "the text was typed, the Enter was not sent")
+		Expect(writer.sends[0].text).To(Equal(line))
+	})
+
+	It("presses Enter when the answer still waits for delivery", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		carrier.SetAnswerGuard(&fakeAnswerGuard{waiting: true})
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1))
+		Expect(writer.sends[0].text).To(Equal("\r"))
 	})
 
 	Describe("DtachFallbackSocket", func() {

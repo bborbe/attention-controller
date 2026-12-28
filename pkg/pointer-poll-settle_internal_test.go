@@ -145,6 +145,70 @@ var _ = Describe("the pointer-poll read settles the answer", func() {
 		Expect(err).To(BeNil())
 		Expect(report.Carrier).NotTo(Equal(PointerPollCarrier))
 	})
+
+	// The delivery arm's guard re-reads the card directly before the Enter, so
+	// an answer taken between the start of the attempt and the keystroke is
+	// never pressed into the session.
+	Describe("DeliveryAnswerStillWaiting", func() {
+		deliveryFor := func(item *Item) *PaneDelivery {
+			return &PaneDelivery{
+				SessionID:   pollSessionID,
+				StoreItemID: string(item.ItemID),
+				AnswerID:    item.AnswerID,
+			}
+		}
+		guard := func() DeliveryAnswerGuard {
+			g, ok := job.(DeliveryAnswerGuard)
+			Expect(ok).To(BeTrue(), "the watcher job implements the delivery answer guard")
+			return g
+		}
+
+		It("is true while the card waits for the current answer", func() {
+			item := pushHeldAnswer()
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeTrue())
+		})
+
+		It("is false once the transcript holds the poll ANSWERED result", func() {
+			item := pushHeldAnswer()
+			transcript.pollAnswered[pollSessionID] = true
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse(),
+				"the pointer poll already took the answer")
+		})
+
+		It("is false for a withdrawn card", func() {
+			item := pushHeldAnswer()
+			// A held card is closable once an arm has looked at the answer; the
+			// arm-named close is the legal withdrawal.
+			_, err := store.RecordAttempt(
+				ctx, item.ItemID, attentionWatcherCarrier, RetriedOutcome, pollSessionID,
+			)
+			Expect(err).To(BeNil())
+			_, err = store.Close(ctx, item.ItemID, "attention-board", nil)
+			Expect(err).To(BeNil())
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse())
+		})
+
+		It("is false for a superseded answer", func() {
+			item := pushHeldAnswer()
+			delivery := deliveryFor(item)
+			delivery.AnswerID = AnswerID("another-answer-generation")
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, delivery)).To(BeFalse())
+		})
+
+		It("is false for an answer already delivered", func() {
+			item := pushHeldAnswer()
+			transcript.pollAnswered[pollSessionID] = true
+			Expect(job.DeliverOnce(ctx)).To(Succeed())
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, deliveryFor(item))).To(BeFalse())
+		})
+
+		It("is false for a missing card", func() {
+			Expect(guard().DeliveryAnswerStillWaiting(ctx, &PaneDelivery{
+				SessionID:   pollSessionID,
+				StoreItemID: "ffffffffffffffffffffffffffffffff",
+			})).To(BeFalse())
+		})
+	})
 })
 
 var _ = Describe("transcriptPollAnswered", func() {
