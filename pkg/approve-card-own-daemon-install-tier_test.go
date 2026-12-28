@@ -106,12 +106,12 @@ var _ = Describe("an approve card installing one of our own daemons through Home
 		return item
 	}
 
-	// SC1 reproduction. The classifier stub rates every command manager — the
+	// Reproduction. The classifier stub rates every command manager — the
 	// measured verdict of the pre-fix classifier for the own-daemon command — and
 	// the card carries the `risk: risk` the approve-run helper stamps. On the
 	// pre-fix commit the card is stored at `goal:Some Goal`; the risk-class rule
 	// keeps it with the operator.
-	Describe("SC1 a risk-class own-daemon install card targets the operator", func() {
+	Describe("a risk-class own-daemon install card targets the operator", func() {
 		It("targets the operator for an attention-controller upgrade", func() {
 			tierer := &managerTierer{}
 			item := pushApprove(
@@ -155,11 +155,11 @@ var _ = Describe("an approve card installing one of our own daemons through Home
 		})
 	})
 
-	// SC1 + SC2 classifier path: with the new operator-only form the classifier
+	// Classifier path: with the new operator-only form the classifier
 	// rates the own-daemon commands operator and the store sends the card to the
 	// operator even without a risk declaration. The controls keep their
 	// pre-existing tier and their manager target.
-	Describe("SC1/SC2 the classifier form routes own-daemon installs to the operator", func() {
+	Describe("the classifier form routes own-daemon installs to the operator", func() {
 		It("targets the operator when the classifier rates the command operator", func() {
 			tierer := &approveTier{operatorForms: []string{
 				ownDaemonUpgradeAttentionController,
@@ -179,7 +179,7 @@ var _ = Describe("an approve card installing one of our own daemons through Home
 			Expect(tierer.seen).To(Equal([]string{"Bash: " + ownDaemonUpgradeAttentionController}))
 		})
 
-		DescribeTable("SC2 control commands keep the manager target",
+		DescribeTable("control commands keep the manager target",
 			func(command, dedup string) {
 				tierer := &approveTier{operatorForms: []string{ownDaemonUpgradeAttentionController}}
 				store := buildStore(tierer)
@@ -203,7 +203,7 @@ var _ = Describe("an approve card installing one of our own daemons through Home
 	// The real classifier, per operator-only form. Skipped when claude-wrapper is
 	// not installed (CI has no marketplace clone); this is the classifier-named
 	// evidence on the operator's machine.
-	DescribeTable("SC1/SC2 the real classifier rates the own-daemon installs operator",
+	DescribeTable("the real classifier rates the own-daemon installs operator",
 		func(command, wantTier string, wantOperator bool) {
 			tierer := pkg.NewDefaultPermissionTierer("")
 			if tierer == nil {

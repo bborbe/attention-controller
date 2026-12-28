@@ -99,10 +99,13 @@ Steps 1–3 are pure reads of the card's command and risk and run before step 4,
 classifier subprocess with a timeout: a card a string rule already reserves for the operator
 never pays for the classifier's opinion.
 
-The two repos are kept in step by a drift test, not by this page:
-`pkg/approve-command-script-file_internal_test.go` imports the installed
-`gate-answer-check.py` and fails when it refuses a command the store would allow. The test skips
-where claude-supervisor is not installed, so it guards the operator's machine rather than CI.
+The two repos are kept in step by drift tests, not by this page:
+`pkg/approve-command-script-file_internal_test.go` checks the script-file refusal, and
+`pkg/approve-card-gate-answer-agreement_internal_test.go` drives the installed
+`claude-wrapper gate-answer-check` over the card-shape table and fails when the store's first
+target is a manager tier while gate-answer-check refuses the card to every manager. Both tests
+skip where claude-supervisor is not installed, so they guard the operator's machine rather than
+CI.
 
 ## Which arms may settle one
 

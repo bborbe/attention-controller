@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	libboltkv "github.com/bborbe/boltkv"
 	libtime "github.com/bborbe/time"
@@ -46,7 +47,7 @@ type agreementShape struct {
 }
 
 // agreementShapes covers the approve card shapes this fix concerns: the
-// own-daemon install commands, the SC2 controls, the two store-side command
+// own-daemon install commands, the control commands, the two store-side command
 // rules (operator word and script file), each at the approve-run helper's
 // stored `risk: risk` and at a non-risk declaration.
 var agreementShapes = []agreementShape{
@@ -212,11 +213,15 @@ var _ = Describe("the store's first target agrees with gate-answer-check", func(
 		Expect(os.WriteFile(holdsPath, []byte(`{"holds":{}}`), 0o644)).To(Succeed())
 
 		var currentItem pkg.Item
+		var currentItemMu sync.Mutex
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/api/1.0/attention/"):
-				_ = json.NewEncoder(w).Encode(currentItem)
+				currentItemMu.Lock()
+				item := currentItem
+				currentItemMu.Unlock()
+				_ = json.NewEncoder(w).Encode(item)
 			case r.URL.Path == "/api/1.0/session-ledger":
 				_, _ = w.Write([]byte(`[{"session_id":"` + agreementProducerSession +
 					`","spawner_session_id":"` + agreementManagerSession + `"}]`))
@@ -283,7 +288,9 @@ var _ = Describe("the store's first target agrees with gate-answer-check", func(
 				shape.risk,
 				"command-approval:agreement-"+string(rune('a'+i)),
 			)
+			currentItemMu.Lock()
 			currentItem = *item
+			currentItemMu.Unlock()
 
 			verdict, why := agreementGateAnswerCheck(wrapper, string(item.ItemID))
 
