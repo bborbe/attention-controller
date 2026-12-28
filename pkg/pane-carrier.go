@@ -674,16 +674,26 @@ func composerHoldsLine(obs ComposerObservation, want string) bool {
 // before submitting. The byte-exact rule and the wrap-space skip are the same as
 // composerHoldsLine's — this is that comparison, stopped early.
 func composerPrefixLen(obs ComposerObservation, want string) (int, bool) {
-	if len(obs.Rows) == 0 {
+	// ⚠️ A composer whose text starts on the continuation row below an empty
+	// prompt row (observed 2026-12-28 after a pane close: `❯` alone, then the
+	// draft indented below) carries leading empty rows. They are layout, not
+	// draft text: drop them before comparing so the exact line in the composer
+	// matches. An empty row anywhere after the first still refuses — a blank row
+	// inside a draft is not the line.
+	rows := obs.Rows
+	for len(rows) > 0 && rows[0] == "" {
+		rows = rows[1:]
+	}
+	if len(rows) == 0 {
 		return 0, false
 	}
 	i := 0
-	for r, row := range obs.Rows {
+	for r, row := range rows {
 		if row == "" || !strings.HasPrefix(want[i:], row) {
 			return 0, false
 		}
 		i += len(row)
-		if r < len(obs.Rows)-1 && i < len(want) && want[i] == ' ' {
+		if r < len(rows)-1 && i < len(want) && want[i] == ' ' {
 			i++
 		}
 	}

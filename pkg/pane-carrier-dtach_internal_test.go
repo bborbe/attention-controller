@@ -147,6 +147,16 @@ func dtachScreen(composerLine string) string {
 	return "\x1b[H\x1b[J\r\r\n❯\u00a0" + composerLine + "\r\r\n" + rule + status
 }
 
+// dtachContinuationScreen renders the composer the way the TUI drew a stranded
+// draft on 2026-12-28: the prompt glyph row is empty and the draft text sits
+// on the indented continuation row below it.
+func dtachContinuationScreen(composerLine string) string {
+	rule := "\x1b[38;2;62;99;221m────────────────────────\x1b[m\r\r\n"
+	status := "  Haiku 5.5 [░░░] 8% · 77k\r\r\n" +
+		"  ⏵⏵ auto mode on (shift+tab to cycle)\r\r\n"
+	return "\x1b[H\x1b[J\r\r\n❯\u00a0\r\r\n  " + composerLine + "\r\r\n" + rule + status
+}
+
 // dtachDialogScreen renders an open AskUserQuestion menu.
 func dtachDialogScreen() string {
 	return "\x1b[H\x1b[J\r\r\n" +
@@ -759,6 +769,89 @@ var _ = Describe("pane carrier dtach socket route", func() {
 		Expect(dtach).To(BeTrue())
 		Expect(terminal).To(Equal("skipped"))
 		Expect(writer.terminalCalls).To(BeZero())
+	})
+
+	// SC1 recovery: a stranded answer line drawn on the continuation row below
+	// an empty prompt row is submitted with one Enter and never retyped.
+	It("submits a stranded answer line on the continuation row below an empty prompt row", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen(line)}
+		writer.onSend = func(text string) {
+			if text == "\r" {
+				transcript.holdsAny[sessionID] = true
+				writer.screens = []string{dtachScreen("")}
+			}
+		}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("submitted"))
+		Expect(writer.sends).To(HaveLen(1), "only the Enter is sent — never a retype")
+		Expect(writer.sends[0].text).To(Equal("\r"))
+	})
+
+	// SC1 safety: someone can add words to the stranded line — an exact match
+	// only, never a prefix or an item-id containment match.
+	It("never presses Enter when the stranded line carries extra text", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen(line + " extra words")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	It("never presses Enter when the continuation row holds other text", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen("operator draft")}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	It("never presses Enter for a superseded answer's stranded line", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		delivery.AnswerStamp = "2026-12-28T22:00:00Z"
+		oldLine := "Operator answer, via attention board: allow [" + storeID +
+			" @ 2026-12-28T21:00:00Z]"
+		writer.screens = []string{dtachContinuationScreen(oldLine)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("no socket write sent"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	It("never presses Enter when the transcript already holds the line", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holdsAny[sessionID] = true
+		writer.screens = []string{dtachContinuationScreen(line)}
+		verdict, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(verdict).To(Equal(DeliveryOK))
+		Expect(reason).To(ContainSubstring("already delivered"))
+		Expect(writer.sends).To(BeEmpty())
+	})
+
+	// Two retries in a row submit once: after the first Enter is sent and the
+	// transcript has not confirmed yet, a second attempt waits instead of
+	// pressing Enter again.
+	It("submits a stranded line once across two retries", func() {
+		writer.statuses[sessionID] = "shell"
+		transcript.atPrompt[sessionID] = true
+		transcript.holds[sessionID] = false // the transcript does not confirm yet
+		carrier.submitAttempts = 1
+		writer.screens = []string{dtachContinuationScreen(line)}
+		first, _ := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(first).To(Equal(DeliveryRetry))
+		Expect(writer.sends).To(HaveLen(1), "the first retry presses Enter once")
+		second, reason := carrier.TypeIntoPane(ctx, delivery, "allow", false)
+		Expect(second).To(Equal(DeliveryRetry))
+		Expect(reason).To(ContainSubstring("Enter was already sent"))
+		Expect(writer.sends).To(HaveLen(1), "the second retry presses no Enter")
 	})
 
 	Describe("DtachFallbackSocket", func() {

@@ -232,6 +232,13 @@ func (c *paneCarrier) dtachSubmitOwnLine(
 	if obs.State != ComposerBusy || !obs.Live || !composerHoldsLine(obs, line) {
 		return "", ""
 	}
+	// ⚠️ One submission per stranded line: an Enter already sent for this exact
+	// line means the answer may already have landed and the transcript is only
+	// lagging — a retry waits for the proof instead of pressing Enter again.
+	if delivery.PendingLine == line && delivery.PendingEnterSent {
+		return DeliveryRetry, "dtach session " + shortID(delivery.SessionID) +
+			" holds this answer and an Enter was already sent — waiting for the transcript"
+	}
 	byMarker := delivery.PendingLine == line
 	if !byMarker && bare && !c.typedHere(key, delivery.SessionID, line) {
 		return "", ""
