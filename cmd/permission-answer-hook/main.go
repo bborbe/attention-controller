@@ -36,6 +36,7 @@ import (
 	"github.com/golang/glog"
 
 	"github.com/bborbe/attention-controller/pkg"
+	"github.com/bborbe/attention-controller/pkg/attnlog"
 	"github.com/bborbe/attention-controller/pkg/version"
 	"github.com/bborbe/attention-controller/pkg/windows"
 )
@@ -80,14 +81,14 @@ const (
 	maxBodyBytes = 1 << 20
 	// maxExpectRunes caps the "<tool>: <detail>" prefix.
 	//
-	// ⚠️ It matches the card payload cap the store writes (eventIngestPayloadLimit
-	// = 2000 runes). At the old 200 a long command's prefix matched every card
-	// whose command shared its first 200 runes, so two open cards of one producer
-	// read as "ambiguous: 2 permission items match producer" and the hook could
-	// not select the card for its own prompt. A prefix cut at the payload cap is
+	// ⚠️ It is the store's own card payload cap (pkg.CardPayloadLimit), not a
+	// second literal. At 200 a long command's prefix matched every card whose
+	// command shared its first 200 runes, so two open cards of one producer read
+	// as "ambiguous: 2 permission items match producer" and the hook could not
+	// select the card for its own prompt. A prefix cut at the payload cap is
 	// still a prefix of the cut payload, so the comparison holds for longer
 	// commands too.
-	maxExpectRunes = 2000
+	maxExpectRunes = pkg.CardPayloadLimit
 	// maxDetailRunes caps the compact-JSON fallback detail.
 	maxDetailRunes = 120
 
@@ -498,13 +499,22 @@ func isTerminal(reader io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-// expectPrefix returns "<tool>: <detail>", truncated to 200 runes, or "" when
-// toolName is empty.
+// expectPrefix returns "<tool>: <detail>", scrubbed and truncated the same way
+// the stored card payload is, or "" when toolName is empty.
+//
+// ⚠️ The stored payload is written by pkg/attnlog, which applies ScrubDetail
+// before cutting. Comparing a raw prefix against a scrubbed payload fails for
+// every credential-bearing command whose secret sits inside the compared
+// prefix — so the prefix is scrubbed here too. The scrub happens before the
+// cut, exactly as the writer does it.
 func expectPrefix(toolName string, toolInput json.RawMessage) string {
 	if toolName == "" {
 		return ""
 	}
-	return truncateRunes(toolName+": "+toolDetail(toolInput), maxExpectRunes)
+	return truncateRunes(
+		attnlog.ScrubDetail(toolName+": "+toolDetail(toolInput)),
+		maxExpectRunes,
+	)
 }
 
 // toolDetail returns the first present detail field, or compacted JSON.
