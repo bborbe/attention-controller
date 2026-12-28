@@ -732,10 +732,15 @@ func writePythonRune(buffer *strings.Builder, r rune) {
 }
 
 // pythonJSONNumber renders a JSON number as Python's `json.dumps` does: an
-// integer literal unchanged, a float in Python's shortest repr.
+// integer literal unchanged (Python parses it as an int — `-0` is `0`), a float
+// in Python's shortest repr (fixed notation while -4 <= exponent < 16,
+// scientific otherwise).
 func pythonJSONNumber(number json.Number) string {
 	raw := number.String()
 	if !strings.ContainsAny(raw, ".eE") {
+		if raw == "-0" {
+			return "0"
+		}
 		return raw
 	}
 	parsed, err := strconv.ParseFloat(raw, 64)
@@ -750,11 +755,61 @@ func pythonJSONNumber(number json.Number) string {
 	case math.IsInf(parsed, -1):
 		return "-Infinity"
 	}
-	text := strconv.FormatFloat(parsed, 'g', -1, 64)
-	if !strings.ContainsAny(text, ".eE") {
-		text += ".0"
+	return formatPythonFloat(parsed)
+}
+
+// formatPythonFloat renders a float the way Python's `repr` does: the shortest
+// round-trip digits, in fixed notation while the decimal exponent sits in
+// [-4, 16) and scientific notation otherwise, with `.0` kept on whole numbers.
+func formatPythonFloat(value float64) string {
+	scientific := strconv.FormatFloat(value, 'e', -1, 64)
+	mantissa, exponentText, found := strings.Cut(scientific, "e")
+	if !found {
+		return scientific
+	}
+	exponent, err := strconv.Atoi(exponentText)
+	if err != nil {
+		return scientific
+	}
+	negative := strings.HasPrefix(mantissa, "-")
+	digits := strings.Replace(strings.TrimPrefix(mantissa, "-"), ".", "", 1)
+	var text string
+	if exponent >= -4 && exponent < 16 {
+		text = formatPythonFixed(digits, exponent)
+	} else {
+		text = formatPythonScientific(digits, exponent)
+	}
+	if negative {
+		return "-" + text
 	}
 	return text
+}
+
+// formatPythonFixed renders shortest digits in Python's fixed float notation.
+func formatPythonFixed(digits string, exponent int) string {
+	if exponent < 0 {
+		return "0." + strings.Repeat("0", -exponent-1) + digits
+	}
+	if exponent+1 >= len(digits) {
+		return digits + strings.Repeat("0", exponent+1-len(digits)) + ".0"
+	}
+	return digits[:exponent+1] + "." + digits[exponent+1:]
+}
+
+// formatPythonScientific renders shortest digits in Python's scientific float
+// notation: one digit, then `.` and the rest when there are more digits, then
+// `e±NN`.
+func formatPythonScientific(digits string, exponent int) string {
+	mantissa := digits[:1]
+	if len(digits) > 1 {
+		mantissa += "." + digits[1:]
+	}
+	sign := "+"
+	if exponent < 0 {
+		sign = "-"
+		exponent = -exponent
+	}
+	return fmt.Sprintf("%se%s%02d", mantissa, sign, exponent)
 }
 
 // compactJSONForMatch renders a value the way the hook's compact JSON fallback

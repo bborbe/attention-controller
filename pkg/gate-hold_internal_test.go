@@ -247,6 +247,22 @@ var _ = Describe("GateWaiting and board answerability", func() {
 	})
 })
 
+var _ = Describe("gateCommandMatches", func() {
+	It("accepts the Python hook's json.dumps rendering of the input", func() {
+		Expect(gateCommandMatches(
+			`Skill: {"skill": "playwright-cli"}`,
+			json.RawMessage(`{"skill":"playwright-cli"}`),
+		)).To(BeTrue())
+	})
+
+	It("still accepts the Go hook's compact JSON rendering", func() {
+		Expect(gateCommandMatches(
+			`Skill: {"skill":"playwright-cli"}`,
+			json.RawMessage(`{"skill":"playwright-cli"}`),
+		)).To(BeTrue())
+	})
+})
+
 var _ = Describe("gateFullInputMatches", func() {
 	question := func(toolName, input string) *WrapperQuestion {
 		return &WrapperQuestion{
@@ -258,6 +274,13 @@ var _ = Describe("gateFullInputMatches", func() {
 	It("accepts the full input value equal to the stored detail", func() {
 		Expect(gateFullInputMatches(
 			"Bash: ls -la", question("Bash", `{"command":"ls -la","description":"list"}`),
+		)).To(BeTrue())
+	})
+
+	It("accepts the Python hook's json.dumps rendering of the input", func() {
+		Expect(gateFullInputMatches(
+			`Skill: {"skill": "playwright-cli"}`,
+			question("Skill", `{"skill":"playwright-cli"}`),
 		)).To(BeTrue())
 	})
 
@@ -397,6 +420,27 @@ var _ = Describe("toolInputSubjects", func() {
 		Expect(ok).To(BeTrue())
 		Expect(len([]rune(rendered))).To(Equal(pythonHookFallbackLimit))
 		Expect(rendered).To(HavePrefix(`{"x": "`))
+	})
+
+	It("renders numbers the way Python's json.dumps does", func() {
+		cases := []struct {
+			input string
+			want  string
+		}{
+			{`{"n":1000000.0}`, `{"n": 1000000.0}`},
+			{`{"n":1.5}`, `{"n": 1.5}`},
+			{`{"n":1e16}`, `{"n": 1e+16}`},
+			{`{"n":1e-5}`, `{"n": 1e-05}`},
+			{`{"n":0.0001}`, `{"n": 0.0001}`},
+			{`{"n":-0}`, `{"n": 0}`},
+			{`{"n":-0.0}`, `{"n": -0.0}`},
+			{`{"n":0.0}`, `{"n": 0.0}`},
+		}
+		for _, c := range cases {
+			rendered, ok := pythonHookJSON(json.RawMessage(c.input))
+			Expect(ok).To(BeTrue(), c.input)
+			Expect(rendered).To(Equal(c.want), c.input)
+		}
 	})
 })
 
