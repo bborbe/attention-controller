@@ -8,7 +8,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 * MINOR version when you add functionality in a backwards-compatible manner, and
 * PATCH version when you make backwards-compatible bug fixes.
 
-## Unreleased
+## v0.187.0
 
 - feat: **the session-ledger row carries the worker's resume configuration — `permission_mode`, `allowed_tools` and `model`.** `SessionLedgerEntry` gains the three fields (`omitempty`, so a row written before the fields existed stays distinguishable from a row that recorded a value) and `SessionLedgerPatch` accepts them through the existing merge; the supervisor writes `permission_mode` at spawn and patches it on every `set_agent_permission_mode` switch, and its resume path reads the row to start a resumed worker in its recorded configuration. Docs: `docs/session-ledger.md`. Change set: `pkg/session-ledger.go`, `pkg/session-ledger-resume-config_test.go`, `docs/session-ledger.md`, `CHANGELOG.md`. Task: ab798b29-9aa9-4401-8ce8-760eb54dc25d
 
