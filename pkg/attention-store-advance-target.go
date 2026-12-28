@@ -44,7 +44,18 @@ func (a *attentionStore) AdvanceTarget(
 			}
 			return errors.Wrap(ctx, err, "get item failed")
 		}
-		if item.State != OpenState || item.Target != from {
+		// ⚠️ An ANSWERED item is not escalated even while it is HELD: a `permission`
+		// card keeps `State == open` with `AnsweredAt` set until its answer is
+		// delivered, and climbing it rewrites the `target` AFTER the answer was
+		// recorded. Measured 2026-12-28: item 6090b897… was answered at
+		// `topic:Echo Sky Run` by the `supervisor` arm (a manager-tier card placed
+		// correctly), then the escalation job moved it `topic:Echo Sky Run → fleet`
+		// (09:49:45Z) and `fleet → operator` (09:59:55Z) while it stayed held, so
+		// the stored record read `target: operator` and the placement control
+		// counted a legitimate manager answer as a lower-tier answer to an
+		// operator item. An answer settles the question; who else would be asked
+		// is no longer a fact to rewrite.
+		if item.State != OpenState || item.Target != from || item.AnsweredAt != nil {
 			return nil
 		}
 		// ⚠️ **A TARGET NEVER DESCENDS, and the guard lives here rather than only in
