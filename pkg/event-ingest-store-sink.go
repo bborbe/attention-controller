@@ -1763,8 +1763,8 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 	if len(input) == 0 {
 		return true
 	}
-	subject, ok := toolInputSubject(input)
-	if !ok || subject == "" {
+	subjects := toolInputSubjects(input)
+	if len(subjects) == 0 {
 		return true
 	}
 	// The event's detail is `<tool>: <detail>`; the park's input carries the
@@ -1778,7 +1778,12 @@ func gateCommandMatches(detail string, input json.RawMessage) bool {
 		// whole command equals the cut text is a different call.
 		return false
 	}
-	return detailBody == attnlog.ScrubDetail(subject)
+	for _, subject := range subjects {
+		if detailBody == attnlog.ScrubDetail(subject) {
+			return true
+		}
+	}
+	return false
 }
 
 // gateAskTimeMatches reports whether the park was registered around the event's

@@ -8,7 +8,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -246,13 +249,14 @@ func fullDetailFromInput(
 	if record.Kind != "permission" || toolName == "" {
 		return "", false
 	}
-	subject, ok := toolInputSubject(input)
-	if !ok {
-		return "", false
+	for _, subject := range toolInputSubjects(input) {
+		if full, ok := attnlog.FullDetailForItem(
+			record.ItemID, record.SessionID, record.Kind, toolName+": "+subject,
+		); ok {
+			return full, true
+		}
 	}
-	return attnlog.FullDetailForItem(
-		record.ItemID, record.SessionID, record.Kind, toolName+": "+subject,
-	)
+	return "", false
 }
 
 // proveFullPayload carries the proven whole command to the permission-tier
@@ -434,11 +438,15 @@ func blockMatchesDetail(
 	if proven {
 		return full, true
 	}
-	subject, ok := toolInputSubject(block.input)
-	if !ok || cut || body != attnlog.ScrubDetail(subject) {
+	if cut {
 		return "", false
 	}
-	return "", true
+	for _, subject := range toolInputSubjects(block.input) {
+		if body == attnlog.ScrubDetail(subject) {
+			return "", true
+		}
+	}
+	return "", false
 }
 
 // completedBlockAtAsk reports whether a completed block's record timestamp sits
@@ -461,29 +469,395 @@ func splitDetailTool(detail string) (string, string, bool) {
 	return toolName, body, true
 }
 
-// toolInputSubject returns the value the hook's `toolDetail` renders for a tool
-// input, in the same key order the hook reads: command, file_path, path, url,
-// pattern, query, description, prompt — else the compact JSON of the input.
+// toolInputSubject returns the first rendering the hooks' `toolDetail` can
+// produce for a tool input — the Go hook's key order (command, file_path, path,
+// url, pattern, query, description, prompt), else the compact JSON of the input.
 func toolInputSubject(input json.RawMessage) (string, bool) {
-	if len(input) == 0 {
+	subjects := toolInputSubjects(input)
+	if len(subjects) == 0 {
 		return "", false
+	}
+	return subjects[0], true
+}
+
+// pythonHookFallbackLimit is how many characters the Python hook's
+// `tool_detail()` keeps of its `json.dumps(tool_input)` fallback.
+const pythonHookFallbackLimit = 120
+
+// toolInputSubjects returns every rendering the two hooks' `toolDetail` can
+// produce for a tool input, in the order the matcher prefers them:
+//   - the Go hook's key order: command, file_path, path, url, pattern, query,
+//     description, prompt — else compact JSON;
+//   - the Python hook's (`attention-log.py` `tool_detail()`) key order:
+//     command, description, file_path — else `json.dumps(input)` (default
+//     separators ", " / ": ", ASCII-escaped strings, input key order) when the
+//     whole rendering fits in 120 characters; a longer rendering is cut by the
+//     hook and is NOT accepted (see below).
+//
+// ⚠️ The PermissionRequest hook on the Mac is the Python one, so a fallback
+// detail (a tool with no command/description/file_path key — e.g. `Skill`)
+// arrives as `json.dumps(input)[:120]` — `{"skill": "playwright-cli"}`, with a
+// space after the colon — while the Go writer emits compact JSON
+// `{"skill":"playwright-cli"}`. Matching only one rendering left every
+// fallback-detail card with an empty `question_id` (4 mismatches in the
+// 2026-12-27/28 SC5 reading: `Skill: {"skill": "playwright-cli"}`).
+func toolInputSubjects(input json.RawMessage) []string {
+	if len(input) == 0 {
+		return nil
 	}
 	var value any
 	if err := json.Unmarshal(input, &value); err != nil {
-		return "", false
+		return nil
 	}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return compactJSONForMatch(value)
+	object, isObject := value.(map[string]any)
+	goKey, pythonKey := "", ""
+	if isObject {
+		goKey = firstStringValue(object, toolInputGoKeys)
+		pythonKey = firstStringValue(object, toolInputPythonKeys)
 	}
-	for _, key := range []string{
-		"command", "file_path", "path", "url", "pattern", "query", "description", "prompt",
-	} {
+	subjects := make([]string, 0, 2)
+	// Each hook renders ONE subject per input: its first priority key's value,
+	// else its JSON fallback. A fallback rendering is therefore never a
+	// candidate when that hook would have returned a key's value.
+	if goKey != "" {
+		addSubject(&subjects, goKey)
+	} else if compact, ok := compactJSONForMatch(value); ok {
+		addSubject(&subjects, compact)
+	}
+	// ⚠️ The Python rendering is accepted ONLY when it was not cut: the Python
+	// hook hashes the detail AFTER cutting it at 120 characters, so a cut detail
+	// is a prefix of every call sharing the first 120 characters — the hash proof
+	// and the string match would both bind a park to the wrong call. A card whose
+	// fallback detail was cut therefore stays without an id (fail-closed, as
+	// before this change).
+	if pythonKey != "" {
+		addSubject(&subjects, pythonKey)
+	} else if python, ok := pythonHookJSONFull(input); ok &&
+		len([]rune(python)) <= pythonHookFallbackLimit {
+		addSubject(&subjects, python)
+	}
+	return subjects
+}
+
+// addSubject appends a non-empty rendering not already in the list.
+func addSubject(subjects *[]string, text string) {
+	if text == "" || containsString(*subjects, text) {
+		return
+	}
+	*subjects = append(*subjects, text)
+}
+
+// toolInputGoKeys is the Go hook's `toolDetail` key priority.
+var toolInputGoKeys = []string{
+	"command", "file_path", "path", "url", "pattern", "query", "description", "prompt",
+}
+
+// toolInputPythonKeys is the Python hook's `tool_detail()` key priority.
+var toolInputPythonKeys = []string{"command", "description", "file_path"}
+
+// firstStringValue returns the first non-empty string value among the keys, in
+// order.
+func firstStringValue(object map[string]any, keys []string) string {
+	for _, key := range keys {
 		if text, ok := object[key].(string); ok && text != "" {
-			return text, true
+			return text
 		}
 	}
-	return compactJSONForMatch(object)
+	return ""
+}
+
+// pythonHookJSON renders a tool input the way the Python hook's
+// `json.dumps(tool_input)[:120]` does: default separators `, ` and `: `,
+// ASCII-escaped strings, the input's own key order, cut at 120 characters.
+func pythonHookJSON(input json.RawMessage) (string, bool) {
+	full, ok := pythonHookJSONFull(input)
+	if !ok {
+		return "", false
+	}
+	runes := []rune(full)
+	if len(runes) > pythonHookFallbackLimit {
+		runes = runes[:pythonHookFallbackLimit]
+	}
+	return string(runes), true
+}
+
+// pythonHookJSONFull renders a tool input the way Python's `json.dumps` does,
+// uncut — the whole rendering a 120-character-cut detail was taken from.
+func pythonHookJSONFull(input json.RawMessage) (string, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.UseNumber()
+	value, ok := decodeOrderedJSON(decoder)
+	if !ok {
+		return "", false
+	}
+	var buffer strings.Builder
+	if !writePythonJSON(&buffer, value) {
+		return "", false
+	}
+	return buffer.String(), true
+}
+
+// orderedJSONMember is one key/value pair of an order-preserving JSON object.
+type orderedJSONMember struct {
+	key   string
+	value any
+}
+
+// orderedJSONObject is a JSON object that keeps its own key order.
+type orderedJSONObject []orderedJSONMember
+
+// decodeOrderedJSON decodes one JSON value while keeping object key order.
+func decodeOrderedJSON(decoder *json.Decoder) (any, bool) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, false
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return token, true
+	}
+	switch delim {
+	case '{':
+		return decodeOrderedObject(decoder)
+	case '[':
+		return decodeOrderedArray(decoder)
+	}
+	return nil, false
+}
+
+// decodeOrderedObject decodes an object whose opening brace is already read.
+func decodeOrderedObject(decoder *json.Decoder) (any, bool) {
+	object := orderedJSONObject{}
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return nil, false
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, false
+		}
+		value, ok := decodeOrderedJSON(decoder)
+		if !ok {
+			return nil, false
+		}
+		// Python's `json.loads` collapses duplicate keys: the first position
+		// stays, the last value wins.
+		replaced := false
+		for i := range object {
+			if object[i].key == key {
+				object[i].value = value
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			object = append(object, orderedJSONMember{key: key, value: value})
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, false
+	}
+	return object, true
+}
+
+// decodeOrderedArray decodes an array whose opening bracket is already read.
+func decodeOrderedArray(decoder *json.Decoder) (any, bool) {
+	array := make([]any, 0)
+	for decoder.More() {
+		value, ok := decodeOrderedJSON(decoder)
+		if !ok {
+			return nil, false
+		}
+		array = append(array, value)
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, false
+	}
+	return array, true
+}
+
+// writePythonJSON writes one decoded value in Python's `json.dumps` default
+// formatting.
+func writePythonJSON(buffer *strings.Builder, value any) bool {
+	switch v := value.(type) {
+	case nil:
+		buffer.WriteString("null")
+	case bool:
+		if v {
+			buffer.WriteString("true")
+		} else {
+			buffer.WriteString("false")
+		}
+	case string:
+		buffer.WriteString(pythonJSONString(v))
+	case json.Number:
+		buffer.WriteString(pythonJSONNumber(v))
+	case []any:
+		return writePythonArray(buffer, v)
+	case orderedJSONObject:
+		return writePythonObject(buffer, v)
+	default:
+		return false
+	}
+	return true
+}
+
+// writePythonArray writes a JSON array in Python's default formatting.
+func writePythonArray(buffer *strings.Builder, array []any) bool {
+	buffer.WriteByte('[')
+	for i, item := range array {
+		if i > 0 {
+			buffer.WriteString(", ")
+		}
+		if !writePythonJSON(buffer, item) {
+			return false
+		}
+	}
+	buffer.WriteByte(']')
+	return true
+}
+
+// writePythonObject writes a JSON object in Python's default formatting.
+func writePythonObject(buffer *strings.Builder, object orderedJSONObject) bool {
+	buffer.WriteByte('{')
+	for i, member := range object {
+		if i > 0 {
+			buffer.WriteString(", ")
+		}
+		buffer.WriteString(pythonJSONString(member.key))
+		buffer.WriteString(": ")
+		if !writePythonJSON(buffer, member.value) {
+			return false
+		}
+	}
+	buffer.WriteByte('}')
+	return true
+}
+
+// pythonJSONString renders a string as Python's `json.dumps` does with
+// `ensure_ascii=True`: control characters and every non-ASCII rune escaped,
+// astral runes as a surrogate pair.
+func pythonJSONString(text string) string {
+	var buffer strings.Builder
+	buffer.WriteByte('"')
+	for _, r := range text {
+		writePythonRune(&buffer, r)
+	}
+	buffer.WriteByte('"')
+	return buffer.String()
+}
+
+// writePythonRune writes one rune escaped the way Python's `json.dumps` does
+// with `ensure_ascii=True`.
+func writePythonRune(buffer *strings.Builder, r rune) {
+	switch r {
+	case '"':
+		buffer.WriteString(`\"`)
+	case '\\':
+		buffer.WriteString(`\\`)
+	case '\b':
+		buffer.WriteString(`\b`)
+	case '\f':
+		buffer.WriteString(`\f`)
+	case '\n':
+		buffer.WriteString(`\n`)
+	case '\r':
+		buffer.WriteString(`\r`)
+	case '\t':
+		buffer.WriteString(`\t`)
+	default:
+		switch {
+		case r >= 0x20 && r < 0x7f:
+			buffer.WriteRune(r)
+		case r <= 0xffff:
+			fmt.Fprintf(buffer, `\u%04x`, r)
+		default:
+			r -= 0x10000
+			fmt.Fprintf(buffer, `\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+		}
+	}
+}
+
+// pythonJSONNumber renders a JSON number as Python's `json.dumps` does: an
+// integer literal unchanged (Python parses it as an int — `-0` is `0`), a float
+// in Python's shortest repr (fixed notation while -4 <= exponent < 16,
+// scientific otherwise).
+func pythonJSONNumber(number json.Number) string {
+	raw := number.String()
+	if !strings.ContainsAny(raw, ".eE") {
+		if raw == "-0" {
+			return "0"
+		}
+		return raw
+	}
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return raw
+	}
+	switch {
+	case math.IsNaN(parsed):
+		return "NaN"
+	case math.IsInf(parsed, 1):
+		return "Infinity"
+	case math.IsInf(parsed, -1):
+		return "-Infinity"
+	}
+	return formatPythonFloat(parsed)
+}
+
+// formatPythonFloat renders a float the way Python's `repr` does: the shortest
+// round-trip digits, in fixed notation while the decimal exponent sits in
+// [-4, 16) and scientific notation otherwise, with `.0` kept on whole numbers.
+func formatPythonFloat(value float64) string {
+	scientific := strconv.FormatFloat(value, 'e', -1, 64)
+	mantissa, exponentText, found := strings.Cut(scientific, "e")
+	if !found {
+		return scientific
+	}
+	exponent, err := strconv.Atoi(exponentText)
+	if err != nil {
+		return scientific
+	}
+	negative := strings.HasPrefix(mantissa, "-")
+	digits := strings.Replace(strings.TrimPrefix(mantissa, "-"), ".", "", 1)
+	var text string
+	if exponent >= -4 && exponent < 16 {
+		text = formatPythonFixed(digits, exponent)
+	} else {
+		text = formatPythonScientific(digits, exponent)
+	}
+	if negative {
+		return "-" + text
+	}
+	return text
+}
+
+// formatPythonFixed renders shortest digits in Python's fixed float notation.
+func formatPythonFixed(digits string, exponent int) string {
+	if exponent < 0 {
+		return "0." + strings.Repeat("0", -exponent-1) + digits
+	}
+	if exponent+1 >= len(digits) {
+		return digits + strings.Repeat("0", exponent+1-len(digits)) + ".0"
+	}
+	return digits[:exponent+1] + "." + digits[exponent+1:]
+}
+
+// formatPythonScientific renders shortest digits in Python's scientific float
+// notation: one digit, then `.` and the rest when there are more digits, then
+// `e±NN`.
+func formatPythonScientific(digits string, exponent int) string {
+	mantissa := digits[:1]
+	if len(digits) > 1 {
+		mantissa += "." + digits[1:]
+	}
+	sign := "+"
+	if exponent < 0 {
+		sign = "-"
+		exponent = -exponent
+	}
+	return fmt.Sprintf("%se%s%02d", mantissa, sign, exponent)
 }
 
 // compactJSONForMatch renders a value the way the hook's compact JSON fallback
@@ -599,15 +973,16 @@ func gateHeldCardMatches(item Item, question *WrapperQuestion) bool {
 	if question == nil || question.ToolName == "" {
 		return false
 	}
-	subject, ok := toolInputSubject(question.Input)
-	if !ok {
-		return false
+	for _, subject := range toolInputSubjects(question.Input) {
+		raw := question.ToolName + ": " + subject
+		full, proven := attnlog.FullDetailForItem(
+			string(item.DedupKey), string(item.ProducerID), "permission", raw,
+		)
+		if proven && full == raw {
+			return true
+		}
 	}
-	raw := question.ToolName + ": " + subject
-	full, proven := attnlog.FullDetailForItem(
-		string(item.DedupKey), string(item.ProducerID), "permission", raw,
-	)
-	return proven && full == raw
+	return false
 }
 
 // gateFullInputMatches reports whether the park is provably the call the card's
@@ -630,11 +1005,12 @@ func gateFullInputMatches(payload string, question *WrapperQuestion) bool {
 		return false
 	}
 	body := strings.TrimPrefix(payload, prefix)
-	subject, ok := toolInputSubject(question.Input)
-	if !ok {
-		return false
-	}
 	// Raw equality: the stored detail was redacted by the hook, so a
 	// credential-bearing command differs from the raw input and is refused.
-	return body == subject
+	for _, subject := range toolInputSubjects(question.Input) {
+		if body == subject {
+			return true
+		}
+	}
+	return false
 }

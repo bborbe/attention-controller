@@ -246,6 +246,21 @@ carries its `tool_result`, so a completed block is accepted when its own record 
 the ask window (`[ask − gateAskLag, ask + gateAskSkew]`). Only one matching block is accepted; zero
 or an ambiguity leaves the id empty and the card `gate_held`.
 
+The detail body is matched against the rendering each hook produces for the block's input: the Go
+hook's first priority key value (`command`, `file_path`, `path`, `url`, `pattern`, `query`,
+`description`, `prompt`), else compact JSON; the Python hook's (`attention-log.py`
+`tool_detail()`) first priority key value (`command`, `description`, `file_path`), else
+`json.dumps(input)` — default separators (`, ` / `: `), ASCII-escaped strings, input key order.
+A hook's fallback is a candidate only when no priority key gives a value, as in the hook itself.
+The PermissionRequest hook on the Mac is the Python one, so a fallback detail (a tool with none of
+those keys — e.g. `Skill`) arrives as `{"skill": "playwright-cli"}` with a space after the colon;
+matching only compact JSON left every such card with an empty `question_id` (4 mismatches in the
+2026-12-27/28 SC5 reading). The Python fallback is accepted only when the whole `json.dumps` fits
+in 120 characters: the Python hook hashes the detail after cutting it, so a cut detail is a prefix
+of every call sharing the first 120 characters and both the string match and the event-id hash
+proof would bind a park to the wrong call. A card whose Python fallback detail was cut therefore
+stays without a `question_id`, as before this change.
+
 Two cases widen that lookup without loosening the join. **A failed wrapper probe is not evidence
 of a tab session:** when the probe returned no mode, the session record's `session_type` decides —
 a `headless` record runs the transcript lookup, a `tab` record never does (a declared
