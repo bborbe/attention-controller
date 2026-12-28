@@ -274,6 +274,41 @@ var _ = Describe("gateCommandMatches", func() {
 	})
 })
 
+var _ = Describe("gateHeldCardMatches", func() {
+	const sessionID = "11111111-2222-3333-4444-555555555555"
+
+	It("proves a Python-format detail by the event id", func() {
+		raw := `Skill: {"skill": "playwright-cli"}`
+		item := Item{
+			DedupKey:   DedupKey(attnlog.EventItemID(sessionID, "permission", raw)),
+			ProducerID: ProducerID(sessionID),
+			Payload:    Payload("other payload"),
+		}
+		question := &WrapperQuestion{
+			ToolName: "Skill",
+			Input:    json.RawMessage(`{"skill":"playwright-cli"}`),
+		}
+		Expect(gateHeldCardMatches(item, question)).To(BeTrue())
+	})
+
+	It("refuses a cut Python fallback detail", func() {
+		long := `{"x":"` + strings.Repeat("a", 200) + `"}`
+		cut, ok := pythonHookJSON(json.RawMessage(long))
+		Expect(ok).To(BeTrue())
+		raw := "Custom: " + cut
+		item := Item{
+			DedupKey:   DedupKey(attnlog.EventItemID(sessionID, "permission", raw)),
+			ProducerID: ProducerID(sessionID),
+			Payload:    Payload("other payload"),
+		}
+		question := &WrapperQuestion{
+			ToolName: "Custom",
+			Input:    json.RawMessage(long),
+		}
+		Expect(gateHeldCardMatches(item, question)).To(BeFalse())
+	})
+})
+
 var _ = Describe("gateParkMatches with long Python-fallback details", func() {
 	const sessionID = "11111111-2222-3333-4444-555555555555"
 
@@ -341,6 +376,13 @@ var _ = Describe("gateFullInputMatches", func() {
 			`Skill: {"skill": "playwright-cli"}`,
 			question("Skill", `{"skill":"playwright-cli"}`),
 		)).To(BeTrue())
+	})
+
+	It("refuses a cut Python fallback detail", func() {
+		long := `{"x":"` + strings.Repeat("a", 200) + `"}`
+		cut, ok := pythonHookJSON(json.RawMessage(long))
+		Expect(ok).To(BeTrue())
+		Expect(gateFullInputMatches("Custom: "+cut, question("Custom", long))).To(BeFalse())
 	})
 
 	It("refuses a mismatched input", func() {
@@ -459,6 +501,15 @@ var _ = Describe("toolInputSubjects", func() {
 		subjects := toolInputSubjects(json.RawMessage(`{"skill":"playwright-cli"}`))
 		Expect(subjects).To(ContainElement(`{"skill":"playwright-cli"}`))
 		Expect(subjects).To(ContainElement(`{"skill": "playwright-cli"}`))
+	})
+
+	It("adds no fallback rendering when a hook priority key gives a value", func() {
+		Expect(toolInputSubjects(json.RawMessage(`{"command":"ls -la","description":"list"}`))).
+			To(Equal([]string{"ls -la"}))
+		Expect(toolInputSubjects(json.RawMessage(`{"description":"d","prompt":"pr"}`))).
+			To(Equal([]string{"d"}))
+		Expect(toolInputSubjects(json.RawMessage(`{"path":"/b"}`))).
+			To(Equal([]string{"/b", `{"path": "/b"}`}))
 	})
 
 	It("keeps the input's key order in the Python rendering", func() {

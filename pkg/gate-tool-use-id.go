@@ -509,19 +509,20 @@ func toolInputSubjects(input json.RawMessage) []string {
 	if err := json.Unmarshal(input, &value); err != nil {
 		return nil
 	}
-	subjects := make([]string, 0, 4)
-	add := func(text string) {
-		if text == "" || containsString(subjects, text) {
-			return
-		}
-		subjects = append(subjects, text)
+	object, isObject := value.(map[string]any)
+	goKey, pythonKey := "", ""
+	if isObject {
+		goKey = firstStringValue(object, toolInputGoKeys)
+		pythonKey = firstStringValue(object, toolInputPythonKeys)
 	}
-	if object, ok := value.(map[string]any); ok {
-		add(firstStringValue(object, toolInputGoKeys))
-		add(firstStringValue(object, toolInputPythonKeys))
-	}
-	if compact, ok := compactJSONForMatch(value); ok {
-		add(compact)
+	subjects := make([]string, 0, 2)
+	// Each hook renders ONE subject per input: its first priority key's value,
+	// else its JSON fallback. A fallback rendering is therefore never a
+	// candidate when that hook would have returned a key's value.
+	if goKey != "" {
+		addSubject(&subjects, goKey)
+	} else if compact, ok := compactJSONForMatch(value); ok {
+		addSubject(&subjects, compact)
 	}
 	// ⚠️ The Python rendering is accepted ONLY when it was not cut: the Python
 	// hook hashes the detail AFTER cutting it at 120 characters, so a cut detail
@@ -529,11 +530,21 @@ func toolInputSubjects(input json.RawMessage) []string {
 	// and the string match would both bind a park to the wrong call. A card whose
 	// fallback detail was cut therefore stays without an id (fail-closed, as
 	// before this change).
-	if python, ok := pythonHookJSONFull(input); ok &&
+	if pythonKey != "" {
+		addSubject(&subjects, pythonKey)
+	} else if python, ok := pythonHookJSONFull(input); ok &&
 		len([]rune(python)) <= pythonHookFallbackLimit {
-		add(python)
+		addSubject(&subjects, python)
 	}
 	return subjects
+}
+
+// addSubject appends a non-empty rendering not already in the list.
+func addSubject(subjects *[]string, text string) {
+	if text == "" || containsString(*subjects, text) {
+		return
+	}
+	*subjects = append(*subjects, text)
 }
 
 // toolInputGoKeys is the Go hook's `toolDetail` key priority.
