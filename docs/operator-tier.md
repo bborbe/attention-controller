@@ -172,6 +172,18 @@ the fleet, fleet → the operator) and stores that rung's `escalate_at`. `ownerT
 returning the manager's own tier, because the wake pass's `ownsTier` reads it; only the
 stored target moves.
 
+## An answered card is never escalated
+
+A `permission` card keeps `state: open` with `answered_at` set until its answer is delivered
+(the hold), so the escalation job's open-item read still sees it. Escalating it rewrote
+`target` AFTER the answer — measured 2026-12-28 on item `6090b897…`: answered at
+`topic:Echo Sky Run` by the `supervisor` arm, then climbed `topic:Echo Sky Run → fleet →
+operator` while held, so the stored record read `target: operator` and the placement
+control counted a legitimate manager answer as a lower-tier answer to an operator item.
+`AdvanceTarget` now returns `false` for an item with `answered_at` set, and `EscalateOnce`
+skips it; a re-push already leaves a held card alone (`updateExistingIfLive`), so escalation
+was the only writer that could relabel an answered card's target.
+
 ## How the answerer's identity is derived
 
 An arm is a declaration. Until 2026-12-09 the controller took it at face value: the
