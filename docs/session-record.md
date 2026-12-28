@@ -16,8 +16,8 @@ event ingest; `activity` is `generating` headless and `busy` on a tab; `role` is
 question has three ids. A reader that picks the wrong home answers the wrong question
 confidently — that is the defect this store removes.
 
-Code references were re-read on 2026-12-17 at `bborbe/attention-controller@1d371244` (release
-`v0.165.12`) and `bborbe/claude-supervisor@21bb33c5` (release `v0.523.0`). ⚠️
+Code references were re-read on 2026-12-28 at `bborbe/attention-controller@f338e1a7` (release
+`v0.186.0`) and `bborbe/claude-supervisor@dc73f99a` (release `v0.603.3`). ⚠️
 **`bborbe/claude-wrapper` was archived on 2026-12-08 and its Go source moved to
 `bborbe/claude-supervisor`**, which is what the `CS/` prefix below names. Where this page and the
 code disagree, the code wins and the disagreement is a finding to report — see *Known
@@ -32,7 +32,7 @@ absent from the wire, never a zero value standing in for one.
 |---|---|---|---|
 | `session_id` | The session's own `CLAUDE_CODE_SESSION_ID` (UUID). Shape-validated — it is the record key and becomes a store key, so `..` and separators are refused. | `Session.ID` (`CS/pkg/session.go`) | The registry entry's session id the tab writer adopted (`CS/pkg/tab_record_writer.go` `adopt`) |
 | `role` | `worker`, `manager` | `Session.Role` → `ObservedRoleFor` (`CS/pkg/session_record_writer.go`) | A goal/topic page stamp or fleet-manager registration, else the spawn call's own record (`CS/pkg/tab_spawn_directory.go`), else the spawn ledger's role (`CS/pkg/tab_record_writer.go` `resolveTabIdentity`); a hand-opened tab is `worker` |
-| `owner` | `goal:<title>`, `topic:<title>`, `fleet`, `operator` | `ObservedRecord.Owner`, resolved at spawn by `SessionOwnerResolver` (`CS/pkg/session_owner.go`): goal/topic page stamp, task goal, worker-manager registration, spawn-ledger spawner chain, else `fleet` | `ObservedRecord.Owner` from `TabSpawnDirectory` (open endpoint: `goal:<subject>`/`topic:<subject>` for manager tabs, `operator` for human tabs), else the spawn ledger, else a goal/topic page stamp or fleet-manager registration; a hand-opened tab is `operator` (`CS/pkg/tab_record_writer.go` `resolveTabIdentity`) |
+| `owner` | `goal:<title>`, `topic:<title>`, `fleet`, `operator` | `ObservedRecord.Owner`, resolved at spawn by `SessionOwnerResolver` (`CS/pkg/session_owner.go`): task goal, goal/topic page stamp, worker-manager registration, spawn-ledger spawner chain, else `fleet` | `ObservedRecord.Owner` resolved by `resolveTabIdentity` (`CS/pkg/tab_record_writer.go`): a goal/topic page stamp or fleet-manager registration (`ManagerOwner`), else the spawn call's own record (`TabSpawnDirectory`; open endpoint: `goal:<subject>`/`topic:<subject>` for manager tabs, `operator` for human tabs), else the spawn ledger's row (`human` → `operator`, else the `OwnerResolver`), else a hand-opened tab is `operator` |
 | `task` | A vault task title, or empty. Paired with `vault`: both empty or both set. | **`open`** — `buildObservedRecord` is called with an empty task (`CS/pkg/session_record_writer.go` `publishRecord`) | **`open`** — the tab writer posts no `task` |
 | `vault` | A registered vault name, or empty. Paired with `task`. | **`open`** — posted empty with `task` (`CS/pkg/session_record_writer.go` `publishRecord`) | **`open`** — the tab writer posts no `vault` |
 | `session_type` | `headless`, `tab` | `ObservedSessionTypeFor(Session.Mode)` (`CS/pkg/session_record_writer.go`) | `ObservedSessionTypeFor("tab")` (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
@@ -48,7 +48,7 @@ absent from the wire, never a zero value standing in for one.
 | `closed.by` | An action id, `pane`, `moved-on`, `replaced`, `exit`, or — headless — the close path that fired: `answer`, `forget`, `rejected` | The close path: `answer`, `forget`, `rejected`, `replaced`, `exit` (`CS/pkg/session_record_writer.go`) | The close line's event mapped to `pane`, `moved-on`, `replaced`, `exit` (`CS/pkg/tab_record.go` `tabClosedByFor`) |
 | `closed.evidence` | A transcript offset or a tool result; for a `closer`, the transcript entry that started the next turn | **`open`** — no code reads the tool result after an answer (`CS/pkg/supervisor.go`), so the field is left empty | **`open`** — the tab writer posts no evidence (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) |
 | `composer` | `empty`, `has-text`, `dialog`, `unknown`. Tabs only; absent for a headless session. | n/a — no pane | **`open`** — no writer posts `composer` today (`CS/pkg/tab_record.go` `BuildTabObservedRecord`); the pane read at delivery time is the tab writer's input only (`AC/pkg/pane-text-writer.go`). See *Open Questions → attention-controller* |
-| `transcript_offset` | How far the writer has read the transcript, in bytes | **`open`** — no writer posts `transcript_offset` (`CS/pkg/session_record_writer.go` `ObservedRecord`) | **`open`** — no offset is stored today (`AC/pkg/transcript-reader.go`). See *Open Questions → claude-supervisor* |
+| `transcript_offset` | How far the writer has read the transcript, in bytes | **`open`** — no writer posts `transcript_offset` (`CS/pkg/session_record_writer.go` `ObservedRecord`) | **`open`** — no offset is stored today (`AC/pkg/transcript-reader.go`) |
 | `observed_at` | RFC3339, **stamped by the store** from its own clock on every accepted observed write | The store stamps it (`AC/pkg/session-record-store.go` `WriteObserved`) | The store stamps it |
 
 ### Two values the record never carries
@@ -120,11 +120,13 @@ once the session leaves the registry.
 
 ### Freshness
 
-- **The writer posts on every event.** The tab arm also re-posts an unchanged record every 30 s
-  (`CS/pkg/tab_record_writer.go` `DefaultTabRepostInterval`) — a live idle tab fires no hook at
-  all, so the timer is what keeps it inside the window. The headless arm has no timer: it posts
-  on each event the child's stream emits (`CS/pkg/session_record_writer.go` `publishRecord`), so
-  a silent headless child is refreshed only by its next event.
+- **The writer posts on every event, and re-posts an unchanged record every 30 s on both arms.**
+  The tab arm re-posts every 30 s (`CS/pkg/tab_record_writer.go` `DefaultTabRepostInterval`) — a
+  live idle tab fires no hook at all, so the timer is what keeps it inside the window. The
+  headless arm re-posts every 30 s too (`CS/pkg/session_record_writer.go`
+  `headlessRecordRepostInterval`, `publishRecordForced`); its per-event post (`publishRecord`)
+  queues only a changed record, so the timer is what keeps a quiet headless child inside the
+  window.
 - **A heartbeat-only session's record is re-posted every heartbeat round** — the poster's
   `DefaultHeartbeatInterval` (30 s) — beside the heartbeat row it stamps, so the record stays
   inside the window for as long as the session is live.
@@ -283,7 +285,8 @@ already-answered ask.
 ⚠️ **The card is closed by the controller; the question is not.** A `question-reconcile` job
 (15 s backstop) reads the board once per pass and closes, with a recorded `close_reason`, any open
 card whose `QuestionID` is not its session record's open question: `question_closed` when the
-record names it as the last one closed, `not_open_question` when the record has moved on. This is
+record names it as the last one closed, `moved_on` when the record closes it `moved-on`,
+`not_open_question` when the record has moved on to a newer question. This is
 a producer-side withdrawal of the card, not a statement about the question — the session side
 remains the only closer of a question. An empty id, a missing record, a stale record, and a card
 younger than the record's own freshness window are each left alone: absence is not a
@@ -327,7 +330,7 @@ differences*.
 session-side close event for a closer today; the next turn is the only evidence — and only a turn
 the operator started. A machine message that starts a turn leaves the closer open
 (`CS/pkg/tab_record.go` `ReadTabQuestionState`, `CS/pkg/tab_record_turn.go`
-`TabTurnIsMachineMessage`). A reader that needs "is this closer still open" reads it as open until
+`IsMachineMessagePrompt`). A reader that needs "is this closer still open" reads it as open until
 the next operator turn starts. See *Open Questions → claude-supervisor*.
 
 ## The mapping from today's stores
@@ -340,7 +343,7 @@ needs.
 |---|---|---|---|---|---|---|
 | `session_id` | `session_id` | `session_id` | `session_id` in the file path | `session_id` | `Session.ID` | none |
 | `role` | none | `role` | none | producer kind | `Session.Role` | `agent` → `worker`; `human` → `worker` + `owner: operator`; `manager` unchanged |
-| `owner` | none | none | none | `target` (resolved at push) | the spawn's resolved owner (headless); the `OwnerResolver` (tab) | the item's `target` is a resolved tier, not an owner; the record's `owner` is the spawn's owner for a headless child (`CS/pkg/supervisor.go` `resolveSpawnOwner`) and the `OwnerResolver`'s for a tab (`CS/pkg/tab_record_writer.go`) |
+| `owner` | none | none | none | `target` (resolved at push) | the spawn's resolved owner (headless); the `OwnerResolver` (tab) | the item's `target` is a resolved tier, not an owner; the record's `owner` is the spawn's owner for a headless child (`CS/pkg/session_owner.go` `resolveSpawnOwner`) and the `OwnerResolver`'s for a tab (`CS/pkg/tab_record_writer.go`) |
 | `task`, `vault` | `task`, `vault` | `task`, `vault` | none | none | `SessionRecord.Vault` | none; both empty or both set |
 | `session_type` | none | `mode` | none | none | `Session.Mode` | `interactive` → `tab`; `headless` unchanged |
 | `location` | `location` | `pane_id` | none | none | none | heartbeat `local`/`pod` → `location.host`; ledger `pane_id` → `location.pane` |
@@ -368,8 +371,8 @@ needs.
 
 ## Known differences
 
-The contract's intended source and the shipped writers, at `bborbe/attention-controller@141ee6da`
-(release `v0.183.0`) and `bborbe/claude-supervisor@22022f7bd` (release `v0.601.1`):
+The contract's intended source and the shipped writers, at `bborbe/attention-controller@f338e1a7`
+(release `v0.186.0`) and `bborbe/claude-supervisor@dc73f99a` (release `v0.603.3`):
 
 - `task`, `vault`, `location`, `composer` and `transcript_offset` are accepted by the store and
   defined by the contract, but no writer posts them: the headless writer fills the record with
@@ -377,10 +380,11 @@ The contract's intended source and the shipped writers, at `bborbe/attention-con
   and `vault` empty, and the tab arm (`CS/pkg/tab_record.go` `BuildTabObservedRecord`) posts
   none of them either.
 - `owner` is posted by both arms: a headless child from its spawn's resolved owner
-  (`CS/pkg/supervisor.go` `resolveSpawnOwner` → `Session.Owner`), and a tab from the spawn
-  call's own record (`CS/pkg/tab_spawn_directory.go`), the spawn ledger, or a goal/topic page
-  stamp or fleet-manager registration (`CS/pkg/tab_record_writer.go` `resolveTabIdentity`,
-  `CS/pkg/session_owner.go` `ResolveOwner`); a hand-opened tab is `operator`.
+  (`CS/pkg/session_owner.go` `resolveSpawnOwner` → `Session.Owner`), and a tab from a
+  goal/topic page stamp or fleet-manager registration, else the spawn call's own record
+  (`CS/pkg/tab_spawn_directory.go`), else the spawn ledger (`CS/pkg/tab_record_writer.go`
+  `resolveTabIdentity`, `CS/pkg/session_owner.go` `ResolveOwner`); a hand-opened tab is
+  `operator`.
 - `role` is posted by both arms: a headless child from its spawn's role, and a tab from a
   goal/topic page stamp or fleet-manager registration, else the spawn call's own record, else
   the spawn ledger's row when it has one (`CS/pkg/tab_record_writer.go` `resolveTabIdentity` →
@@ -458,9 +462,10 @@ written; each blocks a reader relying on that field without a fallback.
    `attention-log-event` records the question and its close — and the daemon reads those
    per-session files and posts the record, exactly as it posts a headless child's from that
    child's event stream. The daemon's tab arm re-posts every 30 s when the files are unchanged,
-   which is what keeps an idle tab inside the 60 s window; it also polls the files every 500 ms so
-   an event lands inside 2 s. The heartbeat poster stops stamping an interactive tab, so the
-   constant `idle` row is no longer a second answer. A tab the daemon did not spawn is bound a
+   which is what keeps an idle tab inside the 60 s window; it also polls the files every second
+   (`CS/pkg/tab_record_writer.go` `DefaultTabPollInterval`) so an event lands inside 2 s. The
+   heartbeat poster stops stamping an interactive tab, so the constant `idle` row is no longer a
+   second answer. A tab the daemon did not spawn is bound a
    token through `POST /api/1.0/attention-child-token`, for which the daemon already holds the
    credential. *Decided 2026-12-13.*
 6. **Which hook writes the event-log lines a headless child's record is built from?** Ingest turns
