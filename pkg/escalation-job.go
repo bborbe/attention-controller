@@ -91,6 +91,14 @@ func (j *escalationJob) EscalateOnce(ctx context.Context) error {
 		if item.EscalateAt == nil || item.EscalateAt.Time().After(now.Time()) {
 			continue
 		}
+		// An answered card is settled — a held `permission` answer still reads
+		// `open`, but climbing it would rewrite the target AFTER the answer and
+		// misattribute the answer to a higher tier (measured 2026-12-28: item
+		// 6090b897…). The store refuses the move too; skipping here keeps the
+		// pass from logging a move it was never going to make.
+		if item.AnsweredAt != nil {
+			continue
+		}
 		next, ok := nextTarget(item.Target, j.scope)
 		if !ok {
 			// The operator is terminal: nothing climbs past it. Clear the

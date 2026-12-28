@@ -51,6 +51,9 @@ var _ = Describe("EscalationJob", func() {
 			pkg.WithOwnerTier(fakeOwnerTier{targets: map[string]pkg.Target{
 				"w-1": pkg.Target("goal:G"),
 			}}),
+			// A permission card reaches its structural owner only on a
+			// manager-tier verdict, so the held-answer spec below needs one.
+			pkg.WithPermissionTier(managerTier()),
 		)
 		job = pkg.NewEscalationJob(store, scope, clock)
 
@@ -130,5 +133,58 @@ var _ = Describe("EscalationJob", func() {
 		Expect(err).To(BeNil())
 		Expect(moved).To(BeFalse())
 		Expect(current().Target).To(Equal(pkg.Target("goal:G")))
+	})
+
+	It("never escalates an answered card while its answer is held", func() {
+		// Regression for 2026-12-28 item 6090b897…: a permission card stays
+		// `open` with `answered_at` set until its answer is delivered (the hold),
+		// so the escalation job climbed an already-answered card topic → fleet →
+		// operator and rewrote its target AFTER the answer — the placement
+		// control then counted a legitimate manager answer as a lower-tier answer
+		// to an operator item.
+		perm, err := store.Push(ctx, pkg.PushRequest{
+			ProducerID:      "w-1",
+			ProducerKind:    pkg.SessionProducerKind,
+			LivenessRef:     "session:w-1",
+			DedupKey:        "gate-perm",
+			InterruptClass:  "permission",
+			Payload:         "Bash: ls",
+			AnswerMechanism: pkg.PermissionAnswerMechanism,
+		})
+		Expect(err).To(BeNil())
+		Expect(perm.Target).To(Equal(pkg.Target("goal:G")))
+
+		answered, err := store.Answer(
+			ctx, perm.ItemID, "manager", "", pkg.AllowDecision, nil, nil, nil,
+		)
+		Expect(err).To(BeNil())
+		Expect(answered.AnsweredAt).ToNot(BeNil(), "a permission answer is HELD")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		advance(pkg.GoalTierWindow)
+		Expect(job.EscalateOnce(ctx)).To(Succeed())
+
+		got, err := store.Get(ctx, perm.ItemID)
+		Expect(err).To(BeNil())
+		Expect(got.Target).To(Equal(pkg.Target("goal:G")), "an answered card is not escalated")
+		Expect(got.AnsweredAt).ToNot(BeNil())
+	})
+
+	It("never escalates a held pick card whose answer carries delivery", func() {
+		// The hold is not permission-specific: any answer with something to
+		// deliver keeps `open` with `answered_at` set, so the escalation guard
+		// covers message/pick cards too (the shared `gate-1` pick card).
+		answered, err := store.Answer(ctx, itemID, "manager", "", "", &pkg.Answer{
+			Kind: pkg.SkipAnswerKind,
+		}, nil, nil)
+		Expect(err).To(BeNil())
+		Expect(answered.AnsweredAt).ToNot(BeNil(), "a deliverable answer is HELD")
+		Expect(answered.State).To(Equal(pkg.OpenState))
+
+		advance(pkg.GoalTierWindow)
+		Expect(job.EscalateOnce(ctx)).To(Succeed())
+
+		Expect(current().Target).To(Equal(pkg.Target("goal:G")), "an answered card is not escalated")
+		Expect(current().AnsweredAt).ToNot(BeNil())
 	})
 })
