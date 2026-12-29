@@ -495,6 +495,16 @@ func (c *SweepGateGoClassifier) currentState(
 		if task == nil {
 			continue
 		}
+		// The gate copies the prior snapshot's bucket key verbatim; it never
+		// recomputes it. The manager's `--save` advances the bucket baseline, and
+		// a gate tick that recomputed the bucket would swallow a bucket move
+		// before the next `--bucket-delta` could report it.
+		var bucket string
+		if prev != nil {
+			if previous, ok := prev.Tasks[task.Name]; ok {
+				bucket = previous.Bucket
+			}
+		}
 		out[task.Name] = sweepGateSnapshotTask{
 			Status:            task.Status,
 			Phase:             task.Phase,
@@ -505,27 +515,10 @@ func (c *SweepGateGoClassifier) currentState(
 			Met:               task.Met,
 			Deferred:          sweepGateIsDeferred(instant, task.DeferDate),
 			ProgressChangedAt: sweepGateProgressChangedAt(task),
-			Bucket:            sweepGatePriorBucket(prev, task.Name),
+			Bucket:            bucket,
 		}
 	}
 	return out, nil
-}
-
-// sweepGatePriorBucket returns the prior snapshot's bucket key for one row, or
-// the empty string when there is no prior snapshot or the row carried none.
-//
-// ⚠️ The gate copies this value; it never recomputes it. The manager's `--save`
-// advances the bucket baseline, and a gate tick that recomputed the bucket
-// would swallow a bucket move before the next `--bucket-delta` could report it.
-func sweepGatePriorBucket(prev *sweepGateSnapshot, name string) string {
-	if prev == nil {
-		return ""
-	}
-	previous, ok := prev.Tasks[name]
-	if !ok {
-		return ""
-	}
-	return previous.Bucket
 }
 
 // sweepGateApplyLogChangeClock sets each log-file task's change instant: the
