@@ -102,8 +102,10 @@ var _ = Describe("a held card whose continued session is live under the new id",
 
 	It("does not start the ended wait while the new id is live", func() {
 		writeTranscript(oldID, continuedIn("2026-01-02T10:00:00Z"))
-		writeTranscript(newID,
-			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n")
+		writeTranscript(
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n",
+		)
 		liveness := goneLiveness{newID: true}
 		reader := NewTranscriptReader(root)
 		st := newStore(liveness, reader)
@@ -126,8 +128,10 @@ var _ = Describe("a held card whose continued session is live under the new id",
 
 	It("does not list the held card as gone while the new id is live", func() {
 		writeTranscript(oldID, continuedIn("2026-01-02T10:00:00Z"))
-		writeTranscript(newID,
-			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n")
+		writeTranscript(
+			newID,
+			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n",
+		)
 		st := newStore(goneLiveness{newID: true}, NewTranscriptReader(root))
 		held := pushHeld(st)
 		concrete, ok := st.(*attentionStore)
@@ -152,8 +156,10 @@ var _ = Describe("a held card whose continued session is live under the new id",
 	})
 
 	It("still starts the ended wait when the session really ended without a continuation", func() {
-		writeTranscript(oldID,
-			`{"type":"user","timestamp":"2026-01-02T09:59:00Z","message":{"role":"user","content":"hello"}}`+"\n")
+		writeTranscript(
+			oldID,
+			`{"type":"user","timestamp":"2026-01-02T09:59:00Z","message":{"role":"user","content":"hello"}}`+"\n",
+		)
 		liveness := goneLiveness{}
 		reader := NewTranscriptReader(root)
 		st := newStore(liveness, reader)
