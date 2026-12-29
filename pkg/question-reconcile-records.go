@@ -33,6 +33,7 @@ func (j *questionReconcileJob) notifyEndedRecordQuestions(ctx context.Context) {
 		glog.Errorf("job=%s action=list_records_error error=%v", questionReconcileJobName, err)
 		return
 	}
+	active := make(map[string]struct{}, len(j.notifiedEnded))
 	for _, record := range all {
 		if ctx.Err() != nil {
 			return
@@ -46,6 +47,7 @@ func (j *questionReconcileJob) notifyEndedRecordQuestions(ctx context.Context) {
 			continue
 		}
 		key := record.SessionID + "\x00" + question.ID
+		active[key] = struct{}{}
 		if _, seen := j.notifiedEnded[key]; seen {
 			continue
 		}
@@ -60,5 +62,12 @@ func (j *questionReconcileJob) notifyEndedRecordQuestions(ctx context.Context) {
 			record.SessionID,
 			question.ID,
 		)
+	}
+	// Drop the keys of questions no longer open on the records, so the set stays
+	// bounded by the ended questions the records still hold.
+	for key := range j.notifiedEnded {
+		if _, still := active[key]; !still {
+			delete(j.notifiedEnded, key)
+		}
 	}
 }

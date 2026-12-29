@@ -193,6 +193,9 @@ func closedQuestionItem(
 		return nil, errors.Wrap(ctx, err, "read question history failed")
 	}
 	for i := range items {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		item := items[i]
 		if string(item.DedupKey) == questionID.String() ||
 			item.QuestionID == questionID.String() {
