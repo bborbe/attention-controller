@@ -130,8 +130,10 @@ var _ = Describe("a held card whose continued session is live under the new id",
 			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"continued"}}`+"\n")
 		st := newStore(goneLiveness{newID: true}, NewTranscriptReader(root))
 		held := pushHeld(st)
+		concrete, ok := st.(*attentionStore)
+		Expect(ok).To(BeTrue())
 
-		gone := st.(*attentionStore).goneHeldCards(ctx, []storedItem{{item: held}})
+		gone := concrete.goneHeldCards(ctx, []storedItem{{item: held}})
 
 		Expect(gone).To(BeEmpty(), "the session is live under the new id — not gone")
 	})
@@ -141,8 +143,10 @@ var _ = Describe("a held card whose continued session is live under the new id",
 		// no transcript for the new id → the chain is unclear
 		st := newStore(goneLiveness{}, NewTranscriptReader(root))
 		held := pushHeld(st)
+		concrete, ok := st.(*attentionStore)
+		Expect(ok).To(BeTrue())
 
-		gone := st.(*attentionStore).goneHeldCards(ctx, []storedItem{{item: held}})
+		gone := concrete.goneHeldCards(ctx, []storedItem{{item: held}})
 
 		Expect(gone).To(BeEmpty(), "an unclear chain is not provable — not gone")
 	})
