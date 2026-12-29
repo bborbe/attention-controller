@@ -227,8 +227,8 @@ var _ = Describe("transcript continuation proof", func() {
 	})
 
 	Describe("PollAnsweredAcrossContinuation", func() {
-		const itemID = "abcdef0123456789"
-		pollUse := `{"type":"assistant","timestamp":"2026-12-29T11:25:33.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"attention-ask poll abcdef0123456789"}}]}}` + "\n"
+		const itemID = "abcdef0123456789abcdef0123456789"
+		pollUse := `{"type":"assistant","timestamp":"2026-12-29T11:25:33.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"attention-ask poll abcdef0123456789abcdef0123456789"}}]}}` + "\n"
 		pollResult := `{"type":"user","timestamp":"2026-12-29T11:25:33.500Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ANSWERED: option: allow"}]}}` + "\n"
 
 		It("finds a poll ANSWERED result in the continued transcript", func() {
