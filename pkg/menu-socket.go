@@ -1495,6 +1495,14 @@ func (c *winchCapturer) Capture(
 		}
 		lines = VTLines(raw, rows, cols)
 	}
+	if !hasVisibleLines(lines) {
+		// A blank repaint is not a closed menu: the single-question route would
+		// read Open=false as "menu closed" and report delivered. It is a retry.
+		return MenuScreen{}, errors.New(
+			ctx, "menu capture shows no visible text after "+
+				strconv.Itoa(menuCaptureAttempts)+" repaint attempts",
+		)
+	}
 	screen := ParseMenuScreen(lines)
 	if !screen.Open {
 		return MenuScreen{Open: false, Lines: lines}, nil

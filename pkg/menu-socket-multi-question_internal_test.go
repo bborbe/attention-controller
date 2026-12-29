@@ -260,6 +260,122 @@ var live3NextCursorLines = []string{
 	"  ↑/↓ to navigate · enter to confirm · esc to cancel",
 }
 
+var live3CommaToppingsLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [ ] TEST cheese, brie",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [ ] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live3CommaToggledLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [✔] TEST cheese, brie",
+	"       probe option",
+	"    2. [ ] TEST ham",
+	"       probe option",
+	"    3. [✔] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live3TwoCommaToppingsLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [ ] TEST cheese, brie",
+	"       probe option",
+	"    2. [ ] TEST ham, salami",
+	"       probe option",
+	"    3. [ ] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live3TwoCommaToggledLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  TEST run 3 — pick toppings?",
+	"  ❯ 1. [✔] TEST cheese, brie",
+	"       probe option",
+	"    2. [✔] TEST ham, salami",
+	"       probe option",
+	"    3. [ ] TEST olives",
+	"       probe option",
+	"    4. [ ] Type something else",
+	"       Next",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel",
+}
+
+var live3CommaColourLines = []string{
+	"  Ask  Run3A   Run3B   TEST Long Tab   Submit",
+	"",
+	"  TEST run 3 — pick a colour?",
+	"  ❯ 1. TEST red, blue",
+	"       probe option",
+	"    2. TEST green",
+	"       probe option",
+	"    3. Type something else",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3CommaReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST red, blue",
+	"  Run3B:          TEST large",
+	"  TEST Long Tab:  TEST cheese, brie, TEST olives",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3TwoCommaReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST red, blue",
+	"  Run3B:          TEST large",
+	"  TEST Long Tab:  TEST cheese, brie, TEST ham, salami",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
+var live3ExtraCommaReviewLines = []string{
+	"  Ask  Run3A ✔   Run3B ✔   TEST Long Tab ✔   Submit",
+	"",
+	"  Run3A:          TEST red, blue, TEST green",
+	"  Run3B:          TEST large",
+	"  TEST Long Tab:  TEST cheese, brie, TEST olives",
+	"",
+	"  ❯ 1. Submit answers",
+	"    2. Cancel",
+	"",
+	"  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+}
+
 var live3AnsweredColourLines = []string{
 	"  Ask  Run3A ✔   Run3B   TEST Long Tab   Submit",
 	"",
@@ -1503,5 +1619,93 @@ var _ = Describe("menuSocketDeliverer multi-question", func() {
 		Expect(verdict).To(Equal(DeliveryRefuse))
 		Expect(reason).To(ContainSubstring("menu is half answered"))
 		Expect(sent).To(BeEmpty())
+	})
+
+	It("delivers a single-select label that contains a comma", func() {
+		card := socketLive3Item()
+		card.Questions[0].Options = AnswerOptions{{Label: "TEST red, blue"}, {Label: "TEST green"}}
+		card.Answers[0] = QuestionAnswer{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, blue"}}
+		card.Questions[2].Options = AnswerOptions{{Label: "TEST cheese, brie"}, {Label: "TEST ham"}, {Label: "TEST olives"}}
+		card.Answers[2] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, brie", "TEST olives"}}}
+		screens := []MenuScreen{
+			ParseMenuScreen(live3CommaColourLines),
+			ParseMenuScreen(live3FirstTickedLines),
+			ParseMenuScreen(live3CommaToppingsLines),
+			ParseMenuScreen(live3CommaToggledLines),
+			ParseMenuScreen(live3CommaReviewLines),
+			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+		Expect(sent).To(Equal([]string{"1", "2", "1", "3", "\t", "1"}))
+	})
+
+	It("delivers a multi-select answer whose two labels each contain a comma", func() {
+		card := socketLive3Item()
+		card.Questions[0].Options = AnswerOptions{{Label: "TEST red, blue"}, {Label: "TEST green"}}
+		card.Answers[0] = QuestionAnswer{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, blue"}}
+		card.Questions[2].Options = AnswerOptions{{Label: "TEST cheese, brie"}, {Label: "TEST ham, salami"}, {Label: "TEST olives"}}
+		card.Answers[2] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, brie", "TEST ham, salami"}}}
+		screens := []MenuScreen{
+			ParseMenuScreen(live3CommaColourLines),
+			ParseMenuScreen(live3FirstTickedLines),
+			ParseMenuScreen(live3TwoCommaToppingsLines),
+			ParseMenuScreen(live3TwoCommaToggledLines),
+			ParseMenuScreen(live3TwoCommaReviewLines),
+			{Open: false, Lines: []string{"❯ ", "  TEST DONE"}},
+		}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryOK), reason)
+	})
+
+	It("still refuses a half-answered comma label row", func() {
+		card := socketLive3Item()
+		card.Questions[0].Options = AnswerOptions{{Label: "TEST red, blue"}, {Label: "TEST green"}}
+		card.Answers[0] = QuestionAnswer{Question: "Run3A", Answer: Answer{Kind: OptionAnswerKind, Value: "TEST red, blue"}}
+		card.Questions[2].Options = AnswerOptions{{Label: "TEST cheese, brie"}, {Label: "TEST ham"}, {Label: "TEST olives"}}
+		card.Answers[2] = QuestionAnswer{Question: "TEST Long Tab", Answer: Answer{Kind: OptionAnswerKind, Values: []string{"TEST cheese, brie", "TEST olives"}}}
+		screens := []MenuScreen{ParseMenuScreen(live3ExtraCommaReviewLines)}
+		sent := []string{}
+		deliverer := newSocketDeliverer(screens, &sent, true)
+
+		_, verdict, reason := deliverer.Deliver(
+			context.Background(), card, menuQuestionsOf(card),
+		)
+		Expect(verdict).To(Equal(DeliveryRefuse))
+		Expect(reason).To(ContainSubstring("menu is half answered"))
+		Expect(sent).To(BeEmpty())
+	})
+
+	It("returns a capture error instead of a closed menu when every repaint is blank", func() {
+		capturer := &winchCapturer{
+			stateDir: GinkgoT().TempDir(),
+			sizeFn: func(context.Context, string) (int, int) {
+				return 40, 100
+			},
+			attachFn: func(
+				_ context.Context,
+				_ string,
+				_, _, _ int,
+				_ time.Duration,
+			) ([]byte, error) {
+				return []byte("\x1b[H\x1b[J"), nil
+			},
+		}
+
+		_, err := capturer.Capture(
+			context.Background(), "sid-1", "/tmp/cc-test.sock", "",
+		)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("no visible text"))
 	})
 })

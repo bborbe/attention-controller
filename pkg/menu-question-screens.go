@@ -435,29 +435,37 @@ func (m *questionScreenMatcher) reviewRowMatches(unit *Answer, row reviewAnswerR
 	if len(labels) == 0 {
 		labels = []string{unit.Value}
 	}
-	got := strings.Split(row.text, ",")
-	if len(got) != len(labels) {
-		return false
-	}
-	remaining := make([]string, 0, len(labels))
+	norm := make([]string, 0, len(labels))
 	for _, label := range labels {
-		remaining = append(remaining, strings.ToLower(normalizeMenuLabel(label)))
+		norm = append(norm, strings.ToLower(normalizeMenuLabel(label)))
 	}
-	for _, part := range got {
-		norm := strings.ToLower(normalizeMenuLabel(strings.TrimSpace(part)))
-		found := false
-		for i, want := range remaining {
-			if want == norm {
-				remaining = append(remaining[:i], remaining[i+1:]...)
-				found = true
-				break
-			}
+	got := strings.ToLower(normalizeMenuLabel(row.text))
+	return matchReviewLabels(got, norm)
+}
+
+// matchReviewLabels reports whether got is the labels joined with ", " in any
+// order. The row is never split at commas: a label may itself contain a comma
+// ("TEST red, blue"), so each label is matched whole at the start of the
+// remaining text, backtracking when two labels share a prefix.
+func matchReviewLabels(got string, labels []string) bool {
+	if len(labels) == 0 {
+		return got == ""
+	}
+	if len(labels) == 1 {
+		return got == labels[0]
+	}
+	for i, label := range labels {
+		if !strings.HasPrefix(got, label+", ") {
+			continue
 		}
-		if !found {
-			return false
+		remaining := make([]string, 0, len(labels)-1)
+		remaining = append(remaining, labels[:i]...)
+		remaining = append(remaining, labels[i+1:]...)
+		if matchReviewLabels(got[len(label)+2:], remaining) {
+			return true
 		}
 	}
-	return len(remaining) == 0
+	return false
 }
 
 // answerLabelText renders an answer's labels for a refusal reason.
