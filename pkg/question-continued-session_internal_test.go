@@ -126,7 +126,9 @@ var _ = Describe("a question in a continued session", func() {
 		writeTranscript(newID,
 			`{"type":"user","timestamp":"2026-01-02T10:01:00Z","message":{"role":"user","content":"`+line+`"}}`+"\n")
 
-		reached := store.(*attentionStore).answerReachedTranscript(answered)
+		concrete, ok := store.(*attentionStore)
+		Expect(ok).To(BeTrue())
+		reached := concrete.answerReachedTranscript(answered)
 
 		Expect(reached).To(BeTrue(),
 			"the answer line sits in the transcript of the session that continued the asker")

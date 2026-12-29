@@ -176,23 +176,31 @@ func (c *questionTranscriptChecker) transcriptResult(
 // followed unambiguously is not walked — only the session's own transcript is
 // searched, so an unclear chain never attributes another conversation's result.
 func (c *questionTranscriptChecker) transcriptPaths(sessionID string) []string {
-	own := c.transcripts.Paths()[sessionID]
-	paths := make([]string, 0, 1)
-	if reader, ok := c.transcripts.(continuationChainReader); ok {
-		chain := reader.ContinuationChain(sessionID)
-		if chain.Clear {
-			for i := len(chain.Segments) - 1; i >= 0; i-- {
-				if chain.Segments[i].Path != "" {
-					paths = append(paths, chain.Segments[i].Path)
-				}
-			}
-			if len(paths) > 0 {
-				return paths
-			}
-		}
+	if paths := c.continuationPaths(sessionID); len(paths) > 0 {
+		return paths
 	}
-	if own != "" {
-		paths = append(paths, own)
+	if own := c.transcripts.Paths()[sessionID]; own != "" {
+		return []string{own}
+	}
+	return nil
+}
+
+// continuationPaths returns the chain's transcripts, newest first, on a clear
+// chain; nil when the chain cannot be followed or holds no readable path.
+func (c *questionTranscriptChecker) continuationPaths(sessionID string) []string {
+	reader, ok := c.transcripts.(continuationChainReader)
+	if !ok {
+		return nil
+	}
+	chain := reader.ContinuationChain(sessionID)
+	if !chain.Clear {
+		return nil
+	}
+	paths := make([]string, 0, len(chain.Segments))
+	for i := len(chain.Segments) - 1; i >= 0; i-- {
+		if chain.Segments[i].Path != "" {
+			paths = append(paths, chain.Segments[i].Path)
+		}
 	}
 	return paths
 }
