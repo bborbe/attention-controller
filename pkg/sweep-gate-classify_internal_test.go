@@ -349,4 +349,54 @@ var _ = Describe("sweep gate classifier", func() {
 			Expect(SweepGateLoadSnapshot(path)).To(BeNil())
 		})
 	})
+
+	Describe("snapshot bucket", func() {
+		It("keeps the prior snapshot's per-task bucket key when it rewrites the snapshot", func() {
+			ctx := context.Background()
+			root := GinkgoT().TempDir()
+			vault := filepath.Join(root, "vault")
+			heartbeatDir := filepath.Join(root, "heartbeat")
+			Expect(os.MkdirAll(heartbeatDir, 0o750)).To(Succeed())
+
+			now := time.Now()
+			tasks := []sweepGateEquivTask{
+				{Name: "Kept", Status: "in_progress", Phase: "execution"},
+				{Name: "Fresh", Status: "in_progress", Phase: "execution"},
+			}
+			Expect(sweepGateEquivWriteVault(vault, tasks, now)).To(Succeed())
+
+			state := filepath.Join(root, "state")
+			path := SweepGateSnapshotPath(state, sweepGateEquivSubject)
+			Expect(SweepGateSaveSnapshot(path, map[string]sweepGateSnapshotTask{
+				"Kept": {Status: "in_progress", Phase: "execution", Liveness: "none", Bucket: "orphaned"},
+			}, "", nil, libtime.NewCurrentDateTime().Now())).To(Succeed())
+
+			classifier := NewSweepGateGoClassifier(
+				sweepGateEquivClient(vault, tasks, now), nil, libtime.NewCurrentDateTime(),
+			).WithGateFeed(sweepGateFakeFeed{}).WithDirs("", heartbeatDir)
+			_, err := classifier.Classify(
+				ctx, sweepGateEquivSubject, "private-personal", "", state,
+			)
+			Expect(err).To(BeNil())
+
+			snapshot := SweepGateLoadSnapshot(path)
+			Expect(snapshot).NotTo(BeNil())
+			Expect(snapshot.Tasks).To(HaveKey("Kept"))
+			Expect(snapshot.Tasks["Kept"].Bucket).To(Equal("orphaned"))
+			Expect(snapshot.Tasks).To(HaveKey("Fresh"))
+			Expect(snapshot.Tasks["Fresh"].Bucket).To(BeEmpty())
+		})
+
+		It("writes the bucket key into the snapshot JSON", func() {
+			dir := GinkgoT().TempDir()
+			path := SweepGateSnapshotPath(dir, "Some Goal")
+			Expect(SweepGateSaveSnapshot(path, map[string]sweepGateSnapshotTask{
+				"Kept": {Status: "in_progress", Bucket: "ready"},
+			}, "", nil, libtime.NewCurrentDateTime().Now())).To(Succeed())
+
+			raw, err := os.ReadFile(path)
+			Expect(err).To(BeNil())
+			Expect(string(raw)).To(ContainSubstring(`"bucket": "ready"`))
+		})
+	})
 })

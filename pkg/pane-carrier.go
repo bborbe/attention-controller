@@ -1002,6 +1002,29 @@ func (c *paneCarrier) clearSubmitIntent(ctx context.Context, delivery *PaneDeliv
 	}
 }
 
+// guardRefusalSuffix ends the reason of an answer-guard refusal.
+//
+// ⚠️ "no Enter sent" is a safe-non-delivery marker, so it may stand only while no
+// Enter was ever sent for the line. After an earlier Enter the reason says so,
+// but not "delivery uncertain": the guard also refuses because the card holds a
+// NEWER answer, and that one must not be recorded as possibly sent.
+func guardRefusalSuffix(delivery *PaneDelivery) string {
+	if delivery.PendingEnterSent {
+		return "an earlier Enter was already sent"
+	}
+	return "no Enter sent"
+}
+
+// unrecordedEnterSuffix ends the reason of an Enter that could not be recorded.
+// The card still waits for this answer, so after an earlier Enter the delivery is
+// uncertain.
+func unrecordedEnterSuffix(delivery *PaneDelivery) string {
+	if delivery.PendingEnterSent {
+		return "an earlier Enter was already sent, delivery uncertain"
+	}
+	return "no Enter sent"
+}
+
 // submitComposerRefusal decides whether the observed composer allows an Enter
 // and, when not, records the non-delivery proof and returns the refusal.
 func submitComposerRefusal(
@@ -1089,11 +1112,11 @@ func (c *paneCarrier) submit(
 		// apply.
 		if !c.submitAnswerStillWaiting(ctx, delivery, bare) {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
-				" answer no longer waits for delivery — no Enter sent"
+				" answer no longer waits for delivery — " + guardRefusalSuffix(delivery)
 		}
 		if err := c.recordSubmitIntentEnter(ctx, delivery, line); err != nil {
 			return DeliveryRetry, "pane " + strconv.Itoa(pane) +
-				" submit intent could not be recorded — no Enter sent"
+				" submit intent could not be recorded — " + unrecordedEnterSuffix(delivery)
 		}
 		delivery.PendingEnterSent = true
 		delivery.PendingEnterCount++
