@@ -25,7 +25,11 @@ type trioCarrier struct {
 	itemIDs []string
 	pane    int
 	verdict pkg.DeliveryVerdict
+	// typing, when set, is what TypeIntoPane answers without recording a send.
+	typing pkg.DeliveryVerdict
 }
+
+func (c *trioCarrier) AcquireTyping(_ string) (func(), bool) { return func() {}, true }
 
 func (c *trioCarrier) TypeIntoPane(
 	_ context.Context,
@@ -33,6 +37,9 @@ func (c *trioCarrier) TypeIntoPane(
 	text string,
 	bare bool,
 ) (pkg.DeliveryVerdict, string) {
+	if c.typing != "" {
+		return c.typing, "scripted"
+	}
 	c.sent = append(c.sent, text)
 	c.bare = append(c.bare, bare)
 	c.itemIDs = append(c.itemIDs, delivery.StoreItemID)
@@ -175,6 +182,19 @@ var _ = Describe("compact trio", func() {
 
 		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands))
 		Expect(carrier.bare).To(Equal([]bool{true, true, true}))
+	})
+
+	It("keeps its position while another delivery types into the session", func() {
+		store.ReadBoardReturns(pkg.Items{approvedCompactItem()}, nil)
+		carrier.typing = pkg.DeliveryBusy
+		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(BeEmpty())
+		Expect(store.RecordAttemptWithReasonCallCount()).To(Equal(0))
+
+		carrier.typing = ""
+		now = now.Add(pkg.CompactTrioQuiet)
+		Expect(job.AdvanceOnce(context.Background())).To(Succeed())
+		Expect(carrier.sent).To(Equal(pkg.CompactTrioCommands[:1]))
 	})
 
 	It("TestTrioWaitsForABusyComposer — nothing is typed into a composer holding text", func() {

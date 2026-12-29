@@ -1166,7 +1166,7 @@ func (j *compactTrioJob) step(
 		if progress.step >= len(CompactTrioCommands) {
 			j.finishDelivered(ctx, target, pane)
 		}
-	case DeliveryRetry:
+	case DeliveryRetry, DeliveryBusy:
 		// Nothing was sent, so the position is unchanged and the ceiling applies
 		// on a later tick.
 	default:

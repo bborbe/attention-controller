@@ -658,3 +658,62 @@ var _ = Describe("manager wake job uncertain send budget", func() {
 		Expect(line).To(Equal(carrier.deliveries[0].line))
 	})
 })
+
+var _ = Describe("manager wake job busy session", func() {
+	var (
+		ctx     context.Context
+		store   AttentionStore
+		item    Item
+		clock   *fakeClock
+		carrier *fakeCarrier
+		job     ManagerWakeJob
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var ledger SessionLedgerStore
+		store, ledger = newWakeSpecStore(ctx)
+		item = *newWakeSpecItem(ctx, store)
+		clock = &fakeClock{now: libtime.NewCurrentDateTime().Now()}
+		carrier = &fakeCarrier{verdict: DeliveryBusy}
+		job = NewManagerWakeJob(
+			store, ledger, fakeProvenance{}, carrier, fakeNotifier{}, clock, &fakeSink{},
+			WithManagerWakeGoalScope(fakeSubjectScope{}),
+		)
+		// The first pass only opens the batch.
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+	})
+
+	pass := func() {
+		clock.advance(stdtime.Duration(ManagerWakeBatchWindow))
+		Expect(job.WakeOnce(ctx)).To(Succeed())
+	}
+
+	It("spends no wake allowance and delivers once the session is free", func() {
+		// More busy passes than the whole allowance.
+		for i := 0; i < WakeBudgetCap+2; i++ {
+			pass()
+		}
+		Expect(carrier.deliveries).To(HaveLen(WakeBudgetCap + 2))
+
+		carrier.verdict = DeliveryOK
+		pass()
+		Expect(carrier.deliveries).To(HaveLen(WakeBudgetCap + 3))
+		owed, err := store.PendingWakes(ctx, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(owed).To(BeEmpty())
+	})
+
+	It("keeps the line an earlier attempt could not prove", func() {
+		carrier.verdict = DeliveryRetry
+		pass()
+		typed := carrier.deliveries[0].line
+
+		carrier.verdict = DeliveryBusy
+		pass()
+		line, ok, err := store.WakeReplayLine(ctx, item.ItemID, "mgr-1")
+		Expect(err).To(BeNil())
+		Expect(ok).To(BeTrue())
+		Expect(line).To(Equal(typed))
+	})
+})
