@@ -345,31 +345,56 @@ func sweepGateReadTask(
 	// A task's log file, when it exists, is the sweep's change signal: a worker
 	// that logs to its log file no longer writes `# Progress` on the page, so
 	// hashing the page would read a working worker as stuck.
-	if content, ok := sweepGateReadLogFile(ctx, client, item); ok {
+	content, hasLog, err := sweepGateReadLogFile(ctx, client, item)
+	if err != nil {
+		return nil, err
+	}
+	if hasLog {
 		task.HasLog = true
 		task.ProgressHash = SweepGateLogProgressHash(content)
 	}
 	return task, nil
 }
 
+// sweepGatePageExistence is the narrow vault-api capability that tells an
+// absent page from a failed read. The concrete client implements it; a fake
+// that does not gets the original read error propagated.
+type sweepGatePageExistence interface {
+	PageExists(ctx context.Context, vault, path string) (bool, error)
+}
+
 // sweepGateReadLogFile reads the task's log file through vault-api.
 //
-// An absent log file, an empty body, or a read error all answer "no log file",
-// which keeps the page as the change signal exactly as today — a transient
-// vault-api failure must never turn a working task into a stuck one.
+// An absent log file or an empty body answers "no log file", which keeps the
+// page as the change signal exactly as today. A read ERROR is returned so the
+// tick fails open: a transient vault-api failure must never fall back to the
+// page — a log-backed task whose page has not moved would read as stuck on
+// that tick.
 func sweepGateReadLogFile(
 	ctx context.Context,
 	client vaultapi.Client,
 	item vaultapi.TaskItem,
-) (string, bool) {
-	page, err := client.GetPage(ctx, item.Vault, SweepGateLogPath(item.Title))
+) (string, bool, error) {
+	path := SweepGateLogPath(item.Title)
+	page, err := client.GetPage(ctx, item.Vault, path)
 	if err != nil {
-		return "", false
+		lookup, ok := client.(sweepGatePageExistence)
+		if !ok {
+			return "", false, err
+		}
+		exists, lookupErr := lookup.PageExists(ctx, item.Vault, path)
+		if lookupErr != nil {
+			return "", false, lookupErr
+		}
+		if exists {
+			return "", false, err
+		}
+		return "", false, nil
 	}
 	if strings.TrimSpace(page.Content) == "" {
-		return "", false
+		return "", false, nil
 	}
-	return page.Content, true
+	return page.Content, true, nil
 }
 
 // sweepGateUpdatedAt parses the list projection's `updated_at`. An unparseable

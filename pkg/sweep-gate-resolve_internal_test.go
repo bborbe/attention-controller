@@ -98,6 +98,30 @@ func (f *sweepGateFakeClient) GetPage(
 	return vaultapi.PageDocument{Path: path}, nil
 }
 
+// sweepGateLogErrorClient fails GetPage and answers PageExists from its fields,
+// to pin the absent-vs-transient read distinction.
+type sweepGateLogErrorClient struct {
+	sweepGateFakeClient
+	exists    bool
+	existsErr error
+}
+
+func (c *sweepGateLogErrorClient) GetPage(
+	_ context.Context,
+	_ string,
+	_ string,
+) (vaultapi.PageDocument, error) {
+	return vaultapi.PageDocument{}, errors.New("vault-api unavailable")
+}
+
+func (c *sweepGateLogErrorClient) PageExists(
+	_ context.Context,
+	_ string,
+	_ string,
+) (bool, error) {
+	return c.exists, c.existsErr
+}
+
 var _ = Describe("sweep gate classifier port", func() {
 	ctx := context.Background()
 
@@ -452,6 +476,48 @@ var _ = Describe("sweep gate classifier port", func() {
 			Expect(tracked[1].ProgressHash).To(Equal(
 				SweepGateLogProgressHash(sweepGateTestLog(entries)),
 			))
+		})
+
+		It("returns the read error when the log file exists but could not be read", func() {
+			client := &sweepGateLogErrorClient{exists: true}
+			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.documents = map[string]vaultapi.TaskDocument{
+				"1": {ID: "1", Body: sweepGateFixture},
+			}
+
+			_, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).ToNot(BeNil())
+		})
+
+		It("treats an absent log file as no log file, not as a read failure", func() {
+			client := &sweepGateLogErrorClient{exists: false}
+			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.documents = map[string]vaultapi.TaskDocument{
+				"1": {ID: "1", Body: sweepGateFixture},
+			}
+
+			tracked, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).To(BeNil())
+			Expect(tracked).To(HaveLen(1))
+			Expect(tracked[0].HasLog).To(BeFalse())
+			Expect(tracked[0].ProgressHash).To(Equal("62c631d60f791cf8"))
+		})
+
+		It("propagates an error when the log file's existence cannot be determined", func() {
+			client := &sweepGateLogErrorClient{existsErr: errors.New("vault-api unavailable")}
+			client.tasks = []vaultapi.TaskItem{{ID: "1", Title: "With Log", Goals: []string{"Some Goal"}}}
+			client.documents = map[string]vaultapi.TaskDocument{
+				"1": {ID: "1", Body: sweepGateFixture},
+			}
+
+			_, err := SweepGateResolveTracked(
+				ctx, client, "private-personal", []string{"Some Goal"},
+			)
+			Expect(err).ToNot(BeNil())
 		})
 	})
 
