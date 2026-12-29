@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
@@ -86,6 +87,38 @@ var _ = Describe("sweep gate classifier", func() {
 				"A": row("in_progress", "execution", "live", false),
 			}
 			Expect(SweepGateClassifyDiff(same, same)).To(BeEmpty())
+		})
+
+		It("emits defer due when a row crosses from deferred to due", func() {
+			prev := map[string]sweepGateSnapshotTask{
+				"Due":   {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: true},
+				"Stays": {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: true},
+			}
+			cur := map[string]sweepGateSnapshotTask{
+				"Due":   {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: false},
+				"Stays": {Status: "in_progress", Phase: "execution", Liveness: "live", Deferred: true},
+			}
+			Expect(SweepGateClassifyDiff(prev, cur)).To(Equal([]string{"defer due: Due"}))
+		})
+	})
+
+	Describe("sweepGateIsDeferred", func() {
+		now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.Local)
+
+		It("reads a bare date as a calendar date compared to today", func() {
+			Expect(sweepGateIsDeferred(now, "2026-12-30")).To(BeTrue())
+			Expect(sweepGateIsDeferred(now, "2026-12-29")).To(BeFalse())
+			Expect(sweepGateIsDeferred(now, "2026-12-28")).To(BeFalse())
+		})
+
+		It("reads an RFC 3339 instant as an instant", func() {
+			Expect(sweepGateIsDeferred(now, now.Add(time.Hour).Format(time.RFC3339))).To(BeTrue())
+			Expect(sweepGateIsDeferred(now, now.Add(-time.Hour).Format(time.RFC3339))).To(BeFalse())
+		})
+
+		It("treats an empty or unparseable value as not deferred", func() {
+			Expect(sweepGateIsDeferred(now, "")).To(BeFalse())
+			Expect(sweepGateIsDeferred(now, "nonsense")).To(BeFalse())
 		})
 	})
 
