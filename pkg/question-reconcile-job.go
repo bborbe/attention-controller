@@ -163,6 +163,26 @@ func (o questionReconcileLivenessOption) applyQuestionReconcileOption(
 	}
 }
 
+// WithQuestionReconcileNotifier attaches the board stream's notifier. A session
+// record's open question that the transcript proves over wakes the board so it
+// re-reads and drops the record card — even when no store item exists to close
+// (the card is rendered from the record alone). Notified once per question.
+func WithQuestionReconcileNotifier(notifier AttentionChangeNotifier) QuestionReconcileOption {
+	return questionReconcileNotifierOption{notifier: notifier}
+}
+
+type questionReconcileNotifierOption struct {
+	notifier AttentionChangeNotifier
+}
+
+func (o questionReconcileNotifierOption) applyQuestionReconcileOption(
+	job *questionReconcileJob,
+) {
+	if o.notifier != nil {
+		job.notifier = o.notifier
+	}
+}
+
 type questionReconcileJob struct {
 	store         QuestionReconcileStore
 	records       SessionRecordStore
@@ -175,6 +195,13 @@ type questionReconcileJob struct {
 	// alive again. Nil skips the clearing (the wait then only ends at the final
 	// bound).
 	liveness SessionLivenessChecker
+	// notifier wakes the board stream when a record question the transcript
+	// proves over is still rendered. Nil skips the wake.
+	notifier AttentionChangeNotifier
+	// notifiedEnded records the record questions already notified, so a record
+	// that keeps its question open (its writer never sees the cancel) wakes the
+	// board once, not every cycle.
+	notifiedEnded map[string]struct{}
 }
 
 // run is the loop shape every in-process job in this repo shares: a ticker and
@@ -231,6 +258,7 @@ func (j *questionReconcileJob) cycle(ctx context.Context) {
 		checked,
 		closed,
 	)
+	j.notifyEndedRecordQuestions(ctx)
 }
 
 // reconcileItem runs every reconciler step for ONE item, in order:

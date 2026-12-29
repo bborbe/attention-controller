@@ -40,11 +40,20 @@ func NewRecordBackingMiddleware(
 			func(ctx context.Context, resp http.ResponseWriter, req *http.Request) error {
 				act, _ := recordBackingActOf(req)
 				vars := mux.Vars(req)
-				itemID, err := backRecordQuestion(
-					ctx, store, records, pkg.ItemID(vars["itemID"]), act,
+				questionID := pkg.ItemID(vars["itemID"])
+				itemID, endedReason, err := backRecordQuestion(
+					ctx, store, records, questionID, act,
 				)
 				if err != nil {
 					return errors.Wrap(ctx, err, "create item for record question failed")
+				}
+				// The question is provably over and its item already closed: the
+				// response carries the reason so the board tells the operator and
+				// re-reads the card away, and no second failed record is written.
+				if endedReason != "" {
+					return wrapQuestionEndedAnswerError(
+						ctx, &pkg.QuestionEndedError{Reason: endedReason}, questionID,
+					)
 				}
 				if itemID != "" {
 					backed := make(map[string]string, len(vars))
@@ -104,48 +113,117 @@ func recordBackingActOf(req *http.Request) (recordBackingAct, bool) {
 // question questionID, creating it when the board holds none. It returns "" when the id
 // already names a store item, or names no open operator question; the route then
 // runs unchanged and answers for itself.
+//
+// ⚠️ An item for the question that already closed is reused, never replaced: the
+// board read omits closed items, so a second click used to push a fresh item
+// and close it too — one failed record per click. When the closed item's reason
+// says the question itself is over, the reason is returned so the middleware
+// answers QUESTION_ENDED at once: no new record is written, the response carries
+// the reason, and the board re-reads the card away.
 func backRecordQuestion(
 	ctx context.Context,
 	store pkg.AttentionStore,
 	records pkg.SessionRecordStore,
 	questionID pkg.ItemID,
 	act recordBackingAct,
-) (pkg.ItemID, error) {
+) (pkg.ItemID, pkg.CloseReason, error) {
 	_, err := store.Get(ctx, questionID)
 	if err == nil {
-		return "", nil
+		return "", "", nil
 	}
 	if !errors.Is(err, pkg.ErrItemNotFound) {
-		return "", errors.Wrap(ctx, err, "get item failed")
+		return "", "", errors.Wrap(ctx, err, "get item failed")
 	}
 	record, err := openRecordByQuestion(ctx, records, questionID.String())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if record == nil {
-		return "", nil
+		return "", "", nil
 	}
 	if act == answerRecordBackingAct &&
 		record.Question.Kind == pkg.PermissionSessionRecordQuestionKind {
-		return "", nil
+		return "", "", nil
 	}
 	// The hook's own card may have arrived since the page was painted. Answered
 	// items count too: a stale page must get the store's ALREADY_ANSWERED, never
 	// a second item whose answer would be delivered again.
 	items, err := store.ReadBoard(ctx)
 	if err != nil {
-		return "", errors.Wrap(ctx, err, "read board items failed")
+		return "", "", errors.Wrap(ctx, err, "read board items failed")
 	}
 	for _, item := range items {
 		if item.QuestionID == questionID.String() {
-			return item.ItemID, nil
+			return item.ItemID, "", nil
 		}
+	}
+	closed, err := closedQuestionItem(ctx, store, *record, questionID)
+	if err != nil {
+		return "", "", err
+	}
+	if closed != nil {
+		if reason := questionEndedReasonOfClose(closed.CloseReason); reason != "" {
+			return "", reason, nil
+		}
+		return closed.ItemID, "", nil
 	}
 	item, err := store.Push(ctx, recordQuestionPushRequest(*record))
 	if err != nil {
-		return "", errors.Wrap(ctx, err, "push item failed")
+		return "", "", errors.Wrap(ctx, err, "push item failed")
 	}
-	return item.ItemID, nil
+	return item.ItemID, "", nil
+}
+
+// closedQuestionItem returns the newest item the store already holds for this
+// question, or nil when none exists. The read is producer-filtered (the
+// session's own history) and filtered server-side on the question id EXACTLY.
+//
+// ⚠️ Not on the dedup key: a hook-created question item carries a content hash
+// as its `dedup_key` and the question id only in `question_id`, so a
+// DedupKeyPrefix read filtered it out before the loop ever saw it — and a
+// question whose only item is such a card would get a new item per click again.
+// The exact QuestionID filter keeps the read bounded to this question's items,
+// so a busy session's newer items cannot push it out of the page either.
+func closedQuestionItem(
+	ctx context.Context,
+	store pkg.AttentionStore,
+	record pkg.SessionRecord,
+	questionID pkg.ItemID,
+) (*pkg.Item, error) {
+	items, err := store.History(ctx, 10, 0, pkg.HistoryFilter{
+		Producers:  []pkg.ProducerID{pkg.ProducerID(record.SessionID)},
+		QuestionID: questionID.String(),
+	})
+	if err != nil {
+		return nil, errors.Wrap(ctx, err, "read question history failed")
+	}
+	for i := range items {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		item := items[i]
+		if string(item.DedupKey) == questionID.String() ||
+			item.QuestionID == questionID.String() {
+			return &item, nil
+		}
+	}
+	return nil, nil
+}
+
+// questionEndedReasonOfClose names the question-ended close reason a closed
+// item carries, or "" when its close says something else (a redundant re-raise,
+// a moved-on card, an expiry).
+func questionEndedReasonOfClose(reason pkg.CloseReason) pkg.CloseReason {
+	switch reason {
+	case pkg.QuestionCancelledCloseReason,
+		pkg.QuestionRefusedCloseReason,
+		pkg.QuestionTimedOutCloseReason,
+		pkg.QuestionAnsweredElsewhereCloseReason,
+		pkg.QuestionEndedCloseReason,
+		pkg.QuestionClosedCloseReason:
+		return reason
+	}
+	return ""
 }
 
 // openRecordByQuestion returns the record holding questionID open for the
