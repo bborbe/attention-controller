@@ -40,6 +40,7 @@ func (a *application) registerBoardRoutes(
 	buildIdentity buildidentity.Identity,
 	records pkg.SessionRecordStore,
 	recordProjector pkg.SessionRecordProjector,
+	questionEnded pkg.QuestionEndedChecker,
 ) error {
 	store, notifier, boardMetrics := deps.store, deps.notifier, deps.boardMetrics
 
@@ -120,6 +121,7 @@ func (a *application) registerBoardRoutes(
 			boardMetrics,
 			records,
 			recordProjector,
+			questionEnded,
 		)))
 
 	// The operator board's population: operator-targeted OPEN items plus the
@@ -149,6 +151,7 @@ func (a *application) registerBoardRoutes(
 			vaultClient,
 			records,
 			recordProjector,
+			questionEnded,
 		))
 	return nil
 }
